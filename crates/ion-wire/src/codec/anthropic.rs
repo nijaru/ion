@@ -241,6 +241,7 @@ impl AnthropicDecoder {
                     raw: String::new(),
                 }
             }
+            Some("fallback") => return Err(protocol("unsupported mid-output model fallback")),
             _ => Block::Other,
         };
         self.blocks.insert(i, block);

@@ -114,20 +114,24 @@ impl GeminiDecoder {
             self.id = val["responseId"].as_str().map(str::to_owned);
         }
         let u = &val["usageMetadata"];
-        let mut progress = u.is_object();
+        let mut progress = false;
         if u.is_object() {
             let prior = self.usage.unwrap_or_default();
             self.output = u["candidatesTokenCount"].as_u64().unwrap_or(self.output);
             self.thoughts = u["thoughtsTokenCount"].as_u64().unwrap_or(self.thoughts);
             self.thinking |= self.thoughts > 0;
-            self.usage = Some(Usage {
+            let next = Usage {
                 input: u["promptTokenCount"].as_u64().unwrap_or(prior.input),
                 output: self.output.saturating_add(self.thoughts),
                 cache_read: u["cachedContentTokenCount"]
                     .as_u64()
                     .unwrap_or(prior.cache_read),
                 cache_write: 0,
-            });
+            };
+            progress = next != prior;
+            if progress {
+                self.usage = Some(next);
+            }
         }
         let mut out = Vec::new();
         for c in array(&val["candidates"]) {

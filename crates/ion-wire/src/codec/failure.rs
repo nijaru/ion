@@ -55,6 +55,11 @@ pub(crate) fn kind(err: &Value) -> Option<Kind> {
             _ => None,
         })
         .min()
+        .or_else(|| match err["code"].as_u64()? {
+            429 => Some(Rate),
+            500 | 502 | 503 | 504 | 529 => Some(Transient),
+            _ => None,
+        })
 }
 
 fn codes(err: &Value) -> [&str; 3] {

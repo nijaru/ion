@@ -48,6 +48,14 @@ impl SseDecoder {
             + self.event.as_ref().map_or(0, String::len)
     }
 
+    #[cfg(feature = "http")]
+    pub(crate) fn finish(&mut self) -> Option<SseEvent> {
+        if !self.line.is_empty() || self.invalid || self.data.len() <= 1 {
+            return None;
+        }
+        self.dispatch()
+    }
+
     fn line(&mut self) -> Option<SseEvent> {
         let mut raw = self.line.as_slice();
         if !std::mem::replace(&mut self.started, true) {

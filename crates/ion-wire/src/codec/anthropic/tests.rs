@@ -15,6 +15,53 @@ fn close(i: u64) -> Value {
 }
 
 #[test]
+fn rejects_mid_output_fallback() {
+    let mut dec = AnthropicDecoder::default();
+    for val in [
+        json!({"type":"message_start","message":{}}),
+        start(0, json!({"type":"text","text":"partial"})),
+        close(0),
+    ] {
+        dec.feed(&fixture::event(val)).unwrap();
+    }
+    let err = dec
+        .feed(&fixture::event(start(1, json!({"type":"fallback"}))))
+        .unwrap_err();
+    assert!(matches!(&err, WireError::Protocol(msg) if msg.contains("fallback")));
+    assert_eq!(dec.finish().unwrap_err(), err);
+}
+
+#[test]
+fn replays_unsigned_thinking_as_text() {
+    let mut req = fixture::request("anthropic");
+    let mut dec = AnthropicDecoder::for_model(req.model.provider.clone(), &req.model.model.0);
+    for val in [
+        json!({"type":"message_start","message":{}}),
+        start(
+            0,
+            json!({"type":"thinking","thinking":"plan","signature":""}),
+        ),
+        close(0),
+        json!({"type":"message_delta","delta":{"stop_reason":"end_turn"}}),
+    ] {
+        dec.feed(&fixture::event(val)).unwrap();
+    }
+    let resp = fixture::done(
+        dec.feed(&fixture::event(json!({"type":"message_stop"})))
+            .unwrap(),
+    );
+    req.messages.push(Message {
+        role: Role::Assistant,
+        parts: resp.parts,
+    });
+    let val = encode_request(&req).unwrap();
+    assert_eq!(
+        val["messages"][1]["content"][0],
+        json!({"type":"text","text":"plan"})
+    );
+}
+
+#[test]
 fn decodes_blocks_with_parallel_calls_and_cumulative_usage() {
     let mut req = fixture::request("anthropic");
     let mut dec = AnthropicDecoder::for_model(req.model.provider.clone(), &req.model.model.0);

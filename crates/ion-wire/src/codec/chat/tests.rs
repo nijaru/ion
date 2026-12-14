@@ -2,6 +2,25 @@ use super::*;
 use crate::codec::tests as fixture;
 use crate::{Message, Role, ToolSpec};
 
+#[test]
+fn only_changed_usage_is_progress() {
+    let mut dec = ChatDecoder::new();
+    for (usage, changed) in [
+        (json!({}), false),
+        (json!({"prompt_tokens":3}), true),
+        (json!({}), false),
+        (json!({"prompt_tokens":3}), false),
+        (json!({"completion_tokens":1}), true),
+    ] {
+        let ev = fixture::event(json!({"choices":[],"usage":usage}));
+        assert_eq!(
+            matches!(dec.frame(&ev).unwrap(), Frame::Progress(_)),
+            changed
+        );
+    }
+    assert_eq!(dec.usage.unwrap().input, 3);
+}
+
 fn chunk(delta: Value) -> SseEvent {
     fixture::event(
         json!({"id":"chat_1","choices":[{"index":0,"delta":delta,"finish_reason":null}]}),

@@ -379,6 +379,9 @@ fn encode_part(
         ContentPart::Text(_) | ContentPart::ResponsesText { .. } => return None,
         ContentPart::Image(img) => image(img),
         ContentPart::Reasoning { text: s, sig, .. } => match sig {
+            None if !s.is_empty() && replay(part, role, &req.model, WireFormat::Anthropic) => {
+                text(s)
+            }
             Some(sig) if replay(part, role, &req.model, WireFormat::Anthropic) => {
                 if let Some(sig) = sig.payload.as_str().filter(|s| !s.is_empty()) {
                     json!({"type":"thinking","thinking":s,"signature":sig})

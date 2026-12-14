@@ -183,15 +183,22 @@ impl ChatDecoder {
         }
         let usage = &val["usage"];
         let prior = self.stop.is_some();
+        let old = self.usage.unwrap_or_default();
         if usage.is_object() {
-            self.usage = Some(Usage {
-                input: num(&usage["prompt_tokens"]),
-                output: num(&usage["completion_tokens"]),
-                cache_read: num(usage
-                    .pointer("/prompt_tokens_details/cached_tokens")
-                    .unwrap_or(&usage["prompt_cache_hit_tokens"])),
-                cache_write: num(&usage["prompt_tokens_details"]["cache_write_tokens"]),
-            });
+            let next = Usage {
+                input: usage["prompt_tokens"].as_u64().unwrap_or(old.input),
+                output: usage["completion_tokens"].as_u64().unwrap_or(old.output),
+                cache_read: usage["prompt_tokens_details"]["cached_tokens"]
+                    .as_u64()
+                    .or_else(|| usage["prompt_cache_hit_tokens"].as_u64())
+                    .unwrap_or(old.cache_read),
+                cache_write: usage["prompt_tokens_details"]["cache_write_tokens"]
+                    .as_u64()
+                    .unwrap_or(old.cache_write),
+            };
+            if next != old {
+                self.usage = Some(next);
+            }
         }
         let mut out = Events::default();
         for c in array(&val["choices"]) {
@@ -266,7 +273,7 @@ impl ChatDecoder {
         }
         if !out.buffered
             && out.events.is_empty()
-            && !usage.is_object()
+            && self.usage.unwrap_or_default() == old
             && prior == self.stop.is_some()
         {
             Ok(Frame::Ignored)

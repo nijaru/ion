@@ -3,6 +3,37 @@ use crate::codec::tests as fixture;
 use crate::{Message, ToolSpec};
 
 #[test]
+fn only_changed_usage_is_progress() {
+    let mut dec = GeminiDecoder::default();
+    for (usage, changed) in [
+        (json!({}), false),
+        (json!({"promptTokenCount":3}), true),
+        (json!({}), false),
+        (json!({"promptTokenCount":3}), false),
+        (json!({"thoughtsTokenCount":1}), true),
+    ] {
+        let ev = fixture::event(json!({"usageMetadata":usage}));
+        assert_eq!(
+            matches!(dec.frame(&ev).unwrap(), Frame::Progress(_)),
+            changed
+        );
+    }
+}
+
+#[test]
+fn numeric_stream_errors_are_retryable() {
+    for code in [429, 503] {
+        let ev = fixture::event(json!({"error":{"code":code,"message":"busy"}}));
+        let err = GeminiDecoder::default().feed(&ev).unwrap_err();
+        assert!(err.is_retryable());
+        assert!(matches!(
+            (code, err),
+            (429, WireError::RateLimit { .. }) | (503, WireError::Transport(_))
+        ));
+    }
+}
+
+#[test]
 fn off_requests_zero_or_the_lowest_level_while_default_omits_thinking() {
     let mut req = fixture::request("google");
     for (model, expected) in [

@@ -14,6 +14,7 @@ pub(super) struct Incoming {
     id: String,
     idle: Duration,
     active: Option<(reqwest::Response, Decoder)>,
+    eof: bool,
     chunk: Bytes,
     sse: SseDecoder,
     frames: VecDeque<SseEvent>,
@@ -34,6 +35,7 @@ impl Incoming {
             secrets,
             idle,
             active: Some((body, Decoder::new(wire, provider, model))),
+            eof: false,
             chunk: Bytes::new(),
             sse: SseDecoder::new(),
             frames: VecDeque::new(),
@@ -71,7 +73,9 @@ impl Incoming {
                         && let Some((body, _)) = self.active.take()
                     {
                         self.frames.clear();
-                        drain(body, std::mem::take(&mut self.chunk).len()).await;
+                        if !self.eof {
+                            drain(body, std::mem::take(&mut self.chunk).len()).await;
+                        }
                     }
                     self.out = out.into();
                 }
@@ -79,6 +83,13 @@ impl Incoming {
             }
             if self.sse.buffered() > SSE_BYTES {
                 return Err(frame_limit());
+            }
+            if self.eof {
+                return self
+                    .active
+                    .take()
+                    .map(|(_, codec)| codec.finish().map(StreamEvent::Done))
+                    .transpose();
             }
             if self.chunk.is_empty() {
                 match timeout_at(deadline, body.chunk())
@@ -88,14 +99,13 @@ impl Incoming {
                 {
                     Some(chunk) => self.chunk = chunk,
                     None => {
-                        if self.sse.buffered() != 0 {
+                        self.eof = true;
+                        if let Some(ev) = self.sse.finish() {
+                            self.frames.push_back(ev);
+                        } else if self.sse.buffered() != 0 {
                             return Err(truncated("provider closed an incomplete SSE event"));
                         }
-                        return self
-                            .active
-                            .take()
-                            .map(|(_, codec)| codec.finish().map(StreamEvent::Done))
-                            .transpose();
+                        continue;
                     }
                 }
             }

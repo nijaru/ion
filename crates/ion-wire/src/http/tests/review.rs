@@ -30,10 +30,39 @@ fn stateful_request(scope: Option<crate::ReplayScope>) -> Request {
 }
 
 #[test]
-fn undelimited_terminal_events_are_discarded_at_eof() {
+fn line_terminated_claude_stop_is_dispatched_at_eof() {
+    let prefix = concat!(
+        "data: {\"type\":\"message_start\",\"message\":{}}\n\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n"
+    );
+    let stop = "event: message_stop\ndata: {\"type\":\"message_stop\"}\n";
+    runtime().block_on(async {
+        for tail in [stop, stop.trim_end(), ""] {
+            let resp = ::http::Response::new(format!("{prefix}{tail}"));
+            let mut rx = Incoming::new(
+                resp.into(),
+                WireFormat::Anthropic,
+                ProviderId("anthropic".into()),
+                "model",
+                Secrets::default(),
+                Duration::from_secs(1),
+            );
+            let ev = rx.next().await;
+            if tail == stop {
+                assert!(matches!(ev, Ok(Some(StreamEvent::Done(_)))));
+                assert!(rx.next().await.unwrap().is_none());
+            } else {
+                assert!(matches!(ev, Err(WireError::TruncatedStream(_))));
+            }
+        }
+    });
+}
+
+#[test]
+fn partial_terminal_lines_are_discarded_at_eof() {
     let chat = concat!(
         "data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\n",
-        "data: [DONE]\n",
+        "data: [DONE]",
     );
     for (wire, raw) in [
         (WireFormat::ChatCompletions, chat),
