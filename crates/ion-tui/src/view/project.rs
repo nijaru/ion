@@ -164,10 +164,7 @@ fn message(out: &mut Rows, msg: &Message, w: u16, thinking: bool, user: bool) {
         } else {
             match part {
                 ContentPart::Text(_) | ContentPart::ResponsesText { .. } => {
-                    let md = markdown::render(&text, w);
-                    for (row, off) in md.rows.into_iter().zip(md.starts) {
-                        out.push(row, at + off);
-                    }
+                    prose(out, &text, w, at);
                 }
                 ContentPart::Reasoning { .. } if thinking => {
                     let rail = Row::plain("  │ ", BORDER);
@@ -178,6 +175,13 @@ fn message(out: &mut Rows, msg: &Message, w: u16, thinking: bool, user: bool) {
             }
         }
         at += text.len() + 1;
+    }
+}
+
+fn prose(out: &mut Rows, text: &str, w: u16, at: usize) {
+    let md = markdown::render(text, w);
+    for (row, off) in md.rows.into_iter().zip(md.starts) {
+        out.push(row, at + off);
     }
 }
 
@@ -274,11 +278,19 @@ impl Layout {
             ItemKind::Assistant(msg) => message(&mut out, msg, w, thinking, false),
             ItemKind::Tool { .. } => out = tool::render(&item.kind, w, detail, preview),
             ItemKind::Compaction {
-                summary, pinned, ..
+                summary,
+                pinned,
+                covered_through,
             } => {
-                out.push(Row::plain("Compaction", BRAND), 0);
-                plain(&mut out, summary, DIM, w, 1);
-                if !pinned.is_empty() {
+                let mut title = format!("Compaction · summarized through #{}", covered_through.0);
+                if detail != Detail::Expanded {
+                    title.push_str(" (Ctrl+O for summary)");
+                }
+                out.push(Row::plain(title, BRAND).clipped(w), 0);
+                if detail == Detail::Expanded {
+                    prose(&mut out, summary, w, 1);
+                }
+                if detail == Detail::Expanded && !pinned.is_empty() {
                     plain(
                         &mut out,
                         &format!("Pinned\n{}", pinned.join("\n")),
@@ -337,6 +349,32 @@ mod tests {
         super::{ToolDisplay, Viewport},
         *,
     };
+
+    #[test]
+    fn compaction_discloses_markdown_and_pins_only_in_history() {
+        let item = Item {
+            id: ItemId {
+                seq: Seq(8),
+                sub: 0,
+            },
+            kind: ItemKind::Compaction {
+                covered_through: Seq(7),
+                summary: "**Summary** of changes".into(),
+                pinned: vec!["keep".into()],
+            },
+        };
+        let inline = Layout::new(&item, 80, Detail::Inline(true), false, false, None);
+        assert_eq!(inline.rows.len(), 1);
+        assert_eq!(
+            inline.rows[0].text(),
+            "Compaction · summarized through #7 (Ctrl+O for summary)"
+        );
+        let history = Layout::new(&item, 13, Detail::Expanded, false, false, None);
+        assert_eq!(
+            history.rows[1..].iter().map(Row::text).collect::<Vec<_>>(),
+            ["Summary of", "changes", "Pinned", "keep"]
+        );
+    }
 
     #[test]
     fn cached_groups_keep_thinking_visibility_and_tool_neighbors() {

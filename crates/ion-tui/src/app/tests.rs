@@ -548,7 +548,7 @@ fn working_ruler_leaves_tool_arguments_to_the_transcript() {
 }
 
 #[test]
-fn history_finds_a_wrapped_running_tool_and_follows_when_it_finishes() {
+fn history_finds_a_clipped_running_tool_and_follows_when_it_finishes() {
     use crate::{Mode, Paint, view::Anchor};
 
     let mut app = TuiApp::new(24, 12);

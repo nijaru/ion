@@ -5,6 +5,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::{
     Span, Style,
     display::{glyph, spans, width},
+    screen::Continuation,
 };
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -12,6 +13,7 @@ pub(crate) struct Row {
     pub spans: Vec<Span>,
     prefix: usize,
     pub wrap: Wrap,
+    pub continuation: Continuation,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -30,8 +32,7 @@ impl Row {
     pub fn plain(s: impl Into<String>, style: Style) -> Self {
         Self {
             spans: vec![Span::new(s, style)],
-            prefix: 0,
-            wrap: Wrap::Break,
+            ..Self::default()
         }
     }
 
@@ -125,7 +126,8 @@ impl Rows {
     ) {
         let w = w.max(1);
         let text: String = runs.iter().map(|s| s.text.as_str()).collect();
-        let margin = width(&prefix.text(), w).max(width(&next.text(), w));
+        let indent = width(&next.text(), w);
+        let margin = width(&prefix.text(), w).max(indent);
         let inner = if margin < usize::from(w) {
             w - margin as u16
         } else {
@@ -136,7 +138,7 @@ impl Rows {
         let mut hard = spans(&text, inner);
         let mut soft = flow(&text, inner);
         let ranges = std::iter::from_fn(|| if prose { soft.next() } else { hard.next() });
-        let mut end = None;
+        let mut prev: Option<Range<usize>> = None;
         for (j, r) in ranges.enumerate() {
             // A trailing newline leaves an empty row at the end of the last span.
             while i + 1 < runs.len() && start + runs[i].text.len() <= r.start {
@@ -152,9 +154,16 @@ impl Rows {
                 next.clone()
             };
             row.prefix = row.spans.iter().map(|s| s.text.len()).sum();
-            if let Some(end) = end
-                && !text[end..r.start].contains('\n')
+            if inner != w && (j != 0 || prefix == next) {
+                row.continuation.indent = indent as u16;
+            }
+            if let Some(last) = prev
+                && !text[last.end..r.start].contains('\n')
             {
+                let end = last.end;
+                // Restore spaces lost to reflow or indistinguishable from frame padding.
+                let trailing = text[last].bytes().rev().take_while(|&b| b == b' ').count();
+                row.continuation.gap = Some(r.start - end + trailing);
                 row.wrap = if end == r.start
                     && !text[..end].ends_with(char::is_whitespace)
                     && !text[r.clone()].starts_with(char::is_whitespace)
@@ -164,7 +173,7 @@ impl Rows {
                     Wrap::Space
                 };
             }
-            end = Some(r.end);
+            prev = Some(r.clone());
             let mut col = 0;
             for (off, g) in text[r.clone()].grapheme_indices(true) {
                 let off = off + r.start;

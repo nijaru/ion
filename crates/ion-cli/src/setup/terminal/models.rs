@@ -125,7 +125,14 @@ pub(super) fn cycle_order(
             let qualified = p
                 .split_once('/')
                 .is_some_and(|(provider, _)| known_provider(provider, &rows));
-            (p, qualified)
+            let collision = qualified
+                && !p.contains('*')
+                && rows
+                    .iter()
+                    .filter(|r| r.id.eq_ignore_ascii_case(&p))
+                    .nth(1)
+                    .is_some();
+            (p, qualified, collision)
         })
         .collect();
     let mut groups = vec![Vec::new(); patterns.len()];
@@ -134,7 +141,10 @@ pub(super) fn cycle_order(
         let id = row.id.to_ascii_lowercase();
         let model = id.split_once('/').map_or(id.as_str(), |(_, m)| m);
         let mut first = None;
-        for (i, (p, qualified)) in matchers.iter().enumerate() {
+        for (i, (p, qualified, collision)) in matchers.iter().enumerate() {
+            if *collision && row.id != patterns[i].trim() {
+                continue;
+            }
             if matches_pattern(p, &id) || (!qualified && matches_pattern(p, model)) {
                 matched[i] = true;
                 first.get_or_insert(i);
@@ -156,7 +166,7 @@ pub(super) fn cycle_order(
     groups.into_iter().flatten().collect()
 }
 
-// Model IDs are matched case-insensitively, with '*' as the only wildcard.
+// '*' is the only wildcard.
 fn matches_pattern(pattern: &str, id: &str) -> bool {
     let Some((first, rest)) = pattern.split_once('*') else {
         return id == pattern;

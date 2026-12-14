@@ -57,6 +57,7 @@ impl TuiApp {
                 frame.put_spans(0, layout.live.start, &Footer::header().spans, w);
             }
             for (y, row) in layout.live.clone().zip(rows) {
+                frame.continuations[usize::from(y)] = row.continuation;
                 frame.put_spans(0, y, &row.spans, w);
             }
             if let Some(drag) = &self.drag {

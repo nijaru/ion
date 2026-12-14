@@ -270,6 +270,27 @@ async fn bare_model_stays_ambiguous_without_catalog_credentials() {
 }
 
 #[tokio::test]
+async fn scoped_models_disable_only_the_selected_case_variant() {
+    let cli = Cli::new();
+    let home = save(
+        &cli,
+        ["foo", "Foo"].map(|m| route(m, "127.0.0.1:1")).to_vec(),
+    );
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    tty.send("/scoped-models\r").await;
+    tty.until("2. local/foo").await;
+    tty.send(" \x13").await;
+    tty.until("saved to config.json").await;
+    assert_eq!(home.load().unwrap().enabled_models, ["local/foo"]);
+    tty.send("\x10").await;
+    // The status diff reuses cells from the save confirmation.
+    tty.until("other model").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn qualified_model_preserves_case_when_folded_ids_collide() {
     let cli = Cli::new();
     let home = save(

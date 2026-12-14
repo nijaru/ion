@@ -71,6 +71,53 @@ fn transcript_drag_highlights_and_copies_whole_glyphs_on_release() {
 }
 
 #[test]
+fn transcript_drag_across_one_wide_glyph_is_not_a_click() {
+    use crate::Pointer::*;
+    let (_dir, _, records) = text_session(&["界".into()]);
+    let mut app = TuiApp::new(80, 16);
+    for rec in records {
+        app.notice(Notice::Committed(rec)).unwrap();
+    }
+    app.set_mode(Mode::Viewer);
+    let layout = app.dock_layout();
+    let frame = app.frame(&layout);
+    let i = frame.cells().iter().position(|c| c.ch == '界').unwrap();
+    let (x, y) = ((i % 80) as u16, (i / 80) as u16);
+    for (a, b) in [(x, x + 1), (x + 1, x)] {
+        pointer(&mut app, Down, a, y);
+        pointer(&mut app, Drag, b, y);
+        assert!(
+            app.frame(&layout).cells()[i..i + 2]
+                .iter()
+                .all(|c| c.style.reverse)
+        );
+        pointer(&mut app, Up, b, y);
+        assert_eq!(app.copy.take().as_deref(), Some("界"));
+    }
+}
+
+#[test]
+fn transcript_drag_rejoins_soft_wraps_but_keeps_hard_breaks() {
+    use crate::Pointer::*;
+    let text = "@https://example.org/abcdefghijklmnopqrstuvwxyz  next word\nlast!";
+    let (_dir, _, records) = text_session(&[text.into()]);
+    for mode in [Mode::Viewer, Mode::Fullscreen] {
+        let mut app = TuiApp::new(24, 22);
+        for rec in &records {
+            app.notice(Notice::Committed(rec.clone())).unwrap();
+        }
+        app.set_mode(mode);
+        let layout = app.dock_layout();
+        let frame = app.frame(&layout);
+        for (kind, ch) in [(Down, '@'), (Drag, '!'), (Up, '!')] {
+            let i = frame.cells().iter().position(|c| c.ch == ch).unwrap();
+            pointer(&mut app, kind, (i % 24) as u16, (i / 24) as u16);
+        }
+        assert_eq!(app.copy.as_deref(), Some(text));
+    }
+}
+
+#[test]
 fn transcript_drag_ignores_inline_header_clicks_and_resize() {
     use crate::Pointer::*;
     let mut app = TuiApp::new(80, 12);

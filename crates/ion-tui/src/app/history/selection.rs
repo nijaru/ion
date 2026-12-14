@@ -13,7 +13,10 @@ impl Drag {
     fn cell(&self, x: u16, y: u16) -> usize {
         let w = self.frame.size().0;
         let y = y.clamp(self.live.start, self.live.end - 1);
-        let mut i = usize::from(y) * usize::from(w) + usize::from(x.min(w - 1));
+        usize::from(y) * usize::from(w) + usize::from(x.min(w - 1))
+    }
+
+    fn lead(&self, mut i: usize) -> usize {
         while self.frame.cells()[i].width == 0 {
             i -= 1;
         }
@@ -28,8 +31,8 @@ impl Drag {
         if self.anchor == self.focus {
             return 0..0;
         }
-        let end = self.anchor.max(self.focus);
-        self.anchor.min(self.focus)..end + usize::from(self.frame.cells()[end].width)
+        let end = self.lead(self.anchor.max(self.focus));
+        self.lead(self.anchor.min(self.focus))..end + usize::from(self.frame.cells()[end].width)
     }
 
     fn text(&self) -> Result<String, ()> {
@@ -38,10 +41,20 @@ impl Drag {
         let mut spaces = 0;
         let range = self.range();
         let start = range.start;
+        let mut body = start;
         for i in range {
             if i % w == 0 && i != start {
-                spaces = 0;
-                text.push('\n');
+                let next = self.frame.continuations[i / w];
+                body = i + usize::from(next.indent);
+                if let Some(gap) = next.gap {
+                    spaces = gap;
+                } else {
+                    spaces = 0;
+                    text.push('\n');
+                }
+            }
+            if i < body {
+                continue;
             }
             let cell = &self.frame.cells()[i];
             if cell.width == 0 {
@@ -50,6 +63,9 @@ impl Drag {
             if cell.ch == ' ' {
                 spaces += 1;
                 continue;
+            }
+            if text.len() + spaces >= CLIPBOARD_LIMIT {
+                return Err(());
             }
             text.extend(std::iter::repeat_n(' ', spaces));
             spaces = 0;

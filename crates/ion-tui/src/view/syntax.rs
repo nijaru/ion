@@ -127,7 +127,9 @@ impl Syntax {
         offsets: &mut Vec<Range<usize>>,
     ) {
         if line.len() > LINE {
-            self.block = false;
+            if self.block && line.contains("*/") {
+                self.block = false;
+            }
             spans.push(Span::new(line, Style::default()));
             offsets.push(at);
             return;
@@ -264,6 +266,22 @@ end */ let n: u32 = 42;
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn oversized_line_preserves_an_open_comment() {
+        let code = format!(
+            "```rust\n/*\n{}\nlet x\n*/\nlet y\n```",
+            "x".repeat(LINE + 1)
+        );
+        let rows = render(&code, 80);
+        let spans: Vec<_> = rows.rows.iter().flat_map(|r| &r.spans).collect();
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.text.contains("let x") && s.style == THINK)
+        );
+        assert!(spans.iter().any(|s| s.text == "let" && s.style != THINK));
     }
 
     #[test]

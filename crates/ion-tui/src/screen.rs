@@ -108,6 +108,12 @@ impl Default for Cell {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct Continuation {
+    pub indent: u16,
+    pub gap: Option<usize>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Frame {
     w: u16,
@@ -116,6 +122,7 @@ pub struct Frame {
     extra: std::collections::HashMap<usize, String>,
     cursor: Option<(u16, u16)>,
     pub(crate) picker: Option<u64>,
+    pub(crate) continuations: Vec<Continuation>,
 }
 
 impl Frame {
@@ -128,6 +135,7 @@ impl Frame {
             extra: Default::default(),
             cursor: None,
             picker: None,
+            continuations: vec![Continuation::default(); usize::from(h)],
         }
     }
 
@@ -142,7 +150,9 @@ impl Frame {
     pub(crate) fn same_rows(&self, other: &Self, rows: std::ops::Range<u16>) -> bool {
         let w = usize::from(self.w);
         let r = usize::from(rows.start) * w..usize::from(rows.end) * w;
+        let lines = usize::from(rows.start)..usize::from(rows.end);
         self.size() == other.size()
+            && self.continuations[lines.clone()] == other.continuations[lines]
             && self.cells[r.clone()] == other.cells[r.clone()]
             && self
                 .extra
@@ -176,6 +186,9 @@ impl Frame {
 
     pub fn reset(&mut self, w: u16, h: u16) {
         (self.w, self.h) = geometry(w, h);
+        self.continuations.clear();
+        self.continuations
+            .resize(usize::from(self.h), Continuation::default());
         self.cells.clear();
         self.cells
             .resize(usize::from(self.w) * usize::from(self.h), Cell::default());
@@ -185,6 +198,7 @@ impl Frame {
     }
 
     pub fn clear(&mut self) {
+        self.continuations.fill(Continuation::default());
         self.cells.fill(Cell::default());
         self.extra.clear();
         self.cursor = None;

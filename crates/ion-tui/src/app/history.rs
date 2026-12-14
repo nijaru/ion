@@ -296,7 +296,7 @@ impl TuiApp {
         }
         let next = &mut search.next;
         let scan = reset || *next < items.len();
-        let live = self.live_rows.slices();
+        let live = self.live_rows.search_slices();
         let lead = !live[0].is_empty();
         let scan_live = search.live_dirty
             || lead != search.live_lead

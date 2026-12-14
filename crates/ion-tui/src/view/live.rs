@@ -335,6 +335,7 @@ pub(crate) struct LiveRows {
     reason_rows: usize,
     tools: Vec<ActiveTool>,
     tool_rows: Vec<Row>,
+    tool_search: Vec<Row>,
     lead: Option<Row>,
 }
 
@@ -384,17 +385,15 @@ impl LiveRows {
         if self.tools != live.active_tools {
             self.tools.clone_from(&live.active_tools);
             self.tool_rows.clear();
+            self.tool_search.clear();
             const LIMIT: usize = 32;
             'tools: for tool in &self.tools {
                 let end = tool.label.floor_char_boundary(256);
                 let suffix = if end == tool.label.len() { "" } else { "…" };
                 let text = format!("Tool · {}{suffix}", &tool.label[..end]);
-                let mut rows = Rows::default();
-                if tool.output.is_empty() {
-                    let empty = Row::default();
-                    rows.literal(&text, DIM, &empty, &empty, w, 0);
-                } else {
-                    rows.rows.push(Row::plain(text, DIM).clipped(w));
+                let label = Row::plain(text, DIM);
+                let mut rows = vec![(label.clipped(w), label)];
+                if !tool.output.is_empty() {
                     let mut recent: Vec<_> = tool
                         .output
                         .trim_end_matches('\n')
@@ -402,18 +401,19 @@ impl LiveRows {
                         .take(3)
                         .collect();
                     recent.reverse();
-                    rows.rows.extend(
-                        recent
-                            .into_iter()
-                            .map(|line| Row::plain(format!("  │ {line}"), DIM).clipped(w)),
-                    );
+                    rows.extend(recent.into_iter().map(|line| {
+                        let row = Row::plain(format!("  │ {line}"), DIM).clipped(w);
+                        (row.clone(), row)
+                    }));
                 }
-                for row in rows.rows {
+                for (row, search) in rows {
                     if self.tool_rows.len() == LIMIT {
                         self.tool_rows.push(Row::plain("…", DIM));
+                        self.tool_search.push(Row::plain("…", DIM));
                         break 'tools;
                     }
                     self.tool_rows.push(row);
+                    self.tool_search.push(search);
                 }
             }
             changed = true;
@@ -465,6 +465,13 @@ impl LiveRows {
         (start..start + tools.len()).contains(&row)
     }
 
+    pub fn search_slices(&self) -> [&[Row]; 5] {
+        // A match in the clipped part of a label still anchors its single visible row.
+        let mut rows = self.slices();
+        rows[4] = &self.tool_search;
+        rows
+    }
+
     pub fn slices(&self) -> [&[Row]; 5] {
         [
             self.lead.as_slice(),
@@ -479,6 +486,20 @@ impl LiveRows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_tool_label_clips_to_one_row() {
+        let live = LiveTail {
+            active_tools: vec![ion_core::ActiveTool::new(
+                "bash: git commit -m long-message",
+            )],
+            ..LiveTail::default()
+        };
+        let mut rows = LiveRows::default();
+        rows.update(&live, 17, false, false);
+        assert_eq!(rows.tool_rows.len(), 1);
+        assert_eq!(rows.tool_rows[0].text(), "Tool · bash: git…");
+    }
 
     #[test]
     fn append_wrap_matches_one_shot_across_resize_close_and_reset() {
