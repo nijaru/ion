@@ -57,7 +57,8 @@ fn live_scroll_anchor_survives_commit_and_ctrl_end_resumes_following() {
             tail: LiveTail {
                 reasoning: reasoning.into(),
                 ..tail(&text)
-            },
+            }
+            .into(),
         })
         .unwrap();
         app.update_live(Paint::Stream);
@@ -156,7 +157,7 @@ fn an_aborted_stream_keeps_a_committed_anchor() {
     app.notice(Notice::Live {
         rev: Seq(1),
         turn: Some(turn),
-        tail: tail(&"row\n".repeat(20)),
+        tail: tail(&"row\n".repeat(20)).into(),
     })
     .unwrap();
     app.update_live(crate::Paint::Stream);

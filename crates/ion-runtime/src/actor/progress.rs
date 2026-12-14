@@ -60,8 +60,11 @@ impl Updates {
                     if change.is_err() { return job.await; }
                 }
             }
-            let tail = self.rx.borrow_and_update().clone();
-            if self.port.try_live(self.turn, tail).is_err() {
+            if self
+                .port
+                .try_live(self.turn, &self.rx.borrow_and_update())
+                .is_err()
+            {
                 return job.await;
             }
             self.next = Instant::now() + Duration::from_millis(100);

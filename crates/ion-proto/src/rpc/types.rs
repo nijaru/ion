@@ -180,7 +180,7 @@ pub enum Notification {
         rev: Seq,
         turn: Option<TurnId>,
         #[serde(with = "live")]
-        live: LiveTail,
+        live: std::sync::Arc<LiveTail>,
     },
     Compacting {
         active: bool,
@@ -273,7 +273,9 @@ mod live {
         .serialize(ser)
     }
 
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(de: D) -> Result<LiveTail, D::Error> {
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        de: D,
+    ) -> Result<std::sync::Arc<LiveTail>, D::Error> {
         let Tail {
             text,
             reasoning,
@@ -283,6 +285,7 @@ mod live {
             text,
             reasoning,
             active_tools: active_tools.into_iter().map(ActiveTool::new).collect(),
-        })
+        }
+        .into())
     }
 }

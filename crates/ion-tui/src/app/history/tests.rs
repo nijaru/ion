@@ -359,7 +359,8 @@ fn live_search_deltas_keep_committed_matches_and_update_live_highlights() {
             tail: LiveTail {
                 text: text.into(),
                 ..LiveTail::default()
-            },
+            }
+            .into(),
         })
         .unwrap();
         app.update_live(crate::Paint::Stream);
@@ -457,7 +458,8 @@ fn search_does_not_cross_paragraphs_hard_breaks_or_live_parts() {
             reasoning: "delta".into(),
             text: "epsilon".into(),
             ..Default::default()
-        },
+        }
+        .into(),
     })
     .unwrap();
     app.update_live(crate::Paint::Stream);
@@ -720,7 +722,8 @@ fn live_hit_counts_once_and_stays_selected_when_its_item_commits() {
         tail: LiveTail {
             text: "streaming needle here".into(),
             ..LiveTail::default()
-        },
+        }
+        .into(),
     })
     .unwrap();
     app.update_live(crate::Paint::Stream);
@@ -854,7 +857,8 @@ fn streaming_matches_append_without_moving_the_selection() {
             tail: LiveTail {
                 text,
                 ..LiveTail::default()
-            },
+            }
+            .into(),
         })
         .unwrap();
         app.update_live(crate::Paint::Stream);

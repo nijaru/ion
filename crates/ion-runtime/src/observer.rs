@@ -1,4 +1,5 @@
 use ion_core::{LiveTail, Record, Seq, TurnId, TurnOutcome};
+use std::sync::Arc;
 use tokio::sync::broadcast::{Receiver, error::RecvError};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -7,7 +8,7 @@ pub enum Notice {
     Live {
         rev: Seq,
         turn: Option<TurnId>,
-        tail: LiveTail,
+        tail: Arc<LiveTail>,
     },
     Compacting(bool),
     ContextTokens(u64),

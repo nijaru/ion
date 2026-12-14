@@ -2,6 +2,7 @@ use std::{
     borrow::Cow,
     io::{Read, Seek},
     path::PathBuf,
+    sync::Arc,
     thread,
 };
 
@@ -67,7 +68,7 @@ pub(super) struct Owner {
     notices: broadcast::Sender<Notice>,
     rev: Seq,
     turn: Option<TurnId>,
-    live: LiveTail,
+    live: Arc<LiveTail>,
 }
 
 pub(super) struct Opened {
@@ -157,20 +158,21 @@ impl Port {
         .await
     }
 
-    /// Fire-and-forget live publish for streaming tails: dropping on a
-    /// full channel is fine (the next publish supersedes), and commits
-    /// on the store thread are never queued behind ephemera.
-    pub(super) fn try_live(&self, turn: TurnId, tail: LiveTail) -> Result<(), RuntimeError> {
+    /// Reserve before copying a snapshot; a full queue can skip this update.
+    pub(super) fn try_live(&self, turn: TurnId, tail: &LiveTail) -> Result<(), RuntimeError> {
         let tx = self.retain().ok_or(RuntimeError::Closed)?;
-        let job: Job = Box::new(move |s| {
+        let permit = match tx.try_reserve() {
+            Ok(permit) => permit,
+            Err(mpsc::error::TrySendError::Full(_)) => return Ok(()),
+            Err(mpsc::error::TrySendError::Closed(_)) => return Err(RuntimeError::Closed),
+        };
+        let tail = tail.clone();
+        permit.send(Box::new(move |s| {
             if s.turn == Some(turn) {
                 s.set_live(tail);
             }
-        });
-        match tx.try_send(job) {
-            Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => Ok(()),
-            Err(mpsc::error::TrySendError::Closed(_)) => Err(RuntimeError::Closed),
-        }
+        }));
+        Ok(())
     }
 
     pub(super) fn retain(&self) -> Option<Lease> {
@@ -235,7 +237,7 @@ impl Owner {
                 notices,
                 rev: head.rev,
                 turn: head.active.as_ref().map(|a| a.turn),
-                live: LiveTail::default(),
+                live: Arc::default(),
             },
             Opened {
                 id: head.session,
@@ -286,11 +288,11 @@ impl Owner {
                     }
                     Entry::TurnEnded { .. } => {
                         self.turn = None;
-                        self.live = LiveTail::default();
+                        self.live = Arc::default();
                     }
                     Entry::TurnResumed { .. }
                     | Entry::AssistantCommitted { .. }
-                    | Entry::ModelAborted { .. } => self.live = LiveTail::default(),
+                    | Entry::ModelAborted { .. } => self.live = Arc::default(),
                     _ => {}
                 }
                 rec.redact();
@@ -303,7 +305,7 @@ impl Owner {
     }
 
     pub(super) fn set_live(&mut self, tail: LiveTail) {
-        self.live = tail;
+        self.live = Arc::new(tail);
         if self.notices.receiver_count() != 0 {
             let _ = self.notices.send(Notice::Live {
                 rev: self.rev,

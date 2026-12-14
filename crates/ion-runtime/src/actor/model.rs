@@ -143,7 +143,7 @@ async fn stream(
                 ev = events.next() => ev,
             };
             let Some(ev) = ev else { break };
-            match ev? {
+            dirty |= match ev? {
                 StreamEvent::Done(mut resp) => {
                     resp.bind_replay(&source);
                     return Ok(resp);
@@ -155,15 +155,15 @@ async fn stream(
                     id,
                     name: Some(name),
                     ..
-                } => {
-                    if tools.len() < 256 && name.len() <= 256 && id.len() <= 256 && tools.insert(id)
-                    {
-                        live.active_tools.push(ion_core::ActiveTool::new(name));
+                } if tools.len() < 256 && name.len() <= 256 && id.len() <= 256 => {
+                    if !tools.insert(id) {
+                        continue;
                     }
+                    live.active_tools.push(ion_core::ActiveTool::new(name));
+                    true
                 }
                 StreamEvent::ToolCallDelta { .. } => continue,
-            }
-            dirty = true;
+            };
         }
         Err(WireError::TruncatedStream(
             "model stream ended without Done".into(),
@@ -174,7 +174,7 @@ async fn stream(
 
 fn publish(sink: Option<(&Port, TurnId)>, live: &LiveTail) -> Result<(), WireError> {
     if let Some((port, turn)) = sink {
-        port.try_live(turn, live.clone())
+        port.try_live(turn, live)
             .map_err(|err| WireError::Transport(err.to_string()))?;
     }
     Ok(())
@@ -256,7 +256,8 @@ async fn cancelled<T>(
     }
 }
 
-fn append(out: &mut String, text: &str) {
+fn append(out: &mut String, text: &str) -> bool {
     let n = text.floor_char_boundary(CAP.saturating_sub(out.len()));
     out.push_str(&text[..n]);
+    n != 0
 }

@@ -37,14 +37,22 @@ async fn dropped_stream_retries_without_committing_or_repeating_live_text() {
     let mut observer = s.observe();
     let turn = s.submit(input("prompt")).await.unwrap().turn();
     tokio::time::timeout(Duration::from_secs(2), async {
-        while !matches!(observer.recv().await, Some(Notice::Live { tail, .. }) if tail.text == "discarded")
-        {
-        }
+        let snapshot = loop {
+            if let Some(Notice::Live { tail, .. }) = observer.recv().await {
+                break tail;
+            }
+        };
+        assert_eq!(snapshot.text, "discarded");
+        assert!(Arc::ptr_eq(
+            &snapshot,
+            &s.status_detail().await.unwrap().live
+        ));
         tx.send(()).unwrap();
         assert!(matches!(
             observer.recv().await,
-            Some(Notice::Live { tail, .. }) if tail == LiveTail::default()
+            Some(Notice::Live { tail, .. }) if *tail == LiveTail::default()
         ));
+        assert_eq!(snapshot.text, "discarded");
     })
     .await
     .unwrap();
@@ -89,7 +97,7 @@ async fn interrupt_cancels_retry_after_sleep() {
     let mut observer = s.observe();
     let turn = s.submit(input("prompt")).await.unwrap().turn();
     tokio::time::timeout(Duration::from_secs(2), async {
-        while !matches!(observer.recv().await, Some(Notice::Live { tail, .. }) if tail == LiveTail::default()) {}
+        while !matches!(observer.recv().await, Some(Notice::Live { tail, .. }) if *tail == LiveTail::default()) {}
         s.interrupt().await.unwrap();
     }).await.unwrap();
     assert_eq!(s.wait(turn).await.unwrap().outcome, TurnOutcome::Stopped);

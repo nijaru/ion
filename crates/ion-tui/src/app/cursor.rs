@@ -15,7 +15,12 @@ impl Cursor {
 }
 
 impl super::TuiApp {
-    pub(super) fn live(&mut self, turn: TurnId, rev: Seq, live: LiveTail) {
+    pub(super) fn live(
+        &mut self,
+        turn: TurnId,
+        rev: Seq,
+        live: impl Into<std::sync::Arc<LiveTail>>,
+    ) {
         let stamp = (turn, rev);
         if self.active != Some(turn)
             || rev < self.transcript.rev()
@@ -23,6 +28,7 @@ impl super::TuiApp {
         {
             return;
         }
+        let live = live.into();
         let old = self.transcript.live();
         self.live_append &= self.live_stamp == Some(stamp)
             && live.text.starts_with(&old.text)

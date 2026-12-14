@@ -42,7 +42,8 @@ fn live(text: impl Into<String>) -> Notice {
         tail: LiveTail {
             text: text.into(),
             ..LiveTail::default()
-        },
+        }
+        .into(),
     }
 }
 

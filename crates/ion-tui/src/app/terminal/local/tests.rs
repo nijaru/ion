@@ -237,7 +237,8 @@ async fn lag_replays_commits_and_restores_stalled_live_text() {
             tail: LiveTail {
                 text: "stale".into(),
                 ..LiveTail::default()
-            },
+            }
+            .into(),
         })
         .unwrap();
     }

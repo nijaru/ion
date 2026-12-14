@@ -1,5 +1,6 @@
 use ion_wire::{ImageData, Message};
 use serde_json::Value;
+use std::sync::Arc;
 
 use crate::{ArtifactRef, Entry, OperatorCall, Record, Seq, ToolStatus};
 
@@ -140,7 +141,7 @@ impl ActiveTool {
 pub struct Transcript {
     items: Vec<Item>,
     reply: Option<usize>,
-    live: LiveTail,
+    live: Arc<LiveTail>,
     rev: Seq,
 }
 
@@ -169,8 +170,8 @@ impl Transcript {
         self.rev
     }
 
-    pub fn set_live(&mut self, live: LiveTail) {
-        self.live = live;
+    pub fn set_live(&mut self, live: impl Into<Arc<LiveTail>>) {
+        self.live = live.into();
     }
 
     pub fn apply(&mut self, rec: &Record) -> bool {
@@ -190,7 +191,7 @@ impl Transcript {
             Entry::OperatorStarted { call, .. } => Some(ItemKind::Operator(operator_label(call))),
             Entry::SteerAdmitted { input, .. } => Some(ItemKind::Steer(input.clone())),
             Entry::AssistantCommitted { msg, stop, .. } => {
-                self.live = LiveTail::default();
+                self.live = Arc::default();
                 // An empty final reply supersedes the previous answer; a tool-only step does not.
                 if *stop == ion_wire::StopReason::EndTurn
                     || msg
@@ -245,7 +246,7 @@ impl Transcript {
             }),
             Entry::TurnStopRequested { .. } => None,
             Entry::TurnEnded { outcome, .. } => {
-                self.live = LiveTail::default();
+                self.live = Arc::default();
                 match outcome {
                     crate::TurnOutcome::Completed => None,
                     crate::TurnOutcome::Stopped => Some(ItemKind::Notice("Turn stopped".into())),
@@ -256,7 +257,7 @@ impl Transcript {
                 }
             }
             Entry::TurnResumed { .. } => {
-                self.live = LiveTail::default();
+                self.live = Arc::default();
                 None
             }
             Entry::ToolIntent { .. }

@@ -1,11 +1,11 @@
 use ion_core::{KeyReceipt, LiveTail, RecoveryProof, Seq, SessionId, TurnId, TurnOutcome};
 use ion_wire::{Effort, ModelRef, Usage};
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionStatus {
     pub rev: Seq,
     pub compacting: bool,
-    pub live: LiveTail,
+    pub live: Arc<LiveTail>,
     pub model: Option<ModelRef>,
     pub effort: Option<Effort>,
     pub name: Option<String>,
@@ -25,7 +25,7 @@ impl SessionStatus {
         head: ion_core::JournalHead,
         working: bool,
         compacting: bool,
-        live: LiveTail,
+        live: Arc<LiveTail>,
     ) -> Self {
         Self {
             rev: head.rev,
