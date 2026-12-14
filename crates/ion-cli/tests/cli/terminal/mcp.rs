@@ -48,7 +48,7 @@ async fn reload_reaps_started_mcp_server_and_replaces_catalog() {
     let cli = Cli::new();
     let home = save(&cli, vec![route("a", sock.local_addr().unwrap())]);
     configure(&cli, &home);
-    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    let mut tty = Pty::open(&mut cli.cmd(["--session", "reload.db"]));
     tty.ready().await;
     tty.send("activate fixture\r").await;
     activate(&sock).await;
@@ -58,6 +58,9 @@ async fn reload_reaps_started_mcp_server_and_replaces_catalog() {
     nix::sys::signal::kill(pid, None).unwrap();
     say(&mut conn, "fixture ready").await;
     tty.until("fixture ready").await;
+    // Streamed text can appear before the turn settles and /reload becomes available.
+    let history = ion_core::SqliteHistory::open(cli.path().join("reload.db")).unwrap();
+    settled(&history).await;
     fs::remove_file(home.path().join("mcp.json")).unwrap();
     tty.send("/reload\r").await;
     tty.until("Reloaded configuration and resources").await;
@@ -71,6 +74,7 @@ async fn reload_reaps_started_mcp_server_and_replaces_catalog() {
     assert!(!req["tools"].to_string().contains("mcp_"));
     say(&mut conn, "catalog checked").await;
     tty.until("catalog checked").await;
+    settled(&history).await;
     tty.send("/quit\r").await;
     tty.done().await;
 }
