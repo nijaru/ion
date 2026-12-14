@@ -77,6 +77,118 @@ async fn controls_require_explicit_values_and_reject_invalid_updates() {
 }
 
 #[tokio::test]
+async fn status_does_not_mix_pipelined_settings_and_name() {
+    let dir = Dir::new();
+    let rt = Runtime::builder(ScriptedProvider::new([]), model())
+        .build()
+        .unwrap();
+    let session = rt.open_or_create(dir.0.join("journal.db")).await.unwrap();
+    let (mut client, task) = rpc(session, 4096);
+    for req in [
+        json!({"id":"before","cmd":"status"}),
+        json!({"id":"e","cmd":"set_thinking","effort":"high"}),
+        json!({"id":"n","cmd":"set_name","name":"new"}),
+        json!({"id":"after","cmd":"status"}),
+    ] {
+        client.send(req).await;
+    }
+    let before = client.reply("before").await;
+    let after = client.reply("after").await;
+    assert_eq!(
+        (&before["effort"], &before["name"]),
+        (&Value::Null, &Value::Null)
+    );
+    assert_eq!(after["effort"], "high");
+    assert_eq!(after["name"], "new");
+    client.eof().await;
+    joined(task).await;
+}
+
+#[tokio::test]
+async fn interrupt_cancels_the_whole_follow_up_queue() {
+    let (provider, start, _go) = gated(vec![say("one")]);
+    let rt = Runtime::builder(provider, model()).build().unwrap();
+    let (mut client, task) = rpc(rt.open_memory().await.unwrap(), 4096);
+    client
+        .send(json!({"id":"a","cmd":"submit","text":"a"}))
+        .await;
+    started(&start).await;
+    for id in ["b", "c"] {
+        client
+            .send(json!({"id":id,"cmd":"follow_up","text":id}))
+            .await;
+    }
+    client.send(json!({"id":"s","cmd":"status"})).await;
+    assert_eq!(client.reply("s").await["active_turn"], 1);
+    client.send(json!({"id":"stop","cmd":"interrupt"})).await;
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        let (msg, _) = client.find(|m| m["id"].is_string()).await;
+        if msg["id"] == "stop" {
+            assert_eq!(msg["type"], "interrupted");
+        } else {
+            assert_eq!(msg["type"], "error");
+            assert!(msg["message"].as_str().unwrap().contains("cancelled"));
+        }
+        ids.push(msg["id"].as_str().unwrap().to_owned());
+    }
+    ids.sort();
+    assert_eq!(ids, ["b", "c", "stop"]);
+    client.send(json!({"id":"s","cmd":"status"})).await;
+    assert_eq!(client.reply("s").await["active_turn"], Value::Null);
+    client.eof().await;
+    joined(task).await;
+}
+
+#[tokio::test]
+async fn keyed_retry_bypasses_a_waiting_follow_up() {
+    let (provider, start, _go) = gated(vec![say("one")]);
+    let rt = Runtime::builder(provider, model()).build().unwrap();
+    let (mut client, task) = rpc(rt.open_memory().await.unwrap(), 4096);
+    for (id, key) in [("a", "a"), ("head", "a"), ("b", "b"), ("retry", "a")] {
+        client
+            .send(json!({"id":id,"cmd":"follow_up","key":key,"text":key}))
+            .await;
+        if id == "a" {
+            started(&start).await;
+        } else if key == "a" {
+            let retry = client.reply(id).await;
+            assert_eq!(retry["turn"], 1);
+            assert_eq!(retry["existing"], true);
+        }
+    }
+    client.eof().await;
+    joined(task).await;
+}
+
+#[tokio::test]
+async fn follow_up_retries_when_submit_wins_settlement() {
+    let (provider, start, go) = gated(vec![say("one"), say("two"), say("three")]);
+    let rt = Runtime::builder(provider, model()).build().unwrap();
+    let (mut client, task) = rpc(rt.open_memory().await.unwrap(), 4096);
+    client
+        .send(json!({"id":"a","cmd":"submit","text":"a"}))
+        .await;
+    started(&start).await;
+    client
+        .send(json!({"id":"b","cmd":"follow_up","text":"b"}))
+        .await;
+    client.send(json!({"id":"s","cmd":"status"})).await;
+    assert_eq!(client.reply("s").await["active_turn"], 1);
+    go.add_permits(1);
+    client
+        .send(json!({"id":"race","cmd":"submit","text":"race"}))
+        .await;
+    let race = client.reply("race").await;
+    assert_eq!(race["turn"], 2, "{race}");
+    started(&start).await;
+    go.add_permits(1);
+    assert_eq!(client.reply("b").await["turn"], 3);
+    client.eof().await;
+    joined(task).await;
+}
+
+#[tokio::test]
 async fn follow_ups_wait_in_order_without_blocking_status() {
     let (provider, start, go) = gated(vec![say("one"), say("two"), say("three")]);
     let rt = Runtime::builder(provider, model()).build().unwrap();

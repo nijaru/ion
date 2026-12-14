@@ -118,6 +118,25 @@ impl SessionActor {
         self.install(next);
     }
 
+    async fn snapshot<T: Send + 'static>(
+        &self,
+        read: impl FnOnce(&super::store::Owner, crate::SessionStatus) -> T + Send + 'static,
+    ) -> Result<T, RuntimeError> {
+        let (working, compacting) = (self.has_active_worker(), self.work.compacting());
+        let model = self.profile.model.clone();
+        let effort = self.profile.effort;
+        // Subscribe at the same store cut so buffered snapshots cannot precede status.
+        self.store
+            .call(move |s| {
+                let mut st = s.status(working, compacting)?;
+                st.model = Some(model);
+                st.effort = effort;
+                st.name = s.name()?;
+                Ok(read(s, st))
+            })
+            .await
+    }
+
     async fn handle(&mut self, cmd: Command) -> Result<(), RuntimeError> {
         let wall_ms = self.profile.clock.now_wall();
         match cmd {
@@ -395,26 +414,8 @@ impl SessionActor {
                     self.store.call(move |s| s.set_name(name.as_deref())).await,
                 )?;
             }
-            Command::Status { tx } => {
-                let (working, compacting) = (self.has_active_worker(), self.work.compacting());
-                let out = self
-                    .store
-                    .call(move |s| s.status(working, compacting))
-                    .await;
-                reply(tx, out)?;
-            }
-            Command::Observe { tx } => {
-                let (working, compacting) = (self.has_active_worker(), self.work.compacting());
-                // Subscribe at the same store cut so buffered snapshots cannot precede status.
-                let out = self
-                    .store
-                    .call(move |s| {
-                        let status = s.status(working, compacting)?;
-                        Ok((s.observe(), status))
-                    })
-                    .await;
-                reply(tx, out)?;
-            }
+            Command::Status { tx } => reply(tx, self.snapshot(|_, st| st).await)?,
+            Command::Observe { tx } => reply(tx, self.snapshot(|s, st| (s.observe(), st)).await)?,
             Command::MemoryArtifact {
                 id,
                 offset,

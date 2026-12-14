@@ -103,6 +103,39 @@ async fn attaches_images_only_to_the_first_prompt() {
 }
 
 #[tokio::test]
+async fn rejects_combined_prompt_before_spawn() {
+    let cli = Cli::new();
+    let mut image = b"GIF89a".to_vec();
+    image.resize(2 * 1024 * 1024, 0);
+    fs::write(cli.path().join("image.gif"), image).unwrap();
+    let mut child = cli
+        .cmd([
+            "acp",
+            "connect",
+            "--image",
+            "image.gif",
+            "--",
+            "missing-peer",
+        ])
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // JSON escaping doubles the text; each block alone still fits.
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&vec![b'"'; 800 * 1024])
+        .await
+        .unwrap();
+    let out = child.wait_with_output().await.unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("frame exceeds the byte limit"), "{err}");
+}
+
+#[tokio::test]
 async fn rejects_unsupported_and_oversized_images_before_spawn() {
     let cli = Cli::new();
     let path = cli.path().join("image.png");

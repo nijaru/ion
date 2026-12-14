@@ -130,6 +130,9 @@ pub async fn run(mut args: AcpConnectArgs, cwd: Option<PathBuf>, json: bool) -> 
     if let Some(reason) = crate::ready_stop(stop.as_mut()).await {
         return reason.exit(MODE, Ok(()));
     }
+    for blocks in &prompts {
+        AcpClient::validate_prompt(args.session_id.as_deref(), blocks)?;
+    }
     let client = AcpClient::spawn(cfg)?;
     let cancel = CancellationToken::new();
     let (tx, rx) = mpsc::channel(OUTPUT_QUEUE);

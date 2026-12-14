@@ -8,13 +8,14 @@ pub use types::{
 use std::{future::pending, io};
 
 use futures_util::StreamExt;
-use ion_core::{JournalError, MachineError, RecoveryProof};
+use ion_core::{JournalError, MachineError, RecoveryProof, RequestKey, TurnOutcome};
 use ion_runtime::{Admission, CloseMode, Notice, Observer, RuntimeError, Session};
 use ion_wire::{ContentPart, Message, Role};
 use tokio::{
     io::{AsyncBufRead, AsyncWrite, BufReader},
     sync::mpsc,
 };
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     ProtoError, disconnected,
@@ -174,6 +175,7 @@ async fn commands(
     // EOF discards outstanding reply waits, not admitted work.
     let mut line = Line::default();
     let follow_ups = tokio::sync::Mutex::new(());
+    let mut cancel = CancellationToken::new();
     let mut in_flight: InFlight<'_> = futures_util::stream::FuturesUnordered::new();
     let mut pending = 0usize;
     loop {
@@ -248,19 +250,19 @@ async fn commands(
                     }
                     cmd => {
                         let tx = tx.clone();
+                        if matches!(cmd, Command::Interrupt) {
+                            cancel.cancel();
+                            cancel = CancellationToken::new();
+                        }
+                        let cancel = cancel.clone();
                         let queue = &follow_ups;
                         in_flight.push(Box::pin(async move {
-                            if matches!(cmd, Command::Interrupt) {
+                            if let Command::FollowUp { key, text, images } = cmd {
+                                follow_up(session, queue, &tx, id, key, input(text, images), cancel).await?;
+                            } else if matches!(cmd, Command::Interrupt) {
                                 let buf = dispatch(session, id, cmd).await?;
                                 tx.send(buf).await.map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
                             } else {
-                                // Keep the FIFO inside the pending byte/count budget. Only
-                                // its head may reserve a reply while waiting for settlement.
-                                let _head = if matches!(cmd, Command::FollowUp { .. }) {
-                                    Some(queue.lock().await)
-                                } else {
-                                    None
-                                };
                                 let slot = tx
                                     .reserve()
                                     .await
@@ -273,6 +275,86 @@ async fn commands(
                 }
             }
         }
+    }
+}
+
+async fn follow_up(
+    session: &Session,
+    queue: &tokio::sync::Mutex<()>,
+    tx: &mpsc::Sender<Vec<u8>>,
+    id: Option<String>,
+    key: Option<RequestKey>,
+    msg: Message,
+    cancel: CancellationToken,
+) -> Result<(), ProtoError> {
+    // A retry may bypass the FIFO only if the actor confirms a receipt.
+    let lookup = async {
+        if let Some(key) = &key {
+            let probe = CancellationToken::new();
+            probe.cancel();
+            match session
+                .submit_guarded(Some(key.clone()), msg.clone(), probe)
+                .await
+            {
+                Err(RuntimeError::AdmissionCancelled) => (),
+                out => return out,
+            }
+        }
+        pending().await
+    };
+    enum Next<'a> {
+        Head(tokio::sync::MutexGuard<'a, ()>),
+        Done(Result<Admission, RuntimeError>),
+    }
+    let next = tokio::select! {
+        biased;
+        head = queue.lock() => Next::Head(head),
+        out = lookup => Next::Done(out),
+        () = cancel.cancelled() => Next::Done(Err(RuntimeError::AdmissionCancelled)),
+    };
+    let slot = tx
+        .reserve()
+        .await
+        .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
+    let out = match next {
+        Next::Head(_head) => admit_next(session, key, msg, cancel).await,
+        Next::Done(out) => out,
+    };
+    slot.send(reply(id, out.map(admitted).map_err(Into::into))?);
+    Ok(())
+}
+
+async fn admit_next(
+    session: &Session,
+    key: Option<RequestKey>,
+    msg: Message,
+    cancel: CancellationToken,
+) -> Result<Admission, RuntimeError> {
+    loop {
+        // Once handed to the actor, await its authoritative admission result even on stop.
+        match session
+            .submit_guarded(key.clone(), msg.clone(), cancel.clone())
+            .await
+        {
+            Err(RuntimeError::Machine(MachineError::TurnActive(turn))) => {
+                let summary = tokio::select! {
+                    () = cancel.cancelled() => return Err(RuntimeError::AdmissionCancelled),
+                    out = session.wait_task(turn) => out?,
+                };
+                if summary.outcome == TurnOutcome::Stopped {
+                    return Err(RuntimeError::AdmissionCancelled);
+                }
+            }
+            out => return out,
+        }
+    }
+}
+
+fn admitted(adm: Admission) -> Response {
+    Response::Admitted {
+        turn: adm.turn(),
+        existing: matches!(adm, Admission::Existing { .. }),
+        status: receipt_status(adm),
     }
 }
 
@@ -311,7 +393,6 @@ async fn eof(reader: &mut (impl AsyncBufRead + Unpin)) -> Result<(), ProtoError>
 }
 
 async fn run(session: &Session, cmd: Command) -> Result<Response, ProtoError> {
-    let follow_up = matches!(cmd, Command::FollowUp { .. });
     let out = match cmd {
         Command::Compact { instructions } => {
             use ion_runtime::CompactOutcome as Outcome;
@@ -323,20 +404,13 @@ async fn run(session: &Session, cmd: Command) -> Result<Response, ProtoError> {
             };
             Response::Compacted { outcome }
         }
-        Command::FollowUp { key, text, images } | Command::Submit { key, text, images } => {
-            if follow_up && let Some(turn) = session.status_detail().await?.running_turn() {
-                session.wait_task(turn).await?;
-            }
+        Command::Submit { key, text, images } => {
             let msg = input(text, images);
             let adm = match key {
                 Some(key) => session.submit_keyed(key, msg).await?,
                 None => session.submit(msg).await?,
             };
-            Response::Admitted {
-                turn: adm.turn(),
-                existing: matches!(adm, Admission::Existing { .. }),
-                status: receipt_status(adm),
-            }
+            admitted(adm)
         }
         Command::Steer {
             turn,
@@ -394,22 +468,22 @@ async fn run(session: &Session, cmd: Command) -> Result<Response, ProtoError> {
             Response::NameSet
         }
         Command::Status => {
-            let settings = session.settings().await?;
-            let name = session.name().await?;
             let st = session.status_detail().await?;
             Response::Status {
-                model: settings.model,
-                effort: settings.effort,
-                name,
                 session_id: session.id().clone(),
                 rev: st.rev,
                 active_turn: st.active_turn(),
                 passive: st.passive(),
                 compacting: st.compacting,
                 generation: st.generation(),
+                model: st
+                    .model
+                    .ok_or_else(|| io::Error::other("session snapshot missing model"))?,
+                effort: st.effort,
+                name: st.name,
             }
         }
-        Command::Entries { .. } | Command::Close { .. } => {
+        Command::FollowUp { .. } | Command::Entries { .. } | Command::Close { .. } => {
             return Err(io::Error::other("request was routed to the wrong handler").into());
         }
     };

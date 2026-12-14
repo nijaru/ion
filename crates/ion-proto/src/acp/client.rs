@@ -97,6 +97,27 @@ pub struct AcpClient {
 }
 
 impl AcpClient {
+    /// New session IDs are peer-assigned; sending rechecks the actual envelope.
+    pub fn validate_prompt(
+        session_id: Option<&str>,
+        prompt: &[PromptBlock],
+    ) -> Result<(), ProtoError> {
+        let params = PromptParams {
+            session_id: session_id.unwrap_or_default(),
+            prompt,
+        };
+        encode(
+            &Request {
+                jsonrpc: "2.0",
+                id: 1,
+                method: "session/prompt",
+                params: &params,
+            },
+            MAX_LINE_BYTES,
+        )?;
+        Ok(())
+    }
+
     pub fn spawn(cfg: ClientConfig) -> Result<Self, ProtoError> {
         let (reader, writer, peer, cfg) = peer::spawn(cfg)?;
         Ok(Self::start(reader, writer, cfg, Some(peer)))

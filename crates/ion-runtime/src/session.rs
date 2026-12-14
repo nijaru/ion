@@ -75,6 +75,9 @@ pub struct SessionStatus {
     pub rev: Seq,
     pub compacting: bool,
     pub live: LiveTail,
+    pub model: Option<ModelRef>,
+    pub effort: Option<Effort>,
+    pub name: Option<String>,
     active: Option<Active>,
 }
 
@@ -97,6 +100,9 @@ impl SessionStatus {
             rev: head.rev,
             compacting,
             live,
+            model: None,
+            effort: None,
+            name: None,
             active: head.active.map(|a| Active {
                 turn: a.turn,
                 generation: a.generation,
@@ -230,6 +236,16 @@ impl Session {
         input: Message,
     ) -> Result<Admission, RuntimeError> {
         self.admit(None, Some(key), input, None).await
+    }
+
+    /// Cancellation prevents fresh admission, but never hides an existing receipt.
+    pub async fn submit_guarded(
+        &self,
+        key: Option<RequestKey>,
+        input: Message,
+        cancel: CancellationToken,
+    ) -> Result<Admission, RuntimeError> {
+        self.admit(None, key, input, Some(cancel)).await
     }
 
     /// Runs an explicitly selected tool in an idle session without starting a model turn.
