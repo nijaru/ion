@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     PermissionPolicy, SessionUpdate,
-    peer::{self, Peer, Secrets},
+    peer::{self, Peer, diagnostics::Secrets},
     wire,
 };
 use crate::{

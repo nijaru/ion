@@ -1,13 +1,12 @@
+pub(super) mod diagnostics;
+
 use std::{
-    collections::VecDeque,
     io,
     process::{ExitStatus, Stdio},
-    sync::Arc,
     time::Duration,
 };
 
 use tokio::{
-    io::AsyncReadExt,
     process::{Child, ChildStdin, ChildStdout, Command},
     task::JoinHandle,
     time::{sleep, timeout},
@@ -15,9 +14,9 @@ use tokio::{
 
 use super::{ClientConfig, TransportConfig};
 use crate::ProtoError;
+use diagnostics::{Report, Secrets, Tail, drain};
 
 pub(super) const GRACE: Duration = Duration::from_millis(250);
-const STDERR_LIMIT: usize = 16 * 1024;
 #[cfg(unix)]
 const EXIT_POLL: Duration = Duration::from_millis(10);
 
@@ -177,199 +176,6 @@ impl Peer {
 impl Drop for Peer {
     fn drop(&mut self) {
         self.stderr.abort();
-    }
-}
-
-pub(super) struct Report {
-    status: Option<ExitStatus>,
-    err: Option<io::Error>,
-    stderr: Tail,
-}
-
-impl Report {
-    pub(super) fn describe(&self, reason: &str, secrets: &Secrets) -> String {
-        let mut msg = if let Some(status) = self.status {
-            format!("{reason} ({status})")
-        } else {
-            format!("{reason} (exit status unavailable)")
-        };
-        if let Some(err) = &self.err {
-            msg.push_str(&format!("; cleanup: {err}"));
-        }
-        let bytes: Vec<_> = self.stderr.bytes.iter().copied().collect();
-        let mut bytes = bytes.as_slice();
-        if self.stderr.truncated {
-            // Drop any partial UTF-8 sequence or line fragment after ring eviction.
-            bytes = bytes
-                .iter()
-                .position(|b| *b == b'\n')
-                .map_or(&[], |i| &bytes[i + 1..]);
-        }
-        let stderr = secrets.diagnostic(&String::from_utf8_lossy(bytes), STDERR_LIMIT);
-        let stderr = stderr.trim();
-        if !stderr.is_empty() {
-            msg.push_str("; stderr: ");
-            msg.push_str(stderr);
-        }
-        msg
-    }
-
-    pub(super) fn cleanup_result(self) -> Result<(), ProtoError> {
-        self.err.map_or(Ok(()), |err| Err(err.into()))
-    }
-}
-
-#[derive(Default)]
-struct Tail {
-    bytes: VecDeque<u8>,
-    truncated: bool,
-}
-
-impl Tail {
-    fn push(&mut self, data: &[u8]) {
-        if data.is_empty() {
-            return;
-        }
-        let n = data.len();
-        if n >= STDERR_LIMIT {
-            self.truncated = true;
-            self.bytes.clear();
-            self.bytes.extend(&data[n - STDERR_LIMIT..]);
-        } else {
-            let discard = (self.bytes.len() + n).saturating_sub(STDERR_LIMIT);
-            self.truncated |= discard != 0;
-            self.bytes.drain(..discard);
-            self.bytes.extend(data);
-        }
-    }
-}
-
-async fn drain(mut stderr: tokio::process::ChildStderr, secrets: Secrets) -> Tail {
-    let mut tail = Tail::default();
-    let mut pending = Vec::new();
-    let mut buf = [0; 4096];
-    while let Ok(n @ 1..) = stderr.read(&mut buf).await {
-        pending.extend_from_slice(&buf[..n]);
-        redact_into(&mut pending, &secrets, false, &mut tail);
-    }
-    redact_into(&mut pending, &secrets, true, &mut tail);
-    tail
-}
-
-fn redact_into(pending: &mut Vec<u8>, secrets: &Secrets, eof: bool, tail: &mut Tail) {
-    let max_len = secrets.max_len();
-    if max_len == 0 {
-        tail.push(pending);
-        pending.clear();
-        return;
-    }
-    let mut pos = 0;
-    while pos < pending.len() && (eof || pending.len() - pos >= max_len) {
-        if let Some(secret) = secrets.match_bytes(&pending[pos..]) {
-            tail.push(b"[redacted]");
-            pos += secret;
-            continue;
-        }
-        let end = if eof {
-            pending.len()
-        } else {
-            pending.len() + 1 - max_len
-        };
-        let next = pending[pos + 1..end]
-            .iter()
-            .position(|&b| secrets.starts_byte(b))
-            .map_or(end, |off| pos + 1 + off);
-        tail.push(&pending[pos..next]);
-        pos = next;
-    }
-    pending.drain(..pos);
-}
-
-#[derive(Clone)]
-pub(super) struct Secrets {
-    values: Arc<Vec<String>>,
-    first: Arc<[bool; 256]>,
-}
-
-impl Default for Secrets {
-    fn default() -> Self {
-        Self {
-            values: Arc::new(Vec::new()),
-            first: Arc::new([false; 256]),
-        }
-    }
-}
-
-impl Secrets {
-    fn new(env: &[(String, String)]) -> Self {
-        let mut values: Vec<String> = env.iter().map(|(_, val)| val.clone()).collect();
-        values.extend(std::env::vars_os().filter_map(|(key, val)| {
-            let key = key.to_str()?.to_ascii_uppercase();
-            [
-                "TOKEN",
-                "SECRET",
-                "PASSWORD",
-                "PASSWD",
-                "API_KEY",
-                "CREDENTIAL",
-            ]
-            .iter()
-            .any(|s| key.contains(s))
-            .then(|| val.into_string().ok())
-            .flatten()
-        }));
-        values.retain(|v| !v.is_empty());
-        values.sort_unstable_by_key(|v| std::cmp::Reverse(v.len()));
-        values.dedup();
-        let mut first = [false; 256];
-        for v in &values {
-            first[v.as_bytes()[0] as usize] = true;
-        }
-        Self {
-            values: Arc::new(values),
-            first: Arc::new(first),
-        }
-    }
-
-    fn max_len(&self) -> usize {
-        self.values.first().map_or(0, String::len)
-    }
-
-    fn starts_byte(&self, b: u8) -> bool {
-        self.first[b as usize]
-    }
-
-    fn match_bytes(&self, bytes: &[u8]) -> Option<usize> {
-        if !self.first[*bytes.first()? as usize] {
-            return None;
-        }
-        self.values
-            .iter()
-            .find(|s| bytes.starts_with(s.as_bytes()))
-            .map(String::len)
-    }
-
-    pub(super) fn diagnostic(&self, mut text: &str, cap: usize) -> String {
-        let mut out = String::new();
-        while let Some(ch) = text.chars().next() {
-            if let Some(len) = self.match_bytes(text.as_bytes()) {
-                const MARK: &str = "[redacted]";
-                if out.len() + MARK.len() > cap {
-                    break;
-                }
-                out.push_str(MARK);
-                text = &text[len..];
-                continue;
-            }
-            if out.len() + ch.len_utf8() > cap {
-                break;
-            }
-            text = &text[ch.len_utf8()..];
-            if !ch.is_control() || matches!(ch, '\n' | '\t') {
-                out.push(ch);
-            }
-        }
-        out
     }
 }
 

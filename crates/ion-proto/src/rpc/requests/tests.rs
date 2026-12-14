@@ -2,6 +2,8 @@ use ion_core::Seq;
 use ion_runtime::{ModelId, ModelRef, ProviderId, Runtime, ScriptedProvider};
 
 use super::*;
+use crate::framing::QUEUE;
+use tokio::io::BufReader;
 
 #[tokio::test]
 async fn drain_yields_before_exhausting_ready_input() {
