@@ -448,7 +448,11 @@ async fn startup_identity_is_published_once_and_footer_owns_model_and_workspace(
     let frame = out.shadow().unwrap();
     assert_eq!(frame.cursor(), Some((2, 21)));
     let row: String = frame.cells().iter().skip(23 * 80).map(|c| c.ch).collect();
-    assert!(row.starts_with("ion-tui"), "{row}");
+    let (workspace, _) = row.split_once(" · ").expect("workspace separator");
+    assert!(
+        std::path::Path::new(workspace).ends_with("ion-tui"),
+        "{row}"
+    );
     assert!(row.ends_with("qwen4-35b-a3b · high"), "{row}");
     assert!(row.contains(" · ephemeral"));
     assert!(row.contains("0/262k · ephemeral"));
