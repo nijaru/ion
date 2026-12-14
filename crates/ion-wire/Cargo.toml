@@ -1,5 +1,7 @@
 [package]
 name = "ion-wire"
+description = "Provider-neutral messages and streaming model adapters for Ion"
+publish = false
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -28,7 +30,7 @@ bytes = { workspace = true, optional = true }
 futures-core = { workspace = true, optional = true }
 futures-util = { workspace = true, optional = true }
 httpdate = { version = "1.0.3", optional = true }
-memchr = "2.8.3"
+memchr.workspace = true
 reqwest = { workspace = true, optional = true }
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"], optional = true }
 serde.workspace = true

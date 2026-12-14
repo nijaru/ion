@@ -36,11 +36,13 @@ ion-coding = { path = "crates/ion-coding" }
 ion-proto = { path = "crates/ion-proto" }
 ion-tui = { path = "crates/ion-tui" }
 
+base64 = "0.23.1"
 bytes = "1.12.1"
 clap = { version = "4.6.7", features = ["derive"] }
 futures-core = "0.3.34"
 futures-util = "0.3.34"
 jsonschema = { version = "0.60.2", default-features = false }
+memchr = "2.8.3"
 monty = "1.7.0"
 monty-alloc = "1.7.0"
 monty-types = "1.7.0"
@@ -49,6 +51,7 @@ rusqlite = { version = "0.41.1", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.151", features = ["preserve_order"] }
 sha2 = "0.10.9"
+tempfile = "3.27.0"
 thiserror = "2.0.20"
 tokio = "1.53.3"
 tokio-util = { version = "0.7.19", features = ["rt"] }

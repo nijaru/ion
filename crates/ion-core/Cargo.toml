@@ -1,5 +1,7 @@
 [package]
 name = "ion-core"
+description = "Ion turn engine, session journals, and conversation history"
+publish = false
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -23,7 +25,7 @@ thiserror.workspace = true
 
 [dev-dependencies]
 rusqlite = { workspace = true }
-tempfile = "3.27.0"
+tempfile.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", optional = true }

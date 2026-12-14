@@ -1,249 +1,245 @@
 # Ion
 
-Ion is an unreleased v0 Rust agent engine and coding application. One sans-I/O turn engine with single-writer journals serves standalone terminal chat, headless CLI, stdio JSONL RPC / ACP, and an in-process Rust SDK.
+Ion is an unreleased v0 coding agent and embeddable Rust engine.
+The terminal UI, headless CLI, stdio JSONL RPC and ACP servers, and Rust SDK share one sans-I/O turn engine and a single writer per session journal.
 
-## Run Ion
+## Quick start
 
-Build with `cargo build --locked --bin ion`. Run `ion` in a terminal to
-sign in and pick a model, or configure a route explicitly with `ion use`.
-`ion models` lists providers, saved routes, and the built-in model catalog offline.
-The TUI picker can also discover models from configured endpoints.
-`ion config` shows saved configuration without credentials. Startup reports
-invalid routes or missing credentials directly. The CLI runs on the host
-without an OS sandbox; tool restrictions and worktrees are not sandboxes.
+Build with Rust 1.99 or later, then run `ion` in a terminal to sign in and pick a model.
 
 ```sh
+cargo build --locked --bin ion
+export PATH="$PWD/target/debug:$PATH"
 ion
+```
+
+**Ion runs tools on your host without an OS sandbox.** Tool restrictions and
+Git worktrees do not provide OS isolation.
+
+```sh
 ion "Find the tests for this module"
 ion -p "Explain this module" "Suggest a focused regression test"
 git diff | ion -p --read-only "Review this diff"
 ion -p --tools +grep,-bash --thinking high --compaction-hints "Trace the request path"
 ```
 
-With a terminal on stdout, `ion` opens the TUI and submits any initial
-prompt. Use `-p` or `--print` to print and exit. Redirecting stdout also
-selects print mode. Piped stdin is prepended to the first prompt, or used
-as the prompt on its own. In print mode, multiple positional prompts run in order in the
-same session and stop at the first unsuccessful turn. Use `--` before a
-prompt that starts with a hyphen or matches a subcommand name.
+When stdout is a terminal, Ion opens the TUI and submits any initial prompt.
+`-p` (`--print`) or redirected stdout prints the answer and exits. In print mode,
+Ion runs positional prompts in order in one session, stopping at the first
+unsuccessful turn. Piped stdin precedes the first prompt or serves as the whole
+prompt. Use `--` before a prompt that starts with a hyphen or matches a subcommand.
 
-CLI flags override saved route defaults, which take precedence over global
-settings in `$ION_HOME/config.json`. Ion then loads workspace resources
-(instructions, skills, and MCP definitions). It does not merge project-level
-settings.
+## Interactive TUI
 
-In the TUI, `Ctrl+L` opens the model picker. Press it again to sign in
-without clearing your draft. If `--model` names a route that needs credentials,
-Ion keeps your initial prompt in the editor. After signing in or switching
-models, press `Enter` to send it. Print mode stops with an error instead.
+| Key or command | Action |
+| --- | --- |
+| `Enter` | Send the draft, or steer a running turn. |
+| `Alt+Enter` | Queue a follow-up. Queued messages appear above the draft as `Steer:` or `Follow-up:`. |
+| `Esc` | Stop the current turn or shell command from the composer. |
+| `Ctrl+C` | Clear the draft. Press twice quickly to quit. |
+| `Ctrl+-` | Undo a draft edit. |
+| `Ctrl+Y`, `Alt+Y` | Restore cut text, then cycle through earlier cuts. |
+| `Ctrl+Z` | Suspend Ion in a Unix shell with job control. Run `fg` to resume. |
+| `Ctrl+L`, `/model` | Open the model picker. Press `Ctrl+L` there to sign in without losing your draft. |
+| `Ctrl+P`, `Shift+Tab` | Cycle model routes or thinking levels, respectively. |
+| `Ctrl+O` | Open History with expanded tool output. |
+| `Ctrl+X`, `/copy` | Request a clipboard copy of the latest committed assistant text via OSC 52. |
+| `/settings` | Change display options or save fullscreen and compaction hints for future launches. |
+| `/hotkeys`, `/help` | List shortcuts. |
 
-`Shift+Tab` cycles thinking levels without changing the model default.
-In `/thinking`, press `Enter` to apply a level or `Ctrl+S` to also save it
-as the default for that model.
+Inline mode preserves native shell scrollback by default. During a sharp resize,
+some terminals move the visible draft into scrollback before Ion can repaint it.
+`ion --fullscreen` keeps drafts on the alternate screen. Set `ui.fullscreen` in
+`config.json` to make that the default. `--inline` overrides it for one launch;
+`F10` switches layouts only for the running TUI.
+
+### Shell commands
+
+In an idle Unix TUI, enter `!git diff` to run a command without contacting a model.
+The next prompt can use the result. `!!git diff` excludes both command and output
+from model context. History records both forms. Neither works in read-only mode
+or with `bash` disabled. Ion shows the tail of the output while the command runs.
+
+### History, search, and copy
 
 Ion highlights fenced Markdown code blocks as replies stream and in History.
-`Ctrl+O` opens History with expanded tool output. Press `y` there to copy
-the first visible item. `Ctrl+X` requests a
-clipboard copy of the last assistant reply. `Ctrl+-` undoes a draft edit.
-`Ctrl+Y` restores cut text; `Alt+Y` cycles through earlier cuts.
+In History or fullscreen, `Ctrl+Up` and `Ctrl+Down` jump between messages without
+recalling or changing your draft. `Ctrl+Home` goes to the top; `Ctrl+End` follows new output.
 
-`Enter` steers during a turn; `Alt+Enter` queues a follow-up. Queued messages
-appear above the draft as `Steer:` or `Follow-up:` previews. `Esc` stops
-the turn from the composer. `Ctrl+C` clears the draft; press it twice
-quickly to quit. In a Unix shell with job control, `Ctrl+Z` suspends Ion
-and `fg` resumes it. Use `/settings` to change display options or set fullscreen
-and compaction hints for future launches. `/hotkeys` (or `/help`) lists shortcuts.
+- **Copy:** In History, `y` copies the first visible item. Drag to copy in History, fullscreen, or the output viewer (requires OSC 52).
+- **Page:** After a command finishes, `o` opens output for the tool at the top of History, or the latest capture if no tool is there. Use `←` and `→` to change pages and `Esc` to return to History.
+- **Find:** In all three views, `Ctrl+Shift+F` opens Find. `Enter` or `Ctrl+G` finds the next match; `Shift+Enter` or `Ctrl+Shift+G` finds the previous one. `Esc` closes Find.
+- The output viewer searches beyond the History preview and ignores ASCII case. Narrow the query if the count reaches `4096+`.
 
-Reopen by full ID or an unambiguous prefix/suffix (at least eight characters)
-with `ion --session ID`; `ion inspect ID` also works. Use `id:ID` to select
-an ID explicitly, or `./filename` to create a path that resembles an ID.
-Duplicate IDs require a journal path. Use `/name <name>` to name a saved session (`/name --clear` removes its name);
-names are searchable in `/resume`. Use `/session` to inspect session identity, state, model, and usage, and
-`/copy` to request copying the latest committed assistant text through OSC 52.
+## Models and configuration
 
-Use `/fork` to branch from an earlier user message, `/tree` to navigate
-branches, or `/clone` to duplicate the current session. `/compact` summarizes
-older context without removing it from History.
+`ion models` lists providers, saved routes, and built-in models offline. The TUI
+picker can also discover models from configured endpoints. `ion use PROVIDER MODEL`
+saves and selects a route. `ion config` shows saved settings without credentials.
 
-Before moving or copying a saved session, close all readers and writers.
-Keep the SQLite journal and its `-wal` file together if one exists: the WAL
-can contain committed changes. If you rename `a.db` to `b.db`, also rename
-`a.db-wal` to `b.db-wal`.
+CLI flags override saved route defaults, which override global settings in
+`$ION_HOME/config.json`. Ion then loads workspace instructions, skills, and MCP
+definitions. It doesn't merge project settings. While idle, `/reload` rereads
+configuration and those resources without changing the model or working directory.
 
-To switch models, type `/model provider/model` or a unique model ID from
-the current catalog. Partial, ambiguous, and unavailable names open the fuzzy
-picker instead. Search with terms like `astra openai`.
-`Ctrl+P` cycles available routes. Switching with `/model`, `Enter` in the
-picker, or `Ctrl+P` changes the session, not the default for future launches.
-Press `Ctrl+S` in the picker to switch and save a new default. Ion saves
-newly discovered routes so you can resume without rediscovering the endpoint.
-Use `--model PROVIDER/MODEL` for a one-launch override. Unqualified model IDs (including slash-bearing IDs such as `vendor/model`)
-or unique substrings also work on the CLI; an explicit known provider prefix
-takes precedence. Ambiguous names require a qualified route. Both `--model` and `/model` also
-accept `model:effort` shorthand (for example `provider/model:high`) when the
-full literal ID does not exist; literal colon-bearing IDs win first, and
-explicit `--thinking` takes precedence over the suffix.
+**Authentication.** `ion login PROVIDER` signs in or saves a key. `ion logout PROVIDER`
+removes stored credentials, not environment variables. `/login` and `/logout` also
+refresh the running TUI. Ion reports invalid routes and missing credentials at startup.
+If `--model` needs credentials, print mode fails. The TUI keeps the initial prompt
+in the editor. Sign in or switch models, then press `Enter` to send it.
 
-Saved sessions
-resolve their recorded route exactly, never by a fuzzy model search. If two local endpoints advertise the
-same provider/model ID, configure the intended endpoint with `ion use` before
-selecting it.
+### Select a model
 
-Use `/scoped-models` to choose and order routes for `Ctrl+P`. Press `Space`
-to toggle a route, `[` or `]` to move it, `Enter` to apply, or `Ctrl+S` to save.
-You can also limit cycling with `--models 'openai-codex/*,local/test'` or
-the `enabled_models` array in `$ION_HOME/config.json`. An empty array means
-all models; individual patterns cannot be blank.
-`Ctrl+P` follows pattern order. Each route appears under its first matching
-pattern, sorted by `provider/model` within that group. Cycling limits never
-restrict `/model` or the `Ctrl+L` picker.
+- **TUI:** Use `/model provider/model` or a unique catalog ID. Partial, ambiguous, or unavailable names open the fuzzy picker. Try `astra openai`.
+- **Defaults:** `/model`, `Enter` in the picker, and `Ctrl+P` switch only this session. `Ctrl+S` in the picker also saves the default. Ion saves discovered routes for reuse on resume.
+- **CLI:** `--model PROVIDER/MODEL` overrides one launch. Unique substrings and unqualified IDs (even `vendor/model`) work. Known provider prefixes take precedence. Qualify ambiguous names.
+- **Effort:** Both forms accept `model:effort` (for example, `provider/model:high`). Literal IDs containing colons win first. `--thinking` overrides the suffix.
+- **Thinking level:** `Shift+Tab` cycles levels without changing the default. In `/thinking`, `Enter` applies a level and `Ctrl+S` also saves it as that model's default.
 
-Reopening a settled session uses its last explicit model selection or model
-turn, whichever came later, resolved against today’s route configuration. `--model` overrides
-that choice, not the authority of an interrupted turn. A shell command
-doesn’t change the session’s recorded model. If a route points to a new
-endpoint, Ion keeps the public conversation and tool results but leaves
-out the previous endpoint’s private reasoning and native response metadata.
-Older records without endpoint information remain readable in History.
+`--thinking` (`--effort`) accepts `off`, `minimal`, `low`, `medium`, `high`, or
+`xhigh`, subject to model support. `off` disables reasoning where the wire format
+allows it (for example, Gemini thinking budget `0`) and omits effort elsewhere.
 
-In an idle Unix TUI, type `!git diff` and press `Enter` to run the command
-without contacting a model. The result is available to the next prompt.
-Use `!!git diff` to keep both the command and its output out of model
-context. Both forms are saved in History. `Esc` stops a running command.
-Shell commands are unavailable when `bash` is disabled or in read-only mode.
+### Model cycling
 
-`ion -c` reopens the latest session in the current folder, and `ion -r`
-opens the same picker as `/resume`. It shows the 50 most recent sessions first.
-Select **Load more sessions…** to browse older ones, or type to search by first
-prompt preview, session ID, or journal path. Searches include older sessions
-without having to load them manually. `Tab` switches between this folder and
-all folders; `Ctrl+N` filters to named sessions, `Ctrl+S` toggles recent
-activity vs. newest created order, and `Ctrl+P` shows the selected journal path. Reopening does not
-rerun any work.
+In `/scoped-models`, press `Space` to toggle a route, `[` or `]` to move it,
+`Enter` to apply, or `Ctrl+S` to save. You can also use `--models 'openai-codex/*,local/test'`
+or the `enabled_models` array in `$ION_HOME/config.json`. An empty array includes
+all models. Individual patterns cannot be blank.
 
-While a shell command runs, the TUI shows a short output tail. Once it settles, open
-History (`Ctrl+O`) and press `o` to page the captured output. This opens
-the tool at the top of the History view, or the latest captured output if
-no tool is there. In History, Fullscreen, or the output viewer,
-`Ctrl+Shift+F` opens Find. `Enter`/`Ctrl+G` moves to the next match;
-`Shift+Enter`/`Ctrl+Shift+G` moves to the previous one. `Esc` closes Find.
-In the output viewer, Find searches beyond the History preview and ignores
-ASCII case. If the count shows `4096+`, narrow the query. Drag over text in
-History, Fullscreen, or the output viewer to copy that selection (requires
-terminal OSC 52 support). Use `←`/`→` to
-change output pages and `Esc` to return to History. In History or Fullscreen,
-`Ctrl+Up` / `Ctrl+Down` jumps between conversation messages without recalling
-or changing your draft. `Ctrl+Home` goes to the top; `Ctrl+End` follows new output.
+`Ctrl+P` follows pattern order. Each route appears under its first matching pattern,
+sorted by `provider/model` within that group. `/model` and `Ctrl+L` still show all routes.
 
-Inline is the default and preserves the shell’s native scrollback. Some
-terminals can move the visible draft into scrollback during a sharp resize,
-before Ion can repaint it. Start with `ion --fullscreen` to keep drafts on
-the alternate screen instead. Set `ui.fullscreen` in `config.json` to
-make fullscreen the startup preference; `--inline` overrides it for one
-invocation. F10 changes only the running terminal layout.
+## Sessions and branching
 
-Ion builds a coding-agent system prompt with the active tools, workspace
-and agent-home instructions, and discovered skill descriptions. Skills
-come from workspace `.ion/skills` and ancestor `.agents/skills` directories
-(up to the Git root), `$ION_HOME/skills`, and the shared `~/.agents/skills`
-directory. Changing `ION_HOME` does not move the shared directory.
-Add paths with repeatable `--skill` or skip discovery with `--no-skills`.
-In the interactive composer, type `/skill:` to list skills. Tab completes a name;
-`/skill:design review the retry logic` sends the selected skill body and your task.
-An unknown name stays in the draft. Use `//skill:design` to send the literal text.
-Use `--no-instructions` to skip instruction files. `--system-prompt` and
-`--append-system-prompt` accept literal text or a regular file path.
+| Command | Action |
+| --- | --- |
+| `ion -c` | Reopen the latest saved session in this folder. |
+| `ion -r`, `/resume` | Browse or search saved sessions. |
+| `ion --session PATH` | Open or create a journal. Use `--no-session` for memory only. |
+| `ion --session ID`, `ion inspect ID` | Reopen or inspect a saved session by ID. |
+| `/session` | Show identity, recovery state, model, and usage. |
+| `/name <name>`, `/name --clear` | Name a saved session or remove its name. |
+| `/fork`, `/tree`, `/clone` | Branch from an earlier user message, navigate branches, or duplicate the current session. |
+| `/compact` | Summarize older context without removing it from History. |
+| `/recover` | Recover an interrupted turn. In print mode use `ion -p --recover-turn --session PATH`. |
 
-- `--tools` selects built-ins with a comma-separated allowlist or signed
-  deltas. The default is `read,write,edit,bash,compact`; opt into delegation with
-  `--tools +subagent` or toggle **Subagents** in `/settings` while idle.
-  Launch flags set the initial selection. The interactive toggle saves the
-  preference and overrides subagent selection for the rest of this process,
-  including after `/reload` or a session switch. Read-only and no-tools
-  sessions cannot enable delegation. With the default loadout, Ion uses
-  native tool controls where supported. The model can list, inspect, and
-  run other enabled tools through `toolbox`. On OpenAI Responses and Gemini,
-  activated MCP tools use `toolbox` even when subagents use native controls.
-  File and shell tools stay direct. Explicit
-  `--tools` and `--exclude-tools` selections keep built-ins direct.
-  `ion config` shows the saved state. The setting is stored in
-  `default_tools`, so it works with existing allowlists and deltas. Use `/reload` while idle to reload saved
-  configuration, instructions, skills, and MCP definitions without changing
-  the session's model or working directory. Saved allowlists replace the stock tools; signed
-  deltas modify them. CLI allowlists replace saved defaults and CLI deltas
-  modify them. `--exclude-tools` removes built-ins by name.
-  `--read-only` starts with `read,grep,find,ls,compact` and rejects subagents and
-  write/shell tools; it ignores saved defaults and omits MCP. Explicit
-  `--code-mode` can call only the tools available in that session.
-  `--no-tools` disables all model-callable tools, including Code Mode,
-  subagents, MCP, and the compact tool. A paused turn from an older build
-  may require `--tools -compact` or `--tools +subagent,-compact` to restore
-  its original tool authority.
-- `--thinking` (alias `--effort`) accepts `off`, `minimal`, `low`, `medium`,
-  `high`, or `xhigh`, subject to the model capabilities. `off` explicitly
-  disables reasoning where the provider wire format supports it (for example
-  Gemini thinking budget `0`) and omits reasoning effort elsewhere. `--max-steps` limits model steps per turn, `--max-output` limits
-  output tokens per request, and `--timeout SECS` requests cancellation in print mode.
-  Ion waits for work to stop and cleanup to finish, so it may exit later.
-- Automatic compaction and the agent-directed compact tool are enabled by
-  default. Context usage reminders are independently opt-in with
-  `--compaction-hints`; suppress them with `--no-compaction-hints`.
-  Use `--tools -compact` to keep automatic compaction without the tool, or
-  `--no-compaction` to disable both and suppress reminders. The latter rejects
-  `--tools +compact` and skips resolving the unused `compaction.model` in
-  `config.json`. Tune automatic compaction with `--compaction-model PROVIDER/MODEL`
-  or `--context-window TOKENS`.
-  The compact tool is called directly, not through Code Mode. SDK callers
-  explicitly include `CompactTool` in their tool catalog.
-- `--cache-retention` (or `cache_retention` in `config.json`) accepts `none`,
-  `short` (default), or `long` to control prompt-cache breakpoints and extended
-  provider TTLs where supported.
-- Use `--session PATH` to choose a journal, `--no-session` for memory
-  only, and `ion -p --recover-turn --session PATH` to recover an interrupted
-  turn.
+**Reopening doesn't rerun work.** Supply a full ID or an unambiguous prefix or
+suffix of at least eight characters. Use `id:ID` to force ID lookup or `./filename`
+to create a path that resembles an ID. Duplicate IDs require a journal path.
 
-## Authentication, worktrees and automation
+The picker shows the 50 most recent sessions first. Choose **Load more sessions…** or search all sessions by name, first prompt preview, ID, or journal path.
+`Tab` switches between this folder and all folders. `Ctrl+N` filters to named sessions.
+`Ctrl+S` sorts by recent activity or newest creation time. `Ctrl+P` shows the selected journal path.
 
-Use `ion login PROVIDER` to sign in or save a key. `ion logout PROVIDER`
-removes stored credentials, not environment variables. In the TUI use
-`/login` and `/logout` to refresh the running session as well.
+**Model on resume.** A settled session uses its last explicit selection or model
+turn, whichever came later. Shell commands don't change it. Ion resolves the route
+exactly against current settings, never by fuzzy search. If two local endpoints
+advertise the same provider/model ID, select the intended endpoint with `ion use` first.
+`--model` overrides the choice for a settled session, not an interrupted turn's authority.
 
-Start a fresh session with `ion --worktree` for a separate Git checkout.
-Ion keeps the worktree and reports its path on exit. Reopen its saved
-session without `--worktree` to use that checkout again.
+If the endpoint changes, Ion keeps the public conversation and tool results but
+omits the previous endpoint's private reasoning and native response metadata.
+History can still display older records without endpoint information.
 
-- `ion -p --json` streams JSONL. Each turn ends with a `turn_settled` event
-  containing `session_id`, the outcome, committed token usage, and `final_text`
-  (the final assistant answer, when present).
-- `ion rpc` serves JSONL over stdio. `status` returns `session_id`, `model`,
-  `effort`, and `name`; `follow_up` queues another prompt, `compact` summarizes
-  older context while idle, `set_thinking` updates session effort, and
-  `set_name` updates the session name.
-- Configure an ACP editor to launch `ion acp`. Each connection can create or
-  load up to eight distinct sessions. Open another connection for a ninth.
-  Ion rejects editor-provided MCP servers.
-- To prompt another ACP agent, run
-  `ion acp connect --prompt "Describe the project" -- PROGRAM [ARGS...]`.
-  Use repeatable `--image PATH` to attach PNG, JPEG, GIF, or WebP images to the
-  first prompt, `--auth METHOD_ID` to authenticate, and `--session-id ID` to
-  load a session if the peer supports it. `--permission` defaults to `cancel`;
-  alternatives are `reject`, `allow-once`, and `allow-always`. `--json` emits
-  `initialized`, `session`, `update`, and `done` events as JSONL.
+**Moving a journal.** Close all readers and writers before moving or copying a
+session. Keep the SQLite journal and its `-wal` file together if present: the WAL
+can hold committed changes. If you rename `a.db` to `b.db`, rename `a.db-wal` to `b.db-wal` too.
 
-To embed Ion in Rust, see the [SDK example](crates/ion-runtime/examples/embedded.rs).
-It runs with a scripted provider.
+**Worktrees.** `ion --worktree` starts a fresh session in a separate Git checkout.
+Ion keeps the checkout and reports its path on exit. Reopen the saved session
+without `--worktree` to use that checkout again.
+
+## Tools, skills, and compaction
+
+### Tool selection
+
+Ion starts with `read,write,edit,bash,compact`. Set `default_tools` in `config.json`
+or pass `--tools` with a comma-separated allowlist or signed changes (`+grep,-bash`).
+An allowlist replaces the previous selection; signed changes modify it. Ion applies
+saved settings first, then CLI options. `--exclude-tools` removes built-ins by name.
+
+| Option | Effect |
+| --- | --- |
+| `--tools +subagent` | Enable delegation. While idle, toggle **Subagents** in `/settings` to save the preference in `default_tools` (allowlist or signed changes). This overrides launch settings even after `/reload` or a session switch. Check with `ion config`. |
+| `--read-only` | Ignore saved defaults, start with `read,grep,find,ls,compact`, omit MCP, and reject delegation and write or shell tools. |
+| `--code-mode` | Enable bounded Python (Monty) with access only to tools available in this session. |
+| `--no-tools` | Disable all model-callable tools, including Code Mode, delegation, MCP, and `compact`. |
+
+A turn paused by an older build may require `--tools -compact` or `--tools +subagent,-compact` to restore its original tool permissions.
+
+By default, Ion uses native tool controls where supported. The model can list,
+inspect, and run other enabled tools through `toolbox`. On OpenAI Responses and
+Gemini, activated MCP tools use `toolbox` even when subagents use native controls.
+File and shell tools stay direct. Explicit `--tools` and `--exclude-tools` selections
+keep built-ins direct.
+
+### Instructions and skills
+
+Ion builds the system prompt from active tools, workspace and agent-home instructions,
+and skill descriptions. `--no-instructions` skips instruction files. `--system-prompt`
+and `--append-system-prompt` accept literal text or a regular file path.
+
+Ion discovers skills in workspace `.ion/skills`, ancestor `.agents/skills` directories
+up to the Git root, `$ION_HOME/skills`, and `~/.agents/skills`. Changing `ION_HOME`
+doesn't move the shared `~/.agents/skills` directory. Repeat `--skill PATH` to add
+files or directories, or use `--no-skills` to skip discovery.
+
+Type `/skill:` to list skills and press `Tab` to complete a name. `/skill:design review the retry logic`
+sends the skill body and task. Unknown names stay in the draft. `//skill:design` sends literal text.
+
+### Context and caching
+
+Automatic compaction and the `compact` tool are on by default. The model calls `compact` directly, not through Code Mode. SDK callers must add `CompactTool` to their tool catalog.
+
+- `--compaction-hints` enables optional context usage reminders; `--no-compaction-hints` suppresses them.
+- `--tools -compact` keeps automatic compaction but removes the tool.
+- `--no-compaction` disables both, suppresses reminders, rejects `--tools +compact`, and skips resolving the unused `compaction.model` in `config.json`.
+- `--compaction-model PROVIDER/MODEL` and `--context-window TOKENS` tune automatic compaction.
+- `--cache-retention` (`cache_retention` in `config.json`) controls prompt-cache breakpoints and extended provider TTLs where supported: `none`, `short` (default), or `long`.
+
+## Automation and Rust SDK
+
+`--max-steps` limits model steps per turn and `--max-output` limits output tokens per
+request. In print mode, `--timeout SECS` requests cancellation. Ion waits for work
+to stop and cleanup to finish, so it may exit later.
+
+- `ion -p --json` streams JSONL. Each turn ends with `turn_settled`: `session_id`, outcome, committed token usage, and `final_text` (the final answer, if present).
+- `ion rpc` serves JSONL over stdio. `status` returns `session_id`, `model`, `effort`, and `name`. `follow_up` queues a prompt, `compact` summarizes older context while idle, and `set_thinking` and `set_name` update session effort and name.
+- Configure an ACP editor to launch `ion acp`. Each connection can create or load up to eight distinct sessions. Open another connection for a ninth. Ion rejects editor-provided MCP servers.
+- `ion acp connect --prompt "Describe the project" -- PROGRAM [ARGS...]` prompts another ACP agent.
+  Repeat `--image PATH` to attach PNG, JPEG, GIF, or WebP images to the first prompt (2 MiB total).
+  `--auth METHOD_ID` authenticates and `--session-id ID` loads a session if supported.
+  `--permission` defaults to `cancel`; alternatives are `reject`, `allow-once`, and `allow-always`.
+  `--json` emits `initialized`, `session`, `update`, and `done` events as JSONL.
+
+The [Rust SDK example](crates/ion-runtime/examples/embedded.rs) uses a scripted provider.
+It defines `print_answer` to check the turn outcome before printing the reply.
+
+```rust
+let rt = ion_runtime::Runtime::builder(provider, model).build()?;
+let session = rt.open_memory().await?;
+let result = session.prompt("Say hello.").await;
+let report = session.close().await?;
+for err in report.cleanup_errors {
+    eprintln!("cleanup: {err}");
+}
+print_answer(result?)?;
+```
 
 ## Workspace
 
 `ion-wire` → `ion-core` → `ion-runtime` → `ion-coding` / `ion-proto` / `ion-tui` → `ion-cli`
 
-- `crates/ion-wire` — provider-neutral messages, tool schemas, usage, and streaming wire adapters.
-- `crates/ion-core` — sans-I/O `TurnMachine`, SQLite WAL `Journal` + `ArtifactStore`, detached `History`, context projection via `ContextConfig`, and semantic `Transcript`. Compiles natively and to `wasm32-unknown-unknown` (`--no-default-features`).
-- `crates/ion-runtime` — Tokio driver, sole-writer `SessionActor`, disposable `Observer`, composable `RuntimeProfile` (tools, hooks, supervisor), and Tier-1/Tier-2 Rust SDK.
-- `crates/ion-coding` — `read`, `write`, `edit`, `bash`, MCP discovery and activation, subagents, and opt-in Monty Code Mode (`--code-mode` in the CLI).
-- `crates/ion-proto` — stdio JSONL RPC and ACP adapters over `Session` + `History` + `Observer`.
-- `crates/ion-tui` — input-first terminal renderer with append-only inline scrollback and alternate-screen full history/fullscreen.
-- `crates/ion-cli` — `ion` binary.
+| Crate | Responsibility |
+| --- | --- |
+| `crates/ion-wire` | Provider-neutral messages, tool schemas, usage, and streaming wire adapters. |
+| `crates/ion-core` | Sans-I/O `TurnMachine`, SQLite WAL `Journal` and `ArtifactStore`, detached `History`, `ContextConfig` projection, and semantic `Transcript`. Builds natively and for Wasm without default features. |
+| `crates/ion-runtime` | Tokio driver, sole-writer `SessionActor`, disposable `Observer`, composable `RuntimeProfile` (tools, hooks, supervisor), and Tier-1/Tier-2 Rust SDK. |
+| `crates/ion-coding` | `read`, `write`, `edit`, `bash`, MCP discovery and activation, subagents, and opt-in Monty Code Mode. |
+| `crates/ion-proto` | Stdio JSONL RPC and ACP adapters over `Session`, `History`, and `Observer`. |
+| `crates/ion-tui` | Input-first renderer with append-only inline scrollback and alternate-screen History and fullscreen views. |
+| `crates/ion-cli` | The `ion` binary. |
 
 ## Checks
 
@@ -251,7 +247,12 @@ It runs with a scripted provider.
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 cargo test --locked --workspace
+cargo test --locked --workspace --all-features
+cargo test --locked -p ion-core --no-default-features
+cargo test --locked -p ion-wire --no-default-features
 cargo check --locked -p ion-core --no-default-features --target wasm32-unknown-unknown
+cargo check --locked -p ion-wire --no-default-features --target wasm32-unknown-unknown
+CI=1 bash scripts/smoke.sh
 ```
 
 ## License

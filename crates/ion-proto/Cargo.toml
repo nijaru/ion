@@ -1,5 +1,7 @@
 [package]
 name = "ion-proto"
+description = "JSONL RPC and ACP adapters for Ion sessions"
+publish = false
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

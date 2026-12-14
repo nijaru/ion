@@ -1,5 +1,7 @@
 [package]
 name = "ion-coding"
+description = "Coding tools, MCP integration, and subagents for Ion"
+publish = false
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -23,9 +25,9 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time", "process", "io-util", "fs", "macros", "net"] }
 url.workspace = true
 similar = "2.7.0"
-tempfile = "3.27.0"
-memchr = "2.8.3"
-base64 = "0.23.1"
+tempfile.workspace = true
+memchr.workspace = true
+base64.workspace = true
 regex = "1.13.2"
 unicode-normalization = "0.1.26"
 uuid = { workspace = true, features = ["v4"] }
