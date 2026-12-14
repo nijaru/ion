@@ -625,17 +625,25 @@ async fn overflow_retry_keeps_later_steering_out_of_the_frozen_attempt() {
             Err(overflow())
         })),
     );
+    let (started, ready) = oneshot::channel();
+    let (release, gate) = oneshot::channel();
+    let summary: EventStream = Box::pin(stream::once(async {
+        started.send(()).unwrap();
+        gate.await.unwrap();
+        Ok(StreamEvent::Done(say("summary")))
+    }));
     let script = Arc::new(ScriptedProvider::from_streams([
         done("prior"),
         Ok(dropped),
         done("retry"),
         done("steered"),
+        done("reopened"),
     ]));
     let summaries = Arc::new(ScriptedProvider::from_streams([
         Err(WireError::Transport("summary stream dropped".into())),
-        done("summary"),
+        Ok(summary),
     ]));
-    let s = Runtime::builder(script.clone(), model())
+    let rt = Runtime::builder(script.clone(), model())
         .retry(RetryPolicy {
             initial_delay: Duration::ZERO,
             ..RetryPolicy::default()
@@ -645,10 +653,10 @@ async fn overflow_retry_keeps_later_steering_out_of_the_frozen_attempt() {
             ..CompactionPolicy::default()
         })
         .build()
-        .unwrap()
-        .open_memory()
-        .await
         .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("retry.db");
+    let s = rt.open_new(&path).await.unwrap();
     s.prompt("prior task").await.unwrap();
     let mut observer = s.observe();
     let turn = s.submit(input("new task")).await.unwrap().turn();
@@ -658,17 +666,45 @@ async fn overflow_retry_keeps_later_steering_out_of_the_frozen_attempt() {
         }
         s.steer(turn, None, input("late steering")).await.unwrap();
         tx.send(()).unwrap();
+        ready.await.unwrap();
+        s.steer(turn, None, input("during summary")).await.unwrap();
+        release.send(()).unwrap();
         s.wait(turn).await.unwrap()
     })
     .await
     .unwrap();
     let req = script.requests();
     assert_eq!(req.len(), 4);
-    assert_eq!(req[2].messages.last(), Some(&input("new task")));
-    assert_eq!(req[3].messages.last(), Some(&input("late steering")));
+    let assistant = |text| Message {
+        role: Role::Assistant,
+        parts: say(text).parts,
+    };
+    let mut expected = req[2].messages.clone();
+    assert_eq!(expected.len(), 2);
+    assert!(matches!(&expected[0].parts[..], [ContentPart::Text(s)] if s.contains("summary")));
+    assert_eq!(expected[1], input("new task"));
+    expected.extend([
+        assistant("retry"),
+        input("late steering"),
+        input("during summary"),
+    ]);
+    assert_eq!(req[3].messages, expected);
     let req = summaries.requests();
     assert_eq!(req.len(), 2);
     assert_eq!(req[0], req[1]);
+    let [ContentPart::Text(body)] = &req[0].messages[0].parts[..] else {
+        panic!("expected a summary request");
+    };
+    let body: Value = serde_json::from_str(body).unwrap();
+    assert_eq!(
+        body["settled_transcript"],
+        json!([input("prior task"), assistant("prior")])
+    );
+    s.close().await.unwrap();
+    let s = rt.open_existing(&path).await.unwrap();
+    s.prompt("next").await.unwrap();
+    expected.extend([assistant("steered"), input("next")]);
+    assert_eq!(script.requests()[4].messages, expected);
     s.close().await.unwrap();
 }
 
