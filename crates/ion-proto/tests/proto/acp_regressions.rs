@@ -261,7 +261,16 @@ async fn check_blocked_cancel(fail_cleanup: bool) {
     let path = dir.0.join(id.as_str().unwrap()).join("journal.db");
     let db = SqliteHistory::open(path).unwrap();
     timeout(DEADLINE, async {
-        while db.unfinished_turn().unwrap().is_some() {
+        // Read each commit once. Refolding the entire active batch on every
+        // poll competes with the writer and can trip the stdout deadline.
+        let mut after = ion_core::Seq(0);
+        loop {
+            for rec in db.page(after, 128).unwrap() {
+                if matches!(rec.entry, ion_core::Entry::TurnEnded { .. }) {
+                    return;
+                }
+                after = rec.seq;
+            }
             tokio::task::yield_now().await;
         }
     })
