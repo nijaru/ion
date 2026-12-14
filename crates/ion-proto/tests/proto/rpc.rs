@@ -7,6 +7,76 @@ use ion_runtime::{CloseMode, ToolOutput, fn_tool};
 use super::*;
 
 #[tokio::test]
+async fn status_reports_session_metadata_and_name_changes_survive_reopen() {
+    let dir = Dir::new();
+    let path = dir.0.join("journal.db");
+    let rt = Runtime::builder(ScriptedProvider::new([]), model())
+        .build()
+        .unwrap();
+    let mut id = None;
+    for (name, update) in [
+        (None, Some(Some(" Review "))),
+        (Some("Review"), Some(None)),
+        (None, None),
+    ] {
+        let session = rt.open_or_create(&path).await.unwrap();
+        let id = id.get_or_insert_with(|| session.id().clone());
+        let (mut client, task) = rpc(session, 4096);
+        client.send(json!({"id":"s","cmd":"status"})).await;
+        let status = client.reply("s").await;
+        assert_eq!(status["session_id"], json!(id));
+        assert_eq!(status["model"], json!(model()));
+        assert_eq!(status.get("effort"), Some(&Value::Null));
+        assert_eq!(status.get("name"), Some(&json!(name)));
+        if let Some(name) = update {
+            client
+                .send(json!({"id":"n","cmd":"set_name","name":name}))
+                .await;
+            assert_eq!(client.reply("n").await["type"], "name_set");
+        }
+        client.eof().await;
+        joined(task).await;
+    }
+}
+
+#[tokio::test]
+async fn controls_require_explicit_values_and_reject_invalid_updates() {
+    let dir = Dir::new();
+    let rt = Runtime::builder(ScriptedProvider::new([]), model())
+        .build()
+        .unwrap();
+    let session = rt.open_or_create(dir.0.join("journal.db")).await.unwrap();
+    let (mut client, task) = rpc(session, 4096);
+    for level in ["off", "minimal", "low", "medium", "high", "xhigh"] {
+        client
+            .send(json!({"id":"e","cmd":"set_thinking","effort":level}))
+            .await;
+        assert_eq!(client.reply("e").await["type"], "thinking_set");
+        client.send(json!({"id":"s","cmd":"status"})).await;
+        assert_eq!(client.reply("s").await["effort"], level);
+    }
+    for req in [
+        json!({"id":"bad","cmd":"set_thinking","effort":"max"}),
+        json!({"id":"bad","cmd":"set_thinking"}),
+        json!({"id":"bad","cmd":"set_name"}),
+        json!({"id":"bad","cmd":"set_name","name":"  "}),
+    ] {
+        client.send(req).await;
+        assert_eq!(client.reply("bad").await["type"], "error");
+    }
+    client.send(json!({"id":"s","cmd":"status"})).await;
+    assert_eq!(client.reply("s").await["effort"], "xhigh");
+    client
+        .send(json!({"id":"reset","cmd":"set_thinking","effort":null}))
+        .await;
+    assert_eq!(client.reply("reset").await["type"], "thinking_set");
+    client.send(json!({"id":"s","cmd":"status"})).await;
+    assert_eq!(client.reply("s").await.get("effort"), Some(&Value::Null));
+    client.eof().await;
+    joined(task).await;
+}
+
+#[tokio::test]
 async fn follow_ups_wait_in_order_without_blocking_status() {
     let (provider, start, go) = gated(vec![say("one"), say("two"), say("three")]);
     let rt = Runtime::builder(provider, model()).build().unwrap();

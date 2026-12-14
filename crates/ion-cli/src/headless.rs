@@ -95,6 +95,7 @@ pub async fn run_to(
         filter: (tty && !json).then(Filter::default),
         newline: false,
         settled: None,
+        answer: None,
         seq: Seq(0),
         frame: Vec::new(),
         sent: 0,
@@ -320,6 +321,8 @@ enum Event<'a> {
         usage: Usage,
         turn: TurnId,
         outcome: &'a TurnOutcome,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        final_text: Option<String>,
     },
     Lagged {
         dropped: u64,
@@ -334,6 +337,7 @@ struct Output<W> {
     filter: Option<Filter>,
     newline: bool,
     settled: Option<TurnId>,
+    answer: Option<(TurnId, String)>,
     seq: Seq,
     frame: Vec<u8>,
     sent: usize,
@@ -346,6 +350,14 @@ impl<W: AsyncWrite + Unpin> Output<W> {
         }
         self.seq = rec.seq;
         if self.json {
+            if let Entry::AssistantCommitted { turn, msg, .. } = &rec.entry {
+                // TurnSummary.text also includes narration from earlier tool rounds.
+                let calls = msg
+                    .parts
+                    .iter()
+                    .any(|p| matches!(p, ContentPart::ToolCall { .. }));
+                self.answer = (!calls).then(|| (*turn, msg.text()));
+            }
             self.event(Event::Committed { record: &rec }).await?;
         } else if let Entry::AssistantCommitted { msg, .. } = &rec.entry {
             let mut separated = false;
@@ -395,7 +407,12 @@ impl<W: AsyncWrite + Unpin> Output<W> {
             return Ok(());
         }
         self.settled = Some(end.turn);
+        let final_text = self
+            .answer
+            .take()
+            .and_then(|(turn, text)| (turn == end.turn && !text.is_empty()).then_some(text));
         self.event(Event::TurnSettled {
+            final_text,
             kind: "done",
             session_id: self.session_id.clone(),
             usage: end.usage,

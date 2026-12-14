@@ -49,6 +49,14 @@ pub enum Command {
         #[serde(default)]
         summarize_oversized: bool,
     },
+    SetThinking {
+        #[serde(with = "effort", alias = "level")]
+        effort: Option<ion_wire::Effort>,
+    },
+    SetName {
+        #[serde(deserialize_with = "Option::deserialize")]
+        name: Option<String>,
+    },
     Status,
     Close {
         #[serde(with = "mode", default)]
@@ -87,8 +95,14 @@ pub enum Response {
     Compacted {
         outcome: CompactOutcome,
     },
+    ThinkingSet,
+    NameSet,
     Status {
         session_id: ion_core::SessionId,
+        model: ion_wire::ModelRef,
+        #[serde(with = "effort")]
+        effort: Option<ion_wire::Effort>,
+        name: Option<String>,
         rev: Seq,
         active_turn: Option<TurnId>,
         passive: bool,
@@ -181,6 +195,26 @@ pub enum Notification {
     Lagged {
         dropped: u64,
     },
+}
+
+mod effort {
+    use ion_wire::Effort;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
+
+    pub fn serialize<S: Serializer>(value: &Option<Effort>, s: S) -> Result<S::Ok, S::Error> {
+        value.map(Effort::label).serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Effort>, D::Error> {
+        Option::<String>::deserialize(d)?
+            .map(|label| {
+                std::iter::once(Effort::Off)
+                    .chain(Effort::ALL.iter().copied())
+                    .find(|e| e.label() == label)
+                    .ok_or_else(|| D::Error::custom("invalid thinking effort"))
+            })
+            .transpose()
+    }
 }
 
 mod mode {

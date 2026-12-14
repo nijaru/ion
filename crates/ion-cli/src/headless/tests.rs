@@ -48,12 +48,15 @@ async fn scripted_turn_runs_coding_tool_and_releases_writer_before_final_flush()
         let db = dir.path().join(format!("{name}.db"));
         let script = ScriptedProvider::new([
             Response {
-                parts: vec![ContentPart::ToolCall {
-                    id: "write_1".into(),
-                    name: "write".into(),
-                    args: json!({"path":name,"content":"fixture"}),
-                    replay: None,
-                }],
+                parts: vec![
+                    ContentPart::Text("Writing file".into()),
+                    ContentPart::ToolCall {
+                        id: "write_1".into(),
+                        name: "write".into(),
+                        args: json!({"path":name,"content":"fixture"}),
+                        replay: None,
+                    },
+                ],
                 stop: StopReason::ToolUse,
                 usage: Some(Usage {
                     input: 7,
@@ -114,6 +117,8 @@ async fn scripted_turn_runs_coding_tool_and_releases_writer_before_final_flush()
             let done = events.last().unwrap();
             assert_eq!(done["outcome"], "Completed");
             assert_eq!(done["type"], "done");
+            assert_eq!(done["event"], "turn_settled");
+            assert_eq!(done["final_text"], "fixed");
             assert_eq!(
                 done["usage"],
                 json!({"input":17,"output":8,"cache_read":5,"cache_write":5})
@@ -124,7 +129,7 @@ async fn scripted_turn_runs_coding_tool_and_releases_writer_before_final_flush()
                     .any(|v| v["record"]["entry"]["kind"] == "tool_result")
             );
         } else {
-            assert_eq!(text, "fixed\n");
+            assert_eq!(text, "Writing file\nfixed\n");
         }
         let history = SqliteHistory::open(&db).unwrap();
         assert!(history.page(Seq(0), 8).unwrap().iter().any(|rec| matches!(
@@ -342,13 +347,14 @@ async fn recovery_settles_before_the_follow_up_is_admitted() {
         .unwrap();
     assert!(ended < started);
     assert_eq!(rows[ended]["outcome"], "Completed");
+    assert_eq!(rows[ended]["final_text"], "recovered");
     assert_eq!(
         rows[started]["record"]["entry"]["input"]["parts"],
         json!([{"Text":"follow-up"}])
     );
     assert_eq!(
         rows.last().unwrap(),
-        &json!({"event":"turn_settled","session_id":"recovery","type":"done","turn":2,"outcome":"Completed",
+        &json!({"event":"turn_settled","session_id":"recovery","type":"done","turn":2,"outcome":"Completed","final_text":"follow-up",
             "usage":{"input":0,"output":0,"cache_read":0,"cache_write":0}})
     );
 }

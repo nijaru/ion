@@ -385,9 +385,22 @@ async fn run(session: &Session, cmd: Command) -> Result<Response, ProtoError> {
             };
             Response::Resumed { turn }
         }
+        Command::SetThinking { effort } => {
+            session.set_effort(effort).await?;
+            Response::ThinkingSet
+        }
+        Command::SetName { name } => {
+            session.set_name(name).await?;
+            Response::NameSet
+        }
         Command::Status => {
+            let settings = session.settings().await?;
+            let name = session.name().await?;
             let st = session.status_detail().await?;
             Response::Status {
+                model: settings.model,
+                effort: settings.effort,
+                name,
                 session_id: session.id().clone(),
                 rev: st.rev,
                 active_turn: st.active_turn(),
