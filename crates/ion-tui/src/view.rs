@@ -42,7 +42,7 @@ pub enum Anchor {
     },
 }
 
-type LayoutKey = (ItemId, u16, Detail, bool, bool);
+type LayoutKey = (ItemId, u16, Detail, bool, bool, Option<ItemId>);
 
 #[derive(Default)]
 struct Cache {
@@ -56,14 +56,7 @@ impl Cache {
     const CAP: usize = 512;
     const BYTES: usize = 2 * 1024 * 1024;
 
-    fn get(
-        &mut self,
-        item: &Item,
-        (w, detail, thinking): (u16, Detail, bool),
-        lead_blank: bool,
-        artifacts: &Artifacts,
-    ) -> Arc<Layout> {
-        let key = (item.id, w, detail, thinking, lead_blank);
+    fn get(&mut self, key: LayoutKey, build: impl FnOnce() -> Layout) -> Arc<Layout> {
         self.tick += 1;
         if let Some((last, layout, _)) = self.layouts.get_mut(&key) {
             self.order.remove(last);
@@ -71,9 +64,7 @@ impl Cache {
             self.order.insert(self.tick, key);
             return layout.clone();
         }
-        let req = detail.request(item);
-        let artifact = req.as_ref().and_then(|r| artifacts.get(&r.artifact.id));
-        let layout = Arc::new(Layout::new(item, w, detail, thinking, lead_blank, artifact));
+        let layout = Arc::new(build());
         if layout.rows.is_empty() {
             return layout;
         }
@@ -287,27 +278,29 @@ impl Viewport {
         let prev = items[..i].iter().rev().find_map(|item| self.group(item));
         let lead_blank = group.lead_blank(prev);
         let detail = self.detail(items, i);
-        if matches!(detail, Detail::Branch { .. }) {
-            // Keep each child under its own item ID even when the group grows or expands.
-            let mut out = row::Rows::default();
-            if prev != Some(ItemGroup::Tool) {
-                let run: Vec<_> = items[i..]
-                    .iter()
-                    .map_while(|item| match self.group(item) {
-                        Some(ItemGroup::Tool) => Some(Some(item)),
-                        None => Some(None),
-                        _ => None,
-                    })
-                    .flatten()
-                    .collect();
-                tool::group_head(&mut out, &run, w, lead_blank);
-            }
-            out.append(tool::group_child(item, w, detail, &self.artifacts));
-            Arc::new(Layout::from_rows(out))
-        } else {
-            self.cache
-                .get(item, (w, detail, thinking), lead_blank, &self.artifacts)
-        }
+        // Only the first child owns a header that can change as more tools arrive.
+        let head = matches!(detail, Detail::Branch { .. }) && prev != Some(ItemGroup::Tool);
+        let tail = head.then(|| items[items.len() - 1].id);
+        self.cache
+            .get((item.id, w, detail, thinking, lead_blank, tail), || {
+                if head {
+                    let end = tool_run(items, i, thinking);
+                    let run: Vec<_> = items[i..end]
+                        .iter()
+                        .filter(|item| matches!(item.kind, ion_core::ItemKind::Tool { .. }))
+                        .collect();
+                    let mut out = Rows::default();
+                    tool::group_head(&mut out, &run, w, lead_blank);
+                    out.append(tool::group_child(item, w, detail, &self.artifacts));
+                    Layout::from_rows(out)
+                } else {
+                    let req = detail.request(item);
+                    let artifact = req
+                        .as_ref()
+                        .and_then(|r| self.artifacts.get(&r.artifact.id));
+                    Layout::new(item, w, detail, thinking, lead_blank, artifact)
+                }
+            })
     }
 
     pub(crate) fn artifact_loaded(

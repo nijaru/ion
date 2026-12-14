@@ -76,6 +76,29 @@ fn tool_display_options_are_independent_and_history_is_always_expanded() {
 }
 
 #[test]
+fn grouped_layouts_reuse_children_and_refresh_the_header_and_last_branch() {
+    use std::sync::Arc;
+    let items = [
+        item(1, kind("read", ToolStatus::Ok, "")),
+        item(2, kind("read", ToolStatus::Ok, "")),
+        item(3, kind("read", ToolStatus::Ok, "")),
+        item(4, assistant(vec![call()])),
+        item(5, kind("bash", ToolStatus::Error, "failed")),
+    ];
+    let mut view = Viewport::default();
+    view.set_geometry(80, false, false, ToolDisplay::default());
+    let [head, mid, last] = [0, 1, 2].map(|i| view.layout(&items[..3], i));
+    assert!(Arc::ptr_eq(&head, &view.layout(&items[..3], 0)));
+    assert!(Arc::ptr_eq(&mid, &view.layout(&items, 1)));
+    assert!(!Arc::ptr_eq(&last, &view.layout(&items, 2)));
+    assert!(
+        view.layout(&items, 0).rows[0]
+            .text()
+            .contains("4 tool calls · read 3, bash 1 · 1 failed")
+    );
+}
+
+#[test]
 fn short_live_groups_never_show_diff_lines_without_their_branch() {
     let items = [
         item(1, kind("edit", ToolStatus::Ok, "@@ -1 +1 @@\n-old\n+new")),
