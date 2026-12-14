@@ -234,7 +234,7 @@ fn enter(
     let n = rules.len();
     rules.extend(ignore::read(&path));
     Ok(Dir {
-        start: if path.join(".git").exists() { n } else { start },
+        start: if ignore::repository(&path) { n } else { start },
         path,
         entries,
         rules: n,

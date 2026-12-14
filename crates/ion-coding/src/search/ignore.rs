@@ -26,8 +26,18 @@ pub(super) fn excluded(rules: &[Rule], path: &Path, dir: bool) -> bool {
         .is_some_and(|rule| !rule.include)
 }
 
+pub(super) fn repository(dir: &Path) -> bool {
+    use std::io::Read;
+
+    let git = dir.join(".git");
+    let mut prefix = [0; 7];
+    git.is_dir()
+        || (crate::file::open_regular(&git).is_ok_and(|mut f| f.read_exact(&mut prefix).is_ok())
+            && &prefix == b"gitdir:")
+}
+
 pub(super) fn parents(root: &Path) -> Vec<Rule> {
-    let Some(top) = root.ancestors().find(|dir| dir.join(".git").exists()) else {
+    let Some(top) = root.ancestors().find(|dir| repository(dir)) else {
         return Vec::new();
     };
     let ancestors: Vec<_> = root
