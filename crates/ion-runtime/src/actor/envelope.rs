@@ -59,8 +59,9 @@ impl Track<Option<ion_wire::Effort>> {
     // adaptive thinking to be enabled at the start of the request.
     fn needs_reset(&self, api: Option<WireFormat>, next: Option<ion_wire::Effort>) -> bool {
         self.periods.last().is_some_and(|(_, last)| {
-            last.is_some() != next.is_some()
-                && (next.is_none() || api == Some(WireFormat::Anthropic))
+            let adaptive = |level| !matches!(level, None | Some(ion_wire::Effort::Off));
+            last.is_some() && next.is_none()
+                || api == Some(WireFormat::Anthropic) && adaptive(*last) != adaptive(next)
         })
     }
 }

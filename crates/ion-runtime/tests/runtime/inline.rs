@@ -310,6 +310,33 @@ async fn anthropic_replays_dynamic_definitions_without_restoring_authority() {
 }
 
 #[tokio::test]
+async fn anthropic_restores_inline_effort_after_disabled_thinking() {
+    use ion_wire::{Effort, codec::anthropic::encode_request};
+    let p = Arc::new(Masked(
+        WireFormat::Anthropic,
+        ScriptedProvider::new(["one", "two", "three"].map(say)),
+    ));
+    let mut target = model();
+    target.model.0 = "claude-opus-5-5".into();
+    let rt = Runtime::builder(p.clone(), target).build().unwrap();
+    let s = rt.open_memory().await.unwrap();
+    for level in [Effort::Off, Effort::Low, Effort::High] {
+        s.set_effort(Some(level)).await.unwrap();
+        s.prompt(level.label()).await.unwrap();
+    }
+    s.close().await.unwrap();
+    let requests = p.1.requests();
+    let low = encode_request(&requests[1]).unwrap();
+    let high = encode_request(&requests[2]).unwrap();
+    assert_eq!(low["output_config"]["effort"], "low");
+    assert_eq!(high["output_config"], low["output_config"]);
+    assert_eq!(
+        high["messages"].as_array().unwrap().last().unwrap()["output_config"]["effort"],
+        "high"
+    );
+}
+
+#[tokio::test]
 async fn anthropic_replays_combined_settings_and_tool_changes() {
     use ion_wire::{Effort, codec::anthropic::encode_request};
     let p = Arc::new(Masked(
