@@ -105,24 +105,38 @@ async fn fullscreen_keeps_draft_during_stream_and_restores_terminal() {
         req["messages"].as_array().unwrap().last().unwrap()["content"],
         "hello"
     );
-    tty.send("still editing").await;
-    tty.until("editing").await;
-    respond(
-        &mut conn,
-        &[
-            json!({"choices":[{"index":0,"delta":{"content":"first reply"}}]}),
-            json!({"choices":[{"index":0,"finish_reason":"stop"}]}),
-        ],
+    conn.write_all(
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
     )
-    .await;
-    tty.until("reply").await;
+    .await
+    .unwrap();
+    let mut reply = String::new();
+    for (chunk, visible, keys) in [
+        ("First paragraph", "First paragraph", "still "),
+        (" continues.\n\n```rust\nlet x = 1;", "let x = 1;", "edit"),
+        ("\nlet y = x + 1;\n```\n\nFinal line", "Final line", "ing"),
+    ] {
+        let delta = json!({"choices":[{"index":0,"delta":{"content":chunk}}]});
+        conn.write_all(format!("data: {delta}\n\n").as_bytes())
+            .await
+            .unwrap();
+        reply.push_str(chunk);
+        tty.until_visible(visible).await;
+        tty.send(keys).await;
+    }
+    tty.until_visible("still editing").await;
+    let stop = json!({"choices":[{"index":0,"finish_reason":"stop"}]});
+    conn.write_all(format!("data: {stop}\n\ndata: [DONE]\n\n").as_bytes())
+        .await
+        .unwrap();
+    conn.shutdown().await.unwrap();
+    tty.until_idle("Final line").await;
     tty.send("\r").await;
     let (mut conn, _) = timeout(WAIT, sock.accept()).await.unwrap().unwrap();
     let req = read_request(&mut conn).await;
-    assert_eq!(
-        req["messages"].as_array().unwrap().last().unwrap()["content"],
-        "still editing"
-    );
+    let messages = req["messages"].as_array().unwrap();
+    assert_eq!(messages[messages.len() - 2]["content"], reply);
+    assert_eq!(messages.last().unwrap()["content"], "still editing");
     tty.send("\x1b").await;
     tty.until("Turn stopped").await;
     tty.send("/quit\r").await;
@@ -262,10 +276,21 @@ impl Pty {
 
     // A diff can skip unchanged cells in the middle of a status message.
     async fn until_visible(&mut self, s: &str) {
+        self.until_frame(s, |frame| frame.contains(s)).await;
+    }
+
+    async fn until_idle(&mut self, answer: &str) {
+        self.until_frame(answer, |frame| {
+            frame.contains(answer) && !frame.contains("Esc to stop")
+        })
+        .await;
+    }
+
+    async fn until_frame(&mut self, s: &str, ready: impl Fn(&str) -> bool) {
         timeout(WAIT, async {
             loop {
                 self.take_until("\x1b[?2026l").await;
-                if self.parser.screen().contents().contains(s) {
+                if ready(&self.parser.screen().contents()) {
                     return;
                 }
             }
