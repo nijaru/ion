@@ -31,7 +31,8 @@ if err=$("$ion" -p "" </dev/null 2>&1); then
     exit 1
 fi
 [[ $err == *"non-empty prompt"* ]]
-[[ -z $(find "$ION_HOME/sessions" -name '*.db' -print) ]]
+journals=$(find "$ION_HOME" -name '*.db' -print)
+[[ -z $journals ]]
 
 # EOF cancels pending RPC replies, so keep stdin open through the handshake.
 python3 - "$ion" <<'PY'

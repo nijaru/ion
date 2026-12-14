@@ -228,9 +228,10 @@ impl Setup {
                 }
             }
             let tools = setup.tools(mcp.as_ref())?;
-            let path = setup.enter_worktree(cwd)?;
+            let wt = setup.enter_worktree(&cwd)?;
+            let path = wt.path().to_owned();
             let rt = setup
-                .runtime_with_tools(path.clone(), mcp.as_ref(), tools)
+                .runtime_with_tools(wt.cwd().to_owned(), mcp.as_ref(), tools)
                 .map_err(|err| kept_worktree(err, &path))?;
             Ok((rt, target, Some(path)))
         })
@@ -348,7 +349,7 @@ impl Setup {
     }
 
     /// Bind a fresh session to a managed worktree; reopened sessions stay put.
-    fn enter_worktree(&self, cwd: PathBuf) -> Result<PathBuf> {
+    fn enter_worktree(&self, cwd: &Path) -> Result<Worktree> {
         let request = &self.opts.worktree;
         let config = &self.cfg.worktree;
         let parent = request
@@ -357,13 +358,12 @@ impl Setup {
             .or(config.dir.as_ref())
             .cloned()
             .unwrap_or_else(|| self.home.path().join("worktrees"));
-        let wt = Worktree::create(&cwd, &parent)?;
-        let path = wt.path().to_owned();
+        let wt = Worktree::create(cwd, &parent)?;
         self.worktrees
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(path.clone());
-        Ok(path)
+            .push(wt.path().to_owned());
+        Ok(wt)
     }
 
     fn leave_worktrees(&self) -> Vec<PathBuf> {

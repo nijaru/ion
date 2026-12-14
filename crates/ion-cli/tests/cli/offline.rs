@@ -1,6 +1,23 @@
 use super::*;
 
 #[tokio::test]
+async fn config_reports_worktree_settings() {
+    let cli = Cli::new();
+    cli.use_local("http://127.0.0.1:1/v1").await;
+    let path = cli.home().join("config.json");
+    let mut cfg = decode(&fs::read_to_string(&path).unwrap());
+    cfg["worktree"] = json!({"enabled": true, "dir": "managed"});
+    fs::write(path, cfg.to_string()).unwrap();
+    let report = decode(&success(cli.run(&["config", "--json"]).await));
+    assert_eq!(report["worktree"], cfg["worktree"]);
+    let text = success(cli.run(&["config"]).await);
+    assert!(
+        text.contains("Worktree: enabled\n  Directory: managed"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
 async fn compaction_errors_identify_the_source_and_respect_disable() {
     let cli = Cli::new();
     cli.use_local("http://127.0.0.1:1/v1").await;

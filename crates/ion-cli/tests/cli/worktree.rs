@@ -7,6 +7,8 @@ pub(super) fn repo(dir: &Path) -> PathBuf {
     fs::write(repo.join("canary.txt"), "keep").unwrap();
     git(&repo, ["init", "-q"]);
     fs::write(repo.join("seed.txt"), "seed").unwrap();
+    fs::create_dir_all(repo.join("packages/foo")).unwrap();
+    fs::write(repo.join("packages/foo/AGENTS.md"), "package instructions").unwrap();
     git(&repo, ["add", "."]);
     git(
         &repo,
@@ -96,6 +98,40 @@ async fn worktree_binds_tools_and_preserves_clean_tree() {
     assert!(String::from_utf8_lossy(&reopen.stderr).contains("--worktree requires a new session"));
     assert_eq!(fs::read_to_string(repo.join("canary.txt")).unwrap(), "keep");
     assert_eq!(worktrees(cli.home().join("worktrees")).len(), 1);
+}
+
+#[tokio::test]
+async fn worktree_preserves_tracked_package_and_falls_back_for_untracked_dir() {
+    for (cwd, expected) in [
+        ("repo/packages/foo", "packages/foo"),
+        ("repo/untracked", ""),
+    ] {
+        let Some(sock) = loopback::listen().await else {
+            return;
+        };
+        let cli = Cli::new();
+        let repo = repo(cli.path());
+        fs::create_dir(repo.join("untracked")).unwrap();
+        cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
+            .await;
+        let server = tokio::spawn(async move {
+            let first = request(
+                &sock,
+                &tool_reply("write", json!({"path":"marker","content":"ok"})),
+            )
+            .await;
+            request(&sock, &final_reply("done")).await;
+            first
+        });
+        success(cli.run(&["--worktree", "--cwd", cwd, "-p", "go"]).await);
+        let first = timeout(WAIT, server).await.unwrap().unwrap();
+        assert_eq!(
+            first.to_string().contains("package instructions"),
+            !expected.is_empty()
+        );
+        let trees = worktrees(cli.home().join("worktrees"));
+        assert!(trees[0].join(expected).join("marker").is_file());
+    }
 }
 
 #[tokio::test]

@@ -24,12 +24,14 @@ pub enum WorktreeError {
 #[derive(Debug, Clone)]
 pub struct Worktree {
     path: PathBuf,
+    cwd: PathBuf,
     branch: String,
 }
 
 impl Worktree {
     /// Create a worktree of `repo` under `parent` on a fresh `ion/wt-*` branch.
     pub fn create(repo: &Path, parent: &Path) -> Result<Self, WorktreeError> {
+        let prefix = git("rev-parse", repo, ["rev-parse", "--show-prefix"])?;
         let tag = &Uuid::new_v4().simple().to_string()[..12];
         let branch = format!("ion/wt-{tag}");
         ion_core::sqlite::create_private_dir_all(parent)?;
@@ -58,7 +60,18 @@ impl Worktree {
             }
             err
         })?;
-        Ok(Self { path, branch })
+        // An untracked package may be absent or a symlink in HEAD.
+        let cwd = path
+            .join(prefix.trim_end_matches('\n'))
+            .canonicalize()
+            .ok()
+            .filter(|dir| dir.starts_with(&path) && dir.is_dir())
+            .unwrap_or_else(|| path.clone());
+        Ok(Self { path, cwd, branch })
+    }
+
+    pub fn cwd(&self) -> &Path {
+        &self.cwd
     }
 
     pub fn path(&self) -> &Path {

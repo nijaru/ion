@@ -5,7 +5,10 @@ use std::{
 
 use ion_coding::{
     auth::{AuthStatus, AuthStore, CODEX_PROVIDER_ID},
-    config::{CompactionSettings, Credential, IonHome, PROVIDERS, Provider, Route, UiSettings},
+    config::{
+        CompactionSettings, Credential, IonHome, PROVIDERS, Provider, Route, UiSettings,
+        WorktreeSettings,
+    },
 };
 use ion_core::{Seq, SqliteHistory};
 use serde::Serialize;
@@ -110,6 +113,7 @@ pub fn config(json: bool) -> Result<()> {
         cache_retention: ion_wire::CacheRetention,
         compaction: CompactionSettings,
         ui: UiSettings,
+        worktree: WorktreeSettings,
         enabled_models: &'a [String],
         default_tools: &'a [String],
         subagents: bool,
@@ -149,6 +153,7 @@ pub fn config(json: bool) -> Result<()> {
         },
         cache_retention: cfg.cache_retention,
         ui: cfg.ui,
+        worktree: cfg.worktree,
         enabled_models: &cfg.enabled_models,
         default_tools: &cfg.default_tools,
         subagents: tools.iter().any(|tool| tool.spec().name == "subagent"),
@@ -178,6 +183,10 @@ pub fn config(json: bool) -> Result<()> {
             ion_wire::CacheRetention::Long => "long",
         };
         writeln!(out, "Cache retention: {retention}")?;
+        writeln!(out, "Worktree: {}", enabled(report.worktree.enabled))?;
+        if let Some(dir) = report.worktree.dir {
+            writeln!(out, "  Directory: {}", dir.display())?;
+        }
         let c = report.compaction;
         writeln!(out, "Subagents: {}", enabled(report.subagents))?;
         writeln!(

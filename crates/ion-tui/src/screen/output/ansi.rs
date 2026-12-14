@@ -1,4 +1,8 @@
-use std::io::{self, Write};
+use std::{
+    ffi::OsStr,
+    io::{self, Write},
+    sync::LazyLock,
+};
 
 use crossterm::style::{Colored, SetBackgroundColor, SetForegroundColor};
 
@@ -13,9 +17,15 @@ pub(super) fn position(buf: &mut Vec<u8>, x: u16, y: u16) -> io::Result<()> {
     write!(buf, "\x1b[{};{}H", u32::from(y) + 1, u32::from(x) + 1)
 }
 
+fn use_color(clicolor: Option<&OsStr>) -> bool {
+    clicolor != Some(OsStr::new("0"))
+}
+
 pub(super) fn attributes(buf: &mut Vec<u8>, style: Style) -> io::Result<()> {
     buf.extend_from_slice(b"\x1b[0m");
-    if !Colored::ansi_color_disabled_memoized() {
+    static COLOR: LazyLock<bool> =
+        LazyLock::new(|| use_color(std::env::var_os("CLICOLOR").as_deref()));
+    if *COLOR && !Colored::ansi_color_disabled_memoized() {
         if let Some(fg) = style.fg {
             write!(buf, "{}", SetForegroundColor(fg))?;
         }
@@ -36,4 +46,11 @@ pub(super) fn attributes(buf: &mut Vec<u8>, style: Style) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn clicolor_zero_disables_color() {
+    assert!(!use_color(Some(OsStr::new("0"))));
+    assert!(use_color(Some(OsStr::new("1"))));
+    assert!(use_color(None));
 }

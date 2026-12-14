@@ -7,44 +7,45 @@ use url::Url;
 #[derive(Parser)]
 #[command(
     version,
+    defer(scope_options),
     about = "Ion coding agent. Tools run on the host without an OS sandbox."
 )]
 pub struct Cli {
     /// Set the working directory for instructions and coding tools.
-    #[arg(long, global = true, value_name = "DIR")]
+    #[arg(long, value_name = "DIR")]
     pub cwd: Option<PathBuf>,
     /// Open or create a journal path, or reopen an existing session by ID.
-    #[arg(long, global = true, value_name = "PATH_OR_ID")]
+    #[arg(long, value_name = "PATH_OR_ID")]
     pub session: Option<PathBuf>,
     /// Keep the session in memory.
-    #[arg(long, global = true, conflicts_with = "session")]
+    #[arg(long, conflicts_with = "session")]
     pub no_session: bool,
     /// Reopen the most recent saved session for this folder without recovering its turn.
-    #[arg(short = 'c', long = "continue", global = true, conflicts_with_all = ["session", "no_session", "resume"])]
+    #[arg(short = 'c', long = "continue", conflicts_with_all = ["session", "no_session", "resume"])]
     pub continue_session: bool,
     /// Open the terminal session picker.
-    #[arg(short, long, global = true, conflicts_with_all = ["session", "no_session"])]
+    #[arg(short, long, conflicts_with_all = ["session", "no_session"])]
     pub resume: bool,
     /// Explicitly recover an interrupted turn before running a print-mode prompt.
-    #[arg(long, global = true)]
+    #[arg(long)]
     pub recover_turn: bool,
     /// Skip workspace and agent-home instructions.
-    #[arg(long, global = true)]
+    #[arg(long)]
     pub no_instructions: bool,
     /// Select read-only tools. This does not enforce OS isolation.
-    #[arg(long, global = true)]
+    #[arg(long)]
     pub read_only: bool,
     /// Start a new session in a managed git worktree (not available for ACP).
-    #[arg(long, global = true)]
+    #[arg(long)]
     pub worktree: bool,
     /// Parent directory for --worktree (default: ION_HOME/worktrees).
-    #[arg(long, global = true, requires = "worktree", value_name = "DIR")]
+    #[arg(long, requires = "worktree", value_name = "DIR")]
     pub worktree_dir: Option<PathBuf>,
     /// Enable the bounded Python tool.
-    #[arg(long, global = true)]
+    #[arg(long)]
     pub code_mode: bool,
     /// Emit JSON for local commands and JSONL in print mode or ACP connect.
-    #[arg(long, global = true)]
+    #[arg(long)]
     pub json: bool,
     /// Print the answer and exit. Also used automatically when stdout is redirected.
     #[arg(short, long)]
@@ -58,24 +59,40 @@ pub struct Cli {
     #[command(flatten)]
     pub tuning: Tuning,
     /// Select a route, unique model ID, or substring. Optional :effort yields to --thinking.
-    #[arg(
-        id = "route_override",
-        long = "model",
-        global = true,
-        value_name = "MODEL"
-    )]
+    #[arg(id = "route_override", long = "model", value_name = "MODEL")]
     pub model: Option<String>,
     /// Start the terminal in fullscreen mode.
-    #[arg(long, global = true, conflicts_with = "inline")]
+    #[arg(long, conflicts_with = "inline")]
     pub fullscreen: bool,
     /// Start the terminal with native scrollback, overriding saved preferences.
-    #[arg(long, global = true)]
+    #[arg(long)]
     pub inline: bool,
     /// Scope model cycling to comma-separated model IDs or '*' patterns.
-    #[arg(long, global = true, value_delimiter = ',', value_name = "LIST")]
+    #[arg(long, value_delimiter = ',', value_name = "LIST")]
     pub models: Vec<String>,
     #[command(subcommand)]
     pub cmd: Option<Command>,
+}
+
+// Scope shared options to their consumers. Clap propagates global values
+// back to the root even when the option follows the subcommand.
+fn scope_options(cmd: clap::Command) -> clap::Command {
+    let args: Vec<_> = cmd.get_arguments().cloned().collect();
+    cmd.mut_subcommands(|mut sub| {
+        for arg in &args {
+            let name = sub.get_name();
+            let shared = match arg.get_id().as_str() {
+                "json" => matches!(name, "use" | "config" | "models" | "inspect" | "acp"),
+                "context_window" => matches!(name, "use" | "rpc" | "acp"),
+                "print" | "prompts" | "timeout" | "fullscreen" | "inline" | "models" => false,
+                _ => matches!(name, "rpc" | "acp"),
+            };
+            if shared {
+                sub = sub.arg(arg.clone().global(true));
+            }
+        }
+        sub
+    })
 }
 
 impl Cli {
@@ -201,64 +218,52 @@ impl Cli {
 #[derive(Args, Clone, Default)]
 pub struct Tuning {
     /// Built-in tool allowlist or signed deltas (e.g. +subagent), comma-separated.
-    #[arg(
-        short,
-        long,
-        global = true,
-        value_name = "LIST",
-        allow_hyphen_values = true
-    )]
+    #[arg(short, long, value_name = "LIST", allow_hyphen_values = true)]
     pub tools: Option<String>,
     /// Built-in tool denylist, separated by commas.
-    #[arg(long, global = true, value_name = "LIST")]
+    #[arg(long, value_name = "LIST")]
     pub exclude_tools: Option<String>,
     /// Disable all model-callable tools.
-    #[arg(long, global = true, conflicts_with_all = ["tools", "exclude_tools", "read_only", "code_mode", "compaction_hints"])]
+    #[arg(long, conflicts_with_all = ["tools", "exclude_tools", "read_only", "code_mode", "compaction_hints"])]
     pub no_tools: bool,
     /// Set model reasoning effort.
-    #[arg(
-        long,
-        visible_alias = "effort",
-        global = true,
-        value_enum,
-        value_name = "LEVEL"
-    )]
+    #[arg(long, visible_alias = "effort", value_enum, value_name = "LEVEL")]
     pub thinking: Option<Thinking>,
     /// Set provider prompt cache retention (default: short).
-    #[arg(long, global = true, value_name = "none|short|long", value_parser = cache_retention)]
+    #[arg(long, value_name = "none|short|long", value_parser = cache_retention)]
     pub cache_retention: Option<ion_wire::CacheRetention>,
     /// Limit model steps per turn.
-    #[arg(long, global = true, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
     pub max_steps: Option<u64>,
     /// Limit output tokens per model request.
-    #[arg(long, global = true, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
     pub max_output: Option<u32>,
     /// Replace the built-in system prompt with text or a file.
-    #[arg(long, global = true, value_name = "TEXT_OR_PATH")]
+    #[arg(long, value_name = "TEXT_OR_PATH")]
     pub system_prompt: Option<String>,
     /// Append text or file contents to the system prompt.
-    #[arg(long, global = true, value_name = "TEXT_OR_PATH")]
+    #[arg(long, value_name = "TEXT_OR_PATH")]
     pub append_system_prompt: Option<String>,
     /// Discover a skill from this file or directory.
-    #[arg(long, global = true, value_name = "PATH")]
+    #[arg(long, value_name = "PATH")]
     pub skill: Vec<PathBuf>,
     /// Skip skill discovery.
-    #[arg(long, global = true, conflicts_with = "skill")]
+    #[arg(long, conflicts_with = "skill")]
     pub no_skills: bool,
     /// Include informational context usage reminders.
-    #[arg(long, global = true, conflicts_with_all = ["no_compaction_hints", "no_compaction"])]
+    #[arg(long, conflicts_with_all = ["no_compaction_hints", "no_compaction"])]
     pub compaction_hints: bool,
     /// Suppress context usage reminders.
-    #[arg(long, global = true)]
+    #[arg(long)]
     pub no_compaction_hints: bool,
     /// Disable automatic compaction and the compact tool.
-    #[arg(long, global = true)]
+    #[arg(long)]
     pub no_compaction: bool,
     /// Use this route to summarize old conversation context.
-    #[arg(long, global = true, value_name = "PROVIDER/MODEL")]
+    #[arg(long, value_name = "PROVIDER/MODEL")]
     pub compaction_model: Option<String>,
     /// Set the context window used for compaction, or save it with `ion use`.
-    #[arg(long, global = true, value_name = "TOKENS", value_parser = clap::value_parser!(u64).range(1..))]
+    #[arg(long, value_name = "TOKENS", value_parser = clap::value_parser!(u64).range(1..))]
     pub context_window: Option<u64>,
 }
 
@@ -460,6 +465,49 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn shared_options_work_on_either_side_of_the_command() {
+        for args in [
+            [
+                "ion",
+                "--json",
+                "use",
+                "local",
+                "test",
+                "--context-window",
+                "8192",
+            ],
+            [
+                "ion",
+                "--context-window",
+                "8192",
+                "use",
+                "local",
+                "test",
+                "--json",
+            ],
+        ] {
+            let cli = Cli::try_parse_from(args).unwrap();
+            cli.validate(true).unwrap();
+            assert!(cli.json);
+            assert_eq!(cli.tuning.context_window, Some(8192));
+        }
+    }
+
+    #[test]
+    fn local_help_only_lists_supported_options() {
+        for name in ["use", "login", "logout", "models", "config", "inspect"] {
+            let err = Cli::try_parse_from(["ion", name, "--help"]).err().unwrap();
+            assert_eq!(err.kind(), ErrorKind::DisplayHelp);
+            let help = err.to_string();
+            for flag in ["--worktree", "--session", "--tools", "--model", "--cwd"] {
+                assert!(!help.contains(flag), "{help}");
+            }
+            assert_eq!(help.contains("--json"), !matches!(name, "login" | "logout"));
+            assert_eq!(help.contains("--context-window"), name == "use");
+        }
+    }
 
     #[test]
     fn print_switch_and_terminator_leave_prompts_positional() {

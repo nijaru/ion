@@ -41,6 +41,6 @@ pub(crate) const BORDER: Style = DIM;
 pub(crate) const LINK: Style = ACCENT;
 pub(crate) const CODE: Style = WARN;
 pub(crate) const SELECT: Style = Style {
-    fg: Some(Color::Cyan),
+    fg: Some(Color::Blue),
     ..BOLD
 };
