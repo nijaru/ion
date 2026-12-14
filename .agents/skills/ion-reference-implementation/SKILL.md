@@ -28,4 +28,6 @@ Validate and bound external input at the owning boundary. Never hold a synchrono
 
 Use [deterministic fault cuts](../../../crates/ion-core/tests/sim.rs) for custody and recovery, loopback HTTP for provider behavior, the [external crate probe](../../../crates/ion-runtime/tests/sdk_external.rs) for SDK usability, and [PTY tests](../../../crates/ion-cli/tests/cli/terminal.rs) for terminal behavior. Synchronize on observable events rather than sleeps.
 
+For changes to incremental or cached state, test equivalence at the consumer, not just the final state. Compare outbound messages across retry and reopen, or streamed rows and source offsets against a fresh render at each cut. In PTY tests, use `until_visible` for a message that may span cursor moves; use raw bytes for terminal protocol assertions.
+
 Follow the [project checks and live-test restrictions](../../../AGENTS.md#checks). Passing one slice does not establish phase completion. When a phase completes, update the active plan's status table if authorized; otherwise report the evidence to the maintainer.
