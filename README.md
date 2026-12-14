@@ -78,12 +78,15 @@ picker can also discover models from configured endpoints. `ion use PROVIDER MOD
 saves and selects a route. `ion config` shows saved settings without credentials.
 
 CLI flags override saved route defaults, which override global settings in
-`$ION_HOME/config.json`. Ion then loads workspace instructions, skills, and MCP
-definitions. It doesn't merge project settings. While idle, `/reload` rereads
+`$ION_HOME/config.json` (by default, `~/.ion/config.json`). Ion loads workspace
+instructions, skills, and MCP definitions but doesn't merge project settings.
+While idle, `/reload` rereads
 configuration and those resources without changing the model or working directory.
 
-**Authentication.** `ion login PROVIDER` signs in or saves a key. `ion logout PROVIDER`
-removes stored credentials, not environment variables. `/login` and `/logout` also
+**Authentication.** `ion login PROVIDER` signs in or saves a key. Use `openai-codex`
+for Codex sign-in. Anthropic requires an API key, not a Claude subscription token.
+`ion logout PROVIDER` removes stored credentials, not environment variables.
+`/login` and `/logout` also
 refresh the running TUI. Ion reports invalid routes and missing credentials at startup.
 If `--model` needs credentials, print mode fails. The TUI keeps the initial prompt
 in the editor. Sign in or switch models, then press `Enter` to send it.
@@ -147,8 +150,9 @@ session. Keep the SQLite journal and its `-wal` file together if present: the WA
 can hold committed changes. If you rename `a.db` to `b.db`, rename `a.db-wal` to `b.db-wal` too.
 
 **Worktrees.** `ion --worktree` starts a fresh session in a separate Git checkout.
-Ion keeps the checkout and reports its path on exit. Reopen the saved session
-without `--worktree` to use that checkout again.
+Ion starts in the corresponding subdirectory if it exists in the checkout,
+or at its root otherwise. Ion keeps the checkout and reports its path on exit.
+Reopen the saved session without `--worktree` to use that checkout again.
 
 ## Tools, skills, and compaction
 
@@ -200,9 +204,13 @@ Automatic compaction and the `compact` tool are on by default. The model calls `
 
 ## Automation and Rust SDK
 
-`--max-steps` limits model steps per turn and `--max-output` limits output tokens per
-request. In print mode, `--timeout SECS` requests cancellation. Ion waits for work
-to stop and cleanup to finish, so it may exit later.
+`--max-steps` limits model steps per turn. `--max-output` sets the output token
+budget per request. Responses and Codex require at least 16 tokens. For Claude models
+with a fixed thinking budget, Ion raises the limit if needed to leave 1,024 tokens
+for the answer after thinking.
+
+In print mode, `--timeout SECS` requests cancellation. Ion waits for work to stop
+and cleanup to finish, so it may exit later.
 
 - `ion -p --json` streams JSONL. Each turn ends with `turn_settled`: `session_id`, outcome, committed token usage, and `final_text` (the final answer, if present).
 - `ion rpc` serves JSONL over stdio. `status` returns `session_id`, `model`, `effort`, and `name`. `follow_up` queues a prompt, `compact` summarizes older context while idle, and `set_thinking` and `set_name` update session effort and name.
