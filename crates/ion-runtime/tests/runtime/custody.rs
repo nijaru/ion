@@ -263,7 +263,17 @@ async fn passive_reopen_requires_explicit_recovery_and_never_replays_unsafe_inte
         attempt: t.in_flight_attempt.unwrap(),
         rejected: Vec::new(),
         wall_ms: WallMs(2),
-        resp: calls(vec![call("a", "once", json!({}))]),
+        resp: ion_wire::Response {
+            usage: Some(ion_wire::Usage {
+                input: 11,
+                output: 2,
+                ..Default::default()
+            }),
+            ..calls(vec![
+                ContentPart::Text("Before. ".into()),
+                call("a", "once", json!({})),
+            ])
+        },
     };
     let step = TurnMachine::step(&db.head().unwrap(), None, ev).unwrap();
     db.commit(step.plan.unwrap()).unwrap();
@@ -295,7 +305,8 @@ async fn passive_reopen_requires_explicit_recovery_and_never_replays_unsafe_inte
     );
     let summary = s.wait(t.turn).await.unwrap();
     assert_eq!(summary.outcome, TurnOutcome::Completed);
-    assert_eq!(summary.text, "Recovered.");
+    assert_eq!(summary.text, "Before. Recovered.");
+    assert_eq!((summary.usage.input, summary.usage.output), (14, 3));
     assert_eq!(count.load(Ordering::Relaxed), 1);
     assert!(h.page(rev, 32).unwrap().iter().any(|rec| matches!(
         rec.entry,

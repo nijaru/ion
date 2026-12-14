@@ -22,7 +22,7 @@ use command::{Command, Control, Reply, ResultSlot, Settlement, StopReply};
 use std::{path::PathBuf, sync::Arc};
 
 use ion_core::{
-    CommitOutcome, Entry, Event, JournalError, KeyReceipt, MachineError, Record, SessionId, TurnId,
+    CommitOutcome, Entry, Event, JournalError, KeyReceipt, MachineError, SessionId, TurnId,
     TurnMachine,
 };
 use ion_wire::{ModelRef, StopReason};
@@ -57,6 +57,7 @@ pub(crate) struct SessionActor {
     terminal: watch::Sender<Option<RuntimeError>>,
     notices: broadcast::Sender<Notice>,
     settled: watch::Sender<ResultSlot>,
+    output: settlement::Output,
     task: Option<settlement::Task>,
     active: watch::Sender<Option<TurnId>>,
     cancel: Option<CancellationToken>,
@@ -93,8 +94,14 @@ impl SessionActor {
         profile.validate()?;
         let (notices, _) = broadcast::channel(256);
         let workspace = profile.cwd.to_str().map(str::to_owned);
-        let (store, history) = Store::open(path, notices.clone(), workspace).await?;
-        let id = store.call(|s| Ok(s.journal().head()?.session)).await?;
+        let (
+            store,
+            store::Opened {
+                id,
+                history,
+                output,
+            },
+        ) = Store::open(path, notices.clone(), workspace).await?;
 
         let (tx, rx) = mpsc::channel(COMMANDS);
         let (settled, _) = watch::channel(None);
@@ -122,6 +129,7 @@ impl SessionActor {
             profile,
             notices,
             settled,
+            output,
             task: None,
             active,
             cancel: None,
@@ -331,15 +339,17 @@ impl SessionActor {
         ev: Event,
         approved: Option<drive::Approved>,
     ) -> Result<(), RuntimeError> {
-        let (step, out, records) = self
+        let (effects, out) = self
             .store
             .call(move |s| {
                 let step = TurnMachine::step(&s.journal().head()?, None, ev)?;
-                let (out, records) = s.apply_plan(step.plan)?;
-                Ok((step.effects, out, records))
+                Ok((
+                    step.effects,
+                    step.plan.map(|plan| s.commit(plan)).transpose()?,
+                ))
             })
             .await?;
-        self.applied(step, out, records, approved, None).await?;
+        self.applied(effects, out, approved, None).await?;
         Ok(())
     }
 
@@ -349,26 +359,30 @@ impl SessionActor {
         guard: Option<&CancellationToken>,
         next: Option<Activation>,
     ) -> Result<Option<KeyReceipt>, RuntimeError> {
-        let (out, records) = self.store.call(move |s| s.apply_plan(step.plan)).await?;
+        let out = match step.plan {
+            Some(plan) => Some(self.store.call(move |s| s.commit(plan)).await?),
+            None => None,
+        };
         if matches!(out, Some(CommitOutcome::Applied(_)))
             && let Some(next) = next
         {
             self.install(next);
         }
-        self.applied(step.effects, out, records, None, guard).await
+        self.applied(step.effects, out, None, guard).await
     }
 
     async fn applied(
         &mut self,
         effects: Vec<ion_core::Effect>,
         out: Option<CommitOutcome>,
-        records: Vec<Record>,
         mut approved: Option<drive::Approved>,
         guard: Option<&CancellationToken>,
     ) -> Result<Option<KeyReceipt>, RuntimeError> {
-        if let Some(CommitOutcome::Existing(rec)) = out {
-            return Ok(Some(rec));
-        }
+        let records = match out {
+            Some(CommitOutcome::Existing(rec)) => return Ok(Some(rec)),
+            Some(CommitOutcome::Applied(records)) => records,
+            None => Vec::new(),
+        };
         for rec in records {
             self.track(&rec.entry);
             match &rec.entry {
@@ -389,14 +403,11 @@ impl SessionActor {
                 }
                 _ => {}
             }
-            if let Entry::TurnEnded { turn, outcome, .. } = rec.entry {
+            if let Some(out) = self.output.push(&rec) {
                 self.cancel = None;
                 self.batch = None;
-                let out = self
-                    .store
-                    .call(move |s| s.summary(turn))
-                    .await?
-                    .ok_or_else(|| MachineError::InvalidEvent("missing turn summary".into()))?;
+                let turn = out.turn;
+                let outcome = out.outcome.clone();
                 self.settled.send_replace(Some(Ok(Arc::new(out))));
                 self.publish(Notice::TurnSettled {
                     turn,

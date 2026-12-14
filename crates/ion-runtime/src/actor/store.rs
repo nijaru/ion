@@ -1,16 +1,17 @@
 use std::{
+    borrow::Cow,
     io::{Read, Seek},
     path::PathBuf,
     thread,
 };
 
 use super::envelope::{Envelope, Timeline};
+use super::settlement::Output;
 use ion_core::sqlite::HistoryBinding;
 use ion_core::{
     ArtifactId, ArtifactRef, CommitOutcome, CommitPlan, Entry, Journal, LiveTail, MemJournal,
     Record, Seq, SessionId, SqliteJournal, TurnId,
 };
-use ion_wire::Usage;
 use tokio::sync::{broadcast, mpsc, oneshot};
 use uuid::Uuid;
 
@@ -69,12 +70,18 @@ pub(super) struct Owner {
     live: LiveTail,
 }
 
+pub(super) struct Opened {
+    pub id: SessionId,
+    pub history: Option<HistoryBinding>,
+    pub output: Output,
+}
+
 impl Store {
     pub(super) async fn open(
         path: Option<Disk>,
         notices: broadcast::Sender<Notice>,
         workspace: Option<String>,
-    ) -> Result<(Self, Option<HistoryBinding>), RuntimeError> {
+    ) -> Result<(Self, Opened), RuntimeError> {
         let capture_limit = if path.is_some() {
             DISK_CAPTURE
         } else {
@@ -86,8 +93,8 @@ impl Store {
             .name("ion-store".into())
             .spawn(
                 move || match Owner::open(path, notices, workspace.as_deref()) {
-                    Ok((mut owner, binding)) => {
-                        if ready.send(Ok(binding)).is_ok() {
+                    Ok((mut owner, opened)) => {
+                        if ready.send(Ok(opened)).is_ok() {
                             while let Some(job) = rx.blocking_recv() {
                                 job(&mut owner);
                             }
@@ -98,14 +105,14 @@ impl Store {
                     }
                 },
             )?;
-        let binding = open.await.map_err(|_| RuntimeError::Closed)??;
+        let opened = open.await.map_err(|_| RuntimeError::Closed)??;
         Ok((
             Self {
                 tx,
                 thread,
                 capture_limit,
             },
-            binding,
+            opened,
         ))
     }
 
@@ -191,11 +198,11 @@ impl Owner {
         path: Option<Disk>,
         notices: broadcast::Sender<Notice>,
         workspace: Option<&str>,
-    ) -> Result<(Self, Option<HistoryBinding>), RuntimeError> {
+    ) -> Result<(Self, Opened), RuntimeError> {
         let mut index = Index::default();
         let (db, binding) = match path {
             Some(disk) => {
-                let visit = |rec| index.apply(&rec);
+                let visit = |rec| index.apply(Cow::Owned(rec));
                 let db = match disk {
                     Disk::New(path) => SqliteJournal::open_new_in(path, id(), workspace)?,
                     Disk::Existing(path) => SqliteJournal::open_existing_visit(path, visit)?,
@@ -209,6 +216,18 @@ impl Owner {
             None => (JournalStore::memory(), None),
         };
         let head = db.journal().head()?;
+        let mut output = Output::default();
+        if head.active.is_some() {
+            // A recovered turn may already have committed answers before a tool call.
+            let tail = index
+                .context
+                .rsplit(|r| matches!(r.entry, Entry::TurnEnded { .. }))
+                .next()
+                .unwrap_or_default();
+            for rec in tail {
+                output.push(rec);
+            }
+        }
         Ok((
             Self {
                 db,
@@ -218,7 +237,11 @@ impl Owner {
                 turn: head.active.as_ref().map(|a| a.turn),
                 live: LiveTail::default(),
             },
-            binding,
+            Opened {
+                id: head.session,
+                history: binding,
+                output,
+            },
         ))
     }
 
@@ -251,31 +274,11 @@ impl Owner {
         }
     }
 
-    pub(super) fn apply_plan(
-        &mut self,
-        plan: Option<CommitPlan>,
-    ) -> Result<(Option<CommitOutcome>, Vec<Record>), RuntimeError> {
-        match plan {
-            Some(plan) => self.commit(plan).map(|(out, records)| (Some(out), records)),
-            None => Ok((None, Vec::new())),
-        }
-    }
-
-    pub(super) fn commit(
-        &mut self,
-        plan: CommitPlan,
-    ) -> Result<(CommitOutcome, Vec<Record>), RuntimeError> {
-        let start = plan.expected_rev.0;
-        let entries = plan.entries.clone();
-        let out = self.db.commit(plan)?;
-        let mut records = Vec::new();
-        if matches!(out, CommitOutcome::Applied(_)) {
-            for (i, entry) in entries.into_iter().enumerate() {
-                let rec = Record {
-                    seq: Seq(start + i as u64 + 1),
-                    entry,
-                };
-                self.index.apply(&rec);
+    pub(super) fn commit(&mut self, plan: CommitPlan) -> Result<CommitOutcome, RuntimeError> {
+        let mut out = self.db.commit(plan)?;
+        if let CommitOutcome::Applied(records) = &mut out {
+            for rec in records {
+                self.index.apply(Cow::Borrowed(rec));
                 self.rev = rec.seq;
                 match &rec.entry {
                     Entry::TurnStarted { turn, .. } | Entry::OperatorStarted { turn, .. } => {
@@ -290,14 +293,13 @@ impl Owner {
                     | Entry::ModelAborted { .. } => self.live = LiveTail::default(),
                     _ => {}
                 }
-                let rec = rec.into_public();
+                rec.redact();
                 if self.notices.receiver_count() != 0 {
                     let _ = self.notices.send(Notice::Committed(rec.clone()));
                 }
-                records.push(rec);
             }
         }
-        Ok((out, records))
+        Ok(out)
     }
 
     pub(super) fn set_live(&mut self, tail: LiveTail) {
@@ -329,34 +331,9 @@ impl Owner {
     }
 
     pub(super) fn summary(&self, turn: TurnId) -> Result<Option<TurnSummary>, RuntimeError> {
-        let mut text = String::new();
-        let mut total = Usage::default();
+        let mut output = Output::default();
         let mut summary = None;
-        let visit = |rec: &Record| match &rec.entry {
-            Entry::AssistantCommitted { msg, usage, .. } => {
-                for part in &msg.parts {
-                    if let Some(part) = part.text() {
-                        text.push_str(part);
-                    }
-                }
-                if let Some(u) = usage {
-                    total.input = total.input.saturating_add(u.input);
-                    total.output = total.output.saturating_add(u.output);
-                    total.cache_read = total.cache_read.saturating_add(u.cache_read);
-                    total.cache_write = total.cache_write.saturating_add(u.cache_write);
-                }
-            }
-            Entry::TurnEnded { outcome, .. } => {
-                summary = Some(TurnSummary {
-                    turn,
-                    rev: rec.seq,
-                    outcome: outcome.clone(),
-                    text: std::mem::take(&mut text),
-                    usage: total,
-                });
-            }
-            _ => {}
-        };
+        let visit = |rec: &Record| summary = output.push(rec);
         match &self.db {
             JournalStore::Sqlite(db) => db.visit_turn_output(turn, visit)?,
             JournalStore::Mem(db) => db.visit_turn_output(turn, visit)?,
@@ -466,8 +443,8 @@ struct Index {
 }
 
 impl Index {
-    fn apply(&mut self, rec: &Record) {
-        self.timeline.apply(rec);
+    fn apply(&mut self, rec: Cow<'_, Record>) {
+        self.timeline.apply(&rec);
         match &rec.entry {
             Entry::ModelContext { .. } => self.usage_since = rec.seq,
             Entry::OperatorStarted { call, .. } => self.local_operator = !call.include_in_context,
@@ -488,6 +465,7 @@ impl Index {
             }
             _ => {}
         }
+        let ended = matches!(rec.entry, Entry::TurnEnded { .. });
         if !self.local_operator
             && matches!(
                 rec.entry,
@@ -503,9 +481,9 @@ impl Index {
                     | Entry::TurnEnded { .. }
             )
         {
-            self.context.push(rec.clone());
+            self.context.push(rec.into_owned());
         }
-        if matches!(rec.entry, Entry::TurnEnded { .. }) {
+        if ended {
             self.local_operator = false;
         }
     }

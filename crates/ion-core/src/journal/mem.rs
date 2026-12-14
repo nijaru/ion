@@ -172,7 +172,7 @@ impl Journal for MemJournal {
                 self.outcomes.insert(*turn, (outcome.clone(), rec.seq));
             }
         }
-        self.records.extend(records);
+        self.records.extend_from_slice(&records);
         self.head = head;
         if matches!(fault, Some(Fault::Uncertain)) {
             self.fenced = true;
@@ -180,7 +180,7 @@ impl Journal for MemJournal {
                 "simulated lost acknowledgment".into(),
             ));
         }
-        Ok(CommitOutcome::Applied(self.head.rev))
+        Ok(CommitOutcome::Applied(records))
     }
 
     fn lookup_key(&self, key: &RequestKey) -> Result<Option<KeyReceipt>, JournalError> {

@@ -428,7 +428,7 @@ impl Journal for SqliteJournal {
         };
         finish(&mut self.fenced, ack)?;
         self.head = head;
-        Ok(CommitOutcome::Applied(self.head.rev))
+        Ok(CommitOutcome::Applied(records))
     }
 
     fn lookup_key(&self, key: &RequestKey) -> Result<Option<KeyReceipt>, JournalError> {

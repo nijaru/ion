@@ -273,10 +273,11 @@ fn check_journal(mut j: impl Journal) {
     assert_eq!(j.head().unwrap(), before);
     assert!(j.all_records().unwrap().is_empty());
 
-    assert_eq!(
-        j.commit(start.clone()).unwrap(),
-        CommitOutcome::Applied(Seq(2))
-    );
+    let CommitOutcome::Applied(records) = j.commit(start.clone()).unwrap() else {
+        panic!("first admission was not applied");
+    };
+    assert_eq!(records, j.all_records().unwrap());
+    assert_eq!(records.last().unwrap().seq, Seq(2));
     assert!(matches!(
         j.commit(start).unwrap(),
         CommitOutcome::Existing(KeyReceipt { seq: Seq(1), .. })

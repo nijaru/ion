@@ -1,8 +1,42 @@
 use super::{ResultSlot, SessionActor, Settlement};
 use crate::{RuntimeError, ToolError};
-use ion_core::{Entry, MachineError, PromptOrigin, TurnId};
+use ion_core::{Entry, MachineError, PromptOrigin, Record, TurnId};
+use ion_wire::Usage;
 use std::sync::Arc;
 use tokio::sync::watch;
+
+#[derive(Default)]
+pub(super) struct Output {
+    text: String,
+    usage: Usage,
+}
+
+impl Output {
+    pub fn push(&mut self, rec: &Record) -> Option<super::TurnSummary> {
+        match &rec.entry {
+            Entry::AssistantCommitted { msg, usage, .. } => {
+                self.text
+                    .extend(msg.parts.iter().filter_map(ion_wire::ContentPart::text));
+                if let Some(u) = usage {
+                    let total = &mut self.usage;
+                    total.input = total.input.saturating_add(u.input);
+                    total.output = total.output.saturating_add(u.output);
+                    total.cache_read = total.cache_read.saturating_add(u.cache_read);
+                    total.cache_write = total.cache_write.saturating_add(u.cache_write);
+                }
+                None
+            }
+            Entry::TurnEnded { turn, outcome, .. } => Some(super::TurnSummary {
+                turn: *turn,
+                rev: rec.seq,
+                outcome: outcome.clone(),
+                text: std::mem::take(&mut self.text),
+                usage: std::mem::take(&mut self.usage),
+            }),
+            _ => None,
+        }
+    }
+}
 
 pub(super) struct Task {
     first: TurnId,

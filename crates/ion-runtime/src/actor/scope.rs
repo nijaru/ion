@@ -8,7 +8,9 @@ use std::{
     },
 };
 
-use ion_core::{CommitPlan, Entry, JournalError, OccurrenceId, SessionId, ToolStatus, TurnId};
+use ion_core::{
+    CommitOutcome, CommitPlan, Entry, JournalError, OccurrenceId, SessionId, ToolStatus, TurnId,
+};
 use serde_json::Value;
 use tokio::sync::{Notify, Semaphore, watch};
 use tokio_util::sync::CancellationToken;
@@ -249,16 +251,17 @@ impl Scope {
                     return Err(ToolError::Cancelled.into());
                 }
                 let head = s.journal().head()?;
-                let (_, records) = s.commit(CommitPlan {
+                let out = s.commit(CommitPlan {
                     expected_rev: head.rev,
                     entries: vec![entry],
                 })?;
-                let seq = records
-                    .first()
-                    .ok_or_else(|| {
-                        JournalError::InvalidTransition("missing child intent record".into())
-                    })?
-                    .seq;
+                let seq = match out {
+                    CommitOutcome::Applied(records) => records.first().map(|r| r.seq),
+                    CommitOutcome::Existing(_) => None,
+                }
+                .ok_or_else(|| {
+                    JournalError::InvalidTransition("missing child intent record".into())
+                })?;
                 Ok(OccurrenceId { seq, idx: 0 })
             })
             .await;

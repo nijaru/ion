@@ -283,10 +283,14 @@ pub struct Record {
 
 impl Record {
     /// External streams keep the cursor, not private instructions and declarations.
-    pub fn into_public(mut self) -> Self {
+    pub fn redact(&mut self) {
         if let Entry::ModelContext { change, .. } = &mut self.entry {
             *change = None;
         }
+    }
+
+    pub(crate) fn into_public(mut self) -> Self {
+        self.redact();
         self
     }
 }
@@ -302,7 +306,9 @@ pub struct KeyReceipt {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommitOutcome {
-    Applied(Seq),
+    /// The exact records accepted by the journal, in sequence order. Like
+    /// `records_from`, these include private context until redacted.
+    Applied(Vec<Record>),
     Existing(KeyReceipt),
 }
 
