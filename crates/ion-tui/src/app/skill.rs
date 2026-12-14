@@ -144,7 +144,7 @@ where
     }
 }
 
-async fn recv<F: Future>(job: &mut Option<Job<F>>) -> (u64, F::Output) {
+pub(super) async fn recv<F: Future>(job: &mut Option<Job<F>>) -> (u64, F::Output) {
     match job {
         Some((id, work)) => (*id, work.await),
         None => std::future::pending().await,

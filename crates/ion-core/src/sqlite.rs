@@ -448,14 +448,7 @@ impl Journal for SqliteJournal {
 }
 
 fn insert(db: &Connection, rec: &Record) -> Result<(), JournalError> {
-    if let Entry::ToolResult {
-        artifact: Some(span),
-        ..
-    }
-    | Entry::ChildToolObserved {
-        artifact: Some(span),
-        ..
-    } = &rec.entry
+    if let Some(span) = rec.entry.artifact()
         && artifact::metadata(db, &span.id)?.as_ref() != Some(span)
     {
         return Err(storage("tool result references an unsealed artifact"));

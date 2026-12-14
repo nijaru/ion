@@ -65,13 +65,7 @@ impl Exit {
     }
 }
 
-#[cfg(any(
-    target_os = "android",
-    target_os = "freebsd",
-    target_os = "haiku",
-    all(target_os = "linux", not(target_env = "uclibc")),
-))]
-pub(crate) struct Watch(Pid);
+pub(crate) use backend::Watch;
 
 #[cfg(any(
     target_os = "android",
@@ -79,19 +73,25 @@ pub(crate) struct Watch(Pid);
     target_os = "haiku",
     all(target_os = "linux", not(target_env = "uclibc")),
 ))]
-impl Watch {
-    pub fn new(pid: Pid) -> Self {
-        Self(pid)
-    }
+mod backend {
+    use super::*;
 
-    pub fn poll(&mut self, _: &mut Child) -> Result<Exit, Errno> {
-        use nix::sys::wait::{Id, WaitPidFlag as F, WaitStatus, waitid};
+    pub(crate) struct Watch(Pid);
 
-        // Keep the leader waitable until the final group signal has been sent.
-        match waitid(Id::Pid(self.0), F::WEXITED | F::WNOHANG | F::WNOWAIT) {
-            Ok(WaitStatus::StillAlive) | Err(Errno::EINTR) => Ok(Exit::Running),
-            Ok(_) => Ok(Exit::Waitable),
-            Err(err) => Err(err),
+    impl Watch {
+        pub fn new(pid: Pid) -> Self {
+            Self(pid)
+        }
+
+        pub fn poll(&mut self, _: &mut Child) -> Result<Exit, Errno> {
+            use nix::sys::wait::{Id, WaitPidFlag as F, WaitStatus, waitid};
+
+            // Keep the leader waitable until the final group signal has been sent.
+            match waitid(Id::Pid(self.0), F::WEXITED | F::WNOHANG | F::WNOWAIT) {
+                Ok(WaitStatus::StillAlive) | Err(Errno::EINTR) => Ok(Exit::Running),
+                Ok(_) => Ok(Exit::Waitable),
+                Err(err) => Err(err),
+            }
         }
     }
 }
@@ -102,15 +102,7 @@ impl Watch {
     target_os = "netbsd",
     target_os = "openbsd",
 ))]
-pub(crate) use kqueue::Watch;
-
-#[cfg(any(
-    target_vendor = "apple",
-    target_os = "dragonfly",
-    target_os = "netbsd",
-    target_os = "openbsd",
-))]
-mod kqueue {
+mod backend {
     use super::*;
     use nix::{
         fcntl::{FcntlArg, FdFlag, fcntl},
@@ -186,30 +178,24 @@ mod kqueue {
     target_os = "netbsd",
     target_os = "openbsd",
 )))]
-pub(crate) struct Watch;
+mod backend {
+    use super::*;
 
-#[cfg(not(any(
-    target_os = "android",
-    target_os = "freebsd",
-    target_os = "haiku",
-    all(target_os = "linux", not(target_env = "uclibc")),
-    target_vendor = "apple",
-    target_os = "dragonfly",
-    target_os = "netbsd",
-    target_os = "openbsd",
-)))]
-impl Watch {
-    pub fn new(_: Pid) -> Self {
-        Self
-    }
+    pub(crate) struct Watch;
 
-    pub fn poll(&mut self, child: &mut Child) -> Result<Exit, Errno> {
-        match child.try_wait() {
-            Ok(Some(_)) => Ok(Exit::Reaped),
-            Ok(None) => Ok(Exit::Running),
-            Err(err) => Err(Errno::from_raw(
-                err.raw_os_error().unwrap_or(nix::libc::EIO),
-            )),
+    impl Watch {
+        pub fn new(_: Pid) -> Self {
+            Self
+        }
+
+        pub fn poll(&mut self, child: &mut Child) -> Result<Exit, Errno> {
+            match child.try_wait() {
+                Ok(Some(_)) => Ok(Exit::Reaped),
+                Ok(None) => Ok(Exit::Running),
+                Err(err) => Err(Errno::from_raw(
+                    err.raw_os_error().unwrap_or(nix::libc::EIO),
+                )),
+            }
         }
     }
 }

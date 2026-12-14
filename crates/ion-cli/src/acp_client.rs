@@ -8,6 +8,7 @@ use std::{
     time::Duration,
 };
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use ion_proto::{
     acp::client::{AcpClient, AgentInfo, ClientConfig, PromptBlock, SessionUpdate},
     stdio,
@@ -67,28 +68,10 @@ fn images(paths: &[PathBuf]) -> io::Result<Vec<PromptBlock>> {
         };
         blocks.push(PromptBlock::Image {
             media_type: mime.into(),
-            data_b64: base64(&buf),
+            data_b64: STANDARD.encode(&buf),
         });
     }
     Ok(blocks)
-}
-
-fn base64(bytes: &[u8]) -> String {
-    const DIGITS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let mut buf = [0; 4];
-        buf[1..=chunk.len()].copy_from_slice(chunk);
-        let n = u32::from_be_bytes(buf);
-        for i in 0..4 {
-            out.push(if i > chunk.len() {
-                '='
-            } else {
-                DIGITS[((n >> (18 - i * 6)) & 63) as usize] as char
-            });
-        }
-    }
-    out
 }
 
 pub async fn run(mut args: AcpConnectArgs, cwd: Option<PathBuf>, json: bool) -> Result<u8> {

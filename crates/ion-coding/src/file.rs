@@ -7,13 +7,12 @@ mod unix;
 
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Read},
+    io::{self, Read, Write},
     path::Path,
 };
 
-use ion_runtime::CancellationToken;
-
-use ion_runtime::ToolError;
+use ion_runtime::{CancellationToken, ToolError};
+use sha2::{Digest, Sha256};
 
 #[cfg(not(unix))]
 pub(super) use portable::Target;
@@ -93,6 +92,41 @@ fn read_options(path: &Path, cap: u64, nofollow: bool) -> io::Result<Option<Vec<
         io::ErrorKind::InvalidData,
         format!("file exceeds {cap} bytes"),
     ))
+}
+
+impl Target {
+    pub fn read(&self, cancel: &CancellationToken) -> Result<Vec<u8>, ToolError> {
+        let mut file = self
+            .open()?
+            .ok_or_else(|| ToolError::Failed("target does not exist".into()))?;
+        let mut out = Vec::new();
+        chunks(&mut file, EDIT_LIMIT, cancel, |buf| {
+            out.extend_from_slice(buf)
+        })?;
+        Ok(out)
+    }
+
+    fn verify_base(&self, base: Option<&str>, cancel: &CancellationToken) -> Result<(), ToolError> {
+        if let Some(base) = base {
+            let mut file = self.open()?.ok_or_else(|| {
+                ToolError::Failed("base digest requires an existing target".into())
+            })?;
+            let mut hash = Sha256::new();
+            chunks(&mut file, SCAN_LIMIT, cancel, |buf| hash.update(buf))?;
+            if !base.eq_ignore_ascii_case(&format!("{:x}", hash.finalize())) {
+                return Err(ToolError::Failed("base digest mismatch".into()));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn write_stage(file: &mut File, bytes: &[u8], cancel: &CancellationToken) -> Result<(), ToolError> {
+    for buf in bytes.chunks(64 * 1024) {
+        check_cancel(cancel)?;
+        file.write_all(buf)?;
+    }
+    Ok(())
 }
 
 fn replacement_permissions(meta: &fs::Metadata) -> Result<fs::Permissions, ToolError> {

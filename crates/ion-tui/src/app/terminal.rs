@@ -62,6 +62,13 @@ mod local {
     mod commands;
     use commands::{completed, execute, open_status, stop};
 
+    async fn optional<F: Future>(job: Option<F>) -> F::Output {
+        match job {
+            Some(job) => job.await,
+            None => pending().await,
+        }
+    }
+
     fn open(mode: Mode) -> io::Result<(Shutdown, Terminal, ShadowDiff<impl Write>, TuiApp)> {
         let signal = Shutdown::new()?;
         let tty = Terminal::open()?;
@@ -475,24 +482,14 @@ mod local {
             }
             tokio::select! {
                 res = signal.recv(false) => return Err(TuiError::Signal(res?)),
-                result = async {
-                    match &mut branch {
-                        Some(job) => job.await,
-                        None => pending().await,
-                    }
-                } => {
+                result = optional(branch.as_mut()) => {
                     branch = None;
                     if !app.footer.refresh {
                         app.footer.set_branch(result.ok().flatten());
                         app.scheduler.immediate();
                     }
                 }
-                page = async {
-                    match &mut replay {
-                        Some(read) => read.await,
-                        None => pending().await,
-                    }
-                } => {
+                page = optional(replay.as_mut()) => {
                     let next = replay::apply(app, page?, host);
                     app.footer.fresh = next.is_none() && app.transcript.items().is_empty();
                     replay = next.map(|snapshot| {
@@ -516,12 +513,7 @@ mod local {
                         replay = Some(Box::pin(replay::read(session, replay::Snapshot::new(app, status), app.transcript.rev())));
                     }
                 }
-                (action, res) = async {
-                    match &mut command {
-                        Some(cmd) => cmd.await,
-                        None => pending().await,
-                    }
-                } => {
+                (action, res) = optional(command.as_mut()) => {
                     command = None;
                     recovery = None;
                     if matches!((&action, &res), (Action::Submit { .. }, Err(RuntimeError::Machine(MachineError::TurnActive(_)) | RuntimeError::Compacting))) {
@@ -534,21 +526,11 @@ mod local {
                     completed(app, action, res)?;
                     app.update_complete();
                 }
-                end = async {
-                    match &mut task {
-                        Some(wait) => wait.await,
-                        None => pending().await,
-                    }
-                }, if app.active.is_none() && command.is_none() => {
+                end = optional(task.as_mut()), if app.active.is_none() && command.is_none() => {
                     task = None;
                     commands::joined(app, end)?;
                 }
-                out = async {
-                    match &mut compact {
-                        Some(job) => job.wait().await,
-                        None => pending().await,
-                    }
-                } => {
+                out = optional(compact.as_mut().map(|job| job.wait())) => {
                     compact = None;
                     app.manual_compact = Admission::Idle;
                     app.status = Some(
@@ -565,21 +547,11 @@ mod local {
                         app.skills_loaded(id, rows);
                     }
                 }
-                (id, paths) = async {
-                    match &mut files {
-                        Some((id, scan)) => (*id, scan.await),
-                        None => pending().await,
-                    }
-                } => {
+                (id, paths) = skill::recv(&mut files) => {
                     files = None;
                     app.files_loaded(id, paths);
                 }
-                (id, rows) = async {
-                    match &mut sessions_load {
-                        Some((id, load)) => (*id, load.await),
-                        None => pending().await,
-                    }
-                } => {
+                (id, rows) = skill::recv(&mut sessions_load) => {
                     sessions_load = None;
                     let page = rows.map(|(page, rest)| {
                         sessions_rest = rest.map(|rows| (id, rows));
@@ -590,54 +562,29 @@ mod local {
                     }
                     app.sessions_loaded(id, page, sessions_rest.is_some());
                 }
-                (id, points) = async {
-                    match &mut tree_load {
-                        Some((id, load)) => (*id, load.await),
-                        None => pending().await,
-                    }
-                } => {
+                (id, points) = skill::recv(&mut tree_load) => {
                     tree_load = None;
                     app.tree_loaded(id, points);
                 }
-                (id, refresh) = async {
-                    match &mut models_load {
-                        Some((id, load)) => (*id, load.await),
-                        None => pending().await,
-                    }
-                } => {
+                (id, refresh) = skill::recv(&mut models_load) => {
                     models_load = None;
                     let result = refresh.unwrap_or_else(|_| Err("Model refresh timed out; showing saved and cached models".into()));
                     app.load_models(id, host, Some(result));
                 }
-                (req, page) = async {
-                    match &mut log_page {
-                        Some(read) => read.await,
-                        None => pending().await,
-                    }
-                } => {
+                (req, page) = optional(log_page.as_mut()) => {
                     log_page = None;
                     if let Some(log) = &mut app.log {
                         log.loaded(&req, page);
                         app.scheduler.immediate();
                     }
                 }
-                found = async {
-                    match &mut log_find {
-                        Some((_, job)) => job.await,
-                        None => pending().await,
-                    }
-                } => {
+                found = optional(log_find.as_mut().map(|(_, job)| job)) => {
                     if let Some((req, _)) = log_find.take() && let Some(log) = &mut app.log {
                         log.found(&req, found);
                         app.scheduler.immediate();
                     }
                 }
-                (req, preview) = async {
-                    match &mut artifact {
-                        Some(read) => read.await,
-                        None => pending().await,
-                    }
-                } => {
+                (req, preview) = optional(artifact.as_mut()) => {
                     artifact = None;
                     app.viewport.artifact_loaded(req.item, req.artifact.id, preview);
                     app.invalidate_search();

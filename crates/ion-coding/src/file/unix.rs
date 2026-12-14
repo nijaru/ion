@@ -1,24 +1,21 @@
 use std::{
     ffi::OsString,
     fs::{self, File, OpenOptions},
-    io::{self, Write},
+    io,
     os::unix::fs::OpenOptionsExt,
     path::Path,
 };
 
-use ion_runtime::CancellationToken;
+use ion_runtime::{CancellationToken, ToolError};
 use nix::{
     errno::Errno,
     fcntl::{AtFlags, OFlag, openat, renameat},
     sys::stat::{Mode, fstatat},
     unistd::{AccessFlags, UnlinkatFlags, faccessat, unlinkat},
 };
-use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use ion_runtime::ToolError;
-
-use super::{EDIT_LIMIT, SCAN_LIMIT, check_cancel, chunks, regular};
+use super::{check_cancel, regular, write_stage};
 
 pub(crate) struct Target {
     name: OsString,
@@ -51,7 +48,7 @@ impl Target {
         })
     }
 
-    fn open(&self) -> Result<Option<File>, ToolError> {
+    pub(super) fn open(&self) -> Result<Option<File>, ToolError> {
         match openat(
             &self.dir,
             self.name.as_os_str(),
@@ -72,17 +69,6 @@ impl Target {
         }
     }
 
-    pub fn read(&self, cancel: &CancellationToken) -> Result<Vec<u8>, ToolError> {
-        let mut file = self
-            .open()?
-            .ok_or_else(|| ToolError::Failed("target does not exist".into()))?;
-        let mut out = Vec::new();
-        chunks(&mut file, EDIT_LIMIT, cancel, |buf| {
-            out.extend_from_slice(buf)
-        })?;
-        Ok(out)
-    }
-
     pub fn publish(
         &self,
         bytes: &[u8],
@@ -90,10 +76,7 @@ impl Target {
         cancel: &CancellationToken,
     ) -> Result<(), ToolError> {
         let mut tmp = Stage::new(&self.dir)?;
-        for buf in bytes.chunks(64 * 1024) {
-            check_cancel(cancel)?;
-            tmp.file.write_all(buf)?;
-        }
+        write_stage(&mut tmp.file, bytes, cancel)?;
         if let Some(file) = self.open()? {
             // renameat checks the directory, not whether we can write the target.
             let permissions = super::replacement_permissions(&file.metadata()?)?;
@@ -107,16 +90,7 @@ impl Target {
             tmp.file.set_permissions(permissions)?;
         }
         tmp.file.sync_all()?;
-        if let Some(base) = base {
-            let mut file = self.open()?.ok_or_else(|| {
-                ToolError::Failed("base digest requires an existing target".into())
-            })?;
-            let mut hash = Sha256::new();
-            chunks(&mut file, SCAN_LIMIT, cancel, |buf| hash.update(buf))?;
-            if !base.eq_ignore_ascii_case(&format!("{:x}", hash.finalize())) {
-                return Err(ToolError::Failed("base digest mismatch".into()));
-            }
-        }
+        self.verify_base(base, cancel)?;
         check_cancel(cancel)?;
         renameat(
             &self.dir,

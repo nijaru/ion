@@ -6,7 +6,7 @@ use super::{
     FORK_PENDING, FORMAT, ForkCut, Lease, SqliteHistory, SqliteJournal, artifact, finish, int,
     new_path, permissions, read, sqlite, storage,
 };
-use crate::{Entry, JournalError, JournalHead, Seq, SessionId};
+use crate::{JournalError, JournalHead, Seq, SessionId};
 
 impl SqliteJournal {
     /// Copies an identified settled prefix. Historical inputs retain their
@@ -159,16 +159,8 @@ fn copy_prefix(
             .execute(params![int(rec.seq.0)?, kind, turn, body])
             .map_err(sqlite)?;
         crate::journal::apply_entry(&mut head, &rec, |seq| read::boundary(dst, seq))?;
-        let span = match &rec.entry {
-            Entry::ToolResult {
-                artifact: Some(span),
-                ..
-            }
-            | Entry::ChildToolObserved {
-                artifact: Some(span),
-                ..
-            } => span,
-            _ => continue,
+        let Some(span) = rec.entry.artifact() else {
+            continue;
         };
         if copied.insert(span.id.clone()) {
             artifact::copy(src, dst, span)?;

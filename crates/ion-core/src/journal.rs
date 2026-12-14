@@ -189,6 +189,16 @@ pub enum Entry {
 }
 
 impl Entry {
+    #[cfg(feature = "sqlite")]
+    pub(crate) fn artifact(&self) -> Option<&ArtifactRef> {
+        match self {
+            Self::ToolResult { artifact, .. } | Self::ChildToolObserved { artifact, .. } => {
+                artifact.as_ref()
+            }
+            _ => None,
+        }
+    }
+
     pub fn kind(&self) -> &'static str {
         match self {
             Self::TurnStarted { .. } => "turn_started",

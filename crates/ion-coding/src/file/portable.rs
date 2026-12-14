@@ -1,16 +1,13 @@
 use std::{
-    fs::{self, Metadata},
-    io::{self, Write},
+    fs::{self, File, Metadata},
+    io,
     path::{Path, PathBuf},
 };
 
-use ion_runtime::CancellationToken;
-use sha2::{Digest, Sha256};
+use ion_runtime::{CancellationToken, ToolError};
 use tempfile::NamedTempFile;
 
-use ion_runtime::ToolError;
-
-use super::{EDIT_LIMIT, SCAN_LIMIT, check_cancel, chunks};
+use super::{check_cancel, write_stage};
 
 pub(crate) struct Target {
     path: PathBuf,
@@ -48,18 +45,10 @@ impl Target {
         }
     }
 
-    pub fn read(&self, cancel: &CancellationToken) -> Result<Vec<u8>, ToolError> {
-        if self.metadata()?.is_none() {
-            return Err(ToolError::Failed("target does not exist".into()));
-        }
-        let mut out = Vec::new();
-        chunks(
-            &mut super::open_regular(&self.path)?,
-            EDIT_LIMIT,
-            cancel,
-            |buf| out.extend_from_slice(buf),
-        )?;
-        Ok(out)
+    pub(super) fn open(&self) -> Result<Option<File>, ToolError> {
+        self.metadata()?
+            .map(|_| super::open_regular(&self.path))
+            .transpose()
     }
 
     pub fn publish(
@@ -73,32 +62,13 @@ impl Target {
             .parent()
             .ok_or_else(|| ToolError::InvalidArgs("path has no parent".into()))?;
         let mut tmp = NamedTempFile::new_in(parent)?;
-        for buf in bytes.chunks(64 * 1024) {
-            check_cancel(cancel)?;
-            tmp.write_all(buf)?;
-        }
+        write_stage(tmp.as_file_mut(), bytes, cancel)?;
         if let Some(meta) = self.metadata()? {
             tmp.as_file()
                 .set_permissions(super::replacement_permissions(&meta)?)?;
         }
         tmp.as_file().sync_all()?;
-        if let Some(base) = base {
-            if self.metadata()?.is_none() {
-                return Err(ToolError::Failed(
-                    "base digest requires an existing target".into(),
-                ));
-            }
-            let mut hash = Sha256::new();
-            chunks(
-                &mut super::open_regular(&self.path)?,
-                SCAN_LIMIT,
-                cancel,
-                |buf| hash.update(buf),
-            )?;
-            if !base.eq_ignore_ascii_case(&format!("{:x}", hash.finalize())) {
-                return Err(ToolError::Failed("base digest mismatch".into()));
-            }
-        }
+        self.verify_base(base, cancel)?;
         check_cancel(cancel)?;
         tmp.persist(&self.path).map_err(|err| err.error)?;
         Ok(())

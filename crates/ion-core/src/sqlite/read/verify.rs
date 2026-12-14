@@ -158,15 +158,7 @@ fn fold(
         {
             return Err(storage("journal row metadata does not match its entry"));
         }
-        if let Entry::ToolResult {
-            artifact: Some(span),
-            ..
-        }
-        | Entry::ChildToolObserved {
-            artifact: Some(span),
-            ..
-        } = &rec.entry
-        {
+        if let Some(span) = rec.entry.artifact() {
             if artifact::metadata(db, &span.id)?.as_ref() != Some(span) {
                 return Err(storage(
                     "journal references a missing or mismatched artifact",
