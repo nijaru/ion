@@ -153,7 +153,7 @@ pub(super) async fn run(
                         n = stderr.read(&mut b), if err_open => (n, true),
                     }
                 };
-                match &mut drain {
+                match &drain {
                     Some(drain) => drain.next(read).await,
                     None => Some(read.await),
                 }
@@ -206,7 +206,6 @@ pub(super) async fn run(
 }
 
 struct Drain {
-    idle: Instant,
     limit: Instant,
 }
 
@@ -215,27 +214,21 @@ impl Drain {
     const LIMIT: Duration = Duration::from_secs(1);
 
     fn new() -> Self {
-        let now = Instant::now();
         Self {
-            idle: now + Self::IDLE,
-            limit: now + Self::LIMIT,
+            limit: Instant::now() + Self::LIMIT,
         }
     }
 
     async fn next(
-        &mut self,
+        &self,
         read: impl Future<Output = (io::Result<usize>, bool)>,
     ) -> Option<(io::Result<usize>, bool)> {
         tokio::select! {
             biased;
             () = at(Some(self.limit)) => None,
-            out = read => {
-                if matches!(out.0, Ok(n) if n > 0) {
-                    self.idle = Instant::now() + Self::IDLE;
-                }
-                Some(out)
-            }
-            () = at(Some(self.idle)) => None,
+            out = read => Some(out),
+            // Saving the previous chunk consumes the hard deadline, not pipe idle time.
+            () = tokio::time::sleep(Self::IDLE) => None,
         }
     }
 }
@@ -287,10 +280,22 @@ mod tests {
     use tokio::{io::AsyncWriteExt, time::advance};
 
     #[tokio::test(start_paused = true)]
+    async fn saving_a_chunk_does_not_consume_the_next_pipe_wait() {
+        let drain = Drain::new();
+        assert!(drain.next(async { (Ok(8), false) }).await.is_some());
+        advance(Drain::IDLE).await;
+        let eof = async {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            (Ok(0), false)
+        };
+        assert!(matches!(drain.next(eof).await, Some((Ok(0), false))));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn ready_bytes_reset_idle_but_not_the_hard_limit() {
         let (mut tx, mut rx) = tokio::io::duplex(8);
         let mut buf = [0];
-        let mut drain = Drain::new();
+        let drain = Drain::new();
         advance(Drain::IDLE).await;
         tx.write_all(b"a").await.unwrap();
         assert!(matches!(
