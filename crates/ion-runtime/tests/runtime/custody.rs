@@ -154,7 +154,9 @@ async fn interrupt_joins_active_tool_and_skips_remaining_calls() {
             let join = join.clone();
             let count = count.clone();
             async move {
-                count.fetch_add(1, Ordering::Relaxed);
+                if count.fetch_add(1, Ordering::Relaxed) != 0 {
+                    return Err(ToolError::Failed("unexpected redispatch".into()));
+                }
                 started.notify_one();
                 ctx.cancel.cancelled().await;
                 cancelled.notify_one();
@@ -163,19 +165,20 @@ async fn interrupt_joins_active_tool_and_skips_remaining_calls() {
             }
         })
     };
-    let script = Arc::new(ScriptedProvider::new([calls(vec![
-        call("a", "unit", json!({"path":"hello.py"})),
-        call("b", "unit", json!({})),
-    ])]));
+    let script = Arc::new(ScriptedProvider::new([
+        calls(vec![
+            call("a", "unit", json!({"path":"hello.py"})),
+            call("b", "unit", json!({})),
+        ]),
+        say("next turn"),
+    ]));
     let rt = Runtime::builder(script.clone(), model())
         .tools(vec![Arc::new(tool)])
         .build()
         .unwrap();
     let dir = tempdir().unwrap();
-    let s = rt
-        .open_or_create(dir.path().join("session.db"))
-        .await
-        .unwrap();
+    let path = dir.path().join("session.db");
+    let s = rt.open_new(&path).await.unwrap();
     let h = s.history().unwrap();
     let mut obs = s.observe();
     let turn = s.submit(input("run")).await.unwrap().turn();
@@ -209,6 +212,9 @@ async fn interrupt_joins_active_tool_and_skips_remaining_calls() {
     }
     assert!(h.unfinished_turn().unwrap().unwrap().stopping);
     assert!(futures_util::poll!(&mut interrupt).is_pending());
+    drop(interrupt);
+    let mut interrupt = Box::pin(s.interrupt());
+    assert!(futures_util::poll!(&mut interrupt).is_pending());
     join.add_permits(1);
     interrupt.await.unwrap();
     assert_eq!(s.wait(turn).await.unwrap().outcome, TurnOutcome::Stopped);
@@ -224,6 +230,26 @@ async fn interrupt_joins_active_tool_and_skips_remaining_calls() {
     assert_eq!(statuses, [ToolStatus::Unknown, ToolStatus::Skipped]);
     assert_eq!(count.load(Ordering::Relaxed), 1);
     assert_eq!(script.requests().len(), 1);
+    s.close().await.unwrap();
+
+    let s = rt.open_existing(&path).await.unwrap();
+    assert!(s.recovery().await.unwrap().is_none());
+    assert_eq!(s.prompt("continue").await.unwrap().text, "next turn");
+    let requests = script.requests();
+    assert_eq!(requests.len(), 2);
+    let results: Vec<_> = requests[1]
+        .messages
+        .iter()
+        .flat_map(|m| &m.parts)
+        .filter_map(|part| match part {
+            ContentPart::ToolResult {
+                call_id, is_error, ..
+            } => Some((call_id.as_str(), *is_error)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(results, [("a", true), ("b", true)]);
+    assert_eq!(count.load(Ordering::Relaxed), 1);
     s.close().await.unwrap();
 }
 
