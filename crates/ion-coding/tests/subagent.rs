@@ -378,10 +378,8 @@ async fn model_override_dispatches_with_role_cwd_and_step_cap() {
         .effort(ion_runtime::Effort::High)
         .system(vec!["Parent instructions".into()])
         .tools(ts)
-        .build()
-        .unwrap();
-    let profile = (**profile.profile())
-        .clone()
+        .build_profile()
+        .unwrap()
         .with_workspace_prompt(move |cwd, tools| {
             let (text, warnings) = prompt.render(cwd, tools)?;
             assert!(warnings.is_empty());
@@ -449,14 +447,12 @@ async fn same_cwd_read_only_child_rebuilds_the_workspace_tool_prompt() {
     ]));
     let mut ts = tools();
     ts.push(Arc::new(SubagentTool::new()));
-    let rt = rt(p.clone())
+    let profile = rt(p.clone())
         .effort(ion_runtime::Effort::High)
         .cwd(dir.path())
         .tools(ts)
-        .build()
-        .unwrap();
-    let profile = (**rt.profile())
-        .clone()
+        .build_profile()
+        .unwrap()
         .with_workspace_prompt(|cwd, tools| {
             Ok(ion_coding::prompt::WorkspacePrompt::default()
                 .render(cwd, tools)?

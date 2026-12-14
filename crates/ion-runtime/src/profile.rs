@@ -433,14 +433,18 @@ impl RuntimeBuilder {
         self
     }
 
-    pub fn build(mut self) -> Result<crate::Runtime, RuntimeError> {
+    pub fn build(self) -> Result<crate::Runtime, RuntimeError> {
+        self.build_profile().map(crate::Runtime::new)
+    }
+
+    pub fn build_profile(mut self) -> Result<RuntimeProfile, RuntimeError> {
         let p = &mut self.profile;
         p.validate()?;
         p.cwd = canonical_cwd(&p.cwd)?;
         if let Some(tools) = self.tools.take() {
             p.tools = ToolCatalog::new(tools)?;
         }
-        Ok(crate::Runtime::new(self.profile))
+        Ok(self.profile)
     }
 }
 
@@ -467,7 +471,7 @@ mod tests {
     use ion_wire::{ModelId, ProviderId};
 
     fn profile(system: Vec<String>, policy: Policy) -> RuntimeProfile {
-        let rt = RuntimeBuilder::new(
+        RuntimeBuilder::new(
             ScriptedProvider::default(),
             ModelRef {
                 provider: ProviderId("p".into()),
@@ -476,9 +480,8 @@ mod tests {
         )
         .system(system)
         .policy(policy)
-        .build()
-        .unwrap();
-        (**rt.profile()).clone()
+        .build_profile()
+        .unwrap()
     }
 
     /// Instruction prose is context provenance, never authority: changing

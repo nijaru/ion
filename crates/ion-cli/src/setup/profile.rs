@@ -189,11 +189,10 @@ impl Setup {
         mcp: Option<&Arc<McpManager>>,
         tools: ion_runtime::ToolCatalog,
     ) -> Result<Runtime, RuntimeError> {
-        let cwd = cwd.canonicalize()?;
         let opts = &self.opts;
         let t = &opts.tuning;
         let mut builder = Runtime::builder(self.client.clone(), self.model.clone())
-            .cwd(&cwd)
+            .cwd(cwd)
             .identify_model(true)
             .cache_retention(t.cache_retention.unwrap_or(self.cfg.cache_retention))
             .catalog(tools)
@@ -213,10 +212,7 @@ impl Setup {
         let prompt = self.workspace_prompt();
         let warn_instructions = opts.warn_instructions;
         let profile = builder
-            .build()?
-            .profile()
-            .as_ref()
-            .clone()
+            .build_profile()?
             .with_workspace_prompt(move |cwd, tools| {
                 let (text, warnings) = prompt.render(cwd, tools)?;
                 if warn_instructions {

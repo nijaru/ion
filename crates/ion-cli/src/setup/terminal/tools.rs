@@ -164,7 +164,7 @@ impl Host<'_> {
         setup.opts.subagents = Some(subagents);
         let mcp = next.mcp();
         let tools = setup.tools(mcp.as_ref())?;
-        let restorer = mcp.clone().map(|m| m as Arc<dyn RestoreTools>);
+        let restorer = mcp.map(|m| m as Arc<dyn RestoreTools>);
         let update = ToolUpdate::Replace(tools, restorer);
         Ok((Some(update), next))
     }
