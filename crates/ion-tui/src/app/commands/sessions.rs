@@ -4,6 +4,7 @@ use crate::SessionTarget;
 pub(crate) const PAGE: usize = 50;
 
 pub(super) struct Window {
+    pub(super) newest: bool,
     limit: usize,
     remaining: bool,
     matches: Vec<usize>,
@@ -14,6 +15,7 @@ pub(super) struct Window {
 impl Default for Window {
     fn default() -> Self {
         Self {
+            newest: false,
             limit: PAGE,
             remaining: false,
             matches: Vec::new(),
@@ -27,6 +29,13 @@ impl Window {
         self.limit = PAGE;
         self.matches.clear();
         self.next = None;
+    }
+
+    pub(super) fn reset_scope(&mut self) {
+        *self = Self {
+            newest: self.newest,
+            ..Self::default()
+        };
     }
 
     fn expand(&mut self) {
@@ -96,6 +105,18 @@ impl Menu {
             {
                 w.matches.push(i);
             }
+        }
+        // Host pages arrive in activity order; creation order needs the whole index.
+        if w.newest && w.remaining {
+            self.loading = true;
+            self.picker.replace(Vec::new());
+            return;
+        }
+        if w.newest && start < self.all_rows.len() {
+            w.matches.sort_by_key(|&i| match &self.all_rows[i].id {
+                Choice::Session(s) => std::cmp::Reverse(s.creation_key()),
+                _ => unreachable!(),
+            });
         }
         self.loading |= w.remaining && w.matches.len() < w.limit;
         let mut rows: Vec<_> = w

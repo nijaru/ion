@@ -122,11 +122,55 @@ fn resume_picks_sessions_even_if_recovery_is_available() {
         }]),
         false,
     );
-    assert_eq!(app.menu.as_ref().unwrap().title(), "Sessions · all (1/1)");
+    assert_eq!(
+        app.menu.as_ref().unwrap().title(),
+        "Sessions · all (1/1) · Recent activity"
+    );
     assert_eq!(app.next_action(), None);
     key(&mut app, Key::Escape);
     burst(&mut app, b"/recover\r");
     assert_eq!(app.next_action(), Some(Action::Resume));
+}
+
+#[test]
+fn resume_sorts_across_pages_and_previews_the_highlighted_session() {
+    let mut app = TuiApp::new(80, 24);
+    app.start_sessions();
+    let (token, _) = app.sessions_request().unwrap();
+    let mut old = row(1, "active".into());
+    old.id.id.0 = "01912345-0000-7000-8000-000000000000".into();
+    let mut new = row(2, "new".into());
+    new.id.id.0 = "fork-01912346-0000-7000-8000-000000000000".into();
+    new.id.rev = ion_core::Seq(9);
+    let mut first = vec![old];
+    first.extend((3..52).map(|i| row(i, format!("untimed {i}"))));
+    app.sessions_loaded(token, Ok(first), true);
+    key(&mut app, Key::Ctrl('s'));
+    assert_eq!(app.sessions_request(), Some((token, false)));
+    app.sessions_loaded(token, Ok(vec![new]), false);
+    let preview = |app: &mut TuiApp| {
+        let layout = app.dock_layout();
+        app.frame(&layout)
+            .cells()
+            .iter()
+            .map(|c| c.ch)
+            .collect::<String>()
+    };
+    let text = preview(&mut app);
+    assert!(
+        text.contains("Newest created") && text.contains("Rev 9 · /work"),
+        "{text}"
+    );
+    key(&mut app, Key::Down);
+    assert!(preview(&mut app).contains("Rev 4 · /work"));
+    key(&mut app, Key::Ctrl('p'));
+    assert!(preview(&mut app).contains("/logs/1.db"));
+    key(&mut app, Key::Ctrl('s'));
+    assert!(preview(&mut app).contains("Recent activity"));
+    assert_eq!(
+        app.menu.as_ref().unwrap().picker.selected().unwrap().label,
+        "active"
+    );
 }
 
 #[test]

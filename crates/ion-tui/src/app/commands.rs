@@ -515,6 +515,9 @@ impl TuiApp {
         } else if key == Key::Ctrl('l') && menu.kind == MenuKind::Model {
             self.menu = None;
             self.actions.push_back(Action::ShowLogin);
+        } else if key == Key::Ctrl('s') && menu.kind == MenuKind::Sessions {
+            menu.sessions.newest = !menu.sessions.newest;
+            menu.filter(None);
         } else if key == Key::Ctrl('n') && menu.kind == MenuKind::Sessions {
             menu.named_only = !menu.named_only;
             menu.query_changed();
@@ -524,7 +527,7 @@ impl TuiApp {
             self.menu_token += 1;
             menu.token = self.menu_token;
             menu.all_folders = !menu.all_folders;
-            menu.sessions = sessions::Window::default();
+            menu.sessions.reset_scope();
             menu.loading = true;
             menu.all_rows.clear();
             menu.filter(None);

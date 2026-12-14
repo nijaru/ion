@@ -314,8 +314,12 @@ impl Footer {
             MenuKind::Thinking | MenuKind::Model => {
                 "Enter select · Ctrl+S save as default · Esc close"
             }
-            MenuKind::Sessions if w < 20 => "Tab scope · Ctrl+N named · Ctrl+P path · Enter · Esc",
-            MenuKind::Sessions => "Tab scope · Ctrl+N named · Ctrl+P path · ↑↓ · Enter · Esc close",
+            MenuKind::Sessions if w < 20 => {
+                "Ctrl+S sort · Tab scope · Ctrl+N named · Ctrl+P path · Enter · Esc"
+            }
+            MenuKind::Sessions => {
+                "Ctrl+S sort · Tab scope · Ctrl+N named · Ctrl+P path · ↑↓ · Enter · Esc close"
+            }
             MenuKind::Help | MenuKind::SessionInfo => "Type to filter · ↑↓/PgUp/PgDn · Esc close",
             _ => {
                 let full = if filtered {

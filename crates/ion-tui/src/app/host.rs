@@ -38,6 +38,15 @@ pub struct SessionTarget {
     pub workspace: Option<String>,
 }
 
+impl SessionTarget {
+    pub(super) fn creation_key(&self) -> Option<&str> {
+        // Ion IDs are UUIDv7, including the UUID after a fork prefix. Keep
+        // untimed host IDs in activity order rather than guessing from mtime.
+        let id = self.id.0.strip_prefix("fork-").unwrap_or(&self.id.0);
+        (id.len() == 36 && id.as_bytes()[14] == b'7').then_some(id)
+    }
+}
+
 type Retirement = std::pin::Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
 
 /// A successful open transfers the new session and any resources that

@@ -736,6 +736,14 @@ async fn resume_active_row_is_a_no_op_but_same_id_backup_switches() {
     tty.until("Session name saved").await;
     tty.send("/resume\r").await;
     tty.until("Sessions · folder (1/2)").await;
+    tty.until("Recent activity").await;
+    tty.until("Rev ").await;
+    tty.until("\x1b[?2026l").await;
+    // The terminal diff skips unchanged letters in Recent/Newest.
+    tty.send("\x13").await;
+    tty.until("created").await;
+    tty.send("\x13").await;
+    tty.until("activity").await;
     tty.send("\x0e").await;
     tty.until("Sessions · folder · named (1/1)").await;
     tty.until("active branch").await;

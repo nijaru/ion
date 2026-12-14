@@ -24,7 +24,7 @@ impl Menu {
             MenuKind::Fork => "Fork session",
             MenuKind::Tree => "Session tree",
         };
-        if self.loading {
+        let mut title: String = if self.loading {
             format!("{title} (loading)")
         } else if let Some((i, n)) = self.picker.position() {
             if self.kind == MenuKind::Sessions && self.sessions.has_more_row() {
@@ -39,7 +39,15 @@ impl Menu {
             }
         } else {
             title.into()
+        };
+        if self.kind == MenuKind::Sessions {
+            title.push_str(if self.sessions.newest {
+                " · Newest created"
+            } else {
+                " · Recent activity"
+            });
         }
+        title
     }
 
     pub fn description(&self) -> Option<&'static str> {

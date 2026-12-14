@@ -125,9 +125,9 @@ impl TuiApp {
             let room = y.saturating_sub(reserve + 1 + u16::from(framed));
             let filter = menu.filterable() && room >= 1;
             let room = room.saturating_sub(u16::from(filter));
-            let describe =
-                (menu.kind == MenuKind::Settings || menu.show_path || menu.warning.is_some())
-                    && room > 0;
+            let describe = (matches!(menu.kind, MenuKind::Settings | MenuKind::Sessions)
+                || menu.warning.is_some())
+                && room > 0;
             let bottom = (framed && room > u16::from(describe)).then(|| take(&mut y, 1).start);
             let description = describe.then(|| take(&mut y, 1).start);
             let cap = y - u16::from(framed) - u16::from(filter);
@@ -292,10 +292,19 @@ impl TuiApp {
                         );
                     let room = w.saturating_sub(2);
                     let text = if text.is_empty()
-                        && menu.show_path
                         && let Some(Choice::Session(target)) = menu.picker.selected().map(|r| &r.id)
                     {
-                        clip_left(&target.path.to_string_lossy(), room)
+                        if menu.show_path {
+                            clip_left(&target.path.to_string_lossy(), room)
+                        } else {
+                            let workspace = target.workspace.as_deref().unwrap_or("No workspace");
+                            let rev = format!("Rev {} · ", target.rev.0);
+                            let tail = clip_left(
+                                workspace,
+                                room.saturating_sub(rev.chars().count() as u16),
+                            );
+                            clip(&format!("{rev}{tail}"), room)
+                        }
                     } else {
                         clip(text, room)
                     };
