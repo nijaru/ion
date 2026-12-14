@@ -159,7 +159,7 @@ fn anthropic_caches_recent_user_blocks_and_merges_steering() {
     assert_eq!(msgs[4]["content"][2]["text"], "steer");
     assert_eq!(msgs[4]["content"][2]["cache_control"]["type"], "ephemeral");
     assert!(out.get("output_config").is_none());
-    assert!(out.get("thinking").is_none());
+    assert_eq!(out["thinking"]["type"], "enabled");
 }
 
 #[test]

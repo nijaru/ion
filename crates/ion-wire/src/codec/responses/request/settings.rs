@@ -9,9 +9,7 @@ pub(super) fn encode(req: &Request, out: &mut Value) -> Result<Vec<(usize, Value
         if !req.system.is_empty() {
             out["instructions"] = json!(req.system.join("\n\n"));
         }
-        if let Some(e) = req.effort.filter(|e| *e != Effort::Off) {
-            out["reasoning"] = reasoning(e);
-        }
+        reasoning(out, &req.model.model.0, req.effort);
         return Ok(Vec::new());
     };
     let mut changes = Vec::new();
@@ -28,9 +26,7 @@ pub(super) fn encode(req: &Request, out: &mut Value) -> Result<Vec<(usize, Value
     }
     for (through, &effort) in crate::codec::periods(&history.efforts, &req.effort)? {
         if through == 0 {
-            if let Some(e) = effort.filter(|e| *e != Effort::Off) {
-                out["reasoning"] = reasoning(e);
-            }
+            reasoning(out, &req.model.model.0, effort);
         } else {
             let level = match effort.ok_or_else(invalid)? {
                 Effort::Off => "none",

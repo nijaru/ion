@@ -27,20 +27,27 @@ pub fn encode_codex_request(req: &Request) -> Value {
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join("\n\n");
-    out["instructions"] = json!(if instructions.is_empty() {
-        "You are a helpful assistant."
+    let mut prefix = Vec::new();
+    if gpt_version(&req.model.model.0) >= Some((6, 2)) {
+        // Newer Codex models append top-level instructions after the cacheable input.
+        if !instructions.is_empty() {
+            prefix.push((0, json!({"role":"developer","content":instructions})));
+        }
+    } else if instructions.is_empty() {
+        out["instructions"] = json!("You are a helpful assistant.");
     } else {
-        &instructions
-    });
+        out["instructions"] = json!(instructions);
+    }
     out["include"] = json!(["reasoning.encrypted_content"]);
     out["tool_choice"] = json!("auto");
     out["parallel_tool_calls"] = json!(true);
-    if let Some(e) = req.effort.filter(|e| *e != Effort::Off) {
-        let e = if e == Effort::Minimal { Effort::Low } else { e };
-        out["reasoning"] = reasoning(e);
-    }
+    let level = match req.effort {
+        Some(Effort::Minimal) => Some(Effort::Low),
+        level => level,
+    };
+    reasoning(&mut out, &req.model.model.0, level);
     let ids = Ids::new(&req.messages, IdFormat::Responses);
-    out["input"] = json!(input(req, WireFormat::CodexResponses, 0, &ids, vec![]));
+    out["input"] = json!(input(req, WireFormat::CodexResponses, 0, &ids, prefix));
     out
 }
 
@@ -50,7 +57,7 @@ fn encode(req: &Request, continuation: Option<&crate::Continuation>) -> Result<V
     if req.cache_retention == CacheRetention::Long {
         out["prompt_cache_retention"] = json!("24h");
     }
-    out["max_output_tokens"] = json!(req.max_output);
+    out["max_output_tokens"] = json!(req.max_output.max(16));
     changes.extend(settings::encode(req, &mut out)?);
     changes.sort_by_key(|(through, _)| *through);
     if req.effort.is_some_and(|e| e != Effort::Off)
@@ -77,8 +84,24 @@ fn encode(req: &Request, continuation: Option<&crate::Continuation>) -> Result<V
     Ok(out)
 }
 
-fn reasoning(e: Effort) -> Value {
-    json!({"effort": effort(e), "summary": "auto"})
+fn gpt_version(model: &str) -> Option<(u32, u32)> {
+    let name = model.rsplit('/').next()?.strip_prefix("gpt-")?;
+    let version = name.split('-').next()?;
+    let (major, minor) = version.split_once('.').unwrap_or((version, "0"));
+    Some((major.parse().ok()?, minor.parse().ok()?))
+}
+
+fn reasoning(out: &mut Value, model: &str, level: Option<Effort>) {
+    let Some(e) = level else { return };
+    if e != Effort::Off {
+        out["reasoning"] = json!({"effort": effort(e), "summary": "auto"});
+    } else if gpt_version(model) >= Some((5, 1))
+        && !model
+            .split('-')
+            .any(|s| matches!(s, "pro" | "codex" | "chat"))
+    {
+        out["reasoning"] = json!({"effort":"none"});
+    }
 }
 
 fn body<'a>(req: &Request, tools: impl IntoIterator<Item = &'a crate::ToolSpec>) -> Value {
@@ -86,7 +109,7 @@ fn body<'a>(req: &Request, tools: impl IntoIterator<Item = &'a crate::ToolSpec>)
     if req.cache_retention != CacheRetention::None
         && let Some(id) = &req.session_id
     {
-        out["prompt_cache_key"] = json!(id);
+        out["prompt_cache_key"] = json!(id.chars().take(64).collect::<String>());
     }
     let mut tools = tools.into_iter().peekable();
     if tools.peek().is_some() {

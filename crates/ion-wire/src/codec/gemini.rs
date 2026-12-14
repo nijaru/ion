@@ -317,12 +317,12 @@ impl GeminiDecoder {
         Ok(match s {
             "STOP" if !self.ids.is_empty() => StopReason::ToolUse,
             "STOP" => StopReason::EndTurn,
-            "MAX_TOKENS" if !self.ids.is_empty() => {
+            "MAX_TOKENS" | "CONTINUATION" if !self.ids.is_empty() => {
                 return Err(truncated(
                     "Gemini stopped at the token limit during a tool call",
                 ));
             }
-            "MAX_TOKENS" => StopReason::MaxTokens,
+            "MAX_TOKENS" | "CONTINUATION" => StopReason::MaxTokens,
             "SAFETY" | "RECITATION" | "BLOCKLIST" | "PROHIBITED_CONTENT" | "SPII"
             | "IMAGE_SAFETY" => StopReason::ContentFilter,
             "MALFORMED_RESPONSE" => {

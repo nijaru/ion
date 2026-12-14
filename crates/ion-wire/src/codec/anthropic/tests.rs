@@ -357,6 +357,30 @@ fn effort_markers_require_a_supported_model_and_valid_history() {
 }
 
 #[test]
+fn budget_thinking_leaves_room_for_the_answer() {
+    let mut req = fixture::request("anthropic");
+    for model in [
+        "claude-haiku-4-5",
+        "claude-sonnet-4-5",
+        "claude-3-7-sonnet",
+        "claude-opus-4-20250514",
+    ] {
+        req.model.model.0 = model.into();
+        for (&level, budget) in Effort::ALL.iter().zip([1024, 2048, 8192, 16384, 16384]) {
+            req.effort = Some(level);
+            req.max_output = 1;
+            let out = encode_request(&req).unwrap();
+            assert_eq!(
+                out["thinking"],
+                json!({"type":"enabled","budget_tokens":budget})
+            );
+            assert_eq!(out["max_tokens"], budget + 1024);
+            assert!(out.get("output_config").is_none());
+        }
+    }
+}
+
+#[test]
 fn encodes_output_effort_when_requested() {
     let mut req = fixture::request("anthropic");
     req.model.model.0 = "claude-opus-4-7".into();

@@ -88,11 +88,16 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
         .map_or(req.effort, |(_, e)| *e);
     if initial_effort == Some(Effort::Off) {
         out["thinking"] = json!({"type":"disabled"});
-    } else if let Some(level) = initial_effort
-        && let Some(level) = adaptive_effort(&req.model.model.0, level)
-    {
-        out["thinking"] = json!({"type":"adaptive"});
-        out["output_config"] = json!({"effort":level});
+    } else if let Some(level) = initial_effort {
+        let model = &req.model.model.0;
+        if let Some(level) = adaptive_effort(model, level) {
+            out["thinking"] = json!({"type":"adaptive"});
+            out["output_config"] = json!({"effort":level});
+        } else if let Some(budget) = thinking_budget(model, level) {
+            // Thinking and the visible answer share Anthropic's output limit.
+            out["max_tokens"] = json!(req.max_output.max(budget + 1024));
+            out["thinking"] = json!({"type":"enabled","budget_tokens":budget});
+        }
     }
     if let Some(block) = sys.last_mut() {
         cache(block, req.cache_retention);
@@ -329,12 +334,41 @@ pub fn supported_efforts(model: &str) -> &'static [Effort] {
     }
 }
 
+fn thinking_budget(model: &str, level: Effort) -> Option<u32> {
+    let (_, name) = model.split_once("claude-")?;
+    if ![
+        "3-7-sonnet",
+        "3.7-sonnet",
+        "sonnet-4",
+        "opus-4",
+        "haiku-4-5",
+        "haiku-4.5",
+    ]
+    .iter()
+    .any(|prefix| name.starts_with(prefix))
+    {
+        return None;
+    }
+    Some(match level {
+        Effort::Minimal => 1024,
+        Effort::Low => 2048,
+        Effort::Medium => 8192,
+        Effort::High | Effort::XHigh => 16384,
+        Effort::Off => return None,
+    })
+}
+
 fn adaptive_effort(model: &str, level: Effort) -> Option<&'static str> {
     let (_, model) = model.split_once("claude-")?;
     let mut fields = model.split(['-', '.']);
     let family = fields.next()?;
+    // Older names put the version before the family (claude-3-7-sonnet).
+    if family.starts_with(|c: char| c.is_ascii_digit()) {
+        return None;
+    }
     let major: u32 = fields.next()?.parse().ok()?;
-    let minor: u32 = fields
+    // A date suffix on an unversioned minor is not a version number.
+    let minor: u8 = fields
         .next()
         .and_then(|s| s.parse().ok())
         .unwrap_or_default();

@@ -105,6 +105,16 @@ fn frame(parts: Value) -> Value {
 }
 
 #[test]
+fn continuation_is_an_output_limit() {
+    let mut dec = GeminiDecoder::default();
+    dec.feed(&fixture::event(json!({"candidates":[{
+        "content":{"parts":[{"text":"partial"}]}, "finishReason":"CONTINUATION"
+    }]})))
+    .unwrap();
+    assert_eq!(dec.finish().unwrap().stop, StopReason::MaxTokens);
+}
+
+#[test]
 fn malformed_response_is_retryable_but_a_rejected_call_is_not() {
     for (reason, retry) in [
         ("MALFORMED_RESPONSE", true),

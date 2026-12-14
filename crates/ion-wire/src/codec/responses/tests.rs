@@ -63,6 +63,66 @@ fn encodes_controls_and_exact_suffix() {
 }
 
 #[test]
+fn output_limit_respects_the_responses_minimum() {
+    let mut req = fixture::request("openai");
+    for n in 1..=17 {
+        req.max_output = n;
+        assert_eq!(
+            encode_request(&req).unwrap()["max_output_tokens"],
+            n.max(16)
+        );
+    }
+}
+
+#[test]
+fn cache_keys_stop_at_64_unicode_characters() {
+    let mut req = fixture::request("openai");
+    let key = "🦀".repeat(64);
+    req.session_id = Some(format!("{key}extra"));
+    for out in [encode_request(&req).unwrap(), encode_codex_request(&req)] {
+        assert_eq!(out["prompt_cache_key"], key);
+    }
+}
+
+#[test]
+fn explicit_off_requires_none_support() {
+    let mut req = fixture::request("openai");
+    req.effort = Some(Effort::Off);
+    for model in ["gpt-5.1", "gpt-5.4-mini", "gpt-6.2-sol"] {
+        req.model.model.0 = model.into();
+        for out in [encode_request(&req).unwrap(), encode_codex_request(&req)] {
+            assert_eq!(out["reasoning"], json!({"effort":"none"}));
+        }
+    }
+    req.settings_history = Some(Default::default());
+    assert_eq!(encode_request(&req).unwrap()["reasoning"]["effort"], "none");
+    for model in ["o3", "gpt-5-mini", "gpt-5.2-pro", "gpt-5.3-codex"] {
+        req.model.model.0 = model.into();
+        for out in [encode_request(&req).unwrap(), encode_codex_request(&req)] {
+            assert!(out.get("reasoning").is_none());
+        }
+    }
+}
+
+#[test]
+fn codex_keeps_instructions_in_the_cacheable_prefix_since_gpt_6_2() {
+    let mut req = fixture::request("openai-codex");
+    req.model.model.0 = "gpt-6.1-sol".into();
+    let old = encode_codex_request(&req);
+    assert_eq!(old["instructions"], "instructions");
+    for model in ["gpt-6.2-sol", "gpt-6.3-astra", "gpt-6.10"] {
+        req.model.model.0 = model.into();
+        let out = encode_codex_request(&req);
+        assert!(out.get("instructions").is_none());
+        assert_eq!(
+            out["input"][0],
+            json!({"role":"developer","content":"instructions"})
+        );
+        assert_eq!(&array(&out["input"])[1..], array(&old["input"]));
+    }
+}
+
+#[test]
 fn codex_replays_full_input_without_server_state() {
     let mut req = fixture::request("codex");
     req.model.model.0 = "gpt-5-codex".into();
@@ -254,6 +314,7 @@ fn completed_items_round_trip_only_for_their_source_route() {
         assert_ne!(prefix_hash(&changed), hash);
         assert!(encode_request(&changed).is_err());
     }
+    req.system.clear();
     let mut foreign = req.clone();
     foreign.model.provider.0 = "other".into();
     let mut renamed = req.clone();
