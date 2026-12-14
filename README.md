@@ -53,6 +53,10 @@ some terminals move the visible draft into scrollback before Ion can repaint it.
 `config.json` to make that the default. `--inline` overrides it for one launch;
 `F10` switches layouts only for the running TUI.
 
+Type `@` and part of a filename, then press `Tab` to insert the path. The
+completion trigger isn't part of the path. File tools treat a leading `@`
+literally, so `@types/index.d.ts` and `types/index.d.ts` are distinct.
+
 ### Shell commands
 
 In an idle Unix TUI, enter `!git diff` to run a command without contacting a model.

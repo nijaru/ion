@@ -250,19 +250,59 @@ fn scoped_file_completion_ignores_stale_scans_and_quotes_the_full_path() {
     assert_eq!(app.complete.len(), 1);
     paint(&mut app, &mut ShadowDiff::new(Vec::new()));
     feed(&mut app, b"\t");
-    assert_eq!(app.composer.text(), "@\"../outside/nested/alpha file.ts\" ");
+    assert_eq!(app.composer.text(), "\"../outside/nested/alpha file.ts\" ");
 }
 
 #[test]
-fn file_completion_keeps_an_explicit_current_directory() {
+fn shell_drafts_keep_at_arguments_literal() {
+    for draft in ["!echo @types", "  !!echo @types"] {
+        let mut app = file_app();
+        feed(&mut app, draft.as_bytes());
+        assert!(app.file_scan().is_none());
+        assert_eq!(app.complete.len(), 0);
+        assert_eq!(app.shell_draft().unwrap().0, "echo @types");
+    }
+}
+
+#[test]
+fn completed_paths_cannot_turn_a_prompt_into_a_command() {
+    for path in ["!hello", "/hello"] {
+        let mut app = file_app();
+        feed(&mut app, b"@hello");
+        let (id, _) = app.file_scan().unwrap();
+        app.files_loaded(id, vec![path.into()]);
+        paint(&mut app, &mut ShadowDiff::new(Vec::new()));
+        feed(&mut app, b"\t\r");
+        assert_eq!(
+            app.next_action(),
+            Some(Action::Submit {
+                intent: Intent::Start,
+                text: format!("\"{path}\" "),
+            })
+        );
+    }
+}
+
+#[test]
+fn file_completion_preserves_workspace_paths() {
     for (draft, accepted) in [
-        ("@./src/li", "@./src/lib.rs "),
-        ("@\"./my f", "@\"./my file.txt\" "),
+        ("@ty", "@types/global.d.ts "),
+        ("@~/", "./~/notes "),
+        ("@./src/li", "./src/lib.rs "),
+        ("@\"./my f", "\"./my file.txt\" "),
     ] {
         let mut app = file_app();
         feed(&mut app, draft.as_bytes());
         let (id, _) = app.file_scan().unwrap();
-        app.files_loaded(id, vec!["src/lib.rs".into(), "my file.txt".into()]);
+        app.files_loaded(
+            id,
+            vec![
+                "src/lib.rs".into(),
+                "my file.txt".into(),
+                "@types/global.d.ts".into(),
+                "~/notes".into(),
+            ],
+        );
         assert_eq!(app.complete.len(), 1);
         paint(&mut app, &mut ShadowDiff::new(Vec::new()));
         feed(&mut app, b"\t");
@@ -299,8 +339,8 @@ fn file_completion_replaces_the_full_mid_draft_token() {
     feed(&mut app, b"\x1b[B");
     paint(&mut app, &mut ShadowDiff::new(Vec::new()));
     feed(&mut app, b"\t");
-    assert_eq!(app.composer.text(), "see @run/tool.rs tail");
-    assert_eq!(app.composer.caret(), "see @run/tool.rs ".len());
+    assert_eq!(app.composer.text(), "see run/tool.rs tail");
+    assert_eq!(app.composer.caret(), "see run/tool.rs ".len());
 
     feed(&mut app, b"\x1f");
     assert_eq!(app.composer.text(), "see @RUxyz tail");
@@ -329,7 +369,7 @@ fn new_file_token_refreshes_the_snapshot_without_moving_selection() {
     feed(&mut app, b".txt");
     paint(&mut app, &mut ShadowDiff::new(Vec::new()));
     feed(&mut app, b"\t");
-    assert_eq!(app.composer.text(), "@file.txt ");
+    assert_eq!(app.composer.text(), "file.txt ");
 }
 
 #[test]
@@ -357,7 +397,7 @@ fn refresh_does_not_confirm_an_unseen_replacement() {
     feed(&mut app, b" \x1b[D");
     let (id, _) = app.file_scan().unwrap();
     paint(&mut app, &mut out);
-    assert!(row(out.shadow().unwrap(), 22).starts_with("› @file-old.txt"));
+    assert!(row(out.shadow().unwrap(), 22).starts_with("› file-old.txt"));
 
     app.files_loaded(id, vec!["file-new.txt".into()]);
     feed(&mut app, b"\r\t");
@@ -370,7 +410,7 @@ fn refresh_does_not_confirm_an_unseen_replacement() {
     blocked.set(false);
     paint(&mut app, &mut out);
     feed(&mut app, b"\r");
-    assert_eq!(app.composer.text(), "@file-new.txt ");
+    assert_eq!(app.composer.text(), "file-new.txt ");
 }
 
 #[test]
@@ -382,7 +422,7 @@ fn file_completion_in_wrappers() {
         app.files_loaded(id, vec!["foo.rs".into()]);
         paint(&mut app, &mut ShadowDiff::new(Vec::new()));
         feed(&mut app, b"\t");
-        assert_eq!(app.composer.text(), format!("{prefix}@foo.rs "));
+        assert_eq!(app.composer.text(), format!("{prefix}foo.rs "));
     }
     let mut app = file_app();
     feed(&mut app, b"email@foo");
@@ -401,7 +441,7 @@ fn file_completion_preserves_trailing_punctuation() {
         app.files_loaded(id, vec!["src/file.rs".into()]);
         paint(&mut app, &mut ShadowDiff::new(Vec::new()));
         feed(&mut app, b"\t");
-        let text = format!("(see @src/file.rs{suffix}");
+        let text = format!("(see src/file.rs{suffix}");
         assert_eq!(app.composer.text(), text);
         feed(&mut app, b"\r");
         assert_eq!(
@@ -421,8 +461,7 @@ fn quoted_file_completion_round_trips_spaces_and_quotes() {
         "my \\\"file\".txt",
         "my(file),a;b:c[d]{e}.txt",
     ] {
-        let token = reference(path);
-        assert!(token.starts_with("@\""));
+        let token = format!("{path:?}");
         let mut app = file_app();
         let mut out = ShadowDiff::new(Vec::new());
         feed(&mut app, b"see @\"my");
@@ -433,21 +472,10 @@ fn quoted_file_completion_round_trips_spaces_and_quotes() {
         let text = format!("see {token} more");
         assert_eq!(app.composer.text(), text);
 
-        let caret = "see @\"my".len();
-        for _ in caret..text.len() {
-            feed(&mut app, b"\x1b[D");
-        }
-        assert_eq!(app.composer.caret(), caret);
-        assert_eq!(app.complete.len(), 1);
-        paint(&mut app, &mut out);
-        feed(&mut app, b"\t");
-        assert_eq!(app.composer.text(), text);
-        assert_eq!(app.composer.caret(), format!("see {token} ").len());
         feed(&mut app, b"\x1f");
-        assert_eq!(app.composer.text(), text);
-        assert_eq!(app.composer.caret(), caret);
-        feed(&mut app, b"\x05\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D");
-        assert_eq!(app.complete.selected_file(), Some(path));
+        assert_eq!(app.composer.text(), format!("see {token} "));
+        feed(&mut app, b"\x1f");
+        assert_eq!(app.composer.text(), "see @\"my");
     }
 }
 
@@ -459,7 +487,7 @@ fn closing_quote_is_part_of_the_token_but_not_the_query() {
     app.files_loaded(id, vec!["my file.txt".into()]);
     paint(&mut app, &mut ShadowDiff::new(Vec::new()));
     feed(&mut app, b"\t");
-    assert_eq!(app.composer.text(), "@\"my file.txt\" ");
+    assert_eq!(app.composer.text(), "\"my file.txt\" ");
 }
 
 #[test]

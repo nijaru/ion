@@ -21,7 +21,7 @@ fn normalized_paths_and_read_fallbacks() {
     fs::create_dir(cwd.join(root)).unwrap();
     assert_eq!(
         paths::resolve(root, cwd, "@one\u{2000}two\u{a0}three\u{3000}four").unwrap(),
-        cwd.join("root/one two three four")
+        cwd.join("root/@one\u{2000}two\u{a0}three\u{3000}four")
     );
     if let Some(home) = std::env::var_os("HOME").filter(|home| !home.is_empty()) {
         assert_eq!(paths::resolve(root, cwd, "~").unwrap(), Path::new(&home));
@@ -45,6 +45,60 @@ fn normalized_paths_and_read_fallbacks() {
     assert_eq!(
         fs::read_to_string(paths::resolve_read(root, cwd, "l'auteur").unwrap()).unwrap(),
         "exact"
+    );
+}
+
+#[tokio::test]
+async fn at_prefixed_paths_never_target_an_unprefixed_sibling() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    fs::write(cwd.join("name"), "ordinary").unwrap();
+    WriteTool::default()
+        .execute(json!({"path":"@name","content":"literal"}), ctx(cwd))
+        .await
+        .unwrap();
+    EditTool::default()
+        .execute(
+            json!({"path":"@name","old_text":"literal","new_text":"edited"}),
+            ctx(cwd),
+        )
+        .await
+        .unwrap();
+    let out = ReadTool::default()
+        .execute(json!({"path":"@name"}), ctx(cwd))
+        .await
+        .unwrap();
+    assert!(out.model_view.ends_with("edited"));
+    assert_eq!(fs::read_to_string(cwd.join("name")).unwrap(), "ordinary");
+}
+
+#[tokio::test]
+async fn edit_uses_the_same_literal_first_variants_as_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let name = "a\u{a0}b’s%20";
+    fs::write(cwd.join(name), "original").unwrap();
+    fs::write(cwd.join("a b's%20"), "ordinary").unwrap();
+    let raw = "a\u{a0}b's%20";
+    let url = url::Url::from_file_path(cwd.join(raw)).unwrap();
+    for path in [raw, url.as_str()] {
+        let out = ReadTool::default()
+            .execute(json!({"path":path}), ctx(cwd))
+            .await
+            .unwrap();
+        assert!(out.model_view.ends_with("original"));
+    }
+    EditTool::default()
+        .execute(
+            json!({"path":url.as_str(),"old_text":"original","new_text":"edited"}),
+            ctx(cwd),
+        )
+        .await
+        .unwrap();
+    assert_eq!(fs::read_to_string(cwd.join(name)).unwrap(), "edited");
+    assert_eq!(
+        fs::read_to_string(cwd.join("a b's%20")).unwrap(),
+        "ordinary"
     );
 }
 
@@ -82,10 +136,7 @@ async fn file_urls_use_the_decoded_path_once_for_every_operation() {
     let local = url.as_str().replacen("file://", "file://localhost", 1);
     let write = WriteTool::default();
     write
-        .execute(
-            json!({"path":format!("@{local}"),"content":"written"}),
-            ctx(cwd),
-        )
+        .execute(json!({"path":local,"content":"written"}), ctx(cwd))
         .await
         .unwrap();
     assert_eq!(fs::read_to_string(&sibling).unwrap(), "literal");
@@ -112,7 +163,7 @@ async fn literal_unicode_spaces_win_over_normalized_siblings() {
     let name = "a\u{a0}b";
     let sibling = cwd.join("a b");
     fs::write(&sibling, "ordinary").unwrap();
-    fs::write(cwd.join(name), "literal").unwrap();
+
     let write = WriteTool::default();
     write
         .execute(json!({"path":name,"content":"updated"}), ctx(cwd))
@@ -150,7 +201,7 @@ async fn mutations_follow_aliases_and_preserve_digest_guards() {
     let edit = EditTool::default();
     let write = WriteTool::default();
     let out = read
-        .execute(json!({"path":"@alias"}), ctx(cwd))
+        .execute(json!({"path":"alias"}), ctx(cwd))
         .await
         .unwrap();
     assert!(out.model_view.ends_with("one two"));
@@ -362,7 +413,7 @@ async fn edit_matches_unicode_bom_and_bare_cr_and_preserves_context() {
         std::sync::Arc::new(edit.clone()) as std::sync::Arc<dyn Tool>
     ])
     .unwrap();
-    let args = json!({"path":"@file", "edits":[{"old_text":"\u{feff}keep 'ffi' - cafe\u{301}\nleft 'x' right","new_text":"\u{feff}keep 'ffi' - cafe\u{301}\nchanged"}]});
+    let args = json!({"path":"file", "edits":[{"old_text":"\u{feff}keep 'ffi' - cafe\u{301}\nleft 'x' right","new_text":"\u{feff}keep 'ffi' - cafe\u{301}\nchanged"}]});
     catalog.validate("edit", &args).unwrap();
     catalog
         .get("edit")
@@ -435,7 +486,7 @@ async fn read_classifies_images_and_rejects_binary_outside_the_page() {
     ] {
         fs::write(cwd.join("no-extension"), &buf).unwrap();
         let out = read
-            .execute(json!({"path":"@no-extension"}), ctx(cwd))
+            .execute(json!({"path":"no-extension"}), ctx(cwd))
             .await
             .unwrap();
         assert_eq!(
@@ -444,7 +495,7 @@ async fn read_classifies_images_and_rejects_binary_outside_the_page() {
         );
         let first = read
             .execute(
-                json!({"path":"@no-extension", "offset":1, "limit":1}),
+                json!({"path":"no-extension", "offset":1, "limit":1}),
                 ctx(cwd),
             )
             .await

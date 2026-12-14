@@ -272,7 +272,7 @@ fn slash_workflow_uses_live_pickers_and_quits_during_a_turn() {
     pty.send("/new\r");
     pty.wait_for("workflow/fresh");
     pty.send("@fr");
-    pty.wait_for("@fresh-workspace.txt");
+    pty.wait_for("fresh-workspace.txt");
     pty.send("\x03/resume\r");
     pty.wait_for("Sessions · folder");
     pty.wait_for("saved-context");
@@ -283,7 +283,7 @@ fn slash_workflow_uses_live_pickers_and_quits_during_a_turn() {
     pty.wait_for("SEED_SAVED");
     pty.wait_for("workflow/saved");
     pty.send("@sa");
-    pty.wait_for("@saved-workspace.txt");
+    pty.wait_for("saved-workspace.txt");
     pty.send("\x03BLOCKPROMPT\r");
     pty.wait_for("Working");
     pty.send("/resume\r");

@@ -244,7 +244,9 @@ impl Complete {
 
     fn file_reference(&self, path: &str) -> String {
         match &self.token {
-            Some(Token::File { query, .. }) if query.starts_with("./") => {
+            Some(Token::File { query, .. })
+                if query.starts_with("./") || path == "~" || path.starts_with("~/") =>
+            {
                 reference(&format!("./{path}"))
             }
             _ => reference(path),
@@ -337,7 +339,7 @@ impl TuiApp {
         if self.mode == Mode::Viewer || self.menu.is_some() {
             return;
         }
-        if self.composer.literal() {
+        if self.composer.literal() || self.shell_draft().is_some() {
             self.dismiss_complete();
             return;
         }
@@ -496,10 +498,11 @@ impl TuiApp {
 }
 
 fn reference(path: &str) -> String {
-    if !path.contains(terminates) {
-        return format!("@{path}");
+    // A completed path at the start of a draft must not become a shell or slash command.
+    if !path.starts_with(['!', '/']) && !path.contains(terminates) {
+        return path.to_owned();
     }
-    let mut text = String::from("@\"");
+    let mut text = String::from("\"");
     for c in path.chars() {
         if matches!(c, '"' | '\\') {
             text.push('\\');

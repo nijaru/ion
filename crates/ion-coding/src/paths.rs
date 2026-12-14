@@ -8,50 +8,68 @@ use regex::Regex;
 use unicode_normalization::UnicodeNormalization;
 
 pub fn resolve(root: &Path, cwd: &Path, raw: &str) -> io::Result<PathBuf> {
+    if raw.starts_with("file://") {
+        file_url(raw)
+    } else {
+        Ok(join(&cwd.join(root), raw))
+    }
+}
+
+pub fn resolve_read(root: &Path, cwd: &Path, raw: &str) -> io::Result<PathBuf> {
     Ok(deferred(root, cwd, raw)?())
 }
 
-// Probe aliases on the blocking worker that also canonicalizes the queue key.
+// Edit probes the same spellings as read on the worker that canonicalizes the queue key.
 pub(super) fn deferred(
     root: &Path,
     cwd: &Path,
     raw: &str,
 ) -> io::Result<impl FnOnce() -> PathBuf + use<>> {
-    let raw = raw.strip_prefix('@').unwrap_or(raw);
-    let (literal, path) = if raw.starts_with("file://") {
-        (None, file_url(raw)?)
+    let literal = resolve(root, cwd, raw)?;
+    // Vary only the supplied name, never Unicode in the workspace or home directory.
+    let spelling = if raw.starts_with("file://") {
+        literal.to_str().map(str::to_owned)
     } else {
-        let normalized = spaces(raw);
-        let literal = (raw != normalized).then(|| join(root, cwd, raw));
-        (literal, join(root, cwd, &normalized))
+        Some(raw.to_owned())
     };
-    Ok(move || literal.filter(|p| present(p)).unwrap_or(path))
+    let base = cwd.join(root);
+    Ok(move || {
+        let Some(name) = spelling else { return literal };
+        if name.is_ascii() && !name.contains([' ', '\'']) || present(&literal) {
+            return literal;
+        }
+        if let Some(found) = variant(&base, &name) {
+            return found;
+        }
+        let normalized = spaces(&name);
+        if normalized != name {
+            let path = join(&base, &normalized);
+            if present(&path) {
+                return path;
+            }
+            if let Some(found) = variant(&base, &normalized) {
+                return found;
+            }
+        }
+        literal
+    })
 }
 
-pub fn resolve_read(root: &Path, ctx_cwd: &Path, raw: &str) -> io::Result<PathBuf> {
-    let path = resolve(root, ctx_cwd, raw)?;
-    let raw = raw.strip_prefix('@').unwrap_or(raw);
-    if raw.starts_with("file://") || present(&path) {
-        return Ok(path);
-    }
-    let normalized = spaces(raw);
+fn variant(base: &Path, name: &str) -> Option<PathBuf> {
     static SCREENSHOT: LazyLock<Option<Regex>> =
         LazyLock::new(|| Regex::new(r" (?i:(AM|PM))\.").ok());
     let screenshot = SCREENSHOT
         .as_ref()
-        .map(|re| re.replace_all(&normalized, "\u{202f}${1}."));
-    let nfd: String = normalized.nfd().collect();
-    let curly = normalized.replace('\'', "\u{2019}");
+        .map(|re| re.replace_all(name, "\u{202f}${1}."));
+    let nfd: String = name.nfd().collect();
+    let curly = name.replace('\'', "\u{2019}");
     let both = nfd.replace('\'', "\u{2019}");
-    Ok(
-        [screenshot.as_deref(), Some(&nfd), Some(&curly), Some(&both)]
-            .into_iter()
-            .flatten()
-            .filter(|s| *s != normalized)
-            .map(|s| join(root, ctx_cwd, s))
-            .find(|p| present(p))
-            .unwrap_or(path),
-    )
+    [screenshot.as_deref(), Some(&nfd), Some(&curly), Some(&both)]
+        .into_iter()
+        .flatten()
+        .filter(|s| *s != name)
+        .map(|s| join(base, s))
+        .find(|p| present(p))
 }
 
 fn present(path: &Path) -> bool {
@@ -93,12 +111,12 @@ fn spaces(raw: &str) -> String {
     )
 }
 
-fn join(root: &Path, cwd: &Path, raw: &str) -> PathBuf {
+fn join(base: &Path, raw: &str) -> PathBuf {
     if let Some(rest) = raw.strip_prefix('~')
         && (rest.is_empty() || rest.starts_with('/'))
         && let Some(home) = env::var_os("HOME").filter(|home| !home.is_empty())
     {
         return PathBuf::from(home).join(rest.trim_start_matches('/'));
     }
-    cwd.join(root).join(raw)
+    base.join(raw)
 }
