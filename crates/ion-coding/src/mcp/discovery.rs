@@ -161,6 +161,7 @@ impl McpManager {
         }
         let model_view = serde_json::to_string(&out).map_err(output_err)?;
         Ok(ToolOutput {
+            truncated: out.truncated || model_view.len() > cap,
             model_view: if model_view.len() <= cap {
                 model_view
             } else {

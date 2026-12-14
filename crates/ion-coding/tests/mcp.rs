@@ -71,7 +71,8 @@ for line in sys.stdin:
             text = secret
         if text == "env":
             text = [os.getenv(k) for k in ("OPENAI_API_KEY","GITHUB_TOKEN","EXPLICIT")]
-        result = {"content": [{"type": "text", "text": json.dumps(text)}],
+        result = {"content": [{"type": "text", "text": json.dumps(text)},
+                              {"type":"image", "mimeType":"image/png", "data":"YWJj"}],
                   "structuredContent":{"text":text}}
     else:
         raise AssertionError(method)
@@ -213,6 +214,9 @@ async fn stdio_discovery_activates_in_session_and_seals_raw_result() {
             ..
         }
     )));
+    assert!(entries.iter().any(|r| matches!(&r.entry,
+        Entry::ToolResult { tool, model_view, .. } if tool == ECHO
+            && model_view.contains("[Invalid or unsupported MCP media omitted]"))));
     let artifact = entries
         .iter()
         .find_map(|r| {

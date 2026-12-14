@@ -6,6 +6,7 @@ use crate::{Message, ToolSpec};
 fn off_requests_zero_or_the_lowest_level_while_default_omits_thinking() {
     let mut req = fixture::request("google");
     for (model, expected) in [
+        ("gemini-2.5-pro", json!({"thinkingBudget":128})),
         ("gemini-2.5-flash", json!({"thinkingBudget":0})),
         ("gemini-3-flash-preview", json!({"thinkingLevel":"MINIMAL"})),
         ("models/gemini-4-neon", json!({"thinkingLevel":"LOW"})),

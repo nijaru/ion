@@ -207,6 +207,31 @@ fn spec(name: &str) -> ToolSpec {
 }
 
 #[tokio::test]
+async fn bash_truncation_depends_on_capture_not_stdout() {
+    let script = r#"
+literal = call_tool("bash", {"command": "echo '[Truncated]'"})
+large = call_tool("bash", {"command": "printf '%1000000s' x"})
+assert literal["ok"] and large["ok"]
+[literal["truncated"], large["truncated"]]
+"#;
+    let mut tools = ion_coding::base_tools_with_env(ion_coding::ChildEnv::default());
+    tools.push(Arc::new(CodeExecTool::new(
+        CodeLimits::default().allow_untracked_memory(),
+    )));
+    let rt = Runtime::builder(provider(json!({"code": script})), model())
+        .tools(tools)
+        .build()
+        .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    s.prompt("run").await.unwrap();
+    let page = s.page(Seq(0), 64).await.unwrap();
+    let (status, view) = result(&page);
+    assert_eq!(status, ToolStatus::Ok, "{view}");
+    assert_eq!(read_result(view), json!([false, true]));
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn nested_tool_reports_runtime_clipping_but_not_an_exact_fit() {
     for extra in [0, 1] {
         let probe = fn_tool(spec("probe"), move |_: Value, ctx| async move {

@@ -55,7 +55,7 @@ impl Capture {
         complete: bool,
         is_error: bool,
         label: &str,
-    ) -> Result<(String, ToolCapture), ToolError> {
+    ) -> Result<(String, ToolCapture, bool), ToolError> {
         self.file.flush().await?;
         self.preview.end();
         let complete = complete && self.seen <= self.limit;
@@ -79,6 +79,7 @@ impl Capture {
                 bytes: self.seen.min(self.limit),
                 complete,
             },
+            spill || !complete,
         ))
     }
 }

@@ -32,7 +32,7 @@ pub(super) fn read(
 
     let mut buf = Vec::with_capacity(len as usize);
     file::chunks(f, limit, cancel, |chunk| buf.extend_from_slice(chunk))?;
-    if (mime == "image/png" && !static_png(&buf)) || (mime == "image/jpeg" && !jpeg(&buf)) {
+    if !valid(&buf, mime) {
         f.rewind()?;
         return Ok(None);
     }
@@ -43,6 +43,15 @@ pub(super) fn read(
         }],
         ..text(format!("Read image file [{mime}] ({} bytes)", buf.len()))
     }))
+}
+
+pub(crate) fn valid(buf: &[u8], mime: &str) -> bool {
+    signature(buf) == Some(mime)
+        && match mime {
+            "image/png" => static_png(buf),
+            "image/jpeg" => jpeg(buf),
+            _ => true,
+        }
 }
 
 fn signature(buf: &[u8]) -> Option<&'static str> {

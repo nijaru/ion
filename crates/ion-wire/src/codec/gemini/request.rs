@@ -81,6 +81,7 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
     if let Some(e) = req.effort {
         let mut thinking = if legacy {
             let budget = match e {
+                Effort::Off if model.contains("2.5-pro") => 128,
                 Effort::Off => 0,
                 _ if !model.contains("2.5-pro") && !model.contains("2.5-flash") => -1,
                 Effort::Minimal if model.contains("2.5-flash-lite") => 512,

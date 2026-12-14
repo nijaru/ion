@@ -107,6 +107,7 @@ async fn exploration_tools_search_and_bound_output() {
         out.model_view.split_once(":1:").unwrap().1.chars().count(),
         500
     );
+    assert!(out.truncated);
     assert!(out.model_view.ends_with('…'));
     let out = grep
         .execute(json!({"pattern":"needle"}), ctx(cwd, 128))
@@ -131,6 +132,7 @@ async fn exploration_tools_search_and_bound_output() {
         out.model_view,
         "src/B.txt\nsrc/bin.rs\n[Results truncated: result limit]"
     );
+    assert!(out.truncated);
     let out = find
         .execute(json!({"pattern":"src/[mb]*.rs"}), ctx(cwd, 1024))
         .await

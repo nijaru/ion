@@ -185,6 +185,7 @@ fn row(out: &mut Output, path: &str, n: usize, sep: char, line: &str) -> bool {
     if let Some((i, _)) = chars.nth(499)
         && chars.next().is_some()
     {
+        out.clipped_row = true;
         out.push(&format!("{path}{sep}{n}{sep}{}…", &line[..i]))
     } else {
         out.push(&format!("{path}{sep}{n}{sep}{line}"))

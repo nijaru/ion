@@ -1,5 +1,5 @@
 mod cache;
-mod image;
+pub(crate) mod image;
 mod utf8;
 
 use std::{path::PathBuf, sync::Arc};
@@ -232,6 +232,10 @@ impl Page {
             }
             Err(err) => return Err(ToolError::Failed(err.to_string())),
         };
+        let partial = |model_view| ToolOutput {
+            truncated: true,
+            ..text(model_view)
+        };
         let has_next = total >= self.end;
         let prefix = |n: usize| {
             let rows = memchr_iter(b'\n', &src.as_bytes()[..n]).count();
@@ -260,13 +264,13 @@ impl Page {
                 let next = format!("next_line={}", self.end);
                 let needed = next.len() + 1;
                 if room >= range_bytes + needed {
-                    return Ok(text(format!("{range} {next}\n{src}")));
+                    return Ok(partial(format!("{range} {next}\n{src}")));
                 }
                 if room >= digest_bytes + needed {
-                    return Ok(text(format!("{digest} {next}\n{src}")));
+                    return Ok(partial(format!("{digest} {next}\n{src}")));
                 }
                 if !keep_digest && room >= needed {
-                    return Ok(text(format!("{next}\n{src}")));
+                    return Ok(partial(format!("{next}\n{src}")));
                 }
             } else if room >= digest_bytes {
                 return Ok(text(format!("{digest}\n{src}")));
@@ -314,6 +318,6 @@ impl Page {
         } else {
             format!("{digest} {cursor}")
         };
-        Ok(text(format!("{header}\n{}", &src[..n])))
+        Ok(partial(format!("{header}\n{}", &src[..n])))
     }
 }

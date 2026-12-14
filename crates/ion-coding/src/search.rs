@@ -318,6 +318,7 @@ pub(crate) struct Output {
     limit: usize,
     count: usize,
     truncated: Option<&'static str>,
+    pub(crate) clipped_row: bool,
 }
 
 impl Output {
@@ -336,6 +337,7 @@ impl Output {
             limit,
             count: 0,
             truncated: None,
+            clipped_row: false,
         })
     }
 
@@ -388,7 +390,10 @@ impl Output {
             &short[..short.len().min(self.cap)]
         };
         self.footer(note);
-        crate::text(self.text)
+        ToolOutput {
+            truncated: true,
+            ..crate::text(self.text)
+        }
     }
 
     fn footer(&mut self, note: &str) {
@@ -421,6 +426,9 @@ impl Output {
             self.text
                 .push_str(&empty[..empty.floor_char_boundary(self.cap)]);
         }
-        crate::text(self.text)
+        ToolOutput {
+            truncated: self.truncated.is_some() || self.clipped_row,
+            ..crate::text(self.text)
+        }
     }
 }

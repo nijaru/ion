@@ -174,14 +174,20 @@ fn output(out: ChildOutcome, budget: usize) -> ToolOutput {
         }
         base = view.to_string();
     }
+    let diagnostic = match &s.outcome {
+        TurnOutcome::Failed(err) if base.len() > budget || view["error"] != *err => Some(err),
+        _ => None,
+    };
+    let mut truncated = diagnostic.is_some() || matches!(s.outcome, TurnOutcome::MaxTokens);
     let mut n = 0;
     let model_view = if base.len() <= budget {
         if view.get("text").is_some() {
             n = preview_len(&s.text, budget.saturating_sub(base.len()).min(8192));
             view["text"] = json!(&s.text[..n]);
         }
+        truncated |= n < s.text.len();
         if view.get("truncated").is_some() {
-            view["truncated"] = json!(n < s.text.len());
+            view["truncated"] = json!(truncated);
         }
         view.to_string()
     } else if budget >= 2 {
@@ -189,9 +195,20 @@ fn output(out: ChildOutcome, budget: usize) -> ToolOutput {
     } else {
         String::new()
     };
+    let raw = if let Some(err) = diagnostic {
+        let mut buf = err.as_bytes().to_vec();
+        if !s.text.is_empty() {
+            buf.extend_from_slice(b"\n\n");
+            buf.extend_from_slice(s.text.as_bytes());
+        }
+        Some(buf)
+    } else {
+        (n < s.text.len()).then(|| s.text.into_bytes())
+    };
     ToolOutput {
         model_view,
-        raw: (n < s.text.len()).then(|| s.text.into_bytes()),
+        truncated: truncated || base.len() > budget,
+        raw,
         is_error: !matches!(s.outcome, TurnOutcome::Completed),
         ..ToolOutput::default()
     }
@@ -210,6 +227,15 @@ fn partial_children_and_tight_failures_are_explicit() {
             usage: Default::default(),
         },
     };
+    let err = "é".repeat(300);
+    let mut failed = child(TurnOutcome::Failed(err.clone()));
+    failed.summary.text.clear();
+    let out = output(failed, 16384);
+    let view: Value = serde_json::from_str(&out.model_view).unwrap();
+    assert_eq!(view["truncated"], true);
+    assert!(out.truncated);
+    assert_eq!(out.raw.unwrap(), err.as_bytes());
+
     let out = output(child(TurnOutcome::MaxTokens), 16384);
     assert!(out.is_error);
     let view: Value = serde_json::from_str(&out.model_view).unwrap();

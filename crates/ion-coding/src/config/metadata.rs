@@ -85,7 +85,10 @@ impl Route {
     }
 
     pub fn supports_effort(&self, level: Effort) -> bool {
-        level == Effort::Off || self.supported_efforts().contains(&level)
+        if level == Effort::Off {
+            return self.wire != WireFormat::Gemini || !self.model.contains("2.5-pro");
+        }
+        self.supported_efforts().contains(&level)
     }
 
     pub fn supported_default_effort(&self) -> Option<Effort> {
@@ -177,6 +180,19 @@ impl Route {
 
 fn family(model: &str, id: &str) -> bool {
     model == id || model.strip_prefix(id).is_some_and(|s| s.starts_with('-'))
+}
+
+#[test]
+fn gemini_pro_requires_thinking() {
+    let google = Provider::find("google").unwrap();
+    let route = google.route("models/gemini-2.5-pro");
+    assert!(!route.supports_effort(Effort::Off));
+    assert!(route.supports_effort(Effort::Minimal));
+    assert!(
+        google
+            .route("gemini-2.5-flash")
+            .supports_effort(Effort::Off)
+    );
 }
 
 #[cfg(test)]

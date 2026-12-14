@@ -193,12 +193,13 @@ pub(super) async fn run(
         None if status.success() => (false, String::new()),
         None => (true, format!("Command failed ({status}).\n")),
     };
-    let (model_view, capture) = capture
+    let (model_view, capture, truncated) = capture
         .finish(drained && reason.is_none(), is_error, &label)
         .await?;
     Ok(ToolOutput {
         model_view,
         capture: Some(capture),
+        truncated,
         is_error,
         ..ToolOutput::default()
     })

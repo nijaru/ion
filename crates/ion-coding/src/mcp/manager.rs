@@ -160,12 +160,14 @@ impl McpManager {
                 client.secrets.redact_value(&mut val);
                 let cap = capture_limit().min(FRAME_LIMIT);
                 let mut raw = val.to_string().into_bytes();
-                let (model_view, images) = super::content(&val, ctx.byte_budget.min(CAP));
+                let (model_view, images, truncated) =
+                    super::content(&val, ctx.byte_budget.min(CAP));
                 let raw_truncated = raw.len() > cap;
                 raw.truncate(cap);
                 Ok(ToolOutput {
                     model_view,
                     images,
+                    truncated,
                     raw: Some(raw),
                     raw_truncated,
                     is_error,
