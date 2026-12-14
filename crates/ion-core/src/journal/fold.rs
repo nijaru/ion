@@ -117,6 +117,7 @@ pub(crate) fn apply_entry(
                 unseen_unknown: false,
                 last_attempt_input_rev: Seq(0),
                 context_pruned: false,
+                keep_from: None,
                 authority: None,
                 unrecovered: 0,
                 assistant_stop: None,
@@ -271,6 +272,7 @@ pub(crate) fn apply_entry(
                 } => {
                     if active.stopping
                         || active.context_pruned
+                        || active.keep_from.is_some_and(|prev| *keep_from <= prev)
                         || active.in_flight_attempt != Some(*attempt)
                         || *keep_from <= head.covered
                         || *keep_from > active.last_attempt_input_rev
@@ -278,6 +280,7 @@ pub(crate) fn apply_entry(
                         return Err(transition("invalid active context pruning cut"));
                     }
                     active.context_pruned = true;
+                    active.keep_from = Some(*keep_from);
                 }
                 Entry::AuthorityUpdated {
                     attempt, authority, ..

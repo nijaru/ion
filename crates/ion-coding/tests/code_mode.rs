@@ -236,6 +236,41 @@ async fn nested_tool_reports_runtime_clipping_but_not_an_exact_fit() {
 }
 
 #[tokio::test]
+async fn nested_tool_discloses_clipping_after_a_child_spends_shared_budget() {
+    let child = fn_tool(spec("child"), |_: Value, _| async {
+        Ok(ToolOutput {
+            model_view: "x".into(),
+            ..Default::default()
+        })
+    });
+    let probe = fn_tool(spec("probe"), |_: Value, ctx| async move {
+        ctx.invoke_tool("child", json!({})).await?;
+        Ok(ToolOutput {
+            model_view: "x".repeat(ctx.byte_budget),
+            ..Default::default()
+        })
+    });
+    let script = "call_tool('probe')['truncated']";
+    let rt = Runtime::builder(provider(json!({"code": script})), model())
+        .tools(vec![
+            Arc::new(CodeExecTool::new(
+                CodeLimits::default().allow_untracked_memory(),
+            )),
+            Arc::new(probe),
+            Arc::new(child),
+        ])
+        .build()
+        .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    s.prompt("run").await.unwrap();
+    let page = s.page(Seq(0), 64).await.unwrap();
+    let (status, view) = result(&page);
+    assert_eq!(status, ToolStatus::Ok, "{view}");
+    assert_eq!(read_result(view), true);
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn hook_denial_raises_runtime_error_before_execution() {
     let probe: Arc<dyn Tool> = Arc::new(fn_tool(spec("probe"), |_: Value, _| async {
         panic!("denied tool executed");

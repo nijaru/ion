@@ -489,6 +489,7 @@ impl ToolDone {
             return n;
         }
         self.out.images.clear();
+        self.out.truncated = true;
         self.out.model_view =
             "Tool attachments omitted: image budget exceeded. Retry with smaller images.".into();
         self.out.is_error = true;
@@ -514,8 +515,11 @@ pub(super) fn bound(out: &mut ToolOutput, mut remaining: usize) {
             out.model_view = "Tool failed without a diagnostic.".into();
         }
     }
-    out.model_view
-        .truncate(out.model_view.floor_char_boundary(remaining));
+    if out.model_view.len() > remaining {
+        out.model_view
+            .truncate(out.model_view.floor_char_boundary(remaining));
+        out.truncated = true;
+    }
 }
 
 fn append(out: &mut String, text: &str) {

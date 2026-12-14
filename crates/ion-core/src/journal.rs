@@ -384,6 +384,7 @@ pub struct ActiveTurnSummary {
     pub(crate) unseen_unknown: bool,
     pub last_attempt_input_rev: Seq,
     pub context_pruned: bool,
+    pub(crate) keep_from: Option<Seq>,
     pub(crate) authority: Option<Authority>,
     pub(crate) unrecovered: usize,
     pub(crate) assistant_stop: Option<StopReason>,

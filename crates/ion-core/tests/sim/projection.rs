@@ -368,7 +368,7 @@ fn split_requires_every_sibling_and_replays_the_same_checkpoint_after_recovery()
 }
 
 #[test]
-fn successive_splits_advance_only_after_completed_batches_and_replay() {
+fn successive_splits_replay_and_reject_duplicate_or_regressive_cuts() {
     let mut j = MemJournal::new(sid());
     let mut attempt = model(&run(&mut j, submit("never deploy")));
     let cfg = config(2000);
@@ -393,10 +393,29 @@ fn successive_splits_advance_only_after_completed_batches_and_replay() {
         }
         let records = j.all_records().unwrap();
         let (entry, view) = project_pruned(&records, attempt, &target, &cfg, 0).unwrap();
-        let Entry::ContextPruned { keep_from, .. } = entry else {
+        let Entry::ContextPruned {
+            turn, keep_from, ..
+        } = entry
+        else {
             unreachable!()
         };
         assert!(keep_from > prev);
+        if i == 2 {
+            for keep_from in [prev, Seq(prev.0 - 1)] {
+                let plan = CommitPlan {
+                    expected_rev: j.head().unwrap().rev,
+                    entries: vec![Entry::ContextPruned {
+                        turn,
+                        attempt,
+                        keep_from,
+                    }],
+                };
+                assert!(matches!(
+                    j.commit(plan),
+                    Err(JournalError::InvalidTransition(_))
+                ));
+            }
+        }
         prev = keep_from;
         assert_eq!(view.messages[0], msg("never deploy"));
         assert_eq!(view.messages.len(), 4);
