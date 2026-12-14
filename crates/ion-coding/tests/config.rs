@@ -6,6 +6,27 @@ use ion_coding::config::{
 };
 
 #[test]
+fn json_configs_accept_a_leading_utf8_bom() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = IonHome::new(dir.path().into());
+    std::fs::write(
+        home.path().join("config.json"),
+        "\u{feff}{\"cache_retention\":\"long\"}",
+    )
+    .unwrap();
+    assert_eq!(
+        home.load().unwrap().cache_retention,
+        ion_wire::CacheRetention::Long
+    );
+    std::fs::write(
+        home.path().join("mcp.json"),
+        "\u{feff}{\"servers\":{\"local\":{\"command\":\"mcp-server\"}}}",
+    )
+    .unwrap();
+    ion_coding::mcp::McpConfig::load(&home).unwrap();
+}
+
+#[test]
 fn cache_retention_defaults_to_short_and_round_trips() {
     use ion_wire::CacheRetention;
     let cfg: Config = serde_json::from_str("{}").unwrap();

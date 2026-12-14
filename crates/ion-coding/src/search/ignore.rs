@@ -72,7 +72,7 @@ fn rules(dir: &Path, name: &str) -> Vec<Rule> {
             let line = line.strip_prefix('!').unwrap_or(line);
             let directories_only = line.ends_with('/');
             let line = line.strip_suffix('/').unwrap_or(line);
-            let glob = Glob::relative(line).ok()?;
+            let glob = Glob::ignore(line).ok()?;
             Some(Rule {
                 dir: dir.into(),
                 glob,

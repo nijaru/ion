@@ -120,6 +120,7 @@ impl McpConfig {
             return Err(invalid("file exceeds 1 MiB"));
         }
         // Serde's error text can include private header values or environment entries.
+        let buf = buf.strip_prefix(b"\xef\xbb\xbf").unwrap_or(buf);
         let File { servers } = serde_json::from_slice(buf).map_err(|err| McpConfigError::Json {
             line: err.line(),
             column: err.column(),

@@ -347,7 +347,8 @@ impl IonHome {
         let path = self.0.join("config.json");
         match read_regular(&path, CONFIG_LIMIT).map_err(|err| at(&path, err))? {
             Some(buf) => {
-                let cfg: Config = serde_json::from_slice(&buf)
+                let buf = buf.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&buf);
+                let cfg: Config = serde_json::from_slice(buf)
                     .map_err(|err| at(&path, io::Error::new(io::ErrorKind::InvalidData, err)))?;
                 cfg.check_lists().map_err(|err| at(&path, err))?;
                 Ok(cfg)

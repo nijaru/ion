@@ -187,6 +187,43 @@ async fn exploration_tools_accept_encoded_directory_urls() {
 }
 
 #[tokio::test]
+async fn gitignore_matches_braces_literally() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    fs::write(cwd.join(".gitignore"), "{foo,bar}.txt\n").unwrap();
+    for name in ["{foo,bar}.txt", "foo.txt", "bar.txt"] {
+        fs::write(cwd.join(name), "").unwrap();
+    }
+    for pattern in ["*.txt", "{foo,bar}.txt"] {
+        let out = FindTool::default()
+            .execute(json!({"pattern":pattern}), ctx(cwd, 1024))
+            .await
+            .unwrap();
+        assert_eq!(out.model_view, "bar.txt\nfoo.txt");
+    }
+}
+
+#[tokio::test]
+async fn gitignore_embedded_stars_stay_in_one_component() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    fs::create_dir_all(cwd.join("src/a/nested")).unwrap();
+    fs::write(cwd.join(".gitignore"), "src/a**b.txt\nsrc/**/hidden.txt\n").unwrap();
+    for path in [
+        "src/axb.txt",
+        "src/a/nested/b.txt",
+        "src/a/nested/hidden.txt",
+    ] {
+        fs::write(cwd.join(path), "").unwrap();
+    }
+    let out = FindTool::default()
+        .execute(json!({"pattern":"*.txt"}), ctx(cwd, 1024))
+        .await
+        .unwrap();
+    assert_eq!(out.model_view, "src/a/nested/b.txt");
+}
+
+#[tokio::test]
 async fn find_uses_smart_case_and_grep_excludes_relative_globs() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path();
