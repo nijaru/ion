@@ -34,7 +34,7 @@ impl Hint {
             .context_window
             .unwrap_or((cfg.context.max_input_bytes / 4) as u64);
         let (msg, sent) = self.note(n, window)?;
-        let bytes = serde_json::to_vec(&msg).ok()?.len() + usize::from(!out.messages.is_empty());
+        let bytes = ion_wire::json_len(&msg).ok()? + usize::from(!out.messages.is_empty());
         let total = out.estimated_bytes.checked_add(bytes)?;
         let count = n.checked_add((bytes as u64 * 2).div_ceil(7))?;
         // An optional reminder must never force a cut or crowd out the reply.

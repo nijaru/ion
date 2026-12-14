@@ -1,5 +1,3 @@
-use std::io;
-
 use ion_core::{Entry, Record, Seq};
 use ion_runtime::Session;
 
@@ -163,26 +161,11 @@ fn oversized(rec: &Record) -> Result<OversizedEntry, ProtoError> {
         }
         _ => None,
     };
-    let mut bytes = Count(0);
-    serde_json::to_writer(&mut bytes, rec)?;
     Ok(OversizedEntry {
         seq: rec.seq,
         kind: rec.entry.kind().into(),
         turn,
-        bytes: bytes.0,
+        bytes: ion_wire::json_len(rec)?,
         artifact_id,
     })
-}
-
-struct Count(usize);
-
-impl io::Write for Count {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0 += buf.len();
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
 }

@@ -9,7 +9,6 @@ pub use usage::{ContextUsage, bytes_for_tokens, estimate_context_tokens, recent_
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
-use std::io::{self, Write};
 
 use ion_wire::{ContentPart, ImageData, Message, ReplaySource, Role};
 use serde::Serialize;
@@ -537,19 +536,5 @@ fn stub(artifact: &ArtifactRef) -> String {
 }
 
 fn size(value: &(impl serde::Serialize + ?Sized)) -> usize {
-    let mut n = ByteCounter(0);
-    serde_json::to_writer(&mut n, value).map_or(usize::MAX, |()| n.0)
-}
-
-struct ByteCounter(usize);
-
-impl Write for ByteCounter {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0 = self.0.saturating_add(buf.len());
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
+    ion_wire::json_len(value).unwrap_or(usize::MAX)
 }

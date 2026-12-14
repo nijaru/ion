@@ -27,7 +27,7 @@ struct Search {
 
 #[derive(Serialize, Default)]
 struct Matches {
-    tools: Vec<Value>,
+    tools: Vec<Arc<Descriptor>>,
     errors: Vec<SearchError>,
     truncated: bool,
 }
@@ -116,7 +116,7 @@ impl McpManager {
         let limit = args.limit.unwrap_or(10).min(MAX_RESULTS);
         let cap = ctx.byte_budget.min(SEARCH_BYTES);
         let mut out = Matches::default();
-        let mut used = serde_json::to_vec(&out).map_err(output_err)?.len() + 1;
+        let mut used = ion_wire::json_len(&out).map_err(output_err)? + 1;
         let mut failed = false;
         let mut listed = false;
         for (name, server) in self.servers.iter() {
@@ -155,8 +155,7 @@ impl McpManager {
                     out.truncated = true;
                     break;
                 }
-                let desc = serde_json::to_value(tool.as_ref()).map_err(output_err)?;
-                out.truncated |= !push(&mut out.tools, desc, &mut used, cap)?;
+                out.truncated |= !push(&mut out.tools, tool.clone(), &mut used, cap)?;
             }
         }
         let model_view = serde_json::to_string(&out).map_err(output_err)?;
@@ -261,7 +260,7 @@ fn push<T: Serialize>(
     used: &mut usize,
     cap: usize,
 ) -> Result<bool, ToolError> {
-    let n = serde_json::to_vec(&val).map_err(output_err)?.len() + 1;
+    let n = ion_wire::json_len(&val).map_err(output_err)? + 1;
     if n > cap.saturating_sub(*used) {
         return Ok(false);
     }

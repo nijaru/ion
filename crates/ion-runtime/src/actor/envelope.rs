@@ -15,7 +15,7 @@ pub(super) struct Envelope {
 impl Envelope {
     pub fn bytes(&self) -> usize {
         debug_assert!(self.req.messages.is_empty());
-        serde_json::to_vec(&self.req).map_or(usize::MAX, |buf| buf.len() - 2)
+        ion_wire::json_len(&self.req).map_or(usize::MAX, |n| n - 2)
     }
 }
 

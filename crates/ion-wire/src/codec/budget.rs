@@ -1,5 +1,3 @@
-use std::io::{self, Write};
-
 use super::protocol;
 use crate::WireError;
 
@@ -36,20 +34,5 @@ impl Budget {
 }
 
 pub(super) fn serialized_len(val: &serde_json::Value) -> Result<usize, WireError> {
-    struct Counter(usize);
-
-    impl Write for Counter {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.0 = self.0.saturating_add(buf.len());
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    let mut out = Counter(0);
-    serde_json::to_writer(&mut out, val).map_err(|err| protocol(err.to_string()))?;
-    Ok(out.0)
+    crate::json_len(val).map_err(|err| protocol(err.to_string()))
 }

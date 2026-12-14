@@ -5,6 +5,8 @@ pub use context::{ContextChange, ModelContext};
 pub use continuation::{Continuation, ResponsePrefix, prefix_hash, prefix_hash_of};
 #[cfg(feature = "http")]
 pub mod http;
+mod json;
+pub use json::json_len;
 mod replay;
 mod sse;
 mod types;

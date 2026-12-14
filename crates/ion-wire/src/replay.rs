@@ -30,7 +30,7 @@ impl ReplayScope {
         hash.update(b"ion replay scope v2\0");
         hash.update((route.len() as u64).to_be_bytes());
         hash.update(route);
-        hash.update(serde_json::to_vec(&(account, headers)).ok()?);
+        serde_json::to_writer(&mut hash, &(account, headers)).ok()?;
         Some(Self(hash.finalize().into()))
     }
 }
