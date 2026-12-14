@@ -214,6 +214,14 @@ impl Frame {
     }
 
     pub fn put_spans(&mut self, x: u16, y: u16, spans: &[Span], width: u16) {
+        self.paint_spans(x, y, spans, width, false);
+    }
+
+    pub(crate) fn put_row(&mut self, y: u16, spans: &[Span], marked: bool) {
+        self.paint_spans(0, y, spans, self.w, marked);
+    }
+
+    fn paint_spans(&mut self, x: u16, y: u16, spans: &[Span], width: u16, marked: bool) {
         if y >= self.h {
             return;
         }
@@ -221,7 +229,8 @@ impl Frame {
         let Ok(()) = glyphs::<std::convert::Infallible>(
             spans,
             width.min(self.w.saturating_sub(x)),
-            |col, g, w, style| {
+            |col, g, w, mut style| {
+                style.reverse |= marked;
                 let x = x + col;
                 let i = row + usize::from(x);
                 for j in i..i + w {

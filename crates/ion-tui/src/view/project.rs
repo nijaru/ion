@@ -420,7 +420,7 @@ mod tests {
         };
         for thinking in [false, true, false, true] {
             view.set_geometry(80, false, thinking, tools);
-            let rows = view.render(&items, [&[]; 5], 20, None);
+            let rows = view.snapshot(&items, [&[]; 5], 20);
             let cached = view.groups.clone();
             for item in &items {
                 assert_eq!(cached[&(item.id, thinking)], item_group(item, thinking));
@@ -432,7 +432,7 @@ mod tests {
                     diffs: true
                 }
             );
-            assert_eq!(rows, view.render(&items, [&[]; 5], 20, None));
+            assert_eq!(rows, view.snapshot(&items, [&[]; 5], 20));
             assert_eq!(cached, view.groups);
         }
     }

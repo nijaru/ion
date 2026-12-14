@@ -454,7 +454,7 @@ fn spacing_skips_invisible_tool_call_items() {
             inline_diffs: true,
         },
     );
-    let rows = view.render(&items, [&[]; 5], 20, None);
+    let rows = view.snapshot(&items, [&[]; 5], 20);
     assert_eq!(
         rows.iter().map(Row::text).collect::<Vec<_>>(),
         [

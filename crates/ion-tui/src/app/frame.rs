@@ -48,17 +48,19 @@ impl TuiApp {
             self.set_view_geometry();
             let live = self.live_rows.slices();
             let hit = self.search.as_ref().and_then(super::history::Search::hit);
-            let rows = self.viewport.render(self.transcript.items(), live, n, hit);
+            let mut y = layout.live.start;
+            self.viewport
+                .visit(self.transcript.items(), live, n, hit, |row, marked| {
+                    frame.continuations[usize::from(y)] = row.continuation;
+                    frame.put_row(y, &row.spans, marked);
+                    y += 1;
+                });
             if self.mode == Mode::Fullscreen
                 && n != 0
                 && self.transcript.items().is_empty()
-                && rows.is_empty()
+                && y == layout.live.start
             {
-                frame.put_spans(0, layout.live.start, &footer::header().spans, w);
-            }
-            for (y, row) in layout.live.clone().zip(rows) {
-                frame.continuations[usize::from(y)] = row.continuation;
-                frame.put_spans(0, y, &row.spans, w);
+                frame.put_spans(0, y, &footer::header().spans, w);
             }
             if let Some(drag) = &self.drag {
                 if drag.matches(&frame, &layout.live) {

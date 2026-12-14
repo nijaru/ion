@@ -87,7 +87,7 @@ fn live_scroll_anchor_survives_commit_and_ctrl_end_resumes_following() {
             app.viewport
                 .set_geometry(24, true, app.thinking, ToolDisplay::default());
             app.viewport
-                .render(app.transcript.items(), app.live_rows.slices(), 1, None)
+                .snapshot(app.transcript.items(), app.live_rows.slices(), 1)
         };
         let at = first(&mut app);
         app.notice(Notice::Committed(Record {

@@ -182,56 +182,54 @@ impl Viewport {
             .map(|s| Row::plain(s, Default::default()))
             .collect();
         self.set_geometry(w, expanded, expanded, ToolDisplay::default());
-        self.render(items, [&[], &[], &live, &[], &[]], h, None)
-            .iter()
-            .map(Row::text)
-            .collect()
+        let mut rows = Vec::new();
+        self.visit(items, [&[], &[], &live, &[], &[]], h, None, |row, _| {
+            rows.push(row.text())
+        });
+        rows
     }
 
-    pub(crate) fn render(
+    #[cfg(test)]
+    pub(crate) fn snapshot(&mut self, items: &[Item], live: [&[Row]; 5], h: usize) -> Vec<Row> {
+        let mut rows = Vec::new();
+        self.visit(items, live, h, None, |row, _| rows.push(row.clone()));
+        rows
+    }
+
+    pub(crate) fn visit(
         &mut self,
         items: &[Item],
         live: [&[Row]; 5],
         h: usize,
         hit: Option<Hit>,
-    ) -> Vec<Row> {
+        mut paint: impl FnMut(&Row, bool),
+    ) {
         if h == 0 {
-            return Vec::new();
+            return;
         }
         let n = live.iter().map(|rows| rows.len()).sum();
         let Some((i, r)) = self.start(items, n).or_else(|| self.tail(items, n, h)) else {
-            return Vec::new();
+            return;
         };
-        let mut out = Vec::new();
+        let mut left = h;
         for (j, item) in items.iter().enumerate().skip(i) {
             let layout = self.layout(items, j);
             if let Some(a) = self.detail(items, j).request(item) {
                 self.artifacts.request(a);
             }
             let skip = if j == i { r } else { 0 };
-            out.extend(
-                layout
-                    .rows
-                    .iter()
-                    .enumerate()
-                    .skip(skip)
-                    .take(h - out.len())
-                    .map(|(i, row)| marked(row, hit.is_some_and(|m| m.marks(Some(item.id), i)))),
-            );
-            if out.len() == h {
-                return out;
+            for (index, row) in layout.rows.iter().enumerate().skip(skip) {
+                paint(row, hit.is_some_and(|m| m.marks(Some(item.id), index)));
+                left -= 1;
+                if left == 0 {
+                    return;
+                }
             }
         }
         let skip = if i == items.len() { r } else { 0 };
-        out.extend(
-            live.into_iter()
-                .flatten()
-                .enumerate()
-                .skip(skip)
-                .take(h - out.len())
-                .map(|(i, row)| marked(row, hit.is_some_and(|m| m.marks(None, i)))),
-        );
-        out
+        for (index, row) in live.into_iter().flatten().enumerate().skip(skip).take(left) {
+            paint(row, hit.is_some_and(|m| m.marks(None, index)));
+        }
     }
 
     pub(crate) fn set_geometry(
@@ -401,16 +399,6 @@ impl Viewport {
         }
         (i, r.saturating_sub(n))
     }
-}
-
-fn marked(row: &Row, highlight: bool) -> Row {
-    let mut row = row.clone();
-    if highlight {
-        for span in &mut row.spans {
-            span.style.reverse = true;
-        }
-    }
-    row
 }
 
 #[cfg(test)]
