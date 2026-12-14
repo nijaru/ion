@@ -243,13 +243,13 @@ impl Complete {
     }
 
     fn file_reference(&self, path: &str) -> String {
-        match &self.token {
-            Some(Token::File { query, .. })
-                if query.starts_with("./") || path == "~" || path.starts_with("~/") =>
-            {
-                reference(&format!("./{path}"))
-            }
-            _ => reference(path),
+        let relative =
+            matches!(&self.token, Some(Token::File { query, .. }) if query.starts_with("./"));
+        // Keep literal @ names distinct from mention syntax in the submitted prompt.
+        if relative || path.starts_with('@') || path == "~" || path.starts_with("~/") {
+            reference(&format!("./{path}"))
+        } else {
+            reference(path)
         }
     }
 

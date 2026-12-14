@@ -286,7 +286,7 @@ fn completed_paths_cannot_turn_a_prompt_into_a_command() {
 #[test]
 fn file_completion_preserves_workspace_paths() {
     for (draft, accepted) in [
-        ("@ty", "@types/global.d.ts "),
+        ("@ty", "./@types/global.d.ts "),
         ("@~/", "./~/notes "),
         ("@./src/li", "./src/lib.rs "),
         ("@\"./my f", "\"./my file.txt\" "),

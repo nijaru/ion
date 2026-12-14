@@ -54,8 +54,8 @@ some terminals move the visible draft into scrollback before Ion can repaint it.
 `F10` switches layouts only for the running TUI.
 
 Type `@` and part of a filename, then press `Tab` to insert the path. The
-completion trigger isn't part of the path. File tools treat a leading `@`
-literally, so `@types/index.d.ts` and `types/index.d.ts` are distinct.
+completion trigger isn't part of the path. If the filename itself starts with
+`@`, Ion inserts `./@types/index.d.ts` to distinguish it from `types/index.d.ts`.
 
 ### Shell commands
 
