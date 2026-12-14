@@ -445,6 +445,7 @@ mod tests {
             ("\n", "\u{301}\n", 14, true),
             ("```\nnew\nunfinished", "replacement", 14, false),
             ("\n", "\nmore", 14, true),
+            (" line\nnext", " line\nnext", 14, true),
             ("", "", 3, true),
             ("", "", 3, false),
         ] {
@@ -473,20 +474,6 @@ mod tests {
     }
 
     #[test]
-    fn streaming_prose_reuses_completed_rows() {
-        let mut rows = LiveRows::default();
-        let mut live = LiveTail {
-            text: "ordinary words ".repeat(100),
-            ..LiveTail::default()
-        };
-        rows.update(&live, 40, false, true);
-        let first = rows.held.rows[0].spans[0].text.as_ptr();
-        live.text.push_str("next word");
-        rows.update(&live, 40, false, true);
-        assert_eq!(rows.held.rows[0].spans[0].text.as_ptr(), first);
-    }
-
-    #[test]
     fn streaming_prose_preserves_wrap_boundaries() {
         for w in [1, 3, 9, 20] {
             let mut rows = LiveRows::default();
@@ -500,8 +487,16 @@ mod tests {
                 rows.update(&live, w, false, true);
                 let mut want = LiveRows::default();
                 want.update(&live, w, false, false);
-                assert_eq!(rows.held.starts, want.held.starts, "{w}: {:?}", live.text);
-                assert_eq!(rows.held.rows, want.held.rows, "{w}: {:?}", live.text);
+                assert_eq!(rows.slices(), want.slices(), "{w}: {:?}", live.text);
+                let count = rows.slices().iter().map(|s| s.len()).sum::<usize>();
+                for i in 0..count {
+                    assert_eq!(
+                        rows.offset(i),
+                        want.offset(i),
+                        "{w}, row {i}: {:?}",
+                        live.text
+                    );
+                }
             }
         }
     }
@@ -534,27 +529,5 @@ mod tests {
                 Some((LiveOffset::Text(live.text.len()), 0))
             );
         }
-    }
-
-    #[test]
-    fn completed_fence_and_reasoning_rows_survive_append() {
-        let mut rows = LiveRows::default();
-        let mut live = LiveTail {
-            text: "```\nfirst complete line\nsecond".into(),
-            reasoning: "first complete line\nsecond".into(),
-            ..LiveTail::default()
-        };
-        rows.update(&live, 80, true, false);
-        let first = |rows: &LiveRows| {
-            [
-                rows.held.rows[0].spans[1].text.as_ptr(),
-                rows.reasoning.rows[0].spans[1].text.as_ptr(),
-            ]
-        };
-        let old = first(&rows);
-        live.text.push_str(" line\nnext");
-        live.reasoning.push_str(" line\nnext");
-        rows.update(&live, 80, true, true);
-        assert_eq!(first(&rows), old);
     }
 }

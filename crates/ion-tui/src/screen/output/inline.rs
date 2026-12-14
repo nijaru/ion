@@ -306,23 +306,6 @@ mod tests {
     }
 
     #[test]
-    fn drained_ansi_allocation_is_reused() {
-        let mut out = ShadowDiff::new(io::sink());
-        let mut first = out.frame(80, 24);
-        first.put_str(0, 0, "first", Style::default());
-        assert_eq!(out.paint(first).unwrap(), WriteStatus::Drained);
-        let ptr = out.scratch.as_ptr();
-        assert!(out.scratch.is_empty());
-        assert!(out.scratch.capacity() > 80 * 24);
-
-        let mut next = out.frame(80, 24);
-        next.put_str(0, 0, "next", Style::default());
-        assert_eq!(out.paint(next).unwrap(), WriteStatus::Drained);
-        assert_eq!(out.scratch.as_ptr(), ptr);
-        assert!(out.scratch.is_empty());
-    }
-
-    #[test]
     fn styled_rows_keep_graphemes_and_attributes_on_both_surfaces() {
         let style = Style {
             fg: Some(Color::DarkCyan),

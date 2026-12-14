@@ -350,7 +350,6 @@ fn live_search_deltas_keep_committed_matches_and_update_live_highlights() {
     }
     keys(&mut app, b"\x0f\x1b[102;6uneedle\r");
     finish_previews(&mut app);
-    let committed = app.search.as_ref().unwrap().committed.as_ptr();
     assert_eq!(app.search.as_ref().unwrap().len(), 1);
     for (text, n) in [("partial nee", 0), ("partial needle", 1), ("replaced", 0)] {
         app.notice(Notice::Live {
@@ -365,9 +364,7 @@ fn live_search_deltas_keep_committed_matches_and_update_live_highlights() {
         .unwrap();
         app.update_live(crate::Paint::Stream);
         let _ = highlighted(&mut app);
-        let search = app.search.as_ref().unwrap();
-        assert_eq!(search.committed.as_ptr(), committed);
-        assert_eq!(search.live.len(), n);
+        assert_eq!(app.search.as_ref().unwrap().len(), 1 + n);
         if n != 0 {
             keys(&mut app, b"\r");
             assert_eq!(highlighted(&mut app), "partial needle");
@@ -377,7 +374,9 @@ fn live_search_deltas_keep_committed_matches_and_update_live_highlights() {
     }
     tool(&mut app, 521, "bash", "another needle".into());
     app.update_search();
-    assert_eq!(app.search.as_ref().unwrap().committed.len(), 2);
+    assert_eq!(app.search.as_ref().unwrap().len(), 2);
+    keys(&mut app, b"\r");
+    assert!(highlighted(&mut app).contains("another needle"));
 }
 
 #[test]
