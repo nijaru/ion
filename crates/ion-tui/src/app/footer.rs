@@ -277,6 +277,9 @@ impl Footer {
         let tall = h >= 16 && w >= 16;
         let medium = "↑↓ · Enter · Esc close";
         let text = match menu.kind {
+            MenuKind::Scoped => {
+                "Space toggle · [ ] reorder · Ctrl+R all · Enter apply · Ctrl+S save · Esc cancel"
+            }
             MenuKind::Settings => match (w < 22, filtered) {
                 (true, true) => "Enter toggle · Esc clear",
                 (true, false) => "Enter toggle · Esc back",

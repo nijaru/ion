@@ -8,6 +8,7 @@ use crate::{Key, Picker, PickerRow};
 mod hotkeys;
 mod menu;
 mod models;
+mod scoped;
 mod sessions;
 pub(in crate::app) use sessions::PAGE as SESSION_PAGE;
 mod settings;
@@ -22,6 +23,7 @@ pub(super) fn effort(level: Option<Effort>) -> &'static str {
 #[derive(Clone, Copy)]
 enum Kind {
     Model,
+    Scoped,
     Thinking,
     Settings,
     Login,
@@ -54,6 +56,12 @@ impl Command {
         Self::new(Kind::Model, "/model", "Find and switch model routes", true),
         Self::new(Kind::Thinking, "/thinking", "Set reasoning effort", true),
         Self::new(Kind::Settings, "/settings", "Change preferences", false),
+        Self::new(
+            Kind::Scoped,
+            "/scoped-models",
+            "Choose and order models for Ctrl+P",
+            false,
+        ),
         Self::new(
             Kind::Login,
             "/login",
@@ -140,6 +148,7 @@ pub(super) enum Choice {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum MenuKind {
     Model,
+    Scoped,
     Thinking,
     Settings,
     Login,
@@ -162,6 +171,7 @@ pub(super) struct Menu {
     all_folders: bool,
     named_only: bool,
     sessions: sessions::Window,
+    scope: Option<scoped::Draft>,
     pub show_path: bool,
     pub warning: Option<String>,
 }
@@ -226,6 +236,7 @@ impl TuiApp {
                 self.manual_compact = super::turns::Admission::Queued;
                 Action::Compact((!args.is_empty()).then_some(args))
             }
+            Kind::Scoped => Action::ScopedModels,
             Kind::Settings => {
                 self.settings_menu();
                 return;
@@ -480,6 +491,7 @@ impl TuiApp {
             all_folders: false,
             named_only: false,
             sessions: sessions::Window::default(),
+            scope: None,
             show_path: false,
             warning: None,
         });
@@ -495,6 +507,11 @@ impl TuiApp {
             menu.query_changed();
         } else if matches!(key, Key::Escape | Key::Ctrl('c')) {
             self.menu = None;
+        } else if menu.kind == MenuKind::Scoped {
+            if let Some(action) = menu.scope_key(key) {
+                self.menu = None;
+                self.actions.push_back(action);
+            }
         } else if key == Key::Ctrl('l') && menu.kind == MenuKind::Model {
             self.menu = None;
             self.actions.push_back(Action::ShowLogin);

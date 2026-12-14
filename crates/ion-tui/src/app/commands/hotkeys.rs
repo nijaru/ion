@@ -5,6 +5,7 @@ const KEYS: &[&str] = &[
     "F10 · Toggle Fullscreen",
     "Ctrl+L · Choose a model; press again to sign in",
     "Ctrl+P · Next model",
+    "/scoped-models · Space toggle · [ ] reorder · Ctrl+R all · Enter apply · Ctrl+S save",
     "Ctrl+Shift+P / Alt+P · Previous model",
     "Shift+Tab · Cycle thinking effort",
     "Ctrl+S · Save the selection in /model or /thinking as default",

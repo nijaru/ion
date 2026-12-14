@@ -321,14 +321,41 @@ impl TuiHost for Host<'_> {
         Some("unsandboxed host (tool restrictions and worktrees are not sandboxes)")
     }
 
-    fn cycle_models(&self) -> std::result::Result<Vec<PickerRow<String>>, String> {
-        let cfg = self.setup.home.load().map_err(|err| err.to_string())?;
-        let scope = if self.cli.models.is_empty() {
-            &cfg.enabled_models
-        } else {
-            &self.cli.models
-        };
-        Ok(models::cycle_order(self.model_rows(&cfg)?, scope))
+    fn saved_models(&self) -> std::result::Result<Vec<String>, String> {
+        Ok(self
+            .setup
+            .home
+            .load()
+            .map_err(|err| err.to_string())?
+            .enabled_models)
+    }
+
+    fn cli_models(&self) -> &[String] {
+        &self.cli.models
+    }
+
+    fn cycle_order(
+        &self,
+        rows: Vec<PickerRow<String>>,
+        patterns: &[String],
+    ) -> Vec<PickerRow<String>> {
+        models::cycle_order(rows, patterns)
+    }
+
+    fn save_models(&self, before: &[String], models: &[String]) -> std::result::Result<(), String> {
+        self.setup
+            .home
+            .update_config::<_, ConfigError>(|cfg| {
+                if cfg.enabled_models != before {
+                    return Err(ConfigError::Route(
+                        "enabled_models changed; reopen /scoped-models".into(),
+                    ));
+                }
+                cfg.enabled_models = models.to_vec();
+                Ok(())
+            })
+            .map(|_| ())
+            .map_err(|err| err.to_string())
     }
 
     async fn discover_models(&self) -> std::result::Result<(), String> {

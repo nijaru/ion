@@ -113,6 +113,78 @@ async fn compaction_hint_flags_lock_the_effective_value() {
 }
 
 #[tokio::test]
+async fn scoped_models_edit_cli_order_without_restricting_the_picker() {
+    let cli = Cli::new();
+    let home = save(
+        &cli,
+        ["a", "b", "c", "d"]
+            .map(|m| route(m, "127.0.0.1:1"))
+            .to_vec(),
+    );
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--models", "a,c,b,d"]));
+    tty.ready().await;
+    tty.send("/scoped-models\r").await;
+    tty.until("2. local/c").await;
+    tty.send("local/d \x15local/b[\r").await;
+    tty.until("Model scope applied").await;
+    assert!(home.load().unwrap().enabled_models.is_empty());
+    tty.send("\x10").await;
+    tty.check_model("local/b").await;
+    tty.send("\x0clocal/d").await;
+    tty.until("1/1)").await;
+    tty.until("\x1b[?2026l").await;
+    tty.send("\r").await;
+    tty.until("Model: local/d").await;
+    tty.check_model("local/d").await;
+    tty.send("\x10").await;
+    tty.check_model("local/a").await;
+    tty.send("/scoped-models\r").await;
+    tty.until("2. local/b").await;
+    home.update_config::<_, ConfigError>(|cfg| {
+        cfg.ui.show_tokens = true;
+        Ok(())
+    })
+    .unwrap();
+    tty.send("\x13").await;
+    tty.until("saved to config.json").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+    let cfg = home.load().unwrap();
+    assert_eq!(cfg.enabled_models, ["local/a", "local/b", "local/c"]);
+    assert!(cfg.ui.show_tokens);
+}
+
+#[tokio::test]
+async fn scoped_models_failed_save_keeps_session_and_concurrent_edit() {
+    let cli = Cli::new();
+    let home = save(
+        &cli,
+        ["a", "b", "c"].map(|m| route(m, "127.0.0.1:1")).to_vec(),
+    );
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--models", "a,c,missing*"]));
+    tty.ready().await;
+    tty.send("/scoped-models\r").await;
+    tty.until("unavailable · pattern: missing*").await;
+    home.update_config::<_, ConfigError>(|cfg| {
+        cfg.enabled_models = vec!["b".into()];
+        Ok(())
+    })
+    .unwrap();
+    tty.send("\x12\x13").await;
+    tty.until("Could not save model scope").await;
+    tty.send("\x10").await;
+    tty.check_model("local/c").await;
+    assert_eq!(home.load().unwrap().enabled_models, ["b"]);
+    tty.send("/scoped-models\r").await;
+    tty.until("Scoped models").await;
+    tty.send("\x12\x13").await;
+    tty.until("saved to config.json").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+    assert!(home.load().unwrap().enabled_models.is_empty());
+}
+
+#[tokio::test]
 async fn model_cycle_follows_the_first_matching_pattern_in_both_directions() {
     let cli = Cli::new();
     let home = save(

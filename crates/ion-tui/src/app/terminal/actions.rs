@@ -42,7 +42,8 @@ pub(super) fn multi_provider(host: &impl TuiHost) -> bool {
 }
 
 fn cycle(app: &TuiApp, host: &impl TuiHost, backward: bool) -> Result<String, String> {
-    let rows = host.cycle_models()?;
+    let saved = host.saved_models()?;
+    let rows = host.cycle_order(host.models()?, app.cycling(host, &saved));
     let mut seen = std::collections::HashSet::new();
     let rows: Vec<_> = rows
         .iter()
@@ -126,6 +127,21 @@ async fn change(
         action => action,
     };
     match action {
+        Action::ScopedModels => app.scoped_models(host)?,
+        Action::ApplyModels { before, models } => {
+            if let Some(before) = before {
+                host.save_models(&before, &models)
+                    .map_err(|err| format!("Could not save model scope: {err}"))?;
+                app.status = Some(if host.cli_models().is_empty() {
+                    "Model scope saved to config.json".into()
+                } else {
+                    "Model scope saved to config.json · --models still overrides at startup".into()
+                });
+            } else {
+                app.status = Some("Model scope applied to this session".into());
+            }
+            app.model_scope = Some(models);
+        }
         Action::Model(id) => select_model(session, host, app, &id, false).await?,
         Action::SaveModel(id) => select_model(session, host, app, &id, true).await?,
         Action::SessionInfo => session_info(session, host, app).await?,

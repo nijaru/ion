@@ -10,6 +10,7 @@ impl Menu {
     pub fn title(&self) -> String {
         let title = match self.kind {
             MenuKind::Model => "Model",
+            MenuKind::Scoped => "Scoped models",
             MenuKind::Thinking => "Thinking",
             MenuKind::Settings => "Settings",
             MenuKind::Login => "Sign in to a provider",
@@ -87,6 +88,10 @@ impl Menu {
                 .filter(|row| {
                     if query.is_empty() {
                         !matches!(row.id, Choice::Setting(s) if s.startup())
+                    } else if self.kind == MenuKind::Scoped
+                        && let Choice::Model(id) = &row.id
+                    {
+                        id.to_lowercase().contains(&query)
                     } else {
                         row.label.to_lowercase().contains(&query)
                     }

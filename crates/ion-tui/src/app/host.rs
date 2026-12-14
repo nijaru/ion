@@ -238,9 +238,31 @@ pub trait TuiHost {
         None
     }
 
-    /// Routes in cycling order, independent of the full picker's display order.
-    fn cycle_models(&self) -> Result<Vec<PickerRow<String>>, String> {
-        self.models()
+    fn saved_models(&self) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+
+    fn cli_models(&self) -> &[String] {
+        &[]
+    }
+
+    fn save_models(&self, _before: &[String], _models: &[String]) -> Result<(), String> {
+        Err("Saving model scope is unavailable".into())
+    }
+
+    /// Return cycling order, including unavailable rows for unresolved patterns.
+    fn cycle_order(
+        &self,
+        rows: Vec<PickerRow<String>>,
+        patterns: &[String],
+    ) -> Vec<PickerRow<String>> {
+        if patterns.is_empty() {
+            return rows;
+        }
+        patterns
+            .iter()
+            .filter_map(|id| rows.iter().find(|r| r.id == *id).cloned())
+            .collect()
     }
 
     /// Refresh the snapshot returned by `models`. Dropped when the picker closes.

@@ -114,7 +114,7 @@ pub(super) fn cycle_order(
         return rows;
     }
     // A qualified choice must not also select a different provider's literal model ID.
-    let patterns: Vec<_> = patterns
+    let matchers: Vec<_> = patterns
         .iter()
         .map(|p| {
             let p = p.trim().to_ascii_lowercase();
@@ -125,13 +125,28 @@ pub(super) fn cycle_order(
         })
         .collect();
     let mut groups = vec![Vec::new(); patterns.len()];
+    let mut matched = vec![false; patterns.len()];
     for row in rows {
         let id = row.id.to_ascii_lowercase();
         let model = id.split_once('/').map_or(id.as_str(), |(_, m)| m);
-        if let Some(i) = patterns.iter().position(|(p, qualified)| {
-            matches_pattern(p, &id) || (!qualified && matches_pattern(p, model))
-        }) {
+        let mut first = None;
+        for (i, (p, qualified)) in matchers.iter().enumerate() {
+            if matches_pattern(p, &id) || (!qualified && matches_pattern(p, model)) {
+                matched[i] = true;
+                first.get_or_insert(i);
+            }
+        }
+        if let Some(i) = first {
             groups[i].push(row);
+        }
+    }
+    for (i, pattern) in patterns.iter().enumerate() {
+        if !matched[i] {
+            groups[i].push(PickerRow {
+                id: pattern.clone(),
+                label: format!("pattern: {pattern}"),
+                available: false,
+            });
         }
     }
     groups.into_iter().flatten().collect()

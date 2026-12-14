@@ -70,6 +70,11 @@ pub enum Action {
     CycleModel {
         backward: bool,
     },
+    ScopedModels,
+    ApplyModels {
+        before: Option<Vec<String>>,
+        models: Vec<String>,
+    },
     FindModel(String),
     Model(String),
     SaveModel(String),
@@ -160,6 +165,7 @@ pub struct TuiApp {
     footer: footer::Footer,
     usage: usage::SessionUsage,
     menu: Option<commands::Menu>,
+    model_scope: Option<Vec<String>>,
     menu_token: u64,
     complete: complete::Complete,
     skill_submit: skill::Submit,
@@ -226,6 +232,7 @@ impl TuiApp {
             footer: footer::Footer::default(),
             usage: usage::SessionUsage::default(),
             menu: None,
+            model_scope: None,
             menu_token: 0,
             complete: complete::Complete::default(),
             skill_submit: skill::Submit::default(),
