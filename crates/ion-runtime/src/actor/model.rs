@@ -2,25 +2,21 @@ use std::{
     collections::HashSet,
     future::Future,
     hash::{BuildHasher, RandomState},
-    sync::Arc,
     time::Duration,
 };
 
-use futures_util::{FutureExt, StreamExt};
-use ion_core::{AttemptId, Event, LiveTail, RejectedCall, ToolStatus, TurnId};
+use futures_util::StreamExt;
+use ion_core::{AttemptId, Event, LiveTail, RejectedCall, TurnId};
 use ion_wire::{ContentPart, ReplaySource, Request, Response, StopReason, StreamEvent, WireError};
 use tokio::time::{Instant, sleep, sleep_until};
 use tokio_util::sync::CancellationToken;
 
-use crate::{
-    ModelProvider, PostToolCall, PreToolCall, RuntimeProfile, TOOL_IMAGE_BYTES, ToolContext,
-    ToolError, ToolOutput, hook::ToolArgs,
-};
+use crate::{ModelProvider, PreToolCall, RuntimeProfile, ToolError, hook::ToolArgs};
 
 use super::store::Port;
 
-pub(super) const CAP: usize = 50 * 1024;
-const DIAGNOSTIC_BYTES: usize = 512;
+const CAP: usize = 50 * 1024;
+use super::execution::authorize;
 
 pub(super) struct Model {
     pub response: Response,
@@ -51,42 +47,6 @@ pub(super) fn model_event(
     }
 }
 
-pub(super) struct Call {
-    pub generation: u64,
-    pub occ: ion_core::OccurrenceId,
-    pub call_id: String,
-    pub tool: String,
-    pub admission: Admission,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Admission {
-    Approved,
-    Operator,
-    Recorded,
-    Retry,
-}
-
-impl Call {
-    pub(super) fn not_started(&self, err: ToolError) -> ToolDone {
-        // Not running a retry tells us nothing about the original effect.
-        if self.admission == Admission::Retry {
-            failed(ToolError::Unknown(format!("Retry not run: {err}")))
-        } else if matches!(err, ToolError::Cancelled) {
-            ToolDone::skipped()
-        } else {
-            failed(err)
-        }
-    }
-}
-
-pub(super) struct ToolDone {
-    pub status: ToolStatus,
-    pub out: ToolOutput,
-    pub cleanup: Option<String>,
-    pub compact: Option<ion_core::CompactRequest>,
-}
-
 pub(super) async fn attempt(
     p: &RuntimeProfile,
     req: Request,
@@ -100,7 +60,7 @@ pub(super) async fn attempt(
         .tools
         .toolbox()
         .map(|_| req.tools.iter().map(|t| t.name.clone()).collect::<Vec<_>>());
-    let resp = model(p, p.provider.as_ref(), req, Some((port, turn)), cancel).await?;
+    let resp = request(p, p.provider.as_ref(), req, Some((port, turn)), cancel).await?;
     if p.compaction
         .context_window
         .is_some_and(|n| ion_wire::is_silent_overflow(&resp, n))
@@ -123,7 +83,7 @@ pub(super) async fn check_request(
         .map_err(|err| WireError::InvalidRequest(err.to_string()))
 }
 
-pub(super) async fn model(
+pub(super) async fn request(
     p: &RuntimeProfile,
     provider: &dyn ModelProvider,
     req: Request,
@@ -292,233 +252,6 @@ async fn cancelled<T>(
         biased;
         () = cancel.cancelled() => Err(WireError::Transport("model work cancelled".into())),
         out = fut => Ok(out),
-    }
-}
-
-pub(super) async fn authorize(
-    p: &RuntimeProfile,
-    call: PreToolCall,
-    cancel: &CancellationToken,
-    mode: ToolArgs,
-) -> Result<serde_json::Value, ToolError> {
-    if let Some(tool) = p.tools.get(&call.tool)
-        && !tool.supports_policy(&p.policy)
-    {
-        return Err(ToolError::Denied(format!(
-            "tool {} does not support the execution policy",
-            call.tool
-        )));
-    }
-    cancelled(
-        cancel,
-        p.hooks
-            .check_tool(call, &p.tools, p.approval.as_deref(), mode),
-    )
-    .await
-    .map_err(|_| ToolError::Cancelled)?
-    .map_err(|err| match err {
-        crate::RuntimeError::Tool(err) => err,
-        err => ToolError::Failed(err.to_string()),
-    })
-}
-
-pub(super) async fn run_scoped(
-    p: Arc<RuntimeProfile>,
-    call: &Call,
-    args: serde_json::Value,
-    turn: TurnId,
-    ctx: ToolContext,
-) -> ToolDone {
-    let cancel = ctx.cancel.clone();
-    let scope = ctx.scope.clone();
-    let compact = ctx.compact.clone();
-    let tracker = scope.as_ref().map(|s| s.tracker.clone());
-    let run = std::panic::AssertUnwindSafe(tool(&p, call, args, turn, ctx)).catch_unwind();
-    let out = match scope {
-        Some(scope) => super::EFFECT.scope(scope, run).await,
-        None => run.await,
-    };
-    let mut done = out.unwrap_or_else(|_| failed(ToolError::Cleanup("tool panicked".into())));
-    let stopped = cancel.is_cancelled();
-    cancel.cancel();
-    if let Some(tracker) = tracker {
-        tracker.join().await;
-    }
-    let post = PostToolCall {
-        turn,
-        occ: call.occ,
-        tool: call.tool.clone(),
-        status: done.status,
-        bytes: done.out.bytes(),
-    };
-    if !stopped && done.status == ToolStatus::Ok {
-        done.compact =
-            compact.and_then(|slot| slot.lock().unwrap_or_else(|err| err.into_inner()).take());
-    }
-    if !stopped {
-        let out = tokio::time::timeout(Duration::from_secs(2), p.hooks.post_tool(&post)).await;
-        let err = match out {
-            Ok(Ok(())) => None,
-            Ok(Err(err)) => Some(err.to_string()),
-            Err(_) => Some("post-tool hook timed out".into()),
-        };
-        if let Some(err) = err {
-            let msg = done.cleanup.get_or_insert_with(String::new);
-            if !msg.is_empty() {
-                msg.push_str(", ");
-            }
-            msg.push_str(&err);
-        }
-    }
-    done
-}
-
-async fn tool(
-    p: &RuntimeProfile,
-    call: &Call,
-    args: serde_json::Value,
-    turn: TurnId,
-    ctx: ToolContext,
-) -> ToolDone {
-    let budget = ctx.byte_budget;
-    let prepare = async {
-        let tool = p
-            .tools
-            .get(&call.tool)
-            .ok_or_else(|| ToolError::InvalidArgs("unknown tool".into()))?;
-        if ctx.policy != p.policy || !tool.supports_policy(&p.policy) {
-            return Err(ToolError::Denied(format!(
-                "tool {} does not support the execution policy",
-                call.tool
-            )));
-        }
-        let args = if call.admission == Admission::Approved {
-            args
-        } else {
-            let check = PreToolCall::new(
-                turn,
-                call.occ.idx,
-                call.call_id.clone(),
-                None,
-                call.tool.clone(),
-                args,
-            );
-            let mode = if call.admission == Admission::Operator {
-                ToolArgs::Operator
-            } else {
-                ToolArgs::Replay
-            };
-            authorize(p, check, &ctx.cancel, mode).await?
-        };
-        if ctx.cancel.is_cancelled() {
-            return Err(ToolError::Cancelled);
-        }
-        Ok((tool, args))
-    };
-
-    let mut done = match prepare.await {
-        Err(err) => call.not_started(err),
-        Ok((tool, args)) => match tool.execute(args, ctx).await {
-            Ok(out) => ToolDone {
-                status: if out.is_error {
-                    ToolStatus::Error
-                } else {
-                    ToolStatus::Ok
-                },
-                out,
-                cleanup: None,
-                compact: None,
-            },
-            Err(err) => failed(err),
-        },
-    };
-    let limit = crate::capture_limit();
-    if let Some(raw) = &mut done.out.raw
-        && raw.len() > limit
-    {
-        raw.truncate(limit);
-        raw.shrink_to_fit();
-        done.out.raw_truncated = true;
-    }
-    done.admit_images(TOOL_IMAGE_BYTES);
-    bound(&mut done.out, budget);
-    done
-}
-
-fn failed(err: ToolError) -> ToolDone {
-    let status = if matches!(
-        err,
-        ToolError::Cancelled | ToolError::Cleanup(_) | ToolError::Unknown(_)
-    ) {
-        ToolStatus::Unknown
-    } else {
-        ToolStatus::Error
-    };
-    ToolDone {
-        status,
-        out: ToolOutput {
-            model_view: err.to_string(),
-            is_error: true,
-            ..ToolOutput::default()
-        },
-        cleanup: matches!(err, ToolError::Cleanup(_)).then(|| err.to_string()),
-        compact: None,
-    }
-}
-
-pub(super) fn view_bytes(out: &ToolOutput) -> usize {
-    out.model_view.len().saturating_add(image_bytes(out))
-}
-
-impl ToolDone {
-    fn skipped() -> Self {
-        Self {
-            status: ToolStatus::Skipped,
-            out: ToolOutput {
-                model_view: "Tool skipped because the turn was stopped.".into(),
-                ..ToolOutput::default()
-            },
-            cleanup: None,
-            compact: None,
-        }
-    }
-
-    pub(super) fn admit_images(&mut self, room: usize) -> usize {
-        let n = image_bytes(&self.out);
-        if n <= room {
-            return n;
-        }
-        self.out.images.clear();
-        self.out.truncated = true;
-        self.out.model_view =
-            "Tool attachments omitted: image budget exceeded. Retry with smaller images.".into();
-        self.out.is_error = true;
-        if self.status == ToolStatus::Ok {
-            self.status = ToolStatus::Error;
-        }
-        0
-    }
-}
-
-pub(super) fn image_bytes(out: &ToolOutput) -> usize {
-    out.images.iter().fold(0_usize, |n, img| {
-        n.saturating_add(img.media_type.len())
-            .saturating_add(img.data_b64.len())
-    })
-}
-
-pub(super) fn bound(out: &mut ToolOutput, mut remaining: usize) {
-    if out.is_error {
-        // Diagnostics must survive even when successful tool views have exhausted the budget.
-        remaining = remaining.max(DIAGNOSTIC_BYTES);
-        if out.model_view.trim().is_empty() {
-            out.model_view = "Tool failed without a diagnostic.".into();
-        }
-    }
-    if out.model_view.len() > remaining {
-        out.model_view
-            .truncate(out.model_view.floor_char_boundary(remaining));
-        out.truncated = true;
     }
 }
 

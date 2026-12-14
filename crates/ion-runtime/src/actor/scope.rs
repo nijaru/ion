@@ -14,8 +14,8 @@ use tokio::sync::{Notify, Semaphore, watch};
 use tokio_util::sync::CancellationToken;
 
 use super::{
+    execution,
     store::{Lease, Port},
-    work,
 };
 use crate::{
     CatalogHandle, PreToolCall, RuntimeError, RuntimeProfile, ToolContext, ToolError, ToolOutput,
@@ -218,7 +218,7 @@ impl Scope {
             tool.clone(),
             args,
         );
-        let args = work::authorize(
+        let args = execution::authorize(
             &self.profile,
             call,
             &ctx.cancel,
@@ -269,19 +269,19 @@ impl Scope {
             .catalog
             .scoped(self.profile.tools.clone(), self.tracker.clone());
         ctx.scope = Some(self.clone());
-        let call = work::Call {
+        let call = execution::Call {
             generation,
             occ,
             call_id,
             tool,
-            admission: work::Admission::Approved,
+            admission: execution::Admission::Approved,
         };
-        let mut done = work::run_scoped(self.profile.clone(), &call, args, turn, ctx).await;
+        let mut done = execution::run_scoped(self.profile.clone(), &call, args, turn, ctx).await;
         {
             let mut room = self.budget.lock().unwrap_or_else(|err| err.into_inner());
             let n = done.admit_images((*room).min(crate::TOOL_IMAGE_BYTES));
-            work::bound(&mut done.out, room.saturating_sub(n));
-            *room = room.saturating_sub(work::view_bytes(&done.out));
+            done.out.bound_text(room.saturating_sub(n));
+            *room = room.saturating_sub(done.out.view_bytes());
         }
         let raw = done.out.raw.take();
         let capture = done.out.capture.take();

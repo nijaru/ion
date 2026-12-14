@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 use super::{
     SessionActor,
     drive::{Done, Work},
-    images, reply, work,
+    images, model, reply,
 };
 use crate::{CompactOutcome, Notice, RuntimeError, RuntimeProfile};
 const CONTINUATION: &str = "Preserve the active user request, verified progress, remaining authorized work, the next concrete action, and any blockers or missing permissions for the continuation.";
@@ -184,7 +184,7 @@ impl SessionActor {
         }
         // Hooks can re-enter the session. Leave the actor free to service them and stop.
         self.work = Work::Model(tokio::spawn(async move {
-            match work::check_request(&p, &job.req, &cancel).await {
+            match model::check_request(&p, &job.req, &cancel).await {
                 Ok(()) => Done::Authorized(Box::new(job)),
                 Err(err) => Done::Model(turn, attempt, sent_images, job.room, Err(err)),
             }
@@ -225,7 +225,7 @@ impl SessionActor {
         let p = self.profile.clone();
         let port = self.store.port();
         self.work = Work::Model(tokio::spawn(async move {
-            let result = work::attempt(&p, req, &port, turn, &cancel).await;
+            let result = model::attempt(&p, req, &port, turn, &cancel).await;
             if result.is_ok()
                 && !cancel.is_cancelled()
                 && let Some(hint) = hint
@@ -416,8 +416,8 @@ pub(super) async fn summarize(
         cache_retention: p.cache_retention,
     };
     p.identify(&req.model, &mut req.system);
-    work::check_request(p, &req, cancel).await?;
-    let resp = work::model(p, provider.as_ref(), req, None, cancel).await?;
+    model::check_request(p, &req, cancel).await?;
+    let resp = model::request(p, provider.as_ref(), req, None, cancel).await?;
     if resp.stop != StopReason::EndTurn {
         return Err(WireError::Protocol(format!(
             "summarizer stopped with {:?}",

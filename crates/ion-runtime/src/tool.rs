@@ -1,3 +1,5 @@
+mod output;
+pub use output::{TOOL_IMAGE_BYTES, ToolOutput};
 mod catalog;
 mod toolbox;
 
@@ -9,7 +11,7 @@ use std::{
 };
 
 use ion_core::ReplayPolicy;
-use ion_wire::{ImageData, ModelRef, ToolSpec};
+use ion_wire::{ModelRef, ToolSpec};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -47,32 +49,6 @@ pub fn capture_limit() -> usize {
         .try_with(|scope| scope.capture_limit())
         .unwrap_or(32 * 1024 * 1024)
 }
-
-/// Maximum combined media-type and base64 bytes per tool result, separate from text.
-pub const TOOL_IMAGE_BYTES: usize = 5 * 1024 * 1024;
-
-#[derive(Debug, Default)]
-pub struct ToolOutput {
-    pub model_view: String,
-    /// The model view was clipped, independently of raw artifact completeness.
-    pub truncated: bool,
-    pub raw: Option<Vec<u8>>,
-    pub raw_truncated: bool,
-    pub capture: Option<ToolCapture>,
-    pub images: Vec<ImageData>,
-    pub is_error: bool,
-}
-
-impl ToolOutput {
-    pub(crate) fn bytes(&self) -> usize {
-        if let Some(capture) = &self.capture {
-            capture.bytes
-        } else {
-            self.raw.as_ref().map_or(self.model_view.len(), Vec::len)
-        }
-    }
-}
-
 #[derive(Debug)]
 pub struct ToolCapture {
     pub file: File,

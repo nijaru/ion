@@ -1,10 +1,12 @@
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
+mod status;
+pub use status::{
+    Admission, CloseMode, CloseReport, CompactOutcome, InterruptReport, ReceiptStatus,
+    SessionSettings, SessionStatus, TurnSummary,
 };
+use std::{path::Path, sync::Arc};
 
 use ion_core::{
-    Authority, LiveTail, Record, RecoveryProof, RequestKey, Seq, SessionId, SqliteHistory, TurnId,
+    Authority, Record, RecoveryProof, RequestKey, Seq, SessionId, SqliteHistory, TurnId,
 };
 use ion_wire::{ContentPart, Effort, Message, ModelRef, Role};
 use tokio::{
@@ -14,9 +16,13 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Admission, CloseMode, CloseReport, InterruptReport, ModelProvider, Notice, Observer,
-    RuntimeBuilder, RuntimeError, RuntimeProfile, Tool, ToolCatalog, TurnSummary,
-    actor::{Command, Control, Disk, Reply, SessionActor, Settlement, join_error},
+    ModelProvider, Notice, Observer, RuntimeBuilder, RuntimeError, RuntimeProfile, Tool,
+    ToolCatalog,
+    actor::{
+        Disk, SessionActor,
+        command::{Command, Control, Reply, Settlement},
+        join_error,
+    },
 };
 
 #[derive(Clone)]
@@ -68,102 +74,6 @@ impl Runtime {
         )
         .await
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionStatus {
-    pub rev: Seq,
-    pub compacting: bool,
-    pub live: LiveTail,
-    pub model: Option<ModelRef>,
-    pub effort: Option<Effort>,
-    pub name: Option<String>,
-    active: Option<Active>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Active {
-    turn: TurnId,
-    generation: u64,
-    operator: bool,
-    lost_custody: Option<SessionId>,
-}
-
-impl SessionStatus {
-    pub(crate) fn from_head(
-        head: ion_core::JournalHead,
-        working: bool,
-        compacting: bool,
-        live: LiveTail,
-    ) -> Self {
-        Self {
-            rev: head.rev,
-            compacting,
-            live,
-            model: None,
-            effort: None,
-            name: None,
-            active: head.active.map(|a| Active {
-                turn: a.turn,
-                generation: a.generation,
-                operator: a.is_operator(),
-                lost_custody: (!working).then_some(head.session),
-            }),
-        }
-    }
-
-    pub fn active_turn(&self) -> Option<TurnId> {
-        self.active.as_ref().map(|a| a.turn)
-    }
-
-    pub fn running_turn(&self) -> Option<TurnId> {
-        self.active_turn().filter(|_| !self.passive())
-    }
-
-    pub fn generation(&self) -> Option<u64> {
-        self.active.as_ref().map(|a| a.generation)
-    }
-
-    pub fn operator(&self) -> bool {
-        self.active.as_ref().is_some_and(|a| a.operator)
-    }
-
-    pub fn passive(&self) -> bool {
-        self.active
-            .as_ref()
-            .is_some_and(|a| a.lost_custody.is_some())
-    }
-
-    /// Bound to this snapshot. Resume rechecks the session, turn and generation.
-    pub fn recovery(&self) -> Option<RecoveryProof> {
-        let a = self.active.as_ref()?;
-        Some(RecoveryProof::CustodyLost {
-            session_id: a.lost_custody.clone()?,
-            turn: a.turn,
-            generation: a.generation,
-        })
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct SessionSettings {
-    pub model: ModelRef,
-    pub model_available: bool,
-    pub compaction_model: Option<ModelRef>,
-    pub compaction_available: bool,
-    pub effort: Option<Effort>,
-    pub cwd: PathBuf,
-    pub context_window: Option<u64>,
-    pub context_tokens: Option<u64>,
-    pub auto_compact: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CompactOutcome {
-    Compacted,
-    LocalFallback,
-    NothingToCompact,
-    Cancelled,
 }
 
 pub struct Compaction {

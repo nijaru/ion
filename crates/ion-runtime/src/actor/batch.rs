@@ -6,9 +6,9 @@ use std::{
 use super::{
     EffectTracker, Progress, SessionActor,
     drive::{Approved, Done, Work},
+    execution::{self, Admission, Call, ToolDone},
     progress,
     store::Port,
-    work::{self, Admission, Call, ToolDone},
 };
 use crate::{RuntimeError, RuntimeProfile, ToolContext};
 use futures_util::{StreamExt, stream::FuturesUnordered};
@@ -28,14 +28,6 @@ pub(super) struct Batch {
 pub(super) struct Room {
     bytes: usize,
     images: usize,
-}
-
-impl crate::ToolOutput {
-    pub(crate) fn bound_view(&mut self, limit: usize) {
-        let len = self.model_view.len();
-        work::bound(self, limit);
-        self.truncated |= self.model_view.len() < len;
-    }
 }
 
 impl Room {
@@ -77,8 +69,8 @@ impl Room {
         if let Some(err) = done.cleanup.take() {
             cleanup.push(err);
         }
-        self.bytes = self.bytes.saturating_sub(work::view_bytes(&done.out));
-        self.images = self.images.saturating_sub(work::image_bytes(&done.out));
+        self.bytes = self.bytes.saturating_sub(done.out.view_bytes());
+        self.images = self.images.saturating_sub(done.out.image_bytes());
         let out = done.out;
         let complete = done.status != ToolStatus::Unknown && !out.raw_truncated;
         let artifact = if out.raw.is_some() || out.capture.is_some() {
@@ -113,7 +105,10 @@ impl SessionActor {
         // Restored calls and operator commands must recheck before dispatch.
         let (admission, room) = match approved {
             Some(approval) => (Admission::Approved, approval.room()),
-            None if operator => (Admission::Operator, Room::new(work::CAP)),
+            None if operator => (
+                Admission::Operator,
+                Room::new(crate::ToolOutput::VIEW_LIMIT),
+            ),
             None => (
                 Admission::Recorded,
                 Room::estimate(&self.store.port(), self.profile.clone()).await?,
@@ -163,7 +158,7 @@ impl SessionActor {
             .collect();
         // Reserve output before dispatch; completion order must not decide what fits.
         let room = &batch.room;
-        let budget = batch_allowance(room.bytes, slots, work::CAP);
+        let budget = batch_allowance(room.bytes, slots, crate::ToolOutput::VIEW_LIMIT);
         let bytes = room.bytes / slots;
         let images = (room.images / slots).min(bytes);
         let turn = active.turn;
@@ -207,7 +202,7 @@ impl SessionActor {
                     let mut done = if ctx.cancel.is_cancelled() {
                         call.not_started(crate::ToolError::Cancelled)
                     } else {
-                        work::run_scoped(p, &call, args, turn, ctx).await
+                        execution::run_scoped(p, &call, args, turn, ctx).await
                     };
                     let n = done.admit_images(images);
                     done.out.bound_view(bytes.saturating_sub(n));

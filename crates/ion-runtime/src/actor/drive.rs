@@ -8,7 +8,8 @@ use super::{
     SessionActor,
     batch::Room,
     compact::Mode,
-    work::{self, Call, Model, ToolDone},
+    execution::{Call, ToolDone},
+    model::{self, Model},
 };
 use crate::RuntimeError;
 
@@ -199,7 +200,7 @@ impl SessionActor {
                     }
                 }
                 let approved = (out.is_ok() && !cancel.is_cancelled()).then_some(Approved(room));
-                let ev = work::model_event(&self.profile, turn, attempt, out);
+                let ev = model::model_event(&self.profile, turn, attempt, out);
                 self.advance(ev, approved).await?;
             }
             Done::Compacted(out) => self.finish_compaction(*out).await?,
@@ -256,7 +257,7 @@ impl SessionActor {
         attempt: AttemptId,
         out: Result<Model, WireError>,
     ) -> Result<(), RuntimeError> {
-        self.advance(work::model_event(&self.profile, turn, attempt, out), None)
+        self.advance(model::model_event(&self.profile, turn, attempt, out), None)
             .await
     }
 

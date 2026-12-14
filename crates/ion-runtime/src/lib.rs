@@ -12,10 +12,7 @@ mod provider;
 mod session;
 mod tool;
 
-pub use actor::{
-    Admission, Agent, CloseMode, CloseReport, Feed, Input, InterruptReport, Outcome, ReceiptStatus,
-    TurnSummary,
-};
+pub use actor::{Agent, Feed, Input, Outcome};
 pub use clock::SystemClock;
 pub use compact_tool::CompactTool;
 pub use error::{HookError, RuntimeError, ToolError};
@@ -37,8 +34,9 @@ pub use policy::{HostPermissions, Policy};
 pub use profile::{CompactionPolicy, RetryPolicy, RuntimeBuilder, RuntimeProfile};
 pub use provider::{EventStream, HttpProvider, ModelProvider, ScriptedProvider, StreamFuture};
 pub use session::{
-    CompactOutcome, Compaction, RestoreTools, RestoredTools, Runtime, Session, SessionSettings,
-    SessionStatus, ToolUpdate,
+    Admission, CloseMode, CloseReport, CompactOutcome, Compaction, InterruptReport, ReceiptStatus,
+    RestoreTools, RestoredTools, Runtime, Session, SessionSettings, SessionStatus, ToolUpdate,
+    TurnSummary,
 };
 pub use tokio_util::sync::CancellationToken;
 pub use tool::{
