@@ -176,11 +176,11 @@ fn compact_tool_projection_leads_with_diagnostic_and_preserves_status() {
         Projector::compact(
             &tool(
                 ToolStatus::Error,
-                "Command failed (exit status: 7).\nfile missing"
+                "Command failed (exit status: 7).\nchecking inputs\nfile missing\n"
             ),
             80
         ),
-        ["× Bash · error", "  │ Command failed (exit status: 7)."]
+        ["× Bash · error", "  │ exit 7 · file missing"]
     );
     assert_eq!(
         Projector::compact(&tool(ToolStatus::Ok, "[output omitted]"), 80),

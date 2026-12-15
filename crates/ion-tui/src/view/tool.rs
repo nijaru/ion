@@ -249,6 +249,24 @@ pub(super) fn render(kind: &ItemKind, w: u16, detail: Detail, captured: Option<&
         let text = diagnostic(preview)
             .or_else(|| diagnostic(text))
             .unwrap_or(fallback);
+        let summary;
+        let text = if error
+            && tool == "bash"
+            && let Some(exit) = text
+                .strip_prefix("Command failed (exit status: ")
+                .and_then(|s| s.strip_suffix(")."))
+            && let Some(last) = preview
+                .lines()
+                .skip(1)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != "[output omitted]")
+                .last()
+        {
+            summary = format!("exit {exit} · {last}");
+            &summary
+        } else {
+            text
+        };
         line_row(&mut out, text, status_style(*status), &rail, w);
     } else if diff && (tool == "edit" || !changes.is_empty()) {
         for &(line, style) in changes.iter().take(8) {
