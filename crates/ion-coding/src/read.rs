@@ -117,8 +117,6 @@ fn read(
         end: start.saturating_add(limit),
         more: false,
     };
-    let mut at = 0;
-    let mut line = 1;
     let mut last = None;
     let mut f = file::open_regular(&path)?;
     let opened = f.metadata()?;
@@ -132,47 +130,29 @@ fn read(
     let cached = paged.then(|| cache.get(stamp)).flatten();
     let mut utf8 = utf8::Utf8::default();
     let mut binary = false;
-    file::chunks_until(&mut f, file::SCAN_LIMIT, &ctx.cancel, |chunk| {
+    let (mut at, mut line) = cached
+        .as_ref()
+        .map_or((0, 1), |stats| stats.checkpoint(start, a.byte_offset));
+    let mut blocks = Vec::new();
+    let mut done = false;
+    file::chunks_until(&mut f, at as u64, file::SCAN_LIMIT, &ctx.cancel, |chunk| {
         if cached.is_none() {
             if !utf8.push(chunk) {
                 binary = true;
                 return false;
             }
             hash.update(chunk);
+            if at >= blocks.last().map_or(0, |&(pos, _)| pos) + 64 * 1024 {
+                blocks.push((at, line));
+            }
         }
-        last = chunk.last().copied();
-        let mut from = 0;
-        for to in memchr_iter(b'\n', chunk)
-            .map(|i| i + 1)
-            .chain(std::iter::once(chunk.len()))
-        {
-            if to == from {
-                continue;
-            }
-            if let Some(pos) = a.byte_offset {
-                if at + from <= pos && pos < at + to {
-                    page.start = line;
-                    page.end = line.saturating_add(limit);
-                }
-                if at + to <= pos {
-                    line += usize::from(chunk[to - 1] == b'\n');
-                    from = to;
-                    continue;
-                }
-            }
-            if line >= page.start && line < page.end {
-                let i = from.max(a.byte_offset.unwrap_or(0).saturating_sub(at));
-                page.pos.get_or_insert(at + i);
-                let n = to.min(i + cap.saturating_sub(page.bytes.len()));
-                page.bytes.extend_from_slice(&chunk[i..n]);
-                page.more |= n < to;
-            }
-            line += usize::from(chunk[to - 1] == b'\n');
-            from = to;
+        if !done {
+            done = page.push(chunk, at, line, limit, cap);
         }
+        line += memchr_iter(b'\n', chunk).count();
         at += chunk.len();
-        let page_done = a.byte_offset.is_none_or(|pos| pos < at) && (page.more || line >= page.end);
-        cached.is_none() || !page_done || at as u64 >= opened.len()
+        last = chunk.last().copied();
+        cached.is_none() || !done
     })?;
     unchanged(&f, &opened, &path)?;
     if binary || !utf8.complete() {
@@ -184,13 +164,14 @@ fn read(
     let stats = cached.unwrap_or_else(|| {
         let stats = Stats {
             digest: hash.finalize().into(),
+            blocks: blocks.into(),
             lines: if at == 0 {
                 0
             } else {
                 line - usize::from(last == Some(b'\n'))
             },
         };
-        cache.insert(stamp, stats);
+        cache.insert(stamp, stats.clone());
         stats
     });
     let total = stats.lines;
@@ -235,6 +216,34 @@ struct Page {
 }
 
 impl Page {
+    fn push(&mut self, chunk: &[u8], at: usize, line: usize, limit: usize, cap: usize) -> bool {
+        let from = if let Some(pos) = self.pos {
+            let i = pos.saturating_sub(at);
+            if i >= chunk.len() {
+                return false;
+            }
+            if pos >= at {
+                self.start = line + memchr_iter(b'\n', &chunk[..i]).count();
+                self.end = self.start.saturating_add(limit);
+            }
+            i
+        } else if self.start > line {
+            let Some(i) = memchr_iter(b'\n', chunk).nth(self.start - line - 1) else {
+                return false;
+            };
+            i + 1
+        } else {
+            0
+        };
+        self.pos.get_or_insert(at + from);
+        let end = memchr_iter(b'\n', chunk).nth(self.end - line - 1);
+        let to = end.map_or(chunk.len(), |i| i + 1);
+        let n = to.min(from + cap.saturating_sub(self.bytes.len()));
+        self.bytes.extend_from_slice(&chunk[from..n]);
+        self.more = n < to;
+        self.more || end.is_some()
+    }
+
     fn render(self, cap: usize, total: usize, digest: &str) -> Result<ToolOutput, ToolError> {
         let src = match std::str::from_utf8(&self.bytes) {
             Ok(s) => s,

@@ -142,7 +142,7 @@ fn source(path: &std::path::Path, ctx: &ToolContext, buf: &mut Vec<u8>) -> Resul
     let mut file = file::open_regular(path)?;
     buf.clear();
     let mut binary = false;
-    file::chunks_until(&mut file, file::SCAN_LIMIT, &ctx.cancel, |chunk| {
+    file::chunks_until(&mut file, 0, file::SCAN_LIMIT, &ctx.cancel, |chunk| {
         binary = memchr::memchr(0, chunk).is_some();
         if !binary {
             buf.extend_from_slice(chunk);

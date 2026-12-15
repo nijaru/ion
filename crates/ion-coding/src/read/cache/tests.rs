@@ -20,7 +20,12 @@ async fn pages_reuse_verified_digest_and_cache_evicts() {
     let opened = fs::metadata(&path).unwrap();
     let stamp = FileStamp::new(&path, &opened).unwrap();
     let hash = Sha256::digest(&src);
-    for (offset, line) in [(1, "first"), (2, "second"), (3, "third")] {
+    for (offset, line) in [
+        (1, "first"),
+        (2, "second"),
+        (3, "third"),
+        (59_999, "second"),
+    ] {
         let out = tool
             .execute(
                 json!({"path":"pages","offset":offset,"limit":1}),
@@ -35,13 +40,9 @@ async fn pages_reuse_verified_digest_and_cache_evicts() {
                 offset + 1
             )
         );
-        assert_eq!(
-            tool.cache.get(stamp),
-            Some(Stats {
-                digest: hash.into(),
-                lines: 60_000
-            })
-        );
+        let stats = tool.cache.get(stamp).unwrap();
+        assert_eq!(stats.digest[..], hash[..]);
+        assert_eq!(stats.lines, 60_000);
     }
 
     let src = src.replacen("first", "newer", 1);
@@ -100,15 +101,31 @@ async fn cached_pages_handle_chunk_boundaries_and_distant_byte_offsets() {
             format!("sha256={digest:x} lines 16384-16384 of 65536 next_line=16385\nrow\n")
         );
     }
-    let out = tool
-        .execute(
-            json!({"path":"pages","offset":1,"byte_offset":200000,"limit":1}),
-            ctx,
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        out.model_view,
-        format!("sha256={digest:x} lines 50001-50001 of 65536 next_line=50002\nrow\n")
-    );
+    for args in [
+        json!({"path":"pages","offset":1,"byte_offset":200000,"limit":1}),
+        json!({"path":"pages","offset":50001,"limit":1}),
+    ] {
+        let out = tool.execute(args, ctx.clone()).await.unwrap();
+        assert_eq!(
+            out.model_view,
+            format!("sha256={digest:x} lines 50001-50001 of 65536 next_line=50002\nrow\n")
+        );
+    }
+
+    // Several checkpoints share a line, including ones inside a UTF-8 character.
+    let long = format!("a{}tail\nlast", "🦀".repeat(50_000));
+    fs::write(dir.path().join("pages"), &long).unwrap();
+    for args in [
+        json!({"path":"pages","offset":2}),
+        json!({"path":"pages","offset":1}),
+        json!({"path":"pages","byte_offset":196609}),
+    ] {
+        let cold = ReadTool::default()
+            .execute(args.clone(), ctx.clone())
+            .await
+            .unwrap();
+        let warm = tool.execute(args, ctx.clone()).await.unwrap();
+        assert_eq!(warm.model_view, cold.model_view);
+        assert_eq!(warm.truncated, cold.truncated);
+    }
 }

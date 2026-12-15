@@ -7,7 +7,7 @@ mod unix;
 
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::Path,
 };
 
@@ -155,7 +155,7 @@ pub(super) fn chunks(
     cancel: &CancellationToken,
     mut apply: impl FnMut(&[u8]),
 ) -> Result<(), ToolError> {
-    chunks_until(file, cap, cancel, |chunk| {
+    chunks_until(file, 0, cap, cancel, |chunk| {
         apply(chunk);
         true
     })
@@ -163,6 +163,7 @@ pub(super) fn chunks(
 
 pub(super) fn chunks_until(
     file: &mut File,
+    offset: u64,
     cap: u64,
     cancel: &CancellationToken,
     mut apply: impl FnMut(&[u8]) -> bool,
@@ -171,7 +172,10 @@ pub(super) fn chunks_until(
     if before.len() > cap {
         return Err(too_large(cap));
     }
-    let mut total = 0_u64;
+    if offset != 0 {
+        file.seek(SeekFrom::Start(offset))?;
+    }
+    let mut total = offset;
     let mut buf = vec![0; 64 * 1024];
     let eof = loop {
         check_cancel(cancel)?;

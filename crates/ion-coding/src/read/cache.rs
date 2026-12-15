@@ -1,4 +1,10 @@
-use std::{collections::VecDeque, fs::Metadata, io, path::Path, sync::Mutex};
+use std::{
+    collections::VecDeque,
+    fs::Metadata,
+    io,
+    path::Path,
+    sync::{Arc, Mutex},
+};
 
 const ENTRIES: usize = 64;
 
@@ -38,10 +44,23 @@ impl FileStamp {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Stats {
     pub digest: [u8; 32],
     pub lines: usize,
+    pub blocks: Arc<[(usize, usize)]>,
+}
+
+impl Stats {
+    pub fn checkpoint(&self, start: usize, byte: Option<usize>) -> (usize, usize) {
+        // A block can begin mid-line. Line lookups must start strictly
+        // earlier; byte lookups can start exactly at the requested byte.
+        let n = self.blocks.partition_point(|&(at, line)| match byte {
+            Some(pos) => at <= pos,
+            None => line < start,
+        });
+        n.checked_sub(1).map_or((0, 1), |i| self.blocks[i])
+    }
 }
 
 #[derive(Debug, Default)]
@@ -52,8 +71,9 @@ impl Cache {
         let mut entries = self.0.lock().unwrap_or_else(|err| err.into_inner());
         let i = entries.iter().position(|(key, _)| *key == stamp)?;
         let entry = entries.remove(i)?;
+        let stats = entry.1.clone();
         entries.push_back(entry);
-        Some(entry.1)
+        Some(stats)
     }
 
     pub(super) fn insert(&self, stamp: FileStamp, stats: Stats) {
