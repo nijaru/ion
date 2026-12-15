@@ -1,33 +1,26 @@
 ---
 name: ion-reference-implementation
-description: Use when selecting, changing, or assessing an Ion workflow or a runtime, Session, tool, terminal, or client contract, including on resume.
+description: Use when changing or reviewing an Ion agent workflow, terminal interaction, runtime, tool or SDK contract. Not for unrelated housekeeping.
 ---
 
-# Ion implementation procedure
+# Implement and verify an Ion workflow
 
-## Choose the work
+## Start with the user's task
 
-Start from the requested workflow and the [workspace map](../../../README.md#workspace). When choosing or resuming roadmap work, check the current phase and relevant design constraints in the maintainer's project notes if available. Use the active plan, not an older handoff or a completed worker queue. If scope is unclear, ask before selecting work. Parked work requires maintainer approval.
+Trace the entry point through the [owning crates](../../../README.md#workspace) to an observable outcome. Read the relevant tests and callers, including alternate clients that share the decision. Reproduce a defect on the existing build when possible. Distinguish the model's description of an action from the actual request, tool invocation and effect.
 
-Before deciding user-visible behavior, compare the [pinned stock Pi source](https://github.com/earendil-works/pi/tree/b1f64e1284573870c024037c21149245307e1715/packages) and its closest behavioral test. Start in `coding-agent` for workflows, `tui` for editing and rendering, or `ai` for providers. In a local Pi checkout, use `git show b1f64e1284:packages/<path>` rather than assuming HEAD matches. Explain intentional differences and any verification gap.
+Compare the matching [stock Pi implementation and nearest test](https://github.com/earendil-works/pi/tree/b1f64e1284573870c024037c21149245307e1715/packages). Use `git show b1f64e1284:packages/<path>` in a Pi checkout. Start with `coding-agent` for workflows, `tui` for editing or `ai` for provider behavior. Consult [fx](https://github.com/vercel-labs/fx/tree/main/src) for coding tools, input and terminal presentation; use [Codex](https://github.com/openai/codex/tree/main/codex-rs) for Rust execution, streaming or protocol boundaries when relevant. Record revisions for comparisons. Compare equivalent tasks, not similarly named features. Prefer stock usability over API parity; explain meaningful departures.
 
-Use specialist references for specific questions: fx for input-first rendering and disclosure, Codex for protocol and execution boundaries, Strands for Rust SDK ergonomics, Infinity or Pi Durable for hosted suspension.
+## Simplify the owner
 
-## Preserve ownership
+Identify what changes together. Derive display and declarations from the state that authorizes the operation. Keep unsent drafts, pending admissions and committed messages distinct. A provisional `LiveTail` is not a durable `Item`; an unknown effect is neither a failure nor a safe retry. Bound external input where it enters. Don't hold a synchronous lock or SQLite transaction over host I/O.
 
-Fix invalid state where it originates. Preserve these distinctions in Rust types:
+## Verify the result
 
-- Unsent draft → keyed admission → committed input.
-- Provisional `LiveTail` vs. committed `Item`.
-- Stop requested vs. work joined and settled.
-- `Unknown` outcome vs. confirmed failure or non-dispatch.
+Run the smallest relevant check first. Examples from the repository root:
 
-Validate and bound external input at the owning boundary. Never hold a synchronous lock or SQLite transaction across network, process, or host I/O.
+- Real CLI with a scripted provider: `cargo test --locked -p ion --test cli headless_sse_executes_coding_tools`. Inspect the next outbound request and verify files and saved history independently.
+- Terminal: `cargo test --locked -p ion --test cli interactive_skill_completion`. Use the [PTY harness](../../../crates/ion-cli/tests/cli/terminal.rs) with an isolated home and workspace. Wait for visible state, not sleeps. Inspect intermediate frames during streaming, resize and cancellation; use raw bytes for protocol assertions only.
+- Custody and recovery: [simulated fault cuts](../../../crates/ion-core/tests/sim.rs). Embedding: [external SDK probe](../../../crates/ion-runtime/tests/sdk_external.rs). Compare incremental results with a fresh projection at the consumer, including after retry or reopen.
 
-## Verify the affected boundary
-
-Use [deterministic fault cuts](../../../crates/ion-core/tests/sim.rs) for custody and recovery, loopback HTTP for provider behavior, the [external crate probe](../../../crates/ion-runtime/tests/sdk_external.rs) for SDK usability, and [PTY tests](../../../crates/ion-cli/tests/cli/terminal.rs) for terminal behavior. Synchronize on observable events rather than sleeps.
-
-For changes to incremental or cached state, test equivalence at the consumer, not just the final state. Compare outbound messages across retry and reopen, or streamed rows and source offsets against a fresh render at each cut. In PTY tests, use `until_visible` for a message that may span cursor moves; use raw bytes for terminal protocol assertions.
-
-Follow the [project checks and live-test restrictions](../../../AGENTS.md#checks). Passing one slice does not establish phase completion. When a phase completes, update the active plan's status table if authorized; otherwise report the evidence to the maintainer.
+Scripted calls verify mechanics, not whether a model chooses the right tool. With approval, give a live model a task with an independently checkable outcome in a disposable, contained workspace. Don't supply the solution. Report what was tested, what failed and what remains unverified. Finish with the [workspace checks](../../../README.md#checks).
