@@ -382,7 +382,11 @@ async fn first_run_uses_environment_credentials_and_only_lists_ready_catalogs() 
         assert!(!rows.contains(provider), "{rows:?}");
     }
     tty.send("\x1b").await;
-    tty.until_visible("1.0M").await;
+    // The selected model's detail row also contains the context window.
+    tty.until_frame("back at the composer", |frame| {
+        frame.contains("1.0M") && !frame.contains("Search models")
+    })
+    .await;
     tty.send("\x04").await;
     tty.done().await;
     assert!(!cli.home().join("config.json").exists());
