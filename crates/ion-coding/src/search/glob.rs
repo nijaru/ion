@@ -9,7 +9,6 @@ pub(crate) struct Glob {
 enum Mode {
     Find,
     Relative,
-    Ignore,
 }
 
 impl Glob {
@@ -19,10 +18,6 @@ impl Glob {
 
     pub(crate) fn relative(pattern: &str) -> Result<Self, regex::Error> {
         Self::build(pattern, Mode::Relative)
-    }
-
-    pub(super) fn ignore(pattern: &str) -> Result<Self, regex::Error> {
-        Self::build(pattern, Mode::Ignore)
     }
 
     fn build(pattern: &str, mode: Mode) -> Result<Self, regex::Error> {
@@ -35,22 +30,11 @@ impl Glob {
         let mut re = String::from(r"\A");
         let mut chars = pattern.chars().peekable();
         let mut braces = 0;
-        let mut start = true;
         while let Some(c) = chars.next() {
-            let boundary = start;
-            start = c == '/';
             match c {
                 '*' if chars.next_if_eq(&'*').is_some() => {
-                    let mut count = 2;
-                    while chars.next_if_eq(&'*').is_some() {
-                        count += 1;
-                    }
-                    if mode == Mode::Ignore
-                        && (!boundary || count != 2 || !matches!(chars.peek(), None | Some('/')))
-                    {
-                        re.push_str("[^/]*");
-                    } else if chars.next_if_eq(&'/').is_some() {
-                        start = true;
+                    while chars.next_if_eq(&'*').is_some() {}
+                    if chars.next_if_eq(&'/').is_some() {
                         re.push_str("(?:.*/)?");
                     } else {
                         re.push_str(".*");
@@ -76,7 +60,7 @@ impl Glob {
                         re.push_str(&regex::escape(&format!("[{class}")));
                     }
                 }
-                '{' if mode != Mode::Ignore => {
+                '{' => {
                     re.push_str("(?:");
                     braces += 1;
                 }

@@ -262,7 +262,7 @@ struct Dir {
 
 fn enter(
     path: PathBuf,
-    rules: &mut Vec<ignore::Rule>,
+    rules: &mut Vec<ignore::Rules>,
     start: usize,
     mode: &mut Walk,
     cancel: &CancellationToken,

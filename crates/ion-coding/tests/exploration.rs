@@ -187,19 +187,34 @@ async fn exploration_tools_accept_encoded_directory_urls() {
 }
 
 #[tokio::test]
-async fn gitignore_matches_braces_literally() {
+async fn gitignore_uses_git_bytes_and_literal_braces_not_find_globs() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path();
-    fs::write(cwd.join(".gitignore"), "{foo,bar}.txt\n").unwrap();
-    for name in ["{foo,bar}.txt", "foo.txt", "bar.txt"] {
+    fs::write(
+        cwd.join(".gitignore"),
+        "\u{feff}hidden.txt\nkeep.txt\\ \nna?ve.txt\n{foo,bar}.txt\n",
+    )
+    .unwrap();
+    for name in [
+        "hidden.txt",
+        "keep.txt",
+        "naive.txt",
+        "naïve.txt",
+        "{foo,bar}.txt",
+        "foo.txt",
+        "bar.txt",
+    ] {
         fs::write(cwd.join(name), "").unwrap();
     }
-    for pattern in ["*.txt", "{foo,bar}.txt"] {
+    for (pattern, expected) in [
+        ("*.txt", "bar.txt\nfoo.txt\nkeep.txt\nnaïve.txt"),
+        ("{foo,bar}.txt", "bar.txt\nfoo.txt"),
+    ] {
         let out = FindTool::default()
             .execute(json!({"pattern":pattern}), ctx(cwd, 1024))
             .await
             .unwrap();
-        assert_eq!(out.model_view, "bar.txt\nfoo.txt");
+        assert_eq!(out.model_view, expected);
     }
 }
 
