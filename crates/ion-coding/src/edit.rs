@@ -42,7 +42,7 @@ struct Args {
 
 impl Tool for EditTool {
     fn execution_identity(&self) -> String {
-        crate::root_identity("ion-coding:edit:v2", &self.root)
+        crate::root_identity("ion-coding:edit:v3", &self.root)
     }
 
     fn spec(&self) -> ToolSpec {
@@ -102,7 +102,7 @@ impl Tool for EditTool {
     fn execute(&self, val: Value, ctx: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move {
             let a: Args = args(val)?;
-            let path = paths::deferred(&self.root, &ctx.cwd, &a.path)?;
+            let path = paths::resolve(&self.root, &ctx.cwd, &a.path)?;
             mutate(path, false, ctx.cancel.clone(), move |f| edit(f, a, ctx)).await
         })
     }

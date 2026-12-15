@@ -16,42 +16,32 @@ pub fn resolve(root: &Path, cwd: &Path, raw: &str) -> io::Result<PathBuf> {
 }
 
 pub fn resolve_read(root: &Path, cwd: &Path, raw: &str) -> io::Result<PathBuf> {
-    Ok(deferred(root, cwd, raw)?())
+    let literal = resolve(root, cwd, raw)?;
+    Ok(fallback(root, cwd, raw, &literal).unwrap_or(literal))
 }
 
-// Edit probes the same spellings as read on the worker that canonicalizes the queue key.
-pub(super) fn deferred(
-    root: &Path,
-    cwd: &Path,
-    raw: &str,
-) -> io::Result<impl FnOnce() -> PathBuf + use<>> {
-    let literal = resolve(root, cwd, raw)?;
-    // Vary only the supplied name, never Unicode in the workspace or home directory.
-    let spelling = if raw.starts_with("file://") {
-        literal.to_str().map(str::to_owned)
+// Spelling guesses are read-only: a mutation must never select a different sibling.
+pub(super) fn fallback(root: &Path, cwd: &Path, raw: &str, literal: &Path) -> Option<PathBuf> {
+    let name = if raw.starts_with("file://") {
+        literal.to_str()?
     } else {
-        Some(raw.to_owned())
+        raw
     };
+    if name.is_ascii() && !name.contains([' ', '\'']) || present(literal) {
+        return None;
+    }
     let base = cwd.join(root);
-    Ok(move || {
-        let Some(name) = spelling else { return literal };
-        if name.is_ascii() && !name.contains([' ', '\'']) || present(&literal) {
-            return literal;
+    variant(&base, name).or_else(|| {
+        let normalized = spaces(name);
+        if normalized == name {
+            return None;
         }
-        if let Some(found) = variant(&base, &name) {
-            return found;
+        let path = join(&base, &normalized);
+        if present(&path) {
+            Some(path)
+        } else {
+            variant(&base, &normalized)
         }
-        let normalized = spaces(&name);
-        if normalized != name {
-            let path = join(&base, &normalized);
-            if present(&path) {
-                return path;
-            }
-            if let Some(found) = variant(&base, &normalized) {
-                return found;
-            }
-        }
-        literal
     })
 }
 

@@ -40,12 +40,12 @@ impl Drop for Entry {
 }
 
 pub(crate) async fn mutate<T: Send + 'static>(
-    path: impl FnOnce() -> PathBuf + Send + 'static,
+    path: PathBuf,
     create_dirs: bool,
     cancel: CancellationToken,
     run: impl FnOnce(Target) -> Result<T, ToolError> + Send + 'static,
 ) -> Result<T, ToolError> {
-    let path = spawn_blocking(move || Ok(canonical_target(&path())?)).await?;
+    let path = spawn_blocking(move || Ok(canonical_target(&path)?)).await?;
     let entry = Entry::new(path);
     let guard = tokio::select! {
         biased;
@@ -100,9 +100,8 @@ mod tests {
         let alias = dir.path().join(".").join("held");
         let (started, running) = oneshot::channel();
         let (release, held) = std::sync::mpsc::channel();
-        let target = path.clone();
         let active = tokio::spawn(mutate(
-            move || target,
+            path.clone(),
             true,
             CancellationToken::new(),
             move |_| {
@@ -114,12 +113,9 @@ mod tests {
         running.await.unwrap();
 
         let cancel = CancellationToken::new();
-        let waiter = mutate(
-            move || alias,
-            true,
-            cancel.clone(),
-            |_| Err::<(), _>(ToolError::Failed("cancelled mutation ran".into())),
-        );
+        let waiter = mutate(alias, true, cancel.clone(), |_| {
+            Err::<(), _>(ToolError::Failed("cancelled mutation ran".into()))
+        });
         tokio::pin!(waiter);
         assert!(
             timeout(Duration::from_millis(25), &mut waiter)
@@ -129,12 +125,7 @@ mod tests {
         let independent = dir.path().join("independent");
         timeout(
             Duration::from_secs(1),
-            mutate(
-                move || independent,
-                true,
-                CancellationToken::new(),
-                |_| Ok(()),
-            ),
+            mutate(independent, true, CancellationToken::new(), |_| Ok(())),
         )
         .await
         .unwrap()

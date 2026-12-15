@@ -72,8 +72,20 @@ impl Tool for ReadTool {
             let root = self.root.clone();
             let cache = self.cache.clone();
             spawn_blocking(move || {
-                let path = paths::resolve_read(&root, &ctx.cwd, &a.path)?;
-                read(path, a, ctx, &cache)
+                let literal = paths::resolve(&root, &ctx.cwd, &a.path)?;
+                let Some(path) = paths::fallback(&root, &ctx.cwd, &a.path, &literal) else {
+                    return read(literal, a, ctx, &cache);
+                };
+                let note = format!("Matched path: {}\n", json!(path.to_string_lossy()));
+                let mut ctx = ctx;
+                ctx.byte_budget = ctx
+                    .byte_budget
+                    .min(CAP)
+                    .checked_sub(note.len())
+                    .ok_or_else(|| ToolError::Failed("matched path exceeds read budget".into()))?;
+                let mut out = read(path, a, ctx, &cache)?;
+                out.model_view.insert_str(0, &note);
+                Ok(out)
             })
             .await
         })

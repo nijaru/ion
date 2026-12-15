@@ -73,7 +73,7 @@ async fn at_prefixed_paths_never_target_an_unprefixed_sibling() {
 }
 
 #[tokio::test]
-async fn edit_uses_the_same_literal_first_variants_as_read() {
+async fn read_discloses_spelling_fallback_but_edit_requires_the_matched_name() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path();
     let name = "a\u{a0}b’s%20";
@@ -87,10 +87,14 @@ async fn edit_uses_the_same_literal_first_variants_as_read() {
             .await
             .unwrap();
         assert!(out.model_view.ends_with("original"));
+        let args = json!({"path":path,"edits":[{"old_text":"original","new_text":"edited"}]});
+        assert!(EditTool::default().execute(args, ctx(cwd)).await.is_err());
+        assert_eq!(fs::read_to_string(cwd.join(name)).unwrap(), "original");
+        assert!(out.model_view.contains(name), "{}", out.model_view);
     }
     EditTool::default()
         .execute(
-            json!({"path":url.as_str(),"edits":[{"old_text":"original","new_text":"edited"}]}),
+            json!({"path":name,"edits":[{"old_text":"original","new_text":"edited"}]}),
             ctx(cwd),
         )
         .await
