@@ -17,6 +17,48 @@ fn overflow() -> WireError {
 }
 
 #[tokio::test]
+async fn bounded_preview_remains_a_prefix_across_unicode_deltas() {
+    let prefix = "a".repeat(50 * 1024 - 1);
+    let answer = format!("{prefix}🐈!");
+    let (tx, rx) = oneshot::channel();
+    let response = say(&answer);
+    let events: EventStream = Box::pin(
+        stream::iter([
+            Ok(StreamEvent::TextDelta(prefix.clone())),
+            Ok(StreamEvent::TextDelta("🐈".into())),
+            Ok(StreamEvent::TextDelta("!".into())),
+            Ok(StreamEvent::ReasoningDelta("still streaming".into())),
+        ])
+        .chain(stream::once(async move {
+            rx.await.unwrap();
+            Ok(StreamEvent::Done(response))
+        })),
+    );
+    let rt = Runtime::builder(ScriptedProvider::from_streams([Ok(events)]), model())
+        .build()
+        .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    let mut obs = s.observe();
+    let turn = s.submit(input("prompt")).await.unwrap().turn();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while let Some(msg) = obs.recv().await {
+            if let Notice::Live { tail, .. } = msg
+                && !tail.reasoning.is_empty()
+            {
+                assert!(tail.text == prefix);
+                return;
+            }
+        }
+        panic!("missing live preview");
+    })
+    .await
+    .unwrap();
+    tx.send(()).unwrap();
+    assert!(s.wait(turn).await.unwrap().text == answer);
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn dropped_stream_retries_without_committing_or_repeating_live_text() {
     let (tx, rx) = oneshot::channel();
     let dropped: EventStream = Box::pin(

@@ -128,6 +128,7 @@ async fn stream(
         };
         let mut events = provider.stream(req).await?;
         let mut live = LiveTail::default();
+        let (mut text_room, mut reasoning_room) = (CAP, CAP);
         let mut tools = HashSet::new();
         let mut at = Instant::now();
         let mut dirty = false;
@@ -149,8 +150,10 @@ async fn stream(
                     return Ok(resp);
                 }
                 _ if sink.is_none() => continue,
-                StreamEvent::TextDelta(text) => append(&mut live.text, &text),
-                StreamEvent::ReasoningDelta(text) => append(&mut live.reasoning, &text),
+                StreamEvent::TextDelta(text) => append(&mut live.text, &text, &mut text_room),
+                StreamEvent::ReasoningDelta(text) => {
+                    append(&mut live.reasoning, &text, &mut reasoning_room)
+                }
                 StreamEvent::ToolCallDelta {
                     id,
                     name: Some(name),
@@ -256,8 +259,10 @@ async fn cancelled<T>(
     }
 }
 
-fn append(out: &mut String, text: &str) -> bool {
-    let n = text.floor_char_boundary(CAP.saturating_sub(out.len()));
+fn append(out: &mut String, text: &str, room: &mut usize) -> bool {
+    let n = text.floor_char_boundary(*room);
+    // A shorter later delta must not fill a gap left by a split code point.
+    *room = room.saturating_sub(text.len());
     out.push_str(&text[..n]);
     n != 0
 }
