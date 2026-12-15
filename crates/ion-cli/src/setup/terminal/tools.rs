@@ -119,7 +119,7 @@ impl Host<'_> {
                     setup.resolver(!settings.model_available),
                 )
                 .map_err(|err| err.to_string())?;
-            let (rt, setup) = tokio::task::spawn_blocking(move || {
+            let ((rt, skills), setup) = tokio::task::spawn_blocking(move || {
                 let rt = setup.runtime(settings.cwd, mcp.as_ref())?;
                 Ok::<_, RuntimeError>((rt, setup))
             })
@@ -130,6 +130,7 @@ impl Host<'_> {
                 .reload_profile(rt.profile().clone())
                 .await
                 .map_err(|err| err.to_string())?;
+            self.skills.replace(skills);
             self.tuning.replace(setup.opts.tuning);
             self.prefs.set(super::prefs(&setup.cfg));
             Ok::<_, String>(())

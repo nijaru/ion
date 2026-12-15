@@ -165,7 +165,8 @@ impl Host<'_> {
             .opts
             .prepare_compaction(&setup.cfg.compaction, window, setup.resolver(true))?;
         let mcp = resources.mcp();
-        let next = setup.open(Open { cwd, target }, mcp.as_ref()).await?;
+        let (next, skills) = setup.open(Open { cwd, target }, mcp.as_ref()).await?;
+        self.skills.replace(skills);
         let mut switch = SessionSwitch::from(next);
         if let Some(prev) = self.scope.borrow_mut().finish(resources, true) {
             switch.retire = Some(Box::pin(async move {

@@ -444,8 +444,8 @@ async fn model_override_dispatches_with_role_cwd_and_step_cap() {
         .build_profile()
         .unwrap()
         .with_workspace_prompt(move |cwd| {
-            let (render, warnings) = prompt.load(cwd)?;
-            assert!(warnings.is_empty());
+            let (render, resources) = prompt.load(cwd)?;
+            assert!(resources.warnings.is_empty());
             Ok(render)
         })
         .unwrap();

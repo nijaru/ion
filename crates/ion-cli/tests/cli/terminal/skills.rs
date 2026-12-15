@@ -105,6 +105,40 @@ async fn interactive_skill_completion_expands_only_the_exact_unescaped_name() {
     }
 }
 
+#[tokio::test]
+async fn skill_commands_and_prompt_share_the_accepted_workspace() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    save(&cli, vec![route("first", sock.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--read-only"]));
+    tty.ready().await;
+    skill(&cli, "later", false, "Original procedure");
+    tty.send("/skill:later\r").await;
+    tty.until_visible("Unknown skill").await;
+    tty.send("\x15/reload\r").await;
+    tty.until_visible("Reloaded configuration").await;
+    skill(&cli, "later", false, "Updated procedure");
+    tty.send("/skill:later\r").await;
+    let (mut conn, req) = timeout(WAIT, request(&sock)).await.unwrap();
+    let msgs = req["messages"].as_array().unwrap();
+    assert!(
+        msgs[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("<name>later</name>")
+    );
+    assert!(
+        msgs.last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .contains("Updated procedure")
+    );
+    say(&mut conn, "updated skill accepted").await;
+    tty.until("updated skill accepted").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
 async fn literal(tty: &mut Pty, sock: &TcpListener, keys: &str, reply: &str) {
     tty.send(keys).await;
     let (mut conn, req) = request(sock).await;

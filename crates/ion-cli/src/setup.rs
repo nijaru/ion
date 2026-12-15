@@ -28,7 +28,7 @@ use ion_coding::{
 };
 use ion_proto::acp::SessionFactory;
 use ion_runtime::{HttpProvider, ModelProvider, RuntimeError, Session};
-use ion_tui::unavailable_route;
+use ion_tui::{SkillCommand, unavailable_route};
 use ion_wire::{ModelId, ModelRef, ProviderId, http::WireFormat};
 use uuid::Uuid;
 
@@ -195,10 +195,14 @@ impl Setup {
         }
     }
 
-    pub async fn open(&self, open: Open, mcp: Option<&Arc<McpManager>>) -> Result<Session> {
+    pub async fn open(
+        &self,
+        open: Open,
+        mcp: Option<&Arc<McpManager>>,
+    ) -> Result<(Session, Vec<SkillCommand>)> {
         let setup = self.clone();
         let mcp = mcp.cloned();
-        let (rt, target, worktree) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let ((rt, skills), target, worktree) = tokio::task::spawn_blocking(move || -> Result<_> {
             let Open { cwd, target } = open;
             let cwd = match (cwd, target.saved()) {
                 (None, Some(saved)) => saved.recorded_cwd()?,
@@ -236,6 +240,16 @@ impl Setup {
             Ok((rt, target, Some(path)))
         })
         .await??;
+        let session = self.open_target(rt, target, worktree).await?;
+        Ok((session, skills))
+    }
+
+    async fn open_target(
+        &self,
+        rt: ion_runtime::Runtime,
+        target: Target,
+        worktree: Option<PathBuf>,
+    ) -> Result<Session> {
         let opened = |err: RuntimeError| -> Box<dyn std::error::Error + Send + Sync> {
             match &worktree {
                 Some(path) => kept_worktree(err, path).into(),
@@ -338,7 +352,7 @@ impl Setup {
                 return Err(input("ACP session cwd must match --cwd").into());
             }
             let mcp = setup.mcp();
-            let runtime = setup.runtime(cwd, mcp.as_ref())?;
+            let (runtime, _) = setup.runtime(cwd, mcp.as_ref())?;
             Ok((runtime, move || async move {
                 if let Some(mcp) = mcp {
                     mcp.close().await.map_err(RuntimeError::from)?;

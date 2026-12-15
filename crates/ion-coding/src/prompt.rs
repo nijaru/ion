@@ -24,8 +24,13 @@ pub struct WorkspacePrompt {
     pub append_prompt: Option<String>,
 }
 
+pub struct WorkspaceResources {
+    pub skills: Vec<Skill>,
+    pub warnings: Vec<String>,
+}
+
 impl WorkspacePrompt {
-    pub fn skills(&self, cwd: &Path) -> skills::Discovery {
+    fn skills(&self, cwd: &Path) -> skills::Discovery {
         if self.no_skills {
             skills::discover_in(cwd, &self.explicit_skills, [])
         } else {
@@ -41,7 +46,7 @@ impl WorkspacePrompt {
     pub fn load(
         &self,
         cwd: &Path,
-    ) -> io::Result<(impl Fn(&ToolCatalog) -> String + use<>, Vec<String>)> {
+    ) -> io::Result<(impl Fn(&ToolCatalog) -> String + use<>, WorkspaceResources)> {
         let docs = if self.no_instructions {
             instructions::Discovery::default()
         } else {
@@ -61,7 +66,10 @@ impl WorkspacePrompt {
                 let names: Vec<_> = tools.specs().map(|tool| tool.name.as_str()).collect();
                 render(&names)
             },
-            docs.warnings.into_iter().chain(skills.warnings).collect(),
+            WorkspaceResources {
+                skills: skills.skills,
+                warnings: docs.warnings.into_iter().chain(skills.warnings).collect(),
+            },
         ))
     }
 }

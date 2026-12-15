@@ -36,6 +36,7 @@ pub struct Host<'a> {
     scope: &'a RefCell<ToolScope>,
     cli: &'a Cli,
     tuning: RefCell<Tuning>,
+    skills: RefCell<Vec<SkillCommand>>,
     prefs: Cell<UiPrefs>,
     discovered: Mutex<discover::Cache>,
 }
@@ -57,7 +58,12 @@ fn prefs(cfg: &super::Config) -> UiPrefs {
 }
 
 impl<'a> Host<'a> {
-    pub fn new(setup: &'a Setup, scope: &'a RefCell<ToolScope>, cli: &'a Cli) -> Self {
+    pub fn new(
+        setup: &'a Setup,
+        scope: &'a RefCell<ToolScope>,
+        cli: &'a Cli,
+        skills: Vec<SkillCommand>,
+    ) -> Self {
         let cfg = &setup.cfg;
         let prefs = prefs(cfg);
         Self {
@@ -65,6 +71,7 @@ impl<'a> Host<'a> {
             scope,
             cli,
             tuning: RefCell::new(setup.opts.tuning.clone()),
+            skills: RefCell::new(skills),
             prefs: Cell::new(prefs),
             discovered: Mutex::default(),
         }
@@ -74,22 +81,9 @@ impl<'a> Host<'a> {
 impl TuiHost for Host<'_> {
     async fn discover_skills(
         &self,
-        cwd: PathBuf,
+        _cwd: PathBuf,
     ) -> std::result::Result<Vec<SkillCommand>, String> {
-        let prompt = self.setup.workspace_prompt();
-        tokio::task::spawn_blocking(move || {
-            prompt
-                .skills(&cwd)
-                .skills
-                .into_iter()
-                .map(|s| SkillCommand {
-                    name: s.name,
-                    path: s.path,
-                })
-                .collect()
-        })
-        .await
-        .map_err(|e| e.to_string())
+        Ok(self.skills.borrow().clone())
     }
 
     async fn expand_skill(

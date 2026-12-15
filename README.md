@@ -262,7 +262,9 @@ Set `disable-model-invocation: true` to keep the skill out of the system prompt
 while allowing explicit `/skill:` commands.
 
 Repeat `--skill PATH` to load files or directories first. Combine it with
-`--no-skills` to load only those paths.
+`--no-skills` to load only those paths. Use `/reload` after adding or removing
+skills or changing their metadata. Ion reads the body when you invoke the skill,
+so body edits take effect immediately.
 
 Type `/skill:` to list skills and press `Tab` to complete a name. `/skill:design review the retry logic`
 sends the skill body and task. Unknown names stay in the draft. `//skill:design` sends literal text.

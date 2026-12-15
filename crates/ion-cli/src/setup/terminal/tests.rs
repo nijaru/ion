@@ -82,8 +82,7 @@ async fn model_changes_keep_the_idle_loadout_until_resource_reload() {
     let cli = Cli::try_parse_from(["ion", "--tools", "+grep"]).unwrap();
     let (setup, _) = Setup::load(home, &cli, super::super::startup::Mode::Terminal, None).unwrap();
     let scope = RefCell::new(setup.tool_scope());
-    let host = Host::new(&setup, &scope, &cli);
-    let session = setup
+    let (session, skills) = setup
         .open(
             Open {
                 cwd: Some(dir.path().to_owned()),
@@ -93,6 +92,7 @@ async fn model_changes_keep_the_idle_loadout_until_resource_reload() {
         )
         .await
         .unwrap();
+    let host = Host::new(&setup, &scope, &cli, skills);
     let names = || {
         session
             .catalog()
@@ -164,8 +164,7 @@ async fn reload_without_credentials_preserves_the_unavailable_binding() {
         let (setup, _) =
             Setup::load(home, &cli, super::super::startup::Mode::Terminal, None).unwrap();
         let scope = RefCell::new(setup.tool_scope());
-        let host = Host::new(&setup, &scope, &cli);
-        let session = setup
+        let (session, skills) = setup
             .open(
                 Open {
                     cwd: Some(dir.path().into()),
@@ -175,6 +174,7 @@ async fn reload_without_credentials_preserves_the_unavailable_binding() {
             )
             .await
             .unwrap();
+        let host = Host::new(&setup, &scope, &cli, skills);
         let before = session.settings().await.unwrap();
         assert!(!before.model_available);
         setup
@@ -247,9 +247,8 @@ for line in sys.stdin:
     let cli = Cli::try_parse_from(["ion", "--no-session"]).unwrap();
     let (setup, _) = Setup::load(home, &cli, super::super::startup::Mode::Terminal, None).unwrap();
     let scope = RefCell::new(setup.tool_scope());
-    let host = Host::new(&setup, &scope, &cli);
     let old = scope.borrow().current().mcp().unwrap();
-    let session = setup
+    let (session, skills) = setup
         .open(
             Open {
                 cwd: Some(dir.path().into()),
@@ -259,6 +258,20 @@ for line in sys.stdin:
         )
         .await
         .unwrap();
+    let host = Host::new(&setup, &scope, &cli, skills);
+    let skills = setup.home.path().join("skills");
+    fs::create_dir_all(&skills).unwrap();
+    fs::write(
+        skills.join("staged.md"),
+        "---\ndescription: Candidate\n---\n",
+    )
+    .unwrap();
+    let staged = || {
+        host.skills
+            .borrow()
+            .iter()
+            .any(|s| s.path == skills.join("staged.md"))
+    };
     let names = || vec!["mcp__demo__echo".into()];
     old.restore(names(), Default::default()).await.unwrap();
     let live = pid();
@@ -297,6 +310,7 @@ for line in sys.stdin:
         .err()
         .unwrap();
     assert!(err.contains("turn is already active"), "{err}");
+    assert!(!staged());
     assert!(Arc::ptr_eq(&scope.borrow().current().mcp().unwrap(), &old));
     assert!(session.catalog().iter_specs().any(|s| s.name == "write"));
     kill(live, None).unwrap();
@@ -316,6 +330,7 @@ for line in sys.stdin:
             .unwrap_err()
             .contains("fixture retirement failure")
     );
+    assert!(staged());
     assert_eq!(kill(live, None), Err(Errno::ESRCH));
     let new = scope.borrow().current().mcp().unwrap();
     assert!(!Arc::ptr_eq(&new, &old));
@@ -336,9 +351,8 @@ async fn new_session_rotates_the_environment_without_reloading_mcp() {
     let cli = Cli::try_parse_from(["ion", "--no-session"]).unwrap();
     let (setup, _) = Setup::load(home, &cli, super::super::startup::Mode::Terminal, None).unwrap();
     let scope = RefCell::new(setup.tool_scope());
-    let host = Host::new(&setup, &scope, &cli);
     let old = scope.borrow().current().mcp().unwrap();
-    let current = setup
+    let (current, skills) = setup
         .open(
             Open {
                 cwd: Some(dir.path().to_owned()),
@@ -348,6 +362,7 @@ async fn new_session_rotates_the_environment_without_reloading_mcp() {
         )
         .await
         .unwrap();
+    let host = Host::new(&setup, &scope, &cli, skills);
     fs::write(path, "{").unwrap();
     setup
         .home
@@ -432,7 +447,7 @@ async fn resume_rejects_a_same_revision_copy_from_another_workspace() {
         Cli::try_parse_from(["ion", "--no-tools", "--no-instructions", "--no-skills"]).unwrap();
     let (setup, _) = Setup::load(home, &cli, super::super::startup::Mode::Terminal, None).unwrap();
     let scope = RefCell::new(setup.tool_scope());
-    let host = Host::new(&setup, &scope, &cli);
+    let host = Host::new(&setup, &scope, &cli, vec![]);
     let id = SessionId("copied".into());
     let [a, b] = ["a", "b"].map(|name| {
         let cwd = dir.path().join(name);
@@ -474,7 +489,7 @@ async fn resume_rejects_a_same_revision_copy_from_another_workspace() {
     let listed = Saved::read(&path).unwrap();
     assert_eq!(listed.at, Saved::read(&copy).unwrap().at);
     fs::copy(copy, &path).unwrap();
-    let current = setup
+    let (current, _) = setup
         .open(
             Open {
                 cwd: Some(a.clone()),
@@ -648,7 +663,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         .prepare(&setup.cfg.compaction, route.context_window, resolver)
         .unwrap();
     let scope = RefCell::new(setup.tool_scope());
-    let host = Host::new(&setup, &scope, &cli);
+    let host = Host::new(&setup, &scope, &cli, vec![]);
     assert!(host.read_only());
     assert_eq!(
         host.ui_prefs(),
@@ -735,7 +750,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     fs::create_dir(&old).unwrap();
     fs::write(old.join("old.txt"), "").unwrap();
     let old = old.canonicalize().unwrap();
-    let source = setup
+    let (source, _) = setup
         .open(
             Open {
                 cwd: Some(old.clone()),
@@ -781,7 +796,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     let other = dir.path().join("other");
     fs::create_dir(&other).unwrap();
     fs::write(other.join("other.txt"), "").unwrap();
-    let current = setup
+    let (current, _) = setup
         .open(
             Open {
                 cwd: Some(other.clone()),

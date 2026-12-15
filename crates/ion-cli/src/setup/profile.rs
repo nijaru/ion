@@ -10,6 +10,7 @@ use ion_coding::{
     prompt::WorkspacePrompt, select_tools,
 };
 use ion_runtime::{CompactionPolicy, Runtime, RuntimeError};
+use ion_tui::SkillCommand;
 
 use super::{Setup, input};
 use crate::args::{Cli, Tuning};
@@ -112,7 +113,7 @@ pub(super) fn context_window(
 }
 
 impl Setup {
-    pub(super) fn workspace_prompt(&self) -> WorkspacePrompt {
+    fn workspace_prompt(&self) -> WorkspacePrompt {
         let opts = &self.opts;
         let t = &opts.tuning;
         WorkspacePrompt {
@@ -167,7 +168,7 @@ impl Setup {
         &self,
         cwd: PathBuf,
         mcp: Option<&Arc<McpManager>>,
-    ) -> Result<Runtime, RuntimeError> {
+    ) -> Result<(Runtime, Vec<SkillCommand>), RuntimeError> {
         self.runtime_with_tools(cwd, mcp, self.tools(mcp)?)
     }
 
@@ -176,7 +177,7 @@ impl Setup {
         cwd: PathBuf,
         mcp: Option<&Arc<McpManager>>,
         tools: ion_runtime::ToolCatalog,
-    ) -> Result<Runtime, RuntimeError> {
+    ) -> Result<(Runtime, Vec<SkillCommand>), RuntimeError> {
         let opts = &self.opts;
         let t = &opts.tuning;
         let mut builder = Runtime::builder(self.client.clone(), self.model.clone())
@@ -199,23 +200,33 @@ impl Setup {
         }
         let prompt = self.workspace_prompt();
         let warn_instructions = opts.warn_instructions;
-        let profile = builder.build_profile()?.with_workspace_prompt(move |cwd| {
-            let (render, warnings) = prompt.load(cwd)?;
-            if warn_instructions {
-                for warn in warnings {
-                    eprintln!(
-                        "ion: warning: {}",
-                        crate::terminal_text::Filter::default().strip(&warn)
-                    );
+        let (profile, skills) = builder
+            .build_profile()?
+            .with_workspace_resources(move |cwd| {
+                let (render, resources) = prompt.load(cwd)?;
+                if warn_instructions {
+                    for warn in resources.warnings {
+                        eprintln!(
+                            "ion: warning: {}",
+                            crate::terminal_text::Filter::default().strip(&warn)
+                        );
+                    }
                 }
-            }
-            Ok(render)
-        })?;
+                Ok((render, resources.skills))
+            })?;
         let rt = Runtime::new(profile);
-        Ok(match mcp {
+        let rt = match mcp {
             Some(mcp) => rt.with_tool_restorer(mcp.clone()),
             None => rt,
-        })
+        };
+        let commands = skills
+            .into_iter()
+            .map(|s| SkillCommand {
+                name: s.name,
+                path: s.path,
+            })
+            .collect();
+        Ok((rt, commands))
     }
 }
 
@@ -366,7 +377,7 @@ mod tests {
             .opts
             .prepare(&setup.cfg.compaction, None, setup.resolver(false))
             .unwrap();
-        let rt = setup.runtime(cwd.clone(), None).unwrap();
+        let (rt, _) = setup.runtime(cwd.clone(), None).unwrap();
         let p = rt.profile();
         let names: Vec<_> = p.tools.specs().map(|tool| tool.name.as_str()).collect();
         assert_eq!(names, ["code_exec", "compact", "find", "grep", "read"]);

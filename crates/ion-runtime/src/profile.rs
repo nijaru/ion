@@ -119,19 +119,31 @@ impl RuntimeProfile {
     /// Load workspace resources on setup or directory change. The returned
     /// renderer must be pure: requests use it with the current tool catalog.
     pub fn with_workspace_prompt<F>(
-        mut self,
+        self,
         load: impl Fn(&Path) -> Result<F, RuntimeError> + Send + Sync + 'static,
     ) -> Result<Self, RuntimeError>
     where
         F: Fn(&ToolCatalog) -> String + Send + Sync + 'static,
     {
-        let load =
-            move |cwd: &Path| -> Result<Arc<Render>, RuntimeError> { Ok(Arc::new(load(cwd)?)) };
+        self.with_workspace_resources(move |cwd| Ok((load(cwd)?, ())))
+            .map(|(profile, ())| profile)
+    }
+
+    /// Return host metadata from the same load as the initial prompt. A child
+    /// changing directories gets a fresh renderer, never the parent's UI state.
+    pub fn with_workspace_resources<F, T>(
+        mut self,
+        load: impl Fn(&Path) -> Result<(F, T), RuntimeError> + Send + Sync + 'static,
+    ) -> Result<(Self, T), RuntimeError>
+    where
+        F: Fn(&ToolCatalog) -> String + Send + Sync + 'static,
+    {
+        let (render, resources) = load(&self.cwd)?;
         self.workspace_prompt = Some(WorkspacePrompt {
-            render: load(&self.cwd)?,
-            load: Arc::new(load),
+            render: Arc::new(render),
+            load: Arc::new(move |cwd| Ok(Arc::new(load(cwd)?.0))),
         });
-        Ok(self)
+        Ok((self, resources))
     }
 
     pub fn system(&self) -> impl Iterator<Item = String> {
