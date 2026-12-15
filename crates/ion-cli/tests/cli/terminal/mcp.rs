@@ -58,13 +58,14 @@ async fn reload_reaps_started_mcp_server_and_replaces_catalog() {
     let pid = entered(&cli, "server").await;
     nix::sys::signal::kill(pid, None).unwrap();
     say(&mut conn, "fixture ready").await;
-    tty.until("fixture ready").await;
-    // Streamed text can appear before the turn settles and /reload becomes available.
+    // The journal can settle before the terminal accepts /reload.
+    tty.until_idle("fixture ready").await;
     let history = ion_core::SqliteHistory::open(cli.path().join("reload.db")).unwrap();
     settled(&history).await;
     fs::remove_file(home.path().join("mcp.json")).unwrap();
     tty.send("/reload\r").await;
-    tty.until("Reloaded configuration and resources").await;
+    tty.until_visible("Reloaded configuration and resources")
+        .await;
     assert_eq!(
         nix::sys::signal::kill(pid, None),
         Err(nix::errno::Errno::ESRCH)
@@ -78,7 +79,7 @@ async fn reload_reaps_started_mcp_server_and_replaces_catalog() {
     assert_eq!(req["model"], "a");
     assert!(!req["tools"].to_string().contains("mcp_"));
     say(&mut conn, "catalog checked").await;
-    tty.until("catalog checked").await;
+    tty.until_idle("catalog checked").await;
     settled(&history).await;
     tty.send("/quit\r").await;
     tty.done().await;
