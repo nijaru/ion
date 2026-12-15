@@ -203,8 +203,11 @@ without `--worktree` to use that checkout again.
 ### Tool selection
 
 Ion starts with `read,write,edit,bash,code_exec,compact`. `code_exec` runs bounded
-Python (Monty) and can call only the tools active in the current session. Set
-`default_tools` in `config.json` or pass `--tools` with a comma-separated allowlist or
+Python (Monty). Scripts use `call_tool("read", {"path": "README.md"})` for
+workspace access, not Python's `open()`. `list_tools()` shows what the script can
+call and `api(name)` returns the argument schema.
+
+Set `default_tools` in `config.json` or pass `--tools` with a comma-separated allowlist or
 signed changes (`+grep,-bash`). An allowlist replaces the previous selection; signed
 changes modify it. Ion applies saved settings first, then CLI options.
 `--exclude-tools` removes built-ins by name.
@@ -231,14 +234,29 @@ keep built-ins direct.
 
 ### Instructions and skills
 
-Ion builds the system prompt from active tools, workspace and agent-home instructions,
-and skill descriptions. `--no-instructions` skips instruction files. `--system-prompt`
-and `--append-system-prompt` accept literal text or a regular file path.
+Ion loads instructions from `$ION_HOME` (default `~/.ion`), then from the Git
+root down to the working directory. Outside Git it checks only the working
+directory after the home instructions. Each directory contributes the first
+readable file in this order: `AGENTS.override.md`, `AGENTS.md`, `AGENTS.MD`,
+`CLAUDE.md`, `CLAUDE.MD`.
+
+`--system-prompt` replaces the built-in preamble, not project instructions.
+It and `--append-system-prompt` accept literal text or a regular file path.
+Use `--no-instructions` to skip instruction files. When `read` or `bash` is
+active, Ion lists skill descriptions and locations without loading the bodies
+into the prompt.
 
 Ion discovers skills in workspace `.ion/skills`, ancestor `.agents/skills` directories
 up to the Git root, `$ION_HOME/skills`, and `~/.agents/skills`. Changing `ION_HOME`
-doesn't move the shared `~/.agents/skills` directory. Repeat `--skill PATH` to add
-files or directories, or use `--no-skills` to skip discovery.
+doesn't move the shared `~/.agents/skills` directory. Each root accepts Markdown
+files at the top level and `SKILL.md` in subdirectories. Give each skill a
+`description` in YAML frontmatter. Without a `name`, Ion uses the filename stem
+or the directory name for `SKILL.md`. Names must be a single word of at most 128 bytes.
+Set `disable-model-invocation: true` to keep the skill out of the system prompt
+while allowing explicit `/skill:` commands.
+
+Repeat `--skill PATH` to load files or directories first. Combine it with
+`--no-skills` to load only those paths.
 
 Type `/skill:` to list skills and press `Tab` to complete a name. `/skill:design review the retry logic`
 sends the skill body and task. Unknown names stay in the draft. `//skill:design` sends literal text.

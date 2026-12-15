@@ -539,6 +539,20 @@ async fn system_prompt_uses_files_literal_addenda_and_discovered_skills() {
             cli.user_home().join(".agents/skills/shared-task/SKILL.md"),
             "shared-task",
         ),
+        (cli.path().join(".agents/skills/single.md"), "single-file"),
+        (
+            cli.path().join(".agents/skills/omit/SKILL.md"),
+            "ignored-skill",
+        ),
+        (
+            cli.path().join(".agents/skills/deep/keep/SKILL.md"),
+            "deep-skill",
+        ),
+        (cli.path().join(".agents/skills/notes/doc.md"), "nested-doc"),
+        (
+            cli.path().join(".agents/skills/.hidden/SKILL.md"),
+            "hidden-dir",
+        ),
         (cli.path().join("extra.md"), "extra-task"),
     ] {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -548,6 +562,14 @@ async fn system_prompt_uses_files_literal_addenda_and_discovered_skills() {
         )
         .unwrap();
     }
+    for name in ["lint", "check"] {
+        fs::write(
+            cli.path().join(format!(".agents/skills/{name}.md")),
+            "---\ndescription: Check workspace\n---\nRun checks",
+        )
+        .unwrap();
+    }
+    fs::write(cli.path().join(".agents/skills/.ignore"), "omit/\n").unwrap();
     let (_, req) = capture(
         &cli,
         &sock,
@@ -574,12 +596,24 @@ async fn system_prompt_uses_files_literal_addenda_and_discovered_skills() {
         "home-task",
         "workspace-task",
         "<name>shared-task</name>",
+        "<name>single-file</name>",
+        "<name>lint</name>",
+        "<name>check</name>",
         "extra-task",
     ] {
         assert!(system.contains(fragment), "{system}");
     }
     assert!(system.contains(cli.path().canonicalize().unwrap().to_str().unwrap()));
     assert!(!system.contains("Private skill body"));
+    assert!(system.contains("deep-skill") && !system.contains("ignored-skill"));
+    assert!(!system.contains("nested-doc") && !system.contains("hidden-dir"));
+    let (_, req) = capture(&cli, &sock, &["-p", "test", "--no-tools"], "").await;
+    assert!(
+        !msgs(&req)[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("<available_skills>")
+    );
     let (_, req) = capture(
         &cli,
         &sock,
@@ -597,6 +631,15 @@ async fn system_prompt_uses_files_literal_addenda_and_discovered_skills() {
     )
     .await;
     let system = msgs(&req)[0]["content"].as_str().unwrap();
+    let (_, explicit) = capture(
+        &cli,
+        &sock,
+        &["-p", "test", "--no-skills", "--skill", "extra.md"],
+        "",
+    )
+    .await;
+    let only = msgs(&explicit)[0]["content"].as_str().unwrap();
+    assert!(only.contains("extra-task") && !only.contains("workspace-task"));
     assert!(system.starts_with("literal base"));
     assert!(system.contains("custom agent"));
     for skipped in ["keep project names", "<available_skills>"] {

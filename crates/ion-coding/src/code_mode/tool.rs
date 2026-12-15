@@ -40,7 +40,16 @@ impl CodeExecTool {
                     .invoke_tool(&name, args)
                     .await
                     .map(tool_result)
-                    .map_err(CodeError::from),
+                    .map_err(|err| match err {
+                        ToolError::InvalidArgs(_)
+                            if ctx
+                                .active_tools()
+                                .is_some_and(|tools| tools.spec(&name).is_none()) =>
+                        {
+                            unavailable()
+                        }
+                        _ => err.into(),
+                    }),
                 HostRequest::ListTools { query } => Ok(self.list_tools(ctx, query.as_deref())),
                 HostRequest::DescribeTool { name } => self.describe_tool(ctx, &name),
             };
@@ -62,7 +71,7 @@ impl CodeExecTool {
             .active_tools()
             .and_then(|catalog| catalog.spec(name))
             .filter(|spec| spec.name != NAME && spec.name != "compact")
-            .ok_or_else(|| CodeError::HostCall("tool is not in the active catalog".into()))?;
+            .ok_or_else(unavailable)?;
         let out = json!({
             "name": spec.name,
             "description": spec.description,
@@ -75,6 +84,10 @@ impl CodeExecTool {
         }
         Ok(out)
     }
+}
+
+fn unavailable() -> CodeError {
+    CodeError::HostCall("Unknown tool. Run print(list_tools()) directly in Python, without imports. Pass only a listed name to call_tool(name, args).".into())
 }
 
 fn matches(text: &str, query: &str) -> bool {
@@ -124,9 +137,9 @@ impl Tool for CodeExecTool {
     fn spec(&self) -> ToolSpec {
         spec(
             NAME,
-            "Run bounded Python in a sandbox and combine tool results in one script.",
+            "Call active tools from bounded Python and combine their results. Use call_tool(name, args) for workspace access; direct filesystem and process APIs are disabled.",
             json!({
-                "code": {"type": "string", "description": "Python script. Use list_tools(query=None) for up to 128 matching active tools, api(name) for the exact argument schema, call_tool(name, args=None) returning {ok, output, omitted_images, truncated}, print(...), and a final expression for the return value."},
+                "code": {"type": "string", "description": "Python script, no code fences. Built-ins (no imports): print(list_tools()) shows callable tools (up to 128; optional query; excludes compact and code_exec). api(name) gives the schema. call_tool(name, args) takes a dict and returns {ok, output, omitted_images, truncated}. Use print(...) or a final expression, not a top-level return."},
                 "input": {"type": "object", "description": "Values available to the script as INPUT."}
             }),
             &["code"],

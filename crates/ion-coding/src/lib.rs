@@ -140,6 +140,17 @@ fn text(model_view: String) -> ToolOutput {
     }
 }
 
+// Accept Pi spellings on fresh calls. Leave duplicates intact so strict
+// schema validation rejects ambiguity rather than choosing a value.
+fn rename_arg(args: &mut Value, from: &str, to: &str) {
+    if let Some(map) = args.as_object_mut()
+        && !map.contains_key(to)
+        && let Some(value) = map.remove(from)
+    {
+        map.insert(to.into(), value);
+    }
+}
+
 fn args<A: serde::de::DeserializeOwned>(value: Value) -> Result<A, ToolError> {
     serde_json::from_value(value).map_err(|err| ToolError::InvalidArgs(err.to_string()))
 }

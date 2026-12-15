@@ -197,10 +197,12 @@ async fn edit_shorthand_is_validated_and_replayed_as_canonical_edits() {
         };
         request(&sock, &[
             json!({"choices":[{"index":0,"delta":{"tool_calls":[
-                call(0, json!({"path":"answer.txt","old_text":"one","new_text":"two"})),
+                call(0, json!({"path":"answer.txt","oldText":"one","newText":"two"})),
                 call(1, json!({"path":"answer.txt","edits":{"old_text":"two","new_text":"three"}})),
                 call(2, json!({"path":"answer.txt","edits":json!([{"old_text":"three","new_text":"four"}]).to_string()})),
-                call(3, json!({"path":"answer.txt","edits":[{"old_text":"four","new_text":"wrong"}],"old_text":"four","new_text":"ambiguous"}))
+                call(3, json!({"path":"answer.txt","edits":[{"oldText":"four","newText":"five"}]})),
+                call(4, json!({"path":"answer.txt","edits":[{"old_text":"five","new_text":"wrong"}],"old_text":"five","new_text":"ambiguous"})),
+                call(5, json!({"path":"answer.txt","edits":[{"oldText":"five","newText":"bad","new_text":"ambiguous"}]}))
             ]}}]}),
             json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
         ]).await;
@@ -221,12 +223,17 @@ async fn edit_shorthand_is_validated_and_replayed_as_canonical_edits() {
     success(out);
     assert_eq!(
         fs::read_to_string(cli.path().join("answer.txt")).unwrap(),
-        "four"
+        "five"
     );
     let calls = &req["messages"][2]["tool_calls"];
-    for (i, (old, new)) in [("one", "two"), ("two", "three"), ("three", "four")]
-        .into_iter()
-        .enumerate()
+    for (i, (old, new)) in [
+        ("one", "two"),
+        ("two", "three"),
+        ("three", "four"),
+        ("four", "five"),
+    ]
+    .into_iter()
+    .enumerate()
     {
         let args: Value =
             serde_json::from_str(calls[i]["function"]["arguments"].as_str().unwrap()).unwrap();

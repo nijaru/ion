@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{file::read_following, paths};
+use crate::{file::read_following, paths, search::ignore};
 
 const MANIFEST_LIMIT: u64 = 256 * 1024;
 const DIR_LIMIT: usize = 1024;
@@ -37,8 +37,6 @@ pub struct Discovery {
 }
 
 pub fn discover(opts: SkillOptions<'_>) -> Discovery {
-    let mut discovery = Discovery::default();
-    let mut scan = Scan::default();
     let cwd = opts
         .cwd
         .canonicalize()
@@ -56,17 +54,25 @@ pub fn discover(opts: SkillOptions<'_>) -> Discovery {
                 .map(|dir| dir.join(".agents/skills")),
         )
         .chain(opts.ion_home.map(|home| home.join("skills")));
-    let roots = dirs
-        .map(|path| (path, false))
-        .chain(opts.explicit.iter().cloned().map(|path| (path, true)))
-        .chain(
-            user_home
-                .as_ref()
-                .map(|home| (home.join(".agents/skills"), false)),
-        );
+    let shared = user_home.as_ref().map(|home| home.join(".agents/skills"));
+    discover_in(opts.cwd, opts.explicit, dirs.chain(shared))
+}
+
+pub(super) fn discover_in(
+    cwd: &Path,
+    explicit: &[PathBuf],
+    defaults: impl IntoIterator<Item = PathBuf>,
+) -> Discovery {
+    let mut discovery = Discovery::default();
+    let mut scan = Scan::default();
+    let roots = explicit
+        .iter()
+        .cloned()
+        .map(|p| (p, true))
+        .chain(defaults.into_iter().map(|p| (p, false)));
     for (path, explicit) in roots {
         let path = if explicit {
-            match paths::resolve_read(Path::new(""), opts.cwd, &path.to_string_lossy()) {
+            match paths::resolve_read(Path::new(""), cwd, &path.to_string_lossy()) {
                 Ok(path) => path,
                 Err(err) => {
                     warn(&mut discovery, &path, &err);
@@ -99,13 +105,19 @@ struct Scan {
 }
 
 impl Scan {
-    fn visit(&mut self, path: PathBuf, explicit: bool, out: &mut Discovery) -> bool {
-        let mut stack = vec![path];
-        while let Some(path) = stack.pop() {
+    fn visit(&mut self, root: PathBuf, explicit: bool, out: &mut Discovery) -> bool {
+        let mut stack = vec![(root.clone(), 0)];
+        let mut rules = Vec::new();
+        while let Some((path, inherited)) = stack.pop() {
+            rules.truncate(inherited);
             if self.entries >= ENTRY_LIMIT {
                 return false;
             }
             self.entries += 1;
+            let dir = path.is_dir();
+            if ignore::excluded(&rules, &path, dir) {
+                continue;
+            }
             let key = match path.canonicalize() {
                 Ok(key) => key,
                 Err(err) if !explicit && err.kind() == io::ErrorKind::NotFound => continue,
@@ -117,25 +129,28 @@ impl Scan {
             if !self.seen.insert(key) {
                 continue;
             }
-            if path.is_dir() {
+            if dir {
                 if self.dirs == DIR_LIMIT {
                     return false;
                 }
                 self.dirs += 1;
+                for name in [".gitignore", ".ignore", ".fdignore"] {
+                    rules.extend(ignore::rules(&path, name));
+                }
                 let manifest = path.join("SKILL.md");
-                if manifest.is_file() {
-                    stack.push(manifest);
+                if manifest.is_file() && !ignore::excluded(&rules, &manifest, false) {
+                    stack.push((manifest, rules.len()));
                     continue;
                 }
-                let dirs = match self.children(&path) {
-                    Ok(Some(dirs)) => dirs,
+                let children = match self.children(&path, path == root) {
+                    Ok(Some(children)) => children,
                     Ok(None) => return false,
                     Err(err) => {
                         warn(out, &path, &err);
                         continue;
                     }
                 };
-                stack.extend(dirs.into_iter().rev());
+                stack.extend(children.into_iter().rev().map(|p| (p, rules.len())));
             } else {
                 if self.manifests == SKILL_LIMIT {
                     return false;
@@ -143,33 +158,46 @@ impl Scan {
                 self.manifests += 1;
                 match load(&path) {
                     Ok(skill) => out.skills.push(skill),
-                    Err(err) => warn(out, &path, &err),
+                    Err(err) if path == root || path.ends_with("SKILL.md") => {
+                        warn(out, &path, &err)
+                    }
+                    Err(_) => {} // Ordinary Markdown in a skills root need not be a skill.
                 }
             }
         }
         true
     }
 
-    fn children(&mut self, path: &Path) -> io::Result<Option<Vec<PathBuf>>> {
-        let mut dirs = Vec::new();
+    fn children(&mut self, path: &Path, root: bool) -> io::Result<Option<Vec<PathBuf>>> {
+        let mut children = Vec::new();
         for entry in path.read_dir()? {
             if self.entries == ENTRY_LIMIT {
                 return Ok(None);
             }
             self.entries += 1;
             let Ok(entry) = entry else { continue };
-            if crate::search::skip(&entry.file_name()) {
+            let name = entry.file_name();
+            if name.as_encoded_bytes().starts_with(b".") || crate::search::skip(&name) {
                 continue;
             }
             let Ok(kind) = entry.file_type() else {
                 continue;
             };
-            if kind.is_dir() || (kind.is_symlink() && entry.path().is_dir()) {
-                dirs.push(entry.path());
+            let path = entry.path();
+            let kind = if kind.is_symlink() {
+                let Ok(meta) = path.metadata() else { continue };
+                meta.file_type()
+            } else {
+                kind
+            };
+            if kind.is_dir()
+                || (root && kind.is_file() && path.extension().is_some_and(|ext| ext == "md"))
+            {
+                children.push(path);
             }
         }
-        dirs.sort_unstable();
-        Ok(Some(dirs))
+        children.sort_unstable();
+        Ok(Some(children))
     }
 }
 
@@ -188,24 +216,30 @@ fn parse<'a>(path: &Path, src: &'a str) -> io::Result<(Skill, &'a str)> {
     let parsed =
         frontmatter::parse(src).ok_or_else(|| invalid("missing skill YAML frontmatter"))?;
     let description = parsed
-        .meta
-        .get("description")
+        .description
         .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| invalid("missing skill description"))?
-        .clone();
+        .ok_or_else(|| invalid("missing skill description"))?;
     let name = parsed
-        .meta
-        .get("name")
+        .name
         .filter(|name| !name.is_empty())
-        .cloned()
-        .or_else(|| path.parent()?.file_name()?.to_str().map(str::to_owned))
+        .or_else(|| {
+            let fallback = if path.ends_with("SKILL.md") {
+                path.parent()?.file_name()?
+            } else {
+                path.file_stem()?
+            };
+            fallback.to_str().map(str::to_owned)
+        })
         .ok_or_else(|| invalid("missing skill name"))?;
+    if name.len() > 128 || name.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(invalid("skill name must be one word of at most 128 bytes"));
+    }
     Ok((
         Skill {
             path: path.to_owned(),
             name,
             description,
-            disable_model_invocation: parsed.meta.disabled,
+            disable_model_invocation: parsed.disabled,
         },
         parsed.body,
     ))

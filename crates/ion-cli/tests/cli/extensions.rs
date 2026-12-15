@@ -65,6 +65,44 @@ async fn continue_never_promotes_a_delegated_journal_to_a_parent_session() {
 }
 
 #[tokio::test]
+async fn code_mode_uses_the_same_workspace_tools_as_direct_calls() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
+        .await;
+    let server = async {
+        let code = r#"
+r = call_tool("bash", {"command": "printf 'Maple' > tree.txt", "timeout": 5})
+assert r["ok"]
+g = call_tool("grep", {"path": "tree.txt", "pattern": "maple", "ignoreCase": True})
+assert "Maple" in g["output"]
+e = call_tool("edit", {"path": "tree.txt", "edits": [{"oldText": "Maple", "newText": "Cedar"}]})
+assert e["ok"]
+call_tool("read", {"path": "tree.txt"})["output"]
+"#;
+        call(&sock, "code_exec", json!({"code":code})).await;
+        finish(&sock).await
+    };
+    let (out, req) = timeout(WAIT, async {
+        tokio::join!(cli.run(&["-p", "check", "--tools", "+grep"]), server)
+    })
+    .await
+    .unwrap();
+    success(out);
+    let result = req["messages"].as_array().unwrap().last().unwrap()["content"]
+        .as_str()
+        .unwrap();
+    assert!(
+        result.contains("host_calls=4") && result.contains("Cedar"),
+        "{result}"
+    );
+    assert_eq!(
+        fs::read_to_string(cli.path().join("tree.txt")).unwrap(),
+        "Cedar"
+    );
+}
+
+#[tokio::test]
 async fn read_only_code_exec_journals_nested_read() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();
@@ -75,11 +113,12 @@ async fn read_only_code_exec_journals_nested_read() {
     let srv = tokio::spawn(async move {
         let code = r#"
 assert [tool["name"] for tool in list_tools()] == ["find", "grep", "ls", "read"]
-try:
-    call_tool("bash", {"command": "echo bad"})
-    assert False
-except RuntimeError:
-    pass
+for name, args in [("bash", {"command": "echo bad"}), ("compact", {})]:
+    try:
+        call_tool(name, args)
+        assert False
+    except RuntimeError:
+        pass
 out = call_tool("read", {"path": "answer.txt"})
 assert out["ok"]
 out["output"]

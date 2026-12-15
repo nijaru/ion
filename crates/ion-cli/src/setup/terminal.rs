@@ -82,10 +82,6 @@ impl TuiHost for Host<'_> {
                 .skills(&cwd)
                 .skills
                 .into_iter()
-                .filter(|s| {
-                    s.name.len() <= 128
-                        && !s.name.chars().any(|c| c.is_whitespace() || c.is_control())
-                })
                 .map(|s| SkillCommand {
                     name: s.name,
                     path: s.path,

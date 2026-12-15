@@ -894,7 +894,10 @@ async fn code_mode_setting_updates_requests_and_respects_launch_policy() {
         assert!(prompt.contains("original workspace instructions"));
         assert!(!prompt.contains("new instructions require reload"));
         assert_eq!(prompt.contains("- code_exec:"), enabled);
-        assert_eq!(prompt.contains("Use code_exec only"), enabled);
+        assert_eq!(
+            prompt.contains(r#"call_tool("read", {"path": "README.md"})"#),
+            enabled
+        );
         say(&mut conn, "checked").await;
         tty.until_idle("checked").await;
         if !locked {

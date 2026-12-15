@@ -173,7 +173,7 @@ impl Run {
                     })?,
                 RunProgress::OsCall(_) => {
                     return Err(CodeError::Runtime(
-                        "PermissionError: OS access is disabled in the code_exec sandbox".into(),
+                        "PermissionError: Direct OS access is disabled. Run print(list_tools()) in Python, without imports. Use api(name) and call_tool(name, args) for listed tools.".into(),
                     ));
                 }
                 _ => return Err(CodeError::Runtime("unsupported sandbox suspension".into())),

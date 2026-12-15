@@ -27,8 +27,20 @@ async fn interactive_skill_completion_expands_only_the_exact_unescaped_name() {
     save(&cli, vec![route("first", sock.local_addr().unwrap())]);
     let cwd = cli.path().join("workspace");
     fs::create_dir(&cwd).unwrap();
-    skill(&cli, "private-report", true, BODY);
     skill(&cli, "other-report", false, OTHER);
+    let root = cli.user_home().join(".agents/skills");
+    fs::write(
+        root.join("private-report.md"),
+        format!(
+            "---\ndescription: Manual only\ndisable-model-invocation: True # manual\n---\n{BODY}"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        root.join("unusable.md"),
+        "---\nname: two words\ndescription: Not a command\n---\nDo not list",
+    )
+    .unwrap();
 
     let mut tty = Pty::open(cli.cmd(["--no-session", "--read-only"]).current_dir(&cwd));
     tty.ready().await;
@@ -44,6 +56,7 @@ async fn interactive_skill_completion_expands_only_the_exact_unescaped_name() {
     let msgs = req["messages"].as_array().unwrap();
     let system = msgs[0]["content"].as_str().unwrap();
     assert!(system.contains("<name>other-report</name>"), "{system}");
+    assert!(!system.contains("two words"), "{system}");
     assert!(
         !system.contains("private-report") && !system.contains(BODY),
         "{system}"

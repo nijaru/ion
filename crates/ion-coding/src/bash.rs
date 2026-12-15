@@ -70,6 +70,10 @@ impl Tool for BashTool {
         )
     }
 
+    fn prepare_args(&self, args: &mut Value) {
+        crate::rename_arg(args, "timeout", "timeout_secs");
+    }
+
     fn execute(&self, val: Value, ctx: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move {
             let a: Args = args(val)?;

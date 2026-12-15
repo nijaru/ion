@@ -67,6 +67,11 @@ impl Tool for EditTool {
     }
 
     fn prepare_args(&self, val: &mut Value) {
+        fn fields(edit: &mut Value) {
+            crate::rename_arg(edit, "oldText", "old_text");
+            crate::rename_arg(edit, "newText", "new_text");
+        }
+        fields(val);
         let Some(map) = val.as_object_mut() else {
             return;
         };
@@ -79,6 +84,9 @@ impl Tool for EditTool {
             }
             if edits.is_object() {
                 *edits = Value::Array(vec![edits.take()]);
+            }
+            if let Some(items) = edits.as_array_mut() {
+                items.iter_mut().for_each(fields);
             }
         } else if map.contains_key("old_text") || map.contains_key("new_text") {
             let mut edit = serde_json::Map::new();

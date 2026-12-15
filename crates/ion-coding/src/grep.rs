@@ -63,6 +63,10 @@ impl Tool for GrepTool {
         ReplayPolicy::Idempotent
     }
 
+    fn prepare_args(&self, args: &mut Value) {
+        crate::rename_arg(args, "ignoreCase", "ignore_case");
+    }
+
     fn execute(&self, val: Value, ctx: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move {
             let a: Args = args(val)?;

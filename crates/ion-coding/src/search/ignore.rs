@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use super::{Glob, posix};
 
-pub(super) struct Rule {
+pub(crate) struct Rule {
     dir: PathBuf,
     glob: Glob,
     directories_only: bool,
@@ -18,7 +18,7 @@ impl Rule {
     }
 }
 
-pub(super) fn excluded(rules: &[Rule], path: &Path, dir: bool) -> bool {
+pub(crate) fn excluded(rules: &[Rule], path: &Path, dir: bool) -> bool {
     rules
         .iter()
         .rev()
@@ -55,7 +55,7 @@ pub(super) fn read(dir: &Path) -> Vec<Rule> {
         .collect()
 }
 
-fn rules(dir: &Path, name: &str) -> Vec<Rule> {
+pub(crate) fn rules(dir: &Path, name: &str) -> Vec<Rule> {
     let Ok(Some(buf)) = crate::file::read_regular(&dir.join(name), 256 * 1024) else {
         return Vec::new();
     };

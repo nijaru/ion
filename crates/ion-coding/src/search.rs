@@ -1,5 +1,5 @@
 mod glob;
-mod ignore;
+pub(crate) mod ignore;
 
 use std::{
     collections::BinaryHeap,

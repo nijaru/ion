@@ -264,8 +264,8 @@ pub struct Tuning {
     /// Discover a skill from this file or directory.
     #[arg(long, value_name = "PATH")]
     pub skill: Vec<PathBuf>,
-    /// Skip skill discovery.
-    #[arg(long, conflicts_with = "skill")]
+    /// Skip automatic discovery; still load explicit --skill paths.
+    #[arg(long)]
     pub no_skills: bool,
     /// Include informational context usage reminders.
     #[arg(long, conflicts_with_all = ["no_compaction_hints", "no_compaction"])]

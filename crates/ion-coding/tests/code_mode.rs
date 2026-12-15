@@ -99,6 +99,11 @@ async fn reads_and_aggregates_under_wal_custody() {
     }
     let db = dir.path().join("session.db");
     let script = r#"
+try:
+    call_tool("list_tools", {})
+    assert False
+except RuntimeError as err:
+    assert "print(list_tools())" in str(err)
 available = [tool["name"] for tool in list_tools("READ")]
 assert "read" in available
 assert "bash" not in available
@@ -142,7 +147,7 @@ print("filtered", len(matches))
             "matches": ["keep cat", "keep oak"], "has_read": true, "has_self": false
         })
     );
-    assert!(view.starts_with("host_calls=5\n") && view.ends_with("stdout:\nfiltered 2\n"));
+    assert!(view.starts_with("host_calls=6\n") && view.ends_with("stdout:\nfiltered 2\n"));
     let parent = page
         .iter()
         .find_map(|r| match &r.entry {
@@ -354,6 +359,12 @@ async fn sandbox_denies_os_suspensions() {
         else {
             panic!("expected OS access error for {code}");
         };
+        if err.contains("PermissionError") {
+            assert!(
+                err.contains("call_tool(") && err.contains("list_tools()"),
+                "{err}"
+            );
+        }
         assert!(
             err.contains("PermissionError") || err.contains("ModuleNotFoundError"),
             "{err}"

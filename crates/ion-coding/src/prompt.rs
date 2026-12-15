@@ -1,5 +1,6 @@
 use std::{
     collections::HashSet,
+    fmt::Write,
     io,
     path::{Path, PathBuf},
 };
@@ -26,7 +27,7 @@ pub struct WorkspacePrompt {
 impl WorkspacePrompt {
     pub fn skills(&self, cwd: &Path) -> skills::Discovery {
         if self.no_skills {
-            skills::Discovery::default()
+            skills::discover_in(cwd, &self.explicit_skills, [])
         } else {
             skills::discover(SkillOptions {
                 cwd,
@@ -130,12 +131,15 @@ fn prepare(opts: SystemPromptOptions<'_>) -> impl Fn(&[&str]) -> String + use<> 
             text.push_str("\n\n");
             text.push_str(part);
         }
-        if !skills.is_empty() {
-            text.push_str(if active_tools.contains(&"read") {
-                "\n\nUse read to load the skill's SKILL.md file when its description matches the task."
-            } else {
-                "\n\nLoad the skill's SKILL.md file when its description matches the task."
-            });
+        if !skills.is_empty()
+            && let Some(reader) = ["read", "bash"]
+                .into_iter()
+                .find(|t| active_tools.contains(t))
+        {
+            let _ = write!(
+                text,
+                "\n\nUse {reader} to load the file at a skill's location when its description matches the task."
+            );
             text.push_str(" Resolve its relative paths against the skill directory.\n\n");
             text.push_str(&skills);
         }
@@ -177,6 +181,12 @@ fn preamble(active_tools: &[&str]) -> String {
             }
         }
     }
+    if has("code_exec") && !has("bash") {
+        rules.push("The bash tool is disabled. Python cannot spawn processes. Distinguish simulations from actual test runs.");
+    }
+    if has("code_exec") && has("read") {
+        rules.push(r#"In code_exec, read workspace files with call_tool("read", {"path": "README.md"})["output"], not open()."#);
+    }
     parts.push(section("rules", &format!("- {}", rules.join("\n- "))));
     parts.join("\n\n")
 }
@@ -194,7 +204,7 @@ pub fn tool_snippet(name: &str) -> Option<&'static str> {
         "grep" => "Search file contents.",
         "find" => "Find files by glob pattern.",
         "ls" => "List directory contents.",
-        "code_exec" => "Run bounded Python in a sandbox and call active tools from it.",
+        "code_exec" => "Use Python to call tools, filter their output and return a compact result.",
         "compact" => "Compact older conversation context.",
         "mcp_search" => "Discover MCP tools.",
         "mcp_activate" => "Activate discovered MCP tools.",
@@ -213,11 +223,11 @@ pub fn tool_guidelines(name: &str) -> &'static [&'static str] {
         "grep" => &["Narrow content searches with a path or glob when possible."],
         "find" => &["Use find to locate files by name or path pattern."],
         "ls" => &["Use ls to inspect a single directory."],
-        "code_exec" => {
-            &["Use code_exec only with active tools, and return only the results needed."]
-        }
+        "code_exec" => &[
+            "In code_exec, print(list_tools()), api(name) and call_tool(name, args) work without imports. Check ok and return only what you need.",
+        ],
         "compact" => &[
-            "Use compact when older context can be summarized. Preserve the goal, constraints, decisions, and unfinished work.",
+            "Call compact directly when older context can be summarized. Preserve the goal, constraints, decisions, and unfinished work.",
         ],
         "mcp_search" => &["Search for MCP tools by the capability needed."],
         "mcp_activate" => &["Activate only MCP tools relevant to the task."],

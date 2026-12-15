@@ -524,7 +524,11 @@ fn skill_discovery_and_system_prompt_use_progressive_disclosure() {
     assert!(!with_search.contains("Use bash for file operations"));
     let with_code = build_system_prompt(SystemPromptOptions::new(cwd, &["read", "code_exec"]));
     assert!(with_code.contains("- code_exec:"));
-    assert!(with_code.contains("Use code_exec only with active tools"));
+    assert!(with_code.contains("print(list_tools())"));
+    assert!(with_code.contains("bash tool is disabled"));
+    let with_shell = build_system_prompt(SystemPromptOptions::new(cwd, &["bash", "code_exec"]));
+    assert!(!with_shell.contains("bash tool is disabled"));
+    assert!(!with_shell.contains("README.md"));
     opts.custom_prompt = Some("custom role");
     let custom = build_system_prompt(opts);
     assert!(custom.starts_with("custom role") && custom.contains("<available_skills>"));

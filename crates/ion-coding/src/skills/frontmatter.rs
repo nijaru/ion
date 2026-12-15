@@ -1,23 +1,9 @@
-pub(super) struct Parsed<'a> {
-    pub meta: Meta,
-    pub body: &'a str,
-}
-
 #[derive(Default)]
-pub(super) struct Meta {
-    name: Option<String>,
-    description: Option<String>,
+pub(super) struct Parsed<'a> {
+    pub name: Option<String>,
+    pub description: Option<String>,
     pub disabled: bool,
-}
-
-impl Meta {
-    pub(super) fn get(&self, key: &str) -> Option<&String> {
-        match key {
-            "name" => self.name.as_ref(),
-            "description" => self.description.as_ref(),
-            _ => None,
-        }
-    }
+    pub body: &'a str,
 }
 
 pub(super) fn parse(src: &str) -> Option<Parsed<'_>> {
@@ -33,13 +19,11 @@ pub(super) fn parse(src: &str) -> Option<Parsed<'_>> {
     if lines.next()?.1.trim_end() != "---" {
         return None;
     }
-    let mut meta = Meta::default();
+    let mut meta = Parsed::default();
     while let Some((end, line)) = lines.next() {
         if matches!(line.trim_end(), "---" | "...") {
-            return Some(Parsed {
-                meta,
-                body: &src[end..],
-            });
+            meta.body = &src[end..];
+            return Some(meta);
         }
         if line.starts_with(char::is_whitespace) {
             continue;
@@ -49,7 +33,7 @@ pub(super) fn parse(src: &str) -> Option<Parsed<'_>> {
         };
         let val = val.trim();
         match key.trim_end() {
-            "disable-model-invocation" => meta.disabled = plain(val) == "true",
+            "disable-model-invocation" => meta.disabled = plain(val).eq_ignore_ascii_case("true"),
             "name" | "description" => {
                 let value = if matches!(plain(val), "|" | "|-" | "|+" | ">" | ">-" | ">+") {
                     let mut block = Vec::new();
