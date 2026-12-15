@@ -389,6 +389,26 @@ async fn edit_preserves_distinct_breaks_and_uses_the_local_line_ending() {
 }
 
 #[tokio::test]
+async fn fuzzy_edits_do_not_trim_a_separator_inside_a_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let path = cwd.join("lib.rs");
+    let src = "pub fn preview_bytes() {}\n";
+    fs::write(&path, src).unwrap();
+    let edit = EditTool::default();
+    for old in [
+        "pub fn preview ",
+        "pub fn preview\t",
+        "pub fn preview\u{a0}",
+    ] {
+        let args = json!({"path":"lib.rs","edits":[{"old_text":old,"new_text":"fn preview"}]});
+        let err = edit.execute(args, ctx(cwd)).await.unwrap_err();
+        assert!(err.to_string().contains("not found; re-read"), "{err}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), src);
+    }
+}
+
+#[tokio::test]
 async fn fuzzy_edits_preserve_the_boundary_before_a_whitespace_only_line() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path();

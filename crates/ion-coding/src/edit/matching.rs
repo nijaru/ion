@@ -251,6 +251,9 @@ impl Lines {
         let Some(needle) = normalized_lines(old, normalize) else {
             return Ok(None);
         };
+        // A trailing space in a fragment can separate tokens. Only discard it
+        // at a line boundary, never to match a prefix of a longer identifier.
+        let needs_eol = !old.ends_with('\n') && old.ends_with(char::is_whitespace);
         let finder = memchr::memmem::Finder::new(&needle);
         let mut from = 0;
         let mut start_map = None;
@@ -260,6 +263,9 @@ impl Lines {
         while let Some(i) = finder.find(&self.text.as_bytes()[from..]).map(|i| i + from) {
             let end = i + needle.len();
             from = i + 1;
+            if needs_eol && !matches!(self.text.as_bytes().get(end), None | Some(b'\n')) {
+                continue;
+            }
             if let Some(a) = self.original(src, i, false, &mut start_map)
                 && let Some(b) = self.original(src, end, true, &mut end_map)
                 && a < b
