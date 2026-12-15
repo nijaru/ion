@@ -23,6 +23,8 @@ const ECHO: &str = "mcp__demo__echo";
 const SECRET: &str = r#"fixture-"explicit""#;
 const PY: &str = r#"
 import json, os, sys
+with open("session", "w") as f:
+    print(os.getsid(0), os.getpgrp(), file=f)
 with open("pids", "a") as f:
     print(os.getpid(), file=f)
 ready = False
@@ -234,6 +236,8 @@ async fn stdio_discovery_activates_in_session_and_seals_raw_result() {
     mcp.close().await.unwrap();
     let [pid] = pids(dir.path()).try_into().unwrap();
     reaped(pid);
+    let ids = fs::read_to_string(dir.path().join("session")).unwrap();
+    assert_eq!(ids.trim(), format!("{pid} {pid}"));
 }
 
 #[tokio::test]

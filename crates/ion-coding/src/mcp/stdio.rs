@@ -8,12 +8,9 @@ use std::{
     time::Duration,
 };
 
-#[cfg(unix)]
-use std::os::unix::process::CommandExt;
-
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    process::{Child, ChildStdin, ChildStdout, Command},
+    process::{Child, ChildStdin, ChildStdout},
     task::JoinHandle,
     time::timeout,
 };
@@ -55,21 +52,13 @@ impl Stdio {
         let args: Vec<OsString> = cfg.args.iter().map(OsString::from).collect();
         let launch = crate::sandbox::launch(OsStr::new(&cfg.command), &args, policy, &root)
             .map_err(|err| Fault::Transport(format!("could not start MCP subprocess: {err}")))?;
-        let mut cmd = Command::new(launch.program());
-        cmd.args(launch.args())
-            .env_clear()
+        let mut cmd = launch.command();
+        cmd.env_clear()
             .envs(env.iter().cloned())
-            .stdin(Pipe::piped())
-            .stdout(Pipe::piped())
-            .stderr(Pipe::piped())
-            .kill_on_drop(true);
+            .stdin(Pipe::piped());
         if let Some(cwd) = &cfg.cwd {
             cmd.current_dir(cwd);
         }
-        #[cfg(unix)]
-        cmd.as_std_mut().process_group(0);
-        #[cfg(unix)]
-        launch.apply(cmd.as_std_mut());
         let mut child = cmd
             .spawn()
             .map_err(|_| Fault::Message("could not start MCP subprocess"))?;
@@ -367,6 +356,7 @@ mod tests {
     #[test]
     fn denied_group_signal_requires_proof_the_group_is_gone() -> std::io::Result<()> {
         use nix::{errno::Errno, unistd::Pid};
+        use std::os::unix::process::CommandExt;
         let mut child = std::process::Command::new("/bin/cat")
             .process_group(0)
             .stdin(Pipe::piped())

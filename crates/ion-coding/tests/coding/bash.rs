@@ -4,6 +4,17 @@ use ion_runtime::ToolOutput;
 use super::*;
 
 #[tokio::test]
+async fn bash_detaches_from_the_controlling_terminal() {
+    let dir = tempdir().unwrap();
+    let command = "exec python3 -c 'import os; assert os.getsid(0) == os.getpid() == os.getpgrp()'";
+    let out = BashTool::default()
+        .execute(json!({"command": command}), ctx(dir.path(), 1024))
+        .await
+        .unwrap();
+    assert!(!out.is_error, "{}", out.model_view);
+}
+
+#[tokio::test]
 async fn bash_times_out_and_cancel_reaps() {
     use nix::{errno::Errno, sys::signal::kill, unistd::Pid};
 

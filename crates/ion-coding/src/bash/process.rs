@@ -2,7 +2,6 @@ use std::{
     ffi::OsStr,
     future::pending,
     io,
-    os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{ExitStatus, Stdio},
     time::Duration,
@@ -11,7 +10,7 @@ use std::{
 use nix::unistd::Pid;
 use tokio::{
     io::AsyncReadExt,
-    process::{Child, Command},
+    process::Child,
     time::{Instant, sleep_until},
 };
 
@@ -248,18 +247,12 @@ fn spawn(command: &str, cwd: &Path, env: &ChildEnv, policy: &Policy) -> Result<C
         // The launch seam may hard-refuse (unsupported or uninitializable
         // sandbox); a shell fallback never downgrades the policy.
         let launch = sandbox::launch(OsStr::new(shell), &[], policy, cwd)?;
-        let mut cmd = Command::new(launch.program());
-        cmd.args(launch.args())
-            .arg("-c")
+        let mut cmd = launch.command();
+        cmd.arg("-c")
             .arg(command)
             .current_dir(cwd)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+            .stdin(Stdio::null());
         env.apply(cmd.as_std_mut());
-        cmd.as_std_mut().process_group(0);
-        launch.apply(cmd.as_std_mut());
         match cmd.spawn() {
             Err(err)
                 if matches!(

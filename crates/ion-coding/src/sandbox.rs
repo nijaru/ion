@@ -35,17 +35,35 @@ impl Launch {
         &self.args
     }
 
-    /// Installs the launch restriction in the child at spawn (unix only;
-    /// a no-op for unsandboxed launches).
-    #[cfg(target_os = "linux")]
-    pub(super) fn apply(&self, cmd: &mut std::process::Command) {
-        if let Some(root) = &self.root {
-            linux::apply(cmd, root);
-        }
-    }
+    pub(super) fn command(&self) -> tokio::process::Command {
+        use std::process::Stdio;
 
-    #[cfg(all(unix, not(target_os = "linux")))]
-    pub(super) fn apply(&self, _cmd: &mut std::process::Command) {}
+        let mut cmd = tokio::process::Command::new(self.program());
+        cmd.args(self.args())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        #[cfg(unix)]
+        detach(cmd.as_std_mut());
+        #[cfg(target_os = "linux")]
+        if let Some(root) = &self.root {
+            linux::apply(cmd.as_std_mut(), root);
+        }
+        cmd
+    }
+}
+
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn detach(cmd: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
+
+    // A separate process group alone still lets /dev/tty reads stop the
+    // worker with SIGTTIN. setsid also makes the child's PID its group ID.
+    // SAFETY: setsid is async-signal-safe; the hook captures no parent state.
+    unsafe {
+        cmd.pre_exec(|| nix::unistd::setsid().map(|_| ()).map_err(Into::into));
+    }
 }
 
 /// Resolves `program` + `args` for launch under `policy`. `cwd` is the
