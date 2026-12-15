@@ -111,10 +111,6 @@ fn call(id: &str, name: &str, args: Value) -> ContentPart {
     }
 }
 
-fn activate() -> ContentPart {
-    call("activate", "mcp_activate", json!({"tools":[ECHO]}))
-}
-
 fn echo(id: &str, text: &str) -> ContentPart {
     call(id, ECHO, json!({"text":text}))
 }
@@ -137,7 +133,7 @@ fn batch(parts: Vec<ContentPart>) -> Response {
 }
 
 fn runtime(tools: Vec<Arc<dyn Tool>>, attempts: Vec<Response>) -> (Runtime, Arc<ScriptedProvider>) {
-    let start = batch(vec![search(), activate()]);
+    let start = batch(vec![search()]);
     let end = Response {
         stop: StopReason::EndTurn,
         ..batch(vec![ContentPart::Text("done".into())])
@@ -181,7 +177,7 @@ async fn stdio_discovery_activates_in_session_and_seals_raw_result() {
         },
         |_: Value, ctx| async move { ctx.invoke_tool(ECHO, json!({"text":"nested"})).await },
     ));
-    let tools = mcp.tools_with_discovery(vec![nested]);
+    let tools = vec![nested, mcp.search_tool()];
     let calls = batch(vec![
         echo("echo", "hello"),
         call("nested", "nested", json!({})),
@@ -198,12 +194,12 @@ async fn stdio_discovery_activates_in_session_and_seals_raw_result() {
             .map(|s| s.name.as_str())
             .collect::<Vec<_>>()
     };
-    assert_eq!(names(0), ["mcp_activate", "mcp_search", "nested"]);
-    assert_eq!(names(1), [ECHO, "mcp_activate", "mcp_search", "nested"]);
+    assert_eq!(names(0), ["mcp_search", "nested"]);
+    assert_eq!(names(1), [ECHO, "mcp_search", "nested"]);
     let entries = session.page(Seq(0), 128).await.unwrap();
     assert!(entries.iter().any(|r| matches!(&r.entry,
         Entry::ToolResult { tool, model_view, status: ToolStatus::Ok, .. } if tool == "mcp_search"
-            && serde_json::from_str::<Value>(model_view).unwrap()["tools"][0]["input_schema"]["type"] == "object")));
+            && serde_json::from_str::<Value>(model_view).unwrap()["tools"][0] == ECHO)));
     assert!(entries.iter().any(|r| matches!(&r.entry,
         Entry::ToolIntent { tool, replay: ReplayPolicy::Unsafe, .. } if tool == ECHO)));
     assert!(entries.iter().any(|r| matches!(
@@ -245,7 +241,7 @@ async fn stdio_crash_does_not_replay_the_in_flight_call() {
     let dir = tempfile::tempdir().unwrap();
     let mcp = stdio(dir.path(), &[]);
     let (rt, _) = runtime(
-        mcp.discovery_tools(),
+        vec![mcp.search_tool()],
         vec![
             batch(vec![echo("crash", "crash")]),
             batch(vec![echo("next", "next")]),
@@ -299,7 +295,10 @@ async fn stdio_credentials_are_passed_only_when_allowed() {
     ] {
         let dir = tempfile::tempdir().unwrap();
         let mcp = stdio(dir.path(), allow);
-        let (rt, _) = runtime(mcp.discovery_tools(), vec![batch(vec![echo("env", "env")])]);
+        let (rt, _) = runtime(
+            vec![mcp.search_tool()],
+            vec![batch(vec![echo("env", "env")])],
+        );
         let session = rt.open_memory().await.unwrap();
         session.prompt("environment").await.unwrap();
         let entries = session.page(Seq(0), 128).await.unwrap();

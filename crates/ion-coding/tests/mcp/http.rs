@@ -167,7 +167,7 @@ async fn http_session_pagination_sse_and_redacted_errors() {
     let mcp = listener_manager(&listener);
     let task = tokio::spawn(http_mock(listener));
     let (rt, _) = runtime(
-        mcp.discovery_tools(),
+        vec![mcp.search_tool()],
         vec![batch(vec![echo("one", "http"), echo("two", "rpc")])],
     );
     let dir = tempfile::tempdir().unwrap();
@@ -263,7 +263,7 @@ async fn http_cancel_notifies_the_request_id_then_deletes_the_session() {
         delete(&listener).await;
     });
     let (rt, _) = runtime(
-        mcp.discovery_tools(),
+        vec![mcp.search_tool()],
         vec![batch(vec![echo("cancel", "pending")])],
     );
     let s = rt.open_memory().await.unwrap();

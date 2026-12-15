@@ -81,7 +81,6 @@ async fn reload_reaps_started_mcp_server_and_replaces_catalog() {
 
 pub(super) async fn activate(sock: &TcpListener) {
     extensions::call(sock, "mcp_search", json!({})).await;
-    extensions::call(sock, "mcp_activate", json!({"tools":[ECHO]})).await;
 }
 
 pub(super) async fn entered(cli: &Cli, name: &str) -> nix::unistd::Pid {

@@ -779,7 +779,7 @@ async fn rejected_model_switch_does_not_cancel_a_live_mcp_call() {
     tty.ready().await;
     tty.send("run fixture\r").await;
     mcp::activate(&sock).await;
-    let req = extensions::call(&sock, "toolbox", json!({"name":mcp::ECHO,"args":{}})).await;
+    let req = extensions::call(&sock, mcp::ECHO, json!({})).await;
     assert_eq!(req["model"], "a");
     let pid = mcp::entered(&cli, "call").await;
     let mut b = route("b", addr);
@@ -947,8 +947,8 @@ async fn enabling_subagents_does_not_reload_routes_from_disk() {
         WAIT,
         extensions::call(
             &active,
-            "toolbox",
-            json!({"name":"subagent","args":{"prompt":"fixture", "model":"local/child"}}),
+            "subagent",
+            json!({"prompt":"fixture", "model":"local/child"}),
         ),
     )
     .await

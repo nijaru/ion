@@ -544,7 +544,6 @@ fn skill_discovery_and_system_prompt_use_progressive_disclosure() {
         "code_exec",
         "compact",
         "mcp_search",
-        "mcp_activate",
     ] {
         assert!(tool_snippet(tool).is_some());
         assert!(!tool_guidelines(tool).is_empty());

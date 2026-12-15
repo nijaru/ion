@@ -43,21 +43,21 @@ async fn search_stops_early_and_refresh_reconciles_the_capped_catalog() {
             .map(|i| format!("mcp__a__tool{i:02}"))
             .collect::<Vec<_>>()
     };
-    let activate = |id, lo, hi| call(id, "mcp_activate", json!({"tools":names(lo, hi)}));
-    let search = |id, refresh| call(id, "mcp_search", json!({"limit":1,"refresh":refresh}));
+    let search = |id, limit| call(id, "mcp_search", json!({"limit":limit}));
     let done = || Response {
         stop: StopReason::EndTurn,
         ..batch(vec![])
     };
     let p = Arc::new(ScriptedProvider::new([
-        batch(vec![
-            search("list", false),
-            activate("first", 0, 32),
-            activate("second", 32, 64),
-            activate("over", 64, 65),
-        ]),
+        batch(vec![search("first", 32)]),
+        batch(vec![search("second", 32)]),
+        batch(vec![search("over", 1)]),
         done(),
-        batch(vec![search("refresh", true), activate("room", 64, 65)]),
+        batch(vec![call(
+            "refresh",
+            "mcp_search",
+            json!({"limit":1,"refresh":true}),
+        )]),
         done(),
     ]));
     let model = ModelRef {
@@ -65,7 +65,7 @@ async fn search_stops_early_and_refresh_reconciles_the_capped_catalog() {
         model: ModelId("test".into()),
     };
     let rt = Runtime::builder(p.clone(), model)
-        .tools(mcp.discovery_tools())
+        .tools(vec![mcp.search_tool()])
         .build()
         .unwrap();
     let s = rt.open_memory().await.unwrap();
@@ -81,17 +81,18 @@ async fn search_stops_early_and_refresh_reconciles_the_capped_catalog() {
             .map(|t| t.name.clone())
             .collect::<Vec<_>>()
     };
-    assert_eq!(active(1), names(0, 64));
+    assert_eq!(active(1), names(0, 32));
+    assert_eq!(active(2), names(0, 64));
     let page = s.page(Seq(0), 128).await.unwrap();
     assert!(page.iter().any(|r| matches!(&r.entry, Entry::ToolResult {
         tool, model_view, status: ToolStatus::Error, ..
-    } if tool == "mcp_activate" && model_view.contains("64 active tools"))));
+    } if tool == "mcp_search" && model_view.contains("64 active tools"))));
 
     s.prompt("refresh").await.unwrap();
     assert_eq!(fs::read_to_string(dir.path().join("a")).unwrap(), "2");
     assert_eq!(fs::read_to_string(dir.path().join("b")).unwrap(), "1");
     let reqs = p.requests();
-    let tools = reqs[3]
+    let tools = reqs[5]
         .tools
         .iter()
         .filter(|t| t.name.starts_with("mcp__"))
@@ -117,15 +118,6 @@ async fn restores_recorded_names_and_checks_remote_configuration_identity() {
         "read".into(),
     ];
     let a = stdio(dir.path(), &[]);
-    let ids: Vec<_> = a
-        .discovery_tools()
-        .iter()
-        .map(|tool| tool.execution_identity())
-        .collect();
-    assert_eq!(
-        ids,
-        ["ion-coding:mcp_search:v1", "ion-coding:mcp_activate:v1"]
-    );
     let restored = a.restore(names.to_vec(), Default::default()).await.unwrap();
     let other = ion_runtime::Policy {
         permissions: ion_runtime::HostPermissions::Seatbelt,
@@ -138,12 +130,11 @@ async fn restores_recorded_names_and_checks_remote_configuration_identity() {
     ));
     assert!(restricted.supports_policy(&other));
     assert!(!restricted.supports_policy(&Default::default()));
-    for tool in restricted.discovery_tools() {
-        assert!(tool.supports_policy(&other));
-        assert!(!tool.supports_policy(&Default::default()));
-    }
+    let search = restricted.search_tool();
+    assert!(search.supports_policy(&other));
+    assert!(!search.supports_policy(&Default::default()));
     assert!(!a.supports_policy(&other));
-    for tool in a.discovery_tools().iter().chain(&restored) {
+    for tool in [a.search_tool()].iter().chain(&restored) {
         assert!(tool.supports_policy(&Default::default()));
         assert!(!tool.supports_policy(&other));
     }

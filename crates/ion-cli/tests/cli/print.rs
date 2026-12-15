@@ -371,15 +371,7 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
     for (extra, names) in [
         (
             &[][..],
-            &[
-                "bash",
-                "code_exec",
-                "compact",
-                "edit",
-                "read",
-                "toolbox",
-                "write",
-            ][..],
+            &["bash", "code_exec", "compact", "edit", "read", "write"][..],
         ),
         (
             &["--read-only"][..],
@@ -420,7 +412,7 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
         (&["--no-tools"], &[]),
         (
             &["--no-compaction"],
-            &["bash", "code_exec", "edit", "read", "toolbox", "write"],
+            &["bash", "code_exec", "edit", "read", "write"],
         ),
         (
             &["--tools", "-compact"],
@@ -473,10 +465,7 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
         assert!(system.contains("expert coding assistant"));
         assert!(system.contains("<model>"));
         assert!(system.contains(req["model"].as_str().unwrap()));
-        for name in names
-            .iter()
-            .filter(|&&name| !matches!(name, "subagent" | "toolbox"))
-        {
+        for name in names.iter().filter(|&&name| name != "subagent") {
             assert!(system.contains(&format!("- {name}:")));
         }
         assert!(!system.contains("- subagent:"));
@@ -500,7 +489,7 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
                 "compact",
                 "edit",
                 "read",
-                "toolbox",
+                "subagent",
                 "write",
             ][..],
         ),

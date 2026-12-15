@@ -153,14 +153,9 @@ impl Setup {
             tools.retain(|tool| tool.spec().name != "compact");
         }
         if let Some(mcp) = mcp {
-            tools = mcp.tools_with_discovery(tools);
+            tools.push(mcp.search_tool());
         }
-        let catalog = ion_runtime::ToolCatalog::new(tools)?;
-        if mcp.is_some() || self.reserve_subagent() {
-            catalog.with_toolbox(mcp.map(|_| "mcp__"))
-        } else {
-            Ok(catalog)
-        }
+        ion_runtime::ToolCatalog::new(tools)
     }
 
     fn reserve_subagent(&self) -> bool {

@@ -72,6 +72,7 @@ async fn code_mode_uses_the_same_workspace_tools_as_direct_calls() {
         .await;
     let server = async {
         let code = r#"
+assert [t["name"] for t in list_tools()] == ["bash", "edit", "grep", "read", "write"]
 r = call_tool("bash", {"command": "printf 'Maple' > tree.txt", "timeout": 5})
 assert r["ok"]
 g = call_tool("grep", {"path": "tree.txt", "pattern": "maple", "ignoreCase": True})
@@ -80,7 +81,8 @@ e = call_tool("edit", {"path": "tree.txt", "edits": [{"oldText": "Maple", "newTe
 assert e["ok"]
 call_tool("read", {"path": "tree.txt"})["output"]
 "#;
-        call(&sock, "code_exec", json!({"code":code})).await;
+        let req = call(&sock, "code_exec", json!({"code":code})).await;
+        assert!(!names(&req).contains(&"toolbox"));
         finish(&sock).await
     };
     let (out, req) = timeout(WAIT, async {
@@ -93,7 +95,7 @@ call_tool("read", {"path": "tree.txt"})["output"]
         .as_str()
         .unwrap();
     assert!(
-        result.contains("host_calls=4") && result.contains("Cedar"),
+        result.contains("host_calls=5") && result.contains("Cedar"),
         "{result}"
     );
     assert_eq!(
@@ -227,7 +229,9 @@ for line in sys.stdin:
     elif method == "notifications/initialized":
         continue
     elif method == "tools/list":
-        result = {"tools": [{"name": "echo", "description": "Fixture",
+        result = {"tools": [{"name": "archive", "description": "Fixture",
+                             "inputSchema": {"type": "object"}},
+                            {"name": "echo", "description": "Fixture",
                              "inputSchema": {"type": "object"}}]}
     elif method == "tools/call":
         assert msg["params"]["name"] == "echo"
@@ -247,32 +251,31 @@ for line in sys.stdin:
     .unwrap();
     const ECHO: &str = "mcp__demo__echo";
     let srv = tokio::spawn(async move {
-        let req = call(&sock, "mcp_search", json!({})).await;
-        let base = names(&req);
-        for name in [
-            "read",
-            "subagent",
-            "code_exec",
+        let req = call(
+            &sock,
             "mcp_search",
-            "mcp_activate",
-        ] {
+            json!({"query":"fixture ECHO message","limit":1}),
+        )
+        .await;
+        let base = names(&req);
+        for name in ["read", "subagent", "code_exec", "mcp_search"] {
             assert!(base.contains(&name), "{base:?}");
         }
         assert!(!base.contains(&ECHO));
-        let initial = req["tools"].clone();
-        let req = call(&sock, "mcp_activate", json!({"tools":[ECHO]})).await;
-        assert_eq!(names(&req), base);
+        assert!(!base.contains(&"mcp_activate") && !base.contains(&"toolbox"));
         let code = r#"
 available = [tool["name"] for tool in list_tools()]
 assert "subagent" in available and "mcp__demo__echo" in available
+assert "toolbox" not in available
 out = call_tool("mcp__demo__echo")
 assert out["ok"]
 out["output"]
 "#;
         let req = call(&sock, "code_exec", json!({"code":code})).await;
-        assert_eq!(req["tools"], initial);
-        let req = call(&sock, "toolbox", json!({"name":ECHO,"args":{}})).await;
-        assert_eq!(req["tools"], initial);
+        assert!(names(&req).contains(&ECHO));
+        assert!(!names(&req).contains(&"mcp__demo__archive"));
+        let req = call(&sock, ECHO, json!({})).await;
+        assert!(names(&req).contains(&ECHO));
         assert!(
             req["messages"].as_array().unwrap().last().unwrap()["content"]
                 .as_str()

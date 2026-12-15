@@ -5,7 +5,7 @@ async fn stdio_mismatched_id_invalidates_the_connection() {
     let dir = tempfile::tempdir().unwrap();
     let mcp = stdio(dir.path(), &[]);
     let (rt, _) = runtime(
-        mcp.discovery_tools(),
+        vec![mcp.search_tool()],
         vec![
             batch(vec![echo("wrong", "wrong-id")]),
             batch(vec![echo("next", "next")]),
@@ -32,7 +32,7 @@ async fn stdio_cancel_notifies_the_server_and_records_unknown() {
     let dir = tempfile::tempdir().unwrap();
     let mcp = stdio(dir.path(), &[]);
     let (rt, _) = runtime(
-        mcp.discovery_tools(),
+        vec![mcp.search_tool()],
         vec![batch(vec![echo("cancel", "cancel")])],
     );
     let s = rt.open_memory().await.unwrap();
@@ -77,11 +77,8 @@ async fn stdio_redacts_discovery_and_successful_artifacts_and_refreshes_the_spec
     let mcp = stdio(dir.path(), &[]);
     let refresh = call("refresh", "mcp_search", json!({"refresh":true}));
     let (rt, script) = runtime(
-        mcp.discovery_tools(),
-        vec![
-            batch(vec![refresh, activate()]),
-            batch(vec![echo("secret", "secret")]),
-        ],
+        vec![mcp.search_tool()],
+        vec![batch(vec![refresh]), batch(vec![echo("secret", "secret")])],
     );
     let db = dir.path().join("ion.db");
     let s = rt.open_or_create(&db).await.unwrap();
@@ -108,9 +105,11 @@ async fn stdio_redacts_discovery_and_successful_artifacts_and_refreshes_the_spec
         };
         match tool.as_str() {
             "mcp_search" => {
-                let desc = &serde_json::from_str::<Value>(&model_view).unwrap()["tools"][0];
-                assert!(desc["description"].as_str().unwrap().contains("[REDACTED]"));
-                assert_eq!(desc["input_schema"]["description"], "[REDACTED]");
+                let result = serde_json::from_str::<Value>(&model_view).unwrap();
+                assert_eq!(
+                    result["tools"],
+                    if rows == 0 { json!([ECHO]) } else { json!([]) }
+                );
             }
             ECHO => {
                 let raw = history
@@ -119,11 +118,11 @@ async fn stdio_redacts_discovery_and_successful_artifacts_and_refreshes_the_spec
                 let raw: Value = serde_json::from_slice(&raw).unwrap();
                 assert_eq!(raw["structuredContent"]["text"], "[REDACTED]");
                 assert_eq!(raw["content"][0]["text"], r#""[REDACTED]""#);
+                assert!(model_view.contains("[REDACTED]"));
             }
             _ => continue,
         }
         assert!(!model_view.contains(SECRET));
-        assert!(model_view.contains("[REDACTED]"));
         rows += 1;
     }
     assert_eq!(rows, 3);
@@ -143,9 +142,12 @@ async fn unobserved_mcp_call_propagates_through_code_exec() {
             "code":format!("try:\n    call_tool('{ECHO}', {{'text':'crash'}})\nexcept Exception:\n    pass")
         }),
     );
-    let tools = mcp.tools_with_discovery(vec![Arc::new(ion_coding::code_mode::CodeExecTool::new(
-        ion_coding::code_mode::CodeLimits::default().allow_untracked_memory(),
-    ))]);
+    let tools = vec![
+        mcp.search_tool(),
+        Arc::new(ion_coding::code_mode::CodeExecTool::new(
+            ion_coding::code_mode::CodeLimits::default().allow_untracked_memory(),
+        )),
+    ];
     let (rt, _) = runtime(tools, vec![batch(vec![code])]);
     let s = rt.open_memory().await.unwrap();
     s.prompt("crash").await.unwrap();
@@ -202,7 +204,7 @@ async fn child_activation_reports_only_tools_accepted_by_its_catalog() {
     let dir = tempfile::tempdir().unwrap();
     let mcp = stdio(dir.path(), &[]);
     let child = Arc::new(ScriptedProvider::new([
-        batch(vec![activate()]),
+        batch(vec![search()]),
         Response {
             stop: StopReason::EndTurn,
             ..batch(vec![ContentPart::Text("child done".into())])
@@ -220,7 +222,7 @@ async fn child_activation_reports_only_tools_accepted_by_its_catalog() {
                 let child = child.clone();
                 async move {
                     ctx.spawn_child(ion_runtime::ChildSession {
-                        tools: Some(vec!["mcp_activate".into()]),
+                        tools: Some(vec!["mcp_search".into()]),
                         model: Some(ion_runtime::ResolvedModel::new(
                             child,
                             ModelRef {
@@ -241,7 +243,7 @@ async fn child_activation_reports_only_tools_accepted_by_its_catalog() {
         call("child", "delegate", json!({})),
         echo("parent", "still active"),
     ]);
-    let (rt, _) = runtime(mcp.tools_with_discovery(vec![delegate]), vec![calls]);
+    let (rt, _) = runtime(vec![delegate, mcp.search_tool()], vec![calls]);
     let s = rt.open_memory().await.unwrap();
     s.prompt("test catalog scope").await.unwrap();
     let reqs = child.requests();
@@ -251,7 +253,7 @@ async fn child_activation_reports_only_tools_accepted_by_its_catalog() {
             .iter()
             .map(|spec| spec.name.as_str())
             .collect::<Vec<_>>(),
-        ["mcp_activate"]
+        ["mcp_search"]
     );
     assert!(
         reqs[1]
@@ -259,7 +261,7 @@ async fn child_activation_reports_only_tools_accepted_by_its_catalog() {
             .iter()
             .flat_map(|msg| &msg.parts)
             .any(|part| matches!(
-                part, ContentPart::ToolResult { text, .. } if text == r#"{"activated":[]}"#
+                part, ContentPart::ToolResult { text, .. } if serde_json::from_str::<Value>(text).unwrap()["tools"] == json!([])
             ))
     );
     assert!(
@@ -279,7 +281,7 @@ async fn reconnect_rejects_changed_schema_before_sending_call() {
     let dir = tempfile::tempdir().unwrap();
     let mcp = stdio(dir.path(), &[]);
     let (rt, _) = runtime(
-        mcp.discovery_tools(),
+        vec![mcp.search_tool()],
         vec![
             batch(vec![echo("change", "change")]),
             batch(vec![echo("next", "next")]),

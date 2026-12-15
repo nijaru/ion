@@ -247,8 +247,8 @@ except Exception:
 async fn catalog_staging_cannot_expand_child_authority() {
     let dir = tempdir().unwrap();
     let p = Arc::new(ScriptedProvider::new([
-        delegate(json!({"prompt":"inspect", "read_only":true})),
-        calls(vec![call("s", "mcp_search", json!({}))]),
+        delegate(json!({"prompt":"inspect", "tools":["stage"]})),
+        calls(vec![call("s", "stage", json!({}))]),
         calls(vec![call(
             "w",
             "write",
@@ -257,14 +257,14 @@ async fn catalog_staging_cannot_expand_child_authority() {
         say("inspected"),
         say("parent finished"),
     ]));
-    let search = probe("mcp_search", |_, ctx| async move {
+    let stage = probe("stage", |_, ctx| async move {
         ctx.catalog()
             .unwrap()
             .stage(ToolCatalog::new([Arc::new(WriteTool::default()) as Arc<dyn Tool>]).unwrap())?;
         Ok(ToolOutput::default())
     });
     let mut ts = tools();
-    ts.extend([search, Arc::new(SubagentTool::new()) as Arc<dyn Tool>]);
+    ts.extend([stage, Arc::new(SubagentTool::new()) as Arc<dyn Tool>]);
     let s = rt(p.clone())
         .cwd(dir.path())
         .tools(ts)
@@ -275,7 +275,7 @@ async fn catalog_staging_cannot_expand_child_authority() {
         .unwrap();
     s.prompt("parent").await.unwrap();
     let reqs = p.requests();
-    assert!(reqs[1].tools.iter().any(|t| t.name == "mcp_search"));
+    assert!(reqs[1].tools.iter().any(|t| t.name == "stage"));
     assert!(reqs[2].tools.is_empty());
     assert!(
         text_parts(&reqs[3], Role::Tool)

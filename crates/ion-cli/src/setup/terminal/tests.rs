@@ -199,7 +199,7 @@ async fn reload_without_credentials_preserves_the_unavailable_binding() {
                 .iter_specs()
                 .map(|s| s.name)
                 .collect::<Vec<_>>(),
-            ["grep", "toolbox"]
+            ["grep"]
         );
         session.close().await.unwrap();
     }

@@ -145,7 +145,7 @@ impl McpManager {
             if !matches {
                 state.conn = Some(client);
                 return Err(ToolError::InvalidArgs(
-                    "MCP tool changed after reconnect; refresh and activate it again".into(),
+                    "MCP tool changed after reconnect; use mcp_search with refresh: true".into(),
                 ));
             }
         }
@@ -178,25 +178,6 @@ impl McpManager {
         };
         state.conn = Some(client);
         res
-    }
-
-    pub(super) async fn descriptor(
-        &self,
-        name: &str,
-        gate: &Gate<'_>,
-    ) -> Result<Arc<Descriptor>, ToolError> {
-        for (server, remote) in self.servers.iter() {
-            if !belongs_to(name, server) {
-                continue;
-            }
-            let state = gate.wait(remote.state.lock()).await?;
-            if let Some(tool) = state.tools.as_ref().and_then(|tools| tools.get(name)) {
-                return Ok(tool.clone());
-            }
-        }
-        Err(ToolError::InvalidArgs(
-            "unknown MCP tool; use mcp_search first".into(),
-        ))
     }
 }
 

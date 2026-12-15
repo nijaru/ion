@@ -60,7 +60,6 @@ impl SubagentTool {
                 crate::READ_ONLY
                     .iter()
                     .copied()
-                    .chain(["mcp_search"])
                     .filter(|name| {
                         active.get(name).is_some()
                             && a.tools

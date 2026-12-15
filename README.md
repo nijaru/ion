@@ -224,13 +224,19 @@ current session and save the choice in `default_tools`. An explicit allowlist,
 `--read-only`, or `--no-tools` locks both controls. A signed change or exclusion
 locks only the named tool. Use `/reload` to apply external edits to the preset.
 
-A turn paused by an older build may require `--tools -code_exec` or `--tools +subagent,-code_exec,-compact` to restore its original tool permissions.
+Enabled built-ins are called directly, including `subagent`. Ion uses native
+tool controls where supported. On other routes, changing the tool list can
+invalidate the provider's prompt cache.
 
-By default, Ion uses native tool controls where supported. The model can list,
-inspect, and run other enabled tools through `toolbox`. On OpenAI Responses and
-Gemini, activated MCP tools use `toolbox` even when subagents use native controls.
-File and shell tools stay direct. Explicit `--tools` and `--exclude-tools` selections
-keep built-ins direct.
+With MCP servers configured, `mcp_search` loads matching tools for the next
+model request. The model can then call them by name, directly or from
+`code_exec`. Search loads up to five new matches by default, subject to a byte
+budget and a session limit of 64 MCP tools. Use `refresh: true` to update
+existing definitions. Searching doesn't run a matching tool.
+
+If recovery refuses a paused turn because the tool set changed, use the
+original build and launch options. Don't repeat an operation whose outcome
+is unknown.
 
 ### Instructions and skills
 

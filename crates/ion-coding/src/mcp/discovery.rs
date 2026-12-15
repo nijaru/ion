@@ -1,13 +1,11 @@
-use std::{collections::BTreeSet, sync::Arc};
+use std::sync::Arc;
 
-use ion_runtime::{
-    Policy, ReplayPolicy, Tool, ToolContext, ToolError, ToolFuture, ToolOutput, fn_tool,
-};
+use ion_runtime::{Policy, Tool, ToolContext, ToolError, ToolFuture, ToolOutput, fn_tool};
 use ion_wire::ToolSpec;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{McpManager, client::Gate, clip, manager::Descriptor};
+use super::{McpManager, client::Gate, manager::Descriptor};
 use crate::spec;
 
 const SEARCH_BYTES: usize = 24 * 1024;
@@ -27,7 +25,7 @@ struct Search {
 
 #[derive(Serialize, Default)]
 struct Matches {
-    tools: Vec<Arc<Descriptor>>,
+    tools: Vec<String>,
     errors: Vec<SearchError>,
     truncated: bool,
 }
@@ -38,12 +36,6 @@ struct SearchError {
     error: String,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Activate {
-    tools: Vec<String>,
-}
-
 struct RemoteTool {
     mcp: McpManager,
     identity: String,
@@ -51,46 +43,28 @@ struct RemoteTool {
 }
 
 impl McpManager {
-    pub fn discovery_tools(self: &Arc<Self>) -> Vec<Arc<dyn Tool>> {
+    pub fn search_tool(self: &Arc<Self>) -> Arc<dyn Tool> {
         let mcp = self.clone();
         let search = fn_tool(
-            spec("mcp_search", "Find MCP tools and their input schemas. Activate a returned name with mcp_activate.", json!({
-                "query":{"type":"string","maxLength":1024},
-                "server":{"type":"string","maxLength":48},
-                "limit":{"type":"integer","minimum":0},
-                "refresh":{"type":"boolean"}
-            }), &[]),
+            spec(
+                "mcp_search",
+                "Find and load relevant MCP tools by keywords in names and descriptions. Call them by name starting with the next model request, not in the same batch or script. Set refresh to update existing definitions.",
+                json!({
+                    "query":{"type":"string","maxLength":1024},
+                    "server":{"type":"string","maxLength":48},
+                    "limit":{"type":"integer","minimum":1,"maximum":MAX_RESULTS,"default":5},
+                    "refresh":{"type":"boolean"}
+                }),
+                &[],
+            ),
             move |args: Search, ctx| {
                 let mcp = mcp.clone();
                 async move { mcp.search(args, ctx).await }
             },
-        ).with_execution_policy(self.policy.clone()).with_replay(ReplayPolicy::Idempotent).with_execution_identity("ion-coding:mcp_search:v1");
-        let mcp = self.clone();
-        let activate = fn_tool(
-            spec(
-                "mcp_activate",
-                "Make discovered MCP tools callable on the next model attempt (directly or via toolbox).",
-                json!({
-                    "tools":{"type":"array","items":{"type":"string","maxLength":64},"maxItems":32}
-                }),
-                &["tools"],
-            ),
-            move |args: Activate, ctx| {
-                let mcp = mcp.clone();
-                async move { mcp.activate(args, ctx).await }
-            },
         )
         .with_execution_policy(self.policy.clone())
-        .with_execution_identity("ion-coding:mcp_activate:v1");
-        vec![Arc::new(search), Arc::new(activate)]
-    }
-
-    pub fn tools_with_discovery(
-        self: &Arc<Self>,
-        mut base: Vec<Arc<dyn Tool>>,
-    ) -> Vec<Arc<dyn Tool>> {
-        base.extend(self.discovery_tools());
-        base
+        .with_execution_identity("ion-coding:mcp_search:v2");
+        Arc::new(search)
     }
 
     async fn search(
@@ -112,10 +86,28 @@ impl McpManager {
                 "MCP search query exceeds the byte limit".into(),
             ));
         }
-        let query = args.query.unwrap_or_default().to_lowercase();
-        let limit = args.limit.unwrap_or(10).min(MAX_RESULTS);
+        let query = args.query.unwrap_or_default().trim().to_lowercase();
+        let mut terms: Vec<_> = query
+            .split_whitespace()
+            .map(|s| s.trim_matches(|c: char| !c.is_alphanumeric()))
+            .filter(|s| {
+                !matches!(
+                    *s,
+                    "" | "a" | "an" | "and" | "for" | "in" | "of" | "or" | "the" | "to" | "with"
+                )
+            })
+            .collect();
+        terms.sort_unstable();
+        terms.dedup();
+        let limit = args.limit.unwrap_or(5).clamp(1, MAX_RESULTS);
+        let (Some(handle), Some(active)) = (ctx.catalog(), ctx.active_tools()) else {
+            return Err(ToolError::InvalidArgs(
+                "MCP search requires a session tool context".into(),
+            ));
+        };
         let cap = ctx.byte_budget.min(SEARCH_BYTES);
         let mut out = Matches::default();
+        let mut ranked = Vec::new();
         let mut used = ion_wire::json_len(&out).map_err(output_err)? + 1;
         let mut failed = false;
         let mut listed = false;
@@ -123,7 +115,7 @@ impl McpManager {
             if args.server.as_ref().is_some_and(|s| s != name) {
                 continue;
             }
-            if out.tools.len() == limit && !args.refresh {
+            if query.is_empty() && ranked.len() >= limit && !args.refresh {
                 out.truncated = true;
                 break;
             }
@@ -143,21 +135,39 @@ impl McpManager {
                     continue;
                 }
             };
-            if let Some(handle) = ctx.catalog() {
-                handle
-                    .reconcile(&format!("{REMOTE_PREFIX}{name}:"), |name| {
-                        tools.get(name).map(|tool| self.registration(tool.clone()))
-                    })
-                    .map_err(catalog_err)?;
-            }
-            for tool in tools.values().filter(|t| t.matches(&query)) {
-                if out.tools.len() == limit {
-                    out.truncated = true;
-                    break;
+            handle
+                .reconcile(&format!("{REMOTE_PREFIX}{name}:"), |name| {
+                    tools.get(name).map(|tool| self.registration(tool.clone()))
+                })
+                .map_err(catalog_err)?;
+            for tool in tools
+                .values()
+                .filter(|t| active.spec(&t.ion_name).is_none())
+            {
+                let score = tool.score(&query, &terms);
+                if query.is_empty() || score != 0 {
+                    ranked.push((std::cmp::Reverse(score), tool.clone()));
                 }
-                out.truncated |= !push(&mut out.tools, tool.clone(), &mut used, cap)?;
             }
         }
+        gate.check()?;
+        ranked.sort_by_key(|(score, _)| *score);
+        let mut matches = Vec::new();
+        for (_, tool) in ranked {
+            if matches.len() == limit {
+                out.truncated = true;
+                break;
+            }
+            // Bound the schemas added to the next request, not just the returned names.
+            out.truncated |= !push(&mut matches, tool, &mut used, cap)?;
+        }
+        let tools = matches
+            .into_iter()
+            .map(|tool| self.registration(tool))
+            .collect();
+        out.tools = handle
+            .extend_bounded(tools, REMOTE_PREFIX, MAX_ACTIVE)
+            .map_err(catalog_err)?;
         let model_view = serde_json::to_string(&out).map_err(output_err)?;
         Ok(ToolOutput {
             truncated: out.truncated || model_view.len() > cap,
@@ -167,36 +177,6 @@ impl McpManager {
                 String::new()
             },
             is_error: failed && !listed,
-            ..ToolOutput::default()
-        })
-    }
-    async fn activate(
-        self: &Arc<Self>,
-        args: Activate,
-        ctx: ToolContext,
-    ) -> Result<ToolOutput, ToolError> {
-        let handle = ctx.catalog().ok_or_else(|| {
-            ToolError::InvalidArgs("MCP activation requires a session tool context".into())
-        })?;
-        if args.tools.len() > MAX_RESULTS || args.tools.iter().any(|s| s.len() > 64) {
-            return Err(ToolError::InvalidArgs(
-                "MCP activation exceeds the tool limit".into(),
-            ));
-        }
-        let gate = Gate::new(&ctx.cancel, &self.closed);
-        gate.check()?;
-        let mut tools = Vec::new();
-        for name in args.tools.into_iter().collect::<BTreeSet<_>>() {
-            let tool = self.descriptor(&name, &gate).await?;
-            tools.push(self.registration(tool));
-        }
-        gate.check()?;
-        let accepted = handle
-            .extend_bounded(tools, REMOTE_PREFIX, MAX_ACTIVE)
-            .map_err(catalog_err)?;
-        let msg = serde_json::to_string(&json!({"activated": accepted})).map_err(output_err)?;
-        Ok(ToolOutput {
-            model_view: clip(&msg, ctx.byte_budget).into(),
             ..ToolOutput::default()
         })
     }
@@ -238,11 +218,22 @@ impl Tool for RemoteTool {
 }
 
 impl Descriptor {
-    fn matches(&self, query: &str) -> bool {
-        query.is_empty()
-            || [&self.server, &self.ion_name, &self.name, &self.description]
-                .iter()
-                .any(|s| s.to_lowercase().contains(query))
+    fn score(&self, query: &str, terms: &[&str]) -> usize {
+        if query.is_empty() {
+            return 0;
+        }
+        let name = self.ion_name.to_lowercase();
+        let remote = self.name.to_lowercase();
+        if query == name || query == remote {
+            return usize::MAX;
+        }
+        let description = self.description.to_lowercase();
+        terms
+            .iter()
+            .filter(|&&word| {
+                name.contains(word) || remote.contains(word) || description.contains(word)
+            })
+            .count()
     }
 }
 

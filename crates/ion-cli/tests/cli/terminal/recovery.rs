@@ -127,8 +127,7 @@ async fn pause(cli: &Cli, sock: &TcpListener) -> PathBuf {
         .unwrap();
     timeout(WAIT, mcp::activate(sock)).await.unwrap();
     let (pending, req) = request(sock).await;
-    assert!(!req["tools"].to_string().contains(mcp::ECHO));
-    assert!(req["tools"].to_string().contains("toolbox"));
+    assert!(req["tools"].to_string().contains(mcp::ECHO));
     child.kill().await.unwrap();
     drop(pending);
     path
@@ -168,9 +167,8 @@ async fn paused_mcp_catalog_is_restored_only_on_explicit_recovery() {
     fs::write(&schema, mcp::SCHEMA).unwrap();
     let args = ["--session", file, "--recover-turn", "-p"];
     let (out, ()) = tokio::join!(cli.run(&args), async {
-        let req = extensions::call(&sock, "toolbox", json!({"name":mcp::ECHO,"args":{}})).await;
-        assert!(!req["tools"].to_string().contains(mcp::ECHO));
-        assert!(req["tools"].to_string().contains("toolbox"));
+        let req = extensions::call(&sock, mcp::ECHO, json!({})).await;
+        assert!(req["tools"].to_string().contains(mcp::ECHO));
         let (mut conn, next) = request(&sock).await;
         assert_eq!(next["tools"], req["tools"]);
         assert!(next["messages"].to_string().contains("MCP call completed"));

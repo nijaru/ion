@@ -316,11 +316,8 @@ async fn headless_sse_executes_coding_tools_and_inspects_saved_results() {
         assert!(!system.contains("shadowed"));
         assert_eq!(first["messages"][1]["content"], "fix");
         let tools = first["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), if json { 6 } else { 7 });
-        assert_eq!(
-            tools.iter().any(|v| v["function"]["name"] == "toolbox"),
-            !json
-        );
+        assert_eq!(tools.len(), 6);
+        assert!(!tools.iter().any(|v| v["function"]["name"] == "toolbox"));
         assert_eq!(first["tools"], second["tools"]);
         let code = tools
             .iter()

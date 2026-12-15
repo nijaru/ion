@@ -206,8 +206,7 @@ pub fn tool_snippet(name: &str) -> Option<&'static str> {
         "ls" => "List directory contents.",
         "code_exec" => "Use Python to call tools, filter their output and return a compact result.",
         "compact" => "Compact older conversation context.",
-        "mcp_search" => "Discover MCP tools.",
-        "mcp_activate" => "Activate discovered MCP tools.",
+        "mcp_search" => "Find and load MCP tools for the next request.",
         _ => return None,
     })
 }
@@ -224,13 +223,13 @@ pub fn tool_guidelines(name: &str) -> &'static [&'static str] {
         "find" => &["Use find to locate files by name or path pattern."],
         "ls" => &["Use ls to inspect a single directory."],
         "code_exec" => &[
-            "In code_exec, print(list_tools()), api(name) and call_tool(name, args) work without imports. Check ok and return only what you need.",
+            "Prefer a direct tool call for a single operation. In code_exec, print(list_tools()), api(name) and call_tool(name, args) work without imports.",
+            "call_tool executes the real tool. Check ok, don't repeat successful calls, and return only what you need.",
         ],
         "compact" => &[
             "Call compact directly when older context can be summarized. Preserve the goal, constraints, decisions, and unfinished work.",
         ],
-        "mcp_search" => &["Search for MCP tools by the capability needed."],
-        "mcp_activate" => &["Activate only MCP tools relevant to the task."],
+        "mcp_search" => &["Search for the capability needed, then call the loaded tool by name."],
         _ => &[],
     }
 }
