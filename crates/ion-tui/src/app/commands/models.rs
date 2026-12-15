@@ -23,7 +23,7 @@ impl TuiApp {
     pub(in crate::app) fn models_request(&self) -> Option<u64> {
         self.menu
             .as_ref()
-            .filter(|menu| menu.kind == MenuKind::Model && menu.loading)
+            .filter(|menu| matches!(menu.kind, MenuKind::Model | MenuKind::Scoped) && menu.loading)
             .map(|menu| menu.token)
     }
 
@@ -33,7 +33,18 @@ impl TuiApp {
         host: &impl crate::TuiHost,
         refresh: Option<Result<(), String>>,
     ) {
-        self.model_rows(host, token, self.model_routes(host), refresh);
+        if self.models_request() != Some(token) {
+            return;
+        }
+        if let Some(menu) = self.menu.as_mut().filter(|m| m.kind == MenuKind::Scoped) {
+            // The editor opens with a cached draft; discovery must not re-read its saved baseline.
+            if let Some(result) = refresh {
+                menu.refresh_scope(host, result);
+                self.scheduler.immediate();
+            }
+        } else {
+            self.model_rows(host, token, self.model_routes(host), refresh);
+        }
     }
 
     pub(in crate::app) fn model_routes(

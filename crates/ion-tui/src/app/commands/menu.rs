@@ -19,7 +19,7 @@ impl Menu {
         let Some(scope) = &self.scope else {
             return title;
         };
-        scope.heading(title, width)
+        scope.heading(title, width, self.loading)
     }
 
     pub fn title(&self) -> String {
@@ -99,7 +99,7 @@ impl Menu {
 
     pub fn empty_text(&self) -> &'static str {
         if self.loading {
-            if self.kind == MenuKind::Model {
+            if matches!(self.kind, MenuKind::Model | MenuKind::Scoped) {
                 "Discovering models…"
             } else if self.kind == MenuKind::Tree {
                 "Loading session tree…"
@@ -112,6 +112,8 @@ impl Menu {
             "No matches in selection · Tab for all"
         } else if self.kind == MenuKind::Model && self.query.trim().is_empty() {
             "No models configured · Ctrl+L providers"
+        } else if self.kind == MenuKind::Scoped && self.all_rows.is_empty() {
+            "No models configured · Use /providers"
         } else if self.named_only && self.query.trim().is_empty() {
             "No named sessions · Ctrl+N to show all"
         } else if self.kind == MenuKind::Sessions && self.all_rows.is_empty() {

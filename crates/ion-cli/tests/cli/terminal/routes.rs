@@ -592,6 +592,78 @@ async fn picker_reports_broken_config_and_reopens_after_repair() {
 }
 
 #[tokio::test]
+async fn selected_models_refresh_preserves_edits_and_a_cleared_list() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let routes = ["alpha", "beta"]
+        .into_iter()
+        .map(|id| Route {
+            api_key_env: Some("ION_TEST_LIST_KEY".into()),
+            ..route(id, sock.local_addr().unwrap())
+        })
+        .collect();
+    let home = save(&cli, routes);
+    let mut tty = Pty::open(
+        cli.cmd(["--no-session"])
+            .env("ION_TEST_LIST_KEY", "fixture-key"),
+    );
+    tty.ready().await;
+    for (open, edit, count, discovered) in [
+        ("/selected-models\r", "beta\r", "1 enabled", "new-one"),
+        ("/settings\rmodels\r", "\x18", "0 enabled", "new-two"),
+    ] {
+        tty.send(open).await;
+        tty.until_visible("Selected models (loading)").await;
+        let mut conn = models_request(&sock).await;
+        tty.send(edit).await;
+        tty.until_visible(count).await;
+        tty.send("\x15new-").await;
+        let body = json!({"data":[{"id":discovered}]}).to_string();
+        conn.write_all(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+        tty.until_visible(discovered).await;
+        tty.send("\r\x13").await;
+        tty.until_visible("saved to config.json").await;
+        tty.send("\x1b[27u").await;
+        if discovered == "new-one" {
+            assert_eq!(
+                home.load().unwrap().enabled_models,
+                ["local/alpha", "local/new-one"]
+            );
+        } else {
+            tty.until_visible("Settings (1/1)").await;
+            assert_eq!(home.load().unwrap().enabled_models, ["local/new-two"]);
+        }
+    }
+    tty.send("\x03/selected-models\r").await;
+    tty.until_visible("Selected models (loading)").await;
+    let mut conn = models_request(&sock).await;
+    home.update_config::<_, ConfigError>(|cfg| {
+        cfg.enabled_models = vec!["local/beta".into()];
+        Ok(())
+    })
+    .unwrap();
+    conn.write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n\r\n")
+        .await
+        .unwrap();
+    tty.until_visible("Could not refresh local").await;
+    tty.send("\x13").await;
+    tty.until_visible("Could not save model selection").await;
+    tty.send("\x1b[27u\x10").await;
+    tty.check_model("local/new-two").await;
+    assert_eq!(home.load().unwrap().enabled_models, ["local/beta"]);
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn picker_keeps_cached_selection_when_catalog_refresh_fails() {
     check_failed_refresh("302 Found", json!({"data":[{"id":"wrong"}]})).await;
 }

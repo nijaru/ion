@@ -99,13 +99,18 @@ impl<Id: Eq + Clone> Picker<Id> {
         self.window.reveal(self.index, self.rows.len(), self.limit);
     }
 
+    pub(crate) fn painted_selection(&self) -> Option<&PickerRow<Id>> {
+        self.selected()
+            .filter(|row| Some(*row) == self.painted.as_ref())
+    }
+
     pub fn key(&mut self, key: Key) -> Option<Id> {
         match key {
             Key::Escape => *self = Self::default(),
             Key::Enter => {
                 return self
-                    .selected()
-                    .filter(|row| row.available && Some(*row) == self.painted.as_ref())
+                    .painted_selection()
+                    .filter(|row| row.available)
                     .map(|row| row.id.clone());
             }
             Key::Up => self.scroll_by(-1),
@@ -190,7 +195,7 @@ impl<Id: Eq + Clone> Picker<Id> {
             &self.rows[range.clone()],
             selected.map(|_| self.index - range.start),
         );
-        if let Some(row) = selected.filter(|row| row.available && range.contains(&self.index)) {
+        if let Some(row) = selected.filter(|_| range.contains(&self.index)) {
             let id = NEXT_PAINT.fetch_add(1, Ordering::Relaxed);
             frame.picker = Some(id);
             self.pending = Some((id, row.clone()));

@@ -110,13 +110,14 @@ impl TuiApp {
     }
 
     pub(super) fn confirming(&self, input: &VecDeque<TermEvent>) -> bool {
-        match input.front() {
-            Some(TermEvent::Key(Key::Enter | Key::Ctrl('s'))) if self.menu.is_some() => true,
-            Some(TermEvent::Key(Key::Enter | Key::AltEnter | Key::Tab)) => {
-                self.complete.selected_file().is_some()
-            }
-            _ => false,
+        let Some(TermEvent::Key(key)) = input.front() else {
+            return false;
+        };
+        if let Some(menu) = &self.menu {
+            return matches!(key, Key::Enter | Key::Ctrl('s')) || menu.edits_scope(key);
         }
+        matches!(key, Key::Enter | Key::AltEnter | Key::Tab)
+            && self.complete.selected_file().is_some()
     }
 
     pub(super) fn input(&mut self, input: &mut VecDeque<TermEvent>) -> Result<(), TuiError> {

@@ -7,7 +7,8 @@ pub(super) struct Draft {
     before: Vec<String>,
     groups: Vec<Group>,
     confirm: bool,
-    patterns: Vec<String>,
+    // None is a cleared draft; an empty pattern list selects all, including new arrivals.
+    patterns: Option<Vec<String>>,
     all: Vec<PickerRow<String>>,
     enabled: Vec<PickerRow<String>>,
 }
@@ -16,6 +17,13 @@ struct Group {
     pattern: String,
     active: bool,
     ids: Vec<String>,
+}
+
+fn expand(host: &impl TuiHost, rows: &[PickerRow<String>], pattern: &String) -> Vec<String> {
+    host.cycle_order(rows.to_vec(), std::slice::from_ref(pattern))
+        .into_iter()
+        .map(|r| r.id)
+        .collect()
 }
 
 impl TuiApp {
@@ -52,23 +60,23 @@ impl TuiApp {
             if (pattern.contains('/') && !pattern.contains('*')) || !seen.insert(pattern) {
                 continue;
             }
-            let rows = host.cycle_order(all.clone(), std::slice::from_ref(pattern));
             groups.push(Group {
                 pattern: pattern.clone(),
                 active: patterns.contains(pattern),
-                ids: rows.into_iter().map(|r| r.id).collect(),
+                ids: expand(host, &all, pattern),
             });
         }
         let draft = Draft {
             groups,
             confirm: false,
             before,
-            patterns,
+            patterns: Some(patterns),
             all,
             enabled,
         };
         self.open_menu(MenuKind::Scoped, draft.rows(), None);
         if let Some(menu) = &mut self.menu {
+            menu.loading = true;
             menu.scope = Some(draft);
             menu.models.facts = catalog.facts;
         }
@@ -120,12 +128,13 @@ impl Draft {
     }
 
     fn split_group(&self) -> Option<&str> {
+        let patterns = self.patterns.as_ref()?;
         self.groups
             .iter()
             .find(|group| {
                 self.before.contains(&group.pattern)
-                    && !self.patterns.contains(&group.pattern)
-                    && !self.patterns.is_empty()
+                    && !patterns.contains(&group.pattern)
+                    && !patterns.is_empty()
                     && self.enabled.iter().any(|r| group.ids.contains(&r.id))
             })
             .map(|g| g.pattern.as_str())
@@ -160,9 +169,9 @@ impl Draft {
         rows
     }
 
-    pub(super) fn heading(&self, title: String, width: u16) -> String {
+    pub(super) fn heading(&self, title: String, width: u16, loading: bool) -> String {
         let n = self.enabled.iter().filter(|r| r.available).count();
-        let state = if self.enabled.is_empty() || self.patterns != self.before {
+        let state = if self.patterns.as_ref() != Some(&self.before) {
             " · session only"
         } else {
             ""
@@ -171,7 +180,12 @@ impl Draft {
         if full.chars().count() + 6 <= usize::from(width) {
             full
         } else {
-            format!("{n} selected{state}")
+            let progress = match (loading, state.is_empty()) {
+                (true, true) => " · loading",
+                (true, false) => " …",
+                _ => "",
+            };
+            format!("{n} selected{state}{progress}")
         }
     }
 
@@ -209,11 +223,53 @@ fn model(choice: &Choice) -> Option<&str> {
 }
 
 impl Menu {
+    pub(super) fn refresh_scope(&mut self, host: &impl TuiHost, result: Result<(), String>) {
+        self.loading = false;
+        let Some(draft) = &mut self.scope else { return };
+        let catalog = match host.models() {
+            Ok(catalog) => catalog,
+            Err(err) => {
+                self.warning = Some(err);
+                return;
+            }
+        };
+        if self.warning.is_none() {
+            self.warning = result.err();
+        }
+        self.models.facts = catalog.facts;
+        let all = host.cycle_order(catalog.rows, &[]);
+        if all == draft.all {
+            return;
+        }
+        let selected = self.picker.selected().map(|r| r.id.clone());
+        if let Some(patterns) = &draft.patterns {
+            draft.enabled = host.cycle_order(all.clone(), patterns);
+        }
+        for group in &mut draft.groups {
+            group.ids = expand(host, &all, &group.pattern);
+        }
+        draft.all = all;
+        draft.confirm = false;
+        self.all_rows = draft.rows();
+        self.filter(selected);
+    }
+
+    pub(in crate::app) fn edits_scope(&self, key: &Key) -> bool {
+        self.scope.is_some()
+            && matches!(
+                key,
+                Key::Enter | Key::Ctrl('a' | 'x' | 'p') | Key::AltUp | Key::AltDown
+            )
+    }
+
     pub(super) fn scope_key(
         &mut self,
         key: Key,
         scope: &mut Option<Vec<String>>,
     ) -> Option<Action> {
+        if self.edits_scope(&key) && self.picker.selected().is_some() {
+            self.picker.painted_selection()?;
+        }
         let draft = self.scope.as_mut()?;
         let selected = self.picker.selected().map(|row| row.id.clone());
         let confirmed = std::mem::take(&mut draft.confirm);
@@ -232,7 +288,7 @@ impl Menu {
                 }
                 return Some(Action::SaveModels {
                     before: draft.before.clone(),
-                    models: draft.patterns.clone(),
+                    models: draft.patterns.clone()?,
                 });
             }
             Key::Ctrl('a') if reset => {
@@ -275,15 +331,16 @@ impl Menu {
         if !reset && len == draft.enabled.len() && !matches!(key, Key::AltUp | Key::AltDown) {
             return None;
         }
-        draft.patterns = if reset {
-            Vec::new()
-        } else {
-            draft.edited_patterns()
-        };
         if draft.enabled.is_empty() {
+            draft.patterns = None;
             self.warning = Some("Choose a model · Esc keeps the previous list".into());
         } else {
-            *scope = Some(draft.patterns.clone());
+            draft.patterns = Some(if reset {
+                Vec::new()
+            } else {
+                draft.edited_patterns()
+            });
+            scope.clone_from(&draft.patterns);
         }
         self.all_rows = draft.rows();
         self.filter(selected);

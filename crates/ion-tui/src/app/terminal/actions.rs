@@ -112,9 +112,9 @@ async fn change(
                 .map_err(|err| format!("Could not save model selection: {err}"))?;
             app.scope_saved(models);
             app.status = Some(if host.cli_models().is_empty() {
-                "Model selection saved to config.json".into()
+                "Selection saved to config.json".into()
             } else {
-                "Model selection saved to config.json · --models still overrides at startup".into()
+                "Selection saved to config.json · --models still overrides at startup".into()
             });
         }
         Action::Model { id, effort, save } => {
