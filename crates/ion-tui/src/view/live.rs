@@ -277,6 +277,10 @@ impl LiveRows {
             let reparse = self.open_definition || delta.len() <= LIMIT && delta.contains("]:");
             let (base, rows, continuation) = self.checkpoint(text, reparse, LIMIT);
             if text.len() - base <= LIMIT {
+                #[cfg(test)]
+                {
+                    self.rendered += text.len() - base;
+                }
                 self.preview_from = Some(rows);
                 self.held.rows.clear();
                 self.held.starts.clear();
@@ -470,6 +474,32 @@ mod tests {
             assert_eq!(rows.stable.rows, want.rows);
             assert!(rows.rendered <= 6 * live.text.len(), "{}", rows.rendered);
         }
+    }
+
+    #[test]
+    fn formatted_bullets_stream_without_replaying_the_entire_list() {
+        let mut rows = LiveRows::default();
+        let mut live = LiveTail::default();
+        for i in 0..400 {
+            for part in [
+                "- **File",
+                " changed**: ",
+                &format!("`src/file_{i}.rs` — ok"),
+                "\n",
+            ] {
+                live.text.push_str(part);
+                rows.update(&live, 29, false, true);
+            }
+        }
+        let want = markdown::render(&live.text, 29);
+        assert_eq!(rows.stable.rows, want.rows);
+        assert_eq!(rows.stable.starts, want.starts);
+        assert!(
+            rows.rendered <= live.text.len() * 6,
+            "{} rendered for {} bytes",
+            rows.rendered,
+            live.text.len()
+        );
     }
 
     #[test]

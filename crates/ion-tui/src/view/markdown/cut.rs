@@ -94,14 +94,27 @@ pub(in crate::view) fn independent(text: &str) -> Option<Line> {
         _ => Line::Prose,
     };
     for line in text.lines() {
-        let body = match kind {
-            Line::Prose => line,
-            Line::Bullet(mark) => line.strip_prefix(mark)?.strip_prefix(' ')?,
-        };
-        if !body.starts_with(char::is_alphabetic)
-            || body.contains(['*', '_', '~', '`', '[', ']', '<', '\\', '|', '&'])
-        {
-            return None;
+        match kind {
+            Line::Prose => {
+                if !line.starts_with(char::is_alphabetic)
+                    || line.contains(['*', '_', '~', '`', '[', ']', '<', '\\', '|', '&'])
+                {
+                    return None;
+                }
+            }
+            Line::Bullet(mark) => {
+                // A new item closes inline formatting in the preceding one.
+                // Exclude block openers and document-wide reference definitions.
+                let body = line.strip_prefix(mark)?.strip_prefix(' ')?;
+                if !body
+                    .trim_start_matches(['*', '_', '`'])
+                    .starts_with(char::is_alphanumeric)
+                    || body.starts_with("```")
+                    || body.contains(['[', '<', '|'])
+                {
+                    return None;
+                }
+            }
         }
     }
     Some(kind)
