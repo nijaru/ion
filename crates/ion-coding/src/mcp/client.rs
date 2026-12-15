@@ -285,8 +285,11 @@ impl Client {
             }
         };
         match result {
+            Ok(Ok(Some(Reply::Result(ref val)))) if is_call && !complete_call(val) => {
+                Err(unobserved("invalid MCP tools/call result"))
+            }
             Ok(Ok(reply)) => Ok(reply),
-            Ok(Err(err)) if is_call && sent => Err(unobserved(&err.into())),
+            Ok(Err(err)) if is_call && sent => Err(unobserved(err.message())),
             Ok(Err(err)) => Err(err.into()),
             Err(err) if is_call && sent => {
                 if let Some(id) = id {
@@ -318,7 +321,22 @@ impl Client {
     }
 }
 
-fn unobserved(err: &ToolError) -> ToolError {
+// Validate the outcome without round-tripping away extension fields in the artifact.
+// Some servers omit content for structured-only results.
+fn complete_call(val: &Value) -> bool {
+    if val.get("resultType").is_some_and(|kind| kind != "complete")
+        || val.get("isError").is_some_and(|flag| !flag.is_boolean())
+    {
+        return false;
+    }
+    match val.get("content") {
+        Some(Value::Array(blocks)) => blocks.iter().all(|block| block["type"].is_string()),
+        Some(_) => false,
+        None => val.get("structuredContent").is_some(),
+    }
+}
+
+fn unobserved(err: impl std::fmt::Display) -> ToolError {
     ToolError::Unknown(format!("MCP tool outcome was not observed ({err})"))
 }
 

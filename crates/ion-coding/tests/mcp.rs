@@ -82,6 +82,11 @@ for line in sys.stdin:
         result = {"content": [{"type": "text", "text": json.dumps(text)},
                               {"type":"image", "mimeType":"image/png", "data":"YWJj"}],
                   "structuredContent":{"text":text}}
+        if text == "bad-flag": result["isError"] = "yes"
+        if text == "bad-content": result["content"] = "not an array"
+        if text == "pending": result["resultType"] = "input_required"
+        if text == "empty": result = {}
+        if text == "receipt": result = {"structuredContent":[42], "x-receipt":"kept"}
     else:
         raise AssertionError(method)
     print(json.dumps({"jsonrpc":"2.0","method":"notifications/message","params":{}}), flush=True)

@@ -28,6 +28,51 @@ async fn stdio_mismatched_id_invalidates_the_connection() {
 }
 
 #[tokio::test]
+async fn malformed_call_results_are_not_success_or_replayed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mcp = stdio(dir.path(), &[]);
+    let calls = ["bad-flag", "bad-content", "pending", "empty", "receipt"];
+    let attempts = calls.iter().map(|id| batch(vec![echo(id, id)])).collect();
+    let (rt, _) = runtime(vec![mcp.search_tool()], attempts);
+    let session = rt.open_or_create(dir.path().join("ion.db")).await.unwrap();
+    session.prompt("check replies").await.unwrap();
+    let page = session.page(Seq(0), 128).await.unwrap();
+    let mut results = page.iter().filter_map(|r| match &r.entry {
+        Entry::ToolResult {
+            tool,
+            status,
+            model_view,
+            artifact,
+            ..
+        } if tool == ECHO => Some((status, model_view, artifact)),
+        _ => None,
+    });
+    for id in &calls[..4] {
+        let (status, view, _) = results.next().unwrap();
+        assert_eq!(*status, ToolStatus::Unknown, "{id}: {view}");
+        assert!(view.contains("invalid MCP tools/call result"), "{view}");
+    }
+    let (status, view, artifact) = results.next().unwrap();
+    assert_eq!(*status, ToolStatus::Ok);
+    assert_eq!(view, "[42]");
+    let raw = session
+        .history()
+        .unwrap()
+        .artifact_slice(&artifact.as_ref().unwrap().id, 0, 1024)
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&raw).unwrap()["x-receipt"],
+        "kept"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("calls")).unwrap(),
+        calls.join("\n") + "\n"
+    );
+    session.close().await.unwrap();
+    mcp.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn stdio_cancel_notifies_the_server_and_records_unknown() {
     let dir = tempfile::tempdir().unwrap();
     let mcp = stdio(dir.path(), &[]);
