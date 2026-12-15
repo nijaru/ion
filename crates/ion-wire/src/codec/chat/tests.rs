@@ -85,6 +85,36 @@ fn openrouter_retries_only_empty_malformed_stops() {
 }
 
 #[test]
+fn chat_routes_encode_their_own_reasoning_controls() {
+    for provider in ["deepseek", "xiaomi", "openrouter", "local"] {
+        let mut req = fixture::request(provider);
+        req.messages.push(Message {
+            role: Role::Assistant,
+            parts: vec![ContentPart::Text("answer".into())],
+        });
+        let high = encode_request(&req, "max_tokens").unwrap();
+        req.effort = Some(Effort::Off);
+        let off = encode_request(&req, "max_tokens").unwrap();
+        assert!(off.get("reasoning_effort").is_none());
+        if matches!(provider, "xiaomi" | "deepseek") {
+            assert_eq!(high["thinking"]["type"], "enabled");
+            assert_eq!(off["thinking"]["type"], "disabled");
+            assert_eq!(high["messages"][2]["reasoning_content"], "");
+        } else {
+            assert!(high.get("thinking").is_none());
+        }
+        if provider == "openrouter" {
+            assert_eq!(high["reasoning"]["effort"], "high");
+            assert_eq!(off["reasoning"]["effort"], "none");
+        }
+        assert_eq!(
+            high.get("reasoning_effort").is_some(),
+            matches!(provider, "local" | "deepseek")
+        );
+    }
+}
+
+#[test]
 fn encodes_both_token_fields_and_tools() {
     let mut req = fixture::request("openai");
     req.tools.push(ToolSpec {

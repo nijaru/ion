@@ -17,6 +17,7 @@ pub(super) struct Jobs<'a> {
 
 impl<'a> Jobs<'a> {
     pub(super) fn sync(&mut self, app: &mut TuiApp, host: &'a impl TuiHost, session: &Session) {
+        app.sync_arguments(host);
         let request = app.models_request();
         if self.models.as_ref().map(|(id, _)| *id) != request {
             self.models = request.and_then(|id| {

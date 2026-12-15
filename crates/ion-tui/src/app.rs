@@ -120,6 +120,7 @@ struct Cursor {
 pub struct TuiApp {
     transcript: Transcript,
     composer: Composer,
+    draft_window: crate::list::Window,
     viewport: Viewport,
     drag: Option<history::selection::Drag>,
     copy_notice: Option<&'static str>,
@@ -189,6 +190,7 @@ impl TuiApp {
         let mut app = Self {
             transcript: Transcript::new(),
             composer: Composer::default(),
+            draft_window: crate::list::Window::default(),
             viewport: Viewport::default(),
             drag: None,
             copy_notice: None,

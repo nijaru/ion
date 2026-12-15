@@ -70,6 +70,10 @@ impl Cli {
             .env_remove("OPENAI_API_KEY")
             .env_remove("ANTHROPIC_API_KEY")
             .env_remove("GEMINI_API_KEY")
+            .env_remove("DEEPSEEK_API_KEY")
+            .env_remove("OPENROUTER_API_KEY")
+            .env_remove("XIAOMI_API_KEY")
+            .env_remove("META_API_KEY")
             .env_remove("ION_OAUTH_ISSUER")
             .env_remove("ION_CODEX_ENDPOINT")
             .env_remove("ION_OAUTH_CALLBACK_PORT")
@@ -117,7 +121,16 @@ async fn version_models_and_use() {
         concat!("ion ", env!("CARGO_PKG_VERSION"))
     );
     let models = success(cli.run(&["models"]).await);
-    for id in ["openai", "openai-codex", "anthropic", "google"] {
+    for id in [
+        "openai",
+        "openai-codex",
+        "anthropic",
+        "google",
+        "deepseek",
+        "openrouter",
+        "xiaomi",
+        "meta",
+    ] {
         assert!(models.contains(id));
     }
     cli.use_local("http://127.0.0.1:8080/v1").await;
@@ -150,6 +163,10 @@ async fn rejects_reserved_provider_endpoints_on_save_and_use() {
         ("openai", "OPENAI_API_KEY"),
         ("anthropic", "ANTHROPIC_API_KEY"),
         ("google", "GEMINI_API_KEY"),
+        ("deepseek", "DEEPSEEK_API_KEY"),
+        ("openrouter", "OPENROUTER_API_KEY"),
+        ("xiaomi", "XIAOMI_API_KEY"),
+        ("meta", "META_API_KEY"),
     ] {
         let out = cli
             .run(&["use", id, "test", "--wire", "chat", "--endpoint", url])

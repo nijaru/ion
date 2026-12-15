@@ -16,7 +16,9 @@ use super::{
     commands::{Command, SKILL},
 };
 
-const ROWS: usize = 6;
+mod arguments;
+
+const ROWS: usize = 5;
 // Completion and modal pickers share the frame's acknowledgment slot.
 static NEXT_PAINT: AtomicU64 = AtomicU64::new(1 << 63);
 
@@ -24,19 +26,28 @@ fn terminates(c: char) -> bool {
     c.is_whitespace()
         || matches!(
             c,
-            '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | ':' | '\'' | '"'
+            '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | '`' | ',' | ';' | ':' | '\'' | '"'
         )
 }
 
 #[derive(Clone, Eq, PartialEq)]
 enum Token {
     Slash(String),
+    Argument(&'static str, String),
     Skill(String),
     File { range: Range<usize>, query: String },
 }
 
 impl Token {
     fn at(text: &str, caret: usize) -> Option<Self> {
+        if caret == text.len()
+            && let Some((name, query)) = text.split_once(' ')
+            && !query.contains(['\n', '\r'])
+            && let Some(cmd) = Command::ALL.iter().find(|cmd| cmd.name == name)
+            && matches!(cmd.name, "/model" | "/thinking" | "/login" | "/logout")
+        {
+            return Some(Self::Argument(cmd.name, query.trim_start().into()));
+        }
         if text.starts_with('/') && !text.starts_with("//") && !text.contains(char::is_whitespace) {
             return Some(match text.strip_prefix(SKILL) {
                 Some(name) => Self::Skill(name.into()),
@@ -54,16 +65,17 @@ impl Token {
                 break;
             }
             if c != '@' || !boundary {
-                boundary = terminates(c);
+                boundary = terminates(c) || c == '=';
                 continue;
             }
 
             let quoted = chars.next_if(|&(_, c)| c == '"').is_some();
             let mut end = i + 1 + usize::from(quoted);
             let mut query = String::new();
-            while let Some((j, c)) =
-                chars.next_if(|&(_, c)| c != '\n' && (quoted || !terminates(c)))
-            {
+            while let Some((j, c)) = chars.next_if(|&(_, c)| {
+                c != '\n'
+                    && (quoted || !c.is_whitespace() && !matches!(c, '\'' | '"' | '`' | '<' | '>'))
+            }) {
                 end = j + c.len_utf8();
                 if quoted && c == '"' {
                     break;
@@ -80,6 +92,9 @@ impl Token {
                     query.push(c);
                 }
             }
+            if !quoted {
+                end = i + 1 + text[i + 1..end].trim_end_matches(terminates).len();
+            }
             if caret <= end {
                 return Some(Self::File {
                     range: i..end,
@@ -95,6 +110,7 @@ impl Token {
 #[derive(Clone, Copy)]
 enum Choice {
     Command(&'static Command),
+    Argument(usize),
     File(usize),
     Skill(usize),
 }
@@ -107,6 +123,7 @@ struct Painted {
 #[derive(Default)]
 pub(super) struct Complete {
     token: Option<Token>,
+    args: arguments::Arguments,
     skills: Option<Result<Vec<super::SkillCommand>, String>>,
     cwd: Option<PathBuf>,
     cwd_gen: u64,
@@ -126,7 +143,7 @@ impl Complete {
     pub(super) fn len(&self) -> usize {
         self.choices
             .len()
-            .min(ROWS)
+            .min(ROWS + 1)
             .max(usize::from(self.empty_text().is_some()))
     }
 
@@ -151,7 +168,7 @@ impl Complete {
     }
 
     fn is_loading(&self) -> bool {
-        self.scan.is_some() && self.files.is_none()
+        self.scan.is_some() && (self.files.is_none() || self.choices.is_empty())
     }
 
     fn empty_text(&self) -> Option<&'static str> {
@@ -177,13 +194,32 @@ impl Complete {
         }
     }
 
-    pub(super) fn paint(&mut self, frame: &mut Frame, area: Range<u16>) {
+    fn visible(&self, height: usize) -> usize {
+        if height >= 3 && self.choices.len() > height || height > ROWS {
+            height - 1
+        } else {
+            height
+        }
+    }
+
+    pub(super) fn paint(&mut self, frame: &mut Frame, mut area: Range<u16>) {
+        if self.visible(area.len()) < area.len() {
+            area.end -= 1;
+            let count = format!("{}/{}", self.selected + 1, self.choices.len());
+            frame.put_str(
+                crate::display::margin(frame.size().0) + 2,
+                area.end,
+                &count,
+                crate::view::style::DIM,
+            );
+        }
         let range = self
             .window
             .reveal(self.selected, self.choices.len(), area.len());
         let entries: Vec<_> = self.choices[range.clone()]
             .iter()
             .map(|choice| match choice {
+                Choice::Argument(i) => (Cow::Borrowed(self.args.matches[*i].as_str()), None, true),
                 Choice::Command(cmd) => (Cow::Borrowed(cmd.name), Some(cmd.description), false),
                 Choice::Skill(i) => {
                     let skill = &self.skills()[*i];
@@ -249,20 +285,40 @@ impl Complete {
     }
 
     fn file_reference(&self, path: &str) -> String {
+        reference(&self.reference_path(path))
+    }
+
+    fn directory_reference(&self, path: &str) -> String {
+        let path = self.reference_path(path);
+        let quote = path.contains(terminates);
+        let mut text = String::from("@");
+        if quote {
+            text.push('"');
+        }
+        for c in path.chars() {
+            if quote && matches!(c, '"' | '\\') {
+                text.push('\\');
+            }
+            text.push(c);
+        }
+        text
+    }
+
+    fn reference_path(&self, path: &str) -> String {
         let relative =
             matches!(&self.token, Some(Token::File { query, .. }) if query.starts_with("./"));
         // Keep literal @ names distinct from mention syntax in the submitted prompt.
         if relative || path.starts_with('@') || path == "~" || path.starts_with("~/") {
-            reference(&format!("./{path}"))
+            format!("./{path}")
         } else {
-            reference(path)
+            path.into()
         }
     }
 
-    fn selected_file(&self) -> Option<&str> {
+    pub(super) fn selected_file(&self) -> Option<&str> {
         match self.choices.get(self.selected)? {
             Choice::File(i) => self.files.as_ref()?.get(*i).map(String::as_str),
-            Choice::Command(_) | Choice::Skill(_) => None,
+            Choice::Command(_) | Choice::Skill(_) | Choice::Argument(_) => None,
         }
     }
 
@@ -277,6 +333,7 @@ impl Complete {
                 .filter(|(_, skill)| skill.name.starts_with(name))
                 .map(|(i, _)| Choice::Skill(i))
                 .collect(),
+            Some(Token::Argument(command, query)) => self.args.filter(command, query),
             Some(Token::Slash(prefix)) => Command::ALL
                 .iter()
                 .filter(|cmd| cmd.name.starts_with(prefix))
@@ -294,7 +351,11 @@ impl Complete {
                     .iter()
                     .enumerate()
                     .filter_map(|(i, path)| {
-                        Some((score(path.strip_prefix(base)?, &leaf)?, path, i))
+                        let relative = path.strip_prefix(base)?;
+                        if relative.is_empty() {
+                            return None;
+                        }
+                        Some((score(relative, &leaf)?, path, i))
                     })
                     .collect();
                 hits.sort_unstable();
@@ -333,6 +394,7 @@ impl TuiApp {
             c.cwd = cwd.map(Path::to_path_buf);
             c.cwd_gen += 1;
             c.files = None;
+            c.args = arguments::Arguments::default();
             c.scan = None;
             c.skills = None;
             c.choices.clear();
@@ -356,17 +418,12 @@ impl TuiApp {
         }
         match &token {
             Some(Token::File { range, query }) => {
-                // Plain fuzzy edits reuse the workspace snapshot. Scoped results
-                // are filtered before the host's result cap, so depend on the leaf too.
-                let scope = if query.contains('/') {
-                    query.as_str()
-                } else {
-                    ""
-                };
-                let changed = c.file_query != scope;
+                // The host filters every query before its result cap, so leaf edits
+                // must refresh the snapshot even when the typed prefix has no slash.
+                // Keep the previous snapshot visible until the refreshed scan lands.
+                let changed = c.file_query != *query;
                 if changed {
-                    c.file_query = scope.into();
-                    c.files = None;
+                    c.file_query = query.clone();
                 }
                 let same = matches!(&c.token, Some(Token::File { range: old, .. }) if old.start == range.start);
                 if cwd.is_some() && (moved || changed || c.dismissed || !same) {
@@ -422,8 +479,15 @@ impl TuiApp {
     pub(super) fn complete_key(&mut self, key: Key) -> bool {
         if !matches!(
             key,
-            Key::Escape | Key::Up | Key::Down | Key::PageUp | Key::PageDown | Key::Tab | Key::Enter
-        ) || self.complete.choices.is_empty()
+            Key::Escape
+                | Key::Up
+                | Key::Down
+                | Key::PageUp
+                | Key::PageDown
+                | Key::Tab
+                | Key::Enter
+                | Key::AltEnter
+        ) || self.complete.len() == 0
         {
             return false;
         }
@@ -432,8 +496,10 @@ impl TuiApp {
             return false;
         }
         let c = &mut self.complete;
+        let visible = c.visible(visible);
         match key {
             Key::Escape => self.dismiss_complete(),
+            _ if c.choices.is_empty() => return false,
             Key::Up | Key::Down | Key::PageUp | Key::PageDown => {
                 c.window.reveal(c.selected, c.choices.len(), visible);
                 let last = c.choices.len() - 1;
@@ -448,10 +514,24 @@ impl TuiApp {
                 if i != c.selected {
                     c.invalidate_paint();
                     c.selected = i;
+                    c.args.moved = true;
                 }
                 c.window.reveal(c.selected, c.choices.len(), visible);
             }
-            Key::Tab | Key::Enter => match c.choices[c.selected] {
+            Key::Tab | Key::Enter | Key::AltEnter => match c.choices[c.selected] {
+                Choice::Argument(i) => {
+                    if key == Key::Enter && !c.args.moved {
+                        return false;
+                    }
+                    let Some(Token::Argument(command, _)) = c.token else {
+                        return false;
+                    };
+                    self.composer.replace(
+                        command.len() + 1..self.composer.text().len(),
+                        &c.args.matches[i],
+                    );
+                    self.dismiss_complete();
+                }
                 Choice::Command(cmd) => {
                     if key == Key::Enter {
                         self.run_command(cmd, String::new());
@@ -462,10 +542,13 @@ impl TuiApp {
                             cmd.name.into()
                         };
                         self.composer.replace(0..self.composer.text().len(), &text);
+                        if !cmd.args {
+                            self.dismiss_complete();
+                        }
                     }
                 }
                 Choice::Skill(i) => {
-                    if key == Key::Enter {
+                    if key != Key::Tab {
                         // Only the typed name may submit. Tab accepts a suggestion.
                         return false;
                     }
@@ -483,17 +566,22 @@ impl TuiApp {
                             .as_ref()
                             .is_some_and(|p| p.range == *range && p.path == *path)
                     {
-                        let mut range = range.clone();
-                        let tail = &self.composer.text()[range.end..];
-                        let mut text = c.file_reference(path);
-                        if tail.starts_with(' ') {
-                            range.end += 1;
-                            text.push(' ');
-                        } else if tail.is_empty() {
-                            text.push(' ');
+                        if path.ends_with('/') {
+                            let text = c.directory_reference(path);
+                            self.composer.replace(range.clone(), &text);
+                        } else {
+                            let mut range = range.clone();
+                            let tail = &self.composer.text()[range.end..];
+                            let mut text = c.file_reference(path);
+                            if tail.starts_with(' ') {
+                                range.end += 1;
+                                text.push(' ');
+                            } else if tail.is_empty() {
+                                text.push(' ');
+                            }
+                            self.composer.replace(range, &text);
+                            self.dismiss_complete();
                         }
-                        self.composer.replace(range, &text);
-                        self.dismiss_complete();
                     }
                 }
             },
@@ -520,23 +608,27 @@ fn reference(path: &str) -> String {
 }
 
 fn score(path: &str, query: &str) -> Option<(u8, usize, usize)> {
-    let path = path.to_lowercase();
+    let len = path.len();
+    let path = path.trim_end_matches('/').to_lowercase();
+    if query.is_empty() {
+        return Some((0, path.matches('/').count(), len));
+    }
     let base = path.rsplit('/').next()?;
     if base.starts_with(query) {
-        return Some((0, base.len(), path.len()));
+        return Some((0, base.len(), len));
     }
     if path.starts_with(query) {
-        return Some((1, 0, path.len()));
+        return Some((1, 0, len));
     }
     if let Some(at) = path.find(query) {
-        return Some((2, at, path.len()));
+        return Some((2, at, len));
     }
     let mut chars = path.chars();
     let mut gap = 0;
     for c in query.chars() {
         gap += chars.position(|p| p == c)?;
     }
-    Some((3, gap, path.len()))
+    Some((3, gap, len))
 }
 
 #[cfg(test)]

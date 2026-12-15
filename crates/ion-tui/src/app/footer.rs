@@ -219,15 +219,58 @@ pub fn hints(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
     let tall = h >= 16 && w >= 16;
     let medium = "↑↓ · Enter · Esc close";
     let text = match menu.kind {
+        MenuKind::Scoped if !tall && w < 80 => {
+            if w >= 33 {
+                "Space toggle · Enter apply · Esc"
+            } else {
+                "Space · Enter · Esc"
+            }
+        }
         MenuKind::Scoped => {
             "Space toggle · [ ] reorder · Ctrl+R all · Enter apply · Ctrl+S save · Esc cancel"
         }
-        MenuKind::Settings => match (w < 22, filtered) {
-            (true, true) => "Enter toggle · Esc clear",
-            (true, false) => "Enter toggle · Esc back",
-            (false, true) => "↑↓ · Enter/←/→/Space toggle · Esc clear",
-            (false, false) => "Tab startup · Enter toggle · Esc back",
-        },
+        MenuKind::Settings if menu.picker.selected().is_none() => "Esc clear",
+        MenuKind::Settings if menu.picker.selected().is_some_and(|row| !row.available) => {
+            if filtered {
+                "Locked · Esc clear"
+            } else {
+                "Locked · Esc close"
+            }
+        }
+        MenuKind::Settings => {
+            let variants: &[&str] = if filtered {
+                &[
+                    "↑↓ · Space/Enter toggle · Esc clear",
+                    "Space/Enter toggle · Esc clear",
+                    "Space toggle · Esc clear",
+                    "Space toggle · Esc",
+                    "Space · Esc",
+                ]
+            } else {
+                &[
+                    "Type to filter · ↑↓ · Space/Enter toggle · Esc close",
+                    "Type filter · Space/Enter toggle · Esc close",
+                    "Space/Enter toggle · Esc close",
+                    "Space toggle · Esc close",
+                    "Space toggle · Esc",
+                    "Space · Esc",
+                ]
+            };
+            variants
+                .iter()
+                .copied()
+                .find(|s| width(s, w) <= usize::from(w))
+                .unwrap_or("Esc")
+        }
+        MenuKind::Model if !tall && menu.description().is_some() && w < 70 => {
+            if menu.scoped_rows.is_some() && w >= 35 {
+                "Tab scope · Unavailable · Ctrl+L"
+            } else if w >= 29 {
+                "Unavailable · Ctrl+L sign in"
+            } else {
+                "Unavailable · Ctrl+L"
+            }
+        }
         MenuKind::Model if let Some(hint) = menu.description() => {
             if tall && width(hint, w) > usize::from(w) {
                 return crate::view::flow(hint, w)
@@ -235,6 +278,9 @@ pub fn hints(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
                     .collect();
             }
             hint
+        }
+        MenuKind::Model if menu.scoped_rows.is_some() && menu.picker.selected().is_none() => {
+            "Tab scope · Ctrl+L sign in · Esc close"
         }
         MenuKind::Model if menu.scoped_rows.is_some() => [
             "Tab scope · Enter select · Ctrl+S save · Ctrl+L sign in · Esc close",
@@ -261,13 +307,16 @@ pub fn hints(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
         .unwrap_or("Esc"),
         MenuKind::Thinking | MenuKind::Model if w < 22 => "Enter select · Ctrl+S save · Esc close",
         MenuKind::Thinking | MenuKind::Model => "Enter select · Ctrl+S save as default · Esc close",
+        MenuKind::Sessions if !tall && w < 76 => "Tab scope · Ctrl+S sort · Esc",
         MenuKind::Sessions if w < 20 => {
             "Ctrl+S sort · Tab scope · Ctrl+N named · Ctrl+P path · Enter · Esc"
         }
         MenuKind::Sessions => {
             "Ctrl+S sort · Tab scope · Ctrl+N named · Ctrl+P path · ↑↓ · Enter · Esc close"
         }
+        MenuKind::Help | MenuKind::SessionInfo if !tall && w < 42 => "↑↓/PgUp/PgDn · Esc close",
         MenuKind::Help | MenuKind::SessionInfo => "Type to filter · ↑↓/PgUp/PgDn · Esc close",
+        _ if menu.picker.selected().is_none() => "Esc close",
         _ => {
             let full = if filtered {
                 medium

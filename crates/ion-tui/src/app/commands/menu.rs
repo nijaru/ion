@@ -7,6 +7,29 @@ impl Menu {
         self.kind != MenuKind::Thinking
     }
 
+    pub fn placeholder(&self) -> String {
+        if self.kind == MenuKind::Model {
+            let rows = self
+                .scoped_rows
+                .as_deref()
+                .filter(|_| !self.show_all_models)
+                .unwrap_or(&self.all_rows[..self.browse_len]);
+            let providers = rows
+                .iter()
+                .filter(|row| row.available)
+                .filter_map(|row| row.label.split_once('/').map(|(p, _)| p))
+                .collect::<std::collections::BTreeSet<_>>();
+            if providers.len() > 1 {
+                return format!(
+                    "Filter · {}",
+                    providers.into_iter().collect::<Vec<_>>().join(", ")
+                );
+            }
+            return "Search by provider or model…".into();
+        }
+        "Type to filter…".into()
+    }
+
     pub fn title(&self) -> String {
         let title = match self.kind {
             MenuKind::Model => "Model",
@@ -84,6 +107,8 @@ impl Menu {
             }
         } else if self.scoped_rows.is_some() && !self.show_all_models {
             "No scoped matches · Tab for all"
+        } else if self.kind == MenuKind::Model && self.query.trim().is_empty() {
+            "No models configured · Try ion use"
         } else if self.named_only && self.query.trim().is_empty() {
             "No named sessions · Ctrl+N to show all"
         } else if self.kind == MenuKind::Sessions && self.all_rows.is_empty() {
@@ -105,14 +130,19 @@ impl Menu {
                 .as_ref()
                 .filter(|_| !self.show_all_models)
                 .unwrap_or(&self.all_rows);
-            models::rank(source, &self.query)
+            if self.query.trim().is_empty() && (self.show_all_models || self.scoped_rows.is_none())
+            {
+                self.all_rows[..self.browse_len].to_vec()
+            } else {
+                models::rank_in(source, &self.all_rows, &self.query)
+            }
         } else {
             let query = self.query.to_lowercase();
             self.all_rows
                 .iter()
                 .filter(|row| {
                     if query.is_empty() {
-                        !matches!(row.id, Choice::Setting(s) if s.startup())
+                        true
                     } else if self.kind == MenuKind::Scoped
                         && let Choice::Model(id) = &row.id
                     {
@@ -132,13 +162,17 @@ impl Menu {
     pub(super) fn toggle_model_scope(&mut self) {
         if self.scoped_rows.is_some() {
             self.show_all_models = !self.show_all_models;
-            self.query_changed();
+            let selected = self.picker.selected().map(|row| row.id.clone());
+            self.filter(selected);
         }
     }
 
     pub(super) fn query_changed(&mut self) {
         let preferred = match self.kind {
-            MenuKind::Model if self.query.trim().is_empty() => self.active.clone(),
+            MenuKind::Model if self.query.trim().is_empty() => self
+                .active
+                .clone()
+                .filter(|id| self.all_rows.iter().any(|r| r.available && &r.id == id)),
             MenuKind::Model => None,
             MenuKind::Sessions | MenuKind::Login | MenuKind::Logout
                 if !self.query.trim().is_empty() =>
@@ -176,19 +210,9 @@ impl Menu {
     }
 
     pub(super) fn key(&mut self, key: Key) -> Option<Choice> {
-        if self.kind == MenuKind::Settings && key == Key::Tab {
-            if self.query == "Startup" {
-                self.query.clear();
-            } else {
-                self.query = "Startup".into();
-            }
-            self.query_changed();
-            return None;
-        }
         // Settings are local and their rows never change asynchronously.
         if self.kind == MenuKind::Settings
-            && (matches!(key, Key::Enter | Key::Left | Key::Right)
-                || key == Key::Char(' ') && self.query.is_empty())
+            && (matches!(key, Key::Enter | Key::Left | Key::Right) || key == Key::Char(' '))
         {
             return self.picker.selected().map(|row| row.id.clone());
         }

@@ -104,6 +104,64 @@ fn curated_catalogs_define_defaults_and_context_windows() {
 }
 
 #[test]
+fn deepseek_and_openrouter_routes_carry_curated_wire_and_metadata() {
+    use ion_wire::{Effort, http::WireFormat};
+
+    for provider in &ion_coding::config::PROVIDERS {
+        let models = catalog_models(provider.id);
+        assert_eq!(default_model(provider.id), Some(models[0].0));
+        for &(id, window) in models {
+            let route = provider.route(id);
+            assert_eq!(route.effective_context_window(), Some(window));
+            assert!(route.supports_effort(Effort::Off) || !route.supported_efforts().is_empty());
+        }
+    }
+    let deepseek = Provider::find("deepseek").unwrap();
+    let flash = deepseek.route("deepseek-flash");
+    assert_eq!(flash.chat_token_field.as_deref(), Some("max_tokens"));
+    assert_eq!(flash.credential_env(), Some("DEEPSEEK_API_KEY"));
+    assert_eq!(flash.effective_pricing().unwrap().input, 0.30);
+    assert_eq!(flash.effective_pricing().unwrap().output, 1.20);
+    assert_eq!(flash.effective_pricing().unwrap().cache_read, 0.006);
+    assert_eq!(flash.supported_efforts(), [Effort::Low, Effort::High]);
+    assert!(flash.supports_effort(Effort::Off));
+    let pro = deepseek.route("deepseek-v4-pro");
+    assert_eq!(pro.effective_pricing().unwrap().input, 1.32);
+    assert_eq!(pro.supported_efforts(), [Effort::High]);
+    assert!(pro.supports_effort(Effort::Off));
+
+    let openrouter = Provider::find("openrouter").unwrap();
+    assert_eq!(openrouter.wire, WireFormat::ChatCompletions);
+    assert_eq!(openrouter.endpoint, "https://openrouter.ai/api/v1");
+    assert_eq!(openrouter.api_key_env, Some("OPENROUTER_API_KEY"));
+    let kimi = openrouter.route("moonshotai/kimi-k2.7-code");
+    assert_eq!(kimi.chat_token_field, None);
+    assert_eq!(kimi.credential_env(), Some("OPENROUTER_API_KEY"));
+    assert_eq!(kimi.effective_context_window(), Some(262_144));
+    assert_eq!(kimi.effective_pricing().unwrap().input, 0.63);
+    assert_eq!(
+        kimi.supported_efforts(),
+        [Effort::Minimal, Effort::Low, Effort::Medium, Effort::High]
+    );
+    assert!(!kimi.supports_effort(Effort::Off));
+    let gpt_pro = openrouter.route("openai/gpt-5.5-pro");
+    assert_eq!(
+        gpt_pro.supported_efforts(),
+        [Effort::Medium, Effort::High, Effort::XHigh]
+    );
+    assert!(!gpt_pro.supports_effort(Effort::Off));
+    let chat = openrouter.route("deepseek/deepseek-chat");
+    assert!(chat.supported_efforts().is_empty());
+    assert!(chat.supports_effort(Effort::Off));
+    let terra = openrouter.route("openai/gpt-5.6-terra");
+    assert_eq!(
+        terra.supported_efforts(),
+        [Effort::Low, Effort::Medium, Effort::High, Effort::XHigh]
+    );
+    assert!(terra.supports_effort(Effort::Off));
+}
+
+#[test]
 fn saved_tool_errors_locate_the_exact_entry_on_load_and_save() {
     let dir = tempfile::tempdir().unwrap();
     let home = IonHome::new(dir.path().into());

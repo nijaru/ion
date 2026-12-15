@@ -44,12 +44,43 @@ const GOOGLE_MODELS: &[(&str, u64)] = &[
     ("gemini-4-neon", 1_048_576),
 ];
 
+const DEEPSEEK_MODELS: &[(&str, u64)] = &[
+    ("deepseek-flash", 1_000_000),
+    ("deepseek-v4-pro", 1_000_000),
+];
+
+// Curated OpenRouter chat routes use its Chat Completions API. Anthropic-wire
+// aliases and `:batch` variants are intentionally excluded from this catalog.
+const OPENROUTER_MODELS: &[(&str, u64)] = &[
+    ("moonshotai/kimi-k2.7-code", 262_144),
+    ("deepseek/deepseek-v4.1-flash", 1_048_576),
+    ("deepseek/deepseek-v4-pro", 1_048_576),
+    ("deepseek/deepseek-v4-flash", 1_048_576),
+    ("deepseek/deepseek-chat", 163_840),
+    ("openai/gpt-5.4", 1_050_000),
+    ("openai/gpt-5.5", 1_050_000),
+    ("openai/gpt-5.5-pro", 1_050_000),
+    ("openai/gpt-5.6-terra", 1_050_000),
+    ("openai/gpt-6.2-sol", 1_050_000),
+    ("google/gemini-4-neon", 1_048_576),
+    ("google/gemini-3.8-flash", 1_048_576),
+    ("z-ai/glm-5.3", 1_048_576),
+    ("z-ai/glm-4.5v", 65_536),
+    ("xiaomi/mimo-v2.6-pro", 1_048_576),
+    ("meta/muse-spark-1.3", 1_048_576),
+    ("mistralai/mistral-small-3.2-24b-instruct", 128_000),
+];
+
 pub fn catalog_models(provider: &str) -> &'static [(&'static str, u64)] {
     match provider {
         CODEX_PROVIDER_ID => CODEX_MODELS,
         "anthropic" => ANTHROPIC_MODELS,
         "openai" => OPENAI_MODELS,
         "google" => GOOGLE_MODELS,
+        "deepseek" => DEEPSEEK_MODELS,
+        "openrouter" => OPENROUTER_MODELS,
+        "xiaomi" => &[("mimo-v2.6-pro", 1_048_576), ("mimo-v2.6-flash", 1_048_576)],
+        "meta" => &[("muse-ember-1.1", 1_048_576), ("muse-spark-1.3", 1_048_576)],
         _ => &[],
     }
 }
@@ -68,6 +99,11 @@ impl Route {
         }
         if self.wire == WireFormat::Gemini {
             return ion_wire::codec::gemini::supported_efforts(&self.model);
+        }
+        if self.wire == WireFormat::ChatCompletions
+            && let Some(levels) = self.chat_completions_efforts()
+        {
+            return levels;
         }
         match self.cloud_model() {
             Some(("openai", m)) if family(m, "gpt-5.5-pro") => &Effort::ALL[2..],
@@ -88,10 +124,12 @@ impl Route {
         if level == Effort::Off {
             return match self.wire {
                 WireFormat::Gemini => !self.model.contains("2.5-pro"),
+                WireFormat::Responses if self.provider == "meta" => false,
                 WireFormat::Responses | WireFormat::CodexResponses => {
                     !ion_wire::codec::responses::requires_reasoning(&self.model)
                 }
-                _ => true,
+                WireFormat::ChatCompletions => self.chat_completions_off_supported(),
+                WireFormat::Anthropic => true,
             };
         }
         self.supported_efforts().contains(&level)
@@ -99,6 +137,58 @@ impl Route {
 
     pub fn supported_default_effort(&self) -> Option<Effort> {
         self.default_effort.filter(|&e| self.supports_effort(e))
+    }
+
+    fn chat_completions_efforts(&self) -> Option<&'static [Effort]> {
+        let (provider, model) = self.cloud_model()?;
+        match (provider, model) {
+            ("deepseek", "deepseek-flash") => Some(&[Effort::Low, Effort::High]),
+            ("xiaomi", "mimo-v2.6-pro" | "mimo-v2.6-flash") => Some(&[Effort::High]),
+            ("deepseek", "deepseek-v4-pro") => Some(&[Effort::High]),
+            ("openrouter", "moonshotai/kimi-k2.7-code") => {
+                Some(&[Effort::Minimal, Effort::Low, Effort::Medium, Effort::High])
+            }
+            ("openrouter", "deepseek/deepseek-v4.1-flash") => Some(&[Effort::Low, Effort::High]),
+            ("openrouter", "deepseek/deepseek-v4-pro")
+            | ("openrouter", "deepseek/deepseek-v4-flash") => Some(&[Effort::High, Effort::XHigh]),
+            ("openrouter", "deepseek/deepseek-chat")
+            | ("openrouter", "mistralai/mistral-small-3.2-24b-instruct") => Some(&[]),
+            ("openrouter", "openai/gpt-5.4")
+            | ("openrouter", "openai/gpt-5.5")
+            | ("openrouter", "openai/gpt-5.6-terra") => {
+                Some(&[Effort::Low, Effort::Medium, Effort::High, Effort::XHigh])
+            }
+            ("openrouter", "openai/gpt-5.5-pro") => {
+                Some(&[Effort::Medium, Effort::High, Effort::XHigh])
+            }
+            ("openrouter", "openai/gpt-6.2-sol") | ("openrouter", "google/gemini-4-neon") => {
+                Some(&[Effort::Low, Effort::Medium, Effort::High, Effort::XHigh])
+            }
+            ("openrouter", "google/gemini-3.8-flash") => {
+                Some(&[Effort::Low, Effort::Medium, Effort::High])
+            }
+            ("openrouter", "z-ai/glm-5.3") => Some(&[Effort::Low, Effort::High]),
+            ("openrouter", "z-ai/glm-4.5v") | ("openrouter", "xiaomi/mimo-v2.6-pro") => {
+                Some(&[Effort::Minimal, Effort::Low, Effort::Medium, Effort::High])
+            }
+            _ => None,
+        }
+    }
+
+    fn chat_completions_off_supported(&self) -> bool {
+        match self.cloud_model() {
+            Some(("openrouter", model)) => !matches!(
+                model,
+                "moonshotai/kimi-k2.7-code"
+                    | "openai/gpt-5.5-pro"
+                    | "openai/gpt-6.2-sol"
+                    | "google/gemini-4-neon"
+                    | "google/gemini-3.8-flash"
+                    | "z-ai/glm-5.3"
+                    | "meta/muse-spark-1.3"
+            ),
+            _ => true,
+        }
     }
 
     pub fn effective_context_window(&self) -> Option<u64> {
@@ -161,6 +251,31 @@ impl Route {
                 "openai" if family(m, "o3-pro") => (20.0, 80.0, 0.0, 0.0),
                 "openai" if family(m, "o3-mini") || family(m, "o4-mini") => (1.10, 4.40, 0.55, 0.0),
                 "openai" if family(m, "o3") => (2.0, 8.0, 0.50, 0.0),
+                "meta" if m == "muse-ember-1.1" => (0.07, 0.35, 0.002, 0.0),
+                "meta" if m == "muse-spark-1.3" => (1.25, 4.25, 0.15, 0.0),
+                "xiaomi" if m == "mimo-v2.6-pro" => (0.435, 0.87, 0.0036, 0.0),
+                "xiaomi" if m == "mimo-v2.6-flash" => (0.14, 0.28, 0.0028, 0.0),
+                "deepseek" if m == "deepseek-flash" => (0.30, 1.20, 0.006, 0.0),
+                "deepseek" if m == "deepseek-v4-pro" => (1.32, 3.96, 0.044, 0.0),
+                "openrouter" if m == "moonshotai/kimi-k2.7-code" => (0.63, 3.50, 0.15, 0.0),
+                "openrouter" if m == "deepseek/deepseek-v4.1-flash" => (0.05, 0.48, 0.018, 0.0),
+                "openrouter" if m == "deepseek/deepseek-v4-pro" => (0.50207, 1.5862, 0.23, 0.0),
+                "openrouter" if m == "deepseek/deepseek-v4-flash" => (0.09, 0.18, 0.018, 0.0),
+                "openrouter" if m == "deepseek/deepseek-chat" => (0.32, 0.89, 0.0, 0.0),
+                "openrouter" if m == "openai/gpt-5.4" => (2.50, 15.0, 0.25, 0.0),
+                "openrouter" if m == "openai/gpt-5.5" => (5.0, 30.0, 0.50, 0.0),
+                "openrouter" if m == "openai/gpt-5.5-pro" => (30.0, 180.0, 0.0, 0.0),
+                "openrouter" if m == "openai/gpt-5.6-terra" => (2.0, 12.0, 0.20, 2.50),
+                "openrouter" if m == "openai/gpt-6.2-sol" => (2.0, 10.0, 0.10, 2.50),
+                "openrouter" if m == "google/gemini-4-neon" => (3.0, 15.0, 0.15, 0.083333),
+                "openrouter" if m == "google/gemini-3.8-flash" => (0.825, 4.125, 0.0825, 0.041667),
+                "openrouter" if m == "z-ai/glm-5.3" => (0.0697, 1.40, 0.0689, 0.0),
+                "openrouter" if m == "z-ai/glm-4.5v" => (0.60, 1.80, 0.11, 0.0),
+                "openrouter" if m == "xiaomi/mimo-v2.6-pro" => (0.435, 0.87, 0.0036, 0.0),
+                "openrouter" if m == "meta/muse-spark-1.3" => (1.25, 4.25, 0.15, 0.0),
+                "openrouter" if m == "mistralai/mistral-small-3.2-24b-instruct" => {
+                    (0.075, 0.20, 0.0, 0.0)
+                }
                 _ => return None,
             };
             Some(Pricing {

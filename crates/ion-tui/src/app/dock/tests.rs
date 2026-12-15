@@ -5,6 +5,7 @@ use std::time::Instant;
 use ion_core::TurnId;
 
 use super::*;
+use crate::view::style::{BOLD, SELECT};
 use crate::{Key, Paint, ShadowDiff, TermEvent};
 
 fn row(frame: &Frame, y: u16) -> String {
@@ -42,7 +43,7 @@ fn phone_picker_shortcuts_wrap_without_cutting_off_actions() {
                 "Esc close",
             ],
         ),
-        (MenuKind::Settings, &["toggle", "Esc back"]),
+        (MenuKind::Settings, &["Space toggle", "Esc"]),
     ] {
         let rows = if kind == MenuKind::Model {
             vec![crate::PickerRow {
@@ -53,7 +54,12 @@ fn phone_picker_shortcuts_wrap_without_cutting_off_actions() {
         } else {
             Vec::new()
         };
-        app.open_menu(kind, rows, None);
+        if kind == MenuKind::Settings {
+            app.composer.insert("/settings");
+            app.submit_command();
+        } else {
+            app.open_menu(kind, rows, None);
+        }
         let layout = app.dock_layout();
         let frame = app.frame(&layout);
         let lines = layout
@@ -111,7 +117,7 @@ fn settings_toggle_in_place_with_keys_and_escape_clears_the_filter_first() {
     app.composer.insert("/settings");
     app.submit_command();
     let rows = render(&mut app);
-    assert!(rows.iter().any(|s| s.contains("Settings (1/7)")));
+    assert!(rows.iter().any(|s| s.contains("Settings (1/9)")));
     assert!(
         rows.iter()
             .any(|s| s.contains("Tool grouping") && s.trim_end().ends_with("on"))
@@ -136,18 +142,18 @@ fn settings_toggle_in_place_with_keys_and_escape_clears_the_filter_first() {
     key(&mut app, Key::Right);
     assert!(app.status_options.show_tokens);
 
-    for c in "cache hit".chars() {
+    for c in "cache".chars() {
         key(&mut app, Key::Char(c));
     }
     let rows = render(&mut app);
-    assert_eq!(app.menu.as_ref().unwrap().query, "cache hit");
+    assert_eq!(app.menu.as_ref().unwrap().query, "cache");
     assert!(
         rows.iter()
             .any(|s| s.contains("Show latest prompt cache hit rate"))
     );
-    key(&mut app, Key::Enter);
+    key(&mut app, Key::Char(' '));
     assert!(app.status_options.show_cache_hit);
-    assert_eq!(app.menu.as_ref().unwrap().query, "cache hit");
+    assert_eq!(app.menu.as_ref().unwrap().query, "cache");
     assert!(
         render(&mut app)
             .last()
@@ -165,6 +171,74 @@ fn settings_toggle_in_place_with_keys_and_escape_clears_the_filter_first() {
     assert_eq!(
         app.next_action(),
         Some(crate::Action::SaveUiPrefs(app.ui_prefs()))
+    );
+}
+
+#[test]
+fn settings_show_all_rows_align_options_and_keep_highlight_and_lock_visible() {
+    let mut app = TuiApp::new(80, 24);
+    app.set_mode(Mode::Fullscreen);
+    app.composer.insert("/settings");
+    app.submit_command();
+    let mut out = ShadowDiff::new(Vec::new());
+    app.render(Instant::now(), &mut out).unwrap();
+    let frame = out.shadow().unwrap().clone();
+    let rows: Vec<_> = (0..frame.size().1).map(|y| row(&frame, y)).collect();
+    assert!(rows.iter().any(|s| s.contains("Settings (1/9)")));
+    assert!(
+        rows.iter()
+            .any(|s| s.contains("Startup: Default fullscreen"))
+    );
+    let grouping = rows
+        .iter()
+        .position(|s| s.contains("Tool grouping"))
+        .unwrap();
+    let tokens = rows
+        .iter()
+        .position(|s| s.contains("Status: tokens"))
+        .unwrap();
+    let col = |s: &str| s[..s.find("off  on").unwrap()].chars().count();
+    assert_eq!(col(&rows[grouping]), col(&rows[tokens]));
+    let w = usize::from(frame.size().0);
+    let x = col(&rows[grouping]);
+    assert_eq!(frame.cells()[grouping * w + x].style, DIM);
+    assert_eq!(frame.cells()[grouping * w + x + 5].style, BOLD);
+    assert_eq!(frame.cells()[tokens * w + x].style, BOLD);
+    assert_eq!(frame.cells()[tokens * w + x + 5].style, DIM);
+    assert_eq!(frame.cells()[grouping * w + 3].style, SELECT);
+
+    // Narrow layouts elide labels but retain both options and the lock state.
+    app.resize(32, 24);
+    app.auto_compact_locked = true;
+    app.hints_override = Some(true);
+    app.subagents_locked = true;
+    app.composer.insert("/settings");
+    app.submit_command();
+    let mut out = ShadowDiff::new(Vec::new());
+    app.render(Instant::now(), &mut out).unwrap();
+    let frame = out.shadow().unwrap().clone();
+    let rows: Vec<_> = (0..frame.size().1).map(|y| row(&frame, y)).collect();
+    for needle in ["Auto", "Startup", "Subagents"] {
+        let line = rows
+            .iter()
+            .find(|s| s.contains(needle) && s.contains("locked"))
+            .unwrap();
+        assert!(line.contains("off  on"), "{needle}: {line}");
+    }
+    let compaction = rows
+        .iter()
+        .find(|s| s.contains("Auto") && s.contains("locked"))
+        .unwrap();
+    let hint = rows
+        .iter()
+        .find(|s| s.contains("Startup") && s.contains("locked"))
+        .unwrap();
+    assert_eq!(
+        compaction[..compaction.find("off  on").unwrap()]
+            .chars()
+            .count(),
+        hint[..hint.find("off  on").unwrap()].chars().count(),
+        "{compaction:?} {hint:?}"
     );
 }
 
@@ -527,16 +601,20 @@ fn composer_slice_marks_overflow_and_keeps_the_cursor_visible() {
     let layout = app.dock_layout();
     let frame = app.frame(&layout);
     assert_eq!(frame.cursor(), Some((8, 9)));
-    assert!(row(&frame, 4).starts_with('↑'));
-    assert!(row(&frame, 4).starts_with("↑› two"));
+    assert!(row(&frame, 5).starts_with("↑› three"));
     assert!(row(&frame, 10).ends_with('─'));
-    for _ in 0..6 {
+    app.composer.key(Key::Up);
+    let layout = app.dock_layout();
+    let frame = app.frame(&layout);
+    assert!(row(&frame, 9).contains("seven"));
+    assert_eq!(frame.cursor().unwrap().1, 8);
+    for _ in 0..5 {
         app.composer.key(Key::Up);
     }
     let layout = app.dock_layout();
     let frame = app.frame(&layout);
-    assert!(row(&frame, 3).ends_with('─'));
-    assert!(row(&frame, 4).starts_with(" › one"));
+    assert!(row(&frame, 4).ends_with('─'));
+    assert!(row(&frame, 5).starts_with(" › one"));
     assert!(row(&frame, 9).starts_with('↓'));
 }
 

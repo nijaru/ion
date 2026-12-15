@@ -8,6 +8,7 @@ use super::{
 use crate::{
     Frame, Picker, Style,
     display::{clip, clip_left, content_width, margin, spans, width},
+    list::{SettingsRow, paint_settings},
     view::{
         ItemGroup, Row, last_group,
         style::{BORDER, BRAND, DIM, WARN},
@@ -101,7 +102,7 @@ impl TuiApp {
             .unwrap_or_default();
         if h > 1
             && (self.menu.is_none()
-                || h >= 9
+                || h >= 16
                     && self
                         .menu
                         .as_ref()
@@ -142,7 +143,7 @@ impl TuiApp {
             )
         } else {
             let rule = u16::from(framed);
-            let max = h.div_ceil(2).min(y - 2 * rule).max(1);
+            let max = (h.saturating_mul(3) / 10).max(5).min(y - 2 * rule).max(1);
             let n = self.composer.visible_rows(usize::from(max)) as u16;
             let room = y - n - 2 * rule;
             let cap = if w > 2 {
@@ -244,20 +245,35 @@ impl TuiApp {
                     paint_rule(frame, y, Some(Row::plain(clip(&menu.title(), w), DIM)));
                 }
                 if let Some(y) = filter {
-                    paint_filter(frame, *y, &menu.query);
+                    paint_filter(frame, *y, menu);
                 }
                 let empty = menu.empty_text();
-                menu.picker.paint_until(
-                    frame,
-                    pad,
-                    list.clone(),
-                    menu.active.as_ref(),
-                    Some(empty),
-                    |id| match id {
-                        Choice::Setting(setting) => Some(setting.value(prefs)),
-                        _ => None,
-                    },
-                );
+                if menu.kind == MenuKind::Settings {
+                    let selected = menu.picker.selected().map(|row| row.id.clone());
+                    let rows: Vec<_> = menu
+                        .picker
+                        .reveal(list.len())
+                        .iter()
+                        .filter_map(|row| match &row.id {
+                            Choice::Setting(setting) => Some(SettingsRow {
+                                label: &row.label,
+                                on: setting.enabled(prefs),
+                                locked: !row.available,
+                                selected: selected.as_ref() == Some(&row.id),
+                            }),
+                            _ => None,
+                        })
+                        .collect();
+                    paint_settings(frame, list.clone(), pad, &rows, Some(empty));
+                } else {
+                    menu.picker.paint_until(
+                        frame,
+                        pad,
+                        list.clone(),
+                        menu.active.as_ref(),
+                        Some(empty),
+                    );
+                }
                 if let Some(y) = description {
                     let (text, style) = menu
                         .warning
@@ -311,7 +327,10 @@ impl TuiApp {
             frame.put_str(margin - 2, input.start, "›", style);
         }
         let rows = self.composer.layout();
-        let start = rows.row.saturating_sub(n - 1).min(rows.ranges.len() - n);
+        let start = self
+            .draft_window
+            .reveal(rows.row, rows.ranges.len(), n)
+            .start;
         if margin > 2 {
             if start > 0 {
                 frame.put_str(0, input.start, "↑", DIM);
@@ -418,7 +437,8 @@ fn paint_rule(frame: &mut Frame, y: u16, row: Option<Row>) {
     }
 }
 
-fn paint_filter(frame: &mut Frame, y: u16, query: &str) {
+fn paint_filter(frame: &mut Frame, y: u16, menu: &super::commands::Menu) {
+    let query = &menu.query;
     let w = frame.size().0;
     let pad = margin(w);
     frame.put_str(pad, y, "/", BRAND);
@@ -427,7 +447,7 @@ fn paint_filter(frame: &mut Frame, y: u16, query: &str) {
         frame.put_str(
             pad + 2,
             y,
-            &clip("Type to filter…", content_width(w).saturating_sub(2)),
+            &clip(&menu.placeholder(), content_width(w).saturating_sub(2)),
             DIM,
         );
         2

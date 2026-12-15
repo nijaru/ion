@@ -89,6 +89,7 @@ pub(super) async fn drive<W: Write>(
     // A startup picker has no underlying conversation to fall back to.
     let picking = app.sessions_scope().is_some();
     let mut branch = None;
+    let mut confirming = false;
     app.viewport.artifacts.enable();
     loop {
         let now = Instant::now();
@@ -98,7 +99,11 @@ pub(super) async fn drive<W: Write>(
             return Ok(None);
         }
         let before = app.ui_prefs();
-        app.input(events)?;
+        // A selection frame may take multiple ticks to drain on a slow PTY.
+        if !confirming || !app.confirming(events) || !out.writing_frame() {
+            app.input(events)?;
+            confirming = app.confirming(events);
+        }
         if picking && app.menu.is_none() && !matches!(app.actions.front(), Some(Action::Switch(_)))
         {
             clear_dock(app, out, false).await?;
@@ -302,7 +307,8 @@ pub(super) async fn drive<W: Write>(
                     app.skills_loaded(id, rows);
                 }
             }
-            result = discovery.wait(app, host, picking) => result?,
+            // Keep a local navigation + confirmation pair on the same snapshot.
+            result = discovery.wait(app, host, picking), if !confirming => result?,
             loaded = readers.wait() => loaded.apply(app),
             _ = poll.tick() => {}
         }

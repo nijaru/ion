@@ -2,6 +2,7 @@ use ion_wire::Effort;
 
 /// Exact identities in the caller's catalog. Availability only matters after matching.
 pub struct ModelQuery<'a> {
+    pub provider: Option<&'a str>,
     pub name: &'a str,
     pub effort: Option<Effort>,
     pub matches: Vec<usize>,
@@ -10,7 +11,7 @@ pub struct ModelQuery<'a> {
 impl<'a> ModelQuery<'a> {
     pub fn resolve<'b>(spec: &'a str, ids: impl Iterator<Item = &'b str> + Clone) -> Self {
         // A provider prefix reserves its namespace even if a proxy exposes the same ID.
-        let qualified = spec.split_once('/').is_some_and(|(p, _)| {
+        let provider = spec.split_once('/').map(|(p, _)| p).filter(|p| {
             ids.clone().any(|id| {
                 id.split_once('/')
                     .is_some_and(|(provider, _)| provider.eq_ignore_ascii_case(p))
@@ -19,7 +20,7 @@ impl<'a> ModelQuery<'a> {
         let literal = |name: &str| {
             let mut found = Vec::new();
             for (i, id) in ids.clone().enumerate() {
-                let candidate = if qualified {
+                let candidate = if provider.is_some() {
                     if id == name {
                         return vec![i];
                     }
@@ -44,12 +45,14 @@ impl<'a> ModelQuery<'a> {
                 .find(|e| e.label().eq_ignore_ascii_case(suffix))
         {
             return Self {
+                provider,
                 name,
                 effort: Some(level),
                 matches: literal(name),
             };
         }
         Self {
+            provider,
             name: spec,
             effort: None,
             matches,

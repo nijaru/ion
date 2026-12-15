@@ -7,10 +7,12 @@ impl TuiApp {
             .session
             .settings
             .as_ref()
+            .filter(|s| !crate::app::host::is_unconfigured(&s.model))
             .map(|s| Choice::Model(format!("{}/{}", s.model.provider.0, s.model.model.0)));
         self.status = None;
         self.open_menu(MenuKind::Model, Vec::new(), active);
         if let Some(menu) = &mut self.menu {
+            menu.show_all_models = !query.is_empty();
             menu.paste(query);
         }
     }
@@ -28,23 +30,27 @@ impl TuiApp {
         host: &impl crate::TuiHost,
         refresh: Option<Result<(), String>>,
     ) {
-        let rows = if let Some(menu) = self.menu.as_ref().filter(|m| !m.query.is_empty()) {
-            host.model_candidates().and_then(|rows| {
-                let found = crate::ModelQuery::resolve(
-                    menu.query.trim(),
-                    rows.iter().map(|r| r.id.as_str()),
-                );
-                // Reveal unavailable catalog entries only when they explain an ambiguity.
-                if found.matches.len() > 1 {
-                    Ok(rows)
-                } else {
-                    host.models()
-                }
-            })
-        } else {
-            host.models()
-        };
-        self.model_rows(host, token, rows, refresh);
+        self.model_rows(host, token, self.model_routes(host), refresh);
+    }
+
+    pub(in crate::app) fn model_routes(
+        &self,
+        host: &impl crate::TuiHost,
+    ) -> Result<Vec<PickerRow<String>>, String> {
+        let mut rows = host.models()?;
+        if let Some(s) = &self.session.settings
+            && !crate::app::host::is_unconfigured(&s.model)
+        {
+            let id = format!("{}/{}", s.model.provider.0, s.model.model.0);
+            if !rows.iter().any(|r| r.id == id) {
+                rows.push(PickerRow {
+                    label: id.clone(),
+                    id,
+                    available: false,
+                });
+            }
+        }
+        Ok(rows)
     }
 
     fn model_rows(
@@ -68,7 +74,7 @@ impl TuiApp {
             return;
         };
         self.scheduler.immediate();
-        let (rows, scoped) = match rows {
+        let (mut rows, scoped) = match rows {
             Ok(rows) => rows,
             Err(err) => {
                 self.menu = None;
@@ -79,15 +85,22 @@ impl TuiApp {
         };
         menu.loading = refresh.is_none();
         menu.warning = refresh.and_then(Result::err);
+        let browse_len = rows.len();
+        host.extend_catalog(&mut rows);
         let mut rows = Choice::rows(rows, Choice::Model);
         sort_model_rows(
-            &mut rows,
+            &mut rows[..browse_len],
             menu.active.as_ref(),
             host.default_model().as_deref(),
         );
-        if rows != menu.all_rows || scoped != menu.scoped_rows {
+        if rows != menu.all_rows || scoped != menu.scoped_rows || menu.browse_len != browse_len {
+            menu.browse_len = browse_len;
             menu.scoped_rows = scoped;
-            let selected = menu.picker.selected().map(|row| row.id.clone());
+            let selected = menu
+                .picker
+                .selected()
+                .filter(|row| row.available)
+                .map(|row| row.id.clone());
             menu.all_rows = rows;
             if let Some(id) = selected {
                 menu.filter(Some(id));
@@ -103,7 +116,9 @@ fn sort_model_rows(rows: &mut [PickerRow<Choice>], active: Option<&Choice>, defa
         let Choice::Model(id) = &row.id else {
             return 2;
         };
-        if active == Some(&row.id) {
+        if !row.available {
+            3
+        } else if active == Some(&row.id) {
             0
         } else if default == Some(id.as_str()) {
             1
@@ -113,7 +128,10 @@ fn sort_model_rows(rows: &mut [PickerRow<Choice>], active: Option<&Choice>, defa
     });
 }
 
-pub(super) fn resolve<'a>(rows: &[PickerRow<Choice>], query: &'a str) -> crate::ModelQuery<'a> {
+pub(in crate::app) fn resolve<'a>(
+    rows: &[PickerRow<Choice>],
+    query: &'a str,
+) -> crate::ModelQuery<'a> {
     let ids = rows.iter().map(|r| match &r.id {
         Choice::Model(id) => id.as_str(),
         _ => "",
@@ -121,8 +139,18 @@ pub(super) fn resolve<'a>(rows: &[PickerRow<Choice>], query: &'a str) -> crate::
     crate::ModelQuery::resolve(query, ids)
 }
 
-pub(super) fn rank(rows: &[PickerRow<Choice>], query: &str) -> Vec<PickerRow<Choice>> {
-    let literal = resolve(rows, query.trim()).name;
+#[cfg(test)]
+fn rank(rows: &[PickerRow<Choice>], query: &str) -> Vec<PickerRow<Choice>> {
+    rank_in(rows, rows, query)
+}
+
+pub(in crate::app) fn rank_in(
+    rows: &[PickerRow<Choice>],
+    all: &[PickerRow<Choice>],
+    query: &str,
+) -> Vec<PickerRow<Choice>> {
+    let resolved = resolve(all, query.trim());
+    let literal = resolved.name;
     let folded = literal.to_lowercase();
     let query = folded.as_str();
     let terms: Vec<_> = query
@@ -132,7 +160,7 @@ pub(super) fn rank(rows: &[PickerRow<Choice>], query: &str) -> Vec<PickerRow<Cho
     if terms.is_empty() {
         return rows.to_vec();
     }
-    let qualified = query.contains('/');
+    let qualified = resolved.provider;
     let mut ranked: Vec<_> = rows
         .iter()
         .filter_map(|row| {
@@ -141,13 +169,15 @@ pub(super) fn rank(rows: &[PickerRow<Choice>], query: &str) -> Vec<PickerRow<Cho
             };
             let exact_route = id == literal;
             let id = id.to_lowercase();
-            let model = id.split_once('/').map_or(id.as_str(), |(_, model)| model);
-            // A proxy can expose a literal model ID equal to another route's full ID.
-            let priority = if id == query {
+            let (provider, model) = id.split_once('/')?;
+            if qualified.is_some_and(|p| !provider.eq_ignore_ascii_case(p)) {
+                return None;
+            }
+            let priority = if id == query || provider == query {
                 0
             } else if model == query {
                 1
-            } else if qualified && id.starts_with(query) {
+            } else if terms.contains(&provider) {
                 2
             } else {
                 3
@@ -162,7 +192,17 @@ pub(super) fn rank(rows: &[PickerRow<Choice>], query: &str) -> Vec<PickerRow<Cho
                 total.1 += distance;
                 total.2 += pos;
             }
-            Some(((!exact_route, priority, total), row))
+            Some((
+                (
+                    !exact_route,
+                    priority,
+                    total.0,
+                    !row.available,
+                    total.1,
+                    total.2,
+                ),
+                row,
+            ))
         })
         .collect();
     ranked.sort_by_key(|(score, _)| *score);
@@ -246,7 +286,11 @@ mod tests {
             " openai  astra ",
         ] {
             let ranked = rank(&rows, query);
-            assert_eq!(ranked.len(), 2, "{query}");
+            assert_eq!(
+                ranked.len(),
+                if query.contains('/') { 1 } else { 2 },
+                "{query}"
+            );
             assert_eq!(ranked[0].label, "openai/gpt-6.3-astra", "{query}");
         }
         assert_eq!(rank(&rows, "astra")[0].label, "local/astra");

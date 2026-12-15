@@ -490,6 +490,7 @@ fn slash_dispatch_stays_local_even_when_work_is_active() {
             Some("Unknown command \"/foo\". Type /help for commands.")
         );
         assert!(app.next_action().is_none());
+        assert_eq!(app.composer.take(), "/foo stuff");
         app.composer.insert("/help");
         key(&mut app, Key::Enter);
         assert!(

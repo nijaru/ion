@@ -137,6 +137,16 @@ async fn fullscreen_keeps_draft_during_stream_and_restores_terminal() {
     let messages = req["messages"].as_array().unwrap();
     assert_eq!(messages[messages.len() - 2]["content"], reply);
     assert_eq!(messages.last().unwrap()["content"], "still editing");
+    tty.send("@nothinghere").await;
+    tty.until_visible("No matching files").await;
+    tty.send("\x1b[27u").await;
+    tty.until_frame("dismissed completion", |frame| {
+        frame.contains("@nothinghere")
+            && frame.contains("Working")
+            && !frame.contains("No matching files")
+    })
+    .await;
+    tty.send("\x15").await;
     tty.send("\x1b").await;
     tty.until("Turn stopped").await;
     tty.send("/quit\r").await;
@@ -684,7 +694,7 @@ async fn login_disables_paste_echo_and_restores_it_on_interrupt() {
 }
 
 #[tokio::test]
-async fn model_picker_limits_catalogs_to_credentialed_providers() {
+async fn model_search_explains_offline_routes_and_reflects_login() {
     let cli = Cli::new();
     success(cli.run(&["use", "openai-codex", "explicit-codex"]).await);
     success(cli.run(&["use", "openai", "initial"]).await);
@@ -698,16 +708,17 @@ async fn model_picker_limits_catalogs_to_credentialed_providers() {
     tty.until("check /login or route configuration").await;
     tty.until("\x1b[?2026l").await;
     tty.send("\x1b[27u/model gpt-6.2-sol\r").await;
-    tty.until("No matches").await;
-    tty.until("\x1b[?2026l").await;
+    tty.until_visible("openai-codex/gpt-6.2-sol").await;
     crate::auth::login_device(&cli).await;
     tty.send("\x1b[27u/model gpt-6.2-sol\r").await;
     let home = IonHome::new(cli.home());
     tty.until("Model: openai-codex/gpt-6.2-sol").await;
     assert_eq!(active(&home).model, "initial");
     tty.send("\x0cgpt-6.2-sol").await;
-    tty.until("1/1)").await;
-    tty.until("\x1b[?2026l").await;
+    tty.until_frame("ready catalog route above the offline proxy", |s| {
+        s.contains("› openai-codex/gpt-6.2-sol") && s.contains("openrouter/openai/gpt-6.2-sol")
+    })
+    .await;
     tty.send("\x13").await;
     tty.until("Default model: openai-codex/gpt-6.2-sol").await;
     let route = active(&home);
@@ -718,7 +729,7 @@ async fn model_picker_limits_catalogs_to_credentialed_providers() {
     tty.until("openai/gpt-5-mini").await;
     tty.until("\x1b[?2026l").await;
     tty.send("\x1b[27u\x0cgemini").await;
-    tty.until("No matches").await;
+    tty.until_visible("google/gemini").await;
     tty.send("\x1b[27u\x04").await;
     tty.done().await;
 }

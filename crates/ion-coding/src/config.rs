@@ -183,32 +183,66 @@ pub struct Provider {
     pub endpoint: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub api_key_env: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chat_token_field: Option<&'static str>,
 }
 
-pub const PROVIDERS: [Provider; 4] = [
+pub const PROVIDERS: [Provider; 8] = [
     Provider {
         id: "openai",
         wire: WireFormat::Responses,
         endpoint: "https://api.openai.com/v1",
         api_key_env: Some("OPENAI_API_KEY"),
+        chat_token_field: None,
     },
     Provider {
         id: CODEX_PROVIDER_ID,
         wire: WireFormat::CodexResponses,
         endpoint: CODEX_ENDPOINT,
         api_key_env: None,
+        chat_token_field: None,
     },
     Provider {
         id: "anthropic",
         wire: WireFormat::Anthropic,
         endpoint: "https://api.anthropic.com/v1",
         api_key_env: Some("ANTHROPIC_API_KEY"),
+        chat_token_field: None,
     },
     Provider {
         id: "google",
         wire: WireFormat::Gemini,
         endpoint: "https://generativelanguage.googleapis.com/v1beta",
         api_key_env: Some("GEMINI_API_KEY"),
+        chat_token_field: None,
+    },
+    Provider {
+        id: "deepseek",
+        wire: WireFormat::ChatCompletions,
+        endpoint: "https://api.deepseek.com",
+        api_key_env: Some("DEEPSEEK_API_KEY"),
+        chat_token_field: Some("max_tokens"),
+    },
+    Provider {
+        id: "openrouter",
+        wire: WireFormat::ChatCompletions,
+        endpoint: "https://openrouter.ai/api/v1",
+        api_key_env: Some("OPENROUTER_API_KEY"),
+        chat_token_field: None,
+    },
+    Provider {
+        id: "xiaomi",
+        wire: WireFormat::ChatCompletions,
+        endpoint: "https://api.xiaomimimo.com/v1",
+        api_key_env: Some("XIAOMI_API_KEY"),
+        chat_token_field: None,
+    },
+    Provider {
+        id: "meta",
+        wire: WireFormat::Responses,
+        endpoint: "https://api.meta.ai/v1",
+        api_key_env: Some("META_API_KEY"),
+        chat_token_field: None,
     },
 ];
 
@@ -224,7 +258,7 @@ impl Provider {
             wire: self.wire,
             endpoint: self.endpoint.into(),
             api_key_env: None,
-            chat_token_field: None,
+            chat_token_field: self.chat_token_field.map(str::to_owned),
             context_window: None,
             pricing: None,
             default_effort: None,

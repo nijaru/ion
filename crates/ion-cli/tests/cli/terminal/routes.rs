@@ -68,7 +68,7 @@ async fn startup_settings_preserve_other_edits_and_rollback_failed_saves() {
         Ok(())
     })
     .unwrap();
-    tty.send("/settings\r\t").await;
+    tty.send("/settings\rfullscreen").await;
     tty.until("Default fullscreen").await;
     let path = home.path().join("config.json");
     let saved = fs::read(&path).unwrap();
@@ -76,7 +76,7 @@ async fn startup_settings_preserve_other_edits_and_rollback_failed_saves() {
     tty.send("\r").await;
     tty.until("Could not save settings").await;
     fs::write(path, saved).unwrap();
-    tty.send("\r\x1b[B\r\x03/quit\r").await;
+    tty.send("\r\x15hints\r\x03/quit\r").await;
     tty.done().await;
     let cfg = home.load().unwrap();
     assert!(cfg.ui.fullscreen && cfg.ui.show_tokens);
@@ -100,12 +100,7 @@ async fn compaction_hint_flags_lock_the_effective_value() {
         let mut tty = Pty::open(&mut cli.cmd(["--no-session", flag]));
         tty.ready().await;
         tty.send("/settings\rhints").await;
-        tty.until(if on {
-            "CLI locked on"
-        } else {
-            "CLI locked off"
-        })
-        .await;
+        tty.until("locked").await;
         tty.send("\r\x03/quit\r").await;
         tty.done().await;
         assert_eq!(home.load().unwrap().compaction.hints, !on);
@@ -351,8 +346,9 @@ async fn missing_qualified_model_does_not_silently_select_a_proxy() {
     tty.until("No other model route available").await;
     for id in ["local/test", "openai/test"] {
         tty.send(&format!("/model {id}\r")).await;
-        tty.until("Model (").await;
-        tty.until("\x1b[?2026l").await;
+        tty.until_visible("No matches").await;
+        tty.send("\r\x13x").await;
+        tty.until_visible(&format!("{id}x")).await;
         assert_eq!(active(&home), first);
         tty.send("\x1b[27u").await;
     }
@@ -374,13 +370,51 @@ async fn picker_prefers_the_named_provider_over_a_proxy_model_id() {
     tty.send("\x0c").await;
     tty.until("1/2)").await;
     tty.until("\x1b[?2026l").await;
-    tty.send("local/test").await;
-    tty.until("local/test").await;
-    tty.until("\x1b[?2026l").await;
-    tty.send("\x13").await;
+    tty.send("local/test\x13").await;
     tty.until("Default model: local/test").await;
     assert_eq!(active(&home).provider, "local");
     tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
+async fn fast_completions_and_model_search_preserve_intent() {
+    let cli = Cli::new();
+    let mut other = route("alpha", "127.0.0.1:1");
+    other.provider = "other".into();
+    save(
+        &cli,
+        vec![
+            route("alpha", "127.0.0.1:1"),
+            route("beta", "127.0.0.1:1"),
+            other,
+        ],
+    );
+    fs::create_dir(cli.path().join("src")).unwrap();
+    for name in ["one.rs", "two.rs"] {
+        fs::write(cli.path().join("src").join(name), "").unwrap();
+    }
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--models", "local/alpha,local/beta"]));
+    tty.ready().await;
+    tty.send("/model be\t").await;
+    tty.until_visible("/model local/beta").await;
+    tty.send("\r").await;
+    tty.until_visible("Model: local/beta").await;
+    tty.send("/model alpha\r").await;
+    tty.until_frame("all matching routes", |s| {
+        s.contains("local/alpha") && s.contains("other/alpha") && s.contains("· All")
+    })
+    .await;
+    tty.send("\x1b[27u\x0calpha\r").await;
+    tty.until_visible("Model: local/alpha").await;
+    tty.send("@src/").await;
+    tty.until_visible("src/two.rs").await;
+    tty.send("\x1b[B\t").await;
+    tty.until_frame("completed second file", |s| {
+        s.contains("› src/two.rs") && !s.contains("@src/")
+    })
+    .await;
+    tty.send("\x15/quit\r").await;
     tty.done().await;
 }
 

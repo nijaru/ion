@@ -407,6 +407,7 @@ fn workspace_files_are_relative_sorted_and_skip_generated_trees() {
         [
             ".gitignore",
             "README.md",
+            "src/",
             "src/.gitignore",
             "src/build",
             "src/file",
@@ -654,9 +655,10 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     );
     assert_eq!(host.model_meta(&setup.model).context_window, Some(262_144));
     let rows = host.models().unwrap();
+    let mut candidates = rows.clone();
+    host.extend_catalog(&mut candidates);
     assert!(
-        host.model_candidates()
-            .unwrap()
+        candidates
             .iter()
             .any(|r| r.id.starts_with("openai/") && !r.available)
     );

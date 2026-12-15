@@ -6,10 +6,9 @@ async fn auth_commands_without_provider_require_a_tty_or_explicit_name() {
     let out = cli.run(&["login"]).await;
     assert!(!out.status.success());
     assert!(out.stdout.is_empty());
-    assert!(
-        String::from_utf8_lossy(&out.stderr)
-            .contains("specify a provider: ion login <openai-codex|openai|anthropic|google>")
-    );
+    assert!(String::from_utf8_lossy(&out.stderr).contains(
+        "specify a provider: ion login <openai-codex|openai|anthropic|google|deepseek|openrouter|xiaomi|meta>"
+    ));
     assert!(!cli.home().exists());
     assert_eq!(
         checked(cli.run(&["logout"]).await).trim(),
@@ -72,6 +71,64 @@ async fn piped_key_is_bounded_and_invalid_input_leaves_existing_key_unchanged() 
         assert!(out.stdout.is_empty());
         assert!(!String::from_utf8_lossy(&out.stderr).contains("secret"));
         assert_eq!(fs::read(&path).unwrap(), doc);
+    }
+}
+
+#[tokio::test]
+async fn curated_api_key_providers_login_use_and_report_env_credentials_offline() {
+    let cli = Cli::new();
+    for (provider, env, model, endpoint) in [
+        (
+            "deepseek",
+            "DEEPSEEK_API_KEY",
+            "deepseek-flash",
+            "https://api.deepseek.com",
+        ),
+        (
+            "openrouter",
+            "OPENROUTER_API_KEY",
+            "moonshotai/kimi-k2.7-code",
+            "https://openrouter.ai/api/v1",
+        ),
+    ] {
+        assert_eq!(
+            checked(piped_key(&cli, provider, b"fixture-key\n").await).trim(),
+            format!("Saved API key for {provider}")
+        );
+        checked(cli.run(&["use", provider, model]).await);
+        let config = decode(&fs::read_to_string(cli.home().join("config.json")).unwrap());
+        assert_eq!(config["active"]["provider"], provider);
+        assert_eq!(config["active"]["model"], model);
+        assert_eq!(config["active"]["wire"], "chat");
+        assert_eq!(config["active"]["endpoint"], endpoint);
+        assert_eq!(
+            config["active"]["chat_token_field"],
+            if provider == "deepseek" {
+                json!("max_tokens")
+            } else {
+                Value::Null
+            }
+        );
+        let out = checked(cli.run(&["models"]).await);
+        assert!(out.contains(&format!("{provider}/{model}")));
+        let text = checked(run(cli.cmd(["models"]).env(env, "env-secret")).await);
+        assert!(text.contains(&format!("{env} (set)")));
+        assert!(!text.contains("env-secret"));
+        let doc = decode(&checked(
+            run(cli.cmd(["models", "--json"]).env(env, "env-secret")).await,
+        ));
+        let row = doc["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == provider)
+            .unwrap();
+        assert_eq!(row["wire"], "chat");
+        assert_eq!(row["api_key_env"], env);
+        assert_eq!(row["credential"]["env"], env);
+        assert_eq!(row["credential"]["present"], true);
+        assert_eq!(row["credential"]["saved"], true);
+        assert!(doc.to_string().find("env-secret").is_none());
     }
 }
 

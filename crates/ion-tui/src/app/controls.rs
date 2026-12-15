@@ -109,6 +109,16 @@ impl TuiApp {
         Ok(())
     }
 
+    pub(super) fn confirming(&self, input: &VecDeque<TermEvent>) -> bool {
+        match input.front() {
+            Some(TermEvent::Key(Key::Enter | Key::Ctrl('s'))) if self.menu.is_some() => true,
+            Some(TermEvent::Key(Key::Enter | Key::AltEnter | Key::Tab)) => {
+                self.complete.selected_file().is_some()
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn input(&mut self, input: &mut VecDeque<TermEvent>) -> Result<(), TuiError> {
         for _ in 0..FrameScheduler::INPUT_BATCH {
             let Some(event) = input.pop_front() else {
@@ -121,7 +131,12 @@ impl TuiApp {
                     TermEvent::Key(Key::Up | Key::Down | Key::PageUp | Key::PageDown)
                 ) || self.mode != Mode::Inline && matches!(event, TermEvent::MouseWheel(_)));
             self.step(event, None)?;
-            if moved
+            // Let the renderer acknowledge locally filtered or navigated rows
+            // before consuming a bundled confirmation. Async replacements still
+            // invalidate that acknowledgement.
+            if self.confirming(input)
+                || matches!(input.front(), Some(TermEvent::Key(Key::Tab | Key::Down | Key::Up))) && self.complete.needs_arguments()
+                || moved
                 || menu != self.menu.is_some()
                 || matches!(self.actions.front(), Some(Action::Exit | Action::Interrupt))
                 // Only turn controls may share an input batch. Host actions can

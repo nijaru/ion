@@ -105,10 +105,16 @@ pub async fn login(args: LoginArgs) -> Result<u8> {
                 selector::choose("Sign in to a provider:", &login_providers(&home)).await?
             }
             None => {
-                return Err(invalid(
-                    "specify a provider: ion login <openai-codex|openai|anthropic|google>",
-                )
-                .into());
+                let providers = std::iter::once(CODEX_PROVIDER_ID)
+                    .chain(
+                        PROVIDERS
+                            .iter()
+                            .map(|p| p.id)
+                            .filter(|id| *id != CODEX_PROVIDER_ID),
+                    )
+                    .collect::<Vec<_>>()
+                    .join("|");
+                return Err(invalid(format!("specify a provider: ion login <{providers}>")).into());
             }
         };
         if let Some(id) = provider {

@@ -115,11 +115,11 @@ impl TuiHost for Host<'_> {
     }
 
     fn models(&self) -> std::result::Result<Vec<PickerRow<String>>, String> {
-        self.model_rows(false)
+        self.model_rows()
     }
 
-    fn model_candidates(&self) -> std::result::Result<Vec<PickerRow<String>>, String> {
-        self.model_rows(true)
+    fn extend_catalog(&self, rows: &mut Vec<PickerRow<String>>) {
+        models::extend_catalog(rows);
     }
 
     fn execution_summary(&self) -> Option<&str> {

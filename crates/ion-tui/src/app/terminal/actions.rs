@@ -81,7 +81,8 @@ async fn change(
 ) -> Result<Option<SessionSwitch>, String> {
     let action = match action {
         Action::FindModel(query) => {
-            let rows = host.model_candidates()?;
+            let mut rows = app.model_routes(host)?;
+            host.extend_catalog(&mut rows);
             let found = crate::ModelQuery::resolve(&query, rows.iter().map(|r| r.id.as_str()));
             if let [i] = found.matches.as_slice()
                 && rows[*i].available

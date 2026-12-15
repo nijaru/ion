@@ -225,7 +225,7 @@ pub type SessionRows = Box<dyn ExactSizeIterator<Item = PickerRow<SessionTarget>
 
 #[allow(async_fn_in_trait)]
 pub trait TuiHost {
-    /// Return cwd-relative paths without a leading "./". A nonempty query
+    /// Return cwd-relative paths without a leading "./", with trailing "/" for directories. A nonempty query
     /// scopes discovery to its directory and filters by the leaf. Offload blocking I/O:
     /// the terminal polls this future alongside input and drops it on session switch.
     async fn discover_files(&self, _cwd: PathBuf, _query: String) -> Vec<String> {
@@ -246,10 +246,8 @@ pub trait TuiHost {
         Ok(Vec::new())
     }
 
-    /// Include offline identities for direct lookup without expanding the default picker.
-    fn model_candidates(&self) -> Result<Vec<PickerRow<String>>, String> {
-        self.models()
-    }
+    /// Append unconfigured catalog identities for search, not cycling.
+    fn extend_catalog(&self, _rows: &mut Vec<PickerRow<String>>) {}
 
     fn execution_summary(&self) -> Option<&str> {
         None

@@ -1,6 +1,6 @@
 use ion_coding::{
     auth::{AuthStatus, AuthStore, CODEX_PROVIDER_ID},
-    config::{Config, ConfigError, IonHome, Provider, Route, default_model},
+    config::{Config, ConfigError, IonHome, PROVIDERS, Route, default_model},
 };
 use ion_tui::{ModelRoute, unavailable_route};
 use ion_wire::{ModelRef, WireError};
@@ -105,16 +105,21 @@ pub(super) fn resolve(
         });
     }
 
-    let defaults = [CODEX_PROVIDER_ID, "anthropic", "openai", "google"]
-        .into_iter()
-        .filter_map(|id| {
-            let model = default_model(id)?;
-            // A failed saved binding must not be retried with catalog credentials.
-            if cfg.route(id, model).is_some() {
-                return None;
-            }
-            Some(Provider::find(id)?.route(model))
-        });
+    let mut providers = PROVIDERS;
+    providers.sort_by_key(|p| match p.id {
+        CODEX_PROVIDER_ID => 0,
+        "anthropic" => 1,
+        _ => 2,
+    });
+    let defaults = providers.into_iter().filter_map(|p| {
+        let id = p.id;
+        let model = default_model(id)?;
+        // A failed saved binding must not be retried with catalog credentials.
+        if cfg.route(id, model).is_some() {
+            return None;
+        }
+        Some(p.route(model))
+    });
     for route in cfg.routes.iter().cloned().chain(defaults) {
         if let Ok(client) = build_provider(home, &route) {
             let notice = format!(
@@ -148,7 +153,7 @@ pub(super) fn paused_notice(model: &ModelRef) -> String {
 fn unavailable_active_route_keeps_its_policy_instead_of_switching() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let home = IonHome::new(dir.path().join("ion"));
-    let mut route = Provider::find("openai")
+    let mut route = ion_coding::config::Provider::find("openai")
         .ok_or("missing built-in")?
         .route("fixture");
     route.api_key_env = Some("ION_TEST_MISSING_ROUTE_KEY".into());

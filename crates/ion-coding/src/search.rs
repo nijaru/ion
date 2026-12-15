@@ -2,6 +2,7 @@ mod glob;
 mod ignore;
 
 use std::{
+    collections::BinaryHeap,
     ffi::{OsStr, OsString},
     fs::{self, FileType},
     io,
@@ -100,57 +101,87 @@ pub(crate) fn posix(path: &Path) -> String {
 pub(crate) fn walk(
     root: &Path,
     cancel: &CancellationToken,
-    visit: impl FnMut(&Path, &Path) -> Result<bool, ToolError>,
+    mut visit: impl FnMut(&Path, &Path) -> Result<bool, ToolError>,
 ) -> Result<usize, ToolError> {
     let mut skipped = 0;
-    traverse(root, cancel, &mut Walk::Search(&mut skipped), visit)?;
+    traverse(
+        root,
+        cancel,
+        &mut Walk::Search(&mut skipped),
+        |path, rel, _| visit(path, rel),
+    )?;
     Ok(skipped)
 }
 
 /// Bounded workspace snapshot for `@` completion, without following symlink entries.
+/// Directories carry a trailing `/` so completion can keep their token active.
 pub fn workspace_files(cwd: &Path, query: &str, cancel: &CancellationToken) -> Vec<String> {
     snapshot(cwd, query, cancel, 2_000)
+}
+
+const COMPLETION_ENTRIES: usize = 64_000;
+
+// Keep the strongest basename matches when a broad query fills the result budget.
+fn rank(path: &str, query: &str) -> Option<(bool, bool, usize)> {
+    let lower = path.trim_end_matches('/').to_lowercase();
+    let mut chars = lower.chars();
+    if !query.chars().all(|c| chars.any(|p| p == c)) {
+        return None;
+    }
+    let name = lower.rsplit('/').next()?;
+    Some((!name.starts_with(query), !lower.contains(query), path.len()))
 }
 
 fn snapshot(cwd: &Path, query: &str, cancel: &CancellationToken, limit: usize) -> Vec<String> {
     let query = query.strip_prefix("./").unwrap_or(query);
     let (base, leaf) = query.split_at(query.rfind('/').map_or(0, |i| i + 1));
-    let mut files = Vec::new();
-    if query.chars().any(char::is_control) {
-        return files;
+    if limit == 0 || query.chars().any(char::is_control) || cancel.is_cancelled() {
+        return Vec::new();
     }
     let mut root = cwd.to_path_buf();
     for (depth, part) in Path::new(base).components().enumerate() {
         use std::path::Component;
         if depth >= 32 || cancel.is_cancelled() {
-            return files;
+            return Vec::new();
         }
         match part {
-            Component::Prefix(_) | Component::RootDir => return files,
+            Component::Prefix(_) | Component::RootDir => return Vec::new(),
             Component::CurDir => continue,
             Component::ParentDir => root.push(".."),
             Component::Normal(name) => {
                 root.push(name);
                 if generated(name) || !root.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-                    return files;
+                    return Vec::new();
                 }
             }
         }
     }
     let leaf = leaf.to_lowercase();
-    let mut mode = Walk::Completion { remaining: 16_000 };
-    let _ = traverse(&root, cancel, &mut mode, |_, rel| {
-        let path = posix(rel);
-        if !leaf.is_empty() {
-            let lower = path.to_lowercase();
-            let mut chars = lower.chars();
-            if !leaf.chars().all(|c| chars.any(|p| p == c)) {
-                return Ok(true);
+    let mut mode = Walk::Completion {
+        remaining: COMPLETION_ENTRIES,
+    };
+    let mut heap = BinaryHeap::new();
+    let _ = traverse(&root, cancel, &mut mode, |_, rel, dir| {
+        let mut path = posix(rel);
+        if dir {
+            path.push('/');
+        }
+        if let Some(score) = rank(&path, &leaf) {
+            let hit = (score, path);
+            if heap.len() < limit {
+                heap.push(hit);
+            } else if let Some(mut worst) = heap.peek_mut()
+                && hit < *worst
+            {
+                *worst = hit;
             }
         }
-        files.push(format!("{base}{path}"));
-        Ok(files.len() < limit)
+        Ok(true)
     });
+    let mut files: Vec<_> = heap
+        .into_iter()
+        .map(|(_, path)| format!("{base}{path}"))
+        .collect();
     files.sort_unstable();
     files
 }
@@ -159,12 +190,12 @@ fn traverse(
     root: &Path,
     cancel: &CancellationToken,
     mode: &mut Walk,
-    mut visit: impl FnMut(&Path, &Path) -> Result<bool, ToolError>,
+    mut visit: impl FnMut(&Path, &Path, bool) -> Result<bool, ToolError>,
 ) -> Result<(), ToolError> {
     crate::file::check_cancel(cancel)?;
     if matches!(mode, Walk::Search(_)) && root.metadata()?.is_file() {
         if let Some(name) = root.file_name() {
-            visit(root, Path::new(name))?;
+            visit(root, Path::new(name), false)?;
         }
         return Ok(());
     }
@@ -184,6 +215,12 @@ fn traverse(
             continue;
         }
         if meta.is_dir() {
+            if matches!(mode, Walk::Completion { .. })
+                && let Ok(rel) = path.strip_prefix(&root)
+                && !visit(&path, rel, true)?
+            {
+                break;
+            }
             if let Walk::Completion { remaining } = mode
                 && (*remaining == 0 || dirs.len() >= 32)
             {
@@ -208,7 +245,7 @@ fn traverse(
         };
         if file
             && let Ok(rel) = path.strip_prefix(&root)
-            && !visit(&path, rel)?
+            && !visit(&path, rel, false)?
         {
             break;
         }
@@ -306,9 +343,53 @@ fn completion_keeps_direct_files_when_a_subtree_fills_the_limit() -> io::Result<
         fs::write(root.join(file), "")?;
     }
     let cancel = CancellationToken::new();
-    assert_eq!(snapshot(root, "", &cancel, 2), ["a/one", "z"]);
+    assert_eq!(snapshot(root, "", &cancel, 2), ["a/", "z"]);
     cancel.cancel();
     assert!(workspace_files(root, "", &cancel).is_empty());
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn completion_lists_directories_with_a_slash_and_descends_into_them() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    fs::create_dir_all(root.join("src/nested"))?;
+    fs::write(root.join("README.md"), "")?;
+    fs::write(root.join("src/main.rs"), "")?;
+    fs::write(root.join("src/nested/lib.rs"), "")?;
+    let cancel = CancellationToken::new();
+    assert_eq!(
+        workspace_files(root, "sr", &cancel),
+        ["src/", "src/main.rs", "src/nested/", "src/nested/lib.rs"]
+    );
+    assert_eq!(
+        workspace_files(root, "src/", &cancel),
+        ["src/main.rs", "src/nested/", "src/nested/lib.rs"]
+    );
+    assert_eq!(
+        workspace_files(root, "src/nested/", &cancel),
+        ["src/nested/lib.rs"]
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn query_aware_completion_finds_best_matches_beyond_two_thousand_files() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    for i in 0..2_100 {
+        fs::write(root.join(format!("bulk-{i:04}-item.txt")), "")?;
+    }
+    fs::create_dir(root.join("zz"))?;
+    fs::write(root.join("item.txt"), "")?;
+    fs::write(root.join("zz/unique.rs"), "")?;
+    let cancel = CancellationToken::new();
+    assert_eq!(workspace_files(root, "unique", &cancel), ["zz/unique.rs"]);
+    let best = snapshot(root, "item.txt", &cancel, 2);
+    assert_eq!(best.len(), 2);
+    assert!(best.contains(&"item.txt".into()), "{best:?}");
     Ok(())
 }
 

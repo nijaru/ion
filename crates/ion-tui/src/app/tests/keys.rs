@@ -15,7 +15,7 @@ fn feed(app: &mut TuiApp, bytes: &[u8]) {
 fn startup_preferences_are_independent_of_live_layout_and_auto_compaction() {
     let mut app = TuiApp::new(80, 20);
     let mode = app.mode();
-    feed(&mut app, b"/settings\r\t\r\x1b[B\r");
+    feed(&mut app, b"/settings\rfullscreen\r\x15hints\r");
     let prefs = app.ui_prefs();
     assert!(prefs.default_fullscreen && prefs.compaction_hints && prefs.auto_compact);
     assert_eq!(app.mode(), mode);
@@ -29,13 +29,31 @@ fn startup_preferences_are_independent_of_live_layout_and_auto_compaction() {
 }
 
 #[test]
+fn settings_tab_keeps_the_filter_and_space_toggles_filtered_rows() {
+    let mut app = TuiApp::new(80, 24);
+    app.composer.insert("/settings");
+    app.submit_command();
+    assert_eq!(app.menu.as_ref().unwrap().picker.len(), 9);
+    feed(&mut app, b"status");
+    assert_eq!(app.menu.as_ref().unwrap().query, "status");
+    feed(&mut app, b"\t");
+    assert_eq!(app.menu.as_ref().unwrap().query, "status");
+    assert_eq!(app.menu.as_ref().unwrap().picker.len(), 2);
+    feed(&mut app, b" ");
+    assert!(app.status_options.show_tokens);
+    assert_eq!(app.menu.as_ref().unwrap().query, "status");
+    feed(&mut app, b" ");
+    assert!(!app.status_options.show_tokens);
+}
+
+#[test]
 fn inline_pages_follow_visual_rows_without_recalling_an_older_prompt() {
     let mut app = TuiApp::new(80, 12);
     app.composer.remember("old".into()).unwrap();
     let draft = format!("{}界界", "x\n".repeat(14));
     app.composer.insert(&draft);
     feed(&mut app, b"\x1b[5~");
-    assert_eq!(app.composer.caret(), 17);
+    assert_eq!(app.composer.caret(), 19);
     feed(&mut app, b"\x1b[5;5~\x1b[5~\x1b[5~");
     assert_eq!(app.composer.caret(), 1);
     assert_eq!(app.composer.text(), draft);

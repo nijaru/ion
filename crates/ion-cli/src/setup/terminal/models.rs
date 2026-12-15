@@ -4,15 +4,12 @@ use ion_coding::{
     auth::{AuthStore, CODEX_PROVIDER_ID},
     config::{PROVIDERS, Route, catalog_models},
 };
-use ion_tui::{PickerRow, UNCONFIGURED_PROVIDER};
+use ion_tui::PickerRow;
 
-use super::{Host, route_id};
+use super::Host;
 
 impl Host<'_> {
-    pub(super) fn model_rows(
-        &self,
-        include_offline: bool,
-    ) -> Result<Vec<PickerRow<String>>, String> {
+    pub(super) fn model_rows(&self) -> Result<Vec<PickerRow<String>>, String> {
         let mut seen = BTreeSet::new();
         let s = self.setup;
         let cfg = &s.home.load().map_err(|err| err.to_string())?;
@@ -54,20 +51,6 @@ impl Host<'_> {
                 available: false,
             });
         }
-        let id = route_id(&s.model);
-        if s.model.provider.0 != UNCONFIGURED_PROVIDER
-            && !s.model.provider.0.is_empty()
-            && seen.insert(id.clone())
-        {
-            rows.push(PickerRow {
-                available: self
-                    .route_in(cfg, &s.model.provider.0, &s.model.model.0)
-                    .as_ref()
-                    .is_some_and(available),
-                label: id.clone(),
-                id,
-            });
-        }
         for p in &PROVIDERS {
             let ready = if p.is_subscription() {
                 codex
@@ -78,7 +61,7 @@ impl Host<'_> {
                     .flatten()
                     .is_some_and(|c| c.ready())
             };
-            if !ready && !include_offline {
+            if !ready {
                 continue;
             }
             for (model, _) in catalog_models(p.id) {
@@ -93,6 +76,22 @@ impl Host<'_> {
             }
         }
         Ok(rows)
+    }
+}
+
+pub(super) fn extend_catalog(rows: &mut Vec<PickerRow<String>>) {
+    let mut seen: BTreeSet<_> = rows.iter().map(|r| r.id.clone()).collect();
+    for p in &PROVIDERS {
+        for (model, _) in catalog_models(p.id) {
+            let id = format!("{}/{model}", p.id);
+            if seen.insert(id.clone()) {
+                rows.push(PickerRow {
+                    label: id.clone(),
+                    id,
+                    available: false,
+                });
+            }
+        }
     }
 }
 

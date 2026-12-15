@@ -5,7 +5,7 @@ use crate::{Key, Picker, PickerRow};
 
 mod hotkeys;
 mod menu;
-mod models;
+pub(super) mod models;
 mod navigation;
 mod scoped;
 mod sessions;
@@ -172,6 +172,7 @@ pub(super) struct Menu {
     scope: Option<scoped::Draft>,
     pub scoped_rows: Option<Vec<PickerRow<Choice>>>,
     show_all_models: bool,
+    browse_len: usize,
     pub show_path: bool,
     pub warning: Option<String>,
 }
@@ -196,7 +197,6 @@ impl TuiApp {
             self.status = Some(format!(
                 "Unknown command {name:?}. Type /help for commands."
             ));
-            self.composer.take();
             return;
         };
         let args = args.trim();
@@ -416,6 +416,7 @@ impl TuiApp {
             scope: None,
             scoped_rows: None,
             show_all_models: false,
+            browse_len: 0,
             show_path: false,
             warning: None,
         });

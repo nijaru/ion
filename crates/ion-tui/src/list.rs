@@ -3,7 +3,7 @@ use std::ops::Range;
 use crate::{
     Frame, Style,
     display::{clip, clip_left, width},
-    view::style::{BRAND, DIM, SELECT},
+    view::style::{BOLD, BRAND, DIM, SELECT},
 };
 
 #[derive(Default)]
@@ -40,33 +40,60 @@ pub(crate) struct ListRow<'a> {
     pub elide_left: bool,
 }
 
+pub(crate) struct SettingsRow<'a> {
+    pub label: &'a str,
+    pub on: bool,
+    pub locked: bool,
+    pub selected: bool,
+}
+
+pub(crate) fn paint_settings(
+    frame: &mut Frame,
+    area: Range<u16>,
+    x: u16,
+    rows: &[SettingsRow<'_>],
+    empty_text: Option<&str>,
+) {
+    if rows.is_empty() {
+        return paint_list(frame, area, x, &[], empty_text);
+    }
+    let w = frame.size().0;
+    let room = w.saturating_sub(2 * x + 2);
+    let locked = rows.iter().any(|r| r.locked);
+    let both = room >= if locked { 20 } else { 13 };
+    let lock = if room >= 20 { "  locked" } else { " *" };
+    let state = if both { 7 } else { 3 } + if locked { lock.len() as u16 } else { 0 };
+    let label = rows.iter().map(|r| width(r.label, w)).max().unwrap_or(0) as u16;
+    let col = (label + 3).min(room.saturating_sub(state));
+    for (y, row) in area.zip(rows) {
+        if row.selected {
+            frame.put_str(x, y, "›", BRAND);
+        }
+        let style = if row.selected {
+            SELECT
+        } else {
+            Style::default()
+        };
+        frame.put_str(x + 2, y, &clip(row.label, col.saturating_sub(1)), style);
+        let start = x + 2 + col;
+        if both {
+            frame.put_str(start, y, "off", if row.on { DIM } else { BOLD });
+            frame.put_str(start + 5, y, "on", if row.on { BOLD } else { DIM });
+        } else {
+            frame.put_str(start, y, if row.on { "on" } else { "off" }, BOLD);
+        }
+        if row.locked {
+            frame.put_str(start + if both { 7 } else { 3 }, y, lock, DIM);
+        }
+    }
+}
+
 pub(crate) fn paint_list(
     frame: &mut Frame,
     area: Range<u16>,
     x: u16,
     rows: &[ListRow<'_>],
     empty_text: Option<&str>,
-) {
-    paint_rows(frame, area, x, rows, empty_text, false);
-}
-
-pub(crate) fn paint_values(
-    frame: &mut Frame,
-    area: Range<u16>,
-    x: u16,
-    rows: &[ListRow<'_>],
-    empty_text: Option<&str>,
-) {
-    paint_rows(frame, area, x, rows, empty_text, true);
-}
-
-fn paint_rows(
-    frame: &mut Frame,
-    area: Range<u16>,
-    x: u16,
-    rows: &[ListRow<'_>],
-    empty_text: Option<&str>,
-    values: bool,
 ) {
     let w = frame.size().0.saturating_sub(x);
     let area = area.start..area.end.min(frame.size().1);
@@ -81,20 +108,16 @@ fn paint_rows(
         }
         return;
     }
-    let col = if values {
-        (room >= 5).then(|| room - 3)
-    } else {
-        (w > 40 && rows.iter().any(|r| r.detail.is_some() || !r.available))
-            .then(|| {
-                let max = rows
-                    .iter()
-                    .map(|r| width(r.label, room) + 2 * usize::from(r.active))
-                    .max()
-                    .unwrap_or_default();
-                (max + 2).clamp(10, usize::from(w) * 45 / 100) as u16
-            })
-            .filter(|&col| room.saturating_sub(col) >= 8)
-    };
+    let col = (w > 40 && rows.iter().any(|r| r.detail.is_some() || !r.available))
+        .then(|| {
+            let max = rows
+                .iter()
+                .map(|r| width(r.label, room) + 2 * usize::from(r.active))
+                .max()
+                .unwrap_or_default();
+            (max + 2).clamp(10, usize::from(w) * 45 / 100) as u16
+        })
+        .filter(|&col| room.saturating_sub(col) >= 8);
     for (y, row) in area.zip(rows) {
         let style = match (row.available, row.selected) {
             (false, _) => DIM,
@@ -121,12 +144,7 @@ fn paint_rows(
             Some("· unavailable")
         };
         if let (Some(col), Some(detail)) = (col, detail) {
-            frame.put_str(
-                x + 2 + col,
-                y,
-                &clip(detail, room - col),
-                if values { BRAND } else { DIM },
-            );
+            frame.put_str(x + 2 + col, y, &clip(detail, room - col), DIM);
         }
     }
 }

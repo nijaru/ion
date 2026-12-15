@@ -141,7 +141,7 @@ async fn explicit_model_lookup_crosses_the_picker_scope_but_offline_does_not_sel
 
     struct Host;
     impl TuiHost for Host {
-        fn model_candidates(&self) -> Result<Vec<PickerRow<String>>, String> {
+        fn models(&self) -> Result<Vec<PickerRow<String>>, String> {
             Ok([
                 ("local/inside", true),
                 ("local/outside", true),

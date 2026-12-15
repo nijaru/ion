@@ -261,7 +261,7 @@ async fn concurrent_use_preserves_all_routes_and_models_lists_builtin_routes() {
     let text = success(cli.run(&["models"]).await);
     let models = decode(&success(cli.run(&["models", "--json"]).await));
     let providers = models["providers"].as_array().unwrap();
-    assert_eq!(providers.len(), 4);
+    assert_eq!(providers.len(), ion_coding::config::PROVIDERS.len());
     let codex = providers
         .iter()
         .find(|p| p["id"] == "openai-codex")

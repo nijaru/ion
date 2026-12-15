@@ -169,6 +169,10 @@ impl<W: Write> ShadowDiff<W> {
         self.probe = Some(probe);
     }
 
+    pub(crate) fn writing_frame(&self) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.frame.is_some())
+    }
+
     pub fn shadow(&self) -> Option<&Frame> {
         self.shadow.as_ref()
     }

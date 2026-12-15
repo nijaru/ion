@@ -35,7 +35,7 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 | --- | --- |
 | `Enter` | Send the draft, or steer a running turn. |
 | `Alt+Enter` | Queue a follow-up. Queued messages appear above the draft as `Steer:` or `Follow-up:`. |
-| `Esc` | Stop the current turn or shell command from the composer. |
+| `Esc` | Dismiss suggestions first, then stop the current turn or shell command. |
 | `Ctrl+C` | Clear the draft. Press twice quickly to quit. |
 | `Ctrl+-` | Undo a draft edit. |
 | `Ctrl+Y`, `Alt+Y` | Restore cut text, then cycle through earlier cuts. |
@@ -53,7 +53,8 @@ some terminals move the visible draft into scrollback before Ion can repaint it.
 `config.json` to make that the default. `--inline` overrides it for one launch;
 `F10` switches layouts only for the running TUI.
 
-Type `@` and part of a filename, then press `Tab` to insert the path. The
+Use `Tab` to complete slash commands and arguments such as `/model` and `/thinking`.
+Type `@` and part of a path, then press `Tab` to enter a directory or insert a file. The
 completion trigger isn't part of the path. If the filename itself starts with
 `@`, Ion inserts `./@types/index.d.ts` to distinguish it from `types/index.d.ts`.
 
@@ -89,6 +90,10 @@ configuration and those resources without changing the model or working director
 
 **Authentication.** `ion login PROVIDER` signs in or saves a key. Use `openai-codex`
 for Codex sign-in. Anthropic requires an API key, not a Claude subscription token.
+Built-in API-key providers read `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
+`GEMINI_API_KEY`, `DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`, `XIAOMI_API_KEY`, and
+`META_API_KEY`. Meta uses an API key, not a Muse subscription. OpenRouter lists a
+curated subset; use `ion use openrouter vendor/model` for other chat models.
 `ion logout PROVIDER` removes stored credentials, not environment variables.
 `/login` and `/logout` also
 refresh the running TUI. Ion reports invalid routes and missing credentials at startup.
@@ -97,7 +102,7 @@ in the editor. Sign in or switch models, then press `Enter` to send it.
 
 ### Select a model
 
-- **TUI:** Use `/model provider/model` or a unique catalog ID. Partial, ambiguous, or unavailable names open the fuzzy picker. Try `astra openai`.
+- **TUI:** Use `/model provider/model` or a unique catalog ID. Partial, ambiguous, or unavailable names search across providers, including unconfigured catalog entries. Try `astra openai`.
 - **Defaults:** `/model`, `Enter` in the picker, and `Ctrl+P` switch only this session. `Ctrl+S` in the picker also saves the default. Ion saves discovered routes for reuse on resume.
 - **CLI:** `--model PROVIDER/MODEL` overrides one launch. Unique substrings and unqualified IDs (even `vendor/model`) work. Known provider prefixes take precedence. Qualify ambiguous names.
 - **Effort:** Both forms accept `model:effort` (for example, `provider/model:high`). Literal IDs containing colons win first. `--thinking` overrides the suffix.

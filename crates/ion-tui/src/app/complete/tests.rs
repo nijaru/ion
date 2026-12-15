@@ -180,7 +180,7 @@ fn completion_owns_page_keys_and_wraps_single_steps() {
         app.set_mode(mode);
         feed(&mut app, b"/");
         let n = app.complete.choices.len();
-        let page = app.dock_layout().popup_len();
+        let page = app.dock_layout().popup_len() - 1; // Position indicator.
         assert!(page > 0 && page < n);
         feed(&mut app, b"\x1b[6~");
         assert_eq!(app.complete.selected, page);
@@ -415,7 +415,7 @@ fn refresh_does_not_confirm_an_unseen_replacement() {
 
 #[test]
 fn file_completion_in_wrappers() {
-    for prefix in ["(", "[", "{", "'", "\"", "see (["] {
+    for prefix in ["(", "[", "{", "<", "`", "'", "\"", "see (["] {
         let mut app = file_app();
         feed(&mut app, format!("{prefix}@fo").as_bytes());
         let (id, _) = app.file_scan().unwrap();
@@ -431,7 +431,7 @@ fn file_completion_in_wrappers() {
 
 #[test]
 fn file_completion_preserves_trailing_punctuation() {
-    for suffix in [")", "]", "}", ",", ";", ":", "'", "\""] {
+    for suffix in [")", "]", "}", ">", "`", ",", ";", ":", "'", "\""] {
         let mut app = file_app();
         feed(
             &mut app,
@@ -541,7 +541,7 @@ fn cwd_change_rejects_old_results_and_invalidates_the_cache() {
 }
 
 #[test]
-fn pending_scan_does_not_swallow_interrupt() {
+fn only_a_visible_scan_owns_the_first_escape() {
     for cached in [false, true] {
         let mut app = file_app();
         feed(&mut app, b"@r");
@@ -557,6 +557,10 @@ fn pending_scan_does_not_swallow_interrupt() {
         }
         let (id, _) = app.file_scan().unwrap();
         feed(&mut app, b"\x1b");
+        if !cached {
+            assert_eq!(app.next_action(), None);
+            feed(&mut app, b"\x1b");
+        }
         assert_eq!(app.next_action(), Some(Action::Interrupt));
         assert!(app.file_scan().is_none());
         app.files_loaded(id, vec!["Run.rs".into()]);
@@ -578,4 +582,74 @@ fn pasted_at_reference_submits_on_enter_without_autocomplete_hijack() {
             text: "inspect @src/Run.rs".into(),
         })
     );
+}
+
+#[test]
+fn directory_completion_keeps_the_at_token_open_for_slash_descent() {
+    let mut app = file_app();
+    feed(&mut app, b"@sr");
+    let (id, _) = app.file_scan().unwrap();
+    app.files_loaded(id, vec!["src/".into()]);
+    paint(&mut app, &mut ShadowDiff::new(Vec::new()));
+    feed(&mut app, b"\t");
+    assert_eq!(app.composer.text(), "@src/");
+    let (id, cwd) = app.file_scan().unwrap();
+    assert_eq!(cwd, Path::new("workspace"));
+    assert_eq!(app.file_query(), "src/");
+    assert!(app.complete.is_loading());
+
+    app.files_loaded(id, vec!["src/main.rs".into()]);
+    assert_eq!(app.complete.len(), 1);
+    paint(&mut app, &mut ShadowDiff::new(Vec::new()));
+    feed(&mut app, b"\t");
+    assert_eq!(app.composer.text(), "src/main.rs ");
+    assert!(app.file_scan().is_none());
+}
+
+#[test]
+fn directory_completion_handles_spaces_quotes_and_workspace_prefixes() {
+    for (draft, directory, accepted) in [
+        ("@my", "my dir/", "@\"my dir/"),
+        ("@\"my", "my dir/", "@\"my dir/"),
+        ("@sp", "sp\"ace/", "@\"sp\\\"ace/"),
+        ("@./sr", "src/nested/", "@./src/nested/"),
+        ("@ty", "@types/", "@./@types/"),
+        ("@~/", "~/notes/", "@./~/notes/"),
+    ] {
+        let mut app = file_app();
+        feed(&mut app, draft.as_bytes());
+        let (id, _) = app.file_scan().unwrap();
+        app.files_loaded(id, vec![directory.into()]);
+        paint(&mut app, &mut ShadowDiff::new(Vec::new()));
+        feed(&mut app, b"\t");
+        assert_eq!(app.composer.text(), accepted, "{draft}");
+        assert!(app.file_scan().is_some(), "{draft}");
+    }
+
+    let mut app = file_app();
+    feed(&mut app, b"see @my");
+    let (id, _) = app.file_scan().unwrap();
+    app.files_loaded(id, vec!["my dir/".into()]);
+    paint(&mut app, &mut ShadowDiff::new(Vec::new()));
+    feed(&mut app, b"\t");
+    assert_eq!(app.composer.text(), "see @\"my dir/");
+    let (id, _) = app.file_scan().unwrap();
+    assert_eq!(app.file_query(), "my dir/");
+    app.files_loaded(id, vec!["my dir/file name.txt".into()]);
+    paint(&mut app, &mut ShadowDiff::new(Vec::new()));
+    feed(&mut app, b"\t");
+    assert_eq!(app.composer.text(), "see \"my dir/file name.txt\" ");
+}
+
+#[test]
+fn directory_completion_preserves_wrappers_and_trailing_punctuation() {
+    let mut app = file_app();
+    feed(&mut app, b"(see @sr)\x1b[D");
+    let (id, _) = app.file_scan().unwrap();
+    app.files_loaded(id, vec!["src/".into()]);
+    paint(&mut app, &mut ShadowDiff::new(Vec::new()));
+    feed(&mut app, b"\t");
+    assert_eq!(app.composer.text(), "(see @src/)");
+    assert_eq!(app.file_query(), "src/");
+    assert!(app.file_scan().is_some());
 }

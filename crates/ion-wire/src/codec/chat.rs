@@ -80,8 +80,17 @@ pub fn encode_request(req: &Request, token_field: &str) -> Result<Value, WireErr
             if !calls.is_empty() {
                 val["tool_calls"] = json!(calls);
             }
-            if !reasoning.is_empty() {
-                val["reasoning_content"] = json!(reasoning.join("\n"));
+            if msg.role == Role::Assistant
+                && (!reasoning.is_empty()
+                    || matches!(req.model.provider.0.as_str(), "deepseek" | "xiaomi"))
+            {
+                // DeepSeek-compatible APIs require the field even after a tool-only reply.
+                let field = if req.model.provider.0 == "openrouter" {
+                    "reasoning"
+                } else {
+                    "reasoning_content"
+                };
+                val[field] = json!(reasoning.join("\n"));
             }
             msgs.push(val);
         }
@@ -93,8 +102,26 @@ pub fn encode_request(req: &Request, token_field: &str) -> Result<Value, WireErr
         "model":req.model.model.0,"stream":true,"stream_options":{"include_usage":true},"messages":msgs
     });
     out[token_field] = json!(req.max_output);
-    if let Some(e) = req.effort.filter(|e| *e != Effort::Off) {
-        out["reasoning_effort"] = json!(effort(e));
+    let level = req.effort.filter(|e| *e != Effort::Off);
+    match req.model.provider.0.as_str() {
+        "deepseek" | "xiaomi" => {
+            out["thinking"] = json!({"type": if level.is_some() { "enabled" } else { "disabled" }});
+            if req.model.provider.0 == "deepseek"
+                && let Some(e) = level
+            {
+                out["reasoning_effort"] = json!(effort(e));
+            }
+        }
+        "openrouter" => {
+            if req.effort.is_some() {
+                out["reasoning"] = json!({"effort": level.map_or("none", effort)});
+            }
+        }
+        _ => {
+            if let Some(e) = level {
+                out["reasoning_effort"] = json!(effort(e));
+            }
+        }
     }
     if !req.tools.is_empty() {
         out["tools"] = json!(req.tools.iter().map(|t| json!({
