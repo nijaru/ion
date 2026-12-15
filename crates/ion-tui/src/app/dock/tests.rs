@@ -620,6 +620,7 @@ fn grouped_results_leave_room_for_the_next_tool_preview() {
         Seq(8),
         LiveTail {
             active_tools: vec![ion_core::ActiveTool {
+                occ: None,
                 label: "bash: echo next".into(),
                 output: "oldest\nbuilding A\nbuilding B\nlatest".into(),
             }],

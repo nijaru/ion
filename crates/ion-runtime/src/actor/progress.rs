@@ -39,14 +39,27 @@ impl Progress {
     }
 }
 
+const INTERVAL: Duration = Duration::from_millis(100);
+
 pub(super) struct Updates {
-    pub rx: watch::Receiver<LiveTail>,
-    pub next: Instant,
-    pub port: Port,
-    pub turn: TurnId,
+    rx: watch::Receiver<LiveTail>,
+    next: Instant,
+    port: Port,
+    turn: TurnId,
 }
 
 impl Updates {
+    pub fn new(rx: watch::Receiver<LiveTail>, port: Port, turn: TurnId) -> Self {
+        // The label is already visible. Sample output on the first tick too,
+        // so fast commands don't flash a preview just before their result.
+        Self {
+            rx,
+            next: Instant::now() + INTERVAL,
+            port,
+            turn,
+        }
+    }
+
     pub async fn until<T>(&mut self, job: impl Future<Output = T>) -> T {
         tokio::pin!(job);
         loop {
@@ -67,7 +80,7 @@ impl Updates {
             {
                 return job.await;
             }
-            self.next = Instant::now() + Duration::from_millis(100);
+            self.next = Instant::now() + INTERVAL;
         }
     }
 }

@@ -34,7 +34,8 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 | Key or command | Action |
 | --- | --- |
 | `Enter` | Send the draft, or steer a running turn. |
-| `Alt+Enter` | Queue a follow-up. Queued messages appear above the draft as `Steer:` or `Follow-up:`. |
+| `Alt+Enter` | Queue a follow-up for after the turn finishes. Pending messages appear above the draft as `Steer:` or `Follow-up:`. |
+| `Alt+↑` | Restore unsent messages to the draft. Steering already accepted by the session cannot be withdrawn. |
 | `Esc` | Dismiss suggestions first, then stop the current turn or shell command. |
 | `Ctrl+C` | Clear the draft. Press twice quickly to quit. |
 | `Ctrl+-` | Undo a draft edit. |

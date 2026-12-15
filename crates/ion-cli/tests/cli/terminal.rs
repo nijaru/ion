@@ -173,7 +173,14 @@ async fn fullscreen_steers_the_active_turn_and_holds_follow_up_until_settlement(
     read_request(&mut conn).await;
     tty.send("correction\r").await;
     tty.send("later\x1b\r").await;
-    tty.until("queued").await;
+    tty.until_frame("both messages queued", |frame| {
+        frame.contains("Follow-up: later") && frame.contains("Steer: correction")
+    })
+    .await;
+    let frame = tty.parser.screen().contents();
+    assert!(frame.contains("Steer: correction"), "{frame}");
+    assert!(frame.contains("2 queued"), "{frame}");
+    assert!(!frame.contains("› correction"), "{frame}");
     respond(&mut conn, &done("initial")).await;
     let (mut conn, _) = timeout(WAIT, sock.accept()).await.unwrap().unwrap();
     let req = read_request(&mut conn).await;
@@ -187,6 +194,14 @@ async fn fullscreen_steers_the_active_turn_and_holds_follow_up_until_settlement(
             .unwrap()
             .iter()
             .any(|m| m["content"] == "later")
+    );
+    tty.until_visible("› correction").await;
+    let frame = tty.parser.screen().contents();
+    assert!(!frame.contains("Steer:"), "{frame}");
+    assert!(frame.contains("Follow-up: later"), "{frame}");
+    assert!(
+        frame.find("initial").unwrap() < frame.find("› correction").unwrap(),
+        "{frame}"
     );
     respond(&mut conn, &done("corrected")).await;
     let (mut conn, _) = timeout(WAIT, sock.accept()).await.unwrap().unwrap();

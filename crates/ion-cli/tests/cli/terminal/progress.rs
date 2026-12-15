@@ -156,6 +156,45 @@ async fn history_finds_and_copies_the_middle_of_a_saved_log_without_rerunning_it
 }
 
 #[tokio::test]
+async fn running_command_keeps_its_place_until_the_queued_steer_is_delivered() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    save(&cli, vec![route("local", sock.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    tty.send("run fixture\r").await;
+    let (mut conn, _) = request(&sock).await;
+    let command = "printf 'stage%s\\n' one; while [ ! -f release ]; do sleep 0.02; done";
+    respond(&mut conn, &[
+        json!({"choices":[{"index":0,"delta":{"tool_calls":[
+            {"index":0,"id":"wait","function":{"name":"bash","arguments":json!({"command":command,"timeout_secs":20}).to_string()}}
+        ]}}]}),
+        json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
+    ]).await;
+    tty.until_visible("stageone").await;
+    tty.send("check again\r").await;
+    tty.until_visible("Steer: check again").await;
+    let row = |frame: &str| frame.lines().position(|line| line.contains("Bash printf"));
+    let before = row(&tty.parser.screen().contents()).unwrap();
+    fs::write(cli.path().join("release"), "").unwrap();
+    let (mut conn, req) = request(&sock).await;
+    assert_eq!(
+        req["messages"].as_array().unwrap().last().unwrap()["content"],
+        "check again"
+    );
+    tty.until_frame("steering after command", |frame| {
+        assert_eq!(row(frame), Some(before), "{frame}");
+        assert_eq!(frame.matches("Bash printf").count(), 1, "{frame}");
+        frame.contains("› check again") && !frame.contains("Steer:")
+    })
+    .await;
+    say(&mut conn, "verified").await;
+    tty.until_idle("verified").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn running_bash_output_previews_then_commits_once() {
     let Some(sock) = listen().await else { return };
     for stop in [false, true] {

@@ -11,7 +11,8 @@ pub use output::OutputText;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ItemId {
     pub seq: Seq,
-    pub sub: u16,
+    /// Zero for the primary item, admission sequence for a deferred steer.
+    pub sub: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,8 +152,29 @@ pub struct LiveTail {
     pub active_tools: Vec<ActiveTool>,
 }
 
+impl LiveTail {
+    /// A result replaces only its own preview, even when sibling labels match.
+    pub fn finish_tool(live: &mut Arc<Self>, occ: OccurrenceId) -> bool {
+        let Some(i) = live
+            .active_tools
+            .iter()
+            .position(|tool| tool.occ == Some(occ))
+        else {
+            return false;
+        };
+        if live.active_tools.len() == 1 && live.text.is_empty() && live.reasoning.is_empty() {
+            *live = Arc::default();
+        } else {
+            Arc::make_mut(live).active_tools.remove(i);
+        }
+        true
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveTool {
+    /// Absent while the model is still generating the call.
+    pub occ: Option<OccurrenceId>,
     pub label: String,
     pub output: String,
 }
@@ -160,6 +182,7 @@ pub struct ActiveTool {
 impl ActiveTool {
     pub fn new(label: impl Into<String>) -> Self {
         Self {
+            occ: None,
             label: label.into(),
             output: String::new(),
         }
@@ -172,6 +195,8 @@ pub struct Transcript {
     reply: Option<usize>,
     live: Arc<LiveTail>,
     rev: Seq,
+    steers: Vec<(Seq, Message)>,
+    outstanding: usize,
     pending_children: BTreeMap<OccurrenceId, Vec<ChildTool>>,
 }
 
@@ -190,6 +215,11 @@ impl Transcript {
             ItemKind::Assistant(msg) => Some(msg),
             _ => unreachable!("only assistant commits set the reply index"),
         }
+    }
+
+    /// Durable instructions waiting for the next model input boundary.
+    pub fn queued_steers(&self) -> impl ExactSizeIterator<Item = &Message> {
+        self.steers.iter().map(|(_, msg)| msg)
     }
 
     pub fn live(&self) -> &LiveTail {
@@ -222,6 +252,7 @@ impl Transcript {
             Entry::TurnStarted { .. } | Entry::TurnEnded { .. }
         ) {
             self.pending_children.clear();
+            self.outstanding = 0;
         }
 
         let kind = match &rec.entry {
@@ -231,8 +262,12 @@ impl Transcript {
             } => Some(ItemKind::Notice("Automatic task continuation".into())),
             Entry::TurnStarted { input, .. } => Some(ItemKind::User(input.clone())),
             Entry::OperatorStarted { call, .. } => Some(ItemKind::Operator(operator_label(call))),
-            Entry::SteerAdmitted { input, .. } => Some(ItemKind::Steer(input.clone())),
+            Entry::SteerAdmitted { input, .. } => {
+                self.steers.push((rec.seq, input.clone()));
+                None
+            }
             Entry::AssistantCommitted { msg, stop, .. } => {
+                self.outstanding = crate::journal::tool_calls(rec.seq, msg).count();
                 self.live = Arc::default();
                 // An empty final reply supersedes the previous answer; a tool-only step does not.
                 if *stop == ion_wire::StopReason::EndTurn
@@ -255,9 +290,17 @@ impl Transcript {
                 occ,
                 ..
             } => {
+                LiveTail::finish_tool(&mut self.live, *occ);
+                self.outstanding = self.outstanding.saturating_sub(1);
                 let source = self
                     .items
-                    .binary_search_by_key(&occ.seq, |item| item.id.seq)
+                    .binary_search_by_key(
+                        &ItemId {
+                            seq: occ.seq,
+                            sub: 0,
+                        },
+                        |item| item.id,
+                    )
                     .ok()
                     .map(|i| &self.items[i].kind);
                 let target = match source {
@@ -355,6 +398,28 @@ impl Transcript {
                 },
                 kind,
             });
+        }
+        // Steering cannot precede the reply or split the tool batch it interrupted.
+        // A stopped/failed turn still retains its accepted inputs in history.
+        if self.outstanding == 0
+            && matches!(
+                rec.entry,
+                Entry::AssistantCommitted {
+                    stop: ion_wire::StopReason::EndTurn,
+                    ..
+                } | Entry::ToolResult { .. }
+                    | Entry::TurnResumed { .. }
+                    | Entry::TurnEnded { .. }
+            )
+        {
+            self.items
+                .extend(self.steers.drain(..).map(|(seq, msg)| Item {
+                    id: ItemId {
+                        seq: rec.seq,
+                        sub: seq.0,
+                    },
+                    kind: ItemKind::Steer(msg),
+                }));
         }
         self.rev = rec.seq;
         true

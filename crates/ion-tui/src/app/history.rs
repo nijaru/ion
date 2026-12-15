@@ -182,7 +182,9 @@ impl Full {
                     self.cursor = next.min(self.cursor);
                 }
                 for seq in page.hits.into_iter().take_while(|seq| *seq <= self.cursor) {
-                    let Ok(i) = items.binary_search_by_key(&seq, |item| item.id.seq) else {
+                    let Ok(i) = items
+                        .binary_search_by_key(&ion_core::ItemId { seq, sub: 0 }, |item| item.id)
+                    else {
                         continue;
                     };
                     if previews

@@ -206,14 +206,6 @@ impl SessionActor {
             Done::Compacted(out) => self.finish_compaction(*out).await?,
             Done::Restored(job, out) => self.finish_recovery(job, out).await?,
             Done::Tool(result) => {
-                if self.work.idle() {
-                    self.store
-                        .call(|s| {
-                            s.set_live(LiveTail::default());
-                            Ok(())
-                        })
-                        .await?;
-                }
                 let (call, done) = (*result)?;
                 self.complete_tool(call, done).await?;
             }

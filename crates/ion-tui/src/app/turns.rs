@@ -201,6 +201,9 @@ impl TuiApp {
         }
         self.status = Some(
             match self.recall_queue() {
+                0 if self.transcript.queued_steers().len() != 0 => {
+                    "Steering already accepted; only unsent prompts can be restored"
+                }
                 0 => "No queued prompts to restore",
                 1 => "Queued prompt restored",
                 _ => "Queued prompts restored",

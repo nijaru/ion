@@ -177,7 +177,10 @@ impl SessionActor {
                     || call.tool.clone(),
                     |target| format!("{}: {target}", call.tool),
                 );
-                ActiveTool::new(label)
+                ActiveTool {
+                    occ: Some(call.occ),
+                    ..ActiveTool::new(label)
+                }
             })
             .collect();
         let live = LiveTail {
@@ -215,12 +218,7 @@ impl SessionActor {
                 }
             })
             .collect();
-        let mut updates = progress::Updates {
-            rx,
-            port,
-            turn,
-            next: tokio::time::Instant::now(),
-        };
+        let mut updates = progress::Updates::new(rx, port, turn);
         let (results, recv) = mpsc::channel(1);
         self.work = Work::Tools {
             results: recv,

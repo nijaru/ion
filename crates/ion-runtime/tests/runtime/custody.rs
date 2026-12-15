@@ -193,7 +193,7 @@ async fn interrupt_joins_active_tool_and_skips_remaining_calls() {
                     intent = true
                 }
                 Notice::Live { tail: live, .. }
-                    if live.active_tools == [ion_core::ActiveTool::new("unit: hello.py")] =>
+                    if matches!(live.active_tools.as_slice(), [tool] if tool.occ.is_some() && tool.label == "unit: hello.py") =>
                 {
                     break;
                 }

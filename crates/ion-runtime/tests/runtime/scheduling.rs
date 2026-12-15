@@ -269,6 +269,14 @@ async fn parallel_results_commit_before_an_earlier_tool_finishes() {
     .await
     .unwrap();
     assert_eq!(p.requests().len(), 1);
+    let live = s.status_detail().await.unwrap().live;
+    assert_eq!(
+        live.active_tools
+            .iter()
+            .map(|t| t.label.as_str())
+            .collect::<Vec<_>>(),
+        ["a"]
+    );
     first.add_permits(1);
     s.wait(turn).await.unwrap();
     let reqs = p.requests();

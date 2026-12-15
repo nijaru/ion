@@ -166,9 +166,15 @@ impl Port {
             Err(mpsc::error::TrySendError::Full(_)) => return Ok(()),
             Err(mpsc::error::TrySendError::Closed(_)) => return Err(RuntimeError::Closed),
         };
-        let tail = tail.clone();
+        let mut tail = tail.clone();
         permit.send(Box::new(move |s| {
             if s.turn == Some(turn) {
+                // Dispatch fixes the slot order. Only removals can occur between
+                // snapshots; a sibling's progress must not revive a finished call.
+                let mut active = s.live.active_tools.iter().peekable();
+                tail.active_tools.retain(|tool| {
+                    tool.occ.is_none() || active.next_if(|a| a.occ == tool.occ).is_some()
+                });
                 s.set_live(tail);
             }
         }));
@@ -282,7 +288,11 @@ impl Owner {
             for rec in records {
                 self.index.apply(Cow::Borrowed(rec));
                 self.rev = rec.seq;
+                let mut changed = false;
                 match &rec.entry {
+                    Entry::ToolResult { occ, .. } => {
+                        changed = LiveTail::finish_tool(&mut self.live, *occ);
+                    }
                     Entry::TurnStarted { turn, .. } | Entry::OperatorStarted { turn, .. } => {
                         self.turn = Some(*turn)
                     }
@@ -299,6 +309,9 @@ impl Owner {
                 if self.notices.receiver_count() != 0 {
                     let _ = self.notices.send(Notice::Committed(rec.clone()));
                 }
+                if changed {
+                    self.publish_live();
+                }
             }
         }
         Ok(out)
@@ -306,6 +319,10 @@ impl Owner {
 
     pub(super) fn set_live(&mut self, tail: LiveTail) {
         self.live = Arc::new(tail);
+        self.publish_live();
+    }
+
+    fn publish_live(&self) {
         if self.notices.receiver_count() != 0 {
             let _ = self.notices.send(Notice::Live {
                 rev: self.rev,

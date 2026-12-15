@@ -527,6 +527,9 @@ impl TuiApp {
             );
             self.clear_live();
         }
+        if matches!(rec.entry, Entry::ToolResult { .. }) {
+            self.live_dirty = true;
+        }
         self.usage.record(&rec.entry, host);
         match &rec.entry {
             Entry::OperatorStarted { turn, .. } if !replaying && self.active == Some(*turn) => {
@@ -547,13 +550,19 @@ impl TuiApp {
             }
             _ => {}
         }
-        match self.transcript.items().get(n).map(|item| &item.kind) {
-            Some(ItemKind::User(msg) | ItemKind::Steer(msg)) => {
+        match &rec.entry {
+            Entry::TurnStarted {
+                input: msg,
+                origin: ion_core::PromptOrigin::User,
+                ..
+            }
+            | Entry::SteerAdmitted { input: msg, .. } => {
                 let _ = self.composer.remember_prompt(msg.text());
             }
-            Some(ItemKind::Operator(text)) => {
+            Entry::OperatorStarted { call, .. } => {
                 // SDK operators need not be shell calls. Only recall a lossless shell draft.
-                if let Entry::OperatorStarted { call, .. } = &rec.entry
+                if let Some(ItemKind::Operator(text)) =
+                    self.transcript.items().get(n).map(|item| &item.kind)
                     && let Some((command, include)) = shell::parse(text)
                     && host.shell_call(command, include).as_ref() == Some(call)
                 {

@@ -690,7 +690,29 @@ fn mid_batch_steer_projects_after_all_tool_results() {
             wall_ms: WallMs(121),
         },
     );
+    let mut transcript = Transcript::new();
+    for rec in j.all_records().unwrap() {
+        assert!(transcript.apply(&rec));
+    }
+    assert_eq!(transcript.queued_steers().collect::<Vec<_>>(), [&steer]);
+    assert!(matches!(
+        transcript.items().last().unwrap().kind,
+        ItemKind::Tool { .. }
+    ));
     run(&mut j, observe(&batch[0], "first", None));
+    for rec in j.all_records().unwrap() {
+        assert!(transcript.apply(&rec));
+    }
+    assert_eq!(transcript.queued_steers().len(), 0);
+    assert!(
+        transcript
+            .items()
+            .windows(2)
+            .all(|pair| pair[0].id < pair[1].id)
+    );
+    assert!(
+        matches!(&transcript.items().last().unwrap().kind, ItemKind::Steer(msg) if msg == &steer)
+    );
 
     let out = project_messages(
         &j.all_records().unwrap(),
