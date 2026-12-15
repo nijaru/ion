@@ -107,6 +107,17 @@ except RuntimeError as err:
 available = [tool["name"] for tool in list_tools("READ")]
 assert "read" in available
 assert "bash" not in available
+assert list_tools("toolbox") == []
+try:
+    api("toolbox")
+    assert False
+except RuntimeError:
+    pass
+try:
+    call_tool("toolbox", {})
+    assert False
+except RuntimeError:
+    pass
 schema = api("read")["schema"]
 assert "path" in schema["properties"]
 try:
@@ -131,7 +142,12 @@ print("filtered", len(matches))
         model(),
     )
     .cwd(dir.path())
-    .tools(tools)
+    .catalog(
+        ion_runtime::ToolCatalog::new(tools)
+            .unwrap()
+            .with_toolbox(Some("mcp__"))
+            .unwrap(),
+    )
     .build()
     .unwrap();
     let s = rt.open_or_create(&db).await.unwrap();
@@ -147,7 +163,7 @@ print("filtered", len(matches))
             "matches": ["keep cat", "keep oak"], "has_read": true, "has_self": false
         })
     );
-    assert!(view.starts_with("host_calls=6\n") && view.ends_with("stdout:\nfiltered 2\n"));
+    assert!(view.starts_with("host_calls=9\n") && view.ends_with("stdout:\nfiltered 2\n"));
     let parent = page
         .iter()
         .find_map(|r| match &r.entry {

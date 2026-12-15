@@ -197,6 +197,12 @@ impl ToolCatalog {
         self.0.values().map(|e| &e.spec)
     }
 
+    /// Nested callers already have the underlying tools, not the model's
+    /// portable dispatcher. Compaction controls the enclosing turn.
+    pub fn direct_only(&self, name: &str) -> bool {
+        name == "compact" || (name == "toolbox" && self.toolbox().is_some())
+    }
+
     pub fn spec(&self, name: &str) -> Option<&ToolSpec> {
         self.0.get(name).map(|e| &e.spec)
     }

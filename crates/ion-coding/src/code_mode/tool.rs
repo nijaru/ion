@@ -1,5 +1,7 @@
 use ion_core::ReplayPolicy;
-use ion_runtime::{Tool, ToolContext, ToolError, ToolFuture, ToolOutput, capture_limit};
+use ion_runtime::{
+    Tool, ToolCatalog, ToolContext, ToolError, ToolFuture, ToolOutput, capture_limit,
+};
 use ion_wire::ToolSpec;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -61,7 +63,7 @@ impl CodeExecTool {
         let active = ctx.active_tools();
         let cap = self.limits.max_result_bytes;
         match active {
-            Some(catalog) => list(catalog.specs(), query, cap),
+            Some(catalog) => list(catalog, query, cap),
             None => Value::Array(Vec::new()),
         }
     }
@@ -69,8 +71,8 @@ impl CodeExecTool {
     fn describe_tool(&self, ctx: &ToolContext, name: &str) -> Result<Value, CodeError> {
         let spec = ctx
             .active_tools()
+            .filter(|catalog| callable(catalog, name))
             .and_then(|catalog| catalog.spec(name))
-            .filter(|spec| spec.name != NAME && spec.name != "compact")
             .ok_or_else(unavailable)?;
         let out = json!({
             "name": spec.name,
@@ -98,13 +100,17 @@ fn matches(text: &str, query: &str) -> bool {
             .any(|part| part.eq_ignore_ascii_case(query.as_bytes()))
 }
 
-fn list<'a>(tools: impl Iterator<Item = &'a ToolSpec>, query: Option<&str>, cap: usize) -> Value {
+fn callable(tools: &ToolCatalog, name: &str) -> bool {
+    name != NAME && !tools.direct_only(name)
+}
+
+fn list(tools: &ToolCatalog, query: Option<&str>, cap: usize) -> Value {
     let mut out = Vec::new();
     let mut room = cap.saturating_sub(2);
     for spec in tools
+        .specs()
         .filter(|spec| {
-            spec.name != NAME
-                && spec.name != "compact"
+            callable(tools, &spec.name)
                 && query.is_none_or(|q| matches(&spec.name, q) || matches(&spec.description, q))
         })
         .take(128)

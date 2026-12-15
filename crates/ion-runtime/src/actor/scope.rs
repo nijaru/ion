@@ -166,10 +166,10 @@ impl Scope {
     }
 
     pub(crate) async fn invoke(&self, name: String, args: Value) -> Result<ToolOutput, ToolError> {
-        if name == "compact" {
-            return Err(ToolError::InvalidArgs(
-                "compact must be called directly by the model".into(),
-            ));
+        if self.profile.tools.direct_only(&name) {
+            return Err(ToolError::InvalidArgs(format!(
+                "{name} must be called directly by the model"
+            )));
         }
         if self.tool_depth >= MAX_DEPTH {
             return Err(ToolError::InvalidArgs(

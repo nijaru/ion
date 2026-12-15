@@ -113,7 +113,7 @@ impl Tool for Toolbox {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "toolbox".into(),
-            description: "List active optional tools with {} or filter names by case-insensitive substring query. Continue with offset=next_offset. Pass name alone for the exact schema, or name and args to run one (use args: {} for no arguments).".into(),
+            description: "Only for optional tools not already declared. The list may be empty. Use {} to list or query to filter names by case-insensitive substring. Continue with offset=next_offset. Pass name alone for the exact schema, or name and args to run one (use args: {} for no arguments).".into(),
             schema: json!({"type":"object","properties":{"query":{"type":"string"},"offset":{"type":"integer","minimum":0},"name":{"type":"string","minLength":1},"args":{"type":"object"}},"additionalProperties":false}),
         }
     }
