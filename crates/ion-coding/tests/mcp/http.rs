@@ -144,7 +144,13 @@ async fn http_mock(listener: TcpListener) {
             5 => {
                 assert_eq!(msg["params"]["name"], "echo");
                 let text = format!("{BEARER} {API_KEY} {QUERY}");
+                extra = "content-type: text/event-stream\r\n";
+                // Only the canonical decimal echo belongs to our numeric request.
+                let other =
+                    json!({"jsonrpc":"2.0","id":format!("0{}", msg["id"]),"result":{"content":[]}});
+                reply["id"] = json!(msg["id"].to_string());
                 reply["result"] = json!({"isError":true,"content":[{"type":"text","text":text}]});
+                body = format!("data: {other}\n\ndata: {reply}\n\n");
             }
             _ => {
                 let text = format!("reflected {API_KEY} {BEARER} {}", "x".repeat(1600));

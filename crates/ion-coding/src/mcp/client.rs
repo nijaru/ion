@@ -76,7 +76,11 @@ impl Frame {
             }
             return Ok(());
         }
-        if id.is_none() || obj.get("id").and_then(Value::as_u64) != id {
+        // Some servers stringify numeric IDs. Don't alias distinct strings like "01".
+        let matches = id.zip(obj.get("id")).is_some_and(|(id, got)| {
+            got.as_u64() == Some(id) || got.as_str().is_some_and(|s| s == id.to_string())
+        });
+        if !matches {
             return if strict {
                 Err(Fault::Message("unexpected MCP response ID"))
             } else {
