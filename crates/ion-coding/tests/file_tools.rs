@@ -107,11 +107,15 @@ async fn invalid_file_urls_never_fall_back_to_relative_writes() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path();
     let base = url::Url::from_directory_path(cwd).unwrap();
+    fs::write(cwd.join("report"), "original").unwrap();
     for path in [
         "file://elsewhere/file".to_owned(),
         format!("{base}bad%xx"),
         format!("{base}bad%+1"),
         format!("{base}trailing "),
+        format!("{base}report#2"),
+        format!("{base}report?draft"),
+        format!(r"{base}report\draft"),
         format!("{base}a%2fb"),
         format!("{base}a%00b"),
     ] {
@@ -121,15 +125,16 @@ async fn invalid_file_urls_never_fall_back_to_relative_writes() {
             .unwrap_err();
         assert!(err.to_string().contains("invalid local file URL"), "{err}");
     }
-    assert_eq!(fs::read_dir(cwd).unwrap().count(), 0);
+    assert_eq!(fs::read_to_string(cwd.join("report")).unwrap(), "original");
+    assert_eq!(fs::read_dir(cwd).unwrap().count(), 1);
 }
 
 #[tokio::test]
 async fn file_urls_use_the_decoded_path_once_for_every_operation() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path();
-    let path = cwd.join("a b%20");
-    let sibling = cwd.join("a%20b%2520");
+    let path = cwd.join("a b%20#2");
+    let sibling = cwd.join("a%20b%2520%232");
     fs::write(&path, "original").unwrap();
     fs::write(&sibling, "literal").unwrap();
     let url = url::Url::from_file_path(&path).unwrap();
@@ -149,7 +154,7 @@ async fn file_urls_use_the_decoded_path_once_for_every_operation() {
         .await
         .unwrap();
     let read = ReadTool::default();
-    for (name, expected) in [(url.as_str(), "edited"), ("a%20b%2520", "literal")] {
+    for (name, expected) in [(url.as_str(), "edited"), ("a%20b%2520%232", "literal")] {
         let out = read.execute(json!({"path":name}), ctx(cwd)).await.unwrap();
         assert!(out.model_view.ends_with(expected));
     }

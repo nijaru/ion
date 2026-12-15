@@ -77,9 +77,17 @@ fn present(path: &Path) -> bool {
 }
 
 fn file_url(raw: &str) -> io::Result<PathBuf> {
-    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "invalid local file URL");
-    // URL parsing silently strips tabs, newlines and trailing spaces.
-    if raw.ends_with(' ') || raw.chars().any(|c| c.is_ascii_control()) {
+    let invalid = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid local file URL; use a plain path or percent-encode special characters",
+        )
+    };
+    // URL-to-path conversion can silently drop or reinterpret filename characters.
+    if raw.ends_with(' ')
+        || raw.contains(['?', '#', '\\'])
+        || raw.chars().any(|c| c.is_ascii_control())
+    {
         return Err(invalid());
     }
     let url = url::Url::parse(raw).map_err(|_| invalid())?;
