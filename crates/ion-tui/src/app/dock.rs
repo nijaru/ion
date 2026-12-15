@@ -189,7 +189,12 @@ impl TuiApp {
             y -= 1;
         }
         let (live, inline_rows) = if inline {
-            let cap = usize::from(y.saturating_sub(reserve).min(6));
+            let room = y.saturating_sub(reserve);
+            let cap = usize::from(if self.transcript.live().text.is_empty() {
+                room.min(6)
+            } else {
+                room
+            });
             let rows = self.inline_rows(cap);
             (y - rows.len() as u16..y, rows)
         } else {

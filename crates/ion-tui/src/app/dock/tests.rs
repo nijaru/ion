@@ -684,7 +684,7 @@ fn live_tail_and_notices_take_only_the_room_above_the_chrome() {
     app.status = Some("notice".into());
     app.update_live(Paint::Stream);
     let layout = app.dock_layout();
-    assert_eq!(layout.live, 3..9);
+    assert_eq!(layout.live, 1..9);
     let frame = app.frame(&layout);
     assert!(row(&frame, 8).contains("line 19"));
     assert!(row(&frame, 9).trim().is_empty());

@@ -112,9 +112,13 @@ async fn fullscreen_keeps_draft_during_stream_and_restores_terminal() {
     .unwrap();
     let mut reply = String::new();
     for (chunk, visible, keys) in [
-        ("First paragraph", "First paragraph", "still "),
+        ("**First** `paragraph`", "First paragraph", "still "),
         (" continues.\n\n```rust\nlet x = 1;", "let x = 1;", "edit"),
-        ("\nlet y = x + 1;\n```\n\nFinal line", "Final line", "ing"),
+        (
+            "\nlet y = x + 1;\n```\n\n- **Final** `line`",
+            "• Final line",
+            "ing",
+        ),
     ] {
         let delta = json!({"choices":[{"index":0,"delta":{"content":chunk}}]});
         conn.write_all(format!("data: {delta}\n\n").as_bytes())
@@ -130,7 +134,9 @@ async fn fullscreen_keeps_draft_during_stream_and_restores_terminal() {
         .await
         .unwrap();
     conn.shutdown().await.unwrap();
-    tty.until_idle("Final line").await;
+    tty.until_idle("• Final line").await;
+    let screen = tty.parser.screen().contents();
+    assert_eq!(screen.matches("• Final line").count(), 1, "{screen}");
     tty.send("\r").await;
     let (mut conn, _) = timeout(WAIT, sock.accept()).await.unwrap().unwrap();
     let req = read_request(&mut conn).await;

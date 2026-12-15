@@ -44,11 +44,11 @@ pub(super) fn append(
     text: &str,
     base: usize,
     w: u16,
-    continuation: bool,
+    blank: bool,
 ) -> (usize, usize) {
     let mut md = Markdown {
         w,
-        blank: !continuation && !out.rows.is_empty(),
+        blank,
         out: std::mem::take(out),
         ..Markdown::default()
     };

@@ -165,6 +165,7 @@ pub(crate) struct LiveRows {
     #[cfg(test)]
     rendered: usize,
     stable: Rows,
+    preview_from: Option<usize>,
     held: Rows,
     fence: FencePrefix,
     reasoning: Rows,
@@ -194,14 +195,7 @@ impl LiveRows {
                     self.render(&live.text[..stable], w);
                 }
             }
-            self.fence.update(
-                &mut self.held,
-                &live.text,
-                self.stable_len,
-                &self.cut.block,
-                w,
-                !self.stable.rows.is_empty(),
-            );
+            self.preview(&live.text, w);
             self.text_len = live.text.len();
             changed = true;
         }
@@ -273,6 +267,54 @@ impl LiveRows {
         changed
     }
 
+    fn preview(&mut self, text: &str, w: u16) {
+        // An unfinished line can extend the previous list, quote or paragraph.
+        // Repaint that block without advancing the completed-line checkpoint.
+        // Bound the speculative parse for long unbroken output.
+        const LIMIT: usize = 8192;
+        if matches!(self.cut.block, Block::Plain) && text.len() > self.stable_len {
+            let delta = &text[self.stable_len..];
+            let reparse = self.open_definition || delta.len() <= LIMIT && delta.contains("]:");
+            let (base, rows, continuation) = self.checkpoint(text, reparse, LIMIT);
+            if text.len() - base <= LIMIT {
+                self.preview_from = Some(rows);
+                self.held.rows.clear();
+                self.held.starts.clear();
+                markdown::append(
+                    &mut self.held,
+                    &text[base..],
+                    base,
+                    w,
+                    !continuation && rows != 0,
+                );
+                return;
+            }
+        }
+        if self.preview_from.take().is_some() {
+            self.held = Rows::default();
+        }
+        self.fence.update(
+            &mut self.held,
+            text,
+            self.stable_len,
+            &self.cut.block,
+            w,
+            !self.stable.rows.is_empty(),
+        );
+    }
+
+    fn checkpoint(&self, text: &str, reparse: bool, limit: usize) -> (usize, usize, bool) {
+        let delta = &text[self.stable_len..];
+        if delta.len() <= limit && self.line.is_some() && self.line == independent(delta) {
+            return (self.stable_len, self.stable.rows.len(), true);
+        }
+        let (base, rows) = self.tail;
+        if reparse || self.references && text.len() - base <= limit && text[base..].contains('[') {
+            return (0, 0, false);
+        }
+        (base, rows, false)
+    }
+
     fn render(&mut self, text: &str, w: u16) {
         let delta = &text[self.stable_len..];
         // Reference definitions can resolve links in already closed blocks.
@@ -288,17 +330,16 @@ impl LiveRows {
                 self.open_definition = false;
             }
         }
-        let continuation = self.line.is_some() && self.line == independent(delta);
-        let (base, rows) = if continuation {
-            (self.stable_len, self.stable.rows.len())
-        } else if reparse || self.references && text[self.tail.0..].contains('[') {
-            (0, 0)
-        } else {
-            self.tail
-        };
+        let (base, rows, continuation) = self.checkpoint(text, reparse, usize::MAX);
         self.stable.rows.truncate(rows);
         self.stable.starts.truncate(rows);
-        let last = markdown::append(&mut self.stable, &text[base..], base, w, continuation);
+        let last = markdown::append(
+            &mut self.stable,
+            &text[base..],
+            base,
+            w,
+            !continuation && rows != 0,
+        );
         if !continuation {
             self.tail = last;
             self.line = independent(&text[last.0..]);
@@ -310,10 +351,14 @@ impl LiveRows {
         }
     }
 
+    fn visible(&self) -> usize {
+        self.preview_from.unwrap_or(self.stable.rows.len())
+    }
+
     pub fn has_content(&self) -> bool {
         !self.tool_rows.is_empty()
             || !self.reasoning.rows.is_empty()
-            || !self.stable.rows.is_empty()
+            || self.visible() != 0
             || !self.held.rows.is_empty()
     }
 
@@ -329,10 +374,10 @@ impl LiveRows {
         let mut row = row.checked_sub(usize::from(self.has_lead()))?;
         for (starts, offset) in [
             (
-                &self.reasoning.starts,
+                self.reasoning.starts.as_slice(),
                 LiveOffset::Reasoning as fn(usize) -> LiveOffset,
             ),
-            (&self.stable.starts, LiveOffset::Text),
+            (&self.stable.starts[..self.visible()], LiveOffset::Text),
             (&self.held.starts, LiveOffset::Text),
         ] {
             if let Some(&at) = starts.get(row) {
@@ -365,7 +410,7 @@ impl LiveRows {
         [
             self.lead.as_slice(),
             &self.reasoning.rows,
-            &self.stable.rows,
+            &self.stable.rows[..self.visible()],
             &self.held.rows,
             &self.tool_rows,
         ]
@@ -507,6 +552,36 @@ mod tests {
                         rows.offset(i),
                         want.offset(i),
                         "{w}, row {i}: {:?}",
+                        live.text
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unfinished_markdown_keeps_its_style_and_wrap_at_commit() {
+        for w in [9, 24, 80] {
+            for text in [
+                "[doc]: https://example.org\n\nSee [doc] here",
+                "One short line\nAnother line with **emphasis**",
+                "- first\n- second **item**",
+                "**Fixed** the `merge_ranges` bug",
+                "Summary:\n\n- **Reproduced**: α 👩🏽‍💻\n- **Verified**: `tests` passed",
+                "First\n\n1. step one\n2. step **two**",
+                "Before\n\n> note with `code`\n> next",
+                "## Heading\n\nFirst line\nSecond with a [link](https://example.org)",
+            ] {
+                let mut rows = LiveRows::default();
+                let mut live = LiveTail::default();
+                for ch in text.chars() {
+                    live.text.push(ch);
+                    rows.update(&live, w, false, true);
+                    let actual: Vec<_> = rows.slices().into_iter().flatten().cloned().collect();
+                    assert_eq!(
+                        actual,
+                        markdown::render(&live.text, w).rows,
+                        "{w}: {:?}",
                         live.text
                     );
                 }
