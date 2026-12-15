@@ -3,18 +3,21 @@ use crate::{PickerRow, TuiApp};
 
 impl TuiApp {
     pub(in crate::app) fn start_models(&mut self, query: &str) {
-        let active = self
-            .session
-            .settings
-            .as_ref()
-            .filter(|s| !crate::app::host::is_unconfigured(&s.model))
-            .map(|s| Choice::Model(format!("{}/{}", s.model.provider.0, s.model.model.0)));
+        let active = self.current_model();
         self.status = None;
         self.open_menu(MenuKind::Model, Vec::new(), active);
         if let Some(menu) = &mut self.menu {
             menu.show_all_models = !query.is_empty();
             menu.paste(query);
         }
+    }
+
+    pub(in crate::app) fn current_model(&self) -> Option<Choice> {
+        self.session
+            .settings
+            .as_ref()
+            .filter(|s| !crate::app::host::is_unconfigured(&s.model))
+            .map(|s| Choice::Model(format!("{}/{}", s.model.provider.0, s.model.model.0)))
     }
 
     pub(in crate::app) fn models_request(&self) -> Option<u64> {
@@ -38,17 +41,14 @@ impl TuiApp {
         host: &impl crate::TuiHost,
     ) -> Result<Vec<PickerRow<String>>, String> {
         let mut rows = host.models()?;
-        if let Some(s) = &self.session.settings
-            && !crate::app::host::is_unconfigured(&s.model)
+        if let Some(Choice::Model(id)) = self.current_model()
+            && !rows.iter().any(|r| r.id == id)
         {
-            let id = format!("{}/{}", s.model.provider.0, s.model.model.0);
-            if !rows.iter().any(|r| r.id == id) {
-                rows.push(PickerRow {
-                    label: id.clone(),
-                    id,
-                    available: false,
-                });
-            }
+            rows.push(PickerRow {
+                label: id.clone(),
+                id,
+                available: false,
+            });
         }
         Ok(rows)
     }
@@ -74,7 +74,7 @@ impl TuiApp {
             return;
         };
         self.scheduler.immediate();
-        let (mut rows, scoped) = match rows {
+        let (rows, scoped) = match rows {
             Ok(rows) => rows,
             Err(err) => {
                 self.menu = None;
@@ -86,13 +86,9 @@ impl TuiApp {
         menu.loading = refresh.is_none();
         menu.warning = refresh.and_then(Result::err);
         let browse_len = rows.len();
-        host.extend_catalog(&mut rows);
-        let mut rows = Choice::rows(rows, Choice::Model);
-        sort_model_rows(
-            &mut rows[..browse_len],
-            menu.active.as_ref(),
-            host.default_model().as_deref(),
-        );
+        let default = host.default_model().map(Choice::Model);
+        let rows = catalog(host, rows, menu.active.as_ref(), default.as_ref());
+        menu.default_model = default;
         if rows != menu.all_rows || scoped != menu.scoped_rows || menu.browse_len != browse_len {
             menu.browse_len = browse_len;
             menu.scoped_rows = scoped;
@@ -111,21 +107,39 @@ impl TuiApp {
     }
 }
 
-fn sort_model_rows(rows: &mut [PickerRow<Choice>], active: Option<&Choice>, default: Option<&str>) {
-    rows.sort_by_key(|row| {
-        let Choice::Model(id) = &row.id else {
-            return 2;
-        };
-        if !row.available {
-            3
-        } else if active == Some(&row.id) {
-            0
-        } else if default == Some(id.as_str()) {
-            1
-        } else {
-            2
+pub(in crate::app) fn catalog(
+    host: &impl crate::TuiHost,
+    mut rows: Vec<PickerRow<String>>,
+    active: Option<&Choice>,
+    default: Option<&Choice>,
+) -> Vec<PickerRow<Choice>> {
+    let browse = rows.len();
+    host.extend_catalog(&mut rows);
+    fn model(choice: Option<&Choice>) -> Option<&String> {
+        match choice {
+            Some(Choice::Model(id)) => Some(id),
+            _ => None,
         }
-    });
+    }
+    let active = model(active);
+    let default = model(default);
+    let key = |row: &PickerRow<String>| {
+        (
+            !row.available,
+            active != Some(&row.id),
+            default != Some(&row.id),
+        )
+    };
+    // Offline entries participate in search, but not in unfiltered browsing.
+    let (ready, offline) = rows.split_at_mut(browse);
+    for group in [ready, offline] {
+        group.sort_by(|a, b| {
+            key(a)
+                .cmp(&key(b))
+                .then_with(|| crate::models::compare(&a.id, &b.id))
+        });
+    }
+    Choice::rows(rows, Choice::Model)
 }
 
 pub(in crate::app) fn resolve<'a>(
@@ -173,9 +187,10 @@ pub(in crate::app) fn rank_in(
             if qualified.is_some_and(|p| !provider.eq_ignore_ascii_case(p)) {
                 return None;
             }
+            let leaf = model.rsplit('/').next().unwrap_or(model);
             let priority = if id == query || provider == query {
                 0
-            } else if model == query {
+            } else if model == query || leaf == query {
                 1
             } else if terms.contains(&provider) {
                 2
@@ -184,9 +199,13 @@ pub(in crate::app) fn rank_in(
             };
             let mut total = (0, 0, 0);
             for term in &terms {
+                if term == &provider {
+                    continue;
+                }
                 let (kind, distance, pos) = score(&id, term)
                     .into_iter()
                     .chain(score(model, term))
+                    .chain(score(leaf, term))
                     .min()?;
                 total.0 += kind;
                 total.1 += distance;
@@ -214,7 +233,12 @@ fn score(text: &str, query: &str) -> Option<(usize, usize, usize)> {
         return Some((0, 0, 0));
     }
     if let Some(i) = text.find(query) {
-        return Some((if i == 0 { 1 } else { 2 }, i, text.len()));
+        // A longer version or variant isn't a worse prefix match.
+        if i == 0 {
+            let numbered = text.as_bytes()[query.len()].is_ascii_digit();
+            return Some((1, 0, usize::from(!numbered)));
+        }
+        return Some((2, i, text.len()));
     }
     let mut chars = text.char_indices();
     let mut query = query.chars();

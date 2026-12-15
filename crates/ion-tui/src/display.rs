@@ -74,6 +74,16 @@ pub(crate) fn spans(s: &str, w: u16) -> impl Iterator<Item = Range<usize>> {
         })
 }
 
+/// Preserve both the provider namespace and the distinguishing model suffix.
+pub(crate) fn clip_middle(s: &str, w: u16) -> String {
+    if width(s, w) <= usize::from(w) || w < 4 {
+        return clip(s, w);
+    }
+    let head = clip(s, w / 2 + 1);
+    let head = head.trim_end_matches('…');
+    format!("{head}{}", clip_left(s, w - width(head, w) as u16))
+}
+
 pub(crate) fn clip_left(s: &str, w: u16) -> String {
     if w == 0 {
         return String::new();

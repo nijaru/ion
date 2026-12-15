@@ -17,7 +17,10 @@ impl Menu {
             let providers = rows
                 .iter()
                 .filter(|row| row.available)
-                .filter_map(|row| row.label.split_once('/').map(|(p, _)| p))
+                .filter_map(|row| match &row.id {
+                    Choice::Model(id) => id.split_once('/').map(|(p, _)| p),
+                    _ => None,
+                })
                 .collect::<std::collections::BTreeSet<_>>();
             if providers.len() > 1 {
                 return format!(

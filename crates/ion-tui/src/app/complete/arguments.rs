@@ -79,11 +79,12 @@ impl TuiApp {
                     available: true,
                 })
                 .collect(),
-            "/model" => {
-                let mut rows = self.model_routes(host).unwrap_or_default();
-                host.extend_catalog(&mut rows);
-                Item::rows(rows, Item::Model)
-            }
+            "/model" => models::catalog(
+                host,
+                self.model_routes(host).unwrap_or_default(),
+                self.current_model().as_ref(),
+                host.default_model().map(Item::Model).as_ref(),
+            ),
             "/login" => Item::rows(host.login_providers(), Item::Login),
             "/logout" => Item::rows(host.logout_providers(), Item::Logout),
             _ => return,

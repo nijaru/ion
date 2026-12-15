@@ -466,7 +466,7 @@ fn escape_in_fullscreen_history_keeps_working_then_stop_restores_followup() {
     pty.send("BLOCKPROMPT\r");
     pty.wait_for("Working");
     pty.send("FOLLOWUP\x1b[13;3u");
-    pty.wait_for("1 queued");
+    pty.wait_for("Follow-up: FOLLOWUP");
     pty.send("existing draft\x1bb");
     pty.wait_for("\x1b[22;13H\x1b[?25h");
 

@@ -106,6 +106,8 @@ impl<Id: Eq + Clone> Picker<Id> {
             }
             Key::Up => self.scroll_by(-1),
             Key::Down => self.scroll_by(1),
+            Key::Home => self.scroll_by(-isize::MAX),
+            Key::End => self.scroll_by(isize::MAX),
             Key::PageUp => self.scroll_by(-(self.limit as isize)),
             Key::PageDown => self.scroll_by(self.limit as isize),
             _ => {}
@@ -131,29 +133,59 @@ impl<Id: Eq + Clone> Picker<Id> {
         active: Option<&Id>,
         empty_text: Option<&str>,
     ) {
-        self.invalidate_paint();
+        self.paint_with(
+            frame,
+            x,
+            area,
+            empty_text,
+            |frame, area, visible, selected| {
+                let rows: Vec<_> = visible
+                    .iter()
+                    .enumerate()
+                    .map(|(i, row)| ListRow {
+                        label: &row.label,
+                        detail: None,
+                        selected: selected == Some(i),
+                        available: row.available,
+                        active: active == Some(&row.id),
+                        elide_left: false,
+                    })
+                    .collect();
+                paint_list(frame, area, x, &rows, empty_text);
+            },
+        );
+    }
+
+    pub(crate) fn paint_with(
+        &mut self,
+        frame: &mut Frame,
+        x: u16,
+        area: Range<u16>,
+        empty_text: Option<&str>,
+        paint: impl FnOnce(&mut Frame, Range<u16>, &[PickerRow<Id>], Option<usize>),
+    ) {
+        // A spinner repaint doesn't revoke an already visible choice. Row
+        // replacement, navigation and resize invalidate it at the source.
+        self.pending = None;
         frame.picker = None;
         let (w, h) = frame.size();
         let area = area.start..area.end.min(h);
         if area.is_empty() || w.saturating_sub(x) <= 2 {
+            self.painted = None;
             return;
+        }
+        if self.rows.is_empty() {
+            return paint_list(frame, area, x, &[], empty_text);
         }
         self.limit = area.len().min(Self::MAX_VISIBLE);
         let range = self.window.reveal(self.index, self.rows.len(), self.limit);
         let selected = self.selected();
-        let rows: Vec<_> = self.rows[range.clone()]
-            .iter()
-            .enumerate()
-            .map(|(i, row)| ListRow {
-                label: &row.label,
-                detail: None,
-                selected: selected.is_some() && range.start + i == self.index,
-                available: row.available,
-                active: active == Some(&row.id),
-                elide_left: false,
-            })
-            .collect();
-        paint_list(frame, area, x, &rows, empty_text);
+        paint(
+            frame,
+            area,
+            &self.rows[range.clone()],
+            selected.map(|_| self.index - range.start),
+        );
         if let Some(row) = selected.filter(|row| row.available && range.contains(&self.index)) {
             let id = NEXT_PAINT.fetch_add(1, Ordering::Relaxed);
             frame.picker = Some(id);

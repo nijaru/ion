@@ -307,7 +307,7 @@ pub fn hints(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
         .unwrap_or("Esc"),
         MenuKind::Thinking | MenuKind::Model if w < 22 => "Enter select · Ctrl+S save · Esc close",
         MenuKind::Thinking | MenuKind::Model => "Enter select · Ctrl+S save as default · Esc close",
-        MenuKind::Sessions if !tall && w < 76 => "Tab scope · Ctrl+S sort · Esc",
+        MenuKind::Sessions if !tall => "Tab scope · Ctrl+S sort · Esc",
         MenuKind::Sessions if w < 20 => {
             "Ctrl+S sort · Tab scope · Ctrl+N named · Ctrl+P path · Enter · Esc"
         }
@@ -333,7 +333,22 @@ pub fn hints(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
             }
         }
     };
-    if tall && width(text, w) > usize::from(w) {
+    if !tall && width(text, w) > usize::from(w) {
+        let short = match menu.kind {
+            MenuKind::Sessions => "Tab scope · Esc",
+            MenuKind::Help | MenuKind::SessionInfo => "↑↓ · Esc",
+            MenuKind::Model if menu.scoped_rows.is_some() => "Tab · Esc",
+            MenuKind::Model => "Ctrl+L · Esc",
+            MenuKind::Scoped => "Space · Esc",
+            _ => "Esc",
+        };
+        let hint = if width(short, w) <= usize::from(w) {
+            short
+        } else {
+            "Esc"
+        };
+        vec![Row::plain(clip(hint, w), DIM)]
+    } else if tall && width(text, w) > usize::from(w) {
         wrap(w, text.split(" · ").map(|s| (s, DIM)))
     } else {
         vec![Row::plain(clip(text, w), DIM)]

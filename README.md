@@ -122,7 +122,9 @@ all models. Individual patterns cannot be blank.
 `Ctrl+P` follows pattern order. Each route appears under its first matching pattern,
 sorted by `provider/model` within that group. `/model` and `Ctrl+L` open the picker
 scoped to configured routes by default; `Tab` switches between scoped and all routes.
-In the all list, the active session model is first and the configured default is next.
+The all-models list pins the active model (✓) and then the saved default.
+Other ready models are grouped by provider, with higher versions first within a
+family (for example, 4.10 before 4.9). Unavailable routes come last.
 An explicit `/model provider/model` still selects a route outside the scope.
 
 ## Sessions and branching

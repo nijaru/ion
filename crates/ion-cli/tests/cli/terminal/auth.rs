@@ -244,15 +244,14 @@ async fn first_run_uses_environment_credentials_and_only_lists_ready_catalogs() 
     assert!(!String::from_utf8_lossy(&initial).contains("Sign in to a provider"));
     tty.until(FRAME_END).await;
     tty.send("/model\r").await;
-    let rows = tty.take_until("anthropic/claude-haiku-4-5").await;
-    let rows = String::from_utf8_lossy(&rows);
-    for id in ["anthropic/claude-opus-4-8", "anthropic/claude-sonnet-4-6"] {
-        assert!(rows.contains(id), "{rows:?}");
+    tty.until_visible("Model (1/3)").await;
+    let rows = tty.parser.screen().contents();
+    for name in ["opus-4-8", "sonnet-4-6", "haiku-4-5"] {
+        assert!(
+            rows.contains(&format!("anthropic/claude-{name}")),
+            "{rows:?}"
+        );
     }
-    if !rows.contains("1/3)") {
-        tty.until("1/3)").await;
-    }
-    tty.until(FRAME_END).await;
     for provider in ["openai", "openai-codex", "google", "no model"] {
         assert!(!rows.contains(provider), "{rows:?}");
     }

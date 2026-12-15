@@ -429,6 +429,9 @@ fn progressive_picker_anchors_the_selection_and_accepts_only_a_painted_row() {
     while out.drain().unwrap() == WriteStatus::Accepted {}
     p.acknowledge(&out);
     assert_eq!(p.key(Key::Enter), Some(1));
+    // An unrelated redraw is pending while the user confirms the visible row.
+    p.paint(&mut frame, 0, 0);
+    assert_eq!(p.key(Key::Enter), Some(1));
     p.key(Key::Down);
     assert_eq!(p.key(Key::Enter), None);
     p.replace(

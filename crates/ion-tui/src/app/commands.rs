@@ -162,8 +162,9 @@ pub(super) struct Menu {
     pub kind: MenuKind,
     pub picker: Picker<Choice>,
     pub query: String,
-    all_rows: Vec<PickerRow<Choice>>,
+    pub(in crate::app) all_rows: Vec<PickerRow<Choice>>,
     pub active: Option<Choice>,
+    pub default_model: Option<Choice>,
     loading: bool,
     token: u64,
     all_folders: bool,
@@ -408,6 +409,7 @@ impl TuiApp {
             query: String::new(),
             all_rows: rows,
             active,
+            default_model: None,
             loading: matches!(kind, MenuKind::Sessions | MenuKind::Model | MenuKind::Tree),
             token: self.menu_token,
             all_folders: false,
@@ -460,13 +462,7 @@ impl TuiApp {
             menu.filter(None);
         } else {
             if matches!(menu.kind, MenuKind::Help | MenuKind::SessionInfo) {
-                match key {
-                    Key::Home => menu.picker.scroll_by(-isize::MAX),
-                    Key::End => menu.picker.scroll_by(isize::MAX),
-                    _ => {
-                        menu.key(key);
-                    }
-                }
+                menu.key(key);
                 return true;
             }
             let save =

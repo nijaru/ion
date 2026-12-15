@@ -360,6 +360,51 @@ async fn missing_qualified_model_does_not_silently_select_a_proxy() {
 }
 
 #[tokio::test]
+async fn model_browsing_pins_routes_and_preserves_version_order_during_search() {
+    let cli = Cli::new();
+    let routes = [
+        ("zulu", "seed"),
+        ("local", "qwen4.9"),
+        ("local", "qwen4.10"),
+        ("local", "qwen4"),
+        ("local", "qwen3"),
+        ("alpha", "other"),
+    ]
+    .map(|(provider, model)| Route {
+        provider: provider.into(),
+        ..route(model, "127.0.0.1:1")
+    });
+    save(&cli, routes.to_vec());
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    tty.send("/model local/qwen3\r").await;
+    tty.until_visible("Model: local/qwen3").await;
+    tty.send("\x0c").await;
+    tty.until_visible("Model (1/6)").await;
+    let rows = tty.parser.screen().contents();
+    let mut rest = rows.as_str();
+    for label in [
+        "› local/qwen3 ✓",
+        "zulu/seed · default",
+        "alpha/other",
+        "local/qwen4.10",
+        "local/qwen4.9",
+        "local/qwen4",
+    ] {
+        rest = rest
+            .split_once(label)
+            .unwrap_or_else(|| panic!("missing {label} in {rows}"))
+            .1;
+    }
+    tty.send("local/qwen4.").await;
+    tty.until_visible("› local/qwen4.10").await;
+    tty.send("\x1b[27u/model qwen4.\t").await;
+    tty.until_visible("/model local/qwen4.10").await;
+    tty.send("\x15/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn picker_prefers_the_named_provider_over_a_proxy_model_id() {
     let cli = Cli::new();
     let mut proxy = route("local/test", "127.0.0.1:1");

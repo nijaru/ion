@@ -17,6 +17,51 @@ fn row(frame: &Frame, y: u16) -> String {
 }
 
 #[test]
+fn compact_pickers_keep_the_escape_hint_and_both_ends_of_long_routes() {
+    let mut help = TuiApp::new(38, 12);
+    help.composer.insert("/help");
+    help.submit_command();
+    let layout = help.dock_layout();
+    let frame = help.frame(&layout);
+    assert!((0..12).any(|y| row(&frame, y).contains("expanded tool output")));
+    for w in [16, 24, 38] {
+        let mut app = TuiApp::new(w, 8);
+        for kind in [
+            MenuKind::Sessions,
+            MenuKind::Help,
+            MenuKind::SessionInfo,
+            MenuKind::Model,
+        ] {
+            let label = "local/vendor/very-long-model-id-instruct";
+            let id = Choice::Model(label.into());
+            app.open_menu(
+                kind,
+                vec![crate::PickerRow {
+                    id: id.clone(),
+                    label: label.into(),
+                    available: true,
+                }],
+                Some(id),
+            );
+            let layout = app.dock_layout();
+            let frame = app.frame(&layout);
+            assert!(
+                layout
+                    .footer
+                    .clone()
+                    .any(|y| row(&frame, y).contains("Esc"))
+            );
+            if kind == MenuKind::Model {
+                assert!((0..8).any(|y| {
+                    let line = row(&frame, y);
+                    line.contains("local") && line.contains("…") && line.contains("uct ✓")
+                }));
+            }
+        }
+    }
+}
+
+#[test]
 fn phone_picker_shortcuts_wrap_without_cutting_off_actions() {
     let mut app = TuiApp::new(24, 40);
     for (kind, hints) in [
@@ -218,7 +263,7 @@ fn settings_show_all_rows_align_options_and_keep_highlight_and_lock_visible() {
     app.render(Instant::now(), &mut out).unwrap();
     let frame = out.shadow().unwrap().clone();
     let rows: Vec<_> = (0..frame.size().1).map(|y| row(&frame, y)).collect();
-    for needle in ["Auto", "Startup", "Subagents"] {
+    for needle in ["Auto", "Compaction", "Subagents"] {
         let line = rows
             .iter()
             .find(|s| s.contains(needle) && s.contains("locked"))
@@ -231,7 +276,7 @@ fn settings_show_all_rows_align_options_and_keep_highlight_and_lock_visible() {
         .unwrap();
     let hint = rows
         .iter()
-        .find(|s| s.contains("Startup") && s.contains("locked"))
+        .find(|s| s.contains("Compaction") && s.contains("locked"))
         .unwrap();
     assert_eq!(
         compaction[..compaction.find("off  on").unwrap()]

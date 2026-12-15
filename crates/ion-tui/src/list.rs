@@ -52,6 +52,7 @@ pub(crate) fn paint_settings(
     area: Range<u16>,
     x: u16,
     rows: &[SettingsRow<'_>],
+    columns: (u16, bool),
     empty_text: Option<&str>,
 ) {
     if rows.is_empty() {
@@ -59,12 +60,16 @@ pub(crate) fn paint_settings(
     }
     let w = frame.size().0;
     let room = w.saturating_sub(2 * x + 2);
-    let locked = rows.iter().any(|r| r.locked);
-    let both = room >= if locked { 20 } else { 13 };
+    let (label, locked) = columns;
+    let both = room >= if locked { 24 } else { 15 };
     let lock = if room >= 20 { "  locked" } else { " *" };
     let state = if both { 7 } else { 3 } + if locked { lock.len() as u16 } else { 0 };
-    let label = rows.iter().map(|r| width(r.label, w)).max().unwrap_or(0) as u16;
-    let col = (label + 3).min(room.saturating_sub(state));
+    let show_state = room >= state + 5;
+    let col = if show_state {
+        (label + 3).min(room - state)
+    } else {
+        room + 1
+    };
     for (y, row) in area.zip(rows) {
         if row.selected {
             frame.put_str(x, y, "›", BRAND);
@@ -74,7 +79,17 @@ pub(crate) fn paint_settings(
         } else {
             Style::default()
         };
-        frame.put_str(x + 2, y, &clip(row.label, col.saturating_sub(1)), style);
+        let label = if label >= col {
+            row.label
+                .split_once(": ")
+                .map_or(row.label, |(_, name)| name)
+        } else {
+            row.label
+        };
+        frame.put_str(x + 2, y, &clip(label, col.saturating_sub(1)), style);
+        if !show_state {
+            continue;
+        }
         let start = x + 2 + col;
         if both {
             frame.put_str(start, y, "off", if row.on { DIM } else { BOLD });

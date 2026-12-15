@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     Frame, Picker, Style,
-    display::{clip, clip_left, content_width, margin, spans, width},
+    display::{clip, clip_left, clip_middle, content_width, margin, spans, width},
     list::{SettingsRow, paint_settings},
     view::{
         ItemGroup, Row, last_group,
@@ -40,6 +40,7 @@ enum Body {
         filter: Option<u16>,
         list: Range<u16>,
         description: Option<u16>,
+        detail_lines: usize,
     },
 }
 
@@ -128,7 +129,9 @@ impl TuiApp {
             let bottom = (framed && room > u16::from(describe)).then(|| take(&mut y, 1).start);
             let description = describe.then(|| take(&mut y, 1).start);
             let cap = y - u16::from(framed) - u16::from(filter);
-            let n = menu.picker.len().clamp(1, Picker::<Choice>::MAX_VISIBLE) as u16;
+            let detail_lines = detail_lines(menu, w.saturating_sub(2).max(1));
+            let extra = detail_lines.saturating_sub(1);
+            let n = (menu.picker.len() + extra).clamp(1, Picker::<Choice>::MAX_VISIBLE) as u16;
             let list = take(&mut y, n.min(cap.saturating_sub(reserve).max(1)));
             let filter = filter.then(|| take(&mut y, 1).start);
             let top = framed.then(|| take(&mut y, 1).start);
@@ -139,6 +142,7 @@ impl TuiApp {
                     filter,
                     list,
                     description,
+                    detail_lines,
                 },
             )
         } else {
@@ -238,6 +242,7 @@ impl TuiApp {
                 filter,
                 list,
                 description,
+                detail_lines,
             } => {
                 let prefs = self.ui_prefs();
                 let Some(menu) = &mut self.menu else { return };
@@ -264,7 +269,15 @@ impl TuiApp {
                             _ => None,
                         })
                         .collect();
-                    paint_settings(frame, list.clone(), pad, &rows, Some(empty));
+                    // Scrolling a locked row out of view must not shift every value.
+                    let columns = menu.all_rows.iter().fold((0, false), |(n, locked), row| {
+                        (n.max(width(&row.label, w) as u16), locked || !row.available)
+                    });
+                    paint_settings(frame, list.clone(), pad, &rows, columns, Some(empty));
+                } else if menu.kind == MenuKind::Model {
+                    paint_models(frame, menu, list.clone());
+                } else if *detail_lines > 1 {
+                    paint_details(frame, menu, list.clone(), *detail_lines);
                 } else {
                     menu.picker.paint_until(
                         frame,
@@ -435,6 +448,93 @@ fn paint_rule(frame: &mut Frame, y: u16, row: Option<Row>) {
     } else {
         frame.put_str(0, y, &"─".repeat(usize::from(w)), BORDER);
     }
+}
+
+fn detail_lines(menu: &super::commands::Menu, w: u16) -> usize {
+    if matches!(menu.kind, MenuKind::Help | MenuKind::SessionInfo)
+        && let Some(row) = menu.picker.selected()
+    {
+        return crate::view::flow(&row.label, w).take(4).count();
+    }
+    1
+}
+
+fn paint_details(
+    frame: &mut Frame,
+    menu: &mut super::commands::Menu,
+    area: Range<u16>,
+    lines: usize,
+) {
+    let w = frame.size().0;
+    let pad = margin(w);
+    let room = content_width(w).saturating_sub(2).max(1);
+    let lines = lines.min(area.len());
+    let selected = menu.picker.selected().map(|row| row.id.clone());
+    let mut y = area.start;
+    for row in menu.picker.reveal(area.len() + 1 - lines) {
+        if Some(&row.id) == selected.as_ref() {
+            frame.put_str(pad, y, "›", BRAND);
+            for (i, range) in crate::view::flow(&row.label, room).take(lines).enumerate() {
+                let text = if i + 1 == lines {
+                    clip(&row.label[range.start..], room)
+                } else {
+                    row.label[range].to_owned()
+                };
+                frame.put_str(pad + 2, y, &text, crate::view::style::SELECT);
+                y += 1;
+            }
+        } else {
+            frame.put_str(pad + 2, y, &clip(&row.label, room), Style::default());
+            y += 1;
+        }
+    }
+}
+
+fn paint_models(frame: &mut Frame, menu: &mut super::commands::Menu, list: Range<u16>) {
+    let w = frame.size().0;
+    let pad = margin(w);
+    let empty = menu.empty_text();
+    menu.picker.paint_with(
+        frame,
+        pad,
+        list,
+        Some(empty),
+        |frame, area, rows, selected| {
+            let room = content_width(w).saturating_sub(2);
+            for (i, (y, row)) in area.zip(rows).enumerate() {
+                let focused = selected == Some(i);
+                let current = menu.active.as_ref() == Some(&row.id);
+                let default = menu.default_model.as_ref() == Some(&row.id);
+                let badge = if current {
+                    " ✓"
+                } else if !row.available && room >= 36 {
+                    " · unavailable"
+                } else if default && room >= 24 {
+                    " · default"
+                } else {
+                    ""
+                };
+                let label = clip_middle(&row.label, room.saturating_sub(width(badge, w) as u16));
+                if focused {
+                    frame.put_str(pad, y, "›", BRAND);
+                }
+                let style = if !row.available {
+                    DIM
+                } else if focused {
+                    crate::view::style::SELECT
+                } else {
+                    Style::default()
+                };
+                frame.put_str(pad + 2, y, &label, style);
+                frame.put_str(
+                    pad + 2 + width(&label, w) as u16,
+                    y,
+                    badge,
+                    if current { BRAND } else { DIM },
+                );
+            }
+        },
+    );
 }
 
 fn paint_filter(frame: &mut Frame, y: u16, menu: &super::commands::Menu) {
