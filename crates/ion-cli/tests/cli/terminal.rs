@@ -285,6 +285,11 @@ impl Pty {
     }
 
     // A diff can skip unchanged cells in the middle of a status message.
+    async fn until_model_row(&mut self, name: &str, provider: &str) {
+        self.until_frame(name, |frame| model_row(frame, name, provider))
+            .await;
+    }
+
     async fn until_visible(&mut self, s: &str) {
         self.until_frame(s, |frame| frame.contains(s)).await;
     }
@@ -419,6 +424,13 @@ async fn settled(history: &ion_core::SqliteHistory) {
     .unwrap();
 }
 
+fn model_row(frame: &str, name: &str, provider: &str) -> bool {
+    frame.lines().any(|line| {
+        let mut words = line.split_whitespace();
+        words.any(|word| word == name) && words.next() == Some(provider)
+    })
+}
+
 fn active(home: &IonHome) -> Route {
     home.load().unwrap().active.unwrap()
 }
@@ -529,8 +541,7 @@ async fn ambiguous_model_needs_confirmation_but_qualified_id_routes_typeahead() 
     let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--read-only"]));
     tty.ready().await;
     tty.send("/model same\r").await;
-    tty.until("peer/same").await;
-    tty.until("\x1b[?2026l").await;
+    tty.until_model_row("same", "peer").await;
     assert_eq!(active(&home), first);
     tty.send("\x1b[27u/model peer/same\rwhich route?\r").await;
     // Discovery from the cancelled picker may already have contacted either fixture.
@@ -609,8 +620,7 @@ async fn model_discovery_merges_in_place_and_persists_runtime_windows() {
     );
     tty.send("/model qwen\r").await;
     let mut conn = models_request(&sock).await;
-    tty.until("local/qwen-variant").await;
-    tty.until("\x1b[?2026l").await;
+    tty.until_model_row("qwen-variant", "local").await;
     tty.send("\x1b[B").await;
     tty.until("›").await;
     tty.until("\x1b[?2026l").await;
@@ -630,8 +640,12 @@ async fn model_discovery_merges_in_place_and_persists_runtime_windows() {
     )
     .await
     .unwrap();
-    tty.until("(3/3)").await;
-    tty.until("\x1b[?2026l").await;
+    tty.until_frame("discovered context and preserved selection", |s| {
+        s.contains("(3/3)")
+            && s.lines()
+                .any(|line| line.contains("qwen") && line.contains("262k"))
+    })
+    .await;
     tty.send("\r").await;
     tty.until("Model: local/qwen-variant").await;
     assert_eq!(active(&home).model, "qwen-base");
@@ -704,11 +718,11 @@ async fn model_search_explains_offline_routes_and_reflects_login() {
     );
     tty.ready().await;
     tty.send("/model explicit-codex\r").await;
-    tty.until("openai-codex/explicit-codex").await;
+    tty.until("explicit-codex").await;
     tty.until("check /login or route configuration").await;
     tty.until("\x1b[?2026l").await;
     tty.send("\x1b[27u/model gpt-6.2-sol\r").await;
-    tty.until_visible("openai-codex/gpt-6.2-sol").await;
+    tty.until_model_row("gpt-6.2-sol", "openai-codex").await;
     crate::auth::login_device(&cli).await;
     tty.send("\x1b[27u/model gpt-6.2-sol\r").await;
     let home = IonHome::new(cli.home());
@@ -716,7 +730,9 @@ async fn model_search_explains_offline_routes_and_reflects_login() {
     assert_eq!(active(&home).model, "initial");
     tty.send("\x0cgpt-6.2-sol").await;
     tty.until_frame("ready catalog route above the offline proxy", |s| {
-        s.contains("› openai-codex/gpt-6.2-sol") && s.contains("openrouter/openai/gpt-6.2-sol")
+        s.contains("› ✓ gpt-6.2-sol")
+            && model_row(s, "gpt-6.2-sol", "openai-codex")
+            && model_row(s, "openai/gpt-6.2-sol", "openrouter")
     })
     .await;
     tty.send("\x13").await;
@@ -726,10 +742,9 @@ async fn model_search_explains_offline_routes_and_reflects_login() {
     assert_eq!(route.effective_context_window(), Some(500_000));
     assert_eq!(route.effective_pricing(), None);
     tty.send("\x0c5-mini").await;
-    tty.until("openai/gpt-5-mini").await;
-    tty.until("\x1b[?2026l").await;
+    tty.until_model_row("gpt-5-mini", "openai").await;
     tty.send("\x1b[27u\x0cgemini").await;
-    tty.until_visible("google/gemini").await;
+    tty.until_model_row("gemini-4-neon", "google").await;
     tty.send("\x1b[27u\x04").await;
     tty.done().await;
 }

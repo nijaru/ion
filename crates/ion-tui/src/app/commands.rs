@@ -165,6 +165,7 @@ pub(super) struct Menu {
     pub(in crate::app) all_rows: Vec<PickerRow<Choice>>,
     pub active: Option<Choice>,
     pub default_model: Option<Choice>,
+    pub models: super::model_list::Models,
     loading: bool,
     token: u64,
     all_folders: bool,
@@ -403,6 +404,10 @@ impl TuiApp {
                 .cloned(),
         );
         picker.replace(rows.clone());
+        let mut models = super::model_list::Models::default();
+        if matches!(kind, MenuKind::Model | MenuKind::Scoped) {
+            models.measure_rows(&rows);
+        }
         self.menu = Some(Menu {
             kind,
             picker,
@@ -410,6 +415,7 @@ impl TuiApp {
             all_rows: rows,
             active,
             default_model: None,
+            models,
             loading: matches!(kind, MenuKind::Sessions | MenuKind::Model | MenuKind::Tree),
             token: self.menu_token,
             all_folders: false,

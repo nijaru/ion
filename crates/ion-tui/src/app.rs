@@ -21,6 +21,7 @@ mod frame;
 mod history;
 mod host;
 mod inline;
+mod model_list;
 mod session;
 mod shell;
 mod skill;
@@ -30,9 +31,9 @@ mod tests;
 mod turns;
 mod usage;
 pub use host::{
-    ForkTarget, ModelMeta, ModelPricing, ModelRoute, ModelSwitch, Reload, SessionRows,
-    SessionSwitch, SessionTarget, SkillCommand, StatusOptions, TreeSource, TreeTarget, TuiHost,
-    UNCONFIGURED_PROVIDER, UiPrefs, unavailable_route,
+    ForkTarget, ModelCatalog, ModelMeta, ModelPricing, ModelRoute, ModelSwitch, Reload,
+    SessionRows, SessionSwitch, SessionTarget, SkillCommand, StatusOptions, TreeSource, TreeTarget,
+    TuiHost, UNCONFIGURED_PROVIDER, UiPrefs, unavailable_route,
 };
 #[cfg(windows)]
 pub use terminal::{ConsoleInput, ConsoleOutput};

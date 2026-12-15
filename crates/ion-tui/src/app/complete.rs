@@ -216,17 +216,26 @@ impl Complete {
         let range = self
             .window
             .reveal(self.selected, self.choices.len(), area.len());
+        if matches!(self.token, Some(Token::Argument("/model", _))) && !range.is_empty() {
+            for (y, i) in area.zip(range) {
+                self.args.models.paint(
+                    frame,
+                    y,
+                    super::model_list::Entry {
+                        id: &self.args.matches[i],
+                        mark: "",
+                        note: "",
+                        current: false,
+                        selected: i == self.selected,
+                        available: true,
+                    },
+                );
+            }
+            return;
+        }
         let entries: Vec<_> = self.choices[range.clone()]
             .iter()
             .map(|choice| match choice {
-                Choice::Argument(i) if matches!(self.token, Some(Token::Argument("/model", _))) => {
-                    let room = crate::display::content_width(frame.size().0).saturating_sub(2);
-                    (
-                        Cow::Owned(crate::display::clip_middle(&self.args.matches[*i], room)),
-                        None,
-                        false,
-                    )
-                }
                 Choice::Argument(i) => (Cow::Borrowed(self.args.matches[*i].as_str()), None, true),
                 Choice::Command(cmd) => (Cow::Borrowed(cmd.name), Some(cmd.description), false),
                 Choice::Skill(i) => {

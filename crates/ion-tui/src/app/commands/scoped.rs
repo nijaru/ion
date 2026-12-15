@@ -28,7 +28,8 @@ impl TuiApp {
     pub(in crate::app) fn scoped_models(&mut self, host: &impl TuiHost) -> Result<(), String> {
         let before = host.saved_models()?;
         let patterns = self.cycling(host, &before).to_vec();
-        let all = host.cycle_order(host.models()?, &[]);
+        let catalog = host.models()?;
+        let all = host.cycle_order(catalog.rows, &[]);
         let enabled = host.cycle_order(all.clone(), &patterns);
         let draft = Draft {
             before,
@@ -39,6 +40,7 @@ impl TuiApp {
         self.open_menu(MenuKind::Scoped, draft.rows(), None);
         if let Some(menu) = &mut self.menu {
             menu.scope = Some(draft);
+            menu.models.windows = catalog.windows;
         }
         Ok(())
     }
@@ -48,6 +50,7 @@ impl Draft {
     fn rows(&self) -> Vec<PickerRow<Choice>> {
         let mut seen = HashSet::new();
         let mut n = 0;
+        let indent = 6 + self.enabled.len().to_string().len();
         let mut rows = Vec::new();
         for (enabled, routes) in [(true, &self.enabled), (false, &self.all)] {
             for row in routes {
@@ -62,10 +65,10 @@ impl Draft {
                 } else {
                     "[ ]".into()
                 };
-                let state = if row.available { "" } else { "unavailable · " };
+
                 rows.push(PickerRow {
                     id: Choice::Model(row.id.clone()),
-                    label: format!("{mark} {state}{}", row.label),
+                    label: format!("{mark:<indent$}"),
                     available: row.available,
                 });
             }
@@ -140,14 +143,15 @@ mod tests {
     struct Host;
 
     impl TuiHost for Host {
-        fn models(&self) -> Result<Vec<PickerRow<String>>, String> {
+        fn models(&self) -> Result<crate::ModelCatalog, String> {
             Ok(["local/a", "local/b", "local/c"]
                 .map(|id| PickerRow {
                     id: id.into(),
                     label: id.into(),
                     available: true,
                 })
-                .to_vec())
+                .to_vec()
+                .into())
         }
     }
 
@@ -158,8 +162,15 @@ mod tests {
         app.menu.as_mut().unwrap().paste("LOCAL/B");
         app.menu_key(Key::Char(' '));
         assert_eq!(
-            app.menu.as_ref().unwrap().picker.selected().unwrap().label,
-            "[ ] local/b"
+            app.menu
+                .as_ref()
+                .unwrap()
+                .picker
+                .selected()
+                .unwrap()
+                .label
+                .trim(),
+            "[ ]"
         );
         app.menu_key(Key::Char(' '));
         app.menu_key(Key::Char('['));

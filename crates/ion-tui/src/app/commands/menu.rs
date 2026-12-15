@@ -7,30 +7,11 @@ impl Menu {
         self.kind != MenuKind::Thinking
     }
 
-    pub fn placeholder(&self) -> String {
-        if self.kind == MenuKind::Model {
-            let rows = self
-                .scoped_rows
-                .as_deref()
-                .filter(|_| !self.show_all_models)
-                .unwrap_or(&self.all_rows[..self.browse_len]);
-            let providers = rows
-                .iter()
-                .filter(|row| row.available)
-                .filter_map(|row| match &row.id {
-                    Choice::Model(id) => id.split_once('/').map(|(p, _)| p),
-                    _ => None,
-                })
-                .collect::<std::collections::BTreeSet<_>>();
-            if providers.len() > 1 {
-                return format!(
-                    "Filter · {}",
-                    providers.into_iter().collect::<Vec<_>>().join(", ")
-                );
-            }
-            return "Search by provider or model…".into();
+    pub fn placeholder(&self) -> &'static str {
+        match self.kind {
+            MenuKind::Model | MenuKind::Scoped => "Search models…",
+            _ => "Type to filter…",
         }
-        "Type to filter…".into()
     }
 
     pub fn title(&self) -> String {
@@ -157,6 +138,9 @@ impl Menu {
                 .cloned()
                 .collect()
         };
+        if matches!(self.kind, MenuKind::Model | MenuKind::Scoped) {
+            self.models.measure_rows(&rows);
+        }
         self.picker
             .select(preferred.filter(|id| rows.iter().any(|row| &row.id == id)));
         self.picker.replace(rows);

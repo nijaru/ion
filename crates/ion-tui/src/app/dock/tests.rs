@@ -54,7 +54,10 @@ fn compact_pickers_keep_the_escape_hint_and_both_ends_of_long_routes() {
             if kind == MenuKind::Model {
                 assert!((0..8).any(|y| {
                     let line = row(&frame, y);
-                    line.contains("local") && line.contains("…") && line.contains("uct ✓")
+                    line.contains("› ✓")
+                        && line.contains("…")
+                        && line.contains("ct")
+                        && line.contains("lo")
                 }));
             }
         }

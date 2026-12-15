@@ -119,7 +119,7 @@ async fn scoped_models_edit_cli_order_without_restricting_the_picker() {
     let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--models", "a,c,b,d"]));
     tty.ready().await;
     tty.send("/scoped-models\r").await;
-    tty.until("2. local/c").await;
+    tty.until_visible("2. c").await;
     tty.send("local/d \x15local/b[\r").await;
     tty.until("Model scope applied").await;
     assert!(home.load().unwrap().enabled_models.is_empty());
@@ -135,7 +135,7 @@ async fn scoped_models_edit_cli_order_without_restricting_the_picker() {
     tty.send("\x10").await;
     tty.check_model("local/a").await;
     tty.send("/scoped-models\r").await;
-    tty.until("2. local/b").await;
+    tty.until_visible("2. b").await;
     home.update_config::<_, ConfigError>(|cfg| {
         cfg.ui.show_tokens = true;
         Ok(())
@@ -160,7 +160,7 @@ async fn scoped_models_failed_save_keeps_session_and_concurrent_edit() {
     let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--models", "a,c,missing*"]));
     tty.ready().await;
     tty.send("/scoped-models\r").await;
-    tty.until("unavailable · pattern: missing*").await;
+    tty.until_visible("missing*").await;
     home.update_config::<_, ConfigError>(|cfg| {
         cfg.enabled_models = vec!["b".into()];
         Ok(())
@@ -260,7 +260,7 @@ async fn bare_model_stays_ambiguous_without_catalog_credentials() {
     tty.ready().await;
     tty.send("/model gpt-6.3-astra:low\r").await;
     tty.until("Model (").await;
-    tty.until("openai/gpt-6.3-astra").await;
+    tty.until_model_row("gpt-6.3-astra", "openai").await;
     tty.send("\x1b[27u/quit\r").await;
     tty.done().await;
 }
@@ -275,7 +275,7 @@ async fn scoped_models_disable_only_the_selected_case_variant() {
     let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
     tty.ready().await;
     tty.send("/scoped-models\r").await;
-    tty.until("2. local/foo").await;
+    tty.until_visible("2. foo").await;
     tty.send(" \x13").await;
     tty.until("saved to config.json").await;
     assert_eq!(home.load().unwrap().enabled_models, ["local/foo"]);
@@ -382,14 +382,15 @@ async fn model_browsing_pins_routes_and_preserves_version_order_during_search() 
     tty.send("\x0c").await;
     tty.until_visible("Model (1/6)").await;
     let rows = tty.parser.screen().contents();
-    let mut rest = rows.as_str();
+    let normalized = rows.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut rest = normalized.as_str();
     for label in [
-        "› local/qwen3 ✓",
-        "zulu/seed · default",
-        "alpha/other",
-        "local/qwen4.10",
-        "local/qwen4.9",
-        "local/qwen4",
+        "› ✓ qwen3 local",
+        "seed zulu default",
+        "other alpha",
+        "qwen4.10 local",
+        "qwen4.9 local",
+        "qwen4 local",
     ] {
         rest = rest
             .split_once(label)
@@ -397,7 +398,7 @@ async fn model_browsing_pins_routes_and_preserves_version_order_during_search() 
             .1;
     }
     tty.send("local/qwen4.").await;
-    tty.until_visible("› local/qwen4.10").await;
+    tty.until_visible("›   qwen4.10").await;
     tty.send("\x1b[27u/model qwen4.\t").await;
     tty.until_visible("/model local/qwen4.10").await;
     tty.send("\x15/quit\r").await;
@@ -447,7 +448,7 @@ async fn fast_completions_and_model_search_preserve_intent() {
     tty.until_visible("Model: local/beta").await;
     tty.send("/model alpha\r").await;
     tty.until_frame("all matching routes", |s| {
-        s.contains("local/alpha") && s.contains("other/alpha") && s.contains("· All")
+        model_row(s, "alpha", "local") && model_row(s, "alpha", "other") && s.contains("· All")
     })
     .await;
     tty.send("\x1b[27u\x0calpha\r").await;
@@ -477,7 +478,7 @@ async fn picker_reports_broken_config_and_reopens_after_repair() {
     tty.until("\x1b[?2026l").await;
     std::fs::write(path, saved).unwrap();
     tty.send("\x0c").await;
-    tty.until("local/base").await;
+    tty.until_model_row("base", "local").await;
     tty.send("\x1b[27u").await;
     tty.until("draft").await;
     tty.send("\x15/quit\r").await;
@@ -519,7 +520,6 @@ async fn conflicting_endpoints_require_a_binding_before_selection() {
         .await
         .unwrap();
     }
-    tty.until("local/shared").await;
     tty.until_visible("conflict: ion use").await;
     tty.send("\x13\x1b[27u\x10").await;
     tty.until("No other model route available").await;
@@ -556,11 +556,9 @@ async fn check_failed_refresh(status: &str, failure: Value) {
         tty.send("\x0c").await;
         let mut conn = models_request(&sock).await;
         if cached {
-            tty.until("local/cached").await;
-            tty.until("\x1b[?2026l").await;
+            tty.until_model_row("cached", "local").await;
             tty.send("\x1b[B").await;
-            tty.until("›").await;
-            tty.until("\x1b[?2026l").await;
+            tty.until_visible("›   cached").await;
         }
         let body = body.to_string();
         conn.write_all(
@@ -573,8 +571,7 @@ async fn check_failed_refresh(status: &str, failure: Value) {
         .await
         .unwrap();
         if !cached {
-            tty.until("local/cached").await;
-            tty.until("\x1b[?2026l").await;
+            tty.until_model_row("cached", "local").await;
             tty.send("\x1b[27u").await;
             tty.until("\x1b[?2026l").await;
         }

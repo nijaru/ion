@@ -10,6 +10,7 @@ pub(super) struct Arguments {
     rows: Vec<PickerRow<Item>>,
     pub matches: Vec<String>,
     pub moved: bool,
+    pub models: super::super::model_list::Models,
 }
 
 impl Arguments {
@@ -35,6 +36,7 @@ impl Arguments {
                     _ => None,
                 })
                 .collect();
+            self.models.measure(self.matches.iter().map(String::as_str));
         } else {
             let query = query.to_lowercase();
             self.matches.extend(
@@ -68,6 +70,7 @@ impl TuiApp {
         {
             return;
         }
+        let mut windows = Default::default();
         let rows = match command {
             "/thinking" => self
                 .session
@@ -79,21 +82,27 @@ impl TuiApp {
                     available: true,
                 })
                 .collect(),
-            "/model" => models::catalog(
-                host,
-                self.model_routes(host).unwrap_or_default(),
-                self.current_model().as_ref(),
-                host.default_model().map(Item::Model).as_ref(),
-            ),
+            "/model" => {
+                let catalog = self.model_routes(host).unwrap_or_default();
+                windows = catalog.windows;
+                models::catalog(
+                    host,
+                    catalog.rows,
+                    self.current_model().as_ref(),
+                    host.default_model().map(Item::Model).as_ref(),
+                )
+            }
             "/login" => Item::rows(host.login_providers(), Item::Login),
             "/logout" => Item::rows(host.logout_providers(), Item::Logout),
             _ => return,
         };
         let mut args = Arguments {
             command: Some(command),
+
             rows,
             ..Default::default()
         };
+        args.models.windows = windows;
         for row in &mut args.rows {
             if let Item::Login(id) | Item::Logout(id) = &row.id {
                 row.label.clone_from(id);

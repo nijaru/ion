@@ -5,6 +5,22 @@ use ion_wire::{Effort, ModelId, ModelRef, ProviderId, Request, WireError};
 
 use crate::PickerRow;
 
+/// A single discovery snapshot. Context windows are keyed by the full route ID.
+#[derive(Default)]
+pub struct ModelCatalog {
+    pub rows: Vec<PickerRow<String>>,
+    pub windows: std::collections::BTreeMap<String, u64>,
+}
+
+impl From<Vec<PickerRow<String>>> for ModelCatalog {
+    fn from(rows: Vec<PickerRow<String>>) -> Self {
+        Self {
+            rows,
+            ..Self::default()
+        }
+    }
+}
+
 /// A user message to fork from: its journal seq and verbatim text (the
 /// text becomes the draft in the forked session).
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -242,8 +258,8 @@ pub trait TuiHost {
         Err("Skill commands are unavailable".into())
     }
 
-    fn models(&self) -> Result<Vec<PickerRow<String>>, String> {
-        Ok(Vec::new())
+    fn models(&self) -> Result<ModelCatalog, String> {
+        Ok(ModelCatalog::default())
     }
 
     /// Append unconfigured catalog identities for search, not cycling.

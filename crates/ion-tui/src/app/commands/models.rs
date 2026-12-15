@@ -39,8 +39,9 @@ impl TuiApp {
     pub(in crate::app) fn model_routes(
         &self,
         host: &impl crate::TuiHost,
-    ) -> Result<Vec<PickerRow<String>>, String> {
-        let mut rows = host.models()?;
+    ) -> Result<crate::ModelCatalog, String> {
+        let mut catalog = host.models()?;
+        let rows = &mut catalog.rows;
         if let Some(Choice::Model(id)) = self.current_model()
             && !rows.iter().any(|r| r.id == id)
         {
@@ -50,31 +51,31 @@ impl TuiApp {
                 available: false,
             });
         }
-        Ok(rows)
+        Ok(catalog)
     }
 
     fn model_rows(
         &mut self,
         host: &impl crate::TuiHost,
         token: u64,
-        rows: Result<Vec<PickerRow<String>>, String>,
+        rows: Result<crate::ModelCatalog, String>,
         refresh: Option<Result<(), String>>,
     ) {
         if self.models_request() != Some(token) {
             return;
         }
-        let rows = rows.and_then(|rows| {
+        let rows = rows.and_then(|crate::ModelCatalog { rows, windows }| {
             let saved = host.saved_models()?;
             let patterns = self.cycling(host, &saved);
             let scoped = (!patterns.is_empty())
                 .then(|| Choice::rows(host.cycle_order(rows.clone(), patterns), Choice::Model));
-            Ok((rows, scoped))
+            Ok((rows, scoped, windows))
         });
         let Some(menu) = self.menu.as_mut() else {
             return;
         };
         self.scheduler.immediate();
-        let (rows, scoped) = match rows {
+        let (rows, scoped, windows) = match rows {
             Ok(rows) => rows,
             Err(err) => {
                 self.menu = None;
@@ -89,6 +90,7 @@ impl TuiApp {
         let default = host.default_model().map(Choice::Model);
         let rows = catalog(host, rows, menu.active.as_ref(), default.as_ref());
         menu.default_model = default;
+        menu.models.windows = windows;
         if rows != menu.all_rows || scoped != menu.scoped_rows || menu.browse_len != browse_len {
             menu.browse_len = browse_len;
             menu.scoped_rows = scoped;
@@ -335,11 +337,11 @@ mod tests {
             app.start_models("same:low");
             let token = app.models_request().unwrap();
             let mut rows = vec![row("local/same"), row("peer/same")];
-            app.model_rows(&(), token, Ok(rows.clone()), None);
+            app.model_rows(&(), token, Ok(rows.clone().into()), None);
             if literal {
                 rows.push(row("local/same:low"));
             }
-            app.model_rows(&(), token, Ok(rows), Some(Ok(())));
+            app.model_rows(&(), token, Ok(rows.into()), Some(Ok(())));
             app.render(
                 std::time::Instant::now(),
                 &mut crate::ShadowDiff::new(Vec::new()),
@@ -371,7 +373,7 @@ mod tests {
         app.model_rows(
             &(),
             token,
-            Ok(["local/qwen-long", "local/qwen4"].map(row).to_vec()),
+            Ok(["local/qwen-long", "local/qwen4"].map(row).to_vec().into()),
             Some(Ok(())),
         );
         assert_eq!(
@@ -383,7 +385,7 @@ mod tests {
     struct ScopedHost;
 
     impl crate::TuiHost for ScopedHost {
-        fn models(&self) -> Result<Vec<PickerRow<String>>, String> {
+        fn models(&self) -> Result<crate::ModelCatalog, String> {
             Ok([
                 ("local/a", true),
                 ("local/b", true),
@@ -395,7 +397,8 @@ mod tests {
                 label: id.into(),
                 available,
             })
-            .to_vec())
+            .to_vec()
+            .into())
         }
 
         fn saved_models(&self) -> Result<Vec<String>, String> {
@@ -456,12 +459,13 @@ mod tests {
     fn scoped_picker_never_selects_an_unavailable_or_offline_route() {
         struct Offline;
         impl crate::TuiHost for Offline {
-            fn models(&self) -> Result<Vec<PickerRow<String>>, String> {
+            fn models(&self) -> Result<crate::ModelCatalog, String> {
                 Ok(vec![PickerRow {
                     id: "local/off".into(),
                     label: "local/off".into(),
                     available: false,
-                }])
+                }]
+                .into())
             }
 
             fn saved_models(&self) -> Result<Vec<String>, String> {
@@ -485,14 +489,14 @@ mod tests {
         app.model_rows(
             &(),
             token,
-            Ok(["local/qwen-a", "local/qwen-b"].map(row).to_vec()),
+            Ok(["local/qwen-a", "local/qwen-b"].map(row).to_vec().into()),
             None,
         );
         app.key(Key::Down);
         app.model_rows(
             &(),
             token,
-            Ok(["local/qwen-b", "local/qw"].map(row).to_vec()),
+            Ok(["local/qwen-b", "local/qw"].map(row).to_vec().into()),
             Some(Ok(())),
         );
         let select = |app: &TuiApp| {
@@ -514,7 +518,7 @@ mod tests {
         app.model_rows(
             &(),
             token,
-            Ok(vec![row("late")]),
+            Ok(vec![row("late")].into()),
             Some(Err("late warning".into())),
         );
         assert!(app.menu.as_ref().unwrap().warning.is_none());

@@ -60,6 +60,7 @@ fn multi_provider(host: &impl TuiHost) -> bool {
         return false;
     };
     let mut providers = rows
+        .rows
         .iter()
         .filter_map(|r| r.id.split_once('/').map(|(p, _)| p));
     providers

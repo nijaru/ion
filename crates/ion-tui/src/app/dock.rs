@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     Frame, Picker, Style,
-    display::{clip, clip_left, clip_middle, content_width, margin, spans, width},
+    display::{clip, clip_left, content_width, margin, spans, width},
     list::{SettingsRow, paint_settings},
     view::{
         ItemGroup, Row, last_group,
@@ -274,8 +274,8 @@ impl TuiApp {
                         (n.max(width(&row.label, w) as u16), locked || !row.available)
                     });
                     paint_settings(frame, list.clone(), pad, &rows, columns, Some(empty));
-                } else if menu.kind == MenuKind::Model {
-                    paint_models(frame, menu, list.clone());
+                } else if matches!(menu.kind, MenuKind::Model | MenuKind::Scoped) {
+                    super::model_list::paint(frame, menu, list.clone());
                 } else if *detail_lines > 1 {
                     paint_details(frame, menu, list.clone(), *detail_lines);
                 } else {
@@ -490,53 +490,6 @@ fn paint_details(
     }
 }
 
-fn paint_models(frame: &mut Frame, menu: &mut super::commands::Menu, list: Range<u16>) {
-    let w = frame.size().0;
-    let pad = margin(w);
-    let empty = menu.empty_text();
-    menu.picker.paint_with(
-        frame,
-        pad,
-        list,
-        Some(empty),
-        |frame, area, rows, selected| {
-            let room = content_width(w).saturating_sub(2);
-            for (i, (y, row)) in area.zip(rows).enumerate() {
-                let focused = selected == Some(i);
-                let current = menu.active.as_ref() == Some(&row.id);
-                let default = menu.default_model.as_ref() == Some(&row.id);
-                let badge = if current {
-                    " ✓"
-                } else if !row.available && room >= 36 {
-                    " · unavailable"
-                } else if default && room >= 24 {
-                    " · default"
-                } else {
-                    ""
-                };
-                let label = clip_middle(&row.label, room.saturating_sub(width(badge, w) as u16));
-                if focused {
-                    frame.put_str(pad, y, "›", BRAND);
-                }
-                let style = if !row.available {
-                    DIM
-                } else if focused {
-                    crate::view::style::SELECT
-                } else {
-                    Style::default()
-                };
-                frame.put_str(pad + 2, y, &label, style);
-                frame.put_str(
-                    pad + 2 + width(&label, w) as u16,
-                    y,
-                    badge,
-                    if current { BRAND } else { DIM },
-                );
-            }
-        },
-    );
-}
-
 fn paint_filter(frame: &mut Frame, y: u16, menu: &super::commands::Menu) {
     let query = &menu.query;
     let w = frame.size().0;
@@ -547,7 +500,7 @@ fn paint_filter(frame: &mut Frame, y: u16, menu: &super::commands::Menu) {
         frame.put_str(
             pad + 2,
             y,
-            &clip(&menu.placeholder(), content_width(w).saturating_sub(2)),
+            &clip(menu.placeholder(), content_width(w).saturating_sub(2)),
             DIM,
         );
         2

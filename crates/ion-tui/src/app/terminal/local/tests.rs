@@ -141,7 +141,7 @@ async fn explicit_model_lookup_crosses_the_picker_scope_but_offline_does_not_sel
 
     struct Host;
     impl TuiHost for Host {
-        fn models(&self) -> Result<Vec<PickerRow<String>>, String> {
+        fn models(&self) -> Result<crate::ModelCatalog, String> {
             Ok([
                 ("local/inside", true),
                 ("local/outside", true),
@@ -152,7 +152,8 @@ async fn explicit_model_lookup_crosses_the_picker_scope_but_offline_does_not_sel
                 label: id.into(),
                 available,
             })
-            .to_vec())
+            .to_vec()
+            .into())
         }
 
         async fn model(&self, id: &str) -> Result<ModelRoute, String> {

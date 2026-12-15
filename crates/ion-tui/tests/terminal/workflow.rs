@@ -31,14 +31,15 @@ impl TuiHost for Host<'_> {
         vec![format!("{name}-workspace.txt")]
     }
 
-    fn models(&self) -> Result<Vec<PickerRow<String>>, String> {
+    fn models(&self) -> Result<ion_tui::ModelCatalog, String> {
         Ok(vec![
             row("workflow/switch-model"),
             PickerRow {
                 available: false,
                 ..row("other/unavailable")
             },
-        ])
+        ]
+        .into())
     }
 
     async fn model(&self, id: &str) -> Result<ModelRoute, String> {
@@ -239,7 +240,7 @@ fn slash_workflow_uses_live_pickers_and_quits_during_a_turn() {
     pty.wait_for("Find and switch model routes");
     pty.send("\t\r");
     pty.wait_for("switch-model");
-    pty.wait_for("other/unavailable");
+    pty.wait_for("unavailable");
     pty.wait_for("\x1b[?2026l");
     pty.send("\r");
     pty.wait_for("workflow/switch-model");

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ion_coding::{
     auth::{AuthStore, CODEX_PROVIDER_ID},
@@ -9,7 +9,8 @@ use ion_tui::PickerRow;
 use super::Host;
 
 impl Host<'_> {
-    pub(super) fn model_rows(&self) -> Result<Vec<PickerRow<String>>, String> {
+    pub(super) fn model_rows(&self) -> Result<ion_tui::ModelCatalog, String> {
+        let mut windows = BTreeMap::new();
         let mut seen = BTreeSet::new();
         let s = self.setup;
         let cfg = &s.home.load().map_err(|err| err.to_string())?;
@@ -22,7 +23,12 @@ impl Host<'_> {
                 .map_err(|_| "Model cache unavailable")?;
             for ((provider, model), route) in cache.candidates(cfg) {
                 match route {
-                    Some(route) => cached.push(route.clone()),
+                    Some(route) => {
+                        if let Some(n) = route.context_window {
+                            windows.insert(route_key(route), n);
+                        }
+                        cached.push(route.clone());
+                    }
                     None => conflicts.push(format!("{provider}/{model}")),
                 }
             }
@@ -37,10 +43,15 @@ impl Host<'_> {
             .filter(|r| !r.provider.is_empty())
             .map(|route| (route_key(route), route))
             .filter(|(id, _)| seen.insert(id.clone()))
-            .map(|(id, route)| PickerRow {
-                label: id.clone(),
-                id,
-                available: available(route),
+            .map(|(id, route)| {
+                if let Some(n) = route.effective_context_window() {
+                    windows.insert(id.clone(), n);
+                }
+                PickerRow {
+                    label: id.clone(),
+                    id,
+                    available: available(route),
+                }
             })
             .collect();
         for id in conflicts {
@@ -64,9 +75,10 @@ impl Host<'_> {
             if !ready {
                 continue;
             }
-            for (model, _) in catalog_models(p.id) {
+            for (model, n) in catalog_models(p.id) {
                 let id = format!("{}/{model}", p.id);
                 if seen.insert(id.clone()) {
+                    windows.insert(id.clone(), *n);
                     rows.push(PickerRow {
                         label: id.clone(),
                         id,
@@ -75,7 +87,7 @@ impl Host<'_> {
                 }
             }
         }
-        Ok(rows)
+        Ok(ion_tui::ModelCatalog { rows, windows })
     }
 }
 

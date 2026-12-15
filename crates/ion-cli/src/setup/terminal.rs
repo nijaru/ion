@@ -11,8 +11,9 @@ use ion_coding::{
 };
 use ion_runtime::Session;
 use ion_tui::{
-    ForkTarget, ModelMeta, ModelRoute, ModelSwitch, PickerRow, SessionRows, SessionSwitch,
-    SessionTarget, SkillCommand, TreeSource, TreeTarget, TuiHost, UiPrefs, unavailable_route,
+    ForkTarget, ModelCatalog, ModelMeta, ModelRoute, ModelSwitch, PickerRow, SessionRows,
+    SessionSwitch, SessionTarget, SkillCommand, TreeSource, TreeTarget, TuiHost, UiPrefs,
+    unavailable_route,
 };
 use ion_wire::{Effort, ModelRef};
 
@@ -114,7 +115,7 @@ impl TuiHost for Host<'_> {
             .unwrap_or_default()
     }
 
-    fn models(&self) -> std::result::Result<Vec<PickerRow<String>>, String> {
+    fn models(&self) -> std::result::Result<ModelCatalog, String> {
         self.model_rows()
     }
 

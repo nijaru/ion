@@ -12,10 +12,10 @@ pub mod screen;
 pub mod view;
 
 pub use app::{
-    Action, ForkTarget, Intent, Mode, ModelMeta, ModelPricing, ModelRoute, ModelSwitch, Reload,
-    SessionRows, SessionSwitch, SessionTarget, SkillCommand, StatusOptions, TerminalStart,
-    TreeSource, TreeTarget, TuiApp, TuiError, TuiHost, UNCONFIGURED_PROVIDER, UiPrefs,
-    run_terminal, run_terminal_with_host, run_terminal_with_mode, unavailable_route,
+    Action, ForkTarget, Intent, Mode, ModelCatalog, ModelMeta, ModelPricing, ModelRoute,
+    ModelSwitch, Reload, SessionRows, SessionSwitch, SessionTarget, SkillCommand, StatusOptions,
+    TerminalStart, TreeSource, TreeTarget, TuiApp, TuiError, TuiHost, UNCONFIGURED_PROVIDER,
+    UiPrefs, run_terminal, run_terminal_with_host, run_terminal_with_mode, unavailable_route,
 };
 #[cfg(windows)]
 pub use app::{ConsoleInput, ConsoleOutput};

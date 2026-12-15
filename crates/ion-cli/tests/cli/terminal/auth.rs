@@ -248,7 +248,7 @@ async fn first_run_uses_environment_credentials_and_only_lists_ready_catalogs() 
     let rows = tty.parser.screen().contents();
     for name in ["opus-4-8", "sonnet-4-6", "haiku-4-5"] {
         assert!(
-            rows.contains(&format!("anthropic/claude-{name}")),
+            model_row(&rows, &format!("claude-{name}"), "anthropic"),
             "{rows:?}"
         );
     }
