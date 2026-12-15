@@ -15,6 +15,7 @@ workspace = true
 monty = { workspace = true, optional = true }
 monty-types = { workspace = true, optional = true }
 futures-util.workspace = true
+bstr = { version = "1.14", default-features = false, features = ["std"] }
 gix-ignore = { version = "0.25.0", default-features = false }
 ion-runtime.workspace = true
 ion-core.workspace = true

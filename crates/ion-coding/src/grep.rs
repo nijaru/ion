@@ -1,9 +1,10 @@
 use std::{collections::VecDeque, path::PathBuf};
 
+use bstr::ByteSlice;
 use ion_core::ReplayPolicy;
 use ion_runtime::{Tool, ToolContext, ToolError, ToolFuture, ToolOutput, spawn_blocking};
 use ion_wire::ToolSpec;
-use regex::RegexBuilder;
+use regex::bytes::{Regex, RegexBuilder};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -99,8 +100,7 @@ fn run(root: PathBuf, a: Args, ctx: ToolContext) -> Result<ToolOutput, ToolError
         })
         .transpose()
         .map_err(invalid)?;
-    let mut out = Output::new(ctx.byte_budget, None, usize::MAX)?;
-    let mut matches = 0;
+    let mut buf = Vec::new();
     let mut skipped = 0;
     let limit = a.limit.unwrap_or(100);
     let context = a.context.unwrap_or(0);
@@ -109,6 +109,12 @@ fn run(root: PathBuf, a: Args, ctx: ToolContext) -> Result<ToolOutput, ToolError
             "limit must be positive and context at most 2000".into(),
         ));
     }
+    let mut hits = Hits {
+        re,
+        left: limit,
+        context,
+        out: Output::new(ctx.byte_budget, None, usize::MAX)?,
+    };
     let missed = walk(&path, &ctx.cancel, |file, rel| {
         let rel = posix(rel);
         if glob
@@ -117,81 +123,151 @@ fn run(root: PathBuf, a: Args, ctx: ToolContext) -> Result<ToolOutput, ToolError
         {
             return Ok(true);
         }
-        let src = match source(file, &ctx) {
-            Ok(Some(src)) => src,
-            Ok(None) => return Ok(true),
-            Err(err) if file == path || matches!(err, ToolError::Cancelled) => return Err(err),
+        match source(file, &ctx, &mut buf) {
+            Ok(true) => hits.scan(&rel, &buf, &ctx),
+            Ok(false) => Ok(true),
+            Err(err) if file == path || matches!(err, ToolError::Cancelled) => Err(err),
             Err(_) => {
                 skipped += 1;
-                return Ok(true);
-            }
-        };
-        let mut before = VecDeque::new();
-        let mut after: usize = 0;
-        for (i, line) in src.lines().enumerate() {
-            file::check_cancel(&ctx.cancel)?;
-            if re.is_match(line) {
-                if matches == limit {
-                    out.omit();
-                    return Ok(false);
-                }
-                matches += 1;
-                for (n, line) in before.drain(..) {
-                    if !row(&mut out, &rel, n, '-', line) {
-                        return Ok(false);
-                    }
-                }
-                if !row(&mut out, &rel, i + 1, ':', line) {
-                    return Ok(false);
-                }
-                after = context;
-            } else if after != 0 {
-                if !row(&mut out, &rel, i + 1, '-', line) {
-                    return Ok(false);
-                }
-                after -= 1;
-            } else if context != 0 {
-                if before.len() == context {
-                    before.pop_front();
-                }
-                before.push_back((i + 1, line));
+                Ok(true)
             }
         }
-        Ok(true)
     })?;
-    Ok(out.finish_search("(no matches)", skipped + missed))
+    Ok(hits.out.finish_search("(no matches)", skipped + missed))
 }
 
-fn source(path: &std::path::Path, ctx: &ToolContext) -> Result<Option<String>, ToolError> {
+// A late NUL or a changed file invalidates earlier hits. Reuse the scan buffer
+// and decode only visible snippets, never a second lossy copy of the whole file.
+fn source(path: &std::path::Path, ctx: &ToolContext, buf: &mut Vec<u8>) -> Result<bool, ToolError> {
     let mut file = file::open_regular(path)?;
-    let mut buf = Vec::new();
+    buf.clear();
     let mut binary = false;
     file::chunks_until(&mut file, file::SCAN_LIMIT, &ctx.cancel, |chunk| {
-        if memchr::memchr(0, chunk).is_some() {
-            binary = true;
-            return false;
+        binary = memchr::memchr(0, chunk).is_some();
+        if !binary {
+            buf.extend_from_slice(chunk);
         }
-        buf.extend_from_slice(chunk);
-        true
+        !binary
     })?;
-    Ok(if binary {
-        None
-    } else {
-        Some(
-            String::from_utf8(buf)
-                .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned()),
-        )
-    })
+    Ok(!binary)
 }
 
-fn row(out: &mut Output, path: &str, n: usize, sep: char, line: &str) -> bool {
-    let mut chars = line.char_indices();
-    if let Some((i, _)) = chars.nth(499)
-        && chars.next().is_some()
-    {
-        out.clipped_row = true;
-        out.push(&format!("{path}{sep}{n}{sep}{}…", &line[..i]))
-    } else {
-        out.push(&format!("{path}{sep}{n}{sep}{line}"))
+struct Hits {
+    re: Regex,
+    left: usize,
+    context: usize,
+    out: Output,
+}
+
+impl Hits {
+    fn scan(&mut self, path: &str, src: &[u8], ctx: &ToolContext) -> Result<bool, ToolError> {
+        let mut before = VecDeque::new();
+        let mut after = 0;
+        let mut omitted = false;
+        for (i, line) in src.lines().enumerate() {
+            file::check_cancel(&ctx.cancel)?;
+            let n = i + 1;
+            let hit = self.re.find(line);
+            if let Some(m) = hit
+                && self.left != 0
+            {
+                self.left -= 1;
+                let row = self.row(path, n, ':', line, m.range());
+                // Keep the match ahead of optional context when space is tight.
+                let mut room = self.out.grep_room().saturating_sub(row.len());
+                let mut rows = Vec::new();
+                for (n, line) in before.drain(..).rev() {
+                    let prev = self.row(path, n, '-', line, 0..0);
+                    if prev.len() + 1 > room {
+                        self.out.clipped_row = true;
+                        break;
+                    }
+                    room -= prev.len() + 1;
+                    rows.push(prev);
+                }
+                for prev in rows.iter().rev() {
+                    self.out.push(prev);
+                }
+                if !self.out.push(&row) {
+                    return Ok(false);
+                }
+                after = self.context;
+            } else {
+                // A later match proves truncation, but may still belong to the
+                // final context window. It mustn't extend that window.
+                omitted |= hit.is_some();
+                if after != 0 {
+                    let row = self.row(path, n, '-', line, 0..0);
+                    if !self.out.push(&row) {
+                        return Ok(false);
+                    }
+                    after -= 1;
+                } else if self.left != 0 && self.context != 0 {
+                    if before.len() == self.context {
+                        before.pop_front();
+                    }
+                    before.push_back((n, line));
+                }
+                if omitted && after == 0 {
+                    break;
+                }
+            }
+        }
+        if omitted {
+            self.out.omit();
+        }
+        Ok(!omitted)
     }
+
+    fn row(
+        &mut self,
+        path: &str,
+        n: usize,
+        sep: char,
+        line: &[u8],
+        hit: std::ops::Range<usize>,
+    ) -> String {
+        let mut row = format!("{path}{sep}{n}{sep}");
+        let room = self.out.grep_room().saturating_sub(row.len());
+        let (snippet, clipped) = preview(line, hit, room);
+        self.out.clipped_row |= clipped;
+        row.push_str(&snippet);
+        row
+    }
+}
+
+fn preview(line: &[u8], hit: std::ops::Range<usize>, room: usize) -> (String, bool) {
+    let (prefix, end) = window(line, room, false);
+    if hit.end <= end {
+        return (prefix, end < line.len());
+    }
+    // A prefix alone would hide the match. Keep up to 80 bytes of leading
+    // context without splitting a character or crowding the match out.
+    let leading = (room.saturating_sub(hit.len() + 6) / 2).min(80);
+    let start = line[..hit.start]
+        .char_indices()
+        .rev()
+        .take_while(|(i, _, _)| hit.start - i <= leading)
+        .last()
+        .map_or(hit.start, |(i, _, _)| i);
+    (window(&line[start..], room, start != 0).0, true)
+}
+
+fn window(line: &[u8], room: usize, leading: bool) -> (String, usize) {
+    let mut text = if leading {
+        String::from("…")
+    } else {
+        String::new()
+    };
+    let width = 500 - usize::from(leading);
+    for (n, (i, end, ch)) in line.char_indices().enumerate() {
+        let more = end < line.len();
+        if (more && n + 1 == width) || text.len() + ch.len_utf8() + if more { 3 } else { 0 } > room
+        {
+            text.push('…');
+            return (text, i);
+        }
+        text.push(ch);
+    }
+    (text, line.len())
 }

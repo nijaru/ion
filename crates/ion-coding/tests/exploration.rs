@@ -114,6 +114,7 @@ async fn exploration_tools_search_and_bound_output() {
         .await
         .unwrap();
     assert!(out.model_view.len() <= 128);
+    assert!(out.model_view.contains("needle"), "{}", out.model_view);
     assert!(
         grep.execute(json!({"pattern":"["}), ctx(cwd, 1024))
             .await
@@ -236,6 +237,41 @@ async fn gitignore_embedded_stars_stay_in_one_component() {
         .await
         .unwrap();
     assert_eq!(out.model_view, "src/a/nested/b.txt");
+}
+
+#[tokio::test]
+async fn grep_keeps_the_hit_and_its_trailing_context_at_the_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let long = "é".repeat(40_000);
+    fs::write(
+        cwd.join("log"),
+        format!("a\nhit one\nb\n{long}hit two\r\nhit three\nc\nhit four"),
+    )
+    .unwrap();
+    let out = GrepTool::default()
+        .execute(
+            json!({"pattern":"hit","context":1,"limit":2}),
+            ctx(cwd, 4096),
+        )
+        .await
+        .unwrap();
+    assert!(
+        out.model_view
+            .starts_with("log-1-a\nlog:2:hit one\nlog-3-b\nlog:4:…")
+    );
+    assert!(
+        out.model_view
+            .ends_with("hit two\nlog-5-hit three\n[Results truncated: match limit]")
+    );
+    assert!(out.truncated);
+    fs::write(cwd.join("log"), format!("hit two{long}\nhit three")).unwrap();
+    let out = GrepTool::default()
+        .execute(json!({"pattern":"hit","limit":1}), ctx(cwd, 128))
+        .await
+        .unwrap();
+    assert!(out.model_view.contains("hit two"), "{}", out.model_view);
+    assert!(out.truncated && out.model_view.len() <= 128);
 }
 
 #[tokio::test]

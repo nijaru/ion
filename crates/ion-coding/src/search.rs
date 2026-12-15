@@ -422,9 +422,20 @@ impl Output {
         })
     }
 
+    // A later match can still require a footer. Don't let it displace
+    // the only result in a small grep response.
+    pub(crate) fn grep_room(&self) -> usize {
+        let room = self.remaining();
+        room.saturating_sub("\n[Results truncated: match limit]".len().min(room / 2))
+    }
+
+    fn remaining(&self) -> usize {
+        self.cap
+            .saturating_sub(self.text.len() + usize::from(self.count != 0))
+    }
+
     pub(crate) fn push(&mut self, row: &str) -> bool {
-        let extra = row.len().saturating_add(usize::from(self.count != 0));
-        if self.count == self.limit || self.text.len().saturating_add(extra) > self.cap {
+        if self.count == self.limit || row.len() > self.remaining() {
             self.truncated = Some(if self.count == self.limit {
                 "result limit"
             } else {
