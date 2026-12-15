@@ -182,6 +182,69 @@ async fn pages(names: impl IntoIterator<Item = String>, offset: usize) -> Vec<Va
 }
 
 #[tokio::test]
+async fn direct_tools_and_prompt_follow_policy_across_catalog_changes() {
+    let policy = ion_runtime::Policy {
+        permissions: ion_runtime::HostPermissions::Seatbelt,
+        worktree: false,
+    };
+    let provider = Arc::new(ScriptedProvider::new([
+        say("initial"),
+        say("staged"),
+        say("reloaded"),
+    ]));
+    let allowed: Arc<dyn Tool> = Arc::new(
+        fn_tool(spec("allowed"), |_: Value, _| async {
+            Ok(ToolOutput::default())
+        })
+        .with_execution_policy(policy.clone()),
+    );
+    let blocked: Arc<dyn Tool> = Arc::new(fn_tool(spec("blocked"), |_: Value, _| async {
+        panic!("unsupported tool must not execute")
+    }));
+    let catalog = ToolCatalog::new([allowed, blocked.clone()]).unwrap();
+    let profile = Runtime::builder(provider.clone(), model())
+        .catalog(catalog.clone())
+        .policy(policy)
+        .build_profile()
+        .unwrap()
+        .with_workspace_prompt(|_| {
+            Ok(|tools: &ToolCatalog| {
+                tools
+                    .specs()
+                    .map(|s| s.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+        })
+        .unwrap();
+    let rt = Runtime::new(profile);
+    let s = rt.open_memory().await.unwrap();
+    s.prompt("initial").await.unwrap();
+    s.stage_tools(catalog.clone());
+    s.prompt("staged").await.unwrap();
+    let mut reloaded = rt.profile().as_ref().clone();
+    reloaded.tools = catalog;
+    s.reload_profile(Arc::new(reloaded)).await.unwrap();
+    s.prompt("reloaded").await.unwrap();
+    for req in provider.requests() {
+        assert_eq!(
+            req.tools
+                .iter()
+                .map(|t| t.name.as_str())
+                .collect::<Vec<_>>(),
+            ["allowed"]
+        );
+        assert_eq!(req.system, ["allowed"]);
+    }
+    assert_eq!(
+        s.catalog().iter_specs().map(|t| t.name).collect::<Vec<_>>(),
+        ["allowed"]
+    );
+    assert!(s.set_tool_enabled(blocked, true).await.is_err());
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn toolbox_filters_and_enforces_execution_policy_on_nested_tools() {
     let policy = ion_runtime::Policy {
         permissions: ion_runtime::HostPermissions::Seatbelt,

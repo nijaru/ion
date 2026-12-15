@@ -37,7 +37,7 @@ impl Runtime {
 
     pub fn new(profile: RuntimeProfile) -> Self {
         Self {
-            profile: Arc::new(profile),
+            profile: Arc::new(profile.bind_tools()),
         }
     }
 
@@ -350,6 +350,7 @@ impl Session {
 
     /// Replace a root session's idle runtime configuration without rebinding its model or cwd.
     pub async fn reload_profile(&self, profile: Arc<RuntimeProfile>) -> Result<(), RuntimeError> {
+        let profile = Arc::new(Arc::unwrap_or_clone(profile).bind_tools());
         self.ask(|tx| Command::ReloadProfile { profile, tx }).await
     }
 

@@ -91,6 +91,11 @@ pub struct RuntimeProfile {
 }
 
 impl RuntimeProfile {
+    pub(crate) fn bind_tools(mut self) -> Self {
+        self.tools = self.tools.for_policy(&self.policy);
+        self
+    }
+
     pub(crate) fn summarizer_available(&self) -> bool {
         self.compaction
             .summarizer
@@ -138,7 +143,7 @@ impl RuntimeProfile {
     }
 
     pub fn authority(&self) -> Authority {
-        self.authority_with(&self.tools)
+        self.authority_with(&self.tools.clone().for_policy(&self.policy))
     }
 
     pub(crate) fn authority_with(&self, tools: &ToolCatalog) -> Authority {

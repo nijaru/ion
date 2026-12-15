@@ -95,6 +95,19 @@ impl ToolCatalog {
         self.0.get("toolbox")?.toolbox
     }
 
+    // Filter at activation so declarations, nested discovery and the journal's
+    // authority all describe the same set. Dispatch still checks each call.
+    pub(crate) fn for_policy(mut self, policy: &crate::Policy) -> Self {
+        if self
+            .0
+            .values()
+            .any(|entry| !entry.tool.supports_policy(policy))
+        {
+            Arc::make_mut(&mut self.0).retain(|_, entry| entry.tool.supports_policy(policy));
+        }
+        self
+    }
+
     pub(crate) fn subset(&self, names: Vec<String>) -> Result<Self, RuntimeError> {
         let mut entries = BTreeMap::new();
         for name in names {
@@ -135,7 +148,17 @@ impl ToolCatalog {
         next
     }
 
-    pub(crate) fn with_tool(&self, tool: Arc<dyn Tool>) -> Result<Self, RuntimeError> {
+    pub(crate) fn with_tool(
+        &self,
+        tool: Arc<dyn Tool>,
+        policy: &crate::Policy,
+    ) -> Result<Self, RuntimeError> {
+        if !tool.supports_policy(policy) {
+            return Err(RuntimeError::InvalidConfig(format!(
+                "tool {} does not support the execution policy",
+                tool.spec().name
+            )));
+        }
         let mut next = self.0.as_ref().clone();
         for (name, tool) in Self::new([tool])?.0.iter() {
             if next

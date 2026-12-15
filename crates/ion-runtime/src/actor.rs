@@ -436,7 +436,10 @@ impl SessionActor {
 
     fn prepare_tools(&self) -> Activation {
         let staged = self.catalog.staged();
-        let tools = staged.as_deref().unwrap_or(&self.profile.tools).clone();
+        let tools = match &staged {
+            Some(tools) => tools.as_ref().clone().for_policy(&self.profile.policy),
+            None => self.profile.tools.clone(),
+        };
         Activation { staged, tools }
     }
 

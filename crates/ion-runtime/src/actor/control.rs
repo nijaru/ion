@@ -114,7 +114,8 @@ impl SessionActor {
                 catalog
             }
             ToolUpdate::Overlay(tools) => next.tools.overlay(tools),
-        };
+        }
+        .for_policy(&self.profile.policy);
         self.install(next);
     }
 
@@ -303,7 +304,7 @@ impl SessionActor {
                     }
                     let mut next = self.prepare_tools();
                     next.tools = if enabled {
-                        next.tools.with_tool(tool)?
+                        next.tools.with_tool(tool, &self.profile.policy)?
                     } else {
                         next.tools.without_tool(&tool.spec().name)
                     };

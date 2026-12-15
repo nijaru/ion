@@ -129,7 +129,7 @@ impl SessionActor {
             self.require_model()?;
             let mut next = self.prepare_tools();
             for tool in tools {
-                next.tools = next.tools.with_tool(tool)?;
+                next.tools = next.tools.with_tool(tool, &self.profile.policy)?;
             }
             (self.profile.authority_with(&next.tools), Some(next))
         };
