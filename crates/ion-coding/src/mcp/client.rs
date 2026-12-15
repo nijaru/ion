@@ -225,6 +225,13 @@ impl Client {
         }
     }
 
+    pub async fn shutdown(mut self) -> Result<(), ToolError> {
+        if let Link::Stdio(link) = &mut self.link {
+            link.finish().await;
+        }
+        self.close().await
+    }
+
     pub async fn close(self) -> Result<(), ToolError> {
         match self.link {
             Link::Stdio(link) => link

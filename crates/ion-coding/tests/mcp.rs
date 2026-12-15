@@ -89,6 +89,11 @@ for line in sys.stdin:
         print(json.dumps({"jsonrpc":"2.0","id":"server-ping","method":"ping"}), flush=True)
         assert json.loads(sys.stdin.readline()) == {"jsonrpc":"2.0","id":"server-ping","result":{}}
     print(json.dumps({"jsonrpc":"2.0","id":msg["id"],"result":result}), flush=True)
+if os.path.exists("hold-shutdown"):
+    import time
+    with open("saw-eof", "w") as f:
+        f.write(str(os.getpid()))
+    time.sleep(30)
 "#;
 
 fn cfg(val: Value) -> Result<McpConfig, ion_coding::mcp::McpConfigError> {
@@ -244,6 +249,27 @@ async fn stdio_discovery_activates_in_session_and_seals_raw_result() {
     reaped(pid);
     let ids = fs::read_to_string(dir.path().join("session")).unwrap();
     assert_eq!(ids.trim(), format!("{pid} {pid}"));
+}
+
+#[tokio::test]
+async fn shutdown_reaps_a_server_that_stalls_after_eof() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("hold-shutdown"), "").unwrap();
+    let mcp = stdio(dir.path(), &[]);
+    let (rt, _) = runtime(vec![mcp.search_tool()], vec![]);
+    let session = rt.open_memory().await.unwrap();
+    session.prompt("discover").await.unwrap();
+    let [pid] = pids(dir.path()).try_into().unwrap();
+    session.close().await.unwrap();
+    timeout(Duration::from_secs(3), mcp.close())
+        .await
+        .unwrap()
+        .unwrap();
+    reaped(pid);
+    assert_eq!(
+        fs::read_to_string(dir.path().join("saw-eof")).unwrap(),
+        pid.to_string()
+    );
 }
 
 #[tokio::test]

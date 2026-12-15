@@ -1141,6 +1141,7 @@ name = "ion-coding"
 version = "0.0.0"
 dependencies = [
  "base64",
+ "futures-util",
  "ion-core",
  "ion-runtime",
  "ion-wire",

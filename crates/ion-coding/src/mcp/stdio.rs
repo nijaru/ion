@@ -227,6 +227,23 @@ impl Stdio {
         exit.exited()
     }
 
+    pub async fn finish(&mut self) {
+        self.stdin.take();
+        // Only normal shutdown offers EOF grace. A server flushing its last
+        // notifications must not block on a full pipe or delay forced cleanup.
+        let _ = timeout(Duration::from_millis(500), async {
+            let _ = tokio::io::copy(&mut self.stdout, &mut tokio::io::sink()).await;
+            #[cfg(unix)]
+            if crate::process_watch::Watch::REAPS {
+                return;
+            }
+            while !self.exited() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+    }
+
     pub async fn close(mut self) -> Result<(), Fault> {
         self.stdin.take();
         #[cfg(unix)]

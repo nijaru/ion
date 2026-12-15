@@ -91,15 +91,19 @@ impl McpManager {
     /// Stops new requests and joins the owned stdio subprocesses.
     pub async fn close(&self) -> Result<(), ToolError> {
         self.closed.cancel();
-        let mut result = Ok(());
-        for remote in self.servers.values() {
+        // Give each server the same grace period without adding their delays.
+        let shutdowns = self.servers.values().map(|remote| async {
             let mut state = remote.state.lock().await;
-            if let Some(client) = state.conn.take() {
-                result = result.and(client.close().await);
-            }
             state.tools = None;
-        }
-        result
+            match state.conn.take() {
+                Some(client) => client.shutdown().await,
+                None => Ok(()),
+            }
+        });
+        futures_util::future::join_all(shutdowns)
+            .await
+            .into_iter()
+            .collect()
     }
 
     pub(super) async fn call(

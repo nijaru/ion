@@ -79,6 +79,8 @@ mod backend {
     pub(crate) struct Watch(Pid);
 
     impl Watch {
+        pub const REAPS: bool = false;
+
         pub fn new(pid: Pid) -> Self {
             Self(pid)
         }
@@ -115,6 +117,8 @@ mod backend {
     }
 
     impl Watch {
+        pub const REAPS: bool = false;
+
         pub fn new(pid: Pid) -> Self {
             let queue = Kqueue::new().and_then(|queue| {
                 fcntl(&queue, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC))?;
@@ -184,6 +188,8 @@ mod backend {
     pub(crate) struct Watch;
 
     impl Watch {
+        pub const REAPS: bool = true;
+
         pub fn new(_: Pid) -> Self {
             Self
         }

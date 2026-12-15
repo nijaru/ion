@@ -31,6 +31,7 @@ for line in sys.stdin:
         result = {'content':[{'type':'text','text':'MCP call completed'}]}
     else: raise AssertionError(method)
     print(json.dumps({'jsonrpc':'2.0','id':msg['id'],'result':result}), flush=True)
+with open('shutdown', 'w') as f: f.write(str(os.getpid()))
 "#;
     fs::write(
         home.path().join("mcp.json"),
@@ -67,6 +68,10 @@ async fn reload_reaps_started_mcp_server_and_replaces_catalog() {
     assert_eq!(
         nix::sys::signal::kill(pid, None),
         Err(nix::errno::Errno::ESRCH)
+    );
+    assert_eq!(
+        fs::read_to_string(cli.path().join("shutdown")).expect("server must finish EOF cleanup"),
+        pid.to_string()
     );
     tty.send("check catalog\r").await;
     let (mut conn, req) = request(&sock).await;

@@ -14,6 +14,7 @@ workspace = true
 [dependencies]
 monty = { workspace = true, optional = true }
 monty-types = { workspace = true, optional = true }
+futures-util.workspace = true
 ion-runtime.workspace = true
 ion-core.workspace = true
 ion-wire.workspace = true
