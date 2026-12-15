@@ -361,12 +361,16 @@ async fn settlement_identifies_the_interruptible_continuation_during_summary() {
         })
         .build()
         .unwrap();
-    let (mut client, task) = rpc(rt.open_memory().await.unwrap(), 4096);
+    let (mut client, task) = rpc(rt.open_memory().await.unwrap(), 64);
     client
         .send(json!({"id":"s","cmd":"submit","text":"finish"}))
         .await;
     started(&start).await;
-    let end = client.find(|msg| msg["type"] == "turn_settled").await.0;
+    let end = client
+        .find(|msg| msg["type"] == "turn_settled" || msg["type"] == "lagged")
+        .await
+        .0;
+    assert_eq!(end["type"], "turn_settled", "{end}");
     assert_eq!(end["turn"], 1);
     assert_eq!(end["continuation"], 2);
     client.send(json!({"id":"q","cmd":"status"})).await;

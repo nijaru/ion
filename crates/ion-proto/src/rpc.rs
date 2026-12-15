@@ -47,7 +47,9 @@ async fn serve_until(
     shutdown: impl Future<Output = ()>,
 ) -> Result<(), ProtoError> {
     tokio::pin!(shutdown);
-    let (tx, rx) = mpsc::channel(QUEUE);
+    // The three terminal permits and command headroom must not consume the
+    // notice budget. Even a single compact call can publish 13 frames at once.
+    let (tx, rx) = mpsc::channel(QUEUE + 3 + REPLY_SLOTS);
     let mut out = std::pin::pin!(pump(writer, rx));
     {
         // Final notices and stop-and-join must not wait behind a blocked stdout.
@@ -153,17 +155,18 @@ async fn eof(reader: &mut (impl AsyncBufRead + Unpin)) -> Result<(), ProtoError>
     }
 }
 
+const REPLY_SLOTS: usize = 4;
+
 async fn forward(
     obs: &mut Observer,
     tx: &mpsc::Sender<Vec<u8>>,
     lag_slot: mpsc::Permit<'_, Vec<u8>>,
 ) -> Result<(), ProtoError> {
-    const RESERVED: usize = 4;
     let mut dropped = 0u64;
     loop {
         tokio::select! {
             biased;
-            room = tx.reserve_many(RESERVED + 1), if dropped > 0 => {
+            room = tx.reserve_many(REPLY_SLOTS + 1), if dropped > 0 => {
                 let mut room = room.map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
                 if let Some(slot) = room.next() {
                     slot.send(encode(&Notification::Lagged { dropped }, MAX_LINE_BYTES)?);
@@ -188,7 +191,7 @@ async fn forward(
                         return Ok(());
                     }
                 };
-                let sent = if dropped == 0 && tx.capacity() > RESERVED {
+                let sent = if dropped == 0 && tx.capacity() > REPLY_SLOTS {
                     match encode(&msg, MAX_LINE_BYTES) {
                         Ok(buf) => { tx.try_send(buf).map_err(queue_error)?; true }
                         Err(ProtoError::FrameTooLarge) => false,
