@@ -65,7 +65,7 @@ impl Command {
         ),
         Self::new(
             Kind::Scoped,
-            "/scoped-models",
+            "/selected-models",
             "Choose and order models for Ctrl+L and Ctrl+P",
             false,
         ),

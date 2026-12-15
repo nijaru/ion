@@ -152,7 +152,7 @@ impl TuiHost for Host<'_> {
             .update_config::<_, ConfigError>(|cfg| {
                 if cfg.enabled_models != before {
                     return Err(ConfigError::Route(
-                        "enabled_models changed; reopen /scoped-models".into(),
+                        "enabled_models changed; reopen /selected-models".into(),
                     ));
                 }
                 cfg.enabled_models = models.to_vec();

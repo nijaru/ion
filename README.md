@@ -126,7 +126,7 @@ allows it (for example, Gemini thinking budget `0`) and omits effort elsewhere.
 
 ### Selected models
 
-In `/scoped-models`, press `Enter` to toggle a model and `Alt+↑` or `Alt+↓` to reorder it.
+In `/selected-models`, press `Enter` to toggle a model and `Alt+↑` or `Alt+↓` to reorder it.
 `Ctrl+A` enables all matches, `Ctrl+X` clears them, and `Ctrl+P` toggles the highlighted
 provider. Changes apply to this session. `Ctrl+S` saves without closing the list;
 `Esc` closes without undoing changes. Clearing every row lets you start a new list;

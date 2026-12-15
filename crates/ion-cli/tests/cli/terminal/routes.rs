@@ -118,7 +118,7 @@ async fn scoped_models_edit_cli_order_without_restricting_the_picker() {
     );
     let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--models", "a,c,b,d"]));
     tty.ready().await;
-    tty.send("/scoped-models\r").await;
+    tty.send("/selected-models\r").await;
     tty.until_visible("2. c").await;
     tty.send("local/d\r\x15local b\x1b[1;3A").await;
     tty.until_visible("2. b").await;
@@ -135,7 +135,7 @@ async fn scoped_models_edit_cli_order_without_restricting_the_picker() {
     tty.check_model("local/d").await;
     tty.send("\x10").await;
     tty.check_model("local/a").await;
-    tty.send("/scoped-models\r").await;
+    tty.send("/selected-models\r").await;
     tty.until_visible("2. b").await;
     home.update_config::<_, ConfigError>(|cfg| {
         cfg.ui.show_tokens = true;
@@ -163,7 +163,9 @@ async fn scoped_models_edit_filtered_matches_and_a_whole_provider_in_place() {
     let home = save(&cli, routes);
     let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
     tty.ready().await;
-    tty.send("/scoped-models\r").await;
+    tty.send("/sel").await;
+    tty.until_visible("/selected-models").await;
+    tty.send("\t\r").await;
     tty.until_visible("4 enabled").await;
     tty.send("\x18alpha\x01\x13").await;
     tty.until_visible("saved to config.json").await;
@@ -192,7 +194,7 @@ async fn scoped_models_failed_save_keeps_session_and_concurrent_edit() {
     );
     let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--models", "a,c,missing*"]));
     tty.ready().await;
-    tty.send("/scoped-models\r").await;
+    tty.send("/selected-models\r").await;
     tty.until_visible("missing*").await;
     home.update_config::<_, ConfigError>(|cfg| {
         cfg.enabled_models = vec!["b".into()];
@@ -204,7 +206,7 @@ async fn scoped_models_failed_save_keeps_session_and_concurrent_edit() {
     tty.send("\x1b[27u\x10").await;
     tty.check_model("local/c").await;
     assert_eq!(home.load().unwrap().enabled_models, ["b"]);
-    tty.send("/scoped-models\r").await;
+    tty.send("/selected-models\r").await;
     tty.until_visible("Selected models").await;
     tty.send("\x01\x13").await;
     tty.until_visible("saved to config.json").await;
@@ -307,7 +309,7 @@ async fn scoped_models_disable_only_the_selected_case_variant() {
     );
     let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
     tty.ready().await;
-    tty.send("/scoped-models\r").await;
+    tty.send("/selected-models\r").await;
     tty.until_visible("2. foo").await;
     tty.send("\r\x13").await;
     tty.until_visible("saved to config.json").await;
