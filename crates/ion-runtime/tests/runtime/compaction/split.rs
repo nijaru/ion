@@ -17,17 +17,17 @@ async fn active(overflow: bool) {
         vec![Ok(StreamEvent::Done(calls(vec![call(
             id,
             "work",
-            json!({"text":text}),
+            json!({"id":id, "text":text}),
         )])))]
     };
     let mut events = vec![
-        batch("first", &"old payload ".repeat(1000)),
+        batch("first", &"first payload ".repeat(1000)),
         batch("middle", &"middle payload ".repeat(1000)),
     ];
     if overflow {
         events.push(vec![Err(WireError::ContextOverflow("fixture".into()))]);
     }
-    events.push(batch("latest", "new"));
+    events.push(batch("latest", "latest"));
     if overflow {
         events.push(vec![Err(WireError::ContextOverflow("fixture".into()))]);
         events.push(vec![Ok(StreamEvent::Done(say("done")))]);
@@ -47,9 +47,10 @@ async fn active(overflow: bool) {
             description: String::new(),
             schema: json!({"type":"object"}),
         },
-        |_: Value, _| async {
+        |args: Value, _| async move {
+            let id = args["id"].as_str().unwrap();
             Ok(ToolOutput {
-                model_view: "verified".into(),
+                model_view: format!("verified {id}"),
                 ..Default::default()
             })
         },
@@ -84,28 +85,75 @@ async fn active(overflow: bool) {
         })
         .collect();
     assert!(matches!(cuts.as_slice(), [(a, first), (b, second)] if a == b && first < second));
-    assert_eq!(
-        rows.iter()
-            .filter(|r| matches!(&r.entry,Entry::ToolResult {tool,..} if tool=="work"))
-            .count(),
-        3
-    );
+    let results: Vec<_> = rows
+        .iter()
+        .filter_map(|r| match &r.entry {
+            Entry::ToolResult {
+                call_id,
+                model_view,
+                tool,
+                ..
+            } if tool == "work" => Some((call_id.as_str(), model_view.as_str())),
+            _ => None,
+        })
+        .collect();
+    // Proactive cuts can exhaust the output budget. Replay exactly what was committed.
+    let [
+        ("first", "verified first"),
+        ("middle", middle),
+        ("latest", latest),
+    ] = results[..]
+    else {
+        panic!("unexpected tool results: {results:?}");
+    };
+    if overflow {
+        assert_eq!((middle, latest), ("verified middle", "verified latest"));
+    }
     let reqs = script.requests();
-    let split = &reqs.last().unwrap().messages;
-    assert_eq!(split[0], input("do not publish"));
-    let text = serde_json::to_string(split).unwrap();
-    assert!(text.contains("verified") && text.contains("latest") && !text.contains("old payload"));
-    assert!(!text.contains("middle payload"));
+    let exchange = |id: &str, text: &str, result: &str| {
+        [
+            Message {
+                role: Role::Assistant,
+                parts: vec![call(id, "work", json!({"id":id, "text": text}))],
+            },
+            Message {
+                role: Role::Tool,
+                parts: vec![ContentPart::ToolResult {
+                    call_id: id.into(),
+                    name: "work".into(),
+                    text: result.into(),
+                    images: vec![],
+                    is_error: false,
+                }],
+            },
+        ]
+    };
+    let mut expected = vec![
+        input("do not publish"),
+        input("Earlier work this turn:\nTool (Ok) work  verified first"),
+    ];
+    expected.extend(exchange("middle", &"middle payload ".repeat(1000), middle));
+    assert_eq!(reqs[if overflow { 3 } else { 2 }].messages, expected);
+    if overflow {
+        expected.extend(exchange("latest", "latest", latest));
+        assert_eq!(reqs[4].messages, expected);
+    }
+    let mut expected = vec![
+        input("do not publish"),
+        input(&format!(
+            "Earlier work this turn:\nTool (Ok) work  verified first\nTool (Ok) work  {middle}"
+        )),
+    ];
+    expected.extend(exchange("latest", "latest", latest));
+    assert_eq!(reqs.last().unwrap().messages, expected);
     if overflow {
         assert_eq!(s.prompt("next").await.unwrap().text, "reopened");
-        assert!(
-            script
-                .requests()
-                .last()
-                .unwrap()
-                .messages
-                .starts_with(split)
-        );
+        expected.push(Message {
+            role: Role::Assistant,
+            parts: say("done").parts,
+        });
+        expected.push(input("next"));
+        assert_eq!(script.requests().last().unwrap().messages, expected);
         assert_eq!(s.compact(None).await.unwrap(), CompactOutcome::Compacted);
     }
     s.close().await.unwrap();

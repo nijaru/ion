@@ -424,7 +424,7 @@ async fn anthropic_replays_combined_settings_and_tool_changes() {
 async fn inline_tool_changes_replay_at_the_original_answer_boundaries() {
     let p = Arc::new(Masked(
         WireFormat::Anthropic,
-        ScriptedProvider::new(["one", "two", "three", "four", "five"].map(|text| {
+        ScriptedProvider::new(["one", "two", "three", "four", "five", "fork"].map(|text| {
             ion_wire::Response {
                 usage: None,
                 ..say(text)
@@ -469,6 +469,19 @@ async fn inline_tool_changes_replay_at_the_original_answer_boundaries() {
         Some((bytes * 2).div_ceil(7))
     );
     assert_eq!(s.compact(None).await.unwrap(), CompactOutcome::Compacted);
+    let history = s.history().unwrap();
+    let cut = history.fork_cut(history.rev().unwrap()).unwrap();
+    s.prompt("after cut").await.unwrap();
+    s.close().await.unwrap();
+    let fork = dir.path().join("fork.db");
+    ion_core::SqliteJournal::fork_journal(
+        &path,
+        &fork,
+        ion_core::SessionId(uuid::Uuid::now_v7().to_string()),
+        &cut,
+    )
+    .unwrap();
+    let s = rt.open_existing(&fork).await.unwrap();
     s.prompt("after cut").await.unwrap();
     s.close().await.unwrap();
     let reqs = p.1.requests();
@@ -476,7 +489,8 @@ async fn inline_tool_changes_replay_at_the_original_answer_boundaries() {
         .iter()
         .map(|r| ion_wire::codec::anthropic::encode_request(r).unwrap())
         .collect();
-    assert_eq!(bodies.len(), 5);
+    assert_eq!(bodies.len(), 6);
+    assert_eq!(bodies[5], bodies[4]);
     assert_eq!(bodies[0]["tools"][0]["defer_loading"], true);
     for (i, body) in bodies.iter().enumerate() {
         assert_eq!(body["tools"], bodies[0]["tools"]);
