@@ -47,12 +47,22 @@ impl Menu {
                 " · Recent activity"
             });
         }
+        if self.scoped_rows.is_some() {
+            title.push_str(if self.show_all_models {
+                " · All"
+            } else {
+                " · Scoped"
+            });
+        }
         title
     }
 
     pub fn description(&self) -> Option<&'static str> {
         let row = self.picker.selected()?;
         match row.id {
+            Choice::Model(_) if !row.available && self.scoped_rows.is_some() => Some(
+                "Tab scope · Unavailable: check /login or route configuration · Ctrl+L sign in",
+            ),
             Choice::Model(_) if !row.available => {
                 Some("Unavailable: check /login or route configuration · Ctrl+L sign in")
             }
@@ -72,6 +82,8 @@ impl Menu {
             } else {
                 "Loading sessions…"
             }
+        } else if self.scoped_rows.is_some() && !self.show_all_models {
+            "No scoped matches · Tab for all"
         } else if self.named_only && self.query.trim().is_empty() {
             "No named sessions · Ctrl+N to show all"
         } else if self.kind == MenuKind::Sessions && self.all_rows.is_empty() {
@@ -88,7 +100,12 @@ impl Menu {
             return;
         }
         let rows: Vec<_> = if self.kind == MenuKind::Model {
-            models::rank(&self.all_rows, &self.query)
+            let source = self
+                .scoped_rows
+                .as_ref()
+                .filter(|_| !self.show_all_models)
+                .unwrap_or(&self.all_rows);
+            models::rank(source, &self.query)
         } else {
             let query = self.query.to_lowercase();
             self.all_rows
@@ -110,6 +127,13 @@ impl Menu {
         self.picker
             .select(preferred.filter(|id| rows.iter().any(|row| &row.id == id)));
         self.picker.replace(rows);
+    }
+
+    pub(super) fn toggle_model_scope(&mut self) {
+        if self.scoped_rows.is_some() {
+            self.show_all_models = !self.show_all_models;
+            self.query_changed();
+        }
     }
 
     pub(super) fn query_changed(&mut self) {

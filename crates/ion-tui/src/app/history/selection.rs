@@ -41,7 +41,7 @@ impl Drag {
         let mut spaces = 0;
         let range = self.range();
         let start = range.start;
-        let mut body = start;
+        let mut body = start.max(start / w * w + usize::from(crate::display::margin(w as u16)));
         for i in range {
             if i % w == 0 && i != start {
                 let next = self.frame.continuations[i / w];

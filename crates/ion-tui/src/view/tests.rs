@@ -155,6 +155,7 @@ fn kind(name: &str, status: ToolStatus, text: &str) -> ItemKind {
         preview: text.into(),
         artifact: None,
         images: vec![],
+        children: Default::default(),
     }
 }
 
@@ -173,10 +174,10 @@ fn tools_publish_capped_changes_and_keep_literal_full_detail() {
     };
     let rows = tool::render(&tool_kind, 80, Detail::Inline(true), Some(&capture)).rows;
     assert_eq!(rows.len(), 10);
-    assert_eq!(rows[0].text(), "• edit src/**main**.rs (+10 -1)");
+    assert_eq!(rows[0].text(), "• Edit src/**main**.rs (+10 -1)");
     assert_eq!(
         rows[0].spans.iter().map(|s| s.style).collect::<Vec<_>>(),
-        [OK, BOLD, DIM, OK, DIM, ERR, DIM]
+        [DIM, BOLD, DIM, OK, DIM, ERR, DIM]
     );
     assert_eq!(rows[1].spans[1].style, ACCENT);
     assert_eq!(rows[2].spans[1].style, ERR);
@@ -421,7 +422,7 @@ fn history_uses_semantic_tools_and_prints_the_diagnostic_once() {
     assert_eq!(
         rows,
         [
-            "• bash src/**main**.rs · error",
+            "× Bash src/**main**.rs · error",
             "  │ failed once",
             "  │ full detail"
         ]
@@ -460,8 +461,8 @@ fn spacing_skips_invisible_tool_call_items() {
         [
             "› Start",
             "",
-            "• read src/**main**.rs",
-            "• write src/**main**.rs",
+            "• Read src/**main**.rs",
+            "• Write src/**main**.rs",
             "",
             "Done"
         ]
@@ -574,7 +575,7 @@ fn long_tool_targets_leave_room_for_plain_text_status() {
     }
     let refs: Vec<_> = items.iter().collect();
     let rows = tool::render_group(&refs, 30, false, false, &Default::default(), usize::MAX).rows;
-    assert!(rows[0].text().contains("3 tool calls"));
+    assert!(rows[0].text().contains("Run 3 commands"));
     assert!(rows[0].text().ends_with("1 failed"));
     let narrow = tool::render_group(&refs, 10, false, false, &Default::default(), usize::MAX).rows;
     assert!(narrow[0].text().starts_with('3') && narrow[0].text().ends_with("1!"));

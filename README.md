@@ -115,7 +115,10 @@ or the `enabled_models` array in `$ION_HOME/config.json`. An empty array include
 all models. Individual patterns cannot be blank.
 
 `Ctrl+P` follows pattern order. Each route appears under its first matching pattern,
-sorted by `provider/model` within that group. `/model` and `Ctrl+L` still show all routes.
+sorted by `provider/model` within that group. `/model` and `Ctrl+L` open the picker
+scoped to configured routes by default; `Tab` switches between scoped and all routes.
+In the all list, the active session model is first and the configured default is next.
+An explicit `/model provider/model` still selects a route outside the scope.
 
 ## Sessions and branching
 

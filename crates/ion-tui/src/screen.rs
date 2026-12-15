@@ -217,8 +217,8 @@ impl Frame {
         self.paint_spans(x, y, spans, width, false);
     }
 
-    pub(crate) fn put_row(&mut self, y: u16, spans: &[Span], marked: bool) {
-        self.paint_spans(0, y, spans, self.w, marked);
+    pub(crate) fn put_row(&mut self, pad: u16, y: u16, spans: &[Span], marked: bool) {
+        self.paint_spans(pad, y, spans, self.w - 2 * pad, marked);
     }
 
     fn paint_spans(&mut self, x: u16, y: u16, spans: &[Span], width: u16, marked: bool) {

@@ -247,7 +247,6 @@ pub(super) async fn drive<W: Write>(
             }
             page = optional(replay.as_mut()) => {
                 let next = replay::apply(app, page?, host);
-                app.session.fresh = next.is_none() && app.transcript.items().is_empty();
                 replay = next.map(|snapshot| {
                     Box::pin(replay::read(session, snapshot, app.transcript.rev()))
                 });

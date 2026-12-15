@@ -207,7 +207,13 @@ impl Complete {
                 elide_left: *elide_left,
             })
             .collect();
-        paint_list(frame, area, 0, &rows, self.empty_text());
+        paint_list(
+            frame,
+            area,
+            crate::display::margin(frame.size().0),
+            &rows,
+            self.empty_text(),
+        );
         if frame.size().0 > 2
             && range.contains(&self.selected)
             && let Some(Token::File { range, .. }) = &self.token

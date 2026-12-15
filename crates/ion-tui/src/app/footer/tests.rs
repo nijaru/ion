@@ -36,7 +36,7 @@ fn footer() -> Snapshot {
 }
 
 #[test]
-fn identity_and_startup_shortcuts_fit_the_available_width() {
+fn workspace_and_session_name_fit_the_available_width() {
     let mut f = footer();
     let cwd = env::var_os("HOME")
         .map(std::path::PathBuf::from)
@@ -61,10 +61,6 @@ fn identity_and_startup_shortcuts_fit_the_available_width() {
     if env::var_os("HOME").is_some_and(|p| !p.is_empty()) {
         assert!(rows[0].text().starts_with("~/"));
     }
-    assert_eq!(f.welcome(10).unwrap().text(), "/help");
-    f.settings.as_mut().unwrap().model_available = false;
-    assert_eq!(f.welcome(20).unwrap().text(), "/login · /model");
-    assert!(f.welcome(4).is_none());
 }
 
 #[test]

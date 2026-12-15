@@ -88,7 +88,7 @@ async fn compaction_auth_is_guarded_disabled_reloaded_and_fresh_in_new_sessions(
         assert_eq!(hdr["authorization"], format!("Bearer {}", super::auth::KEY));
         assert_eq!(decode(&req)["model"], "summarizer");
         say(&mut conn, "compact result").await;
-        tty.until("Context compacted").await;
+        tty.until_visible("Context compacted").await;
     }
     tty.send("/quit\r").await;
     tty.done().await;

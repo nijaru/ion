@@ -615,7 +615,7 @@ async fn compact_reports_no_op_success_local_fallback_and_busy_error() {
                 .contains("Summarize the settled transcript")
         );
         say(&mut conn, text).await;
-        tty.until(status).await;
+        tty.until_visible(status).await;
     }
     tty.send("hold this turn\r").await;
     let (_conn, _) = request(&sock).await;

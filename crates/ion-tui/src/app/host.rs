@@ -345,6 +345,10 @@ pub trait TuiHost {
         ModelMeta::default()
     }
 
+    fn default_model(&self) -> Option<String> {
+        None
+    }
+
     fn default_model_for(&self, _provider: &str) -> Option<String> {
         None
     }

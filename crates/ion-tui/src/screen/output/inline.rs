@@ -195,7 +195,11 @@ impl<W: Write> ShadowDiff<W> {
         Ok(Dock::at(self.geometry, rows, top))
     }
 
-    pub(crate) fn commit_row(&mut self, line: &[Span]) -> io::Result<Option<WriteStatus>> {
+    pub(crate) fn commit_row(
+        &mut self,
+        line: &[Span],
+        pad: u16,
+    ) -> io::Result<Option<WriteStatus>> {
         self.require_idle()?;
         if self.rows_left == 0 {
             return Ok(None);
@@ -216,10 +220,11 @@ impl<W: Write> ShadowDiff<W> {
             position(&mut buf, 0, top)?;
             buf.extend_from_slice(b"\x1b[J");
         }
-        let mut at = Some(0);
+        let mut at = Some(pad);
         let mut style = Style::default();
-        position(&mut buf, 0, top)?;
-        glyphs(line, w, |x, g, n, next| {
+        position(&mut buf, pad, top)?;
+        glyphs(line, w.saturating_sub(2 * pad), |x, g, n, next| {
+            let x = x + pad;
             if at != Some(x) {
                 position(&mut buf, x, top)?;
             }
@@ -340,7 +345,7 @@ mod tests {
         let mut inline = ShadowDiff::new(Vec::new());
         inline.set_geometry((10, 4));
         assert!(inline.enter_inline(2).is_ok());
-        assert!(inline.commit_row(&spans).is_ok());
+        assert!(inline.commit_row(&spans, 0).is_ok());
         assert!(matches!(
             inline.take_row(),
             Some(super::super::RowStatus::Published)

@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     Frame, Picker, Style,
-    display::{clip, clip_left, spans, width},
+    display::{clip, clip_left, content_width, margin, spans, width},
     view::{
         ItemGroup, Row, last_group,
         style::{BORDER, BRAND, DIM, WARN},
@@ -69,6 +69,7 @@ impl DockLayout {
 impl TuiApp {
     pub(super) fn dock_layout(&mut self) -> DockLayout {
         let (w, h) = self.size;
+        let w = content_width(w);
         let inline = self.mode == Mode::Inline;
         let lead = self.live_rows.has_content() && {
             let prev = if inline {
@@ -106,18 +107,13 @@ impl TuiApp {
                         .as_ref()
                         .is_some_and(|menu| menu.kind == MenuKind::Settings))
         {
-            let footer_queued = if framed && self.menu.is_none() && self.activity_row(w).is_some() {
-                0
-            } else {
-                self.queued()
-            };
             footer_rows.extend(self.session.lines(
                 w,
                 h,
                 &self.usage,
                 self.status_options,
                 self.thinking,
-                footer_queued,
+                self.queued(),
             ));
         }
         let footer = take(&mut y, footer_rows.len() as u16);
@@ -198,11 +194,7 @@ impl TuiApp {
         }
         let [live @ .., tools] = self.live_rows.slices();
         let preview = self.live_rows.has_single_tool_output();
-        let tool_cap = if preview {
-            tools.len().min(cap)
-        } else {
-            usize::from(!tools.is_empty())
-        };
+        let tool_cap = tools.len().min(cap);
         let body = cap - tool_cap;
         let mut group = self.open_group_rows(body);
         let n = live.iter().map(|rows| rows.len()).sum::<usize>();
@@ -221,6 +213,7 @@ impl TuiApp {
     pub(super) fn paint_dock(&mut self, frame: &mut Frame, layout: &DockLayout) {
         let Some(dock) = &layout.dock else { return };
         let w = frame.size().0;
+        let pad = margin(w);
         match &dock.body {
             Body::Composer {
                 input,
@@ -229,25 +222,14 @@ impl TuiApp {
                 status,
             } => {
                 for (y, row) in (*status_top..).zip(status) {
-                    frame.put_spans(0, y, &row.spans, w);
+                    frame.put_spans(pad, y, &row.spans, content_width(w));
                 }
-                let (above, below) = self.paint_input(frame, input);
+                self.paint_input(frame, input);
                 if let Some(y) = dock.top {
-                    let activity = if self.session.fresh
-                        && self.transcript.items().is_empty()
-                        && !self.busy()
-                        && self.composer.text().is_empty()
-                        && status.is_empty()
-                    {
-                        self.session.welcome(w)
-                    } else {
-                        self.activity_row(w - u16::from(above))
-                    };
-                    paint_rule(frame, y, activity, above.then_some("↑"));
+                    paint_rule(frame, y, self.activity_row(w));
                 }
                 if let Some(y) = dock.bottom {
-                    let hint = self.queue_hint(w - u16::from(below));
-                    paint_rule(frame, y, hint, below.then_some("↓"));
+                    paint_rule(frame, y, None);
                 }
                 self.complete.paint(frame, popup.clone());
             }
@@ -259,12 +241,7 @@ impl TuiApp {
                 let prefs = self.ui_prefs();
                 let Some(menu) = &mut self.menu else { return };
                 if let Some(y) = dock.top {
-                    paint_rule(
-                        frame,
-                        y,
-                        Some(Row::plain(clip(&menu.title(), w), DIM)),
-                        None,
-                    );
+                    paint_rule(frame, y, Some(Row::plain(clip(&menu.title(), w), DIM)));
                 }
                 if let Some(y) = filter {
                     paint_filter(frame, *y, &menu.query);
@@ -272,7 +249,7 @@ impl TuiApp {
                 let empty = menu.empty_text();
                 menu.picker.paint_until(
                     frame,
-                    0,
+                    pad,
                     list.clone(),
                     menu.active.as_ref(),
                     Some(empty),
@@ -290,7 +267,7 @@ impl TuiApp {
                             || (menu.description().unwrap_or_default(), DIM),
                             |err| (err, WARN),
                         );
-                    let room = w.saturating_sub(2);
+                    let room = content_width(w).saturating_sub(2);
                     let text = if text.is_empty()
                         && let Some(Choice::Session(target)) = menu.picker.selected().map(|r| &r.id)
                     {
@@ -308,19 +285,19 @@ impl TuiApp {
                     } else {
                         clip(text, room)
                     };
-                    frame.put_str(2, *y, &text, style);
+                    frame.put_str(pad + 2, *y, &text, style);
                 }
                 if let Some(y) = dock.bottom {
-                    paint_rule(frame, y, None, None);
+                    paint_rule(frame, y, None);
                 }
             }
         }
         for (y, row) in layout.footer.clone().zip(&layout.footer_rows) {
-            frame.put_spans(0, y, &row.spans, w);
+            frame.put_spans(pad, y, &row.spans, content_width(w));
         }
     }
 
-    fn paint_input(&mut self, frame: &mut Frame, input: &Range<u16>) -> (bool, bool) {
+    fn paint_input(&mut self, frame: &mut Frame, input: &Range<u16>) {
         let w = frame.size().0;
         let margin = input_margin(w);
         let width = self.composer.wrap_width();
@@ -331,23 +308,30 @@ impl TuiApp {
                 Some((_, false)) => DIM,
                 None => BRAND,
             };
-            frame.put_str(0, input.start, "›", style);
+            frame.put_str(margin - 2, input.start, "›", style);
         }
         let rows = self.composer.layout();
         let start = rows.row.saturating_sub(n - 1).min(rows.ranges.len() - n);
+        if margin > 2 {
+            if start > 0 {
+                frame.put_str(0, input.start, "↑", DIM);
+            }
+            if start + n < rows.ranges.len() {
+                frame.put_str(0, input.end - 1, "↓", DIM);
+            }
+        }
         for (y, row) in input.clone().zip(&rows.ranges[start..start + n]) {
             frame.put_str_width(margin, y, &rows.text[row.clone()], Style::default(), width);
         }
         let x = (usize::from(margin) + rows.col).min(usize::from(w - 1));
         frame.set_cursor(Some((x as u16, input.start + (rows.row - start) as u16)));
-        (start > 0, start + n < rows.ranges.len())
     }
 
     fn status_rows(&self, cap: u16, framed: bool) -> Vec<Row> {
         if cap == 0 {
             return Vec::new();
         }
-        let w = self.size.0;
+        let w = content_width(self.size.0);
         let mut rows = Vec::new();
         for (s, style) in [
             (self.workspace_notice.as_deref(), WARN),
@@ -364,10 +348,12 @@ impl TuiApp {
                 row.push(&format!(" · {queued} queued"), DIM);
             }
             rows.push(row);
+        } else if self.stopping() {
+            rows.push(Row::plain("Stopping", DIM));
+        } else if self.compacting {
+            rows.push(Row::plain("Compacting context", DIM));
         } else if !framed && let Some(row) = self.activity_row(w) {
             rows.push(row);
-        } else if queued != 0 && !self.stopping() && !self.compacting && self.active.is_none() {
-            rows.push(Row::plain(format!("{queued} queued"), DIM));
         }
         rows.drain(..rows.len().saturating_sub(usize::from(cap)));
         let room = usize::from(cap) - rows.len();
@@ -397,30 +383,10 @@ impl TuiApp {
         }
         rows
     }
-
-    fn queue_hint(&self, w: u16) -> Option<Row> {
-        if self.size.1 < 9 || self.passive || self.stopping() {
-            return None;
-        }
-        let steering = self.active.is_some() && !self.operator && !self.compacting;
-        let hints: &[&str] = match (steering, self.queued() > 0) {
-            (true, true) => &[
-                "Enter steer · Alt+Enter follow-up · Alt+Up recall",
-                "Alt+Up recall",
-            ],
-            (true, false) => &["Enter steer · Alt+Enter follow-up"],
-            (false, true) => &["Alt+Up recall"],
-            _ => &[],
-        };
-        hints
-            .iter()
-            .find(|s| width(s, w) <= usize::from(w))
-            .map(|s| Row::plain(*s, DIM))
-    }
 }
 
 pub(super) fn input_margin(w: u16) -> u16 {
-    if w >= 4 { 2 } else { 0 }
+    if w >= 4 { 2 + margin(w) } else { 0 }
 }
 
 fn take(y: &mut u16, n: u16) -> Range<u16> {
@@ -429,8 +395,8 @@ fn take(y: &mut u16, n: u16) -> Range<u16> {
     *y..end
 }
 
-fn paint_rule(frame: &mut Frame, y: u16, row: Option<Row>, marker: Option<&str>) {
-    let w = frame.size().0 - u16::from(marker.is_some());
+fn paint_rule(frame: &mut Frame, y: u16, row: Option<Row>) {
+    let w = frame.size().0;
     if let Some(row) = row {
         let n = (width(&row.text(), w) as u16).min(w);
         let before = if w - n >= 6 { 4 } else { 0 };
@@ -450,24 +416,27 @@ fn paint_rule(frame: &mut Frame, y: u16, row: Option<Row>, marker: Option<&str>)
     } else {
         frame.put_str(0, y, &"─".repeat(usize::from(w)), BORDER);
     }
-    if let Some(marker) = marker {
-        frame.put_str(w, y, marker, DIM);
-    }
 }
 
 fn paint_filter(frame: &mut Frame, y: u16, query: &str) {
     let w = frame.size().0;
-    frame.put_str(0, y, "/", BRAND);
-    let room = w.saturating_sub(3);
+    let pad = margin(w);
+    frame.put_str(pad, y, "/", BRAND);
+    let room = content_width(w).saturating_sub(3);
     let x = if query.is_empty() {
-        frame.put_str(2, y, &clip("Type to filter…", w.saturating_sub(2)), DIM);
+        frame.put_str(
+            pad + 2,
+            y,
+            &clip("Type to filter…", content_width(w).saturating_sub(2)),
+            DIM,
+        );
         2
     } else {
         let text = clip_left(query, room);
-        frame.put_str_width(2, y, &text, Style::default(), room);
+        frame.put_str_width(pad + 2, y, &text, Style::default(), room);
         2 + width(&text, room) as u16
     };
-    frame.set_cursor(Some((x.min(w - 1), y)));
+    frame.set_cursor(Some(((x + pad).min(w - 1), y)));
 }
 
 #[cfg(test)]

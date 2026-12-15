@@ -170,6 +170,8 @@ pub(super) struct Menu {
     named_only: bool,
     sessions: sessions::Window,
     scope: Option<scoped::Draft>,
+    pub scoped_rows: Option<Vec<PickerRow<Choice>>>,
+    show_all_models: bool,
     pub show_path: bool,
     pub warning: Option<String>,
 }
@@ -412,6 +414,8 @@ impl TuiApp {
             named_only: false,
             sessions: sessions::Window::default(),
             scope: None,
+            scoped_rows: None,
+            show_all_models: false,
             show_path: false,
             warning: None,
         });
@@ -443,6 +447,8 @@ impl TuiApp {
             menu.query_changed();
         } else if key == Key::Ctrl('p') && menu.kind == MenuKind::Sessions {
             menu.show_path = !menu.show_path;
+        } else if key == Key::Tab && menu.kind == MenuKind::Model {
+            menu.toggle_model_scope();
         } else if key == Key::Tab && menu.kind == MenuKind::Sessions {
             self.menu_token += 1;
             menu.token = self.menu_token;

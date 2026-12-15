@@ -10,7 +10,6 @@ pub(super) struct Snapshot {
     pub path: String,
     pub name: Option<String>,
     pub refresh: bool,
-    pub fresh: bool,
     pub ephemeral: bool,
     pub read_only: bool,
     pub multi_provider: bool,

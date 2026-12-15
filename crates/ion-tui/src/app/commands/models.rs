@@ -44,24 +44,31 @@ impl TuiApp {
         } else {
             host.models()
         };
-        self.model_rows(token, rows, refresh);
+        self.model_rows(host, token, rows, refresh);
     }
 
-    pub(in crate::app) fn model_rows(
+    fn model_rows(
         &mut self,
+        host: &impl crate::TuiHost,
         token: u64,
         rows: Result<Vec<PickerRow<String>>, String>,
         refresh: Option<Result<(), String>>,
     ) {
-        let Some(menu) = self
-            .menu
-            .as_mut()
-            .filter(|menu| menu.kind == MenuKind::Model && menu.loading && menu.token == token)
-        else {
+        if self.models_request() != Some(token) {
+            return;
+        }
+        let rows = rows.and_then(|rows| {
+            let saved = host.saved_models()?;
+            let patterns = self.cycling(host, &saved);
+            let scoped = (!patterns.is_empty())
+                .then(|| Choice::rows(host.cycle_order(rows.clone(), patterns), Choice::Model));
+            Ok((rows, scoped))
+        });
+        let Some(menu) = self.menu.as_mut() else {
             return;
         };
         self.scheduler.immediate();
-        let rows = match rows {
+        let (rows, scoped) = match rows {
             Ok(rows) => rows,
             Err(err) => {
                 self.menu = None;
@@ -72,16 +79,38 @@ impl TuiApp {
         };
         menu.loading = refresh.is_none();
         menu.warning = refresh.and_then(Result::err);
-        let rows = Choice::rows(rows, Choice::Model);
-        if rows != menu.all_rows {
+        let mut rows = Choice::rows(rows, Choice::Model);
+        sort_model_rows(
+            &mut rows,
+            menu.active.as_ref(),
+            host.default_model().as_deref(),
+        );
+        if rows != menu.all_rows || scoped != menu.scoped_rows {
+            menu.scoped_rows = scoped;
+            let selected = menu.picker.selected().map(|row| row.id.clone());
             menu.all_rows = rows;
-            if let Some(row) = menu.picker.selected() {
-                menu.filter(Some(row.id.clone()));
+            if let Some(id) = selected {
+                menu.filter(Some(id));
             } else {
                 menu.query_changed();
             }
         }
     }
+}
+
+fn sort_model_rows(rows: &mut [PickerRow<Choice>], active: Option<&Choice>, default: Option<&str>) {
+    rows.sort_by_key(|row| {
+        let Choice::Model(id) = &row.id else {
+            return 2;
+        };
+        if active == Some(&row.id) {
+            0
+        } else if default == Some(id.as_str()) {
+            1
+        } else {
+            2
+        }
+    });
 }
 
 pub(super) fn resolve<'a>(rows: &[PickerRow<Choice>], query: &'a str) -> crate::ModelQuery<'a> {
@@ -238,11 +267,11 @@ mod tests {
             app.start_models("same:low");
             let token = app.models_request().unwrap();
             let mut rows = vec![row("local/same"), row("peer/same")];
-            app.model_rows(token, Ok(rows.clone()), None);
+            app.model_rows(&(), token, Ok(rows.clone()), None);
             if literal {
                 rows.push(row("local/same:low"));
             }
-            app.model_rows(token, Ok(rows), Some(Ok(())));
+            app.model_rows(&(), token, Ok(rows), Some(Ok(())));
             app.render(
                 std::time::Instant::now(),
                 &mut crate::ShadowDiff::new(Vec::new()),
@@ -272,6 +301,7 @@ mod tests {
         app.menu.as_mut().unwrap().active = Some(Choice::Model("local/qwen-long".into()));
         let token = app.models_request().unwrap();
         app.model_rows(
+            &(),
             token,
             Ok(["local/qwen-long", "local/qwen4"].map(row).to_vec()),
             Some(Ok(())),
@@ -282,18 +312,117 @@ mod tests {
         );
     }
 
+    struct ScopedHost;
+
+    impl crate::TuiHost for ScopedHost {
+        fn models(&self) -> Result<Vec<PickerRow<String>>, String> {
+            Ok([
+                ("local/a", true),
+                ("local/b", true),
+                ("local/c", true),
+                ("local/off", false),
+            ]
+            .map(|(id, available)| PickerRow {
+                id: id.into(),
+                label: id.into(),
+                available,
+            })
+            .to_vec())
+        }
+
+        fn saved_models(&self) -> Result<Vec<String>, String> {
+            Ok(vec!["local/c".into(), "local/a".into()])
+        }
+
+        fn default_model(&self) -> Option<String> {
+            Some("local/b".into())
+        }
+    }
+
+    #[test]
+    fn model_picker_defaults_to_the_configured_scope_and_tab_switches_to_all() {
+        let mut app = TuiApp::new(80, 24);
+        app.composer.insert("draft");
+        app.start_models("");
+        app.menu.as_mut().unwrap().active = Some(Choice::Model("local/a".into()));
+        let token = app.models_request().unwrap();
+        app.load_models(token, &ScopedHost, Some(Ok(())));
+        let menu = app.menu.as_ref().unwrap();
+        assert_eq!(menu.title(), "Model (2/2) · Scoped");
+        assert_eq!(
+            menu.picker
+                .visible()
+                .iter()
+                .map(|row| row.id.clone())
+                .collect::<Vec<_>>(),
+            [
+                Choice::Model("local/c".into()),
+                Choice::Model("local/a".into())
+            ]
+        );
+        app.key(Key::Tab);
+        let menu = app.menu.as_ref().unwrap();
+        assert_eq!(menu.title(), "Model (1/4) · All");
+        assert_eq!(
+            menu.picker
+                .visible()
+                .iter()
+                .map(|row| row.id.clone())
+                .collect::<Vec<_>>(),
+            [
+                Choice::Model("local/a".into()),
+                Choice::Model("local/b".into()),
+                Choice::Model("local/c".into()),
+                Choice::Model("local/off".into()),
+            ]
+        );
+        assert_eq!(app.composer.text(), "draft");
+        app.menu.as_mut().unwrap().paste("c");
+        app.key(Key::Tab);
+        assert!(app.menu.as_ref().unwrap().title().ends_with(" · Scoped"));
+        assert_eq!(app.menu.as_ref().unwrap().query, "c");
+        assert_eq!(app.composer.text(), "draft");
+    }
+
+    #[test]
+    fn scoped_picker_never_selects_an_unavailable_or_offline_route() {
+        struct Offline;
+        impl crate::TuiHost for Offline {
+            fn models(&self) -> Result<Vec<PickerRow<String>>, String> {
+                Ok(vec![PickerRow {
+                    id: "local/off".into(),
+                    label: "local/off".into(),
+                    available: false,
+                }])
+            }
+
+            fn saved_models(&self) -> Result<Vec<String>, String> {
+                Ok(vec!["local/off".into()])
+            }
+        }
+        let mut app = TuiApp::new(80, 24);
+        app.start_models("");
+        let token = app.models_request().unwrap();
+        app.load_models(token, &Offline, Some(Ok(())));
+        app.key(Key::Enter);
+        assert_eq!(app.next_action(), None);
+        assert!(app.menu.is_some());
+    }
+
     #[test]
     fn refresh_keeps_the_highlight_but_typing_selects_the_best_match() {
         let mut app = TuiApp::new(80, 24);
         app.start_models("qw");
         let token = app.models_request().unwrap();
         app.model_rows(
+            &(),
             token,
             Ok(["local/qwen-a", "local/qwen-b"].map(row).to_vec()),
             None,
         );
         app.key(Key::Down);
         app.model_rows(
+            &(),
             token,
             Ok(["local/qwen-b", "local/qw"].map(row).to_vec()),
             Some(Ok(())),
@@ -315,6 +444,7 @@ mod tests {
         app.key(Key::Escape);
         app.start_models("");
         app.model_rows(
+            &(),
             token,
             Ok(vec![row("late")]),
             Some(Err("late warning".into())),

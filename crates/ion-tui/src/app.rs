@@ -485,7 +485,8 @@ impl TuiApp {
             return;
         }
         let n = self.transcript.items().len();
-        if !self.transcript.apply(rec) {
+        let cwd = self.session.settings.as_ref().map(|s| s.cwd.as_path());
+        if !self.transcript.apply_in(rec, cwd) {
             return;
         }
         if matches!(

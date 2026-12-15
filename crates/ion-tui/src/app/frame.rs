@@ -1,12 +1,12 @@
 use super::{Frame, Mode, Paint, TuiApp, dock::DockLayout, footer};
 use crate::{
-    display::spans,
+    display::{content_width, margin, spans},
     view::style::{BRAND, DIM, WARN},
 };
 
 impl TuiApp {
     pub(super) fn update_live(&mut self, paint: Paint) {
-        let w = self.size.0;
+        let w = content_width(self.size.0);
         let thinking = self.thinking;
         if paint == Paint::Stream || self.live_dirty || self.live_geometry != Some((w, thinking)) {
             let live = self.transcript.live();
@@ -40,9 +40,10 @@ impl TuiApp {
             self.paint_dock(&mut frame, layout);
         }
         let n = layout.live.len();
+        let pad = margin(w);
         if self.mode == Mode::Inline {
             for (y, row) in layout.live.clone().zip(&layout.inline_rows) {
-                frame.put_spans(0, y, &row.spans, w);
+                frame.put_spans(pad, y, &row.spans, content_width(w));
             }
         } else {
             self.set_view_geometry();
@@ -52,7 +53,8 @@ impl TuiApp {
             self.viewport
                 .visit(self.transcript.items(), live, n, hit, |row, marked| {
                     frame.continuations[usize::from(y)] = row.continuation;
-                    frame.put_row(y, &row.spans, marked);
+                    frame.continuations[usize::from(y)].indent += pad;
+                    frame.put_row(pad, y, &row.spans, marked);
                     y += 1;
                 });
             if self.mode == Mode::Fullscreen
@@ -60,7 +62,7 @@ impl TuiApp {
                 && self.transcript.items().is_empty()
                 && y == layout.live.start
             {
-                frame.put_spans(0, y, &footer::header().spans, w);
+                frame.put_spans(pad, y, &footer::header().spans, content_width(w));
             }
             if let Some(drag) = &self.drag {
                 if drag.matches(&frame, &layout.live) {
@@ -84,7 +86,7 @@ impl TuiApp {
 
     pub(super) fn set_view_geometry(&mut self) {
         self.viewport.set_geometry(
-            self.size.0,
+            content_width(self.size.0),
             self.mode == Mode::Viewer,
             self.thinking,
             self.tool_display,

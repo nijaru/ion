@@ -133,6 +133,75 @@ async fn model_action_refreshes_limits_and_prices_without_resetting_totals() {
 }
 
 #[tokio::test]
+async fn explicit_model_lookup_crosses_the_picker_scope_but_offline_does_not_select() {
+    use crate::app::terminal::actions::host_action;
+    use crate::{ModelRoute, PickerRow};
+    use ion_wire::{ModelId, ModelRef, ProviderId};
+    use std::sync::Arc;
+
+    struct Host;
+    impl TuiHost for Host {
+        fn model_candidates(&self) -> Result<Vec<PickerRow<String>>, String> {
+            Ok([
+                ("local/inside", true),
+                ("local/outside", true),
+                ("local/offline", false),
+            ]
+            .map(|(id, available)| PickerRow {
+                id: id.into(),
+                label: id.into(),
+                available,
+            })
+            .to_vec())
+        }
+
+        async fn model(&self, id: &str) -> Result<ModelRoute, String> {
+            Ok((
+                Arc::new(ScriptedProvider::new([])),
+                ModelRef {
+                    provider: ProviderId(id.split_once('/').map_or("local", |(p, _)| p).into()),
+                    model: ModelId(id.split_once('/').map_or(id, |(_, m)| m).into()),
+                },
+            ))
+        }
+    }
+
+    let rt = Runtime::builder(
+        ScriptedProvider::new([]),
+        ModelRef {
+            provider: ProviderId("local".into()),
+            model: ModelId("inside".into()),
+        },
+    )
+    .build()
+    .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    let mut app = TuiApp::new(100, 24);
+    app.session = Snapshot::read(&s, &Host).await.unwrap();
+    app.model_scope = Some(vec!["local/inside".into()]);
+    host_action(
+        &s,
+        &Host,
+        &mut app,
+        Action::FindModel("local/outside".into()),
+    )
+    .await;
+    assert_eq!(app.status.as_deref(), Some("Model: local/outside"));
+    assert_eq!(s.settings().await.unwrap().model.model.0, "outside");
+    assert_eq!(app.actions.front(), None);
+    host_action(
+        &s,
+        &Host,
+        &mut app,
+        Action::FindModel("local/offline".into()),
+    )
+    .await;
+    assert_eq!(s.settings().await.unwrap().model.model.0, "outside");
+    assert!(app.menu.is_some());
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn lag_replays_commits_and_restores_stalled_live_text() {
     use futures_util::{StreamExt, stream};
     use ion_core::LiveTail;

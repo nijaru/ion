@@ -1170,6 +1170,7 @@ dependencies = [
  "ion-wire",
  "pulldown-cmark",
  "rustix",
+ "serde_json",
  "signal-hook",
  "tempfile",
  "thiserror",

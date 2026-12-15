@@ -281,7 +281,7 @@ impl Pty {
 
     async fn until_idle(&mut self, answer: &str) {
         self.until_frame(answer, |frame| {
-            frame.contains(answer) && !frame.contains("Esc to stop")
+            frame.contains(answer) && !frame.contains(" Working ─")
         })
         .await;
     }
@@ -461,7 +461,7 @@ async fn busy_model_switch_leaves_config_unchanged_then_cycles_and_saves_effort(
     tty.send("\x1b").await;
     tty.until("Turn stopped").await;
     tty.send("\x1b[Z").await;
-    tty.until("Thinking level: xhigh").await;
+    tty.until_visible("Thinking level: xhigh").await;
     assert_eq!(
         home.load()
             .unwrap()

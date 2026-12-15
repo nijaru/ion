@@ -280,7 +280,7 @@ impl TuiApp {
         let items = self.transcript.items();
         let old = search.hit();
         let stamp = Committed {
-            width: self.size.0,
+            width: crate::display::content_width(self.size.0),
             thinking: self.thinking,
             artifacts: self.viewport.artifact_version(),
         };

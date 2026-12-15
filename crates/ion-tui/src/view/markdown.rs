@@ -259,8 +259,8 @@ impl Markdown {
                 });
             }
             Tag::Item => {
-                self.blank = false;
                 if let Some(list) = self.lists.last_mut() {
+                    self.blank &= list.indent == 0;
                     let marker = list.n.map_or_else(|| "• ".into(), |n| format!("{n}. "));
                     if let Some(n) = &mut list.n {
                         *n = n.saturating_add(1);

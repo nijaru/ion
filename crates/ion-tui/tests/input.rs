@@ -233,14 +233,14 @@ fn sgr_mouse_routes_selection_and_vertical_wheel_only() {
 
 #[test]
 fn tabs_render_as_spaces_not_replacement() {
-    let mut app = TuiApp::new(9, 8);
+    let mut app = TuiApp::new(10, 8);
     let mut out = ShadowDiff::new(Vec::new());
     let mut events = VecDeque::from([TermEvent::Paste("a\tb\tz".into())]);
     app.pump(&mut events, Instant::now(), &mut out).unwrap();
     let frame = out.shadow().unwrap();
-    let text: String = frame.cells()[36..54].iter().map(|c| c.ch).collect();
-    assert_eq!(text, "› a   b    z      ");
-    assert_eq!(frame.cursor(), Some((3, 5)));
+    let text: String = frame.cells()[40..60].iter().map(|c| c.ch).collect();
+    assert_eq!(text, " › a   b     z      ");
+    assert_eq!(frame.cursor(), Some((4, 5)));
     assert_eq!(app.composer().text(), "a\tb\tz");
 }
 

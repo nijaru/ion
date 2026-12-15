@@ -16,7 +16,7 @@ fn publish(out: &mut ShadowDiff<impl Write>, rows: &[&str]) {
     out.begin_tick();
     for row in rows {
         assert_eq!(
-            out.commit_row(&[Span::new(*row, Style::default())])
+            out.commit_row(&[Span::new(*row, Style::default())], 0)
                 .unwrap(),
             Some(WriteStatus::Drained)
         );
@@ -463,7 +463,7 @@ fn slack_row_retries_when_shrink_interrupts_publication() {
         repaint(&mut out, 4);
         out.out.block = true;
         assert_eq!(
-            out.commit_row(&[Span::new("tentative", Style::default())])
+            out.commit_row(&[Span::new("tentative", Style::default())], 0)
                 .unwrap(),
             Some(WriteStatus::Accepted)
         );

@@ -189,7 +189,7 @@ fn shadow_only_advances_after_the_entire_write_and_flush() {
 
 #[test]
 fn full_draft_rows_leave_a_cursor_cell_before_wrapping() {
-    let mut app = TuiApp::new(11, 24);
+    let mut app = TuiApp::new(12, 24);
     let mut out = ShadowDiff::new(Vec::new());
     let mut events = VecDeque::new();
     let mut cursor = |event| {
@@ -198,10 +198,10 @@ fn full_draft_rows_leave_a_cursor_cell_before_wrapping() {
         out.shadow().unwrap().cursor().unwrap()
     };
     let (_, y) = cursor(TermEvent::Paste("123456".into()));
-    assert_eq!(cursor(key(Key::Char('界'))), (10, y));
-    assert_eq!(cursor(key(Key::Char('a'))), (3, y));
-    assert_eq!(cursor(key(Key::Up)), (3, y - 1));
-    assert_eq!(cursor(key(Key::End)), (10, y - 1));
+    assert_eq!(cursor(key(Key::Char('界'))), (11, y));
+    assert_eq!(cursor(key(Key::Char('a'))), (4, y));
+    assert_eq!(cursor(key(Key::Up)), (4, y - 1));
+    assert_eq!(cursor(key(Key::End)), (11, y - 1));
 }
 
 #[test]
@@ -217,7 +217,7 @@ fn inline_scrolls_sealed_items_once_and_disclosure_preserves_the_editor() {
     app.pump(&mut events, now, &mut out).unwrap();
     let text = app.composer().text().to_owned();
     let caret = app.composer().caret();
-    assert_eq!(app.composer().wrap_width(), 97);
+    assert_eq!(app.composer().wrap_width(), 96);
 
     events.push_back(key(Key::Ctrl('o')));
     app.pump(&mut events, now, &mut out).unwrap();
@@ -240,8 +240,8 @@ fn inline_scrolls_sealed_items_once_and_disclosure_preserves_the_editor() {
         Some(Paint::Immediate)
     );
     assert_eq!(app.composer().text(), text);
-    assert_eq!(app.composer().caret(), 61);
-    assert_eq!(app.composer().wrap_width(), 53);
+    assert_eq!(app.composer().caret(), 60);
+    assert_eq!(app.composer().wrap_width(), 52);
     assert_eq!(out.shadow().unwrap().size(), (56, 24));
     app.notice(user(2, "sealed-while-viewing")).unwrap();
     app.pump(&mut events, now, &mut out).unwrap();

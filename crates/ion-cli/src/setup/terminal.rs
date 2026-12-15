@@ -295,6 +295,11 @@ impl TuiHost for Host<'_> {
         self.meta(&accepted.cfg, route.as_ref())
     }
 
+    fn default_model(&self) -> Option<String> {
+        let cfg = self.setup.home.load().ok()?;
+        cfg.active.as_ref().map(models::route_key)
+    }
+
     fn default_model_for(&self, provider: &str) -> Option<String> {
         if let Some(model) = default_model(provider) {
             return Some(format!("{provider}/{model}"));

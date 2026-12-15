@@ -657,9 +657,8 @@ async fn tui_login_suspends_and_resumes_then_logout_removes_the_key() {
     );
     assert_eq!(store.saved_api_keys().unwrap(), ["anthropic"]);
     tty.send("/logout\r").await;
-    tty.until("Remove stored").await;
-    tty.until("anthropic  API key · saved in auth.json").await;
-    tty.until("\x1b[?2026l").await;
+    tty.until_visible("anthropic  API key · saved in auth.json")
+        .await;
     tty.send("\r").await;
     tty.until("(environment variables are unchanged)").await;
     assert!(store.saved_api_keys().unwrap().is_empty());

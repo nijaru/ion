@@ -1,8 +1,9 @@
 use ion_wire::{ImageData, Message};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::{ArtifactRef, Entry, OperatorCall, Record, Seq, ToolStatus};
+use crate::{ArtifactRef, Entry, OccurrenceId, OperatorCall, Record, Seq, ToolStatus};
 
 mod output;
 pub use output::OutputText;
@@ -28,6 +29,7 @@ pub enum ItemKind {
         preview: String,
         artifact: Option<ArtifactRef>,
         images: Vec<ImageInfo>,
+        children: Vec<ChildTool>,
     },
     Compaction {
         covered_through: Seq,
@@ -35,6 +37,25 @@ pub enum ItemKind {
         pinned: Vec<String>,
     },
     Notice(String),
+}
+
+pub const MAX_CHILDREN: usize = 128;
+const MAX_CHILD_PREVIEW: usize = 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChildTool {
+    pub occ: OccurrenceId,
+    pub tool: String,
+    pub target: Option<String>,
+    pub status: ToolStatus,
+    pub preview: String,
+}
+
+fn bounded_preview(text: &str) -> String {
+    if text.len() <= MAX_CHILD_PREVIEW {
+        return text.to_owned();
+    }
+    format!("{}…", &text[..text.floor_char_boundary(MAX_CHILD_PREVIEW)])
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,7 +91,7 @@ pub(crate) fn operator_label(call: &OperatorCall) -> String {
     }
 }
 
-pub fn tool_target(tool: &str, args: &Value) -> Option<String> {
+pub fn tool_target(tool: &str, args: &Value, cwd: Option<&std::path::Path>) -> Option<String> {
     let keys: &[&str] = match tool {
         "bash" => &["command"],
         "read" | "edit" | "write" => &["path"],
@@ -81,6 +102,14 @@ pub fn tool_target(tool: &str, args: &Value) -> Option<String> {
         .filter_map(|key| args.get(*key)?.as_str())
         .find_map(|s| {
             let line = s.trim().lines().next()?;
+            let line = if matches!(tool, "read" | "edit" | "write") {
+                cwd.and_then(|dir| std::path::Path::new(line).strip_prefix(dir).ok())
+                    .and_then(std::path::Path::to_str)
+                    .filter(|path| !path.is_empty())
+                    .unwrap_or(line)
+            } else {
+                line
+            };
             let mut cs = line.chars();
             let mut target: String = cs.by_ref().take(96).collect();
             if cs.next().is_some() {
@@ -143,6 +172,7 @@ pub struct Transcript {
     reply: Option<usize>,
     live: Arc<LiveTail>,
     rev: Seq,
+    pending_children: BTreeMap<OccurrenceId, Vec<ChildTool>>,
 }
 
 impl Transcript {
@@ -175,11 +205,23 @@ impl Transcript {
     }
 
     pub fn apply(&mut self, rec: &Record) -> bool {
+        self.apply_in(rec, None)
+    }
+
+    /// Shorten file targets for display without changing the recorded arguments.
+    pub fn apply_in(&mut self, rec: &Record, cwd: Option<&std::path::Path>) -> bool {
         if rec.seq <= self.rev {
             return true;
         }
         if self.rev.0.checked_add(1) != Some(rec.seq.0) {
             return false;
+        }
+
+        if matches!(
+            rec.entry,
+            Entry::TurnStarted { .. } | Entry::TurnEnded { .. }
+        ) {
+            self.pending_children.clear();
         }
 
         let kind = match &rec.entry {
@@ -221,18 +263,21 @@ impl Transcript {
                 let target = match source {
                     Some(ItemKind::Assistant(msg)) => crate::journal::tool_calls(occ.seq, msg)
                         .nth(usize::from(occ.idx))
-                        .and_then(|(_, _, _, args)| tool_target(tool, args)),
+                        .and_then(|(_, _, _, args)| tool_target(tool, args, cwd)),
                     _ => None,
                 };
+                let operator = matches!(source, Some(ItemKind::Operator(_)));
+                let children = self.pending_children.remove(occ).unwrap_or_default();
                 Some(ItemKind::Tool {
                     call_id: call_id.clone(),
                     tool: tool.clone(),
-                    operator: matches!(source, Some(ItemKind::Operator(_))),
+                    operator,
                     target,
                     status: *status,
                     preview: tool_preview(tool, model_view),
                     artifact: artifact.clone(),
                     images: images.iter().map(ImageInfo::from).collect(),
+                    children,
                 })
             }
             Entry::Compaction {
@@ -260,9 +305,42 @@ impl Transcript {
                 self.live = Arc::default();
                 None
             }
+            Entry::ChildToolIntent {
+                parent, tool, args, ..
+            } => {
+                let calls = self.pending_children.entry(*parent).or_default();
+                if calls.len() < MAX_CHILDREN {
+                    calls.push(ChildTool {
+                        occ: OccurrenceId {
+                            seq: rec.seq,
+                            idx: 0,
+                        },
+                        tool: tool.clone(),
+                        target: tool_target(tool, args, cwd),
+                        status: ToolStatus::Unknown,
+                        preview: String::new(),
+                    });
+                }
+                None
+            }
+            Entry::ChildToolObserved {
+                occ,
+                status,
+                model_view,
+                ..
+            } => {
+                if let Some(call) = self
+                    .pending_children
+                    .values_mut()
+                    .flatten()
+                    .find(|c| c.occ == *occ)
+                {
+                    call.status = *status;
+                    call.preview = bounded_preview(model_view);
+                }
+                None
+            }
             Entry::ToolIntent { .. }
-            | Entry::ChildToolIntent { .. }
-            | Entry::ChildToolObserved { .. }
             | Entry::AuthorityUpdated { .. }
             | Entry::ModelContext { .. }
             | Entry::ContextPruned { .. }

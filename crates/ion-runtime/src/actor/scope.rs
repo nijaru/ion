@@ -184,7 +184,7 @@ impl Scope {
         let i = self
             .calls
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-                (n < 128).then_some(n + 1)
+                (n < ion_core::transcript::MAX_CHILDREN).then_some(n + 1)
             })
             .map_err(|_| ToolError::InvalidArgs("nested tool call limit reached".into()))?;
         let mut ctx = ToolContext::new(

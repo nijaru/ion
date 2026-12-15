@@ -46,19 +46,19 @@ fn tool_display_options_are_independent_and_history_is_always_expanded() {
         line(&rows, &format!("{diag}failed once"));
         line(&rows, &format!("{diag}output lost"));
         let head = if grouped {
-            "● 6 tool calls · read 2, edit 1, bash 2, write 1 · 1 failed"
+            "• 6 tool calls · 1 failed"
         } else {
-            "• read src/**main**.rs"
+            "• Read src/**main**.rs"
         };
         assert_eq!(rows[0].text(), head);
         if inline_diffs {
             let edit = rows
                 .iter()
-                .position(|r| r.text().contains("edit src/"))
+                .position(|r| r.text().contains("Edit src/"))
                 .unwrap();
             let write = rows
                 .iter()
-                .position(|r| r.text().contains("write src/"))
+                .position(|r| r.text().contains("Write src/"))
                 .unwrap();
             assert_eq!(rows[edit + 1].text(), format!("{diag}@@ -1 +1 @@"));
             assert_eq!(rows[edit + 2].text(), format!("{diag}-old"));
@@ -94,10 +94,240 @@ fn short_live_groups_never_show_diff_lines_without_their_branch() {
     let rows = tool::render_group(&refs, 80, true, true, &Default::default(), 3).rows;
     assert_eq!(
         rows.iter().map(Row::text).collect::<Vec<_>>(),
+        ["", "• 2 tool calls", "└ Write src/**main**.rs (+1 -0)",]
+    );
+    let rows = tool::render_group(&refs, 80, true, true, &Default::default(), 4).rows;
+    assert_eq!(
+        rows.iter().map(Row::text).collect::<Vec<_>>(),
         [
-            "● 2 tool calls · edit 1, write 1",
-            "└ write src/**main**.rs (+1 -0)",
+            "",
+            "• 2 tool calls",
+            "└ Write src/**main**.rs (+1 -0)",
             "  @@ -0,0 +1 @@",
         ]
     );
+}
+
+#[test]
+fn single_completed_tool_is_one_row_and_becomes_a_connected_group() {
+    let mut read = kind("read", ToolStatus::Ok, "contents");
+    if let ion_core::ItemKind::Tool { target, .. } = &mut read {
+        *target = Some("README.md".into());
+    }
+    let first = [item(1, read.clone())];
+    let mut view = Viewport::default();
+    view.set_geometry(
+        80,
+        false,
+        false,
+        ToolDisplay {
+            grouped: true,
+            inline_diffs: true,
+        },
+    );
+    assert_eq!(
+        view.snapshot(&first, [&[]; 5], 20)
+            .iter()
+            .map(Row::text)
+            .collect::<Vec<_>>(),
+        ["• Read README.md"]
+    );
+    let refs: Vec<_> = first.iter().collect();
+    assert_eq!(
+        tool::render_group(&refs, 80, false, true, &Default::default(), usize::MAX)
+            .rows
+            .iter()
+            .map(Row::text)
+            .collect::<Vec<_>>(),
+        ["• Read README.md"]
+    );
+
+    let items = [
+        item(1, read),
+        item(2, kind("write", ToolStatus::Ok, "wrote")),
+        item(3, kind("bash", ToolStatus::Ok, "ran")),
+    ];
+    let rows = view.snapshot(&items, [&[]; 5], 20);
+    let texts: Vec<_> = rows.iter().map(Row::text).collect();
+    assert_eq!(texts[0], "• 3 tool calls");
+    assert_eq!(texts[1], "├ Read README.md");
+    assert_eq!(texts[2], "├ Write src/**main**.rs");
+    assert_eq!(texts[3], "└ Bash src/**main**.rs");
+    for end in 1..=items.len() {
+        let mut fresh = Viewport::default();
+        fresh.set_geometry(
+            80,
+            false,
+            false,
+            ToolDisplay {
+                grouped: true,
+                inline_diffs: true,
+            },
+        );
+        assert_eq!(
+            view.snapshot(&items[..end], [&[]; 5], 20),
+            fresh.snapshot(&items[..end], [&[]; 5], 20),
+            "prefix {end}"
+        );
+    }
+}
+
+#[test]
+fn group_headers_are_compact_and_keep_failures_and_unknown_children() {
+    let items = [
+        item(1, kind("read", ToolStatus::Ok, "one")),
+        item(2, kind("read", ToolStatus::Error, "failed once\nmore")),
+        item(3, kind("read", ToolStatus::Unknown, "lost")),
+    ];
+    let refs: Vec<_> = items.iter().collect();
+    let rows = tool::render_group(&refs, 80, false, false, &Default::default(), usize::MAX).rows;
+    let texts: Vec<_> = rows.iter().map(Row::text).collect();
+    assert_eq!(texts[0], "• Read 3 files · 1 failed");
+    assert_eq!(rows[0].spans[0].style, ERR);
+    assert!(texts.iter().any(|s| s == "├ Read src/**main**.rs"));
+    assert!(texts.iter().any(|s| s == "├ Read src/**main**.rs · error"));
+    assert!(
+        texts
+            .iter()
+            .any(|s| s == "└ Read src/**main**.rs · outcome unknown")
+    );
+    assert!(texts.iter().any(|s| s == "│ failed once"));
+    assert!(texts.iter().any(|s| s == "  lost"));
+
+    let mixed = [
+        item(4, kind("read", ToolStatus::Ok, "one")),
+        item(5, kind("edit", ToolStatus::Ok, "Edited")),
+        item(6, kind("bash", ToolStatus::Ok, "ran")),
+    ];
+    let refs: Vec<_> = mixed.iter().collect();
+    let rows = tool::render_group(&refs, 80, true, false, &Default::default(), 2).rows;
+    assert_eq!(
+        rows.iter().map(Row::text).collect::<Vec<_>>(),
+        ["", "• 3 tool calls"]
+    );
+    let wide = tool::render_group(&refs, 80, false, false, &Default::default(), usize::MAX).rows;
+    assert_eq!(wide[0].text(), "• 3 tool calls");
+}
+
+#[test]
+fn nested_code_mode_calls_stay_bounded_keep_failures_and_expand_in_history() {
+    use ion_core::{
+        Entry, OccurrenceId, Record, ReplayPolicy, Seq, ToolStatus, Transcript, TurnId,
+    };
+    use serde_json::json;
+
+    let parent = OccurrenceId {
+        seq: Seq(1),
+        idx: 0,
+    };
+    let mut records = vec![Record {
+        seq: Seq(1),
+        entry: Entry::ToolIntent {
+            turn: TurnId(1),
+            generation: 1,
+            occ: parent,
+            call_id: "root".into(),
+            tool: "code_exec".into(),
+            args: json!({"code": "SECRET_SCRIPT"}),
+            replay: ReplayPolicy::Unsafe,
+        },
+    }];
+    let mut seq = 2;
+    let mut child = |tool: &str, args: serde_json::Value, status: ToolStatus, view: &str| {
+        let occ = OccurrenceId {
+            seq: Seq(seq),
+            idx: 0,
+        };
+        records.push(Record {
+            seq: Seq(seq),
+            entry: Entry::ChildToolIntent {
+                turn: TurnId(1),
+                generation: 1,
+                parent,
+                tool: tool.into(),
+                args,
+                replay: ReplayPolicy::Idempotent,
+            },
+        });
+        seq += 1;
+        records.push(Record {
+            seq: Seq(seq),
+            entry: Entry::ChildToolObserved {
+                turn: TurnId(1),
+                occ,
+                status,
+                model_view: view.into(),
+                artifact: None,
+            },
+        });
+        seq += 1;
+    };
+    for i in 0..5 {
+        child(
+            "read",
+            json!({"path": format!("src/file{i}.rs")}),
+            ToolStatus::Ok,
+            &format!("contents {i}"),
+        );
+    }
+    child(
+        "bash",
+        json!({"command": "cargo test"}),
+        ToolStatus::Error,
+        "Command failed (exit status: 101).\ndetail from stderr",
+    );
+    child(
+        "read",
+        json!({"path": "/work/src/file5.rs"}),
+        ToolStatus::Ok,
+        "last contents",
+    );
+    records.push(Record {
+        seq: Seq(seq),
+        entry: Entry::ToolResult {
+            turn: TurnId(1),
+            occ: parent,
+            call_id: "root".into(),
+            tool: "code_exec".into(),
+            status: ToolStatus::Ok,
+            model_view: "host_calls=7\nstdout:\nfine".into(),
+            artifact: None,
+            images: vec![],
+            compact: None,
+        },
+    });
+
+    let mut transcript = Transcript::new();
+    for record in &records {
+        assert!(transcript.apply_in(record, Some(std::path::Path::new("/work"))));
+    }
+    assert_eq!(transcript.items().len(), 1);
+    let display = ToolDisplay::default();
+    let mut view = Viewport::default();
+    view.set_geometry(80, false, false, display);
+    let compact = view.snapshot(transcript.items(), [&[]; 5], 30);
+    let compact_text: Vec<_> = compact.iter().map(Row::text).collect();
+    assert_eq!(
+        compact_text,
+        [
+            "• Code · 7 calls · 1 failed",
+            "  ├ Read src/file0.rs",
+            "  ├ Read src/file1.rs",
+            "  ├ Read src/file2.rs",
+            "  ├ Bash cargo test · error",
+            "  └ … +3 more nested calls (Ctrl+O)",
+        ]
+    );
+    assert!(!compact_text.iter().any(|r| r.contains("SECRET_SCRIPT")));
+    assert!(!compact_text.iter().any(|r| r.contains("Command failed")));
+
+    let mut history = Viewport::default();
+    history.set_geometry(80, true, false, display);
+    let expanded = history.snapshot(transcript.items(), [&[]; 5], 30);
+    let expanded_text: Vec<_> = expanded.iter().map(Row::text).collect();
+    assert!(expanded_text.contains(&"  ├ Bash cargo test · error".into()));
+    line(&expanded, "  │ Command failed (exit status: 101).");
+    line(&expanded, "  │ detail from stderr");
+    line(&expanded, "  └ Read src/file5.rs");
+    assert!(!expanded_text.iter().any(|r| r.contains("SECRET_SCRIPT")));
 }

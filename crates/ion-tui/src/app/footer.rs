@@ -38,27 +38,6 @@ pub(super) fn workspace(cwd: &Path, branch: Option<String>) -> (String, String) 
 }
 
 impl Snapshot {
-    pub fn welcome(&self, w: u16) -> Option<Row> {
-        let s = self.settings.as_ref()?;
-        let hints = if is_unconfigured(&s.model) || !s.model_available {
-            [
-                "/login · /model choose model · /help shortcuts",
-                "/login · /model",
-                "/login",
-            ]
-        } else {
-            [
-                "/help shortcuts · /model choose model · @ files · Ctrl+O history",
-                "/help · /model · @ files",
-                "/help",
-            ]
-        };
-        hints
-            .into_iter()
-            .find(|s| width(s, w) <= usize::from(w))
-            .map(|s| Row::plain(s, DIM))
-    }
-
     pub fn lines(
         &self,
         w: u16,
@@ -257,6 +236,15 @@ pub fn hints(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
             }
             hint
         }
+        MenuKind::Model if menu.scoped_rows.is_some() => [
+            "Tab scope · Enter select · Ctrl+S save · Ctrl+L sign in · Esc close",
+            "Tab scope · Enter select · Ctrl+S save · Esc close",
+            "Tab scope · Enter select · Esc close",
+            "Tab scope · Esc",
+        ]
+        .into_iter()
+        .find(|s| width(s, w) <= usize::from(w))
+        .unwrap_or("Tab"),
         MenuKind::Model if menu.picker.selected().is_none() => "Ctrl+L sign in · Esc close",
         MenuKind::Model if tall && w >= 22 => {
             "Enter select · Ctrl+S save as default · Ctrl+L sign in · Esc close"

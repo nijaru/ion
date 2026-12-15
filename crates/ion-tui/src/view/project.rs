@@ -387,6 +387,7 @@ mod tests {
             preview: String::new(),
             artifact: None,
             images: vec![],
+            children: Default::default(),
         };
         let items = [
             tool("read"),
@@ -427,9 +428,13 @@ mod tests {
             }
             assert_eq!(
                 view.detail(&items, 0),
-                Detail::Branch {
-                    last: thinking,
-                    diffs: true
+                if thinking {
+                    Detail::Single { diffs: true }
+                } else {
+                    Detail::Branch {
+                        last: false,
+                        diffs: true,
+                    }
                 }
             );
             assert_eq!(rows, view.snapshot(&items, [&[]; 5], 20));

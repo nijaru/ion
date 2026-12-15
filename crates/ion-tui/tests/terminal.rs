@@ -468,13 +468,13 @@ fn escape_in_fullscreen_history_keeps_working_then_stop_restores_followup() {
     pty.send("FOLLOWUP\x1b[13;3u");
     pty.wait_for("1 queued");
     pty.send("existing draft\x1bb");
-    pty.wait_for("\x1b[22;12H\x1b[?25h");
+    pty.wait_for("\x1b[22;13H\x1b[?25h");
 
     pty.send("\x0f");
     pty.wait_for("\x1b[?25l");
     pty.wait_for("\x1b[?2026l");
     pty.send("\x1b");
-    let out = pty.wait_for("\x1b[22;12H\x1b[?25h");
+    let out = pty.wait_for("\x1b[22;13H\x1b[?25h");
     assert!(!out.contains("\x1b[?1049l"));
     assert!(!out.contains("Stopping"));
     assert!(out.contains("Working"));
@@ -499,7 +499,8 @@ fn compaction_accepts_input_holds_the_queue_and_can_be_stopped() {
     pty.wait_for("1 queued");
     pty.send("\x1b");
     pty.wait_for("prompt restored");
-    pty.wait_for("\x1b[22;16H\x1b[?25h");
+    // The footer can wrap to two rows depending on the workspace path.
+    pty.wait_for(";17H\x1b[?25h");
     pty.send("\x03");
     pty.wait_for("(Ctrl-C again to exit)");
     pty.send("/quit\r");
@@ -515,7 +516,7 @@ fn resume_mismatch_keeps_terminal_open_and_preserves_the_draft() {
     let out = pty.wait_for("Resume refused: authority mismatch");
     assert!(out.contains("keep"));
     pty.send("\x0aand this");
-    let out = pty.wait_for("\x1b[22;11H\x1b[?25h");
+    let out = pty.wait_for("\x1b[22;12H\x1b[?25h");
     assert!(out.contains("and"));
     assert!(out.contains("keep"));
     pty.signal("-TERM");

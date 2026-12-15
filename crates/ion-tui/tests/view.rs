@@ -164,12 +164,13 @@ fn compact_tool_projection_leads_with_diagnostic_and_preserves_status() {
                 preview: preview.into(),
                 artifact: None,
                 images: vec![],
+                children: Default::default(),
             },
         }
     }
     assert_eq!(
         Projector::compact(&tool(ToolStatus::Ok, "routine\nstdout"), 80),
-        ["• bash", "  │ routine", "  │ stdout"]
+        ["• Bash", "  │ routine", "  │ stdout"]
     );
     assert_eq!(
         Projector::compact(
@@ -179,15 +180,15 @@ fn compact_tool_projection_leads_with_diagnostic_and_preserves_status() {
             ),
             80
         ),
-        ["• bash · error", "  │ Command failed (exit status: 7)."]
+        ["× Bash · error", "  │ Command failed (exit status: 7)."]
     );
     assert_eq!(
         Projector::compact(&tool(ToolStatus::Ok, "[output omitted]"), 80),
-        ["• bash · partial output"]
+        ["• Bash · partial output"]
     );
     assert_eq!(
         Projector::compact(&tool(ToolStatus::Unknown, ""), 80),
-        ["• bash · outcome unknown", "  │ No outcome recorded"]
+        ["? Bash · outcome unknown", "  │ No outcome recorded"]
     );
 }
 
@@ -376,10 +377,10 @@ fn tool_projection_keeps_targets_and_image_metadata_from_committed_records() {
         });
     }
     for (item, label) in log.items()[1..].iter().zip([
-        "• write hello.py",
-        "• bash python3 hello.py",
-        "• edit src/lib.rs · error",
-        "• subagent Read the report",
+        "• Write hello.py",
+        "• Bash python3 hello.py",
+        "× Edit src/lib.rs · error",
+        "✓ Subagent Read the report",
     ]) {
         assert_eq!(Projector::compact(item, 80)[0], label);
     }

@@ -36,10 +36,10 @@ fn slash_filters_paints_completes_and_executes() {
     let frame = out.shadow().unwrap();
     let row = &frame.cells()[22 * 80..23 * 80];
     let text: String = row.iter().map(|c| c.ch).collect();
-    assert!(text.starts_with("› /model    Find and switch model routes"));
-    assert_eq!(row[2].style.fg, Some(crate::Color::Blue));
-    assert!(row[2].style.bold);
-    assert!(row[12].style.dim);
+    assert!(text.starts_with(" › /model    Find and switch model routes"));
+    assert_eq!(row[3].style.fg, Some(crate::Color::Blue));
+    assert!(row[3].style.bold);
+    assert!(row[13].style.dim);
 
     feed(&mut app, b"\t");
     assert_eq!(app.composer.text(), "/model ");
@@ -90,9 +90,9 @@ fn hidden_popup_keys_fall_through_even_before_resize_paints() {
         assert_eq!(app.composer.caret(), 2);
         app.render(Instant::now(), &mut out).unwrap();
         let frame = out.shadow().unwrap();
-        assert_eq!(frame.cursor(), Some((4, 1)));
+        assert_eq!(frame.cursor(), Some((5, 1)));
         assert!(row(frame, 0).starts_with('─'));
-        assert!(row(frame, 1).starts_with("› /m "));
+        assert!(row(frame, 1).starts_with(" › /m "));
         assert!(row(frame, 3).trim().is_empty());
 
         feed(&mut app, b"\r");
@@ -115,19 +115,19 @@ fn partial_popup_scrolls_selection_without_filling_inline_dock() {
     app.render(Instant::now(), &mut out).unwrap();
     assert_eq!(app.size.1 - app.dock_layout().live.start, 6);
     let frame = out.shadow().unwrap();
-    assert!(row(frame, 2).starts_with("› /"));
+    assert!(row(frame, 2).starts_with(" › /"));
     assert!(row(frame, 3).starts_with('─'));
-    assert!(row(frame, 4).starts_with("› /model"));
-    assert!(row(frame, 5).starts_with("  /thinking"));
+    assert!(row(frame, 4).starts_with(" › /model"));
+    assert!(row(frame, 5).starts_with("   /thinking"));
 
     feed(&mut app, b"\x1b[B\x1b[B");
     app.render(Instant::now(), &mut out).unwrap();
     let frame = out.shadow().unwrap();
-    assert!(row(frame, 4).starts_with("  /thinking"));
-    assert!(row(frame, 5).starts_with("› /settings"));
+    assert!(row(frame, 4).starts_with("   /thinking"));
+    assert!(row(frame, 5).starts_with(" › /settings"));
     feed(&mut app, b"\x1b[A");
     app.render(Instant::now(), &mut out).unwrap();
-    assert!(row(out.shadow().unwrap(), 4).starts_with("› /thinking"));
+    assert!(row(out.shadow().unwrap(), 4).starts_with(" › /thinking"));
     feed(&mut app, b"\x1b[B\r");
     assert!(app.menu.is_some());
 }
@@ -204,7 +204,7 @@ fn loading_and_empty_rows_paint_but_do_not_handle_completion_keys() {
         let layout = app.dock_layout();
         let frame = app.frame(&layout);
         assert_eq!(layout.popup_len(), 1);
-        assert!(row(&frame, 22).starts_with(&format!("  {message}")));
+        assert!(row(&frame, 22).starts_with(&format!("   {message}")));
         for key in [Key::Up, Key::Down, Key::Tab, Key::Enter] {
             assert!(!app.complete_key(key));
         }
@@ -397,7 +397,7 @@ fn refresh_does_not_confirm_an_unseen_replacement() {
     feed(&mut app, b" \x1b[D");
     let (id, _) = app.file_scan().unwrap();
     paint(&mut app, &mut out);
-    assert!(row(out.shadow().unwrap(), 22).starts_with("› file-old.txt"));
+    assert!(row(out.shadow().unwrap(), 22).starts_with(" › file-old.txt"));
 
     app.files_loaded(id, vec!["file-new.txt".into()]);
     feed(&mut app, b"\r\t");

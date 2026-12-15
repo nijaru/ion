@@ -445,14 +445,14 @@ async fn startup_identity_is_published_once_and_footer_shows_model_and_workspace
     app.render(now, &mut out).unwrap();
     assert_eq!(24 - app.dock_layout().live.start, 5);
     let frame = out.shadow().unwrap();
-    assert_eq!(frame.cursor(), Some((2, 21)));
+    assert_eq!(frame.cursor(), Some((3, 21)));
     let row: String = frame.cells().iter().skip(23 * 80).map(|c| c.ch).collect();
     let (workspace, _) = row.split_once(" · ").expect("workspace separator");
     assert!(
-        std::path::Path::new(workspace).ends_with("ion-tui"),
+        std::path::Path::new(workspace.trim()).ends_with("ion-tui"),
         "{row}"
     );
-    assert!(row.ends_with("qwen4-35b-a3b · high"), "{row}");
+    assert!(row.ends_with("qwen4-35b-a3b · high "), "{row}");
     assert!(row.contains(" · ephemeral"));
     assert!(row.contains("0/262k · ephemeral"));
     assert!(!row.contains("/help") && !row.contains("desktop/"));
@@ -529,14 +529,14 @@ fn working_ruler_leaves_tool_arguments_to_the_transcript() {
     app.render(std::time::Instant::now(), &mut out).unwrap();
     let frame = out.shadow().unwrap();
     let all: String = frame.cells().iter().map(|c| c.ch).collect();
-    assert!(all.contains("Working (0.0s · Esc to stop)"));
+    assert!(all.contains("Working ─"));
     assert_eq!(all.matches("python3 hello.py").count(), 1);
-    assert!(all.contains("Tool · bash: python3 hello.py"));
+    assert!(all.contains("• Bash python3 hello.py"));
     app.set_mode(crate::Mode::Viewer);
     let layout = app.dock_layout();
     let frame = app.frame(&layout);
     let all: String = frame.cells().iter().map(|c| c.ch).collect();
-    assert!(all.contains("Tool · bash: python3 hello.py"));
+    assert!(all.contains("• Bash python3 hello.py"));
     assert!(!all.contains("Working"));
     app.live(TurnId(1), Seq(0), LiveTail::default());
     app.update_live(crate::Paint::Stream);
@@ -605,7 +605,7 @@ fn composer_rules_and_activity_only_animate_during_work() {
                     .all(|c| c.ch == '─' && c.style == DIM)
             );
         }
-        assert_eq!(frame.cells()[9 * 72].ch, '›');
+        assert_eq!(frame.cells()[9 * 72 + 1].ch, '›');
         app.render(now, &mut out).unwrap();
         assert!(
             app.render(now + Duration::from_secs(1), &mut out)
@@ -618,7 +618,7 @@ fn composer_rules_and_activity_only_animate_during_work() {
             .unwrap();
         let rule = &out.shadow().unwrap().cells()[8 * 72..9 * 72];
         let text: String = rule.iter().map(|c| c.ch).collect();
-        assert!(text.starts_with("─── ⠼ Working (2.4s · Esc to stop) ─"));
+        assert!(text.starts_with("─── ⠼ Working ─"));
         assert_eq!(rule[4].style, ACCENT);
         assert!(
             app.render(now + Duration::from_millis(2450), &mut out)
@@ -634,7 +634,7 @@ fn composer_rules_and_activity_only_animate_during_work() {
             .iter()
             .map(|c| c.ch)
             .collect();
-        assert!(text.contains("⠹ Compacting context (1.2s · Esc to cancel) · 1 queued"));
+        assert!(text.contains("⠹ Working ─"));
         app.set_compacting(false);
         app.settle(TurnId(1));
         app.render(now + Duration::from_secs(5), &mut out).unwrap();
@@ -663,7 +663,7 @@ fn ctrl_t_reveals_and_hides_literally_rendered_reasoning() {
     );
     app.update_live(Paint::Stream);
     assert!(app.live_rows.slices()[1].is_empty());
-    assert!(app.activity_row(80).unwrap().text().contains("Thinking ("));
+    assert!(app.activity_row(80).unwrap().text().contains("Thinking"));
     let mut decoder = Decoder::default();
     for _ in 0..2 {
         for event in decoder.feed(b"\x14") {

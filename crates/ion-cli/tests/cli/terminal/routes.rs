@@ -130,9 +130,10 @@ async fn scoped_models_edit_cli_order_without_restricting_the_picker() {
     assert!(home.load().unwrap().enabled_models.is_empty());
     tty.send("\x10").await;
     tty.check_model("local/b").await;
-    tty.send("\x0clocal/d").await;
-    tty.until("1/1)").await;
-    tty.until("\x1b[?2026l").await;
+    tty.send("\x0c").await;
+    tty.until_visible("· Scoped").await;
+    tty.send("\tlocal/d").await;
+    tty.until_visible("1/1) · All").await;
     tty.send("\r").await;
     tty.until("Model: local/d").await;
     tty.check_model("local/d").await;
@@ -440,8 +441,7 @@ async fn conflicting_endpoints_require_a_binding_before_selection() {
         .unwrap();
     }
     tty.until("local/shared").await;
-    tty.until("conflict: ion use").await;
-    tty.until("\x1b[?2026l").await;
+    tty.until_visible("conflict: ion use").await;
     tty.send("\x13\x1b[27u\x10").await;
     tty.until("No other model route available").await;
     assert_eq!(active(&home), first);

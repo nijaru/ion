@@ -168,7 +168,12 @@ impl SessionActor {
         let active_tools = calls
             .iter()
             .map(|call| {
-                let label = ion_core::transcript::tool_target(&call.tool, &call.args).map_or_else(
+                let label = ion_core::transcript::tool_target(
+                    &call.tool,
+                    &call.args,
+                    Some(&self.profile.cwd),
+                )
+                .map_or_else(
                     || call.tool.clone(),
                     |target| format!("{}: {target}", call.tool),
                 );

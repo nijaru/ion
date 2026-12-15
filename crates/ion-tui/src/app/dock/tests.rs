@@ -184,12 +184,12 @@ fn both_composer_surfaces_use_the_same_dock_and_put_the_popup_below_the_draft() 
         let mut out = ShadowDiff::new(Vec::new());
         app.render(Instant::now(), &mut out).unwrap();
         let frame = out.shadow().unwrap();
-        assert_eq!(frame.cursor(), Some((3, 9)));
+        assert_eq!(frame.cursor(), Some((4, 9)));
         assert!(row(frame, 7).trim().is_empty());
         assert!(row(frame, 8).starts_with('─'));
-        assert!(row(frame, 9).starts_with("› /"));
+        assert!(row(frame, 9).starts_with(" › /"));
         assert!(row(frame, 10).starts_with('─'));
-        assert!(row(frame, 11).starts_with("› /model"));
+        assert!(row(frame, 11).starts_with(" › /model"));
         assert!(row(frame, 17).trim().is_empty());
         if mode == Mode::Inline {
             assert_eq!(app.size.1 - app.dock_layout().live.start, 11);
@@ -241,7 +241,7 @@ async fn footer_reserves_split_wrapped_and_cramped_rows_on_both_surfaces() {
         };
         app.usage.last = Some(app.usage.totals);
         app.usage.cost_usd = 0.039;
-        for (w, h, n) in [(80, 24, 1), (52, 8, 2), (38, 8, 2), (38, 7, 1)] {
+        for (w, h, n) in [(80, 24, 1), (52, 8, 2), (40, 8, 2), (40, 7, 1)] {
             app.status_options = crate::StatusOptions {
                 show_tokens: w < 80,
                 show_cache_hit: w < 80,
@@ -252,21 +252,21 @@ async fn footer_reserves_split_wrapped_and_cramped_rows_on_both_surfaces() {
             assert_eq!(layout.live.end, h - n - 4);
             let frame = app.frame(&layout);
             assert!(row(&frame, h - n - 4).trim().is_empty());
-            assert_eq!(frame.cursor(), Some((2, h - n - 2)));
+            assert_eq!(frame.cursor(), Some((3, h - n - 2)));
             assert_eq!(row(&frame, h - n - 1), "─".repeat(w.into()));
             match (w, n) {
                 (80, _) => {
                     let row = row(&frame, h - 1);
-                    let pad = usize::from(w) - left.chars().count() - right.chars().count();
-                    assert_eq!(row, format!("{left}{:pad$}{right}", ""));
+                    let pad = usize::from(w - 2) - left.chars().count() - right.chars().count();
+                    assert_eq!(row, format!(" {left}{:pad$}{right} ", ""));
                 }
                 _ => {
                     if n == 2 {
-                        assert_eq!(row(&frame, h - 2).trim_end(), ws);
+                        assert_eq!(row(&frame, h - 2).trim(), ws);
                     }
-                    let model = if w == 38 { "qwen4-35b-a3b" } else { right };
-                    let pad = usize::from(w) - stats.chars().count() - model.chars().count();
-                    assert_eq!(row(&frame, h - 1), format!("{stats}{:pad$}{model}", ""));
+                    let model = if w == 40 { "qwen4-35b-a3b" } else { right };
+                    let pad = usize::from(w - 2) - stats.chars().count() - model.chars().count();
+                    assert_eq!(row(&frame, h - 1), format!(" {stats}{:pad$}{model} ", ""));
                 }
             }
             let text = row(&frame, h - 1);
@@ -290,10 +290,13 @@ async fn footer_reserves_split_wrapped_and_cramped_rows_on_both_surfaces() {
                     "{w}: {field}: {rows:?}"
                 );
             }
-            assert_eq!(frame.cursor(), Some((2, layout.footer.start - 2)));
+            assert_eq!(frame.cursor(), Some((3, layout.footer.start - 2)));
             let y = layout.footer.start as usize
-                + rows.iter().position(|r| r.starts_with(stats)).unwrap();
-            assert_eq!(frame.cells()[y * usize::from(w)].style, WARN);
+                + rows
+                    .iter()
+                    .position(|r| r.trim_start().starts_with(stats))
+                    .unwrap();
+            assert_eq!(frame.cells()[y * usize::from(w) + 1].style, WARN);
         }
         app.status_options = crate::StatusOptions::default();
         app.resize(80, 24);
@@ -360,7 +363,7 @@ async fn footer_shows_only_active_badges_and_tracks_local_followups() {
         row(&app.frame(&layout), 23)
     };
     assert!(
-        footer(&mut app).starts_with("project · 0/262k · read-only · ephemeral · no-compact  ")
+        footer(&mut app).starts_with(" project · 0/262k · read-only · ephemeral · no-compact  ")
     );
     app.step(TermEvent::Key(Key::Ctrl('t')), None).unwrap();
     app.activate(TurnId(1));
@@ -368,26 +371,29 @@ async fn footer_shows_only_active_badges_and_tracks_local_followups() {
     app.queue_prompt("two".into(), true);
     let layout = app.dock_layout();
     let frame = app.frame(&layout);
-    assert!(row(&frame, layout.dock.unwrap().top.unwrap()).contains("2 queued"));
-    assert!(
-        row(&frame, 23)
-            .starts_with("project · 0/262k · read-only · ephemeral · no-compact · thinking  ")
-    );
+    assert!(!row(&frame, layout.dock.unwrap().top.unwrap()).contains("queued"));
+    assert!(row(&frame, 23).contains("thinking · 2 queued"));
     app.settle(TurnId(1));
     assert!(footer(&mut app).starts_with(
-        "project · 0/262k · read-only · ephemeral · no-compact · thinking · 2 queued  "
+        " project · 0/262k · read-only · ephemeral · no-compact · thinking · 2 queued  "
     ));
     s.close().await.unwrap();
 }
 
 #[test]
-fn activity_gives_up_the_hairline_and_timer_before_the_label_and_escape() {
-    for (w, expected) in [(23, "⠋ Working · Esc to stop"), (13, "⠋ Working Esc")] {
+fn activity_keeps_the_rules_clear_at_narrow_widths() {
+    for w in [13, 23, 80] {
         let mut app = TuiApp::new(w, 8);
         app.activate(TurnId(1));
         let layout = app.dock_layout();
         let frame = app.frame(&layout);
-        assert_eq!(row(&frame, 4).trim_end(), expected);
+        let dock = layout.dock.unwrap();
+        let top = row(&frame, dock.top.unwrap());
+        assert_eq!(
+            top.trim_matches(['─', ' ']),
+            if w < 15 { "⠋" } else { "⠋ Working" }
+        );
+        assert_eq!(row(&frame, dock.bottom.unwrap()), "─".repeat(w.into()));
     }
 }
 
@@ -407,7 +413,6 @@ fn queue_previews_are_bounded_and_do_not_edit_recalled_drafts() {
     assert!(rows[1].text().starts_with("Follow-up: 猫"));
     assert!(rows[1].text().ends_with('…'));
     assert_eq!(rows[3].text(), "+3 more");
-    assert!(app.queue_hint(56).unwrap().text().contains("Alt+Up recall"));
     app.resize(16, 24);
     assert!(app.status_rows(6, true).is_empty());
     app.dequeue();
@@ -418,15 +423,13 @@ fn queue_previews_are_bounded_and_do_not_edit_recalled_drafts() {
 }
 
 #[test]
-fn narrow_activity_drops_the_timer_before_the_queue_count() {
+fn narrow_activity_keeps_the_queue_count_in_the_footer() {
     let mut app = TuiApp::new(40, 8);
     app.activate(TurnId(1));
     app.queue_prompt("follow up".into(), true);
     let layout = app.dock_layout();
     let frame = app.frame(&layout);
-    assert!(
-        row(&frame, layout.dock.unwrap().top.unwrap()).contains("Working · Esc to stop · 1 queued")
-    );
+    assert!(row(&frame, 7).contains("1 queued"));
     let all: String = frame.cells().iter().map(|c| c.ch).collect();
     assert_eq!(all.matches("1 queued").count(), 1);
 }
@@ -471,8 +474,26 @@ fn grouped_results_leave_room_for_the_next_tool_preview() {
     app.update_live(Paint::Stream);
     let rows = app.inline_rows(6);
     assert_eq!(rows.len(), 6);
-    assert!(rows[0].text().contains("8 tool calls"));
-    assert_eq!(rows[5].text(), "Tool · bash: echo next");
+    assert!(rows[0].text().is_empty());
+    assert!(rows[1].text().contains("Read 8 files"));
+    assert_eq!(rows[5].text(), "• Bash echo next");
+
+    app.live(
+        turn,
+        Seq(8),
+        LiveTail {
+            active_tools: ["read: a.rs", "read: b.rs"]
+                .map(ion_core::ActiveTool::new)
+                .into(),
+            ..LiveTail::default()
+        },
+    );
+    app.update_live(Paint::Stream);
+    let rows = app.inline_rows(6);
+    assert_eq!(
+        rows[3..].iter().map(Row::text).collect::<Vec<_>>(),
+        ["• 2 tool calls", "├ Read a.rs", "└ Read b.rs"]
+    );
 
     app.live(
         turn,
@@ -488,12 +509,13 @@ fn grouped_results_leave_room_for_the_next_tool_preview() {
     app.update_live(Paint::Stream);
     let rows = app.inline_rows(6);
     assert_eq!(rows.len(), 6);
-    assert!(rows[0].text().contains("8 tool calls"));
+    assert!(rows[0].text().is_empty());
+    assert!(rows[1].text().contains("Read 8 files"));
     assert_eq!(rows[5].text(), "  │ latest");
     assert!(!rows.iter().any(|row| row.text().contains("oldest")));
     assert_eq!(
         app.inline_rows(2).iter().map(Row::text).collect::<Vec<_>>(),
-        ["Tool · bash: echo next", "  │ latest"]
+        ["• Bash echo next", "  │ latest"]
     );
 }
 
@@ -504,9 +526,9 @@ fn composer_slice_marks_overflow_and_keeps_the_cursor_visible() {
         .insert("one\ntwo\nthree\nfour\nfive\nsix\nseven");
     let layout = app.dock_layout();
     let frame = app.frame(&layout);
-    assert_eq!(frame.cursor(), Some((7, 9)));
-    assert!(row(&frame, 3).ends_with('↑'));
-    assert!(row(&frame, 4).starts_with("› two"));
+    assert_eq!(frame.cursor(), Some((8, 9)));
+    assert!(row(&frame, 4).starts_with('↑'));
+    assert!(row(&frame, 4).starts_with("↑› two"));
     assert!(row(&frame, 10).ends_with('─'));
     for _ in 0..6 {
         app.composer.key(Key::Up);
@@ -514,8 +536,8 @@ fn composer_slice_marks_overflow_and_keeps_the_cursor_visible() {
     let layout = app.dock_layout();
     let frame = app.frame(&layout);
     assert!(row(&frame, 3).ends_with('─'));
-    assert!(row(&frame, 4).starts_with("› one"));
-    assert!(row(&frame, 10).ends_with('↓'));
+    assert!(row(&frame, 4).starts_with(" › one"));
+    assert!(row(&frame, 9).starts_with('↓'));
 }
 
 #[test]
@@ -542,7 +564,7 @@ fn live_tail_and_notices_take_only_the_room_above_the_chrome() {
     let frame = app.frame(&layout);
     assert!(row(&frame, 8).contains("line 19"));
     assert!(row(&frame, 9).trim().is_empty());
-    assert!(row(&frame, 10).starts_with("notice"));
+    assert!(row(&frame, 10).starts_with(" notice"));
     app.set_mode(Mode::Fullscreen);
     let layout = app.dock_layout();
     assert_eq!(layout.live, 0..9);
@@ -608,13 +630,13 @@ fn streaming_reply_keeps_its_separator_when_committed() {
         let reply = layout
             .live
             .clone()
-            .find(|&y| row(&streamed, y).trim_end() == "Reply")
+            .find(|&y| row(&streamed, y).trim() == "Reply")
             .unwrap();
         assert!(row(&streamed, reply - 1).trim().is_empty());
         if mode == Mode::Viewer {
             assert!(row(&streamed, reply - 2).contains("tool output"));
         } else if mode == Mode::Fullscreen {
-            assert!(row(&streamed, reply - 2).starts_with("└ bash"));
+            assert!(row(&streamed, reply - 2).starts_with(" • Bash"));
         }
 
         app.notice(Notice::Committed(Record {
@@ -644,7 +666,7 @@ fn streaming_reply_keeps_its_separator_when_committed() {
             let [tool, blank, reply] = &rows[rows.len() - 3..] else {
                 unreachable!()
             };
-            assert!(tool.contains('└') && tool.contains("bash"), "{rows:?}");
+            assert!(tool.contains('•') && tool.contains("Bash"), "{rows:?}");
             assert!(!blank.contains("Reply") && blank.is_ascii(), "{rows:?}");
             assert!(reply.contains("Reply"), "{rows:?}");
         } else {

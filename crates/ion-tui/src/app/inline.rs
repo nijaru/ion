@@ -1,3 +1,4 @@
+use crate::display::{content_width, margin};
 use std::io::Write;
 
 use ion_core::{Item, ItemKind};
@@ -81,7 +82,7 @@ impl TuiApp {
                     }
                 }
                 if let Some(p) = &mut self.publication {
-                    p.rows.resize(self.size.0);
+                    p.rows.resize(content_width(self.size.0));
                 }
             }
             let blank = Row::default();
@@ -98,7 +99,7 @@ impl TuiApp {
                 self.scheduler.immediate();
                 continue;
             };
-            let Some(status) = out.commit_row(&row.spans)? else {
+            let Some(status) = out.commit_row(&row.spans, margin(self.size.0))? else {
                 break;
             };
             self.pending_row = Some(kind);
@@ -146,7 +147,7 @@ impl TuiApp {
         let lead = ItemGroup::Tool.lead_blank(Some(self.prev_visible_group));
         render_group(
             &run,
-            self.size.0,
+            content_width(self.size.0),
             lead,
             self.tool_display.inline_diffs,
             &self.viewport.artifacts,
@@ -158,7 +159,7 @@ impl TuiApp {
     fn stage_publication(&mut self, group: ItemGroup) -> bool {
         let items = self.transcript.items();
         let item = &items[self.next_item];
-        let w = self.size.0;
+        let w = content_width(self.size.0);
         let lead = group.lead_blank(Some(self.prev_visible_group));
         let grouped =
             group == ItemGroup::Tool && (self.tool_display.grouped || self.flush_group.is_some());
@@ -257,10 +258,7 @@ mod tests {
         tool(&mut app, 1, 2, "write");
         app.render(now, &mut out).unwrap();
         let frame: String = out.shadow().unwrap().cells().iter().map(|c| c.ch).collect();
-        assert!(
-            frame.contains("● 2 tool calls · read 1, write 1"),
-            "{frame}"
-        );
+        assert!(frame.contains("• 2 tool calls"), "{frame}");
         assert_eq!(app.next_item, 0);
         assert!(app.publication.is_none());
 

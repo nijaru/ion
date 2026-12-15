@@ -3,6 +3,14 @@ use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+pub(crate) fn margin(w: u16) -> u16 {
+    u16::from(w >= 8)
+}
+
+pub(crate) fn content_width(w: u16) -> u16 {
+    w - 2 * margin(w)
+}
+
 pub(crate) fn glyph(g: &str, w: u16, col: usize) -> (&str, usize) {
     if g == "\t" {
         let n = (4 - col % 4).min(usize::from(w).saturating_sub(col));

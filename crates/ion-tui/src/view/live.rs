@@ -226,34 +226,47 @@ impl LiveRows {
             self.tool_rows.clear();
             self.tool_search.clear();
             const LIMIT: usize = 32;
-            'tools: for tool in &self.tools {
+            let n = self.tools.len();
+            if n > 1 {
+                let mut head = Row::plain("• ", super::style::ACCENT);
+                head.push(&format!("{n} tool calls"), super::style::BOLD);
+                self.tool_rows.push(head.clipped(w));
+                self.tool_search.push(head);
+            }
+            for (i, tool) in self.tools.iter().take(LIMIT).enumerate() {
                 let end = tool.label.floor_char_boundary(256);
                 let suffix = if end == tool.label.len() { "" } else { "…" };
-                let text = format!("Tool · {}{suffix}", &tool.label[..end]);
-                let label = Row::plain(text, DIM);
-                let mut rows = vec![(label.clipped(w), label)];
-                if !tool.output.is_empty() {
+                let text = &tool.label[..end];
+                let (name, target) = text.split_once(": ").unwrap_or((text, ""));
+                let mut label = if n == 1 {
+                    Row::plain("• ", super::style::ACCENT)
+                } else {
+                    Row::plain(if i + 1 == n { "└ " } else { "├ " }, BORDER)
+                };
+                super::tool::name(&mut label, name, (!target.is_empty()).then_some(target));
+                label.push(suffix, DIM);
+                self.tool_rows.push(label.clipped(w));
+                self.tool_search.push(label);
+                if n == 1 {
                     let mut recent: Vec<_> = tool
                         .output
                         .trim_end_matches('\n')
-                        .rsplit('\n')
+                        .lines()
+                        .rev()
                         .take(3)
                         .collect();
                     recent.reverse();
-                    rows.extend(recent.into_iter().map(|line| {
+                    for line in recent {
                         let row = Row::plain(format!("  │ {line}"), DIM).clipped(w);
-                        (row.clone(), row)
-                    }));
-                }
-                for (row, search) in rows {
-                    if self.tool_rows.len() == LIMIT {
-                        self.tool_rows.push(Row::plain("…", DIM));
-                        self.tool_search.push(Row::plain("…", DIM));
-                        break 'tools;
+                        self.tool_rows.push(row.clone());
+                        self.tool_search.push(row);
                     }
-                    self.tool_rows.push(row);
-                    self.tool_search.push(search);
                 }
+            }
+            if n > LIMIT {
+                let more = Row::plain(format!("└ … +{} more", n - LIMIT), DIM).clipped(w);
+                self.tool_search.push(more.clone());
+                self.tool_rows.push(more);
             }
             changed = true;
         }
@@ -425,7 +438,7 @@ mod tests {
         let mut rows = LiveRows::default();
         rows.update(&live, 17, false, false);
         assert_eq!(rows.tool_rows.len(), 1);
-        assert_eq!(rows.tool_rows[0].text(), "Tool · bash: git…");
+        assert_eq!(rows.tool_rows[0].text(), "• Bash git commi…");
     }
 
     #[test]

@@ -6,7 +6,7 @@ use super::{
 };
 
 #[tokio::test]
-async fn fresh_hints_queue_recall_and_branch_refresh_follow_the_turn() {
+async fn queue_recall_and_branch_refresh_follow_the_turn() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();
     save(&cli, vec![route("local", sock.local_addr().unwrap())]);
@@ -16,15 +16,14 @@ async fn fresh_hints_queue_recall_and_branch_refresh_follow_the_turn() {
     std::fs::write(&head, "ref: refs/heads/before\n").unwrap();
     let mut tty = Pty::open(&mut cli.cmd(["--session", "queue.db"]));
     tty.reply_cursor().await;
-    tty.until("/help shortcuts").await;
+    tty.until_visible("(before)").await;
     tty.send("/name sprint-42\r").await;
     tty.until("sprint-42").await;
     tty.send("fixture\r").await;
     let (mut conn, _) = request(&sock).await;
-    tty.until("Enter steer").await;
+    tty.until_visible("Working").await;
     tty.send("next task\x1b[13;3u").await;
     tty.until("Follow-up: next task").await;
-    tty.until("Alt+Up recall").await;
     tty.send("\x1b[1;3A").await;
     tty.until("Queued prompt restored").await;
     std::fs::write(head, "ref: refs/heads/topic2\n").unwrap();
