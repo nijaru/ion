@@ -37,11 +37,11 @@ impl<'a> Jobs<'a> {
             });
         }
         let scan = app.file_scan();
-        if self.files.as_ref().map(|(id, _)| *id) != scan.map(|(id, _)| id) {
-            self.files = scan.map(|(id, cwd)| {
+        if self.files.as_ref().map(|(id, _)| *id) != scan.map(|(id, ..)| id) {
+            self.files = scan.map(|(id, cwd, query)| {
                 (
                     id,
-                    boxed(host.discover_files(cwd.to_path_buf(), app.file_query().to_owned())),
+                    boxed(host.discover_files(cwd.to_path_buf(), query.to_owned())),
                 )
             });
         }

@@ -128,7 +128,6 @@ pub(super) struct Complete {
     cwd: Option<PathBuf>,
     cwd_gen: u64,
     files: Option<Vec<String>>,
-    file_query: String,
     scan: Option<u64>,
     scan_id: u64,
     dismissed: bool,
@@ -438,12 +437,9 @@ impl TuiApp {
                 // The host filters every query before its result cap, so leaf edits
                 // must refresh the snapshot even when the typed prefix has no slash.
                 // Keep the previous snapshot visible until the refreshed scan lands.
-                let changed = c.file_query != *query;
-                if changed {
-                    c.file_query = query.clone();
-                }
-                let same = matches!(&c.token, Some(Token::File { range: old, .. }) if old.start == range.start);
-                if cwd.is_some() && (moved || changed || c.dismissed || !same) {
+                let same = matches!(&c.token, Some(Token::File { range: old, query: prev })
+                    if old.start == range.start && prev == query);
+                if cwd.is_some() && (c.dismissed || !same) {
                     c.scan_id += 1;
                     c.scan = Some(c.scan_id);
                 }
@@ -473,17 +469,17 @@ impl TuiApp {
         self.scheduler.immediate();
     }
 
-    pub(super) fn file_query(&self) -> &str {
-        &self.complete.file_query
-    }
-
-    pub(super) fn file_scan(&self) -> Option<(u64, &Path)> {
+    pub(super) fn file_scan(&self) -> Option<(u64, &Path, &str)> {
+        let c = &self.complete;
+        let Token::File { query, .. } = c.token.as_ref()? else {
+            return None;
+        };
         let cwd = self.session.settings.as_ref()?.cwd.as_path();
-        (self.complete.cwd.as_deref() == Some(cwd)).then_some((self.complete.scan?, cwd))
+        (c.cwd.as_deref() == Some(cwd)).then_some((c.scan?, cwd, query))
     }
 
     pub(super) fn files_loaded(&mut self, id: u64, files: Vec<String>) {
-        if self.file_scan().is_some_and(|(scan, _)| scan == id) {
+        if self.file_scan().is_some_and(|(scan, ..)| scan == id) {
             let c = &mut self.complete;
             let selected = c.selected_file().map(str::to_owned);
             c.scan = None;

@@ -199,7 +199,7 @@ fn completion_owns_page_keys_and_wraps_single_steps() {
 fn loading_and_empty_rows_paint_but_do_not_handle_completion_keys() {
     let mut app = file_app();
     feed(&mut app, b"@z");
-    let (id, _) = app.file_scan().unwrap();
+    let (id, ..) = app.file_scan().unwrap();
     for message in ["Searching files…", "No matching files"] {
         let layout = app.dock_layout();
         let frame = app.frame(&layout);
@@ -232,11 +232,11 @@ fn file_ranking_prefers_basename_path_substring_then_subsequence() {
 fn scoped_file_completion_ignores_stale_scans_and_quotes_the_full_path() {
     let mut app = file_app();
     feed(&mut app, b"@../outside/");
-    let (old, _) = app.file_scan().unwrap();
+    let (old, ..) = app.file_scan().unwrap();
     feed(&mut app, b"a");
-    let (id, _) = app.file_scan().unwrap();
+    let (id, ..) = app.file_scan().unwrap();
     assert_ne!(id, old);
-    assert_eq!(app.file_query(), "../outside/a");
+    assert_eq!(app.file_scan().unwrap().2, "../outside/a");
     app.files_loaded(old, vec!["../outside/aaa".into()]);
     assert!(app.complete.is_loading());
     app.files_loaded(
@@ -269,7 +269,7 @@ fn completed_paths_cannot_turn_a_prompt_into_a_command() {
     for path in ["!hello", "/hello"] {
         let mut app = file_app();
         feed(&mut app, b"@hello");
-        let (id, _) = app.file_scan().unwrap();
+        let (id, ..) = app.file_scan().unwrap();
         app.files_loaded(id, vec![path.into()]);
         paint(&mut app, &mut ShadowDiff::new(Vec::new()));
         feed(&mut app, b"\t\r");
@@ -293,7 +293,7 @@ fn file_completion_preserves_workspace_paths() {
     ] {
         let mut app = file_app();
         feed(&mut app, draft.as_bytes());
-        let (id, _) = app.file_scan().unwrap();
+        let (id, ..) = app.file_scan().unwrap();
         app.files_loaded(
             id,
             vec![
@@ -320,7 +320,7 @@ fn file_completion_replaces_the_full_mid_draft_token() {
     }
     assert_eq!(app.composer.caret(), 7);
     assert_eq!(app.complete.len(), 1);
-    let (id, cwd) = app.file_scan().unwrap();
+    let (id, cwd, _) = app.file_scan().unwrap();
     assert_eq!(cwd, Path::new("workspace"));
     assert!(app.complete.is_loading());
     app.files_loaded(
@@ -351,10 +351,10 @@ fn file_completion_replaces_the_full_mid_draft_token() {
 fn new_file_token_refreshes_the_snapshot_without_moving_selection() {
     let mut app = file_app();
     feed(&mut app, b"@file");
-    let (old, _) = app.file_scan().unwrap();
+    let (old, ..) = app.file_scan().unwrap();
     app.files_loaded(old, vec!["file-a.txt".into(), "file-b.txt".into()]);
     feed(&mut app, b" \x1b[D");
-    let (id, _) = app.file_scan().unwrap();
+    let (id, ..) = app.file_scan().unwrap();
     assert_ne!(id, old);
     assert!(!app.complete.is_loading());
     assert_eq!(app.complete.len(), 2);
@@ -392,10 +392,10 @@ fn refresh_does_not_confirm_an_unseen_replacement() {
     let blocked = Cell::new(false);
     let mut out = ShadowDiff::new(Output(&blocked));
     feed(&mut app, b"@file");
-    let (id, _) = app.file_scan().unwrap();
+    let (id, ..) = app.file_scan().unwrap();
     app.files_loaded(id, vec!["file-old.txt".into()]);
     feed(&mut app, b" \x1b[D");
-    let (id, _) = app.file_scan().unwrap();
+    let (id, ..) = app.file_scan().unwrap();
     paint(&mut app, &mut out);
     assert!(row(out.shadow().unwrap(), 22).starts_with(" › file-old.txt"));
 
@@ -418,7 +418,7 @@ fn file_completion_in_wrappers() {
     for prefix in ["(", "[", "{", "<", "`", "'", "\"", "see (["] {
         let mut app = file_app();
         feed(&mut app, format!("{prefix}@fo").as_bytes());
-        let (id, _) = app.file_scan().unwrap();
+        let (id, ..) = app.file_scan().unwrap();
         app.files_loaded(id, vec!["foo.rs".into()]);
         paint(&mut app, &mut ShadowDiff::new(Vec::new()));
         feed(&mut app, b"\t");
@@ -437,7 +437,7 @@ fn file_completion_preserves_trailing_punctuation() {
             &mut app,
             format!("(see @src/fix{suffix}\x1b[D\x1b[D").as_bytes(),
         );
-        let (id, _) = app.file_scan().unwrap();
+        let (id, ..) = app.file_scan().unwrap();
         app.files_loaded(id, vec!["src/file.rs".into()]);
         paint(&mut app, &mut ShadowDiff::new(Vec::new()));
         feed(&mut app, b"\t");
@@ -465,7 +465,7 @@ fn quoted_file_completion_round_trips_spaces_and_quotes() {
         let mut app = file_app();
         let mut out = ShadowDiff::new(Vec::new());
         feed(&mut app, b"see @\"my");
-        let (id, _) = app.file_scan().unwrap();
+        let (id, ..) = app.file_scan().unwrap();
         app.files_loaded(id, vec![path.into()]);
         paint(&mut app, &mut out);
         feed(&mut app, b"\tmore");
@@ -483,7 +483,7 @@ fn quoted_file_completion_round_trips_spaces_and_quotes() {
 fn closing_quote_is_part_of_the_token_but_not_the_query() {
     let mut app = file_app();
     feed(&mut app, b"@\"my file\"");
-    let (id, _) = app.file_scan().unwrap();
+    let (id, ..) = app.file_scan().unwrap();
     app.files_loaded(id, vec!["my file.txt".into()]);
     paint(&mut app, &mut ShadowDiff::new(Vec::new()));
     feed(&mut app, b"\t");
@@ -499,7 +499,7 @@ fn delayed_files_do_not_reopen_dismissed_or_stale_tokens() {
     ] {
         let mut app = file_app();
         feed(&mut app, b"@r");
-        let (old, _) = app.file_scan().unwrap();
+        let (old, ..) = app.file_scan().unwrap();
         app.step(event, None).unwrap();
         assert_eq!(app.next_action(), None);
         assert!(app.file_scan().is_none());
@@ -509,7 +509,7 @@ fn delayed_files_do_not_reopen_dismissed_or_stale_tokens() {
         app.step(TermEvent::Resize(80, 25), None).unwrap();
         assert_eq!(app.complete.len(), 0);
         feed(&mut app, b" @ru");
-        let (id, _) = app.file_scan().unwrap();
+        let (id, ..) = app.file_scan().unwrap();
         assert_ne!(id, old);
         app.files_loaded(old, vec!["Run.rs".into()]);
         assert_eq!(app.complete.len(), 1);
@@ -522,10 +522,10 @@ fn delayed_files_do_not_reopen_dismissed_or_stale_tokens() {
 fn cwd_change_rejects_old_results_and_invalidates_the_cache() {
     let mut app = file_app();
     feed(&mut app, b"@r");
-    let (id, _) = app.file_scan().unwrap();
+    let (id, ..) = app.file_scan().unwrap();
     app.files_loaded(id, vec!["Run.rs".into()]);
     feed(&mut app, b" @r");
-    let (old, _) = app.file_scan().unwrap();
+    let (old, ..) = app.file_scan().unwrap();
     assert_eq!(app.complete.len(), 1);
 
     app.session.settings.as_mut().unwrap().cwd = "other".into();
@@ -533,7 +533,7 @@ fn cwd_change_rejects_old_results_and_invalidates_the_cache() {
     app.update_complete();
     assert!(app.complete.is_loading());
     assert_eq!(app.complete.len(), 1);
-    let (id, cwd) = app.file_scan().unwrap();
+    let (id, cwd, _) = app.file_scan().unwrap();
     assert_eq!(cwd, Path::new("other"));
     app.files_loaded(old, vec!["Rejected.rs".into()]);
     app.files_loaded(id, vec!["Right.rs".into()]);
@@ -546,7 +546,7 @@ fn only_a_visible_scan_owns_the_first_escape() {
         let mut app = file_app();
         feed(&mut app, b"@r");
         if cached {
-            let (id, _) = app.file_scan().unwrap();
+            let (id, ..) = app.file_scan().unwrap();
             app.files_loaded(id, vec!["Run.rs".into()]);
             feed(&mut app, b" @r");
             app.step(TermEvent::Resize(80, 4), None).unwrap();
@@ -555,7 +555,7 @@ fn only_a_visible_scan_owns_the_first_escape() {
         } else {
             app.admitted(TurnId(1));
         }
-        let (id, _) = app.file_scan().unwrap();
+        let (id, ..) = app.file_scan().unwrap();
         feed(&mut app, b"\x1b");
         if !cached {
             assert_eq!(app.next_action(), None);
@@ -588,14 +588,14 @@ fn pasted_at_reference_submits_on_enter_without_autocomplete_hijack() {
 fn directory_completion_keeps_the_at_token_open_for_slash_descent() {
     let mut app = file_app();
     feed(&mut app, b"@sr");
-    let (id, _) = app.file_scan().unwrap();
+    let (id, ..) = app.file_scan().unwrap();
     app.files_loaded(id, vec!["src/".into()]);
     paint(&mut app, &mut ShadowDiff::new(Vec::new()));
     feed(&mut app, b"\t");
     assert_eq!(app.composer.text(), "@src/");
-    let (id, cwd) = app.file_scan().unwrap();
+    let (id, cwd, _) = app.file_scan().unwrap();
     assert_eq!(cwd, Path::new("workspace"));
-    assert_eq!(app.file_query(), "src/");
+    assert_eq!(app.file_scan().unwrap().2, "src/");
     assert!(app.complete.is_loading());
 
     app.files_loaded(id, vec!["src/main.rs".into()]);
@@ -618,7 +618,7 @@ fn directory_completion_handles_spaces_quotes_and_workspace_prefixes() {
     ] {
         let mut app = file_app();
         feed(&mut app, draft.as_bytes());
-        let (id, _) = app.file_scan().unwrap();
+        let (id, ..) = app.file_scan().unwrap();
         app.files_loaded(id, vec![directory.into()]);
         paint(&mut app, &mut ShadowDiff::new(Vec::new()));
         feed(&mut app, b"\t");
@@ -628,13 +628,13 @@ fn directory_completion_handles_spaces_quotes_and_workspace_prefixes() {
 
     let mut app = file_app();
     feed(&mut app, b"see @my");
-    let (id, _) = app.file_scan().unwrap();
+    let (id, ..) = app.file_scan().unwrap();
     app.files_loaded(id, vec!["my dir/".into()]);
     paint(&mut app, &mut ShadowDiff::new(Vec::new()));
     feed(&mut app, b"\t");
     assert_eq!(app.composer.text(), "see @\"my dir/");
-    let (id, _) = app.file_scan().unwrap();
-    assert_eq!(app.file_query(), "my dir/");
+    let (id, ..) = app.file_scan().unwrap();
+    assert_eq!(app.file_scan().unwrap().2, "my dir/");
     app.files_loaded(id, vec!["my dir/file name.txt".into()]);
     paint(&mut app, &mut ShadowDiff::new(Vec::new()));
     feed(&mut app, b"\t");
@@ -645,11 +645,11 @@ fn directory_completion_handles_spaces_quotes_and_workspace_prefixes() {
 fn directory_completion_preserves_wrappers_and_trailing_punctuation() {
     let mut app = file_app();
     feed(&mut app, b"(see @sr)\x1b[D");
-    let (id, _) = app.file_scan().unwrap();
+    let (id, ..) = app.file_scan().unwrap();
     app.files_loaded(id, vec!["src/".into()]);
     paint(&mut app, &mut ShadowDiff::new(Vec::new()));
     feed(&mut app, b"\t");
     assert_eq!(app.composer.text(), "(see @src/)");
-    assert_eq!(app.file_query(), "src/");
+    assert_eq!(app.file_scan().unwrap().2, "src/");
     assert!(app.file_scan().is_some());
 }
