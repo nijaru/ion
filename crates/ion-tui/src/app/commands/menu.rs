@@ -86,17 +86,6 @@ impl Menu {
         }
     }
 
-    pub fn unavailable_hint(&self) -> Option<&'static str> {
-        if self.kind != MenuKind::Model || self.picker.selected()?.available {
-            return None;
-        }
-        Some(if self.scoped_rows.is_some() {
-            "Tab scope · Unavailable: check /login or route configuration · Ctrl+L providers"
-        } else {
-            "Unavailable: check /login or route configuration · Ctrl+L providers"
-        })
-    }
-
     pub fn empty_text(&self) -> &'static str {
         if self.loading {
             if matches!(self.kind, MenuKind::Model | MenuKind::Scoped) {
@@ -109,9 +98,9 @@ impl Menu {
                 "Loading sessions…"
             }
         } else if self.scoped_rows.is_some() && !self.show_all_models {
-            "No matches in selection · Tab for all"
+            "No matches in selection"
         } else if self.kind == MenuKind::Model && self.query.trim().is_empty() {
-            "No models configured · Ctrl+L providers"
+            "No models configured"
         } else if self.kind == MenuKind::Scoped && self.all_rows.is_empty() {
             "No models configured · Use /providers"
         } else if self.named_only && self.query.trim().is_empty() {

@@ -201,6 +201,50 @@ async fn providers_add_a_route_then_switch_without_changing_the_draft_or_default
 }
 
 #[tokio::test]
+async fn model_picker_returns_from_providers_and_list_edits_with_its_filter_and_draft() {
+    let cli = Cli::new();
+    let mut lab = route("other", "127.0.0.1:1");
+    lab.provider = "lab".into();
+    let home = save(
+        &cli,
+        vec![
+            route("alpha", "127.0.0.1:1"),
+            route("beta", "127.0.0.1:1"),
+            lab,
+        ],
+    );
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    tty.send("draft\x0cbeta").await;
+    tty.until_visible("Ctrl+E edit list").await;
+    tty.send("\x0clab\r").await;
+    tty.until_visible("Browse and refresh models").await;
+    tty.send("\r").await;
+    tty.until_model_row("other", "lab").await;
+    tty.send("\x1b[27u").await;
+    tty.until_visible("Browse and refresh models").await;
+    tty.send("\r").await;
+    tty.until_model_row("other", "lab").await;
+    tty.send("\x0c").await;
+    tty.until_visible("Providers (1/1)").await;
+    tty.send("\x1b[27u").await;
+    tty.until_visible("/ beta").await;
+    tty.send("\x05").await;
+    tty.until_visible("› ✓ 3. beta").await;
+    tty.send("\r\x1b[27u").await;
+    tty.until_visible("No matches in selection").await;
+    tty.send("\t").await;
+    tty.until_model_row("beta", "local").await;
+    tty.send("\x1b[27u").await;
+    tty.until_visible("› draft").await;
+    tty.send("\x15/quit\r").await;
+    tty.done().await;
+    let cfg = home.load().unwrap();
+    assert!(cfg.enabled_models.is_empty());
+    assert_eq!(cfg.active.unwrap().model, "alpha");
+}
+
+#[tokio::test]
 async fn first_run_provider_sign_in_saves_the_default() {
     let cli = Cli::new();
     let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));

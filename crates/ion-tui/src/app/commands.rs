@@ -189,7 +189,8 @@ pub(super) struct Menu {
     sessions: sessions::Window,
     scope: Option<scoped::Draft>,
     pub scoped_rows: Option<Vec<PickerRow<Choice>>>,
-    show_all_models: bool,
+    pub(super) show_all_models: bool,
+    restore_models: bool,
     browse_len: usize,
     pub show_path: bool,
     pub warning: Option<String>,
@@ -435,8 +436,10 @@ impl TuiApp {
             .filter(|menu| {
                 matches!(
                     (menu.kind, kind),
-                    (MenuKind::Settings, MenuKind::Scoped)
+                    (MenuKind::Settings | MenuKind::Model, MenuKind::Scoped)
+                        | (MenuKind::Model, MenuKind::Providers)
                         | (MenuKind::Providers, MenuKind::Manage)
+                        | (MenuKind::Manage, MenuKind::Model)
                 )
             })
             .map(Box::new);
@@ -457,6 +460,7 @@ impl TuiApp {
             scope: None,
             scoped_rows: None,
             show_all_models: false,
+            restore_models: false,
             browse_len: 0,
             show_path: false,
             warning: None,
@@ -486,11 +490,25 @@ impl TuiApp {
             menu.query_changed();
         } else if matches!(key, Key::Escape | Key::Ctrl('c')) {
             self.menu = menu.parent.take().map(|m| *m);
+            if let Some(parent) = self.menu.as_mut().filter(|m| m.kind == MenuKind::Model) {
+                // Rebuild from the cache on return. Only restart an interrupted discovery.
+                parent.restore_models = !parent.loading;
+            }
         } else if menu.kind == MenuKind::Scoped {
             if let Some(action) = menu.scope_key(key, &mut self.model_scope) {
                 self.actions.push_back(action);
             }
+        } else if key == Key::Ctrl('e') && menu.kind == MenuKind::Model {
+            if menu.picker.selected().is_none_or(|row| row.available) {
+                self.actions.push_back(Action::ScopedModels);
+            }
         } else if key == Key::Ctrl('l') && menu.kind == MenuKind::Model {
+            // Browsing a provider already has a provider list above it. Reuse
+            // that list rather than nesting another copy of the same flow.
+            if let Some(mut manage) = menu.parent.take() {
+                self.menu = manage.parent.take().map(|m| *m);
+                return true;
+            }
             let preferred = if menu.query.is_empty()
                 && self
                     .session
@@ -502,7 +520,6 @@ impl TuiApp {
             } else {
                 menu.provider_id()
             };
-            self.menu = None;
             self.actions.push_back(Action::Providers(preferred));
         } else if key == Key::Ctrl('s') && menu.kind == MenuKind::Sessions {
             menu.sessions.newest = !menu.sessions.newest;

@@ -23,7 +23,11 @@ impl TuiApp {
     pub(in crate::app) fn models_request(&self) -> Option<u64> {
         self.menu
             .as_ref()
-            .filter(|menu| matches!(menu.kind, MenuKind::Model | MenuKind::Scoped) && menu.loading)
+            .filter(|menu| match menu.kind {
+                MenuKind::Model => menu.loading || menu.restore_models,
+                MenuKind::Scoped => menu.loading,
+                _ => false,
+            })
             .map(|menu| menu.token)
     }
 
@@ -91,6 +95,7 @@ impl TuiApp {
             return;
         };
         self.scheduler.immediate();
+        let restore = std::mem::take(&mut menu.restore_models);
         let (snapshot, scoped) = match rows {
             Ok(rows) => rows,
             Err(err) => {
@@ -100,7 +105,7 @@ impl TuiApp {
                 return;
             }
         };
-        menu.loading = refresh.is_none();
+        menu.loading = !restore && refresh.is_none();
         menu.warning = refresh.and_then(Result::err);
         let browse_len = snapshot.rows.len();
         let default = host.default_model().map(Choice::Model);

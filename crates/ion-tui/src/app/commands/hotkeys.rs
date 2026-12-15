@@ -3,7 +3,7 @@ use super::{Choice, Command, PickerRow};
 const KEYS: &[&str] = &[
     "Ctrl+O · Toggle History with expanded tool output",
     "F10 · Toggle Fullscreen",
-    "Ctrl+L · Choose a model; press again to manage providers",
+    "Ctrl+L · Choose a model; Ctrl+L again for providers, Ctrl+E to edit the list",
     "Ctrl+P · Next model",
     "/selected-models · Enter toggle · Alt+↑↓ reorder · Ctrl+S save",
     "/selected-models · Ctrl+A all · Ctrl+X clear · Ctrl+P provider",

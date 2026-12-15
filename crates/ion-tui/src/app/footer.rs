@@ -214,6 +214,80 @@ pub fn header() -> Row {
     row
 }
 
+fn model_hints(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
+    let scope = match (menu.scoped_rows.is_some(), menu.show_all_models) {
+        (false, _) => "",
+        (true, true) => "Tab selected",
+        (true, false) => "Tab all",
+    };
+    let selected = menu.picker.selected().map(|row| row.available);
+    let exit = if menu.parent.is_some() {
+        "Esc back"
+    } else {
+        "Esc close"
+    };
+    let providers = "Ctrl+L providers";
+    let edit = if selected == Some(false) {
+        ""
+    } else {
+        "Ctrl+E edit list"
+    };
+    let (action, save) = match selected {
+        Some(true) => ("Enter select", "Ctrl+S save as default"),
+        Some(false) if w >= 48 => ("Unavailable: check /login or route configuration", ""),
+        Some(false) => ("Unavailable", ""),
+        None => ("", ""),
+    };
+    let hints = |fields: [&str; 6]| wrap(w, fields.into_iter().map(|s| (s, DIM)));
+    let full = hints([scope, action, save, edit, providers, exit]);
+    if full.len() == 1 {
+        return full;
+    }
+    let short_save = if save.is_empty() {
+        ""
+    } else {
+        "Ctrl+S set default"
+    };
+    let brief = hints([
+        scope,
+        if selected == Some(true) {
+            "Enter"
+        } else {
+            action
+        },
+        short_save,
+        edit,
+        providers,
+        exit,
+    ]);
+    if brief.len() == 1 {
+        return brief;
+    }
+    if h >= 16 && w >= 22 {
+        return full;
+    }
+    let (action, save) = match selected {
+        Some(true) => ("Enter", "Ctrl+S save"),
+        Some(false) => ("Unavailable", ""),
+        None => ("", ""),
+    };
+    let edit = if edit.is_empty() { "" } else { "Ctrl+E edit" };
+    let compact = hints([scope, action, save, edit, providers, "Esc"]);
+    if h >= 10 && compact.len() <= 2 {
+        return compact;
+    }
+    let short = if scope.is_empty() {
+        "Ctrl+L providers · Esc"
+    } else {
+        "Tab · Ctrl+L providers · Esc"
+    };
+    let text = [short, "Ctrl+L · Esc", "Esc"]
+        .into_iter()
+        .find(|s| width(s, w) <= usize::from(w))
+        .unwrap_or("Esc");
+    vec![Row::plain(clip(text, w), DIM)]
+}
+
 pub fn hints(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
     let filtered = !menu.query.is_empty();
     let tall = h >= 16 && w >= 16;
@@ -280,40 +354,8 @@ pub fn hints(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
                 .find(|s| width(s, w) <= usize::from(w))
                 .unwrap_or("Esc")
         }
-        MenuKind::Model if !tall && menu.unavailable_hint().is_some() && w < 70 => {
-            if menu.scoped_rows.is_some() && w >= 35 {
-                "Tab scope · Unavailable · Ctrl+L"
-            } else if w >= 29 {
-                "Unavailable · Ctrl+L providers"
-            } else {
-                "Unavailable · Ctrl+L"
-            }
-        }
-        MenuKind::Model if let Some(hint) = menu.unavailable_hint() => {
-            if tall && width(hint, w) > usize::from(w) {
-                return crate::view::flow(hint, w)
-                    .map(|r| Row::plain(&hint[r], DIM))
-                    .collect();
-            }
-            hint
-        }
-        MenuKind::Model if menu.scoped_rows.is_some() && menu.picker.selected().is_none() => {
-            "Tab scope · Ctrl+L providers · Esc close"
-        }
-        MenuKind::Model if menu.scoped_rows.is_some() => [
-            "Tab scope · Enter select · Ctrl+S save · Ctrl+L providers · Esc close",
-            "Tab scope · Enter select · Ctrl+S save · Esc close",
-            "Tab scope · Enter select · Esc close",
-            "Tab scope · Esc",
-        ]
-        .into_iter()
-        .find(|s| width(s, w) <= usize::from(w))
-        .unwrap_or("Tab"),
-        MenuKind::Model if menu.picker.selected().is_none() => "Ctrl+L providers · Esc close",
-        MenuKind::Model if tall && w >= 22 => {
-            "Enter select · Ctrl+S save as default · Ctrl+L providers · Esc close"
-        }
-        MenuKind::Thinking | MenuKind::Model if !tall => [
+        MenuKind::Model => return model_hints(menu, w, h),
+        MenuKind::Thinking if !tall => [
             "Enter select · Ctrl+S save as default · Esc close",
             "Enter · Ctrl+S save · Esc close",
             "Ctrl+S save · Esc close",
@@ -323,9 +365,23 @@ pub fn hints(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
         .into_iter()
         .find(|s| width(s, w) <= usize::from(w))
         .unwrap_or("Esc"),
-        MenuKind::Thinking | MenuKind::Model if w < 22 => "Enter select · Ctrl+S save · Esc close",
-        MenuKind::Thinking | MenuKind::Model => "Enter select · Ctrl+S save as default · Esc close",
+        MenuKind::Thinking if w < 22 => "Enter select · Ctrl+S save · Esc close",
+        MenuKind::Thinking => "Enter select · Ctrl+S save as default · Esc close",
         MenuKind::Manage => "Enter choose · Esc back",
+        MenuKind::Providers if menu.picker.selected().is_none() => "Esc",
+        MenuKind::Providers
+            if menu
+                .picker
+                .selected()
+                .is_some_and(|r| r.id == Choice::AddProvider) =>
+        {
+            if menu.parent.is_some() {
+                "Enter add · Esc back"
+            } else {
+                "Enter add · Esc close"
+            }
+        }
+        MenuKind::Providers if menu.parent.is_some() => "Enter manage · Esc back",
         MenuKind::Providers => "Enter manage · Esc close",
         MenuKind::Sessions if !tall => "Tab scope · Ctrl+S sort · Esc",
         MenuKind::Sessions if w < 20 => {
@@ -357,8 +413,6 @@ pub fn hints(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
         let short = match menu.kind {
             MenuKind::Sessions => "Tab scope · Esc",
             MenuKind::Help | MenuKind::SessionInfo => "↑↓ · Esc",
-            MenuKind::Model if menu.scoped_rows.is_some() => "Tab · Esc",
-            MenuKind::Model => "Ctrl+L · Esc",
             MenuKind::Scoped => "Enter · Esc",
             _ => "Esc",
         };

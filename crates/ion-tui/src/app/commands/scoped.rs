@@ -74,7 +74,13 @@ impl TuiApp {
             all,
             enabled,
         };
-        self.open_menu(MenuKind::Scoped, draft.rows(), None);
+        let selected = self
+            .menu
+            .as_ref()
+            .filter(|menu| menu.kind == MenuKind::Model)
+            .and_then(|menu| menu.picker.selected())
+            .map(|row| row.id.clone());
+        self.open_menu(MenuKind::Scoped, draft.rows(), selected);
         if let Some(menu) = &mut self.menu {
             menu.loading = true;
             menu.scope = Some(draft);
