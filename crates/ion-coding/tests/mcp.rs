@@ -59,6 +59,12 @@ for line in sys.stdin:
             if text == "change":
                 with open("changed-schema", "w") as f:
                     f.write("changed")
+            if text == "crash":
+                # A helper can keep stdout open even after the server dies mid-frame.
+                import subprocess
+                subprocess.Popen(["/bin/sleep", "10"])
+                sys.stdout.write('{"jsonrpc":')
+                sys.stdout.flush()
             os._exit(17)
         if text == "wrong-id":
             print(json.dumps({"jsonrpc":"2.0","id":msg["id"]+1,"result":{}}), flush=True)
@@ -252,7 +258,13 @@ async fn stdio_crash_does_not_replay_the_in_flight_call() {
         ],
     );
     let session = rt.open_memory().await.unwrap();
-    session.prompt("crash and reconnect").await.unwrap();
+    timeout(
+        Duration::from_secs(5),
+        session.prompt("crash and reconnect"),
+    )
+    .await
+    .expect("a helper holding stdout must not stall reconnect")
+    .unwrap();
     let entries = session.page(Seq(0), 128).await.unwrap();
     assert!(entries.iter().any(|r| matches!(&r.entry,
         Entry::ToolResult { tool, model_view, status: ToolStatus::Unknown, .. }

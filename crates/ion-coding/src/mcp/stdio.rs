@@ -94,12 +94,7 @@ impl Stdio {
     }
 
     pub async fn dead(&mut self) -> bool {
-        #[cfg(unix)]
-        let exited = self.exited();
-        #[cfg(not(unix))]
-        let exited = self.child.try_wait().ok().flatten().is_some();
-
-        exited
+        self.exited()
             || poll_fn(|cx| {
                 let dead = match Pin::new(&mut self.stdout).poll_fill_buf(cx) {
                     Poll::Ready(Ok(buf)) => buf.is_empty(),
@@ -178,12 +173,19 @@ impl Stdio {
     }
 
     async fn frame(&mut self, buf: &mut Vec<u8>) -> Result<(), Fault> {
+        // A helper may inherit stdout. After leader exit, give a final
+        // buffered reply priority over disconnect without waiting for EOF.
+        let mut exited = false;
         loop {
-            let chunk = self
-                .stdout
-                .fill_buf()
-                .await
-                .map_err(|_| Fault::Message("MCP stdout read failed"))?;
+            let chunk = match timeout(Duration::from_millis(100), self.stdout.fill_buf()).await {
+                Ok(Ok(chunk)) => chunk,
+                Ok(Err(_)) => return Err(Fault::Message("MCP stdout read failed")),
+                Err(_) if exited => &[],
+                Err(_) => {
+                    exited = self.exited();
+                    continue;
+                }
+            };
             if chunk.is_empty() {
                 return Err(Fault::Message(
                     "MCP subprocess disconnected before replying",
@@ -200,6 +202,11 @@ impl Stdio {
                 return Ok(());
             }
         }
+    }
+
+    #[cfg(not(unix))]
+    fn exited(&mut self) -> bool {
+        self.child.try_wait().ok().flatten().is_some()
     }
 
     #[cfg(unix)]
@@ -310,7 +317,10 @@ mod tests {
     async fn close_terminates_a_helper_holding_stdout_after_the_server_exits() {
         use std::os::fd::AsFd;
         let cfg = serde_json::from_value(serde_json::json!({
-            "command":"/bin/sh", "args":["-c", "(printf r; exec /bin/sleep 30) &"]
+            "command":"/bin/sh", "args":["-c", r#"
+                /bin/sleep 30 &
+                echo '{"jsonrpc":"2.0","id":1,"result":{"done":true}}'
+            "#]
         }))
         .unwrap();
         let mut server = Stdio::new(&cfg, &[], &Policy::default()).unwrap();
@@ -322,10 +332,12 @@ mod tests {
             .unwrap();
         let mut pipe = tokio::net::unix::pipe::Receiver::from_owned_fd(fd).unwrap();
         timeout(Duration::from_secs(5), async {
-            assert_eq!(pipe.read_u8().await.unwrap(), b'r');
             while !server.exited() {
                 tokio::task::yield_now().await;
             }
+            assert!(
+                matches!(server.reply(1).await.unwrap(), Reply::Result(val) if val["done"] == true)
+            );
             server.close().await.unwrap();
             assert_eq!(pipe.read(&mut [0]).await.unwrap(), 0);
         })
