@@ -1,122 +1,40 @@
-#[derive(Default)]
-pub(super) struct Parsed<'a> {
-    pub name: Option<String>,
-    pub description: Option<String>,
+use std::io;
+
+#[derive(serde::Deserialize)]
+pub(super) struct Metadata {
+    // A String target coerces plain YAML booleans and numbers into text.
+    #[serde(default)]
+    pub name: serde_json::Value,
+    #[serde(default)]
+    pub description: serde_json::Value,
+    #[serde(default, rename = "disable-model-invocation")]
     pub disabled: bool,
-    pub body: &'a str,
 }
 
-pub(super) fn parse(src: &str) -> Option<Parsed<'_>> {
+pub(super) fn parse(src: &str) -> io::Result<(Metadata, &str)> {
+    let invalid = |msg| io::Error::new(io::ErrorKind::InvalidData, msg);
     let src = src.trim_start_matches('\u{feff}');
-    let mut lines = src
-        .split_inclusive('\n')
-        .scan(0, |end, raw| {
-            *end += raw.len();
-            let line = raw.strip_suffix('\n').unwrap_or(raw);
-            Some((*end, line.strip_suffix('\r').unwrap_or(line)))
-        })
-        .peekable();
-    if lines.next()?.1.trim_end() != "---" {
-        return None;
-    }
-    let mut meta = Parsed::default();
-    while let Some((end, line)) = lines.next() {
+    let (_, rest) = src
+        .split_once('\n')
+        .filter(|(line, _)| line.trim_end() == "---")
+        .ok_or_else(|| invalid("missing skill YAML frontmatter"))?;
+    let mut end = 0;
+    for line in rest.split_inclusive('\n') {
         if matches!(line.trim_end(), "---" | "...") {
-            meta.body = &src[end..];
-            return Some(meta);
+            let options = serde_saphyr::options! {
+                with_snippet: false,
+                budget: serde_saphyr::budget! {
+                    max_depth: 32,
+                    max_aliases: 64,
+                    max_events: 8192,
+                    max_total_scalar_bytes: super::MANIFEST_LIMIT as usize,
+                },
+            };
+            let meta = serde_saphyr::from_str_with_options(&rest[..end], options)
+                .map_err(|_| invalid("invalid skill YAML frontmatter"))?;
+            return Ok((meta, &rest[end + line.len()..]));
         }
-        if line.starts_with(char::is_whitespace) {
-            continue;
-        }
-        let Some((key, val)) = line.split_once(':') else {
-            continue;
-        };
-        let val = val.trim();
-        match key.trim_end() {
-            "disable-model-invocation" => meta.disabled = plain(val).eq_ignore_ascii_case("true"),
-            "name" | "description" => {
-                let value = if matches!(plain(val), "|" | "|-" | "|+" | ">" | ">-" | ">+") {
-                    let mut block = Vec::new();
-                    while let Some((_, line)) =
-                        lines.next_if(|(_, s)| s.is_empty() || s.starts_with(' '))
-                    {
-                        block.push(line);
-                    }
-                    let indent = block
-                        .iter()
-                        .filter(|s| !s.trim().is_empty())
-                        .map(|s| s.len() - s.trim_start_matches(' ').len())
-                        .min()
-                        .unwrap_or(0);
-                    let mut value = String::new();
-                    let mut previous = "";
-                    for (i, line) in block.into_iter().enumerate() {
-                        let line = line.get(indent..).unwrap_or("");
-                        if i != 0 {
-                            value.push(
-                                if val.starts_with('>')
-                                    && !previous.is_empty()
-                                    && !line.is_empty()
-                                    && !previous.starts_with(' ')
-                                    && !line.starts_with(' ')
-                                {
-                                    ' '
-                                } else {
-                                    '\n'
-                                },
-                            );
-                        }
-                        value.push_str(line);
-                        previous = line;
-                    }
-                    Some(value.trim_end().to_owned())
-                } else {
-                    scalar(val)
-                };
-                if key.trim_end() == "name" {
-                    meta.name = value;
-                } else {
-                    meta.description = value;
-                }
-            }
-            _ => {}
-        }
+        end += line.len();
     }
-    None
-}
-
-fn plain(val: &str) -> &str {
-    val.split_once(" #").map_or(val, |(s, _)| s).trim_end()
-}
-
-fn scalar(val: &str) -> Option<String> {
-    if let Some(body) = val.strip_prefix('\'') {
-        let mut iter = body.chars().peekable();
-        let mut out = String::new();
-        while let Some(c) = iter.next() {
-            if c == '\'' && iter.next_if_eq(&'\'').is_none() {
-                return Some(out);
-            }
-            out.push(c);
-        }
-        None
-    } else if val.starts_with('"') {
-        serde_json::Deserializer::from_str(val)
-            .into_iter::<String>()
-            .next()?
-            .ok()
-    } else {
-        let val = plain(val);
-        if val.is_empty()
-            || val.starts_with(['[', '{', '&', '*', '!'])
-            || matches!(
-                val.to_ascii_lowercase().as_str(),
-                "~" | "null" | "true" | "false"
-            )
-            || val.parse::<f64>().is_ok()
-        {
-            return None;
-        }
-        Some(val.to_owned())
-    }
+    Err(invalid("unterminated skill YAML frontmatter"))
 }

@@ -32,7 +32,7 @@ async fn interactive_skill_completion_expands_only_the_exact_unescaped_name() {
     fs::write(
         root.join("private-report.md"),
         format!(
-            "---\ndescription: Manual only\ndisable-model-invocation: True # manual\n---\n{BODY}"
+            "---\ndescription: Manual only\n'disable-model-invocation': True # manual\n---\n{BODY}"
         ),
     )
     .unwrap();

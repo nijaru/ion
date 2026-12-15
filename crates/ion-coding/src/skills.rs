@@ -213,14 +213,15 @@ fn load(path: &Path) -> io::Result<Skill> {
 
 fn parse<'a>(path: &Path, src: &'a str) -> io::Result<(Skill, &'a str)> {
     let invalid = |msg| io::Error::new(io::ErrorKind::InvalidData, msg);
-    let parsed =
-        frontmatter::parse(src).ok_or_else(|| invalid("missing skill YAML frontmatter"))?;
+    let (parsed, body) = frontmatter::parse(src)?;
     let description = parsed
         .description
+        .as_str()
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| invalid("missing skill description"))?;
     let name = parsed
         .name
+        .as_str()
         .filter(|name| !name.is_empty())
         .or_else(|| {
             let fallback = if path.ends_with("SKILL.md") {
@@ -228,7 +229,7 @@ fn parse<'a>(path: &Path, src: &'a str) -> io::Result<(Skill, &'a str)> {
             } else {
                 path.file_stem()?
             };
-            fallback.to_str().map(str::to_owned)
+            fallback.to_str()
         })
         .ok_or_else(|| invalid("missing skill name"))?;
     if name.len() > 128 || name.chars().any(|c| c.is_whitespace() || c.is_control()) {
@@ -237,11 +238,11 @@ fn parse<'a>(path: &Path, src: &'a str) -> io::Result<(Skill, &'a str)> {
     Ok((
         Skill {
             path: path.to_owned(),
-            name,
-            description,
+            name: name.to_owned(),
+            description: description.to_owned(),
             disable_model_invocation: parsed.disabled,
         },
-        parsed.body,
+        body,
     ))
 }
 

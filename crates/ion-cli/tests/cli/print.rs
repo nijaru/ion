@@ -551,10 +551,28 @@ async fn system_prompt_uses_files_literal_addenda_and_discovered_skills() {
         )
         .unwrap();
     }
+    for (name, yaml) in [
+        (
+            "broken",
+            "description: Broken metadata\nmetadata: [unfinished",
+        ),
+        ("number", "description: 123"),
+        ("sequence", "[bad, Broken metadata, false]"),
+        (
+            "duplicate",
+            "description: Broken metadata\ndisable-model-invocation: true\ndisable-model-invocation: false",
+        ),
+    ] {
+        fs::write(
+            cli.path().join(format!(".agents/skills/{name}.md")),
+            format!("---\n{yaml}\n---\n"),
+        )
+        .unwrap();
+    }
     for name in ["lint", "check"] {
         fs::write(
             cli.path().join(format!(".agents/skills/{name}.md")),
-            "---\ndescription: Check workspace\n---\nRun checks",
+            "---\ndescription: Check workspace\n  before release\n---\nRun checks",
         )
         .unwrap();
     }
@@ -594,6 +612,12 @@ async fn system_prompt_uses_files_literal_addenda_and_discovered_skills() {
     }
     assert!(system.contains(cli.path().canonicalize().unwrap().to_str().unwrap()));
     assert!(!system.contains("Private skill body"));
+    assert!(!system.contains("Broken metadata"), "{system}");
+    assert!(!system.contains("<name>number</name>"), "{system}");
+    assert!(
+        system.contains("Check workspace before release"),
+        "{system}"
+    );
     assert!(system.contains("deep-skill") && !system.contains("ignored-skill"));
     assert!(!system.contains("nested-doc") && !system.contains("hidden-dir"));
     let (_, req) = capture(&cli, &sock, &["-p", "test", "--no-tools"], "").await;
