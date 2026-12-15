@@ -1,5 +1,8 @@
+mod custom;
 mod input;
 mod selector;
+
+pub use custom::add_provider;
 
 use std::{
     collections::BTreeSet,

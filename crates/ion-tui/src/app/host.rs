@@ -5,11 +5,34 @@ use ion_wire::{Effort, ModelId, ModelRef, ProviderId, Request, WireError};
 
 use crate::PickerRow;
 
-/// A single discovery snapshot. Context windows are keyed by the full route ID.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderInfo {
+    pub id: String,
+    pub access: ProviderAccess,
+    pub saved: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProviderAccess {
+    Subscription { status: String, usable: bool },
+    Key { env: String, present: bool },
+    NoKey,
+    Mixed,
+    Error(String),
+}
+
+#[derive(Default, Clone)]
+pub struct ModelFacts {
+    pub context: Option<u64>,
+    pub released: Option<String>,
+}
+
+/// Search includes offline identities; browsing and cycling only use rows.
 #[derive(Default)]
 pub struct ModelCatalog {
     pub rows: Vec<PickerRow<String>>,
-    pub windows: std::collections::BTreeMap<String, u64>,
+    pub offline: Vec<PickerRow<String>>,
+    pub facts: std::collections::BTreeMap<String, ModelFacts>,
 }
 
 impl From<Vec<PickerRow<String>>> for ModelCatalog {
@@ -211,7 +234,7 @@ impl ModelProvider for UnconfiguredProvider {
 
     fn stream(&self, _req: Request) -> StreamFuture<'_> {
         Box::pin(std::future::ready(Err(WireError::Auth(
-            "No model configured; run /login and /model".into(),
+            "No model configured; run /providers".into(),
         ))))
     }
 }
@@ -262,9 +285,6 @@ pub trait TuiHost {
         Ok(ModelCatalog::default())
     }
 
-    /// Append unconfigured catalog identities for search, not cycling.
-    fn extend_catalog(&self, _rows: &mut Vec<PickerRow<String>>) {}
-
     fn execution_summary(&self) -> Option<&str> {
         None
     }
@@ -297,8 +317,16 @@ pub trait TuiHost {
     }
 
     /// Refresh the snapshot returned by `models`. Dropped when the picker closes.
-    async fn discover_models(&self) -> Result<(), String> {
+    async fn discover_models(&self, _provider: Option<String>) -> Result<(), String> {
         Ok(())
+    }
+
+    fn providers(&self) -> Result<Vec<ProviderInfo>, String> {
+        Ok(Vec::new())
+    }
+
+    async fn add_provider(&self) -> Result<String, String> {
+        Err("Custom providers are unavailable".into())
     }
 
     fn login_providers(&self) -> Vec<PickerRow<String>> {

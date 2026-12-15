@@ -70,7 +70,6 @@ impl TuiApp {
         {
             return;
         }
-        let mut windows = Default::default();
         let rows = match command {
             "/thinking" => self
                 .session
@@ -84,13 +83,12 @@ impl TuiApp {
                 .collect(),
             "/model" => {
                 let catalog = self.model_routes(host).unwrap_or_default();
-                windows = catalog.windows;
                 models::catalog(
-                    host,
-                    catalog.rows,
+                    catalog,
                     self.current_model().as_ref(),
                     host.default_model().map(Item::Model).as_ref(),
                 )
+                .0
             }
             "/login" => Item::rows(host.login_providers(), Item::Login),
             "/logout" => Item::rows(host.logout_providers(), Item::Logout),
@@ -102,7 +100,6 @@ impl TuiApp {
             rows,
             ..Default::default()
         };
-        args.models.windows = windows;
         for row in &mut args.rows {
             if let Item::Login(id) | Item::Logout(id) = &row.id {
                 row.label.clone_from(id);

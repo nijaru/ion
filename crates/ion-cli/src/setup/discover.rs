@@ -91,7 +91,11 @@ impl Cache {
     }
 }
 
-pub(super) async fn refresh(home: &IonHome, cache: &Mutex<Cache>) -> Result<(), String> {
+pub(super) async fn refresh(
+    home: &IonHome,
+    cache: &Mutex<Cache>,
+    provider: Option<&str>,
+) -> Result<(), String> {
     let load = || {
         let home = home.clone();
         async move {
@@ -107,7 +111,10 @@ pub(super) async fn refresh(home: &IonHome, cache: &Mutex<Cache>) -> Result<(), 
             .map_err(|_| "Model cache unavailable".to_owned())
     };
     let cfg = load().await?;
-    let (generation, routes) = lock()?.begin(&cfg);
+    let (generation, mut routes) = lock()?.begin(&cfg);
+    if let Some(provider) = provider {
+        routes.retain(|r| r.provider.eq_ignore_ascii_case(provider));
+    }
     let home = home.clone();
     let client = Client::builder()
         .timeout(Duration::from_secs(2))

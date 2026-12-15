@@ -190,10 +190,23 @@ pub(super) async fn drive<W: Write>(
                     Err(TuiError::Io(err)) if tty::disconnected(&err) => return Ok(None),
                     result => result?,
                 },
+                Action::Providers(preferred) => app.providers(host, preferred),
+                Action::AddProvider => {
+                    suspend(app, tty, out).await?;
+                    let result = tokio::select! {
+                        result = host.add_provider() => result,
+                        res = signal.recv(false) => return Err(TuiError::Signal(res?)),
+                    };
+                    resume(app, tty, out)?;
+                    match result {
+                        Ok(id) => app.providers(host, Some(id)),
+                        Err(err) => app.status = Some(err),
+                    }
+                }
                 Action::ShowLogin => auth::menu(app, host, false),
                 Action::ShowLogout => auth::menu(app, host, true),
-                Action::Login(id) => {
-                    auth::login(session, app, tty, out, host, &id, signal).await?;
+                Action::Login { provider, browse } => {
+                    auth::login(session, app, tty, out, host, (&provider, browse), signal).await?;
                 }
                 Action::Logout(id) => {
                     auth::logout(session, host, app, &id).await?;

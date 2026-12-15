@@ -133,7 +133,7 @@ async fn shell_works_without_a_model_and_stop_joins_before_settling() {
     let db = cli.path().join("no-model.db");
     let mut tty = Pty::open(&mut cli.cmd(["--session", db.to_str().unwrap()]));
     tty.reply_cursor().await;
-    tty.until("Sign in to a provider").await;
+    tty.until("Providers").await;
     tty.send("\x1b[27u!!echo $$ > owner; printf '%s%s\\n' SHELL_ RUNNING; exec sleep 30\r")
         .await;
     tty.until("SHELL_RUNNING").await;

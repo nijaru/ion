@@ -25,8 +25,8 @@ impl Config {
             .chain(PROVIDERS.iter().flat_map(move |p| {
                 catalog_models(p.id)
                     .iter()
-                    .filter(move |(model, _)| self.route(p.id, model).is_none())
-                    .map(move |(model, _)| p.route(*model))
+                    .filter(move |model| self.route(p.id, model.id).is_none())
+                    .map(move |model| p.route(model.id))
             }))
     }
 

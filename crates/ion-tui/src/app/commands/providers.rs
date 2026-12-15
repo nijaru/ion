@@ -1,0 +1,189 @@
+use super::{Choice, Menu, MenuKind};
+use crate::{PickerRow, ProviderAccess, ProviderInfo, TuiApp, TuiHost};
+
+impl ProviderInfo {
+    fn configured(&self) -> bool {
+        match self.access {
+            ProviderAccess::Subscription { usable, .. } => usable,
+            ProviderAccess::Key { present, .. } => present || self.saved,
+            ProviderAccess::NoKey | ProviderAccess::Mixed => true,
+            ProviderAccess::Error(_) => false,
+        }
+    }
+
+    fn status(&self) -> &str {
+        match &self.access {
+            ProviderAccess::Subscription { status, .. } | ProviderAccess::Error(status) => status,
+            ProviderAccess::Key { present: true, .. } if self.saved => "Environment + saved",
+            ProviderAccess::Key { present: true, .. } => "Environment",
+            ProviderAccess::Key { .. } if self.saved => "Saved",
+            ProviderAccess::Key { .. } => "Not set",
+            ProviderAccess::NoKey => "No key",
+            ProviderAccess::Mixed => "Varies by model",
+        }
+    }
+
+    fn method(&self) -> &str {
+        match self.access {
+            ProviderAccess::Subscription { .. } => "OAuth",
+            ProviderAccess::Key { .. } => "API key",
+            ProviderAccess::NoKey | ProviderAccess::Mixed => "Custom",
+            ProviderAccess::Error(_) => "Error",
+        }
+    }
+}
+
+fn row(id: Choice, label: impl Into<String>) -> PickerRow<Choice> {
+    PickerRow {
+        id,
+        label: label.into(),
+        available: true,
+    }
+}
+
+impl Menu {
+    pub(in crate::app) fn paint_providers(
+        &mut self,
+        frame: &mut crate::Frame,
+        list: std::ops::Range<u16>,
+    ) {
+        use crate::{
+            display::{clip, clip_middle, content_width, margin},
+            view::style::{BRAND, DIM, SELECT},
+        };
+        let w = frame.size().0;
+        let x = margin(w);
+        let room = content_width(w).saturating_sub(4);
+        let name = self
+            .all_rows
+            .iter()
+            .filter_map(|r| match &r.id {
+                Choice::Provider(p) => Some(p.id.len().min(24) as u16),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0)
+            .min((room / 2).max(10));
+        let empty = self.empty_text();
+        self.picker.paint_with(
+            frame,
+            x,
+            list,
+            Some(empty),
+            |frame, area, rows, selected| {
+                for (i, (y, r)) in area.zip(rows).enumerate() {
+                    let style = if Some(i) == selected {
+                        frame.put_str(x, y, "›", BRAND);
+                        SELECT
+                    } else {
+                        crate::Style::default()
+                    };
+                    if self.active.as_ref() == Some(&r.id) {
+                        frame.put_str(x + 2, y, "✓", BRAND);
+                    }
+                    let Choice::Provider(p) = &r.id else {
+                        frame.put_str(x + 4, y, &clip(&r.label, room), style);
+                        continue;
+                    };
+                    frame.put_str(x + 4, y, &clip_middle(&p.id, name.min(room)), style);
+                    let mut col = name + 2;
+                    if room.saturating_sub(col) >= 24 {
+                        frame.put_str(x + 4 + col, y, p.method(), DIM);
+                        col += 9;
+                    }
+                    if room > col {
+                        frame.put_str(x + 4 + col, y, &clip(p.status(), room - col), DIM);
+                    }
+                }
+            },
+        );
+    }
+
+    pub(super) fn provider_id(&self) -> Option<String> {
+        match &self.picker.selected()?.id {
+            Choice::Model(id) => id.split_once('/').map(|(p, _)| p.to_owned()),
+            Choice::Browse(id) | Choice::Connect(id) | Choice::Logout(id) => Some(id.clone()),
+            _ => None,
+        }
+    }
+}
+
+impl TuiApp {
+    pub(in crate::app) fn providers(&mut self, host: &impl TuiHost, preferred: Option<String>) {
+        let mut providers = match host.providers() {
+            Ok(rows) if rows.is_empty() => {
+                self.actions.push_back(super::Action::ShowLogin);
+                return;
+            }
+            Ok(rows) => rows,
+            Err(err) => {
+                self.status = Some(err);
+                return;
+            }
+        };
+        let current = self
+            .session
+            .settings
+            .as_ref()
+            .map(|s| s.model.provider.0.as_str());
+        providers.sort_by(|a, b| (!a.configured(), &a.id).cmp(&(!b.configured(), &b.id)));
+        let mut active = None;
+        let mut selected = None;
+        let mut rows = Vec::new();
+        for p in providers {
+            let label = format!("{} {} {}", p.id, p.method(), p.status());
+            if current == Some(&p.id) {
+                active = Some(Choice::Provider(p.clone()));
+            }
+            if preferred.as_ref() == Some(&p.id) {
+                selected = Some(Choice::Provider(p.clone()));
+            }
+            rows.push(row(Choice::Provider(p), label));
+        }
+        rows.push(row(Choice::AddProvider, "+ Add custom provider"));
+        self.status = None;
+        self.open_menu(MenuKind::Providers, rows, active);
+        if selected.is_some()
+            && let Some(menu) = &mut self.menu
+        {
+            menu.filter(selected);
+        }
+    }
+
+    pub(super) fn manage_provider(&mut self, p: ProviderInfo) {
+        let oauth = matches!(p.access, ProviderAccess::Subscription { .. });
+        let connect = match (oauth, p.saved) {
+            (true, true) => "Sign in again",
+            (true, false) => "Sign in with browser",
+            (false, true) => "Replace saved API key",
+            (false, false) => "Save API key",
+        };
+        let mut rows = vec![
+            row(Choice::Browse(p.id.clone()), "Browse and refresh models"),
+            row(Choice::Connect(p.id.clone()), connect),
+        ];
+        if !p.configured() {
+            rows.swap(0, 1);
+        }
+        if p.saved {
+            rows.push(row(
+                Choice::Logout(p.id.clone()),
+                if oauth {
+                    "Sign out"
+                } else {
+                    "Remove saved API key"
+                },
+            ));
+        }
+        self.open_menu(MenuKind::Manage, rows, None);
+        let Some(menu) = &mut self.menu else { return };
+        menu.detail = Some(match &p.access {
+            ProviderAccess::Key { env, present: true } => format!("{env} overrides saved keys"),
+            ProviderAccess::Key { env, .. } if !env.is_empty() => {
+                format!("{env} unset · {}", p.status())
+            }
+            ProviderAccess::NoKey => "No key configured · Save one if required".into(),
+            _ => p.status().to_owned(),
+        });
+    }
+}

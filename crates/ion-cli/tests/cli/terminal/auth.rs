@@ -67,11 +67,8 @@ async fn tui_logout_disables_the_live_route_without_credentials() {
     tty.until("no model").await;
     assert!(store.api_key("local").unwrap().is_none());
     tty.send("hello\r").await;
-    // ShadowDiff can reuse shared cells like column 11's 'o' from the prior status line.
-    let frame = tty.take_until("run /login and /model").await;
-    if !String::from_utf8_lossy(&frame).contains("hello") {
-        tty.until("hello").await;
-    }
+    tty.until_visible("run /providers").await;
+    assert!(tty.parser.screen().contents().contains("hello"));
     let path = fs::read_dir(cli.home().join("sessions"))
         .unwrap()
         .map(|r| r.unwrap().path())
@@ -112,7 +109,7 @@ async fn logout_disables_the_route_even_if_config_broke_after_launch() {
     tty.until("Removed stored API key for local").await;
     assert!(store.api_key("local").unwrap().is_none());
     tty.send("hello\r").await;
-    tty.until("run /login and /model").await;
+    tty.until_visible("run /providers").await;
     fs::write(path, config).unwrap();
     tty.send("\x03").await;
     login_key(&mut tty, "local").await;
@@ -166,11 +163,49 @@ async fn tui_login_refuses_plain_http_lan_without_prompting_for_a_key() {
 }
 
 #[tokio::test]
-async fn first_run_opens_login_and_selects_the_default_after_sign_in() {
+async fn providers_add_a_route_then_switch_without_changing_the_draft_or_default() {
+    let cli = Cli::new();
+    let first = route("first", "127.0.0.1:1");
+    let home = save(&cli, vec![first.clone()]);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    tty.send("pending draft\x0c").await;
+    tty.until_visible("Ctrl+L providers").await;
+    tty.send("\x0c").await;
+    tty.until_visible("+ Add custom provider").await;
+    tty.send("add custom\r").await;
+    tty.until("Provider name: ").await;
+    tty.send("lab\rhttp://127.0.0.1:1/v1\rresponses\r\rsecond\r64000\r")
+        .await;
+    tty.until("Save provider lab?").await;
+    tty.send("y\r").await;
+    tty.reply_cursor().await;
+    tty.until_visible("›   lab").await;
+    tty.send("\r").await;
+    tty.until_visible("Browse and refresh models").await;
+    tty.send("\r").await;
+    tty.until_frame("only lab is shown", |s| {
+        s.contains("64k context")
+            && model_row(s, "second", "lab")
+            && !model_row(s, "first", "local")
+    })
+    .await;
+    tty.send("\r").await;
+    tty.until_frame("draft on new provider", |s| {
+        s.contains("Model: lab/second") && s.contains("pending draft")
+    })
+    .await;
+    assert_eq!(active(&home), first);
+    tty.send("\x15/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
+async fn first_run_opens_providers_and_direct_login_selects_the_default() {
     let cli = Cli::new();
     let mut tty = Pty::open(&mut cli.cmd(["--read-only"]));
     tty.reply_cursor().await;
-    tty.until("Sign in to a provider").await;
+    tty.until("Providers").await;
     tty.until(FRAME_END).await;
     tty.send("\x1b").await;
     tty.until("no model").await;
@@ -182,8 +217,7 @@ async fn first_run_opens_login_and_selects_the_default_after_sign_in() {
     tty.send("\x1b").await;
     tty.until("no model").await;
     tty.send("hello\r").await;
-    tty.until("No model configured; run /login and /model")
-        .await;
+    tty.until("No model configured; run /providers").await;
     assert!(!cli.home().join("config.json").exists());
 
     tty.send("\x15/login\r").await;
@@ -208,13 +242,13 @@ async fn first_run_opens_login_and_selects_the_default_after_sign_in() {
         Some(KEY),
     )
     .await;
-    tty.until("200k").await;
+    tty.until("1.0M").await;
     let home = IonHome::new(cli.home());
     let cfg = home.load().unwrap();
     let active = cfg.active.unwrap();
     assert_eq!(active.provider, "anthropic");
     assert_eq!(active.model, "claude-opus-4-8");
-    assert_eq!(active.effective_context_window(), Some(200_000));
+    assert_eq!(active.effective_context_window(), Some(1_000_000));
     assert!(
         home.sessions().read_dir().unwrap().any(|e| e
             .unwrap()
@@ -244,7 +278,7 @@ async fn first_run_uses_environment_credentials_and_only_lists_ready_catalogs() 
     assert!(!String::from_utf8_lossy(&initial).contains("Sign in to a provider"));
     tty.until(FRAME_END).await;
     tty.send("/model\r").await;
-    tty.until_visible("Model (1/3)").await;
+    tty.until_visible("Model (1/7)").await;
     let rows = tty.parser.screen().contents();
     for name in ["opus-4-8", "sonnet-4-6", "haiku-4-5"] {
         assert!(
@@ -256,7 +290,7 @@ async fn first_run_uses_environment_credentials_and_only_lists_ready_catalogs() 
         assert!(!rows.contains(provider), "{rows:?}");
     }
     tty.send("\x1b").await;
-    tty.until("200k").await;
+    tty.until_visible("1.0M").await;
     tty.send("\x04").await;
     tty.done().await;
     assert!(!cli.home().join("config.json").exists());
@@ -281,7 +315,7 @@ async fn first_run_never_retries_a_saved_default_with_catalog_credentials() {
             .env("ANTHROPIC_API_KEY", KEY),
     );
     tty.reply_cursor().await;
-    tty.until("Sign in to a provider").await;
+    tty.until("Providers").await;
     tty.until(FRAME_END).await;
     tty.send("\x1b[27u\x04").await;
     tty.done().await;
@@ -316,10 +350,11 @@ async fn explicit_model_login_preserves_the_literal_draft_and_global_default() {
     tty.until("Active route fixture/second unavailable").await;
     tty.until(FRAME_END).await;
     tty.send("\x0c").await;
-    tty.until("Ctrl+L sign in").await;
+    tty.until("Ctrl+L providers").await;
     tty.send("\x0c").await;
-    tty.until("Sign in to a provider").await;
-    tty.until("fixture").await;
+    tty.until_visible("Providers").await;
+    tty.send("\r").await;
+    tty.until("Save API key").await;
     tty.until(FRAME_END).await;
     tty.send("\r").await;
     tty.until("API key for fixture (input hidden): ").await;

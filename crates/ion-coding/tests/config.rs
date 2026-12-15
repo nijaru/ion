@@ -41,63 +41,20 @@ fn cache_retention_defaults_to_short_and_round_trips() {
 
 #[test]
 fn curated_catalogs_define_defaults_and_context_windows() {
-    let catalogs: [(&str, &[(&str, u64)]); 4] = [
-        (
-            "openai-codex",
-            &[
-                ("gpt-6.2-sol", 500_000),
-                ("gpt-6.2-astra", 272_000),
-                ("gpt-6.3-astra", 272_000),
-                ("gpt-6.1-sol", 500_000),
-                ("gpt-6.1-terra", 500_000),
-                ("gpt-6-sol", 272_000),
-                ("gpt-6-astra", 272_000),
-                ("gpt-6-luna", 272_000),
-                ("gpt-5.6-sol", 272_000),
-                ("gpt-5.6-luna", 272_000),
-                ("gpt-5.6-terra", 272_000),
-            ],
-        ),
-        (
-            "anthropic",
-            &[
-                ("claude-opus-4-8", 200_000),
-                ("claude-sonnet-4-6", 200_000),
-                ("claude-haiku-4-5", 200_000),
-            ],
-        ),
-        (
-            "openai",
-            &[
-                ("gpt-5.5", 400_000),
-                ("gpt-5.4", 400_000),
-                ("gpt-5-mini", 400_000),
-                ("o3", 200_000),
-                ("o4-mini", 200_000),
-                ("gpt-6.3-astra", 272_000),
-            ],
-        ),
-        (
-            "google",
-            &[
-                ("gemini-3.1-pro-preview", 1_048_576),
-                ("gemini-3-flash-preview", 1_048_576),
-                ("gemini-2.5-pro", 1_048_576),
-                ("gemini-2.5-flash", 1_048_576),
-                ("gemini-4-argon", 1_048_576),
-                ("gemini-4-carbon", 1_048_576),
-                ("gemini-4-hydrogen", 1_048_576),
-                ("gemini-4-neon", 1_048_576),
-            ],
-        ),
-    ];
-    for (id, models) in catalogs {
-        assert_eq!(catalog_models(id), models);
-        assert_eq!(default_model(id), Some(models[0].0));
-        let p = Provider::find(id).unwrap();
-        for &(id, win) in models {
-            assert_eq!(p.route(id).effective_context_window(), Some(win));
-        }
+    for (provider, default, window) in [
+        ("openai-codex", "gpt-6.2-sol", 500_000),
+        ("anthropic", "claude-opus-4-8", 1_000_000),
+        ("openai", "gpt-5.5", 400_000),
+        ("google", "gemini-3.1-pro-preview", 1_048_576),
+    ] {
+        assert_eq!(default_model(provider), Some(default));
+        assert_eq!(
+            Provider::find(provider)
+                .unwrap()
+                .route(default)
+                .effective_context_window(),
+            Some(window)
+        );
     }
     assert!(catalog_models("local").is_empty());
     assert_eq!(default_model("local"), None);
@@ -109,10 +66,10 @@ fn deepseek_and_openrouter_routes_carry_curated_wire_and_metadata() {
 
     for provider in &ion_coding::config::PROVIDERS {
         let models = catalog_models(provider.id);
-        assert_eq!(default_model(provider.id), Some(models[0].0));
-        for &(id, window) in models {
-            let route = provider.route(id);
-            assert_eq!(route.effective_context_window(), Some(window));
+        assert_eq!(default_model(provider.id), Some(models[0].id));
+        for model in models {
+            let route = provider.route(model.id);
+            assert_eq!(route.effective_context_window(), Some(model.context_window));
             assert!(route.supports_effort(Effort::Off) || !route.supported_efforts().is_empty());
         }
     }

@@ -22,7 +22,7 @@ mod credential;
 mod metadata;
 mod routes;
 pub use credential::Credential;
-pub use metadata::{CODEX_MODELS, catalog_models, default_model};
+pub use metadata::{CatalogModel, catalog_models, default_model};
 
 const CONFIG_LIMIT: u64 = 1024 * 1024;
 
@@ -275,6 +275,11 @@ impl Route {
         self.api_key_env
             .as_deref()
             .or_else(|| Provider::find(&self.provider).and_then(|p| p.api_key_env))
+    }
+
+    /// Check a route without resolving or requiring credentials.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        self.endpoint().map(drop)
     }
 
     fn endpoint(&self) -> Result<Endpoint, ConfigError> {

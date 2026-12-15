@@ -25,6 +25,7 @@ use crate::{
 use super::{Setup, ToolScope, build_provider, discover, reopen::route_id};
 
 mod models;
+mod providers;
 mod routes;
 mod sessions;
 mod tools;
@@ -119,10 +120,6 @@ impl TuiHost for Host<'_> {
         self.model_rows()
     }
 
-    fn extend_catalog(&self, rows: &mut Vec<PickerRow<String>>) {
-        models::extend_catalog(rows);
-    }
-
     fn execution_summary(&self) -> Option<&str> {
         Some("unsandboxed host (tool restrictions and worktrees are not sandboxes)")
     }
@@ -164,8 +161,18 @@ impl TuiHost for Host<'_> {
             .map_err(|err| err.to_string())
     }
 
-    async fn discover_models(&self) -> std::result::Result<(), String> {
-        discover::refresh(&self.setup.home, &self.discovered).await
+    async fn discover_models(&self, provider: Option<String>) -> std::result::Result<(), String> {
+        discover::refresh(&self.setup.home, &self.discovered, provider.as_deref()).await
+    }
+
+    fn providers(&self) -> Result<Vec<ion_tui::ProviderInfo>, String> {
+        providers::list(&self.setup.home)
+    }
+
+    async fn add_provider(&self) -> Result<String, String> {
+        crate::auth::add_provider(&self.setup.home)
+            .await
+            .map_err(|err| err.to_string())
     }
 
     fn login_providers(&self) -> Vec<PickerRow<String>> {

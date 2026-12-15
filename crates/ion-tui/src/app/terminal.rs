@@ -135,7 +135,7 @@ pub async fn run_terminal_with_host(
     if start.pick_session {
         app.start_sessions();
     } else if start.pick_login {
-        auth::menu(&mut app, host, false);
+        app.providers(host, None);
     }
     loop {
         let result = local::drive(

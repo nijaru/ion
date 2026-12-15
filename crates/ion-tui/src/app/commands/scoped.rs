@@ -40,7 +40,7 @@ impl TuiApp {
         self.open_menu(MenuKind::Scoped, draft.rows(), None);
         if let Some(menu) = &mut self.menu {
             menu.scope = Some(draft);
-            menu.models.windows = catalog.windows;
+            menu.models.facts = catalog.facts;
         }
         Ok(())
     }

@@ -23,8 +23,15 @@ impl<'a> Jobs<'a> {
             self.models = request.and_then(|id| {
                 app.load_models(id, host, None);
                 app.models_request().map(|id| {
-                    let refresh =
-                        tokio::time::timeout(Duration::from_secs(15), host.discover_models());
+                    let provider = app.menu.as_ref().and_then(|m| {
+                        crate::app::commands::models::resolve(&m.all_rows, &m.query)
+                            .provider
+                            .map(str::to_owned)
+                    });
+                    let refresh = tokio::time::timeout(
+                        Duration::from_secs(15),
+                        host.discover_models(provider),
+                    );
                     (id, boxed(refresh))
                 })
             });

@@ -31,9 +31,10 @@ mod tests;
 mod turns;
 mod usage;
 pub use host::{
-    ForkTarget, ModelCatalog, ModelMeta, ModelPricing, ModelRoute, ModelSwitch, Reload,
-    SessionRows, SessionSwitch, SessionTarget, SkillCommand, StatusOptions, TreeSource, TreeTarget,
-    TuiHost, UNCONFIGURED_PROVIDER, UiPrefs, unavailable_route,
+    ForkTarget, ModelCatalog, ModelFacts, ModelMeta, ModelPricing, ModelRoute, ModelSwitch,
+    ProviderAccess, ProviderInfo, Reload, SessionRows, SessionSwitch, SessionTarget, SkillCommand,
+    StatusOptions, TreeSource, TreeTarget, TuiHost, UNCONFIGURED_PROVIDER, UiPrefs,
+    unavailable_route,
 };
 #[cfg(windows)]
 pub use terminal::{ConsoleInput, ConsoleOutput};
@@ -83,9 +84,14 @@ pub enum Action {
         effort: Option<Effort>,
         save: bool,
     },
+    Providers(Option<String>),
+    AddProvider,
     ShowLogin,
     ShowLogout,
-    Login(String),
+    Login {
+        provider: String,
+        browse: bool,
+    },
     Logout(String),
     EditDraft,
     #[cfg(unix)]

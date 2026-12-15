@@ -654,9 +654,9 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         }
     );
     assert_eq!(host.model_meta(&setup.model).context_window, Some(262_144));
-    let rows = host.models().unwrap().rows;
-    let mut candidates = rows.clone();
-    host.extend_catalog(&mut candidates);
+    let catalog = host.models().unwrap();
+    let rows = catalog.rows;
+    let candidates = catalog.offline;
     assert!(
         candidates
             .iter()

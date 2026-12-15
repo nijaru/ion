@@ -1,23 +1,32 @@
 use std::{collections::BTreeMap, ops::Range};
 
-use super::{
-    commands::{Choice, Menu, MenuKind},
-    usage::count,
-};
+use super::commands::{Choice, Menu, MenuKind};
 use crate::{
     Frame, PickerRow, Style,
     display::{clip_left, clip_middle, content_width, margin, width},
     view::style::{BRAND, DIM, SELECT},
 };
 
+pub(super) type Facts = BTreeMap<String, crate::ModelFacts>;
+
 #[derive(Default)]
 pub(super) struct Models {
-    pub windows: BTreeMap<String, u64>,
+    pub facts: Facts,
     name: u16,
     provider: u16,
 }
 
 impl Models {
+    pub fn detail(&self, id: &str) -> Option<String> {
+        let facts = self.facts.get(id)?;
+        let mut text = format!("{} context", super::usage::count(facts.context?));
+        if let Some(date) = &facts.released {
+            text.push_str(" · Released ");
+            text.push_str(date);
+        }
+        Some(text)
+    }
+
     // Measure the matching list, not a single page or the entire offline catalog.
     // Hidden providers shouldn't push columns apart, nor should scrolling move them.
     pub fn measure<'a>(&mut self, ids: impl Iterator<Item = &'a str>) {
@@ -47,11 +56,10 @@ impl Models {
         let gap = if room >= 42 { 3 } else { 1 };
         let provider_width = self.provider.min((room * 2 / 5).max(4));
         let name_room = room.saturating_sub(provider_width + gap);
-        let context = !self.windows.is_empty() && room >= 42 && name_room >= self.name.min(24) + 8;
         let name_width = self
             .name
             .clamp(12, (room * 2 / 5).clamp(28, 40))
-            .min(name_room.saturating_sub(if context { 8 } else { 0 }));
+            .min(name_room);
         let x = pad + prefix;
         let meta = x + name_width + gap;
         let style = if !row.available {
@@ -75,14 +83,7 @@ impl Models {
         };
         frame.put_str(x, y, &label, style);
         frame.put_str(meta, y, &clip_middle(provider, provider_width), DIM);
-        let mut end = meta + provider_width;
-        if context && (row.available || self.windows.contains_key(row.id)) {
-            end += 8;
-            if let Some(n) = self.windows.get(row.id) {
-                let text = count(*n);
-                frame.put_str(end.saturating_sub(text.len() as u16), y, &text, DIM);
-            }
-        }
+        let end = meta + provider_width;
         let room = w.saturating_sub(pad + end + 2);
         if !row.note.is_empty() && width(row.note, w) <= usize::from(room) {
             frame.put_str(end + 2, y, row.note, DIM);

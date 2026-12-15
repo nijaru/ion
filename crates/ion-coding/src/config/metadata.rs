@@ -4,89 +4,142 @@ use crate::auth::CODEX_PROVIDER_ID;
 
 use super::{Pricing, Provider, Route};
 
-pub const CODEX_MODELS: &[(&str, u64)] = &[
-    ("gpt-6.2-sol", 500_000),
-    ("gpt-6.2-astra", 272_000),
-    ("gpt-6.3-astra", 272_000),
-    ("gpt-6.1-sol", 500_000),
-    ("gpt-6.1-terra", 500_000),
-    ("gpt-6-sol", 272_000),
-    ("gpt-6-astra", 272_000),
-    ("gpt-6-luna", 272_000),
-    ("gpt-5.6-sol", 272_000),
-    ("gpt-5.6-luna", 272_000),
-    ("gpt-5.6-terra", 272_000),
+// Reviewed models.dev v2 metadata, not a list of account entitlements.
+// The first entry for each provider is its default, independent of release order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CatalogModel {
+    pub id: &'static str,
+    pub context_window: u64,
+    pub release_date: Option<&'static str>,
+}
+
+const fn model(
+    id: &'static str,
+    context_window: u64,
+    release_date: Option<&'static str>,
+) -> CatalogModel {
+    CatalogModel {
+        id,
+        context_window,
+        release_date,
+    }
+}
+
+const CODEX: &[CatalogModel] = &[
+    model("gpt-6.2-sol", 500_000, Some("2026-11-17")),
+    model("gpt-6.2-astra", 272_000, Some("2026-11-17")),
+    model("gpt-6.3-astra", 272_000, Some("2026-12-11")),
+    model("gpt-6.1-sol", 500_000, Some("2026-09-29")),
+    model("gpt-6.1-terra", 500_000, Some("2026-10-26")),
+    model("gpt-6-sol", 272_000, Some("2026-09-22")),
+    model("gpt-6-astra", 272_000, Some("2026-09-04")),
+    model("gpt-6-luna", 272_000, Some("2026-09-22")),
+    model("gpt-5.6-sol", 272_000, Some("2026-07-09")),
+    model("gpt-5.6-luna", 272_000, Some("2026-07-09")),
+    model("gpt-5.6-terra", 272_000, Some("2026-07-09")),
 ];
 
-const ANTHROPIC_MODELS: &[(&str, u64)] = &[
-    ("claude-opus-4-8", 200_000),
-    ("claude-sonnet-4-6", 200_000),
-    ("claude-haiku-4-5", 200_000),
+const ANTHROPIC: &[CatalogModel] = &[
+    model("claude-opus-4-8", 1_000_000, Some("2026-05-28")),
+    model("claude-sonnet-4-6", 1_000_000, Some("2026-02-17")),
+    model("claude-haiku-4-5", 200_000, Some("2025-10-15")),
+    model("claude-fable-5-2", 1_000_000, Some("2026-11-09")),
+    model("claude-opus-5-5", 1_000_000, Some("2026-09-22")),
+    model("claude-sonnet-5-5", 1_000_000, Some("2026-09-28")),
+    model("claude-haiku-5-5", 1_000_000, Some("2026-10-07")),
 ];
 
-const OPENAI_MODELS: &[(&str, u64)] = &[
-    ("gpt-5.5", 400_000),
-    ("gpt-5.4", 400_000),
-    ("gpt-5-mini", 400_000),
-    ("o3", 200_000),
-    ("o4-mini", 200_000),
-    ("gpt-6.3-astra", 272_000),
+const OPENAI: &[CatalogModel] = &[
+    model("gpt-5.5", 400_000, Some("2026-04-23")),
+    model("gpt-5.4", 400_000, Some("2026-03-05")),
+    model("gpt-5-mini", 400_000, None),
+    model("o3", 200_000, None),
+    model("o4-mini", 200_000, None),
+    model("gpt-6.3-astra", 272_000, Some("2026-12-11")),
+    model("gpt-6.2-sol", 272_000, Some("2026-11-17")),
+    model("gpt-6.2-astra", 272_000, Some("2026-11-17")),
+    model("gpt-6.1-sol", 272_000, Some("2026-09-29")),
+    model("gpt-6.1-terra", 272_000, Some("2026-10-26")),
+    model("gpt-6-sol", 272_000, Some("2026-09-22")),
+    model("gpt-6-astra", 272_000, Some("2026-09-04")),
+    model("gpt-6-luna", 272_000, Some("2026-09-22")),
+    model("gpt-5.6-sol", 272_000, Some("2026-07-09")),
+    model("gpt-5.6-terra", 272_000, Some("2026-07-09")),
+    model("gpt-5.6-luna", 272_000, Some("2026-07-09")),
 ];
 
-const GOOGLE_MODELS: &[(&str, u64)] = &[
-    ("gemini-3.1-pro-preview", 1_048_576),
-    ("gemini-3-flash-preview", 1_048_576),
-    ("gemini-2.5-pro", 1_048_576),
-    ("gemini-2.5-flash", 1_048_576),
-    ("gemini-4-argon", 1_048_576),
-    ("gemini-4-carbon", 1_048_576),
-    ("gemini-4-hydrogen", 1_048_576),
-    ("gemini-4-neon", 1_048_576),
+const GOOGLE: &[CatalogModel] = &[
+    model("gemini-3.1-pro-preview", 1_048_576, Some("2026-02-19")),
+    model("gemini-3-flash-preview", 1_048_576, Some("2025-12-17")),
+    model("gemini-2.5-pro", 1_048_576, Some("2025-06-17")),
+    model("gemini-2.5-flash", 1_048_576, Some("2025-06-17")),
+    model("gemini-4-argon", 1_048_576, Some("2026-10-13")),
+    model("gemini-4-carbon", 1_048_576, Some("2026-11-10")),
+    model("gemini-4-hydrogen", 1_048_576, Some("2026-11-12")),
+    model("gemini-4-neon", 1_048_576, Some("2026-11-18")),
+    model("gemini-3.8-flash", 1_048_576, Some("2026-09-02")),
 ];
 
-const DEEPSEEK_MODELS: &[(&str, u64)] = &[
-    ("deepseek-flash", 1_000_000),
-    ("deepseek-v4-pro", 1_000_000),
+const DEEPSEEK: &[CatalogModel] = &[
+    model("deepseek-flash", 1_000_000, Some("2026-12-14")),
+    model("deepseek-v4-pro", 1_000_000, Some("2026-08-13")),
 ];
 
-// Curated OpenRouter chat routes use its Chat Completions API. Anthropic-wire
-// aliases and `:batch` variants are intentionally excluded from this catalog.
-const OPENROUTER_MODELS: &[(&str, u64)] = &[
-    ("moonshotai/kimi-k2.7-code", 262_144),
-    ("deepseek/deepseek-v4.1-flash", 1_048_576),
-    ("deepseek/deepseek-v4-pro", 1_048_576),
-    ("deepseek/deepseek-v4-flash", 1_048_576),
-    ("deepseek/deepseek-chat", 163_840),
-    ("openai/gpt-5.4", 1_050_000),
-    ("openai/gpt-5.5", 1_050_000),
-    ("openai/gpt-5.5-pro", 1_050_000),
-    ("openai/gpt-5.6-terra", 1_050_000),
-    ("openai/gpt-6.2-sol", 1_050_000),
-    ("google/gemini-4-neon", 1_048_576),
-    ("google/gemini-3.8-flash", 1_048_576),
-    ("z-ai/glm-5.3", 1_048_576),
-    ("z-ai/glm-4.5v", 65_536),
-    ("xiaomi/mimo-v2.6-pro", 1_048_576),
-    ("meta/muse-spark-1.3", 1_048_576),
-    ("mistralai/mistral-small-3.2-24b-instruct", 128_000),
+const OPENROUTER: &[CatalogModel] = &[
+    model("moonshotai/kimi-k2.7-code", 262_144, Some("2026-06-12")),
+    model(
+        "deepseek/deepseek-v4.1-flash",
+        1_048_576,
+        Some("2026-09-10"),
+    ),
+    model("deepseek/deepseek-v4-pro", 1_048_576, Some("2026-04-24")),
+    model("deepseek/deepseek-v4-flash", 1_048_576, Some("2026-04-24")),
+    model("deepseek/deepseek-chat", 163_840, Some("2025-12-01")),
+    model("openai/gpt-5.4", 1_050_000, Some("2026-03-05")),
+    model("openai/gpt-5.5", 1_050_000, Some("2026-04-23")),
+    model("openai/gpt-5.5-pro", 1_050_000, Some("2026-04-23")),
+    model("openai/gpt-5.6-terra", 1_050_000, Some("2026-07-09")),
+    model("openai/gpt-6.2-sol", 1_050_000, Some("2026-11-17")),
+    model("google/gemini-4-neon", 1_048_576, Some("2026-11-18")),
+    model("google/gemini-3.8-flash", 1_048_576, Some("2026-09-02")),
+    model("z-ai/glm-5.3", 1_048_576, Some("2026-08-14")),
+    model("z-ai/glm-4.5v", 65_536, Some("2025-08-11")),
+    model("xiaomi/mimo-v2.6-pro", 1_048_576, Some("2026-09-22")),
+    model("meta/muse-spark-1.3", 1_048_576, Some("2026-09-02")),
+    model(
+        "mistralai/mistral-small-3.2-24b-instruct",
+        131_072,
+        Some("2025-06-20"),
+    ),
 ];
 
-pub fn catalog_models(provider: &str) -> &'static [(&'static str, u64)] {
+const XIAOMI: &[CatalogModel] = &[
+    model("mimo-v2.6-pro", 1_048_576, Some("2026-09-22")),
+    model("mimo-v2.6-pro-ultraspeed", 1_048_576, Some("2026-09-22")),
+    model("mimo-v2.6-flash", 1_048_576, Some("2026-09-22")),
+];
+
+const META: &[CatalogModel] = &[
+    model("muse-ember-1.1", 1_048_576, Some("2026-12-08")),
+    model("muse-spark-1.3", 1_048_576, Some("2026-09-02")),
+];
+
+pub fn catalog_models(provider: &str) -> &'static [CatalogModel] {
     match provider {
-        CODEX_PROVIDER_ID => CODEX_MODELS,
-        "anthropic" => ANTHROPIC_MODELS,
-        "openai" => OPENAI_MODELS,
-        "google" => GOOGLE_MODELS,
-        "deepseek" => DEEPSEEK_MODELS,
-        "openrouter" => OPENROUTER_MODELS,
-        "xiaomi" => &[("mimo-v2.6-pro", 1_048_576), ("mimo-v2.6-flash", 1_048_576)],
-        "meta" => &[("muse-ember-1.1", 1_048_576), ("muse-spark-1.3", 1_048_576)],
+        CODEX_PROVIDER_ID => CODEX,
+        "anthropic" => ANTHROPIC,
+        "openai" => OPENAI,
+        "google" => GOOGLE,
+        "deepseek" => DEEPSEEK,
+        "openrouter" => OPENROUTER,
+        "xiaomi" => XIAOMI,
+        "meta" => META,
         _ => &[],
     }
 }
 
 pub fn default_model(provider: &str) -> Option<&'static str> {
-    catalog_models(provider).first().map(|&(id, _)| id)
+    catalog_models(provider).first().map(|m| m.id)
 }
 
 impl Route {
@@ -98,6 +151,9 @@ impl Route {
             return ion_wire::codec::anthropic::supported_efforts(&self.model);
         }
         if self.wire == WireFormat::Gemini {
+            if self.cloud_model() == Some(("google", "gemini-3.8-flash")) {
+                return &Effort::ALL[1..4];
+            }
             return ion_wire::codec::gemini::supported_efforts(&self.model);
         }
         if self.wire == WireFormat::ChatCompletions
@@ -107,6 +163,7 @@ impl Route {
         }
         match self.cloud_model() {
             Some(("openai", m)) if family(m, "gpt-5.5-pro") => &Effort::ALL[2..],
+            Some(("openai", m)) if family(m, "gpt-5.6") => &Effort::ALL[1..],
             Some(("openai", m))
                 if family(m, "gpt-5.4") || family(m, "gpt-5.5") || m.starts_with("gpt-6") =>
             {
@@ -129,7 +186,13 @@ impl Route {
                     !ion_wire::codec::responses::requires_reasoning(&self.model)
                 }
                 WireFormat::ChatCompletions => self.chat_completions_off_supported(),
-                WireFormat::Anthropic => true,
+                WireFormat::Anthropic => !matches!(
+                    self.cloud_model(),
+                    Some((
+                        "anthropic",
+                        "claude-fable-5-2" | "claude-opus-5-5" | "claude-sonnet-5-5"
+                    ))
+                ),
             };
         }
         self.supported_efforts().contains(&level)
@@ -143,7 +206,9 @@ impl Route {
         let (provider, model) = self.cloud_model()?;
         match (provider, model) {
             ("deepseek", "deepseek-flash") => Some(&[Effort::Low, Effort::High]),
-            ("xiaomi", "mimo-v2.6-pro" | "mimo-v2.6-flash") => Some(&[Effort::High]),
+            ("xiaomi", "mimo-v2.6-pro" | "mimo-v2.6-pro-ultraspeed" | "mimo-v2.6-flash") => {
+                Some(&[Effort::High])
+            }
             ("deepseek", "deepseek-v4-pro") => Some(&[Effort::High]),
             ("openrouter", "moonshotai/kimi-k2.7-code") => {
                 Some(&[Effort::Minimal, Effort::Low, Effort::Medium, Effort::High])
@@ -196,7 +261,7 @@ impl Route {
             let (p, m) = self.cloud_model()?;
             catalog_models(p)
                 .iter()
-                .find_map(|&(id, n)| (id == m).then_some(n))
+                .find_map(|entry| (entry.id == m).then_some(entry.context_window))
                 .or_else(|| match p {
                     "anthropic" if m.starts_with("claude-") => Some(200_000),
                     "google" if family(m, "gemini-4") => None,
@@ -217,6 +282,10 @@ impl Route {
         self.pricing.or_else(|| {
             let (p, m) = self.cloud_model()?;
             let (input, output, cache_read, cache_write) = match p {
+                "anthropic" if m == "claude-fable-5-2" => (8.0, 40.0, 0.20, 10.0),
+                "anthropic" if m == "claude-opus-5-5" => (4.0, 20.0, 0.20, 5.0),
+                "anthropic" if m == "claude-sonnet-5-5" => (2.0, 10.0, 0.10, 2.50),
+                "anthropic" if m == "claude-haiku-5-5" => (0.10, 0.50, 0.01, 0.125),
                 "anthropic" if m.starts_with("claude-sonnet-4") => (3.0, 15.0, 0.30, 3.75),
                 "anthropic" if m.starts_with("claude-haiku-4") => (1.0, 5.0, 0.10, 1.25),
                 "anthropic" if m.starts_with("claude-opus-4-") => {
@@ -234,7 +303,18 @@ impl Route {
                 }
                 "google" if m == "gemini-4-hydrogen" => (1.5, 7.5, 0.075, 0.0),
                 "google" if m == "gemini-4-neon" => (3.0, 15.0, 0.15, 0.0),
+                "google" if m == "gemini-3.8-flash" => (0.75, 3.75, 0.075, 0.0),
                 "openai" if m == "gpt-6.3-astra" => (8.0, 40.0, 0.40, 10.0),
+                // Pinned Pi keeps newer OpenAI prices ahead of models.dev lag.
+                "openai" if matches!(m, "gpt-6.2-sol" | "gpt-6.1-sol") => (2.0, 10.0, 0.10, 2.50),
+                "openai" if m == "gpt-6.2-astra" => (8.0, 40.0, 0.40, 10.0),
+                "openai" if m == "gpt-6.1-terra" => (1.0, 5.0, 0.05, 1.25),
+                "openai" if m == "gpt-6-sol" => (2.0, 10.0, 0.20, 2.50),
+                "openai" if m == "gpt-6-astra" => (10.0, 50.0, 1.0, 12.50),
+                "openai" if m == "gpt-6-luna" => (0.10, 0.50, 0.01, 0.125),
+                "openai" if m == "gpt-5.6-sol" => (4.0, 20.0, 0.40, 5.0),
+                "openai" if m == "gpt-5.6-terra" => (2.0, 12.0, 0.20, 2.50),
+                "openai" if m == "gpt-5.6-luna" => (0.20, 1.20, 0.02, 0.25),
                 "google" if family(m, "gemini-2.5-flash-lite") => (0.10, 0.40, 0.01, 0.0),
                 "google" if family(m, "gemini-2.5-flash") => (0.30, 2.50, 0.03, 0.0),
                 "google" if family(m, "gemini-2.5-pro") => (1.25, 10.0, 0.125, 0.0),
@@ -254,6 +334,7 @@ impl Route {
                 "meta" if m == "muse-ember-1.1" => (0.07, 0.35, 0.002, 0.0),
                 "meta" if m == "muse-spark-1.3" => (1.25, 4.25, 0.15, 0.0),
                 "xiaomi" if m == "mimo-v2.6-pro" => (0.435, 0.87, 0.0036, 0.0),
+                "xiaomi" if m == "mimo-v2.6-pro-ultraspeed" => (4.35, 8.7, 0.036, 0.0),
                 "xiaomi" if m == "mimo-v2.6-flash" => (0.14, 0.28, 0.0028, 0.0),
                 "deepseek" if m == "deepseek-flash" => (0.30, 1.20, 0.006, 0.0),
                 "deepseek" if m == "deepseek-v4-pro" => (1.32, 3.96, 0.044, 0.0),

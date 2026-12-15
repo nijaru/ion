@@ -45,6 +45,7 @@ impl TuiApp {
         if let Some(Choice::Model(id)) = self.current_model()
             && !rows.iter().any(|r| r.id == id)
         {
+            catalog.offline.retain(|r| r.id != id);
             rows.push(PickerRow {
                 label: id.clone(),
                 id,
@@ -64,18 +65,22 @@ impl TuiApp {
         if self.models_request() != Some(token) {
             return;
         }
-        let rows = rows.and_then(|crate::ModelCatalog { rows, windows }| {
+        let rows = rows.and_then(|catalog| {
             let saved = host.saved_models()?;
             let patterns = self.cycling(host, &saved);
-            let scoped = (!patterns.is_empty())
-                .then(|| Choice::rows(host.cycle_order(rows.clone(), patterns), Choice::Model));
-            Ok((rows, scoped, windows))
+            let scoped = (!patterns.is_empty()).then(|| {
+                Choice::rows(
+                    host.cycle_order(catalog.rows.clone(), patterns),
+                    Choice::Model,
+                )
+            });
+            Ok((catalog, scoped))
         });
         let Some(menu) = self.menu.as_mut() else {
             return;
         };
         self.scheduler.immediate();
-        let (rows, scoped, windows) = match rows {
+        let (snapshot, scoped) = match rows {
             Ok(rows) => rows,
             Err(err) => {
                 self.menu = None;
@@ -86,11 +91,11 @@ impl TuiApp {
         };
         menu.loading = refresh.is_none();
         menu.warning = refresh.and_then(Result::err);
-        let browse_len = rows.len();
+        let browse_len = snapshot.rows.len();
         let default = host.default_model().map(Choice::Model);
-        let rows = catalog(host, rows, menu.active.as_ref(), default.as_ref());
+        let (rows, facts) = catalog(snapshot, menu.active.as_ref(), default.as_ref());
         menu.default_model = default;
-        menu.models.windows = windows;
+        menu.models.facts = facts;
         if rows != menu.all_rows || scoped != menu.scoped_rows || menu.browse_len != browse_len {
             menu.browse_len = browse_len;
             menu.scoped_rows = scoped;
@@ -110,13 +115,16 @@ impl TuiApp {
 }
 
 pub(in crate::app) fn catalog(
-    host: &impl crate::TuiHost,
-    mut rows: Vec<PickerRow<String>>,
+    crate::ModelCatalog {
+        mut rows,
+        offline,
+        facts,
+    }: crate::ModelCatalog,
     active: Option<&Choice>,
     default: Option<&Choice>,
-) -> Vec<PickerRow<Choice>> {
+) -> (Vec<PickerRow<Choice>>, super::super::model_list::Facts) {
     let browse = rows.len();
-    host.extend_catalog(&mut rows);
+    rows.extend(offline);
     fn model(choice: Option<&Choice>) -> Option<&String> {
         match choice {
             Some(Choice::Model(id)) => Some(id),
@@ -138,10 +146,10 @@ pub(in crate::app) fn catalog(
         group.sort_by(|a, b| {
             key(a)
                 .cmp(&key(b))
-                .then_with(|| crate::models::compare(&a.id, &b.id))
+                .then_with(|| crate::models::compare(&a.id, &b.id, &facts))
         });
     }
-    Choice::rows(rows, Choice::Model)
+    (Choice::rows(rows, Choice::Model), facts)
 }
 
 pub(in crate::app) fn resolve<'a>(

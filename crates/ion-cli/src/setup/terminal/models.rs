@@ -10,7 +10,8 @@ use super::Host;
 
 impl Host<'_> {
     pub(super) fn model_rows(&self) -> Result<ion_tui::ModelCatalog, String> {
-        let mut windows = BTreeMap::new();
+        let mut facts = BTreeMap::<String, ion_tui::ModelFacts>::new();
+        let mut offline = Vec::new();
         let mut seen = BTreeSet::new();
         let s = self.setup;
         let cfg = &s.home.load().map_err(|err| err.to_string())?;
@@ -25,7 +26,7 @@ impl Host<'_> {
                 match route {
                     Some(route) => {
                         if let Some(n) = route.context_window {
-                            windows.insert(route_key(route), n);
+                            facts.entry(route_key(route)).or_default().context = Some(n);
                         }
                         cached.push(route.clone());
                     }
@@ -45,7 +46,7 @@ impl Host<'_> {
             .filter(|(id, _)| seen.insert(id.clone()))
             .map(|(id, route)| {
                 if let Some(n) = route.effective_context_window() {
-                    windows.insert(id.clone(), n);
+                    facts.entry(id.clone()).or_default().context = Some(n);
                 }
                 PickerRow {
                     label: id.clone(),
@@ -72,38 +73,27 @@ impl Host<'_> {
                     .flatten()
                     .is_some_and(|c| c.ready())
             };
-            if !ready {
-                continue;
-            }
-            for (model, n) in catalog_models(p.id) {
-                let id = format!("{}/{model}", p.id);
-                if seen.insert(id.clone()) {
-                    windows.insert(id.clone(), *n);
-                    rows.push(PickerRow {
-                        label: id.clone(),
-                        id,
-                        available: ready,
-                    });
+            for entry in catalog_models(p.id) {
+                let id = format!("{}/{}", p.id, entry.id);
+                let info = facts.entry(id.clone()).or_default();
+                info.released = entry.release_date.map(str::to_owned);
+                if !seen.insert(id.clone()) {
+                    continue;
                 }
-            }
-        }
-        Ok(ion_tui::ModelCatalog { rows, windows })
-    }
-}
-
-pub(super) fn extend_catalog(rows: &mut Vec<PickerRow<String>>) {
-    let mut seen: BTreeSet<_> = rows.iter().map(|r| r.id.clone()).collect();
-    for p in &PROVIDERS {
-        for (model, _) in catalog_models(p.id) {
-            let id = format!("{}/{model}", p.id);
-            if seen.insert(id.clone()) {
-                rows.push(PickerRow {
+                info.context = Some(entry.context_window);
+                let target = if ready { &mut rows } else { &mut offline };
+                target.push(PickerRow {
                     label: id.clone(),
                     id,
-                    available: false,
+                    available: ready,
                 });
             }
         }
+        Ok(ion_tui::ModelCatalog {
+            rows,
+            offline,
+            facts,
+        })
     }
 }
 

@@ -640,12 +640,14 @@ async fn model_discovery_merges_in_place_and_persists_runtime_windows() {
     )
     .await
     .unwrap();
-    tty.until_frame("discovered context and preserved selection", |s| {
-        s.contains("(3/3)")
-            && s.lines()
-                .any(|line| line.contains("qwen") && line.contains("262k"))
+    tty.until_frame("refresh preserves the highlighted variant", |s| {
+        s.contains("(3/3)") && s.contains("›   qwen-variant") && !s.contains("262k")
     })
     .await;
+    tty.send("\x1b[H").await;
+    tty.until_visible("262k context").await;
+    tty.send("\x1b[F").await;
+    tty.until_visible("›   qwen-variant").await;
     tty.send("\r").await;
     tty.until("Model: local/qwen-variant").await;
     assert_eq!(active(&home).model, "qwen-base");
@@ -725,6 +727,11 @@ async fn model_search_explains_offline_routes_and_reflects_login() {
     tty.until_model_row("gpt-6.2-sol", "openai-codex").await;
     crate::auth::login_device(&cli).await;
     tty.send("\x1b[27u/model gpt-6.2-sol\r").await;
+    tty.until_frame("the API and subscription routes need disambiguation", |s| {
+        model_row(s, "gpt-6.2-sol", "openai-codex") && model_row(s, "gpt-6.2-sol", "openai")
+    })
+    .await;
+    tty.send("\x1b[27u/model openai-codex/gpt-6.2-sol\r").await;
     let home = IonHome::new(cli.home());
     tty.until("Model: openai-codex/gpt-6.2-sol").await;
     assert_eq!(active(&home).model, "initial");

@@ -4,7 +4,7 @@ use super::{Choice, Key, Menu, MenuKind, models};
 
 impl Menu {
     pub fn filterable(&self) -> bool {
-        self.kind != MenuKind::Thinking
+        !matches!(self.kind, MenuKind::Thinking | MenuKind::Manage)
     }
 
     pub fn placeholder(&self) -> &'static str {
@@ -20,6 +20,8 @@ impl Menu {
             MenuKind::Scoped => "Scoped models",
             MenuKind::Thinking => "Thinking",
             MenuKind::Settings => "Settings",
+            MenuKind::Providers => "Providers",
+            MenuKind::Manage => return self.provider_id().unwrap_or_default(),
             MenuKind::Login => "Sign in to a provider",
             MenuKind::Help => "Keyboard shortcuts",
             MenuKind::SessionInfo => "Session information",
@@ -64,14 +66,17 @@ impl Menu {
         title
     }
 
-    pub fn description(&self) -> Option<&'static str> {
+    pub fn description(&self) -> Option<&str> {
+        if let Some(detail) = &self.detail {
+            return Some(detail);
+        }
         let row = self.picker.selected()?;
         match row.id {
             Choice::Model(_) if !row.available && self.scoped_rows.is_some() => Some(
-                "Tab scope · Unavailable: check /login or route configuration · Ctrl+L sign in",
+                "Tab scope · Unavailable: check /login or route configuration · Ctrl+L providers",
             ),
             Choice::Model(_) if !row.available => {
-                Some("Unavailable: check /login or route configuration · Ctrl+L sign in")
+                Some("Unavailable: check /login or route configuration · Ctrl+L providers")
             }
             Choice::Setting(setting) => Some(setting.description()),
             _ => None,
@@ -92,7 +97,7 @@ impl Menu {
         } else if self.scoped_rows.is_some() && !self.show_all_models {
             "No scoped matches · Tab for all"
         } else if self.kind == MenuKind::Model && self.query.trim().is_empty() {
-            "No models configured · Try ion use"
+            "No models configured · Ctrl+L providers"
         } else if self.named_only && self.query.trim().is_empty() {
             "No named sessions · Ctrl+N to show all"
         } else if self.kind == MenuKind::Sessions && self.all_rows.is_empty() {
@@ -161,7 +166,7 @@ impl Menu {
                 .clone()
                 .filter(|id| self.all_rows.iter().any(|r| r.available && &r.id == id)),
             MenuKind::Model => None,
-            MenuKind::Sessions | MenuKind::Login | MenuKind::Logout
+            MenuKind::Providers | MenuKind::Sessions | MenuKind::Login | MenuKind::Logout
                 if !self.query.trim().is_empty() =>
             {
                 None

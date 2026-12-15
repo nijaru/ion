@@ -62,7 +62,11 @@ impl<'a> ModelQuery<'a> {
 
 // Catalogs don't consistently publish release dates. Keep families together
 // and compare digit runs without assuming they fit in a machine integer.
-pub(crate) fn compare(a: &str, b: &str) -> std::cmp::Ordering {
+pub(crate) fn compare(
+    a: &str,
+    b: &str,
+    facts: &std::collections::BTreeMap<String, crate::ModelFacts>,
+) -> std::cmp::Ordering {
     use std::cmp::Reverse;
     #[derive(Eq, Ord, PartialEq, PartialOrd)]
     enum Part<'a> {
@@ -94,7 +98,9 @@ pub(crate) fn compare(a: &str, b: &str) -> std::cmp::Ordering {
     }
     let (ap, am) = a.split_once('/').unwrap_or((a, ""));
     let (bp, bm) = b.split_once('/').unwrap_or((b, ""));
+    let date = |id: &str| facts.get(id).and_then(|m| m.released.as_deref());
     ap.cmp(bp)
+        .then_with(|| date(b).cmp(&date(a)))
         .then_with(|| parts(am).cmp(parts(bm)))
         .then_with(|| a.cmp(b))
 }

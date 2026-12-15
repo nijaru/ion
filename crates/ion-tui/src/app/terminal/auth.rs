@@ -56,7 +56,7 @@ pub(super) async fn login<W: Write>(
     tty: &mut Terminal,
     out: &mut ShadowDiff<W>,
     host: &impl TuiHost,
-    provider: &str,
+    (provider, browse): (&str, bool),
     signal: &mut Shutdown,
 ) -> Result<(), TuiError> {
     app.scheduler.immediate();
@@ -75,6 +75,18 @@ pub(super) async fn login<W: Write>(
     };
     resume(app, tty, out)?;
     app.status = Some(match result {
+        Ok(msg)
+            if browse
+                && !app
+                    .session
+                    .settings
+                    .as_ref()
+                    .is_some_and(|s| s.model.provider.0 == provider) =>
+        {
+            let msg = reload(session, host, app, provider, msg, false).await?;
+            app.start_models(&format!("{provider}/"));
+            msg
+        }
         Ok(msg) => signed_in(session, host, app, provider, msg).await?,
         Err(err) => err,
     });

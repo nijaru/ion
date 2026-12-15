@@ -73,7 +73,7 @@ fn phone_picker_shortcuts_wrap_without_cutting_off_actions() {
             &[
                 "Enter select",
                 "Ctrl+S save as default",
-                "Ctrl+L sign in",
+                "Ctrl+L providers",
                 "Esc close",
             ][..],
         ),
@@ -138,7 +138,7 @@ fn phone_picker_shortcuts_wrap_without_cutting_off_actions() {
         .join(" ");
     assert_eq!(
         hint,
-        "Unavailable: check /login or route configuration · Ctrl+L sign in"
+        "Unavailable: check /login or route configuration · Ctrl+L providers"
     );
 }
 

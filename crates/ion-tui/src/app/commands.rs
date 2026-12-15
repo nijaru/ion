@@ -7,6 +7,7 @@ mod hotkeys;
 mod menu;
 pub(super) mod models;
 mod navigation;
+mod providers;
 mod scoped;
 mod sessions;
 pub(in crate::app) use sessions::PAGE as SESSION_PAGE;
@@ -25,6 +26,7 @@ enum Kind {
     Scoped,
     Thinking,
     Settings,
+    Providers,
     Login,
     Logout,
     Resume,
@@ -55,6 +57,12 @@ impl Command {
         Self::new(Kind::Model, "/model", "Find and switch model routes", true),
         Self::new(Kind::Thinking, "/thinking", "Set reasoning effort", true),
         Self::new(Kind::Settings, "/settings", "Change preferences", false),
+        Self::new(
+            Kind::Providers,
+            "/providers",
+            "Manage providers, credentials and models",
+            false,
+        ),
         Self::new(
             Kind::Scoped,
             "/scoped-models",
@@ -137,6 +145,10 @@ pub(super) enum Choice {
     Session(crate::SessionTarget),
     Navigate(navigation::Target),
     MoreSessions,
+    Provider(crate::ProviderInfo),
+    AddProvider,
+    Browse(String),
+    Connect(String),
     Login(String),
     Logout(String),
     Shortcut(usize),
@@ -149,6 +161,8 @@ pub(super) enum MenuKind {
     Scoped,
     Thinking,
     Settings,
+    Providers,
+    Manage,
     Login,
     Logout,
     Sessions,
@@ -177,6 +191,7 @@ pub(super) struct Menu {
     browse_len: usize,
     pub show_path: bool,
     pub warning: Option<String>,
+    pub detail: Option<String>,
 }
 
 impl Choice {
@@ -280,8 +295,12 @@ impl TuiApp {
                 };
                 Action::Think(level)
             }
+            Kind::Providers => Action::Providers(None),
             Kind::Login if args.is_empty() => Action::ShowLogin,
-            Kind::Login => Action::Login(args),
+            Kind::Login => Action::Login {
+                provider: args,
+                browse: false,
+            },
             Kind::Logout if args.is_empty() => Action::ShowLogout,
             Kind::Logout => Action::Logout(args),
             Kind::New => Action::New,
@@ -427,6 +446,7 @@ impl TuiApp {
             browse_len: 0,
             show_path: false,
             warning: None,
+            detail: None,
         });
         self.scheduler.immediate();
     }
@@ -438,6 +458,10 @@ impl TuiApp {
         if key == Key::Escape && menu.kind == MenuKind::Settings && !menu.query.is_empty() {
             menu.query.clear();
             menu.query_changed();
+        } else if key == Key::Escape && menu.kind == MenuKind::Manage {
+            let preferred = menu.provider_id();
+            self.menu = None;
+            self.actions.push_back(Action::Providers(preferred));
         } else if matches!(key, Key::Escape | Key::Ctrl('c')) {
             self.menu = None;
         } else if menu.kind == MenuKind::Scoped {
@@ -446,8 +470,19 @@ impl TuiApp {
                 self.actions.push_back(action);
             }
         } else if key == Key::Ctrl('l') && menu.kind == MenuKind::Model {
+            let preferred = if menu.query.is_empty()
+                && self
+                    .session
+                    .settings
+                    .as_ref()
+                    .is_some_and(|s| !s.model_available)
+            {
+                None
+            } else {
+                menu.provider_id()
+            };
             self.menu = None;
-            self.actions.push_back(Action::ShowLogin);
+            self.actions.push_back(Action::Providers(preferred));
         } else if key == Key::Ctrl('s') && menu.kind == MenuKind::Sessions {
             menu.sessions.newest = !menu.sessions.newest;
             menu.filter(None);
@@ -490,7 +525,23 @@ impl TuiApp {
                     menu.more_sessions();
                     return true;
                 }
-                Choice::Login(id) => Action::Login(id),
+                Choice::Provider(provider) => {
+                    self.manage_provider(provider);
+                    return true;
+                }
+                Choice::Browse(id) => {
+                    self.start_models(&format!("{id}/"));
+                    return true;
+                }
+                Choice::Connect(id) => Action::Login {
+                    provider: id,
+                    browse: true,
+                },
+                Choice::AddProvider => Action::AddProvider,
+                Choice::Login(id) => Action::Login {
+                    provider: id,
+                    browse: false,
+                },
                 Choice::Logout(id) => Action::Logout(id),
                 Choice::Shortcut(_) => return true,
                 Choice::Setting(setting) => {

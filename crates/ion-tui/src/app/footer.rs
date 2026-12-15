@@ -266,7 +266,7 @@ pub fn hints(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
             if menu.scoped_rows.is_some() && w >= 35 {
                 "Tab scope · Unavailable · Ctrl+L"
             } else if w >= 29 {
-                "Unavailable · Ctrl+L sign in"
+                "Unavailable · Ctrl+L providers"
             } else {
                 "Unavailable · Ctrl+L"
             }
@@ -280,10 +280,10 @@ pub fn hints(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
             hint
         }
         MenuKind::Model if menu.scoped_rows.is_some() && menu.picker.selected().is_none() => {
-            "Tab scope · Ctrl+L sign in · Esc close"
+            "Tab scope · Ctrl+L providers · Esc close"
         }
         MenuKind::Model if menu.scoped_rows.is_some() => [
-            "Tab scope · Enter select · Ctrl+S save · Ctrl+L sign in · Esc close",
+            "Tab scope · Enter select · Ctrl+S save · Ctrl+L providers · Esc close",
             "Tab scope · Enter select · Ctrl+S save · Esc close",
             "Tab scope · Enter select · Esc close",
             "Tab scope · Esc",
@@ -291,9 +291,9 @@ pub fn hints(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
         .into_iter()
         .find(|s| width(s, w) <= usize::from(w))
         .unwrap_or("Tab"),
-        MenuKind::Model if menu.picker.selected().is_none() => "Ctrl+L sign in · Esc close",
+        MenuKind::Model if menu.picker.selected().is_none() => "Ctrl+L providers · Esc close",
         MenuKind::Model if tall && w >= 22 => {
-            "Enter select · Ctrl+S save as default · Ctrl+L sign in · Esc close"
+            "Enter select · Ctrl+S save as default · Ctrl+L providers · Esc close"
         }
         MenuKind::Thinking | MenuKind::Model if !tall => [
             "Enter select · Ctrl+S save as default · Esc close",
@@ -307,6 +307,8 @@ pub fn hints(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
         .unwrap_or("Esc"),
         MenuKind::Thinking | MenuKind::Model if w < 22 => "Enter select · Ctrl+S save · Esc close",
         MenuKind::Thinking | MenuKind::Model => "Enter select · Ctrl+S save as default · Esc close",
+        MenuKind::Manage => "Enter choose · Esc back",
+        MenuKind::Providers => "Enter manage · Esc close",
         MenuKind::Sessions if !tall => "Tab scope · Ctrl+S sort · Esc",
         MenuKind::Sessions if w < 20 => {
             "Ctrl+S sort · Tab scope · Ctrl+N named · Ctrl+P path · Enter · Esc"

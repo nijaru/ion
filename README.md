@@ -40,7 +40,7 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 | `Ctrl+-` | Undo a draft edit. |
 | `Ctrl+Y`, `Alt+Y` | Restore cut text, then cycle through earlier cuts. |
 | `Ctrl+Z` | Suspend Ion in a Unix shell with job control. Run `fg` to resume. |
-| `Ctrl+L`, `/model` | Open the model picker. Press `Ctrl+L` there to sign in without losing your draft. |
+| `Ctrl+L`, `/model` | Open the model picker. Press `Ctrl+L` again to manage providers without losing your draft. |
 | `Ctrl+P`, `Shift+Tab` | Cycle model routes or thinking levels, respectively. |
 | `Ctrl+O` | Open History with expanded tool output. |
 | `Ctrl+X`, `/copy` | Request a clipboard copy of the latest committed assistant text via OSC 52. |
@@ -88,6 +88,14 @@ instructions, skills, and MCP definitions but doesn't merge project settings.
 While idle, `/reload` rereads
 configuration and those resources without changing the model or working directory.
 
+**Providers.** Run `/providers` to browse models by provider, check which
+credential source is in use, sign in, or remove a saved key. Choose **Add custom
+provider** to save an endpoint and an initial model without changing the active
+session or default. Enter an environment variable *name*, not a key. Use the
+separate hidden key prompt to store a credential. A saved key applies to every
+route with that provider ID. An environment variable takes precedence over it.
+The list reports local configuration, not whether the service accepts a key.
+
 **Authentication.** `ion login PROVIDER` signs in or saves a key. Use `openai-codex`
 for Codex sign-in. Anthropic requires an API key, not a Claude subscription token.
 Built-in API-key providers read `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
@@ -122,11 +130,13 @@ all models. Individual patterns cannot be blank.
 `Ctrl+P` follows pattern order. Each route appears under its first matching pattern,
 sorted by `provider/model` within that group. `/model` and `Ctrl+L` open the picker
 scoped to configured routes by default; `Tab` switches between scoped and all routes.
-The picker shows the model name, provider, and context window when known.
+Rows show the model and provider. The highlighted model’s details include the
+context window and release date when known.
 Search by model or provider. The all-models list pins the active model (✓)
 and then the saved default.
-Other ready models are grouped by provider, with higher versions first within a
-family (for example, 4.10 before 4.9). Unavailable routes come last.
+Other ready models are grouped by provider, newest known releases first.
+Ties and undated models use natural version order (4.10 before 4.9).
+Unavailable routes come last. [Catalog sources and limits](docs/model-catalog.md).
 An explicit `/model provider/model` still selects a route outside the scope.
 
 ## Sessions and branching

@@ -123,7 +123,12 @@ impl TuiApp {
             let room = y.saturating_sub(reserve + 1 + u16::from(framed));
             let filter = menu.filterable() && room >= 1;
             let room = room.saturating_sub(u16::from(filter));
-            let describe = (matches!(menu.kind, MenuKind::Settings | MenuKind::Sessions)
+            let describe = (matches!(
+                menu.kind,
+                MenuKind::Settings | MenuKind::Sessions | MenuKind::Manage
+            ) || (matches!(menu.kind, MenuKind::Model | MenuKind::Scoped)
+                && !menu.models.facts.is_empty()
+                && room >= 4)
                 || menu.warning.is_some())
                 && room > 0;
             let bottom = (framed && room > u16::from(describe)).then(|| take(&mut y, 1).start);
@@ -274,6 +279,8 @@ impl TuiApp {
                         (n.max(width(&row.label, w) as u16), locked || !row.available)
                     });
                     paint_settings(frame, list.clone(), pad, &rows, columns, Some(empty));
+                } else if menu.kind == MenuKind::Providers {
+                    menu.paint_providers(frame, list.clone());
                 } else if matches!(menu.kind, MenuKind::Model | MenuKind::Scoped) {
                     super::model_list::paint(frame, menu, list.clone());
                 } else if *detail_lines > 1 {
@@ -288,12 +295,24 @@ impl TuiApp {
                     );
                 }
                 if let Some(y) = description {
+                    let context = menu.picker.selected().and_then(|r| match &r.id {
+                        Choice::Model(id) => menu.models.detail(id),
+                        _ => None,
+                    });
                     let (text, style) = menu
                         .warning
                         .as_deref()
                         .or(self.status.as_deref())
                         .map_or_else(
-                            || (menu.description().unwrap_or_default(), DIM),
+                            || {
+                                (
+                                    context
+                                        .as_deref()
+                                        .or_else(|| menu.description())
+                                        .unwrap_or_default(),
+                                    DIM,
+                                )
+                            },
                             |err| (err, WARN),
                         );
                     let room = content_width(w).saturating_sub(2);

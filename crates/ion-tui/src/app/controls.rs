@@ -350,10 +350,7 @@ impl TuiApp {
             .as_ref()
             .is_some_and(|s| !s.model_available)
         {
-            self.status = Some(
-                "No model configured; run /login and /model or press Ctrl+L twice to sign in"
-                    .into(),
-            );
+            self.status = Some("No model configured; run /providers or press Ctrl+L twice".into());
         } else if self.passive && self.starting == super::turns::Admission::Idle {
             self.status = Some("Turn paused; run /recover or /new".into());
         } else {
