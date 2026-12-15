@@ -15,9 +15,10 @@ pub struct ProviderInfo {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProviderAccess {
     Subscription { status: String, usable: bool },
-    Key { env: String, present: bool },
+    Key { env: Option<String>, present: bool },
     NoKey,
     Mixed,
+    Unrouted,
     Error(String),
 }
 

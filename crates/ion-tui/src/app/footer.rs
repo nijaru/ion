@@ -262,7 +262,7 @@ pub fn hints(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
                 .find(|s| width(s, w) <= usize::from(w))
                 .unwrap_or("Esc")
         }
-        MenuKind::Model if !tall && menu.description().is_some() && w < 70 => {
+        MenuKind::Model if !tall && menu.unavailable_hint().is_some() && w < 70 => {
             if menu.scoped_rows.is_some() && w >= 35 {
                 "Tab scope · Unavailable · Ctrl+L"
             } else if w >= 29 {
@@ -271,7 +271,7 @@ pub fn hints(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
                 "Unavailable · Ctrl+L"
             }
         }
-        MenuKind::Model if let Some(hint) = menu.description() => {
+        MenuKind::Model if let Some(hint) = menu.unavailable_hint() => {
             if tall && width(hint, w) > usize::from(w) {
                 return crate::view::flow(hint, w)
                     .map(|r| Row::plain(&hint[r], DIM))

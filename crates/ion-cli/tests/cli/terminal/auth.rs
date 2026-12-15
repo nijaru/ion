@@ -201,6 +201,54 @@ async fn providers_add_a_route_then_switch_without_changing_the_draft_or_default
 }
 
 #[tokio::test]
+async fn first_run_provider_sign_in_saves_the_default() {
+    let cli = Cli::new();
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.reply_cursor().await;
+    tty.until_visible("Providers (").await;
+    tty.send("deepseek\r").await;
+    tty.until_visible("› Save API key").await;
+    tty.send("\r").await;
+    tty.until("API key for deepseek (input hidden): ").await;
+    tty.send(&format!("{KEY}\r")).await;
+    tty.reply_cursor().await;
+    tty.until_visible("selected deepseek/deepseek-flash").await;
+    assert_eq!(active(&IonHome::new(cli.home())).provider, "deepseek");
+    tty.send("\x15/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
+async fn provider_picker_handles_missing_keys_and_removes_an_unrouted_key() {
+    let cli = Cli::new();
+    let mut routes = vec![route("first", "127.0.0.1:1")];
+    for name in ["A", "B"] {
+        let mut r = route(name, "127.0.0.1:1");
+        r.provider = "lab".into();
+        r.api_key_env = Some(format!("ION_TEST_UNSET_{name}"));
+        routes.push(r);
+    }
+    let store = AuthStore::new(save(&cli, routes));
+    store.save_api_key("retired", OLD_KEY.into()).await.unwrap();
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    tty.send("/providers\r").await;
+    tty.until_visible("Providers (").await;
+    tty.send("lab\r").await;
+    tty.until_visible("› Save API key").await;
+    tty.send("\x1b[27u").await;
+    tty.until_visible("Providers (").await;
+    tty.send("retired\r").await;
+    tty.until_visible("› Remove saved API key").await;
+    tty.send("\r").await;
+    tty.until_visible("Removed stored API key for retired")
+        .await;
+    assert!(store.api_key("retired").unwrap().is_none());
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn first_run_opens_providers_and_direct_login_selects_the_default() {
     let cli = Cli::new();
     let mut tty = Pty::open(&mut cli.cmd(["--read-only"]));

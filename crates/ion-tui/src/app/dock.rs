@@ -306,21 +306,19 @@ impl TuiApp {
                         Choice::Model(id) => menu.models.detail(id),
                         _ => None,
                     });
-                    let (text, style) = menu
-                        .warning
-                        .as_deref()
-                        .or(self.status.as_deref())
-                        .map_or_else(
-                            || {
-                                (
-                                    lock.or(context.as_deref())
-                                        .or_else(|| menu.description())
-                                        .unwrap_or_default(),
-                                    DIM,
-                                )
-                            },
-                            |err| (err, WARN),
-                        );
+                    let (text, style) = if let Some(warning) = &menu.warning {
+                        (warning.as_str(), WARN)
+                    } else if let Some(status) = &self.status {
+                        let style = if menu.kind == MenuKind::Model {
+                            DIM
+                        } else {
+                            WARN
+                        };
+                        (status.as_str(), style)
+                    } else {
+                        let detail = lock.or(context.as_deref()).or_else(|| menu.description());
+                        (detail.unwrap_or_default(), DIM)
+                    };
                     let room = content_width(w).saturating_sub(2);
                     let text = if text.is_empty()
                         && let Some(Choice::Session(target)) = menu.picker.selected().map(|r| &r.id)

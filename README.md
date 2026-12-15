@@ -96,6 +96,9 @@ session or default. Enter an environment variable *name*, not a key. Use the
 separate hidden key prompt to store a credential. A saved key applies to every
 route with that provider ID. An environment variable takes precedence over it.
 The list reports local configuration, not whether the service accepts a key.
+Saved keys remain removable even after you delete the provider's last route.
+On first sign-in with no model configured, Ion selects and saves the provider's
+default model. Signing in to another provider opens its models for you to choose.
 
 **Authentication.** `ion login PROVIDER` signs in or saves a key. Use `openai-codex`
 for Codex sign-in. Anthropic requires an API key, not a Claude subscription token.

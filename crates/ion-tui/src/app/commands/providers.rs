@@ -7,7 +7,7 @@ impl ProviderInfo {
             ProviderAccess::Subscription { usable, .. } => usable,
             ProviderAccess::Key { present, .. } => present || self.saved,
             ProviderAccess::NoKey | ProviderAccess::Mixed => true,
-            ProviderAccess::Error(_) => false,
+            ProviderAccess::Error(_) | ProviderAccess::Unrouted => false,
         }
     }
 
@@ -20,13 +20,14 @@ impl ProviderInfo {
             ProviderAccess::Key { .. } => "Not set",
             ProviderAccess::NoKey => "No key",
             ProviderAccess::Mixed => "Varies by model",
+            ProviderAccess::Unrouted => "Saved · No route",
         }
     }
 
     fn method(&self) -> &str {
         match self.access {
             ProviderAccess::Subscription { .. } => "OAuth",
-            ProviderAccess::Key { .. } => "API key",
+            ProviderAccess::Key { .. } | ProviderAccess::Unrouted => "API key",
             ProviderAccess::NoKey | ProviderAccess::Mixed => "Custom",
             ProviderAccess::Error(_) => "Error",
         }
@@ -110,6 +111,7 @@ impl Menu {
 
 impl TuiApp {
     pub(in crate::app) fn providers(&mut self, host: &impl TuiHost, preferred: Option<String>) {
+        self.scheduler.immediate();
         let mut providers = match host.providers() {
             Ok(rows) if rows.is_empty() => {
                 self.actions.push_back(super::Action::ShowLogin);
@@ -158,12 +160,16 @@ impl TuiApp {
             (false, true) => "Replace saved API key",
             (false, false) => "Save API key",
         };
-        let mut rows = vec![
-            row(Choice::Browse(p.id.clone()), "Browse and refresh models"),
-            row(Choice::Connect(p.id.clone()), connect),
-        ];
-        if !p.configured() {
-            rows.swap(0, 1);
+        let mut rows = Vec::new();
+        if !matches!(p.access, ProviderAccess::Unrouted) {
+            rows.push(row(
+                Choice::Browse(p.id.clone()),
+                "Browse and refresh models",
+            ));
+            rows.push(row(Choice::Connect(p.id.clone()), connect));
+            if !p.configured() {
+                rows.swap(0, 1);
+            }
         }
         if p.saved {
             rows.push(row(
@@ -178,9 +184,15 @@ impl TuiApp {
         self.open_menu(MenuKind::Manage, rows, None);
         let Some(menu) = &mut self.menu else { return };
         menu.detail = Some(match &p.access {
-            ProviderAccess::Key { env, present: true } => format!("{env} overrides saved keys"),
-            ProviderAccess::Key { env, .. } if !env.is_empty() => {
+            ProviderAccess::Key {
+                env: Some(env),
+                present: true,
+            } => format!("{env} overrides saved keys"),
+            ProviderAccess::Key { env: Some(env), .. } if !env.is_empty() => {
                 format!("{env} unset · {}", p.status())
+            }
+            ProviderAccess::Key { env: None, .. } => {
+                format!("Key source varies by model · {}", p.status())
             }
             ProviderAccess::NoKey => "No key configured · Save one if required".into(),
             _ => p.status().to_owned(),

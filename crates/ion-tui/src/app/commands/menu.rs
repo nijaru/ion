@@ -72,15 +72,20 @@ impl Menu {
         }
         let row = self.picker.selected()?;
         match row.id {
-            Choice::Model(_) if !row.available && self.scoped_rows.is_some() => Some(
-                "Tab scope · Unavailable: check /login or route configuration · Ctrl+L providers",
-            ),
-            Choice::Model(_) if !row.available => {
-                Some("Unavailable: check /login or route configuration · Ctrl+L providers")
-            }
             Choice::Setting(setting) => Some(setting.description()),
             _ => None,
         }
+    }
+
+    pub fn unavailable_hint(&self) -> Option<&'static str> {
+        if self.kind != MenuKind::Model || self.picker.selected()?.available {
+            return None;
+        }
+        Some(if self.scoped_rows.is_some() {
+            "Tab scope · Unavailable: check /login or route configuration · Ctrl+L providers"
+        } else {
+            "Unavailable: check /login or route configuration · Ctrl+L providers"
+        })
     }
 
     pub fn empty_text(&self) -> &'static str {

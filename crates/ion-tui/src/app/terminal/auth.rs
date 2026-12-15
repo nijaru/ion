@@ -55,6 +55,7 @@ pub(super) async fn can_prompt(
     app: &mut TuiApp,
     action: &str,
 ) -> Result<bool, TuiError> {
+    app.scheduler.immediate();
     let status = session.status_detail().await?;
     if status.compacting
         || app.manual_compact != crate::app::turns::Admission::Idle
@@ -77,7 +78,6 @@ pub(super) async fn login<W: Write>(
     (provider, browse): (&str, bool),
     signal: &mut Shutdown,
 ) -> Result<(), TuiError> {
-    app.scheduler.immediate();
     if !can_prompt(session, app, "signing in").await? {
         return Ok(());
     }
@@ -90,11 +90,9 @@ pub(super) async fn login<W: Write>(
     app.status = Some(match result {
         Ok(msg)
             if browse
-                && !app
-                    .session
-                    .settings
-                    .as_ref()
-                    .is_some_and(|s| s.model.provider.0 == provider) =>
+                && app.session.settings.as_ref().is_some_and(|s| {
+                    !is_unconfigured(&s.model) && s.model.provider.0 != provider
+                }) =>
         {
             let msg = reload(session, host, app, provider, msg, false).await?;
             app.start_models(&format!("{provider}/"));
@@ -240,17 +238,11 @@ pub(super) async fn logout(
 ) -> Result<(), TuiError> {
     app.scheduler.immediate();
     let s = session.settings().await?;
-    if s.model.provider.0 == provider
-        || s.compaction_model.is_some_and(|m| m.provider.0 == provider)
+    if (s.model.provider.0 == provider
+        || s.compaction_model.is_some_and(|m| m.provider.0 == provider))
+        && !can_prompt(session, app, "signing out").await?
     {
-        let status = session.status_detail().await?;
-        if status.compacting
-            || app.manual_compact != crate::app::turns::Admission::Idle
-            || status.running_turn().is_some()
-        {
-            app.status = Some("Wait for the current turn to finish before signing out".into());
-            return Ok(());
-        }
+        return Ok(());
     }
     app.status = Some(match host.logout(provider).await {
         Ok(msg) => reload(session, host, app, provider, msg, true).await?,
