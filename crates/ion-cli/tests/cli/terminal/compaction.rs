@@ -115,7 +115,12 @@ async fn settings_change_live_auto_compaction_but_not_cli_overrides() {
         tty.send("\x1b[27u/settings\r").await;
         tty.until("Settings (").await;
         tty.send("Auto-compaction").await;
-        tty.until("Automatically compact near context limit").await;
+        tty.until_visible(if locked {
+            "Auto-compaction disabled by --no-compaction"
+        } else {
+            "Automatically compact near context limit"
+        })
+        .await;
         tty.send("\r\x1b[27u\x1b[27u/session\r").await;
         tty.until("Auto-compaction off").await;
         assert_eq!(home.load().unwrap().compaction.enabled, locked);

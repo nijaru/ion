@@ -50,6 +50,24 @@ pub(super) fn menu(app: &mut TuiApp, host: &impl TuiHost, logout: bool) {
     }
 }
 
+pub(super) async fn can_prompt(
+    session: &Session,
+    app: &mut TuiApp,
+    action: &str,
+) -> Result<bool, TuiError> {
+    let status = session.status_detail().await?;
+    if status.compacting
+        || app.manual_compact != crate::app::turns::Admission::Idle
+        || status.running_turn().is_some()
+    {
+        app.status = Some(format!(
+            "Wait for the current turn to finish before {action}"
+        ));
+        return Ok(false);
+    }
+    Ok(true)
+}
+
 pub(super) async fn login<W: Write>(
     session: &Session,
     app: &mut TuiApp,
@@ -60,12 +78,7 @@ pub(super) async fn login<W: Write>(
     signal: &mut Shutdown,
 ) -> Result<(), TuiError> {
     app.scheduler.immediate();
-    let status = session.status_detail().await?;
-    if status.compacting
-        || app.manual_compact != crate::app::turns::Admission::Idle
-        || status.running_turn().is_some()
-    {
-        app.status = Some("Wait for the current turn to finish before signing in".into());
+    if !can_prompt(session, app, "signing in").await? {
         return Ok(());
     }
     suspend(app, tty, out).await?;

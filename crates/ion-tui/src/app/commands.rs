@@ -455,6 +455,10 @@ impl TuiApp {
         let Some(menu) = &mut self.menu else {
             return false;
         };
+        if matches!(menu.kind, MenuKind::Settings | MenuKind::Model) {
+            self.status = None;
+            menu.warning = None;
+        }
         if key == Key::Escape && menu.kind == MenuKind::Settings && !menu.query.is_empty() {
             menu.query.clear();
             menu.query_changed();

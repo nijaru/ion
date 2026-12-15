@@ -193,6 +193,9 @@ pub(super) async fn drive<W: Write>(
                 },
                 Action::Providers(preferred) => app.providers(host, preferred),
                 Action::AddProvider => {
+                    if !auth::can_prompt(session, app, "adding a provider").await? {
+                        continue;
+                    }
                     suspend(app, tty, out).await?;
                     let result = tokio::select! {
                         result = host.add_provider() => result,

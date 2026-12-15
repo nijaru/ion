@@ -95,7 +95,7 @@ impl Setting {
         *self.flag(&mut prefs)
     }
 
-    fn lock_reason(self, app: &TuiApp) -> Option<&'static str> {
+    pub(in crate::app) fn lock_reason(self, app: &TuiApp) -> Option<&'static str> {
         match self {
             Self::AutoCompact if app.auto_compact_locked => {
                 Some("Auto-compaction disabled by --no-compaction")
@@ -104,9 +104,7 @@ impl Setting {
                 Some("Compaction hints locked by command-line flags")
             }
             Self::CodeExec if app.code_exec_locked => Some("Code Mode is fixed by launch options"),
-            Self::Subagents if app.subagents_locked => {
-                Some("Subagents are unavailable in this session")
-            }
+            Self::Subagents if app.subagents_locked => Some("Subagents fixed by launch options"),
             _ => None,
         }
     }

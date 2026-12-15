@@ -234,7 +234,7 @@ impl Cli {
 
 #[derive(Args, Clone, Default)]
 pub struct Tuning {
-    /// Built-in tool allowlist or signed deltas (e.g. +subagent), comma-separated.
+    /// Built-in tool allowlist or signed changes (e.g. +subagent,-code_exec).
     #[arg(short, long, value_name = "LIST", allow_hyphen_values = true)]
     pub tools: Option<String>,
     /// Built-in tool denylist, separated by commas.
@@ -351,7 +351,7 @@ pub enum Command {
     Models,
     /// Save a route and make it active.
     Use(RouteArgs),
-    /// Show saved configuration without exposing credentials.
+    /// Show saved configuration, effective tools and context window without credentials.
     Config,
     /// Sign in to a provider or save an API key.
     Login(LoginArgs),
@@ -419,11 +419,12 @@ impl From<Permission> for ion_proto::acp::client::PermissionPolicy {
 
 #[derive(Args)]
 pub struct LoginArgs {
+    /// Provider ID (openai-codex uses OAuth; others use an API key).
     pub provider: Option<String>,
-    /// Print the browser URL without opening it.
+    /// Print the Codex sign-in URL without opening it.
     #[arg(long, conflicts_with = "device_auth")]
     pub no_browser: bool,
-    /// Sign in with a one-time device code instead of a local callback.
+    /// Sign in to Codex with a device code instead of a local callback.
     #[arg(long)]
     pub device_auth: bool,
 }

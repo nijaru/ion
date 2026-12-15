@@ -171,6 +171,9 @@ impl TuiHost for Host<'_> {
     }
 
     async fn add_provider(&self) -> Result<String, String> {
+        if !io::stdin().is_terminal() {
+            return Err("Provider setup requires terminal input; use ion use instead".into());
+        }
         crate::auth::add_provider(&self.setup.home)
             .await
             .map_err(|err| err.to_string())

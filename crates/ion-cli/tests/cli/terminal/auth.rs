@@ -523,7 +523,7 @@ async fn auth_selectors_pick_providers_hide_keys_and_restore_the_terminal() {
 }
 
 #[tokio::test]
-async fn tui_login_does_not_suspend_during_a_turn() {
+async fn provider_setup_does_not_suspend_during_a_turn() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();
     let home = save(&cli, vec![route("first", sock.local_addr().unwrap())]);
@@ -538,6 +538,11 @@ async fn tui_login_does_not_suspend_during_a_turn() {
     tty.until("\x1b[?2026l").await;
     tty.send("\r").await;
     tty.until_visible("Wait for the current turn to finish before signing in")
+        .await;
+    tty.send("/providers\r").await;
+    tty.until_visible("Providers (").await;
+    tty.send("add custom\r").await;
+    tty.until_visible("Wait for the current turn to finish before adding a provider")
         .await;
     assert!(
         !tcgetattr(&tty.slave)

@@ -250,6 +250,13 @@ impl TuiApp {
                 detail_lines,
             } => {
                 let prefs = self.ui_prefs();
+                let lock = self
+                    .menu
+                    .as_ref()
+                    .and_then(|menu| match menu.picker.selected()?.id {
+                        Choice::Setting(setting) => setting.lock_reason(self),
+                        _ => None,
+                    });
                 let Some(menu) = &mut self.menu else { return };
                 if let Some(y) = dock.top {
                     paint_rule(frame, y, Some(Row::plain(clip(&menu.title(), w), DIM)));
@@ -306,8 +313,7 @@ impl TuiApp {
                         .map_or_else(
                             || {
                                 (
-                                    context
-                                        .as_deref()
+                                    lock.or(context.as_deref())
                                         .or_else(|| menu.description())
                                         .unwrap_or_default(),
                                     DIM,
