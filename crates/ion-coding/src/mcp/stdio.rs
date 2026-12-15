@@ -231,17 +231,30 @@ impl Stdio {
         self.stdin.take();
         // Only normal shutdown offers EOF grace. A server flushing its last
         // notifications must not block on a full pipe or delay forced cleanup.
-        let _ = timeout(Duration::from_millis(500), async {
-            let _ = tokio::io::copy(&mut self.stdout, &mut tokio::io::sink()).await;
-            #[cfg(unix)]
-            if crate::process_watch::Watch::REAPS {
-                return;
-            }
-            while !self.exited() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await;
+        if timeout(Duration::from_millis(500), self.drain_until_exit())
+            .await
+            .is_ok()
+        {
+            return;
+        }
+        // Keep the group guard armed across both waits, even if shutdown is cancelled.
+        #[cfg(unix)]
+        if let Some(pid) = self.group.0
+            && nix::sys::signal::killpg(pid, nix::sys::signal::Signal::SIGTERM).is_ok()
+        {
+            let _ = timeout(Duration::from_secs(2), self.drain_until_exit()).await;
+        }
+    }
+
+    async fn drain_until_exit(&mut self) {
+        let _ = tokio::io::copy(&mut self.stdout, &mut tokio::io::sink()).await;
+        #[cfg(unix)]
+        if crate::process_watch::Watch::REAPS {
+            return;
+        }
+        while !self.exited() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 
     pub async fn close(mut self) -> Result<(), Fault> {
