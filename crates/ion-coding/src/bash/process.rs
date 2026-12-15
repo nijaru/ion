@@ -86,7 +86,7 @@ pub(super) async fn run(
     let mut reaped: Option<io::Result<ExitStatus>> = None;
     let mut drain: Option<Drain> = None;
     let mut drained = true;
-    let mut cleanup = None;
+    let mut cleanup = Vec::new();
     let mut kill = Ok(());
     let mut poll = tokio::time::interval(Duration::from_millis(10));
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -110,17 +110,17 @@ pub(super) async fn run(
                 let exit = match watch.poll(&mut child) {
                     Ok(exit) => exit,
                     Err(err) => {
-                        cleanup = Some(err.to_string());
+                        cleanup.push(format!("could not observe shell exit: {err}"));
                         Exit::Running
                     }
                 };
-                if exit.exited() || cleanup.is_some() || kill.is_err() {
+                if exit.exited() || !cleanup.is_empty() || kill.is_err() {
                     // A fallback watcher can reap before group cleanup. Probe
                     // for absence, but never signal a potentially reused PGID.
                     if exit.reaped() && let Some(pid) = group.0.take()
                         && nix::sys::signal::killpg(pid, None) != Err(nix::errno::Errno::ESRCH)
                     {
-                        cleanup = Some("process group exit unconfirmed after reap".into());
+                        cleanup.push("process group exit unconfirmed after reap".into());
                     }
                     if kill.is_ok() {
                         kill = group.kill();
@@ -134,7 +134,9 @@ pub(super) async fn run(
                     } else {
                         group.0 = None;
                     }
-                    cleanup = cleanup.or_else(|| kill.err().map(|err| err.to_string()));
+                    if let Err(err) = kill {
+                        cleanup.push(format!("could not kill shell process group: {err}"));
+                    }
                     reaped = Some(waited);
                     drain = Some(Drain::new());
                 } else if expired {
@@ -164,9 +166,9 @@ pub(super) async fn run(
                 let (open, buf) = if is_stderr { (&mut err_open, &b) } else { (&mut out_open, &a) };
                 match n {
                     Ok(0) => *open = false,
-                    Ok(n) if cleanup.is_none() => {
+                    Ok(n) if cleanup.is_empty() => {
                         if let Err(err) = capture.push(&buf[..n], is_stderr).await {
-                            cleanup = Some(err.to_string());
+                            cleanup.push(format!("could not save shell output: {err}"));
                             let _ = group.kill();
                         } else if ctx.observes_output() {
                             ctx.report_output(&capture.live());
@@ -175,7 +177,8 @@ pub(super) async fn run(
                     Ok(_) => {}
                     Err(e) => {
                         *open = false;
-                        cleanup = Some(e.to_string());
+                        let stream = if is_stderr { "stderr" } else { "stdout" };
+                        cleanup.push(format!("could not read shell {stream}: {e}"));
                         let _ = group.kill();
                     }
                 }
@@ -183,10 +186,7 @@ pub(super) async fn run(
         }
     }
     drop((stdout, stderr));
-    if let Some(err) = cleanup {
-        return Err(ToolError::Cleanup(err));
-    }
-    let status = reaped.ok_or_else(|| ToolError::Cleanup("process did not settle".into()))??;
+    let status = settled(reaped, cleanup)?;
     let (is_error, label) = match &reason {
         Some(reason) => (true, format!("{reason}\n")),
         None if status.success() => (false, String::new()),
@@ -202,6 +202,20 @@ pub(super) async fn run(
         is_error,
         ..ToolOutput::default()
     })
+}
+
+fn settled(
+    waited: Option<io::Result<ExitStatus>>,
+    mut errors: Vec<String>,
+) -> Result<ExitStatus, ToolError> {
+    // A failed wait says nothing about effects the command already performed.
+    match waited {
+        Some(Ok(status)) if errors.is_empty() => return Ok(status),
+        Some(Ok(_)) => {}
+        Some(Err(err)) => errors.push(format!("could not reap shell: {err}")),
+        None => errors.push("shell did not settle".into()),
+    }
+    Err(ToolError::Cleanup(errors.join("; ")))
 }
 
 struct Drain {
@@ -271,6 +285,18 @@ fn spawn(command: &str, cwd: &Path, env: &ChildEnv, policy: &Policy) -> Result<C
 mod tests {
     use super::*;
     use tokio::{io::AsyncWriteExt, time::advance};
+
+    #[test]
+    fn lost_shell_exit_is_always_a_cleanup_failure() {
+        for errors in [vec![], vec!["group signal denied".to_owned()]] {
+            let wait = Err(io::Error::from_raw_os_error(nix::libc::ECHILD));
+            let Err(ToolError::Cleanup(msg)) = settled(Some(wait), errors.clone()) else {
+                panic!("unconfirmed shell effects must remain unknown");
+            };
+            assert!(msg.contains("could not reap shell"), "{msg}");
+            assert!(errors.iter().all(|err| msg.contains(err)), "{msg}");
+        }
+    }
 
     #[tokio::test(start_paused = true)]
     async fn saving_a_chunk_does_not_consume_the_next_pipe_wait() {
