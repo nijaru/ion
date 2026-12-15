@@ -308,12 +308,38 @@ fn selection_preserves_default_and_read_only_authority() {
             .map(|tool| tool.spec().name)
             .collect::<Vec<_>>()
     };
+    let code = cfg!(feature = "code-mode");
     assert_eq!(
         names(base_tools_with_env(ChildEnv::default())),
         ["read", "write", "edit", "bash"]
     );
-    assert_eq!(names(read_only_tools()), ["read", "grep", "find", "ls"]);
+    let mut read_only_names = vec!["read", "grep", "find", "ls"];
+    if code {
+        read_only_names.push("code_exec");
+    }
+    assert_eq!(names(read_only_tools()), read_only_names);
     let select = |opts| select_tools(ChildEnv::default(), opts, Vec::new()).map(names);
+    let mut default = vec!["read", "write", "edit", "bash"];
+    if code {
+        default.push("code_exec");
+    }
+    assert_eq!(select(ToolSelection::default()).unwrap(), default);
+    assert_eq!(
+        select(ToolSelection {
+            read_only: true,
+            ..ToolSelection::default()
+        })
+        .unwrap(),
+        read_only_names
+    );
+    assert_eq!(
+        select(ToolSelection {
+            defaults: Some("read"),
+            ..ToolSelection::default()
+        })
+        .unwrap(),
+        ["read"]
+    );
     assert_eq!(
         select(ToolSelection {
             tools: Some("ls, read,grep,ls"),
@@ -322,6 +348,11 @@ fn selection_preserves_default_and_read_only_authority() {
         .unwrap(),
         ["ls", "read", "grep"]
     );
+    let mut delta = vec!["read", "write"];
+    if code {
+        delta.push("code_exec");
+    }
+    delta.push("grep");
     assert_eq!(
         select(ToolSelection {
             tools: Some("+grep,-bash"),
@@ -329,8 +360,12 @@ fn selection_preserves_default_and_read_only_authority() {
             ..ToolSelection::default()
         })
         .unwrap(),
-        ["read", "write", "grep"]
+        delta
     );
+    let mut excluded = vec!["read", "grep", "ls"];
+    if code {
+        excluded.push("code_exec");
+    }
     assert_eq!(
         select(ToolSelection {
             read_only: true,
@@ -338,7 +373,7 @@ fn selection_preserves_default_and_read_only_authority() {
             ..ToolSelection::default()
         })
         .unwrap(),
-        ["read", "grep", "ls"]
+        excluded
     );
     assert!(
         select(ToolSelection {
@@ -357,6 +392,42 @@ fn selection_preserves_default_and_read_only_authority() {
         .unwrap()
         .is_empty()
     );
+    if code {
+        assert_eq!(
+            select(ToolSelection {
+                read_only: true,
+                tools: Some("code_exec,read"),
+                ..ToolSelection::default()
+            })
+            .unwrap(),
+            ["code_exec", "read"]
+        );
+        assert_eq!(
+            select(ToolSelection {
+                tools: Some("-code_exec"),
+                ..ToolSelection::default()
+            })
+            .unwrap(),
+            ["read", "write", "edit", "bash"]
+        );
+        assert_eq!(
+            select(ToolSelection {
+                read_only: true,
+                exclude_tools: Some("code_exec"),
+                ..ToolSelection::default()
+            })
+            .unwrap(),
+            ["read", "grep", "find", "ls"]
+        );
+        assert!(
+            select(ToolSelection {
+                read_only: true,
+                tools: Some("code_exec,bash"),
+                ..ToolSelection::default()
+            })
+            .is_err()
+        );
+    }
 }
 
 #[test]
@@ -451,6 +522,9 @@ fn skill_discovery_and_system_prompt_use_progressive_disclosure() {
     }
     let with_search = build_system_prompt(SystemPromptOptions::new(cwd, &["bash", "grep"]));
     assert!(!with_search.contains("Use bash for file operations"));
+    let with_code = build_system_prompt(SystemPromptOptions::new(cwd, &["read", "code_exec"]));
+    assert!(with_code.contains("- code_exec:"));
+    assert!(with_code.contains("Use code_exec only with active tools"));
     opts.custom_prompt = Some("custom role");
     let custom = build_system_prompt(opts);
     assert!(custom.starts_with("custom role") && custom.contains("<available_skills>"));

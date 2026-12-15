@@ -34,9 +34,7 @@ async fn main() -> ExitCode {
     if let Err(err) = cli.validate(headless) {
         err.exit();
     }
-    if cli.code_mode
-        && let Err(err) = monty_alloc::set_hard_limit(None)
-    {
+    if let Err(err) = monty_alloc::set_hard_limit(None) {
         diagnostic(err);
         return ExitCode::FAILURE;
     }

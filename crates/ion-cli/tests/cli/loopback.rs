@@ -253,13 +253,21 @@ async fn headless_sse_executes_coding_tools_and_inspects_saved_results() {
         assert!(!system.contains("shadowed"));
         assert_eq!(first["messages"][1]["content"], "fix");
         let tools = first["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), if json { 5 } else { 6 });
+        assert_eq!(tools.len(), if json { 6 } else { 7 });
         assert_eq!(
             tools.iter().any(|v| v["function"]["name"] == "toolbox"),
             !json
         );
         assert_eq!(first["tools"], second["tools"]);
-        assert!(!tools.iter().any(|v| v["function"]["name"] == "code_exec"));
+        let code = tools
+            .iter()
+            .find(|v| v["function"]["name"] == "code_exec")
+            .unwrap();
+        let params = &code["function"]["parameters"];
+        assert_eq!(params["required"], json!(["code"]));
+        assert_eq!(params["properties"]["code"]["type"], "string");
+        assert_eq!(params["properties"]["input"]["type"], "object");
+        assert_eq!(params["additionalProperties"], false);
         assert!(tools.iter().any(|v| v["function"]["name"] == tool));
         let msg = second["messages"].as_array().unwrap().last().unwrap();
         assert_eq!(msg["role"], "tool");

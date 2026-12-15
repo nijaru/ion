@@ -51,20 +51,33 @@ pub use subagent::{RouteResolver, SubagentTool};
 pub use write::WriteTool;
 
 const CAP: usize = 50 * 1024;
-const READ_ONLY: [&str; 4] = ["read", "grep", "find", "ls"];
+const READ_ONLY: &[&str] = &[
+    "read",
+    "grep",
+    "find",
+    "ls",
+    #[cfg(feature = "code-mode")]
+    "code_exec",
+];
 
 pub fn tools() -> Vec<Arc<dyn Tool>> {
     tools_with_env(ChildEnv::default())
 }
 
-pub fn tools_with_env(env: ChildEnv) -> Vec<Arc<dyn Tool>> {
-    let tools = base_tools_with_env(env);
+fn code_exec_tool() -> Option<Arc<dyn Tool>> {
     #[cfg(feature = "code-mode")]
-    let tools = {
-        let mut tools = tools;
-        tools.push(Arc::new(code_mode::CodeExecTool::default()));
-        tools
-    };
+    {
+        Some(Arc::new(code_mode::CodeExecTool::default()))
+    }
+    #[cfg(not(feature = "code-mode"))]
+    {
+        None
+    }
+}
+
+pub fn tools_with_env(env: ChildEnv) -> Vec<Arc<dyn Tool>> {
+    let mut tools = base_tools_with_env(env);
+    tools.extend(code_exec_tool());
     tools
 }
 
@@ -77,13 +90,19 @@ pub fn base_tools_with_env(env: ChildEnv) -> Vec<Arc<dyn Tool>> {
     ]
 }
 
-pub fn read_only_tools() -> Vec<Arc<dyn Tool>> {
+fn read_only_base_tools() -> Vec<Arc<dyn Tool>> {
     vec![
         Arc::new(ReadTool::default()),
         Arc::new(GrepTool::default()),
         Arc::new(FindTool::default()),
         Arc::new(LsTool::default()),
     ]
+}
+
+pub fn read_only_tools() -> Vec<Arc<dyn Tool>> {
+    let mut tools = read_only_base_tools();
+    tools.extend(code_exec_tool());
+    tools
 }
 
 fn spec(name: &str, description: &str, properties: Value, required: &[&str]) -> ToolSpec {

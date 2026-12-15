@@ -79,7 +79,7 @@ async fn model_changes_keep_the_idle_loadout_until_resource_reload() {
         Ok(())
     })
     .unwrap();
-    let cli = Cli::try_parse_from(["ion", "--tools", "+grep,-subagent"]).unwrap();
+    let cli = Cli::try_parse_from(["ion", "--tools", "+grep"]).unwrap();
     let (setup, _) = Setup::load(home, &cli, super::super::startup::Mode::Terminal, None).unwrap();
     let scope = RefCell::new(setup.tool_scope());
     let host = Host::new(&setup, &scope, &cli);
@@ -101,7 +101,9 @@ async fn model_changes_keep_the_idle_loadout_until_resource_reload() {
             .collect::<Vec<_>>()
     };
     assert_eq!(names(), ["grep", "read"]);
-    host.set_subagents(&session, true).await.unwrap();
+    host.set_tool(&session, ion_tui::ToolSetting::Subagents, true)
+        .await
+        .unwrap();
     assert_eq!(
         setup.home.load().unwrap().default_tools,
         ["read", "subagent"]
@@ -126,8 +128,10 @@ async fn model_changes_keep_the_idle_loadout_until_resource_reload() {
         .unwrap();
     assert_eq!(names(), ["grep", "read", "subagent"]);
     host.reload(&session).await.unwrap();
-    assert_eq!(names(), ["find", "grep", "subagent"]);
-    host.set_subagents(&session, false).await.unwrap();
+    assert_eq!(names(), ["find", "grep"]);
+    host.set_tool(&session, ion_tui::ToolSetting::Subagents, false)
+        .await
+        .unwrap();
     edit("bash", "ION_TEST_SECOND_KEY");
     fs::write(setup.home.path().join("mcp.json"), "{").unwrap();
     assert!(host.reload(&session).await.is_err());

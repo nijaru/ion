@@ -52,6 +52,7 @@ fn prefs(cfg: &super::Config) -> UiPrefs {
         compaction_hints: cfg.compaction.hints,
         hints_override: None,
         subagents: false,
+        code_exec: false,
     }
 }
 
@@ -215,7 +216,7 @@ impl TuiHost for Host<'_> {
 
     fn ui_prefs(&self) -> UiPrefs {
         let t = &self.cli.tuning;
-        let hints_override = if t.no_compaction || t.no_compaction_hints {
+        let hints_override = if t.no_tools || t.no_compaction || t.no_compaction_hints {
             Some(false)
         } else {
             t.compaction_hints.then_some(true)
@@ -230,16 +231,25 @@ impl TuiHost for Host<'_> {
         self.cli.tuning.no_compaction
     }
 
-    fn subagents_locked(&self) -> bool {
-        self.cli.read_only || self.cli.tuning.no_tools
+    fn tool_locked(&self, tool: ion_tui::ToolSetting) -> bool {
+        let t = &self.cli.tuning;
+        ion_coding::ToolSelection {
+            read_only: self.cli.read_only,
+            tools: t.tools.as_deref(),
+            exclude_tools: t.exclude_tools.as_deref(),
+            no_tools: t.no_tools,
+            ..Default::default()
+        }
+        .locks(tool.name())
     }
 
-    async fn set_subagents(
+    async fn set_tool(
         &self,
         session: &Session,
+        tool: ion_tui::ToolSetting,
         enabled: bool,
-    ) -> std::result::Result<(), String> {
-        self.change_subagents(session, enabled).await
+    ) -> Result<(), String> {
+        self.change_tool(session, tool, enabled).await
     }
 
     fn save_ui_prefs(&self, before: UiPrefs, prefs: UiPrefs) -> std::result::Result<(), String> {

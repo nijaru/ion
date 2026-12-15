@@ -33,7 +33,7 @@ mod usage;
 pub use host::{
     ForkTarget, ModelCatalog, ModelFacts, ModelMeta, ModelPricing, ModelRoute, ModelSwitch,
     ProviderAccess, ProviderInfo, Reload, SessionRows, SessionSwitch, SessionTarget, SkillCommand,
-    StatusOptions, TreeSource, TreeTarget, TuiHost, UNCONFIGURED_PROVIDER, UiPrefs,
+    StatusOptions, ToolSetting, TreeSource, TreeTarget, TuiHost, UNCONFIGURED_PROVIDER, UiPrefs,
     unavailable_route,
 };
 #[cfg(windows)]
@@ -99,7 +99,7 @@ pub enum Action {
     Think(Option<Effort>),
     SaveThinking(Option<Effort>),
     SaveUiPrefs(UiPrefs),
-    SetSubagents(bool),
+    SetTool(ToolSetting, bool),
     SessionInfo,
     SessionName(String),
     Reload,
@@ -150,6 +150,7 @@ pub struct TuiApp {
     compaction_hints: bool,
     hints_override: Option<bool>,
     subagents: bool,
+    code_exec: bool,
     pending_row: Option<inline::PendingRow>,
     live_rows: LiveRows,
     observed: Cursor,
@@ -176,6 +177,7 @@ pub struct TuiApp {
     startup_notice: Option<String>,
     auto_compact_locked: bool,
     subagents_locked: bool,
+    code_exec_locked: bool,
     session: session::Snapshot,
     usage: usage::SessionUsage,
     menu: Option<commands::Menu>,
@@ -220,6 +222,7 @@ impl TuiApp {
             compaction_hints: false,
             hints_override: None,
             subagents: false,
+            code_exec: false,
             pending_row: None,
             live_rows: LiveRows::default(),
             observed: Cursor::default(),
@@ -246,6 +249,7 @@ impl TuiApp {
             startup_notice: None,
             auto_compact_locked: false,
             subagents_locked: true,
+            code_exec_locked: true,
             session: session::Snapshot::default(),
             usage: usage::SessionUsage::default(),
             menu: None,
@@ -264,6 +268,12 @@ impl TuiApp {
         app
     }
 
+    fn sync_tools(&mut self, session: &ion_runtime::Session) {
+        let catalog = session.catalog();
+        self.subagents = catalog.iter_specs().any(|s| s.name == "subagent");
+        self.code_exec = catalog.iter_specs().any(|s| s.name == "code_exec");
+    }
+
     fn ui_prefs(&self) -> UiPrefs {
         UiPrefs {
             group_tools: self.tool_display.grouped,
@@ -276,6 +286,7 @@ impl TuiApp {
             compaction_hints: self.compaction_hints,
             hints_override: self.hints_override,
             subagents: self.subagents,
+            code_exec: self.code_exec,
         }
     }
 
@@ -300,6 +311,7 @@ impl TuiApp {
         self.compaction_hints = prefs.compaction_hints;
         self.hints_override = prefs.hints_override;
         self.subagents = prefs.subagents;
+        self.code_exec = prefs.code_exec;
         self.scheduler.immediate();
     }
 

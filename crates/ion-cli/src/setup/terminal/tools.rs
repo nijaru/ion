@@ -11,32 +11,47 @@ use super::Host;
 use crate::setup::profile::Options;
 
 impl Host<'_> {
-    pub(super) async fn change_subagents(
+    pub(super) async fn change_tool(
         &self,
         session: &Session,
+        setting: ion_tui::ToolSetting,
         enabled: bool,
     ) -> Result<(), String> {
-        use ion_tui::TuiHost;
-
-        if self.subagents_locked() {
-            return Err("Subagents are fixed by invocation options".into());
+        use ion_tui::{ToolSetting, TuiHost};
+        if self.tool_locked(setting) {
+            return Err(format!("{} is fixed by launch options", setting.label()));
         }
+        // A toggle must not load routes or tools from an unaccepted disk profile.
         let mut setup = self.setup.clone();
-        // A tool toggle must not activate routes outside the accepted profile.
         setup.cfg = self.scope.borrow().current().cfg.clone();
-        let tool = setup.subagent();
+        let tool = match setting {
+            ToolSetting::Subagents => setup.subagent(),
+            ToolSetting::CodeExec => Arc::new(ion_coding::code_mode::CodeExecTool::default()),
+        };
         session
             .set_tool_enabled(tool, enabled)
             .await
-            .map_err(|err| err.to_string())?;
-        self.scope.borrow_mut().subagents = Some(enabled);
+            .map_err(|e| e.to_string())?;
+        let edit = |cfg: &mut Config| match setting {
+            ToolSetting::Subagents => cfg.set_subagents(enabled),
+            ToolSetting::CodeExec => cfg.set_code_exec(enabled),
+        };
+        edit(Arc::make_mut(&mut setup.cfg));
+        self.scope
+            .borrow_mut()
+            .set_default_tools(setup.cfg.default_tools.clone());
         setup
             .home
-            .update_config::<_, ion_coding::config::ConfigError>(|cfg| {
-                cfg.set_subagents(enabled);
+            .update_config::<_, ConfigError>(|cfg| {
+                edit(cfg);
                 Ok(())
             })
-            .map_err(|err| format!("Subagents changed; could not save preference: {err}"))
+            .map_err(|err| {
+                format!(
+                    "{} changed; could not save preference: {err}",
+                    setting.label()
+                )
+            })
     }
 
     pub(super) async fn reload_resources(
@@ -93,7 +108,6 @@ impl Host<'_> {
         setup.env = next.env.clone();
         setup.cfg = next.cfg.clone();
         setup.opts = Options::from(self.cli);
-        setup.opts.subagents = self.scope.borrow().subagents;
         setup.opts.effort = settings.effort;
         let mcp = next.mcp();
         let out = async {
@@ -161,7 +175,6 @@ impl Host<'_> {
             return Ok((update, next));
         }
         setup.env = next.env.clone();
-        setup.opts.subagents = Some(subagents);
         let mcp = next.mcp();
         let tools = setup.tools(mcp.as_ref())?;
         let restorer = mcp.map(|m| m as Arc<dyn RestoreTools>);

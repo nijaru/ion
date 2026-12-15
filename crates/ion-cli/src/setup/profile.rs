@@ -6,8 +6,8 @@ use std::{
 };
 
 use ion_coding::{
-    RouteResolver, SubagentTool, ToolSelection, code_mode::CodeExecTool,
-    config::CompactionSettings, mcp::McpManager, prompt::WorkspacePrompt, select_tools,
+    RouteResolver, SubagentTool, ToolSelection, config::CompactionSettings, mcp::McpManager,
+    prompt::WorkspacePrompt, select_tools,
 };
 use ion_runtime::{CompactionPolicy, Runtime, RuntimeError};
 
@@ -22,9 +22,7 @@ pub(super) struct Options {
     pub(super) worktree: Option<bool>,
     pub(super) worktree_dir: Option<PathBuf>,
     pub(super) read_only: bool,
-    pub(super) subagents: Option<bool>,
     pub(super) effort: Option<ion_wire::Effort>,
-    code_mode: bool,
     no_instructions: bool,
     pub(super) warn_instructions: bool,
     compaction: CompactionPolicy,
@@ -43,9 +41,7 @@ impl From<&Cli> for Options {
             },
             worktree_dir: cli.worktree_dir.clone(),
             read_only: cli.read_only,
-            subagents: None,
             effort: cli.tuning.thinking.map(crate::args::Thinking::effort),
-            code_mode: cli.code_mode,
             no_instructions: cli.no_instructions,
             warn_instructions: !cli.json,
             compaction: CompactionPolicy::default(),
@@ -141,7 +137,6 @@ impl Setup {
         let opts = &self.opts;
         let t = &opts.tuning;
         let defaults = self.cfg.default_tools.join(",");
-        let subagent = self.subagent();
         let mut tools = select_tools(
             self.env.clone(),
             ToolSelection {
@@ -152,25 +147,13 @@ impl Setup {
                 read_only: opts.read_only,
                 compact: !t.no_compaction,
             },
-            vec![subagent.clone()],
+            vec![self.subagent()],
         )?;
-        if !opts.read_only
-            && !t.no_tools
-            && let Some(enabled) = opts.subagents
-        {
-            tools.retain(|tool| !Arc::ptr_eq(tool, &subagent));
-            if enabled {
-                tools.push(subagent);
-            }
-        }
         if t.no_compaction {
             tools.retain(|tool| tool.spec().name != "compact");
         }
         if let Some(mcp) = mcp {
             tools = mcp.tools_with_discovery(tools);
-        }
-        if opts.code_mode {
-            tools.push(Arc::new(CodeExecTool::default()));
         }
         let catalog = ion_runtime::ToolCatalog::new(tools)?;
         if mcp.is_some() || self.reserve_subagent() {
@@ -393,7 +376,7 @@ mod tests {
         let rt = setup.runtime(cwd.clone(), None).unwrap();
         let p = rt.profile();
         let names: Vec<_> = p.tools.specs().map(|tool| tool.name.as_str()).collect();
-        assert_eq!(names, ["compact", "find", "grep", "read"]);
+        assert_eq!(names, ["code_exec", "compact", "find", "grep", "read"]);
         assert_eq!(p.cache_retention, ion_wire::CacheRetention::Long);
         assert_eq!(p.effort, Some(ion_wire::Effort::High));
         assert_eq!(p.max_output, 123);
@@ -405,6 +388,7 @@ mod tests {
         };
         for text in [
             "expert coding assistant",
+            "- code_exec:",
             "- compact:",
             "- grep:",
             "Keep public names",

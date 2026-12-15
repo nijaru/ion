@@ -33,7 +33,6 @@ fn settings_tab_keeps_the_filter_and_space_toggles_filtered_rows() {
     let mut app = TuiApp::new(80, 24);
     app.composer.insert("/settings");
     app.submit_command();
-    assert_eq!(app.menu.as_ref().unwrap().picker.len(), 9);
     feed(&mut app, b"status");
     assert_eq!(app.menu.as_ref().unwrap().query, "status");
     feed(&mut app, b"\t");

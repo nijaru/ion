@@ -104,10 +104,6 @@ async fn rejects_mode_flags_across_subcommand_boundary() {
         &["-p", "fix", "--fullscreen"],
         &["--print", "rpc"],
         &["config", "--read-only"],
-        &["config", "--code-mode"],
-        &["--code-mode", "models"],
-        &["inspect", "missing.db", "--code-mode"],
-        &["use", "openai", "test", "--code-mode"],
         &["--session", "wrong.db", "inspect", "missing.db"],
         &["models", "--no-session"],
         &["--resume", "config"],
@@ -133,7 +129,6 @@ async fn rejects_mode_flags_across_subcommand_boundary() {
         &["login", "--tools", "read"],
         &["logout", "--thinking", "low"],
         &["--read-only", "login"],
-        &["logout", "--code-mode"],
         &["login", "--model", "openai-codex/test"],
         &["logout", "--session", "wrong.db"],
         &["login", "--no-session"],
@@ -215,11 +210,15 @@ async fn acp_without_a_route_or_credentials_explains_how_to_configure_one() {
 }
 
 #[tokio::test]
-async fn code_mode_flag_is_accepted_by_stdio_protocols() {
+async fn stdio_protocols_accept_default_tools_and_code_exec_exclusion() {
     let cli = Cli::new();
     cli.use_local("http://127.0.0.1:1/v1").await;
     for mode in ["rpc", "acp"] {
-        success(cli.run(&[mode, "--no-session", "--code-mode"]).await);
+        success(cli.run(&[mode, "--no-session"]).await);
+        success(
+            cli.run(&[mode, "--no-session", "--tools", "-code_exec"])
+                .await,
+        );
     }
 }
 

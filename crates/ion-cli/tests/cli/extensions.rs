@@ -65,7 +65,7 @@ async fn continue_never_promotes_a_delegated_journal_to_a_parent_session() {
 }
 
 #[tokio::test]
-async fn read_only_code_mode_journals_nested_read() {
+async fn read_only_code_exec_journals_nested_read() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();
     cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
@@ -75,6 +75,11 @@ async fn read_only_code_mode_journals_nested_read() {
     let srv = tokio::spawn(async move {
         let code = r#"
 assert [tool["name"] for tool in list_tools()] == ["find", "grep", "ls", "read"]
+try:
+    call_tool("bash", {"command": "echo bad"})
+    assert False
+except RuntimeError:
+    pass
 out = call_tool("read", {"path": "answer.txt"})
 assert out["ok"]
 out["output"]
@@ -83,6 +88,17 @@ out["output"]
         assert_eq!(
             names(&req),
             ["code_exec", "compact", "find", "grep", "ls", "read"]
+        );
+        let code = req["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["function"]["name"] == "code_exec")
+            .unwrap();
+        assert_eq!(code["function"]["parameters"]["required"], json!(["code"]));
+        assert_eq!(
+            code["function"]["parameters"]["properties"]["input"]["type"],
+            "object"
         );
         let req = finish(&sock).await;
         assert!(
@@ -97,7 +113,6 @@ out["output"]
             "--session",
             "code.db",
             "--read-only",
-            "--code-mode",
             "-p",
             "read the answer",
         ])
@@ -238,7 +253,6 @@ out["output"]
             "-p",
             "use the MCP tool",
             "--no-session",
-            "--code-mode",
             "--tools",
             "+subagent",
         ])

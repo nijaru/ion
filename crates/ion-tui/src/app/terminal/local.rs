@@ -44,8 +44,9 @@ pub(super) async fn drive<W: Write>(
     app.session = Snapshot::read(session, host).await?;
     app.update_complete();
     app.auto_compact_locked = host.auto_compact_locked();
-    app.subagents_locked = host.subagents_locked();
-    app.subagents = session.catalog().iter_specs().any(|s| s.name == "subagent");
+    app.subagents_locked = host.tool_locked(crate::ToolSetting::Subagents);
+    app.code_exec_locked = host.tool_locked(crate::ToolSetting::CodeExec);
+    app.sync_tools(session);
     if let Some(s) = &app.session.settings {
         app.auto_compact = s.auto_compact;
         if status.passive() && !s.model_available && app.startup_notice.is_none() {

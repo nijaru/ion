@@ -187,19 +187,26 @@ without `--worktree` to use that checkout again.
 
 ### Tool selection
 
-Ion starts with `read,write,edit,bash,compact`. Set `default_tools` in `config.json`
-or pass `--tools` with a comma-separated allowlist or signed changes (`+grep,-bash`).
-An allowlist replaces the previous selection; signed changes modify it. Ion applies
-saved settings first, then CLI options. `--exclude-tools` removes built-ins by name.
+Ion starts with `read,write,edit,bash,code_exec,compact`. `code_exec` runs bounded
+Python (Monty) and can call only the tools active in the current session. Set
+`default_tools` in `config.json` or pass `--tools` with a comma-separated allowlist or
+signed changes (`+grep,-bash`). An allowlist replaces the previous selection; signed
+changes modify it. Ion applies saved settings first, then CLI options.
+`--exclude-tools` removes built-ins by name.
 
 | Option | Effect |
 | --- | --- |
-| `--tools +subagent` | Enable delegation. While idle, toggle **Subagents** in `/settings` to save the preference in `default_tools` (allowlist or signed changes). This overrides launch settings even after `/reload` or a session switch. Check with `ion config`. |
-| `--read-only` | Ignore saved defaults, start with `read,grep,find,ls,compact`, omit MCP, and reject delegation and write or shell tools. |
-| `--code-mode` | Enable bounded Python (Monty) with access only to tools available in this session. |
-| `--no-tools` | Disable all model-callable tools, including Code Mode, delegation, MCP, and `compact`. |
+| `--tools +subagent` | Enable delegation for this launch. |
+| `--read-only` | Ignore saved defaults, start with `read,grep,find,ls,code_exec,compact`, omit MCP, and reject delegation and write or shell tools. `code_exec` can call only the active read-only tools. |
+| `--tools -code_exec` | Keep direct tools but remove bounded code execution. |
+| `--no-tools` | Disable all model-callable tools, including code execution, delegation, MCP, and `compact`. |
 
-A turn paused by an older build may require `--tools -compact` or `--tools +subagent,-compact` to restore its original tool permissions.
+While idle, toggle **Code Mode** or **Subagents** in `/settings` to change the
+current session and save the choice in `default_tools`. An explicit allowlist,
+`--read-only`, or `--no-tools` locks both controls. A signed change or exclusion
+locks only the named tool. Use `/reload` to apply external edits to the preset.
+
+A turn paused by an older build may require `--tools -code_exec` or `--tools +subagent,-code_exec,-compact` to restore its original tool permissions.
 
 By default, Ion uses native tool controls where supported. The model can list,
 inspect, and run other enabled tools through `toolbox`. On OpenAI Responses and
@@ -223,7 +230,7 @@ sends the skill body and task. Unknown names stay in the draft. `//skill:design`
 
 ### Context and caching
 
-Automatic compaction and the `compact` tool are on by default. The model calls `compact` directly, not through Code Mode. SDK callers must add `CompactTool` to their tool catalog.
+Automatic compaction and the `compact` tool are on by default. The model calls `compact` directly, not through `code_exec`. SDK callers must add `CompactTool` to their tool catalog.
 
 - `--compaction-hints` enables optional context usage reminders; `--no-compaction-hints` suppresses them.
 - `--tools -compact` keeps automatic compaction but removes the tool.
@@ -275,7 +282,7 @@ print_answer(result?)?;
 | `crates/ion-wire` | Provider-neutral messages, tool schemas, usage, and streaming wire adapters. |
 | `crates/ion-core` | Sans-I/O `TurnMachine`, SQLite WAL `Journal` and `ArtifactStore`, detached `History`, `ContextConfig` projection, and semantic `Transcript`. Builds natively and for Wasm without default features. |
 | `crates/ion-runtime` | Tokio driver, sole-writer `SessionActor`, disposable `Observer`, composable `RuntimeProfile` (tools, hooks, supervisor), and Tier-1/Tier-2 Rust SDK. |
-| `crates/ion-coding` | `read`, `write`, `edit`, `bash`, MCP discovery and activation, subagents, and opt-in Monty Code Mode. |
+| `crates/ion-coding` | `read`, `write`, `edit`, `bash`, bounded Monty `code_exec`, MCP discovery and activation, and subagents. |
 | `crates/ion-proto` | Stdio JSONL RPC and ACP adapters over `Session`, `History`, and `Observer`. |
 | `crates/ion-tui` | Input-first renderer with append-only inline scrollback and alternate-screen History and fullscreen views. |
 | `crates/ion-cli` | The `ion` binary. |

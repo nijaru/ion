@@ -675,6 +675,54 @@ async fn missing_child_provider_never_delegates_to_a_matching_proxy_id() {
 }
 
 #[tokio::test]
+async fn code_mode_setting_updates_requests_and_respects_launch_policy() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("first", sock.local_addr().unwrap())]);
+    for (flags, enabled) in [
+        (vec!["--no-session"], false),
+        (vec!["--no-session", "--tools", "+grep"], true),
+        (vec!["--no-session", "--exclude-tools", "code_exec"], false),
+        (vec!["--no-session", "--tools", "read"], false),
+    ] {
+        let locked = flags.len() > 1 && !flags.contains(&"+grep");
+        let mut tty = Pty::open(&mut cli.cmd(flags));
+        tty.ready().await;
+        tty.send("/settings\r").await;
+        tty.until_visible("Code Mode").await;
+        tty.send("code\r").await;
+        tty.until_visible(if locked {
+            "Code Mode is fixed"
+        } else if enabled {
+            "Code Mode enabled"
+        } else {
+            "Code Mode disabled"
+        })
+        .await;
+        tty.send("\x1b[27u\x1b[27ucheck\r").await;
+        let (mut conn, req) = request(&sock).await;
+        assert_eq!(
+            req["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["function"]["name"] == "code_exec"),
+            enabled
+        );
+        say(&mut conn, "checked").await;
+        tty.until_idle("checked").await;
+        let saved = home.load().unwrap().default_tools;
+        if enabled || locked {
+            assert!(saved.is_empty())
+        } else {
+            assert_eq!(saved, ["-code_exec"])
+        }
+        tty.send("/quit\r").await;
+        tty.done().await;
+    }
+}
+
+#[tokio::test]
 async fn enabling_subagents_does_not_reload_routes_from_disk() {
     let (Some(active), Some(edited)) = (listen().await, listen().await) else {
         return;
@@ -684,7 +732,7 @@ async fn enabling_subagents_does_not_reload_routes_from_disk() {
     let save_child = |child| save(&cli, vec![route("parent", addr), route("child", child)]);
     let other = edited.local_addr().unwrap();
     save_child(other);
-    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--tools=-subagent"]));
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
     tty.ready().await;
     save_child(addr);
     tty.send("/reload\r").await;
@@ -699,8 +747,8 @@ async fn enabling_subagents_does_not_reload_routes_from_disk() {
         WAIT,
         extensions::call(
             &active,
-            "subagent",
-            json!({"prompt":"fixture", "model":"local/child"}),
+            "toolbox",
+            json!({"name":"subagent","args":{"prompt":"fixture", "model":"local/child"}}),
         ),
     )
     .await

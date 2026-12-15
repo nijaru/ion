@@ -206,7 +206,7 @@ fn slash_workflow_uses_live_pickers_and_quits_during_a_turn() {
     let mut pty = Pty::open("workflow");
     pty.wait_for("workflow/initial");
     pty.send("/settings\r");
-    pty.wait_for("Settings (1/9)");
+    pty.wait_for("Settings (1/10)");
     pty.wait_for("Fold consecutive tool calls");
     pty.send("inline");
     pty.wait_for("Show colored diff hunks");
@@ -262,7 +262,7 @@ fn slash_workflow_uses_live_pickers_and_quits_during_a_turn() {
     pty.send("\r");
     pty.wait_for("\x1b[?25h");
     pty.send("/settings\r");
-    pty.wait_for("Settings (1/9)");
+    pty.wait_for("Settings (1/10)");
     pty.send("tokens");
     pty.wait_for("Show cumulative");
     pty.wait_for("\x1b[?2026l");

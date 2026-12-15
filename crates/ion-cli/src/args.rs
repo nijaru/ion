@@ -44,9 +44,6 @@ pub struct Cli {
     /// Parent directory for --worktree (default: ION_HOME/worktrees).
     #[arg(long, value_name = "DIR")]
     pub worktree_dir: Option<PathBuf>,
-    /// Enable the bounded Python tool.
-    #[arg(long)]
-    pub code_mode: bool,
     /// Emit JSON for local commands and JSONL in print mode or ACP connect.
     #[arg(long)]
     pub json: bool,
@@ -139,7 +136,6 @@ impl Cli {
                 (self.resume, "--resume"),
                 (self.recover_turn, "--recover-turn"),
                 (self.read_only, "--read-only"),
-                (self.code_mode, "--code-mode"),
                 (self.worktree, "--worktree"),
                 (self.no_worktree, "--no-worktree"),
                 (self.worktree_dir.is_some(), "--worktree-dir"),
@@ -245,7 +241,7 @@ pub struct Tuning {
     #[arg(long, value_name = "LIST")]
     pub exclude_tools: Option<String>,
     /// Disable all model-callable tools.
-    #[arg(long, conflicts_with_all = ["tools", "exclude_tools", "read_only", "code_mode", "compaction_hints"])]
+    #[arg(long, conflicts_with_all = ["tools", "exclude_tools", "read_only", "compaction_hints"])]
     pub no_tools: bool,
     /// Set model reasoning effort.
     #[arg(long, visible_alias = "effort", value_enum, value_name = "LEVEL")]

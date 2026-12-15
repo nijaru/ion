@@ -155,6 +155,7 @@ pub fn config(json: bool) -> Result<()> {
         } else {
             (None, "unknown")
         };
+    let tools: Vec<_> = tools.iter().map(|tool| tool.spec().name).collect();
     let report = Report {
         path: &path,
         saved: path.is_file(),
@@ -167,18 +168,18 @@ pub fn config(json: bool) -> Result<()> {
             .as_ref()
             .map(|r| format!("{}/{}", r.provider, r.model)),
         compaction: cfg.compaction,
+        subagents: tools.iter().any(|name| name == "subagent"),
+        agent_compaction: tools.iter().any(|name| name == "compact"),
         effective: Effective {
             context_window,
             context_window_source,
-            tools: tools.iter().map(|tool| tool.spec().name).collect(),
+            tools,
         },
         cache_retention: cfg.cache_retention,
         ui: cfg.ui,
         worktree: cfg.worktree,
         enabled_models: &cfg.enabled_models,
         default_tools: &cfg.default_tools,
-        subagents: tools.iter().any(|tool| tool.spec().name == "subagent"),
-        agent_compaction: tools.iter().any(|tool| tool.spec().name == "compact"),
     };
     let mut out = io::stdout().lock();
     if json {

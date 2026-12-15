@@ -1,7 +1,7 @@
 use crate::{PickerRow, TuiApp, UiPrefs};
 
 use super::{Choice, MenuKind};
-use crate::Action;
+use crate::{Action, ToolSetting};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::app) enum Setting {
@@ -12,12 +12,13 @@ pub(in crate::app) enum Setting {
     ShowThinking,
     AutoCompact,
     Subagents,
+    CodeExec,
     Fullscreen,
     Hints,
 }
 
 impl Setting {
-    const ALL: [(Self, &'static str, &'static str); 9] = [
+    const ALL: [(Self, &'static str, &'static str); 10] = [
         (
             Self::GroupTools,
             "Tool grouping",
@@ -54,6 +55,11 @@ impl Setting {
             "Allow delegation to child sessions",
         ),
         (
+            Self::CodeExec,
+            "Code Mode",
+            "Run bounded Python with access to enabled tools",
+        ),
+        (
             Self::Fullscreen,
             "Startup: Default fullscreen",
             "Next launch unless --inline or --fullscreen; F10 is temporary",
@@ -74,6 +80,7 @@ impl Setting {
             Self::ShowThinking => &mut prefs.show_thinking,
             Self::AutoCompact => &mut prefs.auto_compact,
             Self::Subagents => &mut prefs.subagents,
+            Self::CodeExec => &mut prefs.code_exec,
             Self::Fullscreen => &mut prefs.default_fullscreen,
             Self::Hints => &mut prefs.compaction_hints,
         }
@@ -96,6 +103,7 @@ impl Setting {
             Self::Hints if app.hints_override.is_some() => {
                 Some("Compaction hints locked by command-line flags")
             }
+            Self::CodeExec if app.code_exec_locked => Some("Code Mode is fixed by launch options"),
             Self::Subagents if app.subagents_locked => {
                 Some("Subagents are unavailable in this session")
             }
@@ -127,12 +135,16 @@ impl TuiApp {
             self.status = Some(reason.into());
             return;
         }
-        if setting == Setting::Subagents {
+        if let Some(tool) = match setting {
+            Setting::Subagents => Some(ToolSetting::Subagents),
+            Setting::CodeExec => Some(ToolSetting::CodeExec),
+            _ => None,
+        } {
             if self.busy() {
-                self.status = Some("Change subagents when the session is idle".into());
+                self.status = Some("Change tools when the session is idle".into());
             } else {
                 self.actions
-                    .push_back(Action::SetSubagents(!self.subagents));
+                    .push_back(Action::SetTool(tool, !setting.enabled(self.ui_prefs())));
             }
             return;
         }

@@ -74,7 +74,7 @@ async fn startup_failures_leave_session_storage_untouched() {
             &["--read-only", "--tools", "bash"],
             "unavailable in read-only mode",
         ),
-        (&["--no-tools", "--code-mode"], "cannot be used with"),
+        (&["--no-tools", "--tools", "read"], "cannot be used with"),
         (&["--compaction-model", "missing/model"], "unknown route"),
         (&["--system-prompt", "huge.txt"], "exceeds 262144 bytes"),
         (&["--cwd", "missing"], "No such file"),

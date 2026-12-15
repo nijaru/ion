@@ -175,7 +175,7 @@ pub fn tool_snippet(name: &str) -> Option<&'static str> {
         "grep" => "Search file contents.",
         "find" => "Find files by glob pattern.",
         "ls" => "List directory contents.",
-        "code_exec" => "Run Python code and call tools from it.",
+        "code_exec" => "Run bounded Python in a sandbox and call active tools from it.",
         "compact" => "Compact older conversation context.",
         "mcp_search" => "Discover MCP tools.",
         "mcp_activate" => "Activate discovered MCP tools.",
@@ -194,7 +194,9 @@ pub fn tool_guidelines(name: &str) -> &'static [&'static str] {
         "grep" => &["Narrow content searches with a path or glob when possible."],
         "find" => &["Use find to locate files by name or path pattern."],
         "ls" => &["Use ls to inspect a single directory."],
-        "code_exec" => &["Return only the results needed from code execution."],
+        "code_exec" => {
+            &["Use code_exec only with active tools, and return only the results needed."]
+        }
         "compact" => &[
             "Use compact when older context can be summarized. Preserve the goal, constraints, decisions, and unfinished work.",
         ],

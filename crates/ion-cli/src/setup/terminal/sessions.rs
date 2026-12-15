@@ -122,7 +122,6 @@ impl Host<'_> {
         let settings = current.settings().await?;
         let mut setup = self.setup.clone();
         setup.opts.tuning = self.tuning.borrow().clone();
-        setup.opts.subagents = self.scope.borrow().subagents;
         let cwd = target
             .saved()
             .is_none_or(|s| s.cwd.is_none())

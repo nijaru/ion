@@ -481,7 +481,6 @@ async fn validates_connect_before_spawning_and_preserves_server_flags() {
         &["--resume"],
         &["--recover-turn"],
         &["--read-only"],
-        &["--code-mode"],
         &["--no-instructions"],
         &["--thinking", "low"],
         &["--no-tools"],

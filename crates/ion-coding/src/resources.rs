@@ -10,7 +10,6 @@ use crate::{
 pub struct ToolScope {
     current: Resources,
     seen: ChildEnv,
-    pub subagents: Option<bool>,
 }
 
 #[must_use]
@@ -47,12 +46,15 @@ impl ToolScope {
                 definitions,
                 mcp,
             },
-            subagents: None,
         }
     }
 
     pub fn current(&self) -> &Resources {
         &self.current
+    }
+
+    pub fn set_default_tools(&mut self, tools: Vec<String>) {
+        Arc::make_mut(&mut self.current.cfg).default_tools = tools;
     }
 
     pub fn saved_effort(&mut self, route: &Route) {

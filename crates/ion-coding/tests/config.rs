@@ -150,6 +150,46 @@ fn saved_tool_errors_locate_the_exact_entry_on_load_and_save() {
 }
 
 #[test]
+fn code_exec_is_selectable_and_an_explicit_empty_preset_stays_empty() {
+    use std::sync::Arc;
+
+    use ion_coding::{ChildEnv, SubagentTool, ToolSelection, select_tools};
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = IonHome::new(dir.path().into());
+    for tool in ["code_exec", "+code_exec", "-code_exec"] {
+        let tools = vec![tool.to_owned()];
+        home.update_config::<_, ConfigError>(|cfg| {
+            cfg.default_tools = tools.clone();
+            Ok(())
+        })
+        .unwrap();
+    }
+    assert!(dir.path().join("config.json").is_file());
+    let mut cfg = Config {
+        default_tools: vec!["subagent".into()],
+        ..Config::default()
+    };
+    cfg.set_subagents(false);
+    assert_eq!(
+        cfg.default_tools.iter().any(|name| name == "-code_exec"),
+        cfg!(feature = "code-mode")
+    );
+    let defaults = cfg.default_tools.join(",");
+    let selected = select_tools(
+        ChildEnv::default(),
+        ToolSelection {
+            defaults: Some(&defaults),
+            compact: true,
+            ..ToolSelection::default()
+        },
+        vec![Arc::new(SubagentTool::new())],
+    )
+    .unwrap();
+    assert!(selected.is_empty());
+}
+
+#[test]
 fn empty_model_scope_is_distinct_from_an_invalid_blank_pattern() {
     let dir = tempfile::tempdir().unwrap();
     let home = IonHome::new(dir.path().into());

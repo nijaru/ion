@@ -132,7 +132,11 @@ async fn read_only_intersects_tools_and_blocks_writes_and_shell() {
         say("parent finished"),
     ]));
     let mut ts = tools();
-    ts.extend(ion_coding::read_only_tools().into_iter().skip(1));
+    ts.extend(
+        ion_coding::read_only_tools()
+            .into_iter()
+            .filter(|tool| matches!(tool.spec().name.as_str(), "grep" | "find" | "ls")),
+    );
     ts.push(Arc::new(SubagentTool::new()));
     let s = rt(p.clone())
         .cwd(dir.path())
@@ -147,13 +151,17 @@ async fn read_only_intersects_tools_and_blocks_writes_and_shell() {
         TurnOutcome::Completed
     );
     let reqs = p.requests();
+    let mut expected = vec!["find", "grep", "ls", "read"];
+    if cfg!(feature = "code-mode") {
+        expected.insert(0, "code_exec");
+    }
     assert_eq!(
         reqs[1]
             .tools
             .iter()
             .map(|t| t.name.as_str())
             .collect::<Vec<_>>(),
-        ["find", "grep", "ls", "read"]
+        expected
     );
     let child_results = text_parts(&reqs[2], Role::Tool).join("\n");
     assert!(
@@ -177,6 +185,61 @@ async fn read_only_intersects_tools_and_blocks_writes_and_shell() {
     assert_eq!(view["text"], "inspected");
     assert_eq!(view["usage"]["output"], 1);
     assert!(view.get("journal").is_none());
+    s.close().await.unwrap();
+}
+
+#[cfg(feature = "code-mode")]
+#[tokio::test]
+async fn read_only_child_code_exec_sees_only_its_active_tools() {
+    let dir = tempdir().unwrap();
+    let code = r#"
+available = sorted(tool["name"] for tool in list_tools())
+try:
+    call_tool("write", {"path": "marker", "content": "bad"})
+    blocked = False
+except Exception:
+    blocked = True
+{"available": available, "blocked": blocked}
+"#;
+    let p = Arc::new(ScriptedProvider::new([
+        delegate(json!({"prompt":"inspect", "read_only":true})),
+        calls(vec![call("c", "code_exec", json!({"code":code}))]),
+        say("inspected"),
+        say("parent finished"),
+    ]));
+    let mut ts = ion_coding::base_tools_with_env(ion_coding::ChildEnv::default());
+    ts.push(Arc::new(ion_coding::code_mode::CodeExecTool::new(
+        ion_coding::code_mode::CodeLimits::default().allow_untracked_memory(),
+    )));
+    ts.push(Arc::new(SubagentTool::new()));
+    let s = rt(p.clone())
+        .cwd(dir.path())
+        .tools(ts)
+        .build()
+        .unwrap()
+        .open_memory()
+        .await
+        .unwrap();
+    assert_eq!(
+        s.prompt("parent").await.unwrap().outcome,
+        TurnOutcome::Completed
+    );
+    let reqs = p.requests();
+    assert_eq!(
+        reqs[1]
+            .tools
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect::<Vec<_>>(),
+        ["code_exec", "read"]
+    );
+    let child_result = text_parts(&reqs[2], Role::Tool).join("\n");
+    assert!(
+        child_result.contains(r#""available":["read"]"#),
+        "{child_result}"
+    );
+    assert!(child_result.contains(r#""blocked":true"#), "{child_result}");
+    assert!(!dir.path().join("marker").exists());
     s.close().await.unwrap();
 }
 
@@ -478,6 +541,10 @@ async fn same_cwd_read_only_child_rebuilds_the_workspace_tool_prompt() {
         assert!(!child.tools.iter().any(|tool| tool.name == name));
     }
     assert!(child.system[0].contains("- read:"));
+    if cfg!(feature = "code-mode") {
+        assert!(child.system[0].contains("- code_exec:"));
+        assert!(child.tools.iter().any(|tool| tool.name == "code_exec"));
+    }
     s.close().await.unwrap();
 }
 

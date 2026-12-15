@@ -149,8 +149,8 @@ async fn change(
             let mut prefs = host.ui_prefs();
             let settings = session.settings().await.map_err(notice)?;
             prefs.auto_compact = settings.auto_compact;
-            prefs.subagents = session.catalog().iter_specs().any(|s| s.name == "subagent");
             app.apply_ui_prefs(prefs);
+            app.sync_tools(session);
             apply_model(app, host, settings, reload.meta);
             app.session.refresh = true;
             app.invalidate_resources();
@@ -159,18 +159,12 @@ async fn change(
                 .map_err(|err| format!("Reloaded; could not retire old MCP resources: {err}"))?;
             app.status = Some("Reloaded configuration and resources".into());
         }
-        Action::SetSubagents(enabled) => {
-            let result = host.set_subagents(session, enabled).await;
-            app.subagents = session.catalog().iter_specs().any(|s| s.name == "subagent");
+        Action::SetTool(tool, enabled) => {
+            let result = host.set_tool(session, tool, enabled).await;
+            app.sync_tools(session);
             result?;
-            app.status = Some(
-                if enabled {
-                    "Subagents enabled"
-                } else {
-                    "Subagents disabled"
-                }
-                .into(),
-            );
+            let state = if enabled { "enabled" } else { "disabled" };
+            app.status = Some(format!("{} {state}", tool.label()));
         }
         Action::Think(effort) | Action::SaveThinking(effort) => {
             session.set_effort(effort).await.map_err(notice)?;
@@ -320,7 +314,7 @@ pub(super) async fn select_model(
     let selected = host.switch_model(session, id, effort, save).await?;
     let settings = session.settings().await.map_err(notice)?;
     apply_model(app, host, settings, selected.meta);
-    app.subagents = session.catalog().iter_specs().any(|s| s.name == "subagent");
+    app.sync_tools(session);
     app.usage.last = None;
     let errors = [
         selected.saved.err().map(|err| {

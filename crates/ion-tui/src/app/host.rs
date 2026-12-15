@@ -192,6 +192,27 @@ pub struct StatusOptions {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ToolSetting {
+    Subagents,
+    CodeExec,
+}
+
+impl ToolSetting {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Subagents => "subagent",
+            Self::CodeExec => "code_exec",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Subagents => "Subagents",
+            Self::CodeExec => "Code Mode",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct UiPrefs {
     pub group_tools: bool,
     pub inline_diffs: bool,
@@ -203,6 +224,7 @@ pub struct UiPrefs {
     pub compaction_hints: bool,
     pub hints_override: Option<bool>,
     pub subagents: bool,
+    pub code_exec: bool,
 }
 
 impl Default for UiPrefs {
@@ -218,6 +240,7 @@ impl Default for UiPrefs {
             compaction_hints: false,
             hints_override: None,
             subagents: false,
+            code_exec: false,
         }
     }
 }
@@ -357,12 +380,17 @@ pub trait TuiHost {
         false
     }
 
-    fn subagents_locked(&self) -> bool {
+    fn tool_locked(&self, _tool: ToolSetting) -> bool {
         true
     }
 
-    async fn set_subagents(&self, _session: &Session, _enabled: bool) -> Result<(), String> {
-        Err("Subagent configuration is unavailable".into())
+    async fn set_tool(
+        &self,
+        _session: &Session,
+        _tool: ToolSetting,
+        _enabled: bool,
+    ) -> Result<(), String> {
+        Err("Tool configuration is unavailable".into())
     }
 
     /// Persist only changes from this input batch, not stale values from

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use ion_runtime::{CompactTool, Tool, ToolError};
 
-use crate::{ChildEnv, base_tools_with_env, read_only_tools};
+use crate::{ChildEnv, base_tools_with_env, read_only_base_tools, read_only_tools, tools_with_env};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ToolSelection<'a> {
@@ -12,6 +12,20 @@ pub struct ToolSelection<'a> {
     pub no_tools: bool,
     pub read_only: bool,
     pub compact: bool,
+}
+
+impl ToolSelection<'_> {
+    /// An explicit allowlist or a launch flag targeting this tool wins over saved edits.
+    pub fn locks(&self, tool: &str) -> bool {
+        self.read_only
+            || self.no_tools
+            || self.tools.is_some_and(|raw| {
+                !signed(raw) || names(raw).any(|s| s.trim_start_matches(['+', '-']) == tool)
+            })
+            || self
+                .exclude_tools
+                .is_some_and(|raw| names(raw).any(|s| s == tool))
+    }
 }
 
 pub fn select_tools(
@@ -29,7 +43,7 @@ pub fn select_tools(
     let (mut selected, extra) = if opts.read_only {
         (read_only_tools(), custom.then(|| base_tools_with_env(env)))
     } else {
-        (base_tools_with_env(env), custom.then(read_only_tools))
+        (tools_with_env(env), custom.then(read_only_base_tools))
     };
     let compact: Arc<dyn Tool> = Arc::new(CompactTool);
     if opts.compact {
@@ -86,8 +100,10 @@ pub(crate) fn check_defaults(tokens: &[String]) -> std::io::Result<()> {
         let name = raw.strip_prefix(['+', '-']).unwrap_or(raw);
         let problem = if delta && name == raw {
             "use an allowlist or signed deltas, not both"
-        } else if !matches!(name, "write" | "edit" | "bash" | "compact" | "subagent")
-            && !crate::READ_ONLY.contains(&name)
+        } else if !matches!(
+            name,
+            "write" | "edit" | "bash" | "code_exec" | "compact" | "subagent"
+        ) && !crate::READ_ONLY.contains(&name)
         {
             "unknown tool"
         } else {
