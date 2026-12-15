@@ -222,15 +222,62 @@ async fn worktree_config_enables_isolation_without_flag() {
 }
 
 #[tokio::test]
+async fn worktree_saved_default_can_be_disabled_for_one_launch() {
+    let Some(sock) = loopback::listen().await else {
+        return;
+    };
+    let cli = Cli::new();
+    cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
+        .await;
+    let repo = repo(cli.path());
+    let cfg: Value = decode(&fs::read_to_string(cli.home().join("config.json")).unwrap());
+    let cfg = json!({
+        "active": cfg["active"],
+        "routes": cfg["routes"],
+        "worktree": {"enabled": true},
+    });
+    fs::write(
+        cli.home().join("config.json"),
+        serde_json::to_vec_pretty(&cfg).unwrap(),
+    )
+    .unwrap();
+    success(cli.run(&["--no-worktree", "acp"]).await);
+    assert!(!cli.home().join("worktrees").exists());
+
+    let server = tokio::spawn(async move {
+        let first = request(&sock, &tool_reply("bash", json!({"command":"pwd"}))).await;
+        let second = request(&sock, &final_reply("done")).await;
+        (first, second)
+    });
+    let out = success(
+        cli.run(&["--no-worktree", "--cwd", "repo", "-p", "go"])
+            .await,
+    );
+    assert_eq!(out.trim(), "done");
+    let (_, second) = timeout(WAIT, server).await.unwrap().unwrap();
+    let msg = second["messages"].as_array().unwrap().last().unwrap();
+    let pwd = msg["content"].as_str().unwrap();
+    assert!(!pwd.contains("worktrees"), "{pwd}");
+    assert_eq!(fs::read_to_string(repo.join("canary.txt")).unwrap(), "keep");
+    assert!(!cli.home().join("worktrees").exists());
+    let saved: Value = decode(&fs::read_to_string(cli.home().join("config.json")).unwrap());
+    assert_eq!(saved["worktree"], cfg["worktree"]);
+}
+
+#[tokio::test]
 async fn worktree_flags_rejected_for_local_commands_and_reopen() {
     let cli = Cli::new();
     for args in [
         &["config", "--worktree"][..],
+        &["config", "--no-worktree"],
+        &["--no-worktree", "config"],
         &["models", "--worktree-dir", "x"],
         &["--resume", "--worktree"],
+        &["--resume", "--no-worktree", "--worktree"],
         &["-c", "--worktree", "-p", "go"],
         &["--recover-turn", "--worktree", "-p", "go"],
         &["acp", "connect", "--worktree", "peer"],
+        &["acp", "connect", "--no-worktree", "peer"],
         &["acp", "--worktree"],
         &["--worktree", "acp"],
     ] {

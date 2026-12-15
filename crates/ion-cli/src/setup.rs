@@ -209,7 +209,7 @@ impl Setup {
                 ion_core::sqlite::create_private_dir_all(&setup.home.sessions())?;
             }
             let managed = matches!(target, Target::New(_) | Target::Memory)
-                && (setup.opts.worktree.enabled || setup.cfg.worktree.enabled);
+                && setup.opts.worktree_enabled(&setup.cfg.worktree);
             if !managed {
                 return Ok((setup.runtime(cwd, mcp.as_ref())?, target, None));
             }
@@ -324,8 +324,8 @@ impl Setup {
     }
 
     pub async fn acp(&self, cli: &Cli) -> Result<SessionFactory> {
-        if self.opts.worktree.enabled || self.cfg.worktree.enabled {
-            return Err(input("ACP uses the client workspace; disable worktree.enabled in config.json to start ACP").into());
+        if self.opts.worktree_enabled(&self.cfg.worktree) {
+            return Err(input("ACP uses the client workspace; disable worktree.enabled in config.json or pass --no-worktree to start ACP").into());
         }
         let cwd = cli.cwd.clone();
         let limit =
@@ -350,10 +350,10 @@ impl Setup {
 
     /// Bind a fresh session to a managed worktree; reopened sessions stay put.
     fn enter_worktree(&self, cwd: &Path) -> Result<Worktree> {
-        let request = &self.opts.worktree;
         let config = &self.cfg.worktree;
-        let parent = request
-            .dir
+        let parent = self
+            .opts
+            .worktree_dir
             .as_ref()
             .or(config.dir.as_ref())
             .cloned()

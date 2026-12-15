@@ -80,7 +80,8 @@ recalling or changing your draft. `Ctrl+Home` goes to the top; `Ctrl+End` follow
 
 `ion models` lists providers, saved routes, and built-in models offline. The TUI
 picker can also discover models from configured endpoints. `ion use PROVIDER MODEL`
-saves and selects a route. `ion config` shows saved settings without credentials.
+saves and selects a route. `ion config` shows saved settings and the effective
+compaction context window with its source, without credentials.
 
 CLI flags override saved route defaults, which override global settings in
 `$ION_HOME/config.json` (by default, `~/.ion/config.json`). Ion loads workspace
@@ -176,9 +177,11 @@ session. Keep the SQLite journal and its `-wal` file together if present: the WA
 can hold committed changes. If you rename `a.db` to `b.db`, rename `a.db-wal` to `b.db-wal` too.
 
 **Worktrees.** `ion --worktree` starts a fresh session in a separate Git checkout.
-Ion starts in the corresponding subdirectory if it exists in the checkout,
-or at its root otherwise. Ion keeps the checkout and reports its path on exit.
-Reopen the saved session without `--worktree` to use that checkout again.
+Set `worktree.enabled` in `config.json` to make that the default, or pass
+`--no-worktree` to disable it for one launch (including `ion acp`). Ion starts in
+the corresponding subdirectory if it exists in the checkout, or at its root otherwise.
+Ion keeps the checkout and reports its path on exit. Reopen the saved session
+without `--worktree` to use that checkout again.
 
 ## Tools, skills, and compaction
 
@@ -226,6 +229,8 @@ Automatic compaction and the `compact` tool are on by default. The model calls `
 - `--tools -compact` keeps automatic compaction but removes the tool.
 - `--no-compaction` disables both, suppresses reminders, rejects `--tools +compact`, and skips resolving the unused `compaction.model` in `config.json`.
 - `--compaction-model PROVIDER/MODEL` and `--context-window TOKENS` tune automatic compaction.
+  The active route context window overrides `compaction.context_window` in `config.json`;
+  `ion config` reports the saved value and the effective value with its source.
 - `--cache-retention` (`cache_retention` in `config.json`) controls prompt-cache breakpoints and extended provider TTLs where supported: `none`, `short` (default), or `long`.
 
 ## Automation and Rust SDK

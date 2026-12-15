@@ -36,10 +36,13 @@ pub struct Cli {
     #[arg(long)]
     pub read_only: bool,
     /// Start a new session in a managed git worktree (not available for ACP).
-    #[arg(long)]
+    #[arg(long, conflicts_with = "no_worktree")]
     pub worktree: bool,
+    /// Do not use a managed git worktree for this launch, overriding saved settings.
+    #[arg(long)]
+    pub no_worktree: bool,
     /// Parent directory for --worktree (default: ION_HOME/worktrees).
-    #[arg(long, requires = "worktree", value_name = "DIR")]
+    #[arg(long, value_name = "DIR")]
     pub worktree_dir: Option<PathBuf>,
     /// Enable the bounded Python tool.
     #[arg(long)]
@@ -74,21 +77,32 @@ pub struct Cli {
     pub cmd: Option<Command>,
 }
 
-// Scope shared options to their consumers. Clap propagates global values
-// back to the root even when the option follows the subcommand.
+// Only propagate shared flags to commands that consume them. Clap also
+// propagates global flags to nested commands, including ACP's client.
 fn scope_options(cmd: clap::Command) -> clap::Command {
     let args: Vec<_> = cmd.get_arguments().cloned().collect();
     cmd.mut_subcommands(|mut sub| {
         for arg in &args {
+            let id = arg.get_id().as_str();
             let name = sub.get_name();
-            let shared = match arg.get_id().as_str() {
+            let shared = match id {
                 "json" => matches!(name, "use" | "config" | "models" | "inspect" | "acp"),
                 "context_window" => matches!(name, "use" | "rpc" | "acp"),
                 "print" | "prompts" | "timeout" | "fullscreen" | "inline" | "models" => false,
                 _ => matches!(name, "rpc" | "acp"),
             };
-            if shared {
-                sub = sub.arg(arg.clone().global(true));
+            if !shared {
+                continue;
+            }
+            // Keep conflicting options registered for cross-boundary diagnostics.
+            let acp = name == "acp";
+            let hidden = matches!(id, "continue_session" | "resume" | "recover_turn")
+                || acp && matches!(id, "session" | "worktree" | "worktree_dir" | "json");
+            sub = sub.arg(arg.clone().global(true).hide(hidden));
+            if acp {
+                sub = sub.mut_subcommands(|connect| {
+                    connect.arg(arg.clone().global(true).hide(!matches!(id, "cwd" | "json")))
+                });
             }
         }
         sub
@@ -100,6 +114,12 @@ impl Cli {
         let conflict = |msg| Cli::command().error(ErrorKind::ArgumentConflict, msg);
         if self.session.is_some() && self.no_session {
             return Err(conflict("--session cannot be used with --no-session"));
+        }
+        if self.worktree && self.no_worktree {
+            return Err(conflict("--worktree cannot be used with --no-worktree"));
+        }
+        if self.worktree_dir.is_some() && !self.worktree {
+            return Err(conflict("--worktree-dir requires --worktree"));
         }
         if self.cmd.is_some() && (self.print || !self.prompts.is_empty()) {
             return Err(conflict(
@@ -121,6 +141,7 @@ impl Cli {
                 (self.read_only, "--read-only"),
                 (self.code_mode, "--code-mode"),
                 (self.worktree, "--worktree"),
+                (self.no_worktree, "--no-worktree"),
                 (self.worktree_dir.is_some(), "--worktree-dir"),
                 (self.no_instructions, "--no-instructions"),
                 (self.cwd.is_some() && !connect, "--cwd"),
@@ -495,17 +516,103 @@ mod tests {
         }
     }
 
+    fn advertises(help: &str, flag: &str) -> bool {
+        help.lines().any(|line| {
+            line.trim_start().starts_with('-') && line.split_whitespace().any(|word| word == flag)
+        })
+    }
+
+    fn help(args: &[&str]) -> String {
+        let err = Cli::try_parse_from(args).err().unwrap();
+        assert_eq!(err.kind(), ErrorKind::DisplayHelp);
+        err.to_string()
+    }
+
     #[test]
     fn local_help_only_lists_supported_options() {
         for name in ["use", "login", "logout", "models", "config", "inspect"] {
-            let err = Cli::try_parse_from(["ion", name, "--help"]).err().unwrap();
-            assert_eq!(err.kind(), ErrorKind::DisplayHelp);
-            let help = err.to_string();
-            for flag in ["--worktree", "--session", "--tools", "--model", "--cwd"] {
-                assert!(!help.contains(flag), "{help}");
+            let help = help(&["ion", name, "--help"]);
+            for flag in [
+                "--worktree",
+                "--no-worktree",
+                "--session",
+                "--tools",
+                "--model",
+                "--cwd",
+            ] {
+                assert!(!advertises(&help, flag), "{name}: {help}");
             }
-            assert_eq!(help.contains("--json"), !matches!(name, "login" | "logout"));
-            assert_eq!(help.contains("--context-window"), name == "use");
+            assert_eq!(
+                advertises(&help, "--json"),
+                !matches!(name, "login" | "logout")
+            );
+            assert_eq!(advertises(&help, "--context-window"), name == "use");
+        }
+    }
+
+    #[test]
+    fn protocol_help_only_lists_supported_options() {
+        let rpc = help(&["ion", "rpc", "--help"]);
+        let acp = help(&["ion", "acp", "--help"]);
+        let connect = help(&["ion", "acp", "connect", "--help"]);
+        for flag in [
+            "--continue",
+            "--resume",
+            "--recover-turn",
+            "--models",
+            "--fullscreen",
+        ] {
+            for text in [&rpc, &acp, &connect] {
+                assert!(!advertises(text, flag), "{flag}: {text}");
+            }
+        }
+        for (flag, expected) in [
+            ("--session", [true, false, false]),
+            ("--worktree", [true, false, false]),
+            ("--no-worktree", [true, true, false]),
+            ("--tools", [true, true, false]),
+            ("--model", [true, true, false]),
+            ("--json", [false, false, true]),
+            ("--cwd", [true, true, true]),
+        ] {
+            assert_eq!(
+                [&rpc, &acp, &connect].map(|h| advertises(h, flag)),
+                expected,
+                "{flag}"
+            );
+        }
+    }
+
+    #[test]
+    fn shared_protocol_options_parse_on_either_side_of_the_command() {
+        for args in [
+            &[
+                "ion",
+                "rpc",
+                "--no-session",
+                "--no-worktree",
+                "--tools",
+                "read",
+            ][..],
+            &[
+                "ion",
+                "--no-worktree",
+                "--tools",
+                "read",
+                "rpc",
+                "--no-session",
+            ],
+            &["ion", "acp", "--no-session", "--no-worktree", "--read-only"],
+            &["ion", "--no-session", "--read-only", "acp", "--no-worktree"],
+            &[
+                "ion", "acp", "connect", "--json", "--cwd", ".", "--", "peer",
+            ],
+            &[
+                "ion", "acp", "--cwd", ".", "connect", "--json", "--", "peer",
+            ],
+        ] {
+            let cli = Cli::try_parse_from(args).unwrap();
+            cli.validate(false).unwrap();
         }
     }
 

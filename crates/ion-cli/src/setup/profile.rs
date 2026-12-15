@@ -19,7 +19,8 @@ const PROMPT_LIMIT: u64 = 256 * 1024;
 #[derive(Clone)]
 pub(super) struct Options {
     pub(super) tuning: Tuning,
-    pub(super) worktree: ion_coding::config::WorktreeSettings,
+    pub(super) worktree: Option<bool>,
+    pub(super) worktree_dir: Option<PathBuf>,
     pub(super) read_only: bool,
     pub(super) subagents: Option<bool>,
     pub(super) effort: Option<ion_wire::Effort>,
@@ -33,10 +34,14 @@ impl From<&Cli> for Options {
     fn from(cli: &Cli) -> Self {
         Self {
             tuning: cli.tuning.clone(),
-            worktree: ion_coding::config::WorktreeSettings {
-                enabled: cli.worktree,
-                dir: cli.worktree_dir.clone(),
+            worktree: if cli.worktree {
+                Some(true)
+            } else if cli.no_worktree {
+                Some(false)
+            } else {
+                None
             },
+            worktree_dir: cli.worktree_dir.clone(),
             read_only: cli.read_only,
             subagents: None,
             effort: cli.tuning.thinking.map(crate::args::Thinking::effort),
@@ -49,6 +54,10 @@ impl From<&Cli> for Options {
 }
 
 impl Options {
+    pub(super) fn worktree_enabled(&self, saved: &ion_coding::config::WorktreeSettings) -> bool {
+        self.worktree.unwrap_or(saved.enabled)
+    }
+
     pub(super) fn prepare(
         &mut self,
         cfg: &CompactionSettings,

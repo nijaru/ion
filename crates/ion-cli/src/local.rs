@@ -104,6 +104,12 @@ pub fn activate(args: RouteArgs, context_window: Option<u64>, json: bool) -> Res
 
 pub fn config(json: bool) -> Result<()> {
     #[derive(Serialize)]
+    struct Effective {
+        context_window: Option<u64>,
+        context_window_source: &'static str,
+        tools: Vec<String>,
+    }
+    #[derive(Serialize)]
     struct Report<'a> {
         path: &'a Path,
         saved: bool,
@@ -112,6 +118,7 @@ pub fn config(json: bool) -> Result<()> {
         route_error: Option<String>,
         cache_retention: ion_wire::CacheRetention,
         compaction: CompactionSettings,
+        effective: Effective,
         ui: UiSettings,
         worktree: WorktreeSettings,
         enabled_models: &'a [String],
@@ -132,10 +139,22 @@ pub fn config(json: bool) -> Result<()> {
         },
         vec![std::sync::Arc::new(ion_coding::SubagentTool::default())],
     )?;
-    let window = cfg
-        .active
-        .as_ref()
-        .and_then(Route::effective_context_window);
+    let route = cfg.active.as_ref();
+    let (context_window, context_window_source) =
+        if let Some(n) = route.and_then(Route::effective_context_window) {
+            (
+                Some(n),
+                if route.is_some_and(|r| r.context_window.is_some()) {
+                    "route"
+                } else {
+                    "catalog"
+                },
+            )
+        } else if let Some(n) = cfg.compaction.context_window {
+            (Some(n), "config")
+        } else {
+            (None, "unknown")
+        };
     let report = Report {
         path: &path,
         saved: path.is_file(),
@@ -147,9 +166,11 @@ pub fn config(json: bool) -> Result<()> {
             .active
             .as_ref()
             .map(|r| format!("{}/{}", r.provider, r.model)),
-        compaction: CompactionSettings {
-            context_window: window.or(cfg.compaction.context_window),
-            ..cfg.compaction
+        compaction: cfg.compaction,
+        effective: Effective {
+            context_window,
+            context_window_source,
+            tools: tools.iter().map(|tool| tool.spec().name).collect(),
         },
         cache_retention: cfg.cache_retention,
         ui: cfg.ui,
@@ -188,6 +209,7 @@ pub fn config(json: bool) -> Result<()> {
             writeln!(out, "  Directory: {}", dir.display())?;
         }
         let c = report.compaction;
+        writeln!(out, "Selected tools: {}", report.effective.tools.join(", "))?;
         writeln!(out, "Subagents: {}", enabled(report.subagents))?;
         writeln!(
             out,
@@ -198,9 +220,18 @@ pub fn config(json: bool) -> Result<()> {
         writeln!(out, "  Hints: {}", enabled(c.hints))?;
         writeln!(
             out,
-            "  Context window: {}",
+            "  Context window: {} ({})",
+            report
+                .effective
+                .context_window
+                .map_or_else(|| "unknown".into(), |n| n.to_string()),
+            report.effective.context_window_source
+        )?;
+        writeln!(
+            out,
+            "  Saved context window: {}",
             c.context_window
-                .map_or_else(|| "unknown".into(), |n| n.to_string())
+                .map_or_else(|| "unset".into(), |n| n.to_string())
         )?;
         writeln!(
             out,

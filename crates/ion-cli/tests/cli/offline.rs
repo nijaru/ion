@@ -18,6 +18,46 @@ async fn config_reports_worktree_settings() {
 }
 
 #[tokio::test]
+async fn config_distinguishes_saved_and_effective_context_window() {
+    let cli = Cli::new();
+    cli.use_local("http://127.0.0.1:1/v1").await;
+    let path = cli.home().join("config.json");
+    let mut cfg = decode(&fs::read_to_string(&path).unwrap());
+    cfg["active"]["context_window"] = json!(262_144);
+    cfg["compaction"]["context_window"] = json!(131_072);
+    cfg["compaction"]["hints"] = json!(true);
+    fs::write(&path, cfg.to_string()).unwrap();
+    let saved = fs::read_to_string(&path).unwrap();
+
+    let report = decode(&success(cli.run(&["config", "--json"]).await));
+    assert_eq!(report["compaction"]["context_window"], 131_072);
+    assert_eq!(report["compaction"]["hints"], true);
+    assert_eq!(report["effective"]["context_window"], 262_144);
+    assert_eq!(report["effective"]["context_window_source"], "route");
+    assert_eq!(fs::read_to_string(&path).unwrap(), saved);
+    let text = success(cli.run(&["config"]).await);
+    assert!(text.contains("Context window: 262144 (route)"), "{text}");
+    assert!(text.contains("Saved context window: 131072"), "{text}");
+
+    cfg["active"]
+        .as_object_mut()
+        .unwrap()
+        .remove("context_window");
+    fs::write(&path, cfg.to_string()).unwrap();
+    let report = decode(&success(cli.run(&["config", "--json"]).await));
+    assert_eq!(report["compaction"]["context_window"], 131_072);
+    assert_eq!(report["effective"]["context_window"], 131_072);
+    assert_eq!(report["effective"]["context_window_source"], "config");
+
+    cfg["compaction"]["context_window"] = Value::Null;
+    fs::write(&path, cfg.to_string()).unwrap();
+    let report = decode(&success(cli.run(&["config", "--json"]).await));
+    assert!(report["compaction"]["context_window"].is_null());
+    assert!(report["effective"]["context_window"].is_null());
+    assert_eq!(report["effective"]["context_window_source"], "unknown");
+}
+
+#[tokio::test]
 async fn compaction_errors_identify_the_source_and_respect_disable() {
     let cli = Cli::new();
     cli.use_local("http://127.0.0.1:1/v1").await;
@@ -80,6 +120,14 @@ async fn rejects_mode_flags_across_subcommand_boundary() {
         &["--recover-turn", "--no-session", "-p", "fix"],
         &["--recover-turn", "-p", "fix"],
         &["--recover-turn", "--session", "wrong.db", "rpc"],
+        &["--no-worktree", "config"],
+        &["config", "--no-worktree"],
+        &["acp", "connect", "--no-worktree", "peer"],
+        &["rpc", "--continue", "--no-session"],
+        &["rpc", "--recover-turn", "--session", "wrong.db"],
+        &["acp", "--session", "wrong.db"],
+        &["acp", "--worktree"],
+        &["acp", "--json"],
         &["--model", "openai/test", "use", "openai", "test"],
         &["login", "--no-browser", "--device-auth"],
         &["login", "--tools", "read"],
