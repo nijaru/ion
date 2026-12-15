@@ -353,7 +353,7 @@ impl Session {
         self.ask(|tx| Command::ReloadProfile { profile, tx }).await
     }
 
-    /// Change a tool at an idle boundary without changing the prompt or other registrations.
+    /// Change a tool at an idle boundary without reloading workspace files or other registrations.
     pub async fn set_tool_enabled(
         &self,
         tool: Arc<dyn Tool>,

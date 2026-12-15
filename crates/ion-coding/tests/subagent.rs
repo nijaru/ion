@@ -443,10 +443,10 @@ async fn model_override_dispatches_with_role_cwd_and_step_cap() {
         .tools(ts)
         .build_profile()
         .unwrap()
-        .with_workspace_prompt(move |cwd, tools| {
-            let (text, warnings) = prompt.render(cwd, tools)?;
+        .with_workspace_prompt(move |cwd| {
+            let (render, warnings) = prompt.load(cwd)?;
             assert!(warnings.is_empty());
-            Ok(text)
+            Ok(render)
         })
         .unwrap();
     let s = Runtime::new(profile)
@@ -516,10 +516,8 @@ async fn same_cwd_read_only_child_rebuilds_the_workspace_tool_prompt() {
         .tools(ts)
         .build_profile()
         .unwrap()
-        .with_workspace_prompt(|cwd, tools| {
-            Ok(ion_coding::prompt::WorkspacePrompt::default()
-                .render(cwd, tools)?
-                .0)
+        .with_workspace_prompt(|cwd| {
+            Ok(ion_coding::prompt::WorkspacePrompt::default().load(cwd)?.0)
         })
         .unwrap();
     let s = Runtime::new(profile).open_memory().await.unwrap();

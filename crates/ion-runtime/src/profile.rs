@@ -57,12 +57,13 @@ impl Default for RetryPolicy {
     }
 }
 
-type PromptLoader = dyn Fn(&Path, &ToolCatalog) -> Result<String, RuntimeError> + Send + Sync;
+type Render = dyn Fn(&ToolCatalog) -> String + Send + Sync;
+type PromptLoader = dyn Fn(&Path) -> Result<Arc<Render>, RuntimeError> + Send + Sync;
 
 #[derive(Clone)]
 struct WorkspacePrompt {
     load: Arc<PromptLoader>,
-    text: String,
+    render: Arc<Render>,
 }
 
 #[derive(Clone)]
@@ -104,34 +105,35 @@ impl RuntimeProfile {
 
     pub fn with_cwd(mut self, cwd: impl AsRef<Path>) -> Result<Self, RuntimeError> {
         self.cwd = canonical_cwd(cwd.as_ref())?;
-        self.refresh_workspace_prompt()
-    }
-
-    pub(crate) fn refresh_workspace_prompt(mut self) -> Result<Self, RuntimeError> {
         if let Some(prompt) = &mut self.workspace_prompt {
-            prompt.text = (prompt.load)(&self.cwd, &self.tools)?;
+            prompt.render = (prompt.load)(&self.cwd)?;
         }
         Ok(self)
     }
 
-    /// Loads workspace-owned instructions separately from explicit system instructions.
-    pub fn with_workspace_prompt(
+    /// Load workspace resources on setup or directory change. The returned
+    /// renderer must be pure: requests use it with the current tool catalog.
+    pub fn with_workspace_prompt<F>(
         mut self,
-        load: impl Fn(&Path, &ToolCatalog) -> Result<String, RuntimeError> + Send + Sync + 'static,
-    ) -> Result<Self, RuntimeError> {
-        let text = load(&self.cwd, &self.tools)?;
+        load: impl Fn(&Path) -> Result<F, RuntimeError> + Send + Sync + 'static,
+    ) -> Result<Self, RuntimeError>
+    where
+        F: Fn(&ToolCatalog) -> String + Send + Sync + 'static,
+    {
+        let load =
+            move |cwd: &Path| -> Result<Arc<Render>, RuntimeError> { Ok(Arc::new(load(cwd)?)) };
         self.workspace_prompt = Some(WorkspacePrompt {
+            render: load(&self.cwd)?,
             load: Arc::new(load),
-            text,
         });
         Ok(self)
     }
 
-    pub fn system(&self) -> impl Iterator<Item = &str> {
-        self.system.iter().map(String::as_str).chain(
+    pub fn system(&self) -> impl Iterator<Item = String> {
+        self.system.iter().cloned().chain(
             self.workspace_prompt
-                .as_ref()
-                .map(|prompt| prompt.text.as_str()),
+                .iter()
+                .map(|prompt| (prompt.render)(&self.tools)),
         )
     }
 
@@ -248,7 +250,7 @@ impl RuntimeProfile {
     }
 
     pub(crate) fn model_context(&self) -> ModelContext {
-        let mut system = self.system().map(str::to_owned).collect();
+        let mut system = self.system().collect();
         self.identify(&self.model, &mut system);
         let source = self.replay_source();
         let mut tools: Vec<_> = self.tools.specs().cloned().collect();

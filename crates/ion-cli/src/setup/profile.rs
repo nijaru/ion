@@ -204,20 +204,18 @@ impl Setup {
         }
         let prompt = self.workspace_prompt();
         let warn_instructions = opts.warn_instructions;
-        let profile = builder
-            .build_profile()?
-            .with_workspace_prompt(move |cwd, tools| {
-                let (text, warnings) = prompt.render(cwd, tools)?;
-                if warn_instructions {
-                    for warn in warnings {
-                        eprintln!(
-                            "ion: warning: {}",
-                            crate::terminal_text::Filter::default().strip(&warn)
-                        );
-                    }
+        let profile = builder.build_profile()?.with_workspace_prompt(move |cwd| {
+            let (render, warnings) = prompt.load(cwd)?;
+            if warn_instructions {
+                for warn in warnings {
+                    eprintln!(
+                        "ion: warning: {}",
+                        crate::terminal_text::Filter::default().strip(&warn)
+                    );
                 }
-                Ok(text)
-            })?;
+            }
+            Ok(render)
+        })?;
         let rt = Runtime::new(profile);
         Ok(match mcp {
             Some(mcp) => rt.with_tool_restorer(mcp.clone()),

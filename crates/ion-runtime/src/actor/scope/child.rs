@@ -161,22 +161,16 @@ impl Scope {
         profile.restorer = None;
         // Preserve toolbox dispatch for inherited active tools, but never
         // advertise inactive reservations or tools outside an explicit subset.
-        let narrowed = if let Some(tools) = spec.tools {
+        if let Some(tools) = spec.tools {
             profile.reserved.clear();
-            let subset = profile.tools.subset(tools)?;
-            let narrowed = subset.specs().len() != profile.tools.specs().len();
-            profile.tools = subset;
-            narrowed
+            profile.tools = profile.tools.subset(tools)?;
         } else {
             profile
                 .reserved
                 .retain(|name, _| profile.tools.spec(name).is_some());
-            false
-        };
-        if narrowed || spec.cwd.is_some() {
-            let path = spec
-                .cwd
-                .map_or_else(|| profile.cwd.clone(), |cwd| profile.cwd.join(cwd));
+        }
+        if let Some(cwd) = spec.cwd {
+            let path = profile.cwd.join(cwd);
             profile = tokio::task::spawn_blocking(move || profile.with_cwd(path))
                 .await
                 .map_err(join_error)??;

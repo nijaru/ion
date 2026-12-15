@@ -37,24 +37,29 @@ impl WorkspacePrompt {
         }
     }
 
-    pub fn render(&self, cwd: &Path, tools: &ToolCatalog) -> io::Result<(String, Vec<String>)> {
+    pub fn load(
+        &self,
+        cwd: &Path,
+    ) -> io::Result<(impl Fn(&ToolCatalog) -> String + use<>, Vec<String>)> {
         let docs = if self.no_instructions {
             instructions::Discovery::default()
         } else {
             instructions::discover_with_warnings(cwd, None, self.ion_home.as_deref())?
         };
         let skills = self.skills(cwd);
-        let names: Vec<_> = tools.specs().map(|tool| tool.name.as_str()).collect();
-        let text = build_system_prompt(SystemPromptOptions {
+        let render = prepare(SystemPromptOptions {
             cwd,
-            active_tools: &names,
+            active_tools: &[],
             custom_prompt: self.custom_prompt.as_deref(),
             append_prompt: self.append_prompt.as_deref(),
             instructions: &docs.docs,
             skills: &skills.skills,
         });
         Ok((
-            text,
+            move |tools: &ToolCatalog| {
+                let names: Vec<_> = tools.specs().map(|tool| tool.name.as_str()).collect();
+                render(&names)
+            },
             docs.warnings.into_iter().chain(skills.warnings).collect(),
         ))
     }
@@ -84,45 +89,14 @@ impl<'a> SystemPromptOptions<'a> {
 }
 
 pub fn build_system_prompt(opts: SystemPromptOptions<'_>) -> String {
-    let mut parts = Vec::new();
-    if let Some(custom) = opts.custom_prompt {
-        parts.push(custom.to_owned());
-    } else {
-        parts.push("You are an expert coding assistant operating inside Ion. Help users understand, change, and verify code.".into());
-        let mut seen = HashSet::new();
-        let tools: Vec<_> = opts
-            .active_tools
-            .iter()
-            .filter_map(|&name| {
-                if seen.insert(name) {
-                    tool_snippet(name).map(|s| format!("- {name}: {s}"))
-                } else {
-                    None
-                }
-            })
-            .collect();
-        if !tools.is_empty() {
-            parts.push(section("tools", &tools.join("\n")));
-        }
-        let mut rules = vec![
-            "Be concise.",
-            "Show file paths clearly when referring to files.",
-        ];
-        let has = |name| opts.active_tools.contains(&name);
-        if has("bash") && !["grep", "find", "ls"].into_iter().any(has) {
-            rules.push("Use bash for file operations like ls, rg, find");
-        }
-        for &name in opts.active_tools {
-            for &rule in tool_guidelines(name) {
-                if !rules.contains(&rule) && (rule != READ_BEFORE_EDIT || has("read")) {
-                    rules.push(rule);
-                }
-            }
-        }
-        parts.push(section("rules", &format!("- {}", rules.join("\n- "))));
-    }
+    prepare(opts)(opts.active_tools)
+}
+
+fn prepare(opts: SystemPromptOptions<'_>) -> impl Fn(&[&str]) -> String + use<> {
+    let custom = opts.custom_prompt.map(str::to_owned);
+    let mut context = Vec::new();
     if let Some(addendum) = opts.append_prompt.filter(|s| !s.is_empty()) {
-        parts.push(section("addendum", addendum));
+        context.push(section("addendum", addendum));
     }
     if !opts.instructions.is_empty() {
         let docs: Vec<_> = opts
@@ -136,29 +110,74 @@ pub fn build_system_prompt(opts: SystemPromptOptions<'_>) -> String {
                 )
             })
             .collect();
-        parts.push(section("project_context", &docs.join("\n")));
+        context.push(section("project_context", &docs.join("\n")));
     }
     let skills = format_available_skills(opts.skills);
-    if !skills.is_empty() {
-        let load = if opts.active_tools.contains(&"read") {
-            "Use read to load the skill's SKILL.md file when its description matches the task."
-        } else {
-            "Load the skill's SKILL.md file when its description matches the task."
-        };
-        parts.push(format!(
-            "{load} Resolve its relative paths against the skill directory.\n\n{skills}"
-        ));
-    }
     let cwd = opts
         .cwd
         .canonicalize()
         .or_else(|_| std::path::absolute(opts.cwd))
         .unwrap_or_else(|_| opts.cwd.to_path_buf());
     let cwd = format!("<cwd>{}</cwd>", escape(&posix(&cwd)));
-    parts.push(section(
+    let environment = section(
         "environment",
         &format!("{cwd}\n<os>{}</os>", std::env::consts::OS),
-    ));
+    );
+
+    move |active_tools: &[&str]| {
+        let mut text = custom.clone().unwrap_or_else(|| preamble(active_tools));
+        for part in &context {
+            text.push_str("\n\n");
+            text.push_str(part);
+        }
+        if !skills.is_empty() {
+            text.push_str(if active_tools.contains(&"read") {
+                "\n\nUse read to load the skill's SKILL.md file when its description matches the task."
+            } else {
+                "\n\nLoad the skill's SKILL.md file when its description matches the task."
+            });
+            text.push_str(" Resolve its relative paths against the skill directory.\n\n");
+            text.push_str(&skills);
+        }
+        text.push_str("\n\n");
+        text.push_str(&environment);
+        text
+    }
+}
+
+fn preamble(active_tools: &[&str]) -> String {
+    let mut parts = Vec::new();
+    parts.push("You are an expert coding assistant operating inside Ion. Help users understand, change, and verify code.".into());
+    let mut seen = HashSet::new();
+    let tools: Vec<_> = active_tools
+        .iter()
+        .filter_map(|&name| {
+            if seen.insert(name) {
+                tool_snippet(name).map(|s| format!("- {name}: {s}"))
+            } else {
+                None
+            }
+        })
+        .collect();
+    if !tools.is_empty() {
+        parts.push(section("tools", &tools.join("\n")));
+    }
+    let mut rules = vec![
+        "Be concise.",
+        "Show file paths clearly when referring to files.",
+    ];
+    let has = |name| active_tools.contains(&name);
+    if has("bash") && !["grep", "find", "ls"].into_iter().any(has) {
+        rules.push("Use bash for file operations like ls, rg, find");
+    }
+    for &name in active_tools {
+        for &rule in tool_guidelines(name) {
+            if !rules.contains(&rule) && (rule != READ_BEFORE_EDIT || has("read")) {
+                rules.push(rule);
+            }
+        }
+    }
+    parts.push(section("rules", &format!("- {}", rules.join("\n- "))));
     parts.join("\n\n")
 }
 

@@ -864,8 +864,11 @@ async fn code_mode_setting_updates_requests_and_respects_launch_policy() {
         (vec!["--no-session", "--tools", "read"], false),
     ] {
         let locked = flags.len() > 1 && !flags.contains(&"+grep");
+        let instructions = cli.path().join("AGENTS.md");
+        fs::write(&instructions, "original workspace instructions").unwrap();
         let mut tty = Pty::open(&mut cli.cmd(flags));
         tty.ready().await;
+        fs::write(&instructions, "new instructions require reload").unwrap();
         tty.send("/settings\r").await;
         tty.until_visible("Code Mode").await;
         tty.send(if locked { "code" } else { "code\r" }).await;
@@ -887,8 +890,24 @@ async fn code_mode_setting_updates_requests_and_respects_launch_policy() {
                 .any(|t| t["function"]["name"] == "code_exec"),
             enabled
         );
+        let prompt = req["messages"][0]["content"].as_str().unwrap();
+        assert!(prompt.contains("original workspace instructions"));
+        assert!(!prompt.contains("new instructions require reload"));
+        assert_eq!(prompt.contains("- code_exec:"), enabled);
+        assert_eq!(prompt.contains("Use code_exec only"), enabled);
         say(&mut conn, "checked").await;
         tty.until_idle("checked").await;
+        if !locked {
+            tty.send("/reload\r").await;
+            tty.until_visible("Reloaded configuration").await;
+            tty.send("again\r").await;
+            let (mut conn, req) = request(&sock).await;
+            let prompt = req["messages"][0]["content"].as_str().unwrap();
+            assert!(prompt.contains("new instructions require reload"));
+            assert_eq!(prompt.contains("- code_exec:"), enabled);
+            say(&mut conn, "rechecked").await;
+            tty.until_idle("rechecked").await;
+        }
         let saved = home.load().unwrap().default_tools;
         if enabled || locked {
             assert!(saved.is_empty())
