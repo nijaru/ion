@@ -66,7 +66,7 @@ impl Command {
         Self::new(
             Kind::Scoped,
             "/scoped-models",
-            "Choose and order models for Ctrl+P",
+            "Choose and order models for Ctrl+L and Ctrl+P",
             false,
         ),
         Self::new(
@@ -455,7 +455,10 @@ impl TuiApp {
         let Some(menu) = &mut self.menu else {
             return false;
         };
-        if matches!(menu.kind, MenuKind::Settings | MenuKind::Model) {
+        if matches!(
+            menu.kind,
+            MenuKind::Settings | MenuKind::Model | MenuKind::Scoped
+        ) {
             self.status = None;
             menu.warning = None;
         }
@@ -466,11 +469,13 @@ impl TuiApp {
             let preferred = menu.provider_id();
             self.menu = None;
             self.actions.push_back(Action::Providers(preferred));
+        } else if menu.kind == MenuKind::Scoped && key == Key::Ctrl('c') && !menu.query.is_empty() {
+            menu.query.clear();
+            menu.query_changed();
         } else if matches!(key, Key::Escape | Key::Ctrl('c')) {
             self.menu = None;
         } else if menu.kind == MenuKind::Scoped {
-            if let Some(action) = menu.scope_key(key) {
-                self.menu = None;
+            if let Some(action) = menu.scope_key(key, &mut self.model_scope) {
                 self.actions.push_back(action);
             }
         } else if key == Key::Ctrl('l') && menu.kind == MenuKind::Model {

@@ -219,15 +219,16 @@ pub fn hints(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
     let tall = h >= 16 && w >= 16;
     let medium = "↑↓ · Enter · Esc close";
     let text = match menu.kind {
-        MenuKind::Scoped if !tall && w < 80 => {
-            if w >= 33 {
-                "Space toggle · Enter apply · Esc"
-            } else {
-                "Space · Enter · Esc"
-            }
-        }
+        MenuKind::Scoped if !tall => [
+            "Enter toggle · Alt+↑↓ reorder · Ctrl+S save · Esc close",
+            "Enter toggle · Ctrl+S save · Esc",
+            "Enter · Ctrl+S · Esc",
+        ]
+        .into_iter()
+        .find(|s| width(s, w) <= usize::from(w))
+        .unwrap_or("Enter · Esc"),
         MenuKind::Scoped => {
-            "Space toggle · [ ] reorder · Ctrl+R all · Enter apply · Ctrl+S save · Esc cancel"
+            "Enter toggle · Ctrl+A all · Ctrl+X clear · Ctrl+P provider · Alt+↑↓ reorder · Ctrl+S save · Esc close"
         }
         MenuKind::Settings if menu.picker.selected().is_none() => "Esc clear",
         MenuKind::Settings if menu.picker.selected().is_some_and(|row| !row.available) => {
@@ -341,7 +342,7 @@ pub fn hints(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
             MenuKind::Help | MenuKind::SessionInfo => "↑↓ · Esc",
             MenuKind::Model if menu.scoped_rows.is_some() => "Tab · Esc",
             MenuKind::Model => "Ctrl+L · Esc",
-            MenuKind::Scoped => "Space · Esc",
+            MenuKind::Scoped => "Enter · Esc",
             _ => "Esc",
         };
         let hint = if width(short, w) <= usize::from(w) {

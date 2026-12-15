@@ -124,16 +124,20 @@ in the editor. Sign in or switch models, then press `Enter` to send it.
 `xhigh`, subject to model support. `off` disables reasoning where the wire format
 allows it (for example, Gemini thinking budget `0`) and omits effort elsewhere.
 
-### Model cycling
+### Selected models
 
-In `/scoped-models`, press `Space` to toggle a route, `[` or `]` to move it,
-`Enter` to apply, or `Ctrl+S` to save. You can also use `--models 'openai-codex/*,local/test'`
+In `/scoped-models`, press `Enter` to toggle a model and `Alt+↑` or `Alt+↓` to reorder it.
+`Ctrl+A` enables all matches, `Ctrl+X` clears them, and `Ctrl+P` toggles the highlighted
+provider. Changes apply to this session. `Ctrl+S` saves without closing the list;
+`Esc` closes without undoing changes. Clearing every row lets you start a new list;
+choose at least one before saving, or press `Ctrl+A` with no filter to reset to all.
+You can also use `--models 'openai-codex/*,local/test'`
 or the `enabled_models` array in `$ION_HOME/config.json`. An empty array includes
 all models. Individual patterns cannot be blank.
 
 `Ctrl+P` follows pattern order. Each route appears under its first matching pattern,
 sorted by `provider/model` within that group. `/model` and `Ctrl+L` open the picker
-scoped to configured routes by default; `Tab` switches between scoped and all routes.
+on your selected models by default; `Tab` switches between Selected and All.
 Rows show the model and provider. The highlighted model’s details include the
 context window and release date when known.
 Search by model or provider. The all-models list pins the active model (✓)

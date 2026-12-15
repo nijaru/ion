@@ -107,19 +107,15 @@ async fn change(
     };
     match action {
         Action::ScopedModels => app.scoped_models(host)?,
-        Action::ApplyModels { before, models } => {
-            if let Some(before) = before {
-                host.save_models(&before, &models)
-                    .map_err(|err| format!("Could not save model scope: {err}"))?;
-                app.status = Some(if host.cli_models().is_empty() {
-                    "Model scope saved to config.json".into()
-                } else {
-                    "Model scope saved to config.json · --models still overrides at startup".into()
-                });
+        Action::SaveModels { before, models } => {
+            host.save_models(&before, &models)
+                .map_err(|err| format!("Could not save model selection: {err}"))?;
+            app.scope_saved(models);
+            app.status = Some(if host.cli_models().is_empty() {
+                "Model selection saved to config.json".into()
             } else {
-                app.status = Some("Model scope applied to this session".into());
-            }
-            app.model_scope = Some(models);
+                "Model selection saved to config.json · --models still overrides at startup".into()
+            });
         }
         Action::Model { id, effort, save } => {
             select_model(session, host, app, &id, effort, save).await?

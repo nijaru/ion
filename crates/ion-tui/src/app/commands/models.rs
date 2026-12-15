@@ -193,7 +193,8 @@ pub(in crate::app) fn rank_in(
             };
             let exact_route = id == literal;
             let id = id.to_lowercase();
-            let (provider, model) = id.split_once('/')?;
+            // Unresolved scope patterns may have no provider segment.
+            let (provider, model) = id.split_once('/').unwrap_or(("", &id));
             if qualified.is_some_and(|p| !provider.eq_ignore_ascii_case(p)) {
                 return None;
             }
@@ -427,7 +428,7 @@ mod tests {
         let token = app.models_request().unwrap();
         app.load_models(token, &ScopedHost, Some(Ok(())));
         let menu = app.menu.as_ref().unwrap();
-        assert_eq!(menu.title(), "Model (2/2) · Scoped");
+        assert_eq!(menu.title(), "Model (2/2) · Selected");
         assert_eq!(
             menu.picker
                 .visible()
@@ -458,7 +459,7 @@ mod tests {
         assert_eq!(app.composer.text(), "draft");
         app.menu.as_mut().unwrap().paste("c");
         app.key(Key::Tab);
-        assert!(app.menu.as_ref().unwrap().title().ends_with(" · Scoped"));
+        assert!(app.menu.as_ref().unwrap().title().ends_with(" · Selected"));
         assert_eq!(app.menu.as_ref().unwrap().query, "c");
         assert_eq!(app.composer.text(), "draft");
     }

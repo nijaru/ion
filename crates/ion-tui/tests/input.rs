@@ -74,6 +74,7 @@ fn keypad_input_uses_logical_keys_and_preserves_modifiers() {
         ("57416", Key::Char(',')),
         ("57417;5", Key::WordLeft),
         ("57419;3", Key::AltUp),
+        ("57420;3", Key::AltDown),
         ("57422", Key::PageDown),
         ("57424;5", Key::CtrlEnd),
         ("57426;5", Key::DeleteWordForward),

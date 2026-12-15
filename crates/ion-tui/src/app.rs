@@ -74,8 +74,8 @@ pub enum Action {
         backward: bool,
     },
     ScopedModels,
-    ApplyModels {
-        before: Option<Vec<String>>,
+    SaveModels {
+        before: Vec<String>,
         models: Vec<String>,
     },
     FindModel(String),

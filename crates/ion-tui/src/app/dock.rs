@@ -129,7 +129,8 @@ impl TuiApp {
             ) || (matches!(menu.kind, MenuKind::Model | MenuKind::Scoped)
                 && !menu.models.facts.is_empty()
                 && room >= 4)
-                || menu.warning.is_some())
+                || menu.warning.is_some()
+                || (menu.kind == MenuKind::Scoped && self.status.is_some()))
                 && room > 0;
             let bottom = (framed && room > u16::from(describe)).then(|| take(&mut y, 1).start);
             let description = describe.then(|| take(&mut y, 1).start);
@@ -259,7 +260,7 @@ impl TuiApp {
                     });
                 let Some(menu) = &mut self.menu else { return };
                 if let Some(y) = dock.top {
-                    paint_rule(frame, y, Some(Row::plain(clip(&menu.title(), w), DIM)));
+                    paint_rule(frame, y, Some(Row::plain(clip(&menu.heading(w), w), DIM)));
                 }
                 if let Some(y) = filter {
                     paint_filter(frame, *y, menu);

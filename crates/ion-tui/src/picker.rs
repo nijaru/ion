@@ -49,6 +49,10 @@ impl<Id: Eq + Clone> Picker<Id> {
         self.anchor = id;
     }
 
+    pub(crate) fn rows(&self) -> &[PickerRow<Id>] {
+        &self.rows
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.rows.len()
     }

@@ -5,7 +5,7 @@ use crate::TuiHost;
 
 pub(super) struct Draft {
     before: Vec<String>,
-    patterns: Option<Vec<String>>,
+    patterns: Vec<String>,
     all: Vec<PickerRow<String>>,
     enabled: Vec<PickerRow<String>>,
 }
@@ -25,6 +25,12 @@ impl TuiApp {
         }
     }
 
+    pub(in crate::app) fn scope_saved(&mut self, models: Vec<String>) {
+        if let Some(draft) = self.menu.as_mut().and_then(|m| m.scope.as_mut()) {
+            draft.before = models;
+        }
+    }
+
     pub(in crate::app) fn scoped_models(&mut self, host: &impl TuiHost) -> Result<(), String> {
         let before = host.saved_models()?;
         let patterns = self.cycling(host, &before).to_vec();
@@ -33,7 +39,7 @@ impl TuiApp {
         let enabled = host.cycle_order(all.clone(), &patterns);
         let draft = Draft {
             before,
-            patterns: Some(patterns),
+            patterns,
             all,
             enabled,
         };
@@ -50,7 +56,7 @@ impl Draft {
     fn rows(&self) -> Vec<PickerRow<Choice>> {
         let mut seen = HashSet::new();
         let mut n = 0;
-        let indent = 6 + self.enabled.len().to_string().len();
+        let indent = 4 + self.enabled.len().to_string().len();
         let mut rows = Vec::new();
         for (enabled, routes) in [(true, &self.enabled), (false, &self.all)] {
             for row in routes {
@@ -59,11 +65,11 @@ impl Draft {
                 }
                 let mark = if enabled && row.available {
                     n += 1;
-                    format!("[x] {n}.")
+                    format!("✓ {n}.")
                 } else if enabled {
-                    "[x]".into()
+                    "✓".into()
                 } else {
-                    "[ ]".into()
+                    String::new()
                 };
 
                 rows.push(PickerRow {
@@ -76,135 +82,120 @@ impl Draft {
         rows
     }
 
-    fn edit(&mut self, id: &str, key: Key) {
-        let pos = self.enabled.iter().position(|r| r.id == id);
-        match (key, pos) {
-            (Key::Char(' '), Some(_)) => self.enabled.retain(|r| r.id != id),
-            (Key::Char(' '), None) => {
-                let Some(row) = self.all.iter().find(|r| r.id == id) else {
-                    return;
-                };
-                self.enabled.push(row.clone());
-            }
-            (Key::Char('['), Some(i)) if i > 0 => self.enabled.swap(i, i - 1),
-            (Key::Char(']'), Some(i)) if i + 1 < self.enabled.len() => self.enabled.swap(i, i + 1),
-            _ => return,
+    pub(super) fn heading(&self, title: String, width: u16) -> String {
+        let n = self.enabled.iter().filter(|r| r.available).count();
+        let state = if self.enabled.is_empty() || self.patterns != self.before {
+            " · session only"
+        } else {
+            ""
+        };
+        let full = format!("{title} · {n} enabled{state}");
+        if full.chars().count() + 6 <= usize::from(width) {
+            full
+        } else {
+            format!("{n} selected{state}")
         }
-        // A route-level edit pins the expanded order; merely opening and saving retains globs.
-        self.patterns = None;
+    }
+
+    fn move_model(&mut self, id: &str, up: bool) -> Option<()> {
+        let i = self.enabled.iter().position(|r| r.id == id)?;
+        let j = if up { i.checked_sub(1)? } else { i + 1 };
+        if j >= self.enabled.len() {
+            return None;
+        }
+        self.enabled.swap(i, j);
+        Some(())
+    }
+
+    fn toggle(&mut self, ids: &HashSet<&str>, enable: Option<bool>) {
+        let selected: HashSet<_> = self.enabled.iter().map(|r| r.id.as_str()).collect();
+        if enable.unwrap_or_else(|| !ids.is_subset(&selected)) {
+            let add: Vec<_> = self
+                .all
+                .iter()
+                .filter(|r| ids.contains(r.id.as_str()) && !selected.contains(r.id.as_str()))
+                .cloned()
+                .collect();
+            self.enabled.extend(add);
+        } else {
+            self.enabled.retain(|r| !ids.contains(r.id.as_str()));
+        }
+    }
+}
+
+fn model(choice: &Choice) -> Option<&str> {
+    match choice {
+        Choice::Model(id) => Some(id),
+        _ => None,
     }
 }
 
 impl Menu {
-    pub(super) fn scope_key(&mut self, key: Key) -> Option<Action> {
+    pub(super) fn scope_key(
+        &mut self,
+        key: Key,
+        scope: &mut Option<Vec<String>>,
+    ) -> Option<Action> {
         let draft = self.scope.as_mut()?;
-        let selected = self.picker.selected().map(|r| r.id.clone());
+        let selected = self.picker.selected().map(|row| row.id.clone());
         match key {
-            Key::Enter | Key::Ctrl('s') => {
-                if draft.enabled.is_empty() && draft.patterns.is_none() {
-                    self.warning = Some("Choose a model or Ctrl+R for all".into());
+            Key::Ctrl('s') => {
+                if draft.enabled.is_empty() {
+                    self.warning = Some("Choose a model or Ctrl+A for all".into());
                     return None;
                 }
-                let models = draft
-                    .patterns
-                    .take()
-                    .unwrap_or_else(|| draft.enabled.iter().map(|r| r.id.clone()).collect());
-                return Some(Action::ApplyModels {
-                    before: (key == Key::Ctrl('s')).then(|| std::mem::take(&mut draft.before)),
-                    models,
+                return Some(Action::SaveModels {
+                    before: draft.before.clone(),
+                    models: draft.patterns.clone(),
                 });
             }
-            Key::Ctrl('r') => {
-                draft.patterns = Some(Vec::new());
+            Key::Ctrl('a') if self.query.is_empty() => {
                 draft.enabled.clone_from(&draft.all);
-                self.query.clear();
             }
-            Key::Char(' ' | '[' | ']') => {
-                if let Some(Choice::Model(id)) = &selected {
-                    draft.edit(id, key);
+            Key::Ctrl('a' | 'x') => {
+                let ids = self
+                    .picker
+                    .rows()
+                    .iter()
+                    .filter_map(|row| model(&row.id))
+                    .collect::<HashSet<_>>();
+                if ids.is_empty() {
+                    return None;
                 }
+                draft.toggle(&ids, Some(key == Key::Ctrl('a')));
+            }
+            Key::Enter => draft.toggle(&HashSet::from([model(selected.as_ref()?)?]), None),
+            Key::Ctrl('p') => {
+                let (provider, _) = model(selected.as_ref()?)?.split_once('/')?;
+                let ids = self
+                    .all_rows
+                    .iter()
+                    .filter_map(|r| model(&r.id))
+                    .filter(|id| id.split_once('/').is_some_and(|(p, _)| p == provider))
+                    .collect();
+                draft.toggle(&ids, None);
+            }
+            Key::AltUp | Key::AltDown => {
+                draft.move_model(model(selected.as_ref()?)?, key == Key::AltUp)?
             }
             _ => {
                 self.key(key);
                 return None;
             }
         }
-        self.warning = None;
+        // A route-level edit pins the expanded order; opening and saving preserves globs.
+        draft.patterns = if draft.enabled == draft.all {
+            Vec::new()
+        } else {
+            draft.enabled.iter().map(|r| r.id.clone()).collect()
+        };
+        if draft.enabled.is_empty() {
+            self.warning = Some("Choose a model · Esc keeps the previous list".into());
+        } else {
+            *scope = Some(draft.patterns.clone());
+        }
         self.all_rows = draft.rows();
         self.filter(selected);
         None
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    struct Host;
-
-    impl TuiHost for Host {
-        fn models(&self) -> Result<crate::ModelCatalog, String> {
-            Ok(["local/a", "local/b", "local/c"]
-                .map(|id| PickerRow {
-                    id: id.into(),
-                    label: id.into(),
-                    available: true,
-                })
-                .to_vec()
-                .into())
-        }
-    }
-
-    #[test]
-    fn filtering_preserves_selection_and_edits_the_global_order() {
-        let mut app = TuiApp::new(80, 24);
-        app.scoped_models(&Host).unwrap();
-        app.menu.as_mut().unwrap().paste("LOCAL/B");
-        app.menu_key(Key::Char(' '));
-        assert_eq!(
-            app.menu
-                .as_ref()
-                .unwrap()
-                .picker
-                .selected()
-                .unwrap()
-                .label
-                .trim(),
-            "[ ]"
-        );
-        app.menu_key(Key::Char(' '));
-        app.menu_key(Key::Char('['));
-        app.menu_key(Key::Char('['));
-        app.menu_key(Key::Enter);
-        assert_eq!(
-            app.actions.pop_front(),
-            Some(Action::ApplyModels {
-                before: None,
-                models: vec!["local/b".into(), "local/a".into(), "local/c".into()],
-            })
-        );
-    }
-
-    #[test]
-    fn cancel_discards_edits_and_reset_saves_an_open_scope() {
-        let mut app = TuiApp::new(80, 24);
-        app.model_scope = Some(vec!["local/c".into()]);
-        app.scoped_models(&Host).unwrap();
-        app.menu_key(Key::Char(' '));
-        app.menu_key(Key::Enter);
-        assert!(app.menu.as_ref().unwrap().warning.is_some());
-        app.menu_key(Key::Escape);
-        assert!(app.actions.is_empty());
-        assert_eq!(app.cycling(&Host, &[]), ["local/c"]);
-        app.scoped_models(&Host).unwrap();
-        app.menu_key(Key::Ctrl('r'));
-        app.menu_key(Key::Ctrl('s'));
-        assert_eq!(
-            app.actions.pop_front(),
-            Some(Action::ApplyModels {
-                before: Some(vec![]),
-                models: vec![]
-            })
-        );
     }
 }

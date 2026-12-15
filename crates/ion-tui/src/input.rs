@@ -7,6 +7,7 @@ pub enum Key {
     CtrlShift(char),
     AltChar(char),
     AltUp,
+    AltDown,
     JumpBack,
     WordLeft,
     WordRight,
@@ -206,6 +207,7 @@ fn decode(s: &[u8]) -> Option<(usize, Option<TermEvent>)> {
     match s {
         [27] | [27, 27] | [27, 27, b'[' | b'O'] => None,
         [27, 27, b'[' | b'O', b'A', ..] => Some((4, Some(TermEvent::Key(Key::AltUp)))),
+        [27, 27, b'[' | b'O', b'B', ..] => Some((4, Some(TermEvent::Key(Key::AltDown)))),
         [27, b'O', b'M', ..] => Some((3, Some(TermEvent::Key(Key::Enter)))),
         [27, b'[' | b'O', rest @ ..] => {
             for (i, &c) in rest.iter().take(SEQUENCE_LIMIT).enumerate() {
@@ -362,6 +364,7 @@ fn code(n: u32, mods: u32) -> Option<Key> {
         57352 if mods & 2 != 0 => Some(Key::AltUp),
         57352 if mods & 4 != 0 => Some(Key::CtrlUp),
         57352 => Some(Key::Up),
+        57353 if mods & 2 != 0 => Some(Key::AltDown),
         57353 if mods & 4 != 0 => Some(Key::CtrlDown),
         57353 => Some(Key::Down),
         57354 => Some(Key::PageUp),

@@ -14,10 +14,18 @@ impl Menu {
         }
     }
 
+    pub fn heading(&self, width: u16) -> String {
+        let title = self.title();
+        let Some(scope) = &self.scope else {
+            return title;
+        };
+        scope.heading(title, width)
+    }
+
     pub fn title(&self) -> String {
         let title = match self.kind {
             MenuKind::Model => "Model",
-            MenuKind::Scoped => "Scoped models",
+            MenuKind::Scoped => "Selected models",
             MenuKind::Thinking => "Thinking",
             MenuKind::Settings => "Settings",
             MenuKind::Providers => "Providers",
@@ -60,7 +68,7 @@ impl Menu {
             title.push_str(if self.show_all_models {
                 " · All"
             } else {
-                " · Scoped"
+                " · Selected"
             });
         }
         title
@@ -100,7 +108,7 @@ impl Menu {
                 "Loading sessions…"
             }
         } else if self.scoped_rows.is_some() && !self.show_all_models {
-            "No scoped matches · Tab for all"
+            "No matches in selection · Tab for all"
         } else if self.kind == MenuKind::Model && self.query.trim().is_empty() {
             "No models configured · Ctrl+L providers"
         } else if self.named_only && self.query.trim().is_empty() {
@@ -130,21 +138,13 @@ impl Menu {
             } else {
                 models::rank_in(source, &self.all_rows, &self.query)
             }
+        } else if self.kind == MenuKind::Scoped {
+            models::rank_in(&self.all_rows, &self.all_rows, &self.query)
         } else {
             let query = self.query.to_lowercase();
             self.all_rows
                 .iter()
-                .filter(|row| {
-                    if query.is_empty() {
-                        true
-                    } else if self.kind == MenuKind::Scoped
-                        && let Choice::Model(id) = &row.id
-                    {
-                        id.to_lowercase().contains(&query)
-                    } else {
-                        row.label.to_lowercase().contains(&query)
-                    }
-                })
+                .filter(|row| query.is_empty() || row.label.to_lowercase().contains(&query))
                 .cloned()
                 .collect()
         };
@@ -170,7 +170,7 @@ impl Menu {
                 .active
                 .clone()
                 .filter(|id| self.all_rows.iter().any(|r| r.available && &r.id == id)),
-            MenuKind::Model => None,
+            MenuKind::Model | MenuKind::Scoped => None,
             MenuKind::Providers | MenuKind::Sessions | MenuKind::Login | MenuKind::Logout
                 if !self.query.trim().is_empty() =>
             {

@@ -269,6 +269,7 @@ fn translate(ev: Event) -> Option<TermEvent> {
         KeyCode::Up if mods.contains(KeyModifiers::ALT) => Key::AltUp,
         KeyCode::Up if mods.contains(KeyModifiers::CONTROL) => Key::CtrlUp,
         KeyCode::Up => Key::Up,
+        KeyCode::Down if mods.contains(KeyModifiers::ALT) => Key::AltDown,
         KeyCode::Down if mods.contains(KeyModifiers::CONTROL) => Key::CtrlDown,
         KeyCode::Down => Key::Down,
         KeyCode::Home if mods.contains(KeyModifiers::CONTROL) => Key::CtrlHome,
