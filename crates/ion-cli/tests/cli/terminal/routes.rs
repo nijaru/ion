@@ -155,7 +155,7 @@ async fn scoped_models_edit_cli_order_without_restricting_the_picker() {
     tty.send("\x1b[27u/quit\r").await;
     tty.done().await;
     let cfg = home.load().unwrap();
-    assert_eq!(cfg.enabled_models, ["local/a", "local/b", "local/c"]);
+    assert_eq!(cfg.enabled_models, ["a", "b", "c"]);
     assert!(cfg.ui.show_tokens);
 }
 
@@ -221,6 +221,69 @@ async fn scoped_models_failed_save_keeps_session_and_concurrent_edit() {
     tty.send("\x1b[27u/quit\r").await;
     tty.done().await;
     assert!(home.load().unwrap().enabled_models.is_empty());
+}
+
+#[tokio::test]
+async fn selected_models_keep_dynamic_groups_across_edits_and_new_routes() {
+    let cli = Cli::new();
+    let mut other = route("extra", "127.0.0.1:1");
+    other.provider = "lab".into();
+    let home = save(
+        &cli,
+        vec![route("a", "127.0.0.1:1"), route("b", "127.0.0.1:1"), other],
+    );
+    home.update_config::<_, ConfigError>(|cfg| {
+        cfg.enabled_models = vec!["local/*".into(), "offline/*".into()];
+        Ok(())
+    })
+    .unwrap();
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    tty.send("/selected-models\r").await;
+    tty.until_visible("2 enabled").await;
+    tty.send("local/\x01\x13").await;
+    tty.until_visible("saved to config.json").await;
+    assert_eq!(
+        home.load().unwrap().enabled_models,
+        ["local/*", "offline/*"]
+    );
+    tty.send("\x15lab/extra\r\x13").await;
+    tty.until_visible("saved to config.json").await;
+    assert_eq!(
+        home.load().unwrap().enabled_models,
+        ["local/*", "offline/*", "lab/extra"]
+    );
+    tty.send("\x1b[27u/quit\r").await;
+    tty.done().await;
+
+    home.update_config::<_, ConfigError>(|cfg| {
+        cfg.routes.push(route("c", "127.0.0.1:1"));
+        Ok(())
+    })
+    .unwrap();
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    for id in ["local/b", "local/c", "lab/extra"] {
+        tty.send("\x10").await;
+        tty.check_model(id).await;
+    }
+    tty.send("/selected-models\r").await;
+    tty.until_visible("3. c").await;
+    tty.send("local/b\x1b[1;3A\x13").await;
+    tty.until_visible("saved to config.json").await;
+    let reordered = ["local/b", "local/*", "offline/*", "lab/extra"];
+    assert_eq!(home.load().unwrap().enabled_models, reordered);
+    tty.send("\r\x13").await;
+    tty.until_visible("Ctrl+S again").await;
+    assert_eq!(home.load().unwrap().enabled_models, reordered);
+    tty.send("\x13").await;
+    tty.until_visible("saved to config.json").await;
+    assert_eq!(
+        home.load().unwrap().enabled_models,
+        ["local/a", "local/c", "offline/*", "lab/extra"]
+    );
+    tty.send("\x1b[27u/quit\r").await;
+    tty.done().await;
 }
 
 #[tokio::test]

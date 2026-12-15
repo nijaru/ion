@@ -135,6 +135,10 @@ You can also use `--models 'openai-codex/*,local/test'`
 or the `enabled_models` array in `$ION_HOME/config.json`. An empty array includes
 all models. Individual patterns cannot be blank.
 
+Editing another provider keeps patterns such as `local/*` live for future models.
+If you deselect part of a saved group, the editor asks you to press `Ctrl+S` again
+before replacing that pattern with individual models.
+
 `Ctrl+P` follows pattern order. Each route appears under its first matching pattern,
 sorted by `provider/model` within that group. `/model` and `Ctrl+L` open the picker
 on your selected models by default; `Tab` switches between Selected and All.

@@ -1,13 +1,21 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use super::{Action, Choice, Key, Menu, MenuKind, PickerRow, TuiApp};
 use crate::TuiHost;
 
 pub(super) struct Draft {
     before: Vec<String>,
+    groups: Vec<Group>,
+    confirm: bool,
     patterns: Vec<String>,
     all: Vec<PickerRow<String>>,
     enabled: Vec<PickerRow<String>>,
+}
+
+struct Group {
+    pattern: String,
+    active: bool,
+    ids: Vec<String>,
 }
 
 impl TuiApp {
@@ -27,6 +35,7 @@ impl TuiApp {
 
     pub(in crate::app) fn scope_saved(&mut self, models: Vec<String>) {
         if let Some(draft) = self.menu.as_mut().and_then(|m| m.scope.as_mut()) {
+            draft.groups.retain(|g| models.contains(&g.pattern));
             draft.before = models;
         }
     }
@@ -37,7 +46,22 @@ impl TuiApp {
         let catalog = host.models()?;
         let all = host.cycle_order(catalog.rows, &[]);
         let enabled = host.cycle_order(all.clone(), &patterns);
+        let mut groups = Vec::new();
+        let mut seen = HashSet::new();
+        for pattern in patterns.iter().chain(&before) {
+            if (pattern.contains('/') && !pattern.contains('*')) || !seen.insert(pattern) {
+                continue;
+            }
+            let rows = host.cycle_order(all.clone(), std::slice::from_ref(pattern));
+            groups.push(Group {
+                pattern: pattern.clone(),
+                active: patterns.contains(pattern),
+                ids: rows.into_iter().map(|r| r.id).collect(),
+            });
+        }
         let draft = Draft {
+            groups,
+            confirm: false,
             before,
             patterns,
             all,
@@ -53,6 +77,60 @@ impl TuiApp {
 }
 
 impl Draft {
+    fn edited_patterns(&self) -> Vec<String> {
+        let positions: HashMap<_, _> = self
+            .enabled
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (r.id.as_str(), i))
+            .collect();
+        let mut ends = vec![Vec::new(); self.enabled.len()];
+        for group in &self.groups {
+            if !group.active || group.ids.is_empty() {
+                continue;
+            }
+            if let Some(last) = group.ids.iter().try_fold(0, |last, id| {
+                positions.get(id.as_str()).map(|&i| i.max(last))
+            }) {
+                ends[last].push(group);
+            }
+        }
+        // First match wins. A moved route can precede its group, but the
+        // wildcard must never pull a later route ahead of the user's order.
+        let mut out = Vec::new();
+        let mut literals = 0;
+        for (row, groups) in self.enabled.iter().zip(ends) {
+            out.push(row.id.clone());
+            literals += 1;
+            for group in groups {
+                // The trailing members still in group order need no explicit IDs.
+                let mut members = group.ids.iter().rev();
+                let n = out
+                    .iter()
+                    .rev()
+                    .take(literals)
+                    .take_while(|id| members.any(|m| m == *id))
+                    .count();
+                out.truncate(out.len() - n);
+                out.push(group.pattern.clone());
+                literals = 0;
+            }
+        }
+        out
+    }
+
+    fn split_group(&self) -> Option<&str> {
+        self.groups
+            .iter()
+            .find(|group| {
+                self.before.contains(&group.pattern)
+                    && !self.patterns.contains(&group.pattern)
+                    && !self.patterns.is_empty()
+                    && self.enabled.iter().any(|r| group.ids.contains(&r.id))
+            })
+            .map(|g| g.pattern.as_str())
+    }
+
     fn rows(&self) -> Vec<PickerRow<Choice>> {
         let mut seen = HashSet::new();
         let mut n = 0;
@@ -138,10 +216,18 @@ impl Menu {
     ) -> Option<Action> {
         let draft = self.scope.as_mut()?;
         let selected = self.picker.selected().map(|row| row.id.clone());
+        let confirmed = std::mem::take(&mut draft.confirm);
+        let len = draft.enabled.len();
+        let reset = key == Key::Ctrl('a') && self.query.is_empty();
         match key {
             Key::Ctrl('s') => {
                 if draft.enabled.is_empty() {
                     self.warning = Some("Choose a model or Ctrl+A for all".into());
+                    return None;
+                }
+                if !confirmed && let Some(pattern) = draft.split_group() {
+                    self.warning = Some(format!("Ctrl+S again: {pattern} → fixed IDs"));
+                    draft.confirm = true;
                     return None;
                 }
                 return Some(Action::SaveModels {
@@ -149,8 +235,11 @@ impl Menu {
                     models: draft.patterns.clone(),
                 });
             }
-            Key::Ctrl('a') if self.query.is_empty() => {
+            Key::Ctrl('a') if reset => {
                 draft.enabled.clone_from(&draft.all);
+                for group in &mut draft.groups {
+                    group.active = false;
+                }
             }
             Key::Ctrl('a' | 'x') => {
                 let ids = self
@@ -183,11 +272,13 @@ impl Menu {
                 return None;
             }
         }
-        // A route-level edit pins the expanded order; opening and saving preserves globs.
-        draft.patterns = if draft.enabled == draft.all {
+        if !reset && len == draft.enabled.len() && !matches!(key, Key::AltUp | Key::AltDown) {
+            return None;
+        }
+        draft.patterns = if reset {
             Vec::new()
         } else {
-            draft.enabled.iter().map(|r| r.id.clone()).collect()
+            draft.edited_patterns()
         };
         if draft.enabled.is_empty() {
             self.warning = Some("Choose a model · Esc keeps the previous list".into());
