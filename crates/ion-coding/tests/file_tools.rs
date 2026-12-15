@@ -59,7 +59,7 @@ async fn at_prefixed_paths_never_target_an_unprefixed_sibling() {
         .unwrap();
     EditTool::default()
         .execute(
-            json!({"path":"@name","old_text":"literal","new_text":"edited"}),
+            json!({"path":"@name","edits":[{"old_text":"literal","new_text":"edited"}]}),
             ctx(cwd),
         )
         .await
@@ -90,7 +90,7 @@ async fn edit_uses_the_same_literal_first_variants_as_read() {
     }
     EditTool::default()
         .execute(
-            json!({"path":url.as_str(),"old_text":"original","new_text":"edited"}),
+            json!({"path":url.as_str(),"edits":[{"old_text":"original","new_text":"edited"}]}),
             ctx(cwd),
         )
         .await
@@ -143,7 +143,7 @@ async fn file_urls_use_the_decoded_path_once_for_every_operation() {
     assert_eq!(fs::read_to_string(&path).unwrap(), "written");
     EditTool::default()
         .execute(
-            json!({"path":url.as_str(),"old_text":"written","new_text":"edited"}),
+            json!({"path":url.as_str(),"edits":[{"old_text":"written","new_text":"edited"}]}),
             ctx(cwd),
         )
         .await
@@ -172,7 +172,7 @@ async fn literal_unicode_spaces_win_over_normalized_siblings() {
     assert_eq!(fs::read_to_string(&sibling).unwrap(), "ordinary");
     let edit = EditTool::default();
     edit.execute(
-        json!({"path":name,"old_text":"updated","new_text":"edited"}),
+        json!({"path":name,"edits":[{"old_text":"updated","new_text":"edited"}]}),
         ctx(cwd),
     )
     .await
@@ -208,11 +208,11 @@ async fn mutations_follow_aliases_and_preserve_digest_guards() {
 
     let (a, b) = tokio::join!(
         edit.execute(
-            json!({"path":"alias","old_text":"one","new_text":"first"}),
+            json!({"path":"alias","edits":[{"old_text":"one","new_text":"first"}]}),
             ctx(cwd)
         ),
         edit.execute(
-            json!({"path":"dir-alias/file","old_text":"two","new_text":"second"}),
+            json!({"path":"dir-alias/file","edits":[{"old_text":"two","new_text":"second"}]}),
             ctx(cwd)
         ),
     );
@@ -293,7 +293,7 @@ async fn non_regular_symlink_targets_are_rejected() {
             assert!(
                 EditTool::default()
                     .execute(
-                        json!({"path":"alias","old_text":"a","new_text":"b"}),
+                        json!({"path":"alias","edits":[{"old_text":"a","new_text":"b"}]}),
                         ctx(cwd)
                     )
                     .await
@@ -327,7 +327,7 @@ async fn atomic_replacement_respects_read_only_files() {
     for (tool, args) in [
         (
             &edit as &dyn Tool,
-            json!({"path":"file","old_text":"original","new_text":"edited"}),
+            json!({"path":"file","edits":[{"old_text":"original","new_text":"edited"}]}),
         ),
         (
             &write as &dyn Tool,
@@ -377,7 +377,7 @@ async fn edit_preserves_distinct_breaks_and_uses_the_local_line_ending() {
         ("a\r\nx\nb", "B\nC", "a\r\nx\nB\nC"),
     ] {
         fs::write(&path, before).unwrap();
-        let args = json!({"path":"file", "old_text":"b", "new_text":new});
+        let args = json!({"path":"file","edits":[{"old_text":"b", "new_text":new}]});
         EditTool::default().execute(args, ctx(cwd)).await.unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), after);
     }
@@ -390,12 +390,12 @@ async fn fuzzy_edits_preserve_the_boundary_before_a_whitespace_only_line() {
     let path = cwd.join("file");
     let edit = EditTool::default();
     fs::write(&path, "‘hello’\n  ").unwrap();
-    let args = json!({"path":"file","old_text":"'hello'\n","new_text":"hi\n"});
+    let args = json!({"path":"file","edits":[{"old_text":"'hello'\n","new_text":"hi\n"}]});
     edit.execute(args, ctx(cwd)).await.unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap(), "hi\n  ");
 
     fs::write(&path, "one\t\ntwo").unwrap();
-    let args = json!({"path":"file","old_text":"one\n  ","new_text":"ONE\n  "});
+    let args = json!({"path":"file","edits":[{"old_text":"one\n  ","new_text":"ONE\n  "}]});
     let err = edit.execute(args, ctx(cwd)).await.unwrap_err();
     assert!(err.to_string().contains("not found; re-read"), "{err}");
     assert_eq!(fs::read_to_string(&path).unwrap(), "one\t\ntwo");
@@ -428,7 +428,7 @@ async fn edit_matches_unicode_bom_and_bare_cr_and_preserves_context() {
 
     fs::write(&path, "left ‘ﬃ’ right\n").unwrap();
     edit.execute(
-        json!({"path":"file","old_text":"'ffi'","new_text":"'new'"}),
+        json!({"path":"file","edits":[{"old_text":"'ffi'","new_text":"'new'"}]}),
         ctx(cwd),
     )
     .await
@@ -436,11 +436,11 @@ async fn edit_matches_unicode_bom_and_bare_cr_and_preserves_context() {
     assert_eq!(fs::read_to_string(&path).unwrap(), "left 'new' right\n");
     for (args, want) in [
         (
-            json!({"path":"file","old_text":"left","new_text":"left"}),
+            json!({"path":"file","edits":[{"old_text":"left","new_text":"left"}]}),
             "edit produced no changes",
         ),
         (
-            json!({"path":"file","old_text":"left"}),
+            json!({"path":"file","edits":[{"old_text":"left"}]}),
             "missing field `new_text`",
         ),
         (
@@ -455,7 +455,7 @@ async fn edit_matches_unicode_bom_and_bare_cr_and_preserves_context() {
     fs::write(&path, "‘x’ ‘x’ ‘x’").unwrap();
     let err = edit
         .execute(
-            json!({"path":"file","old_text":"'x'","new_text":"y"}),
+            json!({"path":"file","edits":[{"old_text":"'x'","new_text":"y"}]}),
             ctx(cwd),
         )
         .await

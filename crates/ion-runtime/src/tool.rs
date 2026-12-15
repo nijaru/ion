@@ -196,6 +196,10 @@ pub type ToolFuture<'a> = Pin<Box<dyn Future<Output = Result<ToolOutput, ToolErr
 pub trait Tool: Send + Sync {
     fn spec(&self) -> ToolSpec;
 
+    /// Canonicalize fresh model arguments before schema validation and approval.
+    /// Must be pure and idempotent. Never applied to recorded or operator calls.
+    fn prepare_args(&self, _args: &mut Value) {}
+
     fn execution_identity(&self) -> String {
         std::any::type_name::<Self>().into()
     }

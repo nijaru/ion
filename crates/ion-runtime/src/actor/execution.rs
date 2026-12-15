@@ -44,17 +44,23 @@ pub(super) struct ToolDone {
 
 pub(super) async fn authorize(
     p: &RuntimeProfile,
-    call: PreToolCall,
+    mut call: PreToolCall,
     cancel: &CancellationToken,
     mode: ToolArgs,
 ) -> Result<serde_json::Value, ToolError> {
-    if let Some(tool) = p.tools.get(&call.tool)
-        && !tool.supports_policy(&p.policy)
-    {
-        return Err(ToolError::Denied(format!(
-            "tool {} does not support the execution policy",
-            call.tool
-        )));
+    if let Some(tool) = p.tools.get(&call.tool) {
+        if !tool.supports_policy(&p.policy) {
+            return Err(ToolError::Denied(format!(
+                "tool {} does not support the execution policy",
+                call.tool
+            )));
+        }
+        if mode == ToolArgs::Fresh {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                tool.prepare_args(&mut call.args);
+            }))
+            .map_err(|_| ToolError::Failed("tool argument preparation panicked".into()))?;
+        }
     }
     tokio::select! {
     biased;

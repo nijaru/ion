@@ -66,41 +66,38 @@ impl Tool for EditTool {
         )
     }
 
+    fn prepare_args(&self, val: &mut Value) {
+        let Some(map) = val.as_object_mut() else {
+            return;
+        };
+        if let Some(edits) = map.get_mut("edits") {
+            // Leave conflicting top-level fields for strict validation to reject.
+            if let Some(s) = edits.as_str()
+                && let Ok(parsed @ (Value::Array(_) | Value::Object(_))) = serde_json::from_str(s)
+            {
+                *edits = parsed;
+            }
+            if edits.is_object() {
+                *edits = Value::Array(vec![edits.take()]);
+            }
+        } else if map.contains_key("old_text") || map.contains_key("new_text") {
+            let mut edit = serde_json::Map::new();
+            for key in ["old_text", "new_text"] {
+                if let Some(value) = map.remove(key) {
+                    edit.insert(key.to_owned(), value);
+                }
+            }
+            map.insert("edits".into(), Value::Array(vec![Value::Object(edit)]));
+        }
+    }
+
     fn execute(&self, val: Value, ctx: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move {
-            let a = parse(val)?;
+            let a: Args = args(val)?;
             let path = paths::deferred(&self.root, &ctx.cwd, &a.path)?;
             mutate(path, false, ctx.cancel.clone(), move |f| edit(f, a, ctx)).await
         })
     }
-}
-
-fn parse(val: Value) -> Result<Args, ToolError> {
-    if val.get("edits").is_some() {
-        if val.get("old_text").is_some() || val.get("new_text").is_some() {
-            return Err(ToolError::InvalidArgs(
-                "use edits or old_text and new_text".into(),
-            ));
-        }
-        return args(val);
-    }
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Single {
-        path: String,
-        base_digest: Option<String>,
-        old_text: String,
-        new_text: String,
-    }
-    let a: Single = args(val)?;
-    Ok(Args {
-        path: a.path,
-        base_digest: a.base_digest,
-        edits: vec![Edit {
-            old_text: a.old_text,
-            new_text: a.new_text,
-        }],
-    })
 }
 
 fn edit(f: Target, a: Args, ctx: ToolContext) -> Result<ToolOutput, ToolError> {

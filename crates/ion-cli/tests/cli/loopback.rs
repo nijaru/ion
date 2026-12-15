@@ -182,6 +182,62 @@ async fn killed_during_summary_leaves_one_recoverable_continuation() {
 }
 
 #[tokio::test]
+async fn edit_shorthand_is_validated_and_replayed_as_canonical_edits() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
+        .await;
+    fs::write(cli.path().join("answer.txt"), "one").unwrap();
+    let server = async {
+        let call = |i: usize, args: Value| {
+            json!({
+                "index":i, "id":format!("edit_{i}"),
+                "function":{"name":"edit","arguments":args.to_string()}
+            })
+        };
+        request(&sock, &[
+            json!({"choices":[{"index":0,"delta":{"tool_calls":[
+                call(0, json!({"path":"answer.txt","old_text":"one","new_text":"two"})),
+                call(1, json!({"path":"answer.txt","edits":{"old_text":"two","new_text":"three"}})),
+                call(2, json!({"path":"answer.txt","edits":json!([{"old_text":"three","new_text":"four"}]).to_string()})),
+                call(3, json!({"path":"answer.txt","edits":[{"old_text":"four","new_text":"wrong"}],"old_text":"four","new_text":"ambiguous"}))
+            ]}}]}),
+            json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
+        ]).await;
+        request(
+            &sock,
+            &[
+                json!({"choices":[{"index":0,"delta":{"content":"done"}}]}),
+                json!({"choices":[{"index":0,"finish_reason":"stop"}]}),
+            ],
+        )
+        .await
+    };
+    let (out, req) = timeout(WAIT, async {
+        tokio::join!(cli.run(&["-p", "edit"]), server)
+    })
+    .await
+    .unwrap();
+    success(out);
+    assert_eq!(
+        fs::read_to_string(cli.path().join("answer.txt")).unwrap(),
+        "four"
+    );
+    let calls = &req["messages"][2]["tool_calls"];
+    for (i, (old, new)) in [("one", "two"), ("two", "three"), ("three", "four")]
+        .into_iter()
+        .enumerate()
+    {
+        let args: Value =
+            serde_json::from_str(calls[i]["function"]["arguments"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            args,
+            json!({"path":"answer.txt","edits":[{"old_text":old,"new_text":new}]})
+        );
+    }
+}
+
+#[tokio::test]
 async fn headless_sse_executes_coding_tools_and_inspects_saved_results() {
     let Some(mut sock) = listen().await else {
         return;

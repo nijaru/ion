@@ -230,7 +230,7 @@ async fn direct_tools_reject_unknown_arguments_before_effects() {
         ),
         (
             &edit,
-            json!({"path":"file","old_text":"original","new_text":"new","baseDigest":"stale"}),
+            json!({"path":"file","edits":[{"old_text":"original","new_text":"new"}],"baseDigest":"stale"}),
         ),
         (
             &edit,
