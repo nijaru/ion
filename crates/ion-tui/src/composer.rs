@@ -39,8 +39,7 @@ pub struct Composer {
     affinity: RowAffinity,
     history: VecDeque<HistoryEntry>,
     history_bytes: usize,
-    recall: Option<usize>,
-    saved: Option<(String, usize, RowAffinity, Literal)>,
+    browsing: Option<Browse>,
     literal: Literal,
     rev: u64,
     before_history: Option<(usize, RowAffinity)>,
@@ -60,6 +59,16 @@ enum Edit {
     Jump {
         backward: bool,
     },
+}
+
+// Undo ranges refer to one particular draft, never to a recalled entry.
+struct Browse {
+    index: Option<usize>,
+    text: String,
+    caret: usize,
+    affinity: RowAffinity,
+    literal: Literal,
+    undo: VecDeque<Undo>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -120,12 +129,8 @@ impl Composer {
             if let Some(old) = self.history.pop_front() {
                 self.history_bytes -= old.text.len();
             }
-            if let Some(i) = self.recall {
-                if let Some(i) = i.checked_sub(1) {
-                    self.recall = Some(i);
-                } else {
-                    self.detach();
-                }
+            if let Some(browse) = &mut self.browsing {
+                browse.index = browse.index.and_then(|i| i.checked_sub(1));
             }
         }
         self.history_bytes += entry.text.len();
@@ -138,7 +143,8 @@ impl Composer {
         self.caret = 0;
         self.literal = Literal::No;
         self.rev += 1;
-        self.detach();
+        self.browsing = None;
+        self.reset_motion();
         std::mem::take(&mut self.text)
     }
 
@@ -194,7 +200,7 @@ impl Composer {
             self.undo_bytes += bytes;
         }
         self.rev += 1;
-        self.detach();
+        self.reset_motion();
         if typing {
             self.last = Edit::Typing;
         }
@@ -222,7 +228,8 @@ impl Composer {
         self.text = text;
         self.literal = Literal::No;
         self.rev += 1;
-        self.detach();
+        self.browsing = None;
+        self.reset_motion();
         self.caret = self.boundary(caret);
     }
 
@@ -306,7 +313,7 @@ impl Composer {
             }
             Key::Ctrl('e') => {
                 self.caret = self.line_end();
-                self.affinity = RowAffinity::Trailing;
+                self.affinity = RowAffinity::Leading;
             }
             Key::Ctrl('k') => {
                 let end = self.line_end();
@@ -326,10 +333,10 @@ impl Composer {
             Key::AltChar('y') => self.cycle_yank(previous),
             Key::Ctrl('-' | 'z') => {
                 let Some(edit) = self.undo.pop_back() else {
-                    return false;
+                    return self.restore_draft();
                 };
                 self.undo_bytes -= edit.bytes();
-                self.detach();
+                self.reset_motion();
                 self.text.replace_range(edit.range, &edit.text);
                 self.caret = edit.caret;
                 self.affinity = edit.affinity;
@@ -386,12 +393,10 @@ impl Composer {
         }
     }
 
-    fn detach(&mut self) {
+    fn reset_motion(&mut self) {
         self.last = Edit::Other;
         self.layout.invalidate();
         self.affinity = RowAffinity::Leading;
-        self.recall = None;
-        self.saved = None;
         self.before_history = None;
     }
 
@@ -399,56 +404,65 @@ impl Composer {
         if self.step(down) {
             return;
         }
+        let index = self.browsing.as_ref().and_then(|b| b.index);
         if down {
-            if let Some(n) = self.recall {
-                self.recall(n + 1, true);
-            } else {
+            if let Some(i) = index
+                && i + 1 < self.history.len()
+            {
+                self.recall(i + 1, true);
+            } else if !self.restore_draft() {
                 self.caret = self.text.len();
                 self.affinity = RowAffinity::Leading;
             }
-        } else {
-            if self.caret != 0 && self.recall.is_none() {
-                self.before_history = Some((self.caret, self.affinity));
-                self.caret = 0;
-            } else if let Some(n) = self.recall.unwrap_or(self.history.len()).checked_sub(1) {
-                if self.recall.is_none() {
-                    let (caret, affinity) = self
-                        .before_history
-                        .take()
-                        .unwrap_or((self.caret, self.affinity));
-                    self.saved = Some((
-                        std::mem::take(&mut self.text),
-                        caret,
-                        affinity,
-                        self.literal,
-                    ));
-                }
-                self.recall(n, false);
-            }
+        } else if self.caret != 0 && self.browsing.is_none() {
+            self.before_history = Some((self.caret, self.affinity));
+            self.caret = 0;
+        } else if let Some(i) = index.unwrap_or(self.history.len()).checked_sub(1) {
+            self.recall(i, false);
         }
     }
 
-    fn recall(&mut self, n: usize, down: bool) {
-        self.clear_undo();
-        self.layout.invalidate();
-        self.affinity = RowAffinity::Leading;
-        if let Some(entry) = self.history.get(n) {
-            self.text.clone_from(&entry.text);
-            self.recall = Some(n);
-            self.caret = if down { self.text.len() } else { 0 };
-            self.literal = Literal::No;
-            if entry.literal {
-                self.protect_prompt();
+    fn recall(&mut self, i: usize, down: bool) {
+        let browse = self.browsing.get_or_insert_with(|| {
+            let (caret, affinity) = self
+                .before_history
+                .take()
+                .unwrap_or((self.caret, self.affinity));
+            Browse {
+                index: None,
+                text: std::mem::take(&mut self.text),
+                caret,
+                affinity,
+                literal: self.literal,
+                undo: std::mem::take(&mut self.undo),
             }
-            self.rev += 1;
-        } else if let Some((s, caret, affinity, literal)) = self.saved.take() {
-            self.text = s;
-            self.caret = caret;
-            self.affinity = affinity;
-            self.literal = literal;
-            self.recall = None;
-            self.rev += 1;
+        });
+        browse.index = Some(i);
+        self.clear_undo();
+        self.reset_motion();
+        let entry = &self.history[i];
+        self.text.clone_from(&entry.text);
+        self.caret = if down { self.text.len() } else { 0 };
+        self.literal = Literal::No;
+        if entry.literal {
+            self.protect_prompt();
         }
+        self.rev += 1;
+    }
+
+    fn restore_draft(&mut self) -> bool {
+        let Some(saved) = self.browsing.take() else {
+            return false;
+        };
+        self.reset_motion();
+        self.text = saved.text;
+        self.caret = saved.caret;
+        self.affinity = saved.affinity;
+        self.literal = saved.literal;
+        self.undo = saved.undo;
+        self.undo_bytes = self.undo.iter().map(Undo::bytes).sum();
+        self.rev += 1;
+        true
     }
 }
 

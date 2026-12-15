@@ -186,7 +186,9 @@ fn wrap_line(text: &str, base: usize, w: u16, rows: &mut Vec<Range<usize>>) {
             space = sep;
         }
         rows.push(base + start..base + end);
-        if end == text.len() {
+        // After a final hanging space the caret belongs on the next row,
+        // just as it will when the next word arrives.
+        if end == text.len() && col <= usize::from(w) {
             break;
         }
         start = end;

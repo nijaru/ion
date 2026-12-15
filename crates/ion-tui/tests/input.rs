@@ -233,6 +233,24 @@ fn sgr_mouse_routes_selection_and_vertical_wheel_only() {
 }
 
 #[test]
+fn a_space_after_a_full_row_moves_the_caret_before_the_next_word() {
+    let mut app = TuiApp::new(10, 8);
+    let mut out = ShadowDiff::new(Vec::new());
+    let mut send = |event| {
+        app.pump(&mut VecDeque::from([event]), Instant::now(), &mut out)
+            .unwrap();
+        out.shadow().unwrap().cursor().unwrap()
+    };
+    let full = send(TermEvent::Paste("x".repeat(6)));
+    let next = send(TermEvent::Key(Key::Char(' ')));
+    assert!(next.0 < full.0, "{full:?} -> {next:?}");
+    assert_eq!(send(TermEvent::Key(Key::Left)).0, full.0);
+    assert_eq!(send(TermEvent::Key(Key::Ctrl('e'))), next);
+    assert_eq!(send(TermEvent::Key(Key::Char('a'))), (next.0 + 1, next.1));
+    assert_eq!(app.composer().text(), "xxxxxx a");
+}
+
+#[test]
 fn tabs_render_as_spaces_not_replacement() {
     let mut app = TuiApp::new(10, 8);
     let mut out = ShadowDiff::new(Vec::new());
@@ -271,6 +289,33 @@ fn draft_recall_is_bounded_by_count_and_bytes() {
     assert!(c.text().starts_with('a'));
     c.key(Key::Up);
     assert_eq!(c.text(), "new");
+}
+
+#[test]
+fn browsing_and_editing_history_preserve_the_draft_caret_and_undo() {
+    let mut c = Composer::default();
+    c.set_wrap_width(40);
+    c.remember("first".into()).unwrap();
+    c.remember("second".into()).unwrap();
+    c.paste("my 🐈 draft");
+    c.key(Key::Left);
+    let caret = c.caret();
+    for key in [Key::Up, Key::Up, Key::Up] {
+        c.key(key);
+    }
+    assert_eq!(c.text(), "first");
+    c.key(Key::Ctrl('-'));
+    assert_eq!((c.text(), c.caret()), ("my 🐈 draft", caret));
+
+    c.key(Key::Up);
+    c.key(Key::Up);
+    c.key(Key::End);
+    c.paste(" edited");
+    assert_eq!(c.text(), "second edited");
+    c.key(Key::Down);
+    assert_eq!((c.text(), c.caret()), ("my 🐈 draft", caret));
+    c.key(Key::Ctrl('-'));
+    assert_eq!(c.text(), "");
 }
 
 #[test]
