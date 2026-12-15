@@ -135,7 +135,11 @@ async fn scoped_models_edit_cli_order_without_restricting_the_picker() {
     tty.check_model("local/d").await;
     tty.send("\x10").await;
     tty.check_model("local/a").await;
-    tty.send("/selected-models\r").await;
+    tty.send("/settings\r").await;
+    tty.until_visible("Settings (").await;
+    tty.send("models").await;
+    tty.until_visible("Enter edit").await;
+    tty.send("\r").await;
     tty.until_visible("2. b").await;
     home.update_config::<_, ConfigError>(|cfg| {
         cfg.ui.show_tokens = true;
@@ -144,6 +148,10 @@ async fn scoped_models_edit_cli_order_without_restricting_the_picker() {
     .unwrap();
     tty.send("\x13").await;
     tty.until_visible("saved to config.json").await;
+    tty.send("\x1b[27u").await;
+    tty.until_visible("Settings (1/1)").await;
+    tty.send("\x1b[27u").await;
+    tty.until_visible("› Selected models").await;
     tty.send("\x1b[27u/quit\r").await;
     tty.done().await;
     let cfg = home.load().unwrap();

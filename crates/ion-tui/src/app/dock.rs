@@ -8,7 +8,7 @@ use super::{
 use crate::{
     Frame, Picker, Style,
     display::{clip, clip_left, content_width, margin, spans, width},
-    list::{SettingsRow, paint_settings},
+    list::{SettingValue, SettingsRow, paint_settings},
     view::{
         ItemGroup, Row, last_group,
         style::{BORDER, BRAND, DIM, WARN},
@@ -137,7 +137,12 @@ impl TuiApp {
             let cap = y - u16::from(framed) - u16::from(filter);
             let detail_lines = detail_lines(menu, w.saturating_sub(2).max(1));
             let extra = detail_lines.saturating_sub(1);
-            let n = (menu.picker.len() + extra).clamp(1, Picker::<Choice>::MAX_VISIBLE) as u16;
+            let limit = if menu.kind == MenuKind::Settings {
+                menu.all_rows.len().max(1)
+            } else {
+                Picker::<Choice>::MAX_VISIBLE
+            };
+            let n = (menu.picker.len() + extra).clamp(1, limit) as u16;
             let list = take(&mut y, n.min(cap.saturating_sub(reserve).max(1)));
             let filter = filter.then(|| take(&mut y, 1).start);
             let top = framed.then(|| take(&mut y, 1).start);
@@ -272,14 +277,20 @@ impl TuiApp {
                         .picker
                         .reveal(list.len())
                         .iter()
-                        .filter_map(|row| match &row.id {
-                            Choice::Setting(setting) => Some(SettingsRow {
+                        .filter_map(|row| {
+                            let value = match row.id {
+                                Choice::Setting(setting) => SettingValue::Toggle {
+                                    on: setting.enabled(prefs),
+                                    locked: !row.available,
+                                },
+                                Choice::SelectedModels => SettingValue::Submenu,
+                                _ => return None,
+                            };
+                            Some(SettingsRow {
                                 label: &row.label,
-                                on: setting.enabled(prefs),
-                                locked: !row.available,
+                                value,
                                 selected: selected.as_ref() == Some(&row.id),
-                            }),
-                            _ => None,
+                            })
                         })
                         .collect();
                     // Scrolling a locked row out of view must not shift every value.

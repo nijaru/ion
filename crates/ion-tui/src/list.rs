@@ -42,9 +42,13 @@ pub(crate) struct ListRow<'a> {
 
 pub(crate) struct SettingsRow<'a> {
     pub label: &'a str,
-    pub on: bool,
-    pub locked: bool,
+    pub value: SettingValue,
     pub selected: bool,
+}
+
+pub(crate) enum SettingValue {
+    Toggle { on: bool, locked: bool },
+    Submenu,
 }
 
 pub(crate) fn paint_settings(
@@ -91,13 +95,17 @@ pub(crate) fn paint_settings(
             continue;
         }
         let start = x + 2 + col;
+        let SettingValue::Toggle { on, locked } = row.value else {
+            frame.put_str(start, y, if both { "Edit ›" } else { "›" }, DIM);
+            continue;
+        };
         if both {
-            frame.put_str(start, y, "off", if row.on { DIM } else { BOLD });
-            frame.put_str(start + 5, y, "on", if row.on { BOLD } else { DIM });
+            frame.put_str(start, y, "off", if on { DIM } else { BOLD });
+            frame.put_str(start + 5, y, "on", if on { BOLD } else { DIM });
         } else {
-            frame.put_str(start, y, if row.on { "on" } else { "off" }, BOLD);
+            frame.put_str(start, y, if on { "on" } else { "off" }, BOLD);
         }
-        if row.locked {
+        if locked {
             frame.put_str(start + if both { 7 } else { 3 }, y, lock, DIM);
         }
     }

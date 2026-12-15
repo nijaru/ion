@@ -124,7 +124,7 @@ impl<Id: Eq + Clone> Picker<Id> {
     }
 
     pub(crate) fn reveal(&mut self, height: usize) -> &[PickerRow<Id>] {
-        self.limit = height.min(Self::MAX_VISIBLE);
+        self.limit = height;
         let range = self.window.reveal(self.index, self.rows.len(), self.limit);
         &self.rows[range]
     }

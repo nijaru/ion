@@ -116,7 +116,7 @@ impl Setting {
 
 impl TuiApp {
     pub(super) fn settings_menu(&mut self) {
-        let rows = Setting::ALL
+        let mut rows: Vec<_> = Setting::ALL
             .into_iter()
             .map(|(setting, label, _)| PickerRow {
                 id: Choice::Setting(setting),
@@ -124,6 +124,14 @@ impl TuiApp {
                 available: setting.lock_reason(self).is_none(),
             })
             .collect();
+        rows.insert(
+            Setting::AutoCompact as usize,
+            PickerRow {
+                id: Choice::SelectedModels,
+                label: "Selected models".into(),
+                available: true,
+            },
+        );
         self.status = None;
         self.open_menu(MenuKind::Settings, rows, None);
     }

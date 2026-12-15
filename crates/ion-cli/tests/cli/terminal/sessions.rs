@@ -217,7 +217,7 @@ async fn tty_continuity_and_settings_use_the_saved_config() {
     tty.until("No previous session in this folder; started a new session")
         .await;
     tty.send("/settings\r").await;
-    tty.until("Settings (1/10)").await;
+    tty.until("Settings (1/11)").await;
     tty.send(" \x1b[B\x1b[Dcache").await;
     tty.until("Show latest prompt cache hit rate").await;
     tty.send("\r\x14\x03/quit\r").await;

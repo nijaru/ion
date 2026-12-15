@@ -1,6 +1,6 @@
 use super::{
     StatusOptions,
-    commands::{Menu, MenuKind},
+    commands::{Choice, Menu, MenuKind},
     host::is_unconfigured,
     session::Snapshot,
     usage::{self, SessionUsage, count},
@@ -220,15 +220,32 @@ pub fn hints(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
     let medium = "↑↓ · Enter · Esc close";
     let text = match menu.kind {
         MenuKind::Scoped if !tall => [
-            "Enter toggle · Alt+↑↓ reorder · Ctrl+S save · Esc close",
+            "Enter toggle · Alt+↑↓ reorder · Ctrl+S save · Esc",
             "Enter toggle · Ctrl+S save · Esc",
             "Enter · Ctrl+S · Esc",
         ]
         .into_iter()
         .find(|s| width(s, w) <= usize::from(w))
         .unwrap_or("Enter · Esc"),
+        MenuKind::Scoped if menu.parent.is_some() => {
+            "Enter toggle · Ctrl+A all · Ctrl+X clear · Ctrl+P provider · Alt+↑↓ reorder · Ctrl+S save · Esc back"
+        }
         MenuKind::Scoped => {
             "Enter toggle · Ctrl+A all · Ctrl+X clear · Ctrl+P provider · Alt+↑↓ reorder · Ctrl+S save · Esc close"
+        }
+        MenuKind::Settings
+            if menu
+                .picker
+                .selected()
+                .is_some_and(|r| r.id == Choice::SelectedModels) =>
+        {
+            if w < 23 {
+                "Enter · Esc"
+            } else if filtered {
+                "Enter edit · Esc clear"
+            } else {
+                "Enter edit · Esc close"
+            }
         }
         MenuKind::Settings if menu.picker.selected().is_none() => "Esc clear",
         MenuKind::Settings if menu.picker.selected().is_some_and(|row| !row.available) => {

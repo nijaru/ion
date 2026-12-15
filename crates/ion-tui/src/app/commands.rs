@@ -153,6 +153,7 @@ pub(super) enum Choice {
     Logout(String),
     Shortcut(usize),
     Setting(Setting),
+    SelectedModels,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -174,6 +175,7 @@ pub(super) enum MenuKind {
 
 pub(super) struct Menu {
     pub kind: MenuKind,
+    pub parent: Option<Box<Menu>>,
     pub picker: Picker<Choice>,
     pub query: String,
     pub(in crate::app) all_rows: Vec<PickerRow<Choice>>,
@@ -427,8 +429,20 @@ impl TuiApp {
         if matches!(kind, MenuKind::Model | MenuKind::Scoped) {
             models.measure_rows(&rows);
         }
+        let parent = self
+            .menu
+            .take()
+            .filter(|menu| {
+                matches!(
+                    (menu.kind, kind),
+                    (MenuKind::Settings, MenuKind::Scoped)
+                        | (MenuKind::Providers, MenuKind::Manage)
+                )
+            })
+            .map(Box::new);
         self.menu = Some(Menu {
             kind,
+            parent,
             picker,
             query: String::new(),
             all_rows: rows,
@@ -462,18 +476,16 @@ impl TuiApp {
             self.status = None;
             menu.warning = None;
         }
-        if key == Key::Escape && menu.kind == MenuKind::Settings && !menu.query.is_empty() {
-            menu.query.clear();
-            menu.query_changed();
-        } else if key == Key::Escape && menu.kind == MenuKind::Manage {
-            let preferred = menu.provider_id();
-            self.menu = None;
-            self.actions.push_back(Action::Providers(preferred));
-        } else if menu.kind == MenuKind::Scoped && key == Key::Ctrl('c') && !menu.query.is_empty() {
+        if !menu.query.is_empty()
+            && matches!(
+                (menu.kind, &key),
+                (MenuKind::Settings, Key::Escape) | (MenuKind::Scoped, Key::Ctrl('c'))
+            )
+        {
             menu.query.clear();
             menu.query_changed();
         } else if matches!(key, Key::Escape | Key::Ctrl('c')) {
-            self.menu = None;
+            self.menu = menu.parent.take().map(|m| *m);
         } else if menu.kind == MenuKind::Scoped {
             if let Some(action) = menu.scope_key(key, &mut self.model_scope) {
                 self.actions.push_back(action);
@@ -553,6 +565,10 @@ impl TuiApp {
                 },
                 Choice::Logout(id) => Action::Logout(id),
                 Choice::Shortcut(_) => return true,
+                Choice::SelectedModels => {
+                    self.actions.push_back(Action::ScopedModels);
+                    return true;
+                }
                 Choice::Setting(setting) => {
                     self.toggle_setting(setting);
                     return true;

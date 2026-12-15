@@ -237,8 +237,8 @@ async fn provider_picker_handles_missing_keys_and_removes_an_unrouted_key() {
     tty.send("lab\r").await;
     tty.until_visible("› Save API key").await;
     tty.send("\x1b[27u").await;
-    tty.until_visible("Providers (").await;
-    tty.send("retired\r").await;
+    tty.until_visible("Providers (1/1)").await;
+    tty.send("\x15retired\r").await;
     tty.until_visible("› Remove saved API key").await;
     tty.send("\r").await;
     tty.until_visible("Removed stored API key for retired")
