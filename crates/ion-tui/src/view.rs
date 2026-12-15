@@ -294,7 +294,13 @@ impl Viewport {
                         .collect();
                     let mut out = Rows::default();
                     tool::group_head(&mut out, &run, w, lead_blank);
-                    out.append(tool::group_child(item, w, detail, &self.artifacts));
+                    out.append(tool::group_child(
+                        item,
+                        w,
+                        detail,
+                        &self.artifacts,
+                        usize::MAX,
+                    ));
                     Layout::from_rows(out)
                 } else {
                     let req = detail.request(item);

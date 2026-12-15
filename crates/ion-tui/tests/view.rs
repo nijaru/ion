@@ -168,6 +168,17 @@ fn compact_tool_projection_leads_with_diagnostic_and_preserves_status() {
             },
         }
     }
+    let mut code = tool(
+        ToolStatus::Error,
+        "Traceback (most recent call last):\n  File \"code_exec.py\", line 1\nNameError: name 'x' is not defined\n",
+    );
+    if let ItemKind::Tool { tool, .. } = &mut code.kind {
+        *tool = "code_exec".into();
+    }
+    assert_eq!(
+        Projector::compact(&code, 80),
+        ["× Code · error", "  │ NameError: name 'x' is not defined"]
+    );
     assert_eq!(
         Projector::compact(&tool(ToolStatus::Ok, "routine\nstdout"), 80),
         ["• Bash", "  │ routine", "  │ stdout"]

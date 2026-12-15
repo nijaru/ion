@@ -318,6 +318,21 @@ fn nested_code_mode_calls_stay_bounded_keep_failures_and_expand_in_history() {
             "  └ … +3 more nested calls (Ctrl+O)",
         ]
     );
+    let item = &transcript.items()[0];
+    for cap in 1..=6 {
+        let rows = tool::render_group(&[item], 80, false, true, &Default::default(), cap).rows;
+        assert_eq!(rows.len(), cap);
+        assert!(rows[0].text().contains("1 failed"));
+        if cap > 1 {
+            assert!(rows[cap - 1].text().starts_with("  └ … +"), "{rows:?}");
+        }
+        if cap > 2 {
+            assert!(
+                rows.iter().any(|r| r.text().contains("cargo test")),
+                "{rows:?}"
+            );
+        }
+    }
     assert!(!compact_text.iter().any(|r| r.contains("SECRET_SCRIPT")));
     assert!(!compact_text.iter().any(|r| r.contains("Command failed")));
 

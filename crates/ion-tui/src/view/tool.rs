@@ -73,6 +73,16 @@ pub(super) fn image(img: &ImageInfo) -> String {
 }
 
 pub(super) fn render(kind: &ItemKind, w: u16, detail: Detail, captured: Option<&Preview>) -> Rows {
+    render_bounded(kind, w, detail, captured, usize::MAX)
+}
+
+fn render_bounded(
+    kind: &ItemKind,
+    w: u16,
+    detail: Detail,
+    captured: Option<&Preview>,
+    cap: usize,
+) -> Rows {
     let ItemKind::Tool {
         tool,
         status,
@@ -322,13 +332,19 @@ pub(super) fn render(kind: &ItemKind, w: u16, detail: Detail, captured: Option<&
             line_row(&mut out, "… Ctrl+O for details", DIM, &rail, w);
         }
     }
-    nested(&mut out, children, w, detail, branch);
+    let room = cap.saturating_sub(out.rows.len());
+    if room > 0 && !children.is_empty() {
+        nested(&mut out, children, w, detail, branch, room);
+    }
     out
 }
 
 const NESTED_VISIBLE: usize = 4;
 
 fn compact_children(calls: &[ChildTool], limit: usize) -> Vec<usize> {
+    if limit == 0 {
+        return Vec::new();
+    }
     if calls.len() <= limit {
         return (0..calls.len()).collect();
     }
@@ -353,17 +369,23 @@ fn compact_children(calls: &[ChildTool], limit: usize) -> Vec<usize> {
     picked
 }
 
-fn nested(out: &mut Rows, children: &[ChildTool], w: u16, detail: Detail, branch: Option<bool>) {
-    if children.is_empty() {
-        return;
-    }
+fn nested(
+    out: &mut Rows,
+    children: &[ChildTool],
+    w: u16,
+    detail: Detail,
+    branch: Option<bool>,
+    room: usize,
+) {
     let base = if branch == Some(false) { "│ " } else { "  " };
     let expanded = detail == Detail::Expanded;
     let total = children.len();
     let shown = if expanded {
         (0..children.len()).collect::<Vec<_>>()
     } else {
-        compact_children(children, NESTED_VISIBLE)
+        // Leave the final branch for the omitted count when the dock is short.
+        let available = room - usize::from(total > room);
+        compact_children(children, NESTED_VISIBLE.min(available))
     };
     let more = total.saturating_sub(shown.len());
     for (pos, &i) in shown.iter().enumerate() {
@@ -403,9 +425,15 @@ fn nested(out: &mut Rows, children: &[ChildTool], w: u16, detail: Detail, branch
 }
 
 fn diagnostic(text: &str) -> Option<&str> {
-    text.lines()
+    let mut lines = text
+        .lines()
         .map(str::trim)
-        .find(|s| !s.is_empty() && *s != "[output omitted]")
+        .filter(|s| !s.is_empty() && *s != "[output omitted]");
+    let first = lines.next()?;
+    if first.ends_with("Traceback (most recent call last):") {
+        return lines.next_back().or(Some(first));
+    }
+    Some(first)
 }
 
 fn suffix(head: Row, w: u16, labels: &[&str], style: Style) -> Row {
@@ -518,8 +546,8 @@ pub(crate) fn render_group(
     }
     if items.len() == 1 {
         let lead = lead_blank && cap > 1;
-        let mut child = group_child(items[0], w, Detail::Single { diffs }, artifacts);
         let room = cap - usize::from(lead);
+        let mut child = group_child(items[0], w, Detail::Single { diffs }, artifacts, room);
         child.rows.truncate(room);
         child.starts.truncate(room);
         if lead && !child.rows.is_empty() {
@@ -543,6 +571,7 @@ pub(crate) fn render_group(
                 diffs,
             },
             artifacts,
+            if i == 0 { room } else { usize::MAX },
         );
         // Trim detail only for the newest child; never leave detail without its branch.
         if i != 0 && child.rows.len() > room {
@@ -624,10 +653,16 @@ pub(super) fn group_head(out: &mut Rows, items: &[&Item], w: u16, lead_blank: bo
     out.push(head, 0);
 }
 
-pub(super) fn group_child(item: &Item, w: u16, detail: Detail, artifacts: &Artifacts) -> Rows {
+pub(super) fn group_child(
+    item: &Item,
+    w: u16,
+    detail: Detail,
+    artifacts: &Artifacts,
+    cap: usize,
+) -> Rows {
     let req = detail.request(item);
     let captured = req.as_ref().and_then(|r| artifacts.get(&r.artifact.id));
-    render(&item.kind, w, detail, captured)
+    render_bounded(&item.kind, w, detail, captured, cap)
 }
 
 fn rail(w: u16, style: Style) -> Row {
