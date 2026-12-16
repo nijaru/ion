@@ -30,17 +30,17 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
         || model.starts_with("claude-")
         || model.starts_with("gpt-oss-");
     let ids = (!legacy).then(|| Ids::new(&req.messages, IdFormat::Messages));
-    let call_id = |val: &mut Value, id: &str| {
+    let call_id = |index: usize, val: &mut Value, id: &str| {
         if let Some(ids) = &ids
             && (required || !id.starts_with(LOCAL_ID))
         {
-            val["id"] = json!(ids.get(id));
+            val["id"] = json!(ids.get(index, id));
         }
     };
     let mut sys: Vec<_> = req.system.iter().map(|s| json!({"text":s})).collect();
     let mut contents = Vec::new();
-    let mut msgs = req.messages.iter().peekable();
-    while let Some(msg) = msgs.next() {
+    let mut msgs = req.messages.iter().enumerate().peekable();
+    while let Some((index, msg)) = msgs.next() {
         if msg.role == Role::System {
             sys.extend(msg.parts.iter().filter_map(|p| match p {
                 ContentPart::Text(s) | ContentPart::ResponsesText { text: s, .. } => {
@@ -52,12 +52,12 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
         }
         let mut images = Vec::new();
         let media = legacy.then_some(&mut images);
-        let mut parts = encode_parts(msg, req, call_id, media);
+        let mut parts = encode_parts(msg, req, |v, id| call_id(index, v, id), media);
         if msg.role == Role::Tool {
             // Gemini validates parallel function responses as a single user turn.
-            while let Some(msg) = msgs.next_if(|msg| msg.role == Role::Tool) {
+            while let Some((index, msg)) = msgs.next_if(|(_, msg)| msg.role == Role::Tool) {
                 let media = legacy.then_some(&mut images);
-                parts.extend(encode_parts(msg, req, call_id, media));
+                parts.extend(encode_parts(msg, req, |v, id| call_id(index, v, id), media));
             }
         }
         if !parts.is_empty() {

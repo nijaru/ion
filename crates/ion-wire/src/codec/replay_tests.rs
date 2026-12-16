@@ -114,6 +114,49 @@ fn normalizes_links_without_displacing_valid_ids() {
 }
 
 #[test]
+fn repeated_call_ids_are_distinct_across_replies_and_stay_paired() {
+    let mut req = request("test");
+    req.system.clear();
+    req.model.model.0 = "gemini-3-flash-preview".into();
+    let id = "ion-gemini-local-0";
+    req.messages = vec![
+        msg(Role::Assistant, vec![call(id)]),
+        msg(Role::Tool, vec![result(id, "first", vec![])]),
+        msg(Role::Assistant, vec![call(id)]),
+        msg(Role::Tool, vec![result(id, "second", vec![])]),
+    ];
+    let bodies = encode(&req);
+    assert_eq!(bodies, encode(&req));
+    for (wire, body) in bodies.iter().enumerate() {
+        let pair = |i: usize| match wire {
+            0 => (
+                &body["messages"][i]["content"][0]["id"],
+                &body["messages"][i + 1]["content"][0]["tool_use_id"],
+            ),
+            1 => (
+                &body["messages"][i]["tool_calls"][0]["id"],
+                &body["messages"][i + 1]["tool_call_id"],
+            ),
+            2 => (
+                &body["contents"][i]["parts"][0]["functionCall"]["id"],
+                &body["contents"][i + 1]["parts"][0]["functionResponse"]["id"],
+            ),
+            _ => (
+                &body["input"][i]["call_id"],
+                &body["input"][i + 1]["call_id"],
+            ),
+        };
+        let (first, a) = pair(0);
+        let (second, b) = pair(2);
+        assert_eq!(first, id);
+        assert_eq!(first, a);
+        assert!(second.as_str().is_some_and(|s| !s.is_empty()));
+        assert_ne!(first, second, "{body}");
+        assert_eq!(second, b);
+    }
+}
+
+#[test]
 fn anthropic_caches_recent_user_blocks_and_merges_steering() {
     let mut req = request("anthropic");
     req.system = vec!["first".into(), "last".into(), "".into()];

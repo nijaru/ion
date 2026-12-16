@@ -30,7 +30,7 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
     let tools = declarations(req, &mut changes)?;
     settings(req, &mut changes)?;
     let mut answers = 0;
-    for msg in &req.messages {
+    for (index, msg) in req.messages.iter().enumerate() {
         if msg.role == Role::System {
             sys.extend(
                 msg.parts
@@ -47,7 +47,7 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
         let parts: Vec<_> = msg
             .parts
             .iter()
-            .filter_map(|part| encode_part(part, msg.role, req, &ids, &mut media))
+            .filter_map(|part| encode_part(part, msg.role, req, &ids, index, &mut media))
             .collect();
         if msg.role == Role::Assistant {
             if !parts.is_empty() {
@@ -407,6 +407,7 @@ fn encode_part(
     role: Role,
     req: &Request,
     ids: &Ids<'_>,
+    index: usize,
     media: &mut Vec<Value>,
 ) -> Option<Value> {
     Some(match part {
@@ -431,7 +432,7 @@ fn encode_part(
             _ => return None,
         },
         ContentPart::ToolCall { id, name, args, .. } => {
-            json!({"type":"tool_use","id":ids.get(id),"name":name,"input":args})
+            json!({"type":"tool_use","id":ids.get(index, id),"name":name,"input":args})
         }
         ContentPart::ToolResult {
             call_id,
@@ -451,13 +452,13 @@ fn encode_part(
                 content.push(text("(image attached after the tool results)"));
                 media.push(text(&format!(
                     "Images from failed tool call {}:",
-                    ids.get(call_id)
+                    ids.get(index, call_id)
                 )));
                 media.extend(images.iter().map(image));
             } else {
                 content.extend(images.iter().map(image));
             }
-            json!({"type":"tool_result","tool_use_id":ids.get(call_id),"content":content,"is_error":is_error})
+            json!({"type":"tool_result","tool_use_id":ids.get(index, call_id),"content":content,"is_error":is_error})
         }
     })
 }

@@ -28,7 +28,7 @@ pub fn encode_request(req: &Request, token_field: &str) -> Result<Value, WireErr
         .collect();
     let ids = Ids::new(&req.messages, IdFormat::Chat);
     let mut tool_media = Vec::new();
-    for msg in &req.messages {
+    for (index, msg) in req.messages.iter().enumerate() {
         if msg.role != Role::Tool && !tool_media.is_empty() {
             msgs.push(json!({"role":"user","content":std::mem::take(&mut tool_media)}));
         }
@@ -47,7 +47,7 @@ pub fn encode_request(req: &Request, token_field: &str) -> Result<Value, WireErr
                 }
                 ContentPart::Text(_) | ContentPart::ResponsesText { .. } | ContentPart::Reasoning { .. } => {}
                 ContentPart::ToolCall { id, name, args, .. } => calls.push(json!({
-                    "type":"function","id":ids.get(id),"function":{"name":name,"arguments":args.to_string()}
+                    "type":"function","id":ids.get(index, id),"function":{"name":name,"arguments":args.to_string()}
                 })),
                 ContentPart::ToolResult {
                     call_id,
@@ -56,7 +56,7 @@ pub fn encode_request(req: &Request, token_field: &str) -> Result<Value, WireErr
                     ..
                 } => {
                     let s = if s.is_empty() && images.is_empty() { "(no output)" } else { s };
-                    msgs.push(json!({"role":"tool","tool_call_id":ids.get(call_id),"content":s}));
+                    msgs.push(json!({"role":"tool","tool_call_id":ids.get(index, call_id),"content":s}));
                     content.extend(images.iter().map(image));
                 }
             }

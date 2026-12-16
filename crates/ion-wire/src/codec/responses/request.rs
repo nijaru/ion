@@ -197,7 +197,7 @@ fn input(
         .into_iter()
         .skip_while(move |(n, _)| *n < held || (start > 0 && *n == 0))
         .peekable();
-    for msg in &req.messages[start..] {
+    for (index, msg) in req.messages.iter().enumerate().skip(start) {
         // Never separate a function call from its outputs.
         if msg.role != Role::Tool {
             while let Some((_, item)) = changes.next_if(|(n, _)| *n <= answers) {
@@ -252,7 +252,7 @@ fn input(
                     args,
                     replay: meta,
                 } => {
-                    let call_id = ids.get(id);
+                    let call_id = ids.get(index, id);
                     if let Some(meta) = meta
                         .as_ref()
                         .filter(|_| replay(part, msg.role, &req.model, api) && call_id == id)
@@ -278,7 +278,7 @@ fn input(
                         parts.extend(images.iter().map(image));
                         json!(parts)
                     };
-                    json!({"type":"function_call_output","call_id":ids.get(call_id),"output":output})
+                    json!({"type":"function_call_output","call_id":ids.get(index, call_id),"output":output})
                 }
                 ContentPart::Reasoning { .. } => {
                     let Some(item) = reasoning_item(part, msg.role, req, api) else {
