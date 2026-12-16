@@ -43,8 +43,9 @@ pub(super) fn replace(
                 )));
             }
             Err(n) => {
+                let qualifier = if n == COUNT_LIMIT { "at least " } else { "" };
                 return Err(ToolError::Failed(format!(
-                    "edit {idx} matched {n} occurrences; provide more context"
+                    "edit {idx} matched {qualifier}{n} occurrences; provide more context"
                 )));
             }
         };
@@ -129,7 +130,15 @@ fn ending(s: &str) -> Option<&str> {
     })
 }
 
-fn unique(src: &str, old: &str, full_lines: bool) -> Result<Option<Range<usize>>, usize> {
+// Rechecking every overlapping match can cost a full needle comparison per
+// byte. Once ambiguity is clear, bound the work spent on the diagnostic.
+const COUNT_LIMIT: usize = 100;
+
+fn unique(
+    src: &str,
+    old: &str,
+    mut project: impl FnMut(Range<usize>) -> Option<Range<usize>>,
+) -> Result<Option<Range<usize>>, usize> {
     if old.is_empty() {
         return Ok(None);
     }
@@ -139,14 +148,14 @@ fn unique(src: &str, old: &str, full_lines: bool) -> Result<Option<Range<usize>>
     let mut span = None;
     let mut count = 0;
     while let Some(i) = finder.find(&src[from..]).map(|i| i + from) {
-        let end = i + old.len();
-        if !full_lines
-            || ((i == 0 || src[i - 1] == b'\n')
-                && (old.ends_with('\n') || end == src.len() || src[end] == b'\n'))
-        {
+        if let Some(at) = project(i..i + old.len()) {
             count += 1;
-            span = Some(i..end);
+            if count == COUNT_LIMIT {
+                return Err(count);
+            }
+            span = Some(at);
         }
+        // Overlapping occurrences also make an edit ambiguous.
         from = i + 1;
     }
     if count > 1 { Err(count) } else { Ok(span) }
@@ -182,7 +191,7 @@ impl<'a> Document<'a> {
     }
 
     fn find(&mut self, old: &str) -> Result<Match, usize> {
-        let (span, fuzzy) = if let Some(span) = unique(&self.lines, old, false)? {
+        let (span, fuzzy) = if let Some(span) = unique(&self.lines, old, Some)? {
             (span, false)
         } else if let Some(span) = self
             .trimmed
@@ -236,7 +245,13 @@ impl Lines {
         let Some(needle) = normalized_lines(old, normalize) else {
             return Ok(None);
         };
-        let Some(at) = unique(&self.text, &needle, true)? else {
+        let Some(at) = unique(&self.text, &needle, |at| {
+            let bytes = self.text.as_bytes();
+            let start = at.start == 0 || bytes[at.start - 1] == b'\n';
+            let end = needle.ends_with('\n') || matches!(bytes.get(at.end), None | Some(b'\n'));
+            (start && end).then_some(at)
+        })?
+        else {
             return Ok(None);
         };
         let line = memchr::memchr_iter(b'\n', &self.text.as_bytes()[..at.start]).count();
@@ -256,27 +271,16 @@ impl Lines {
         // A trailing space in a fragment can separate tokens. Only discard it
         // at a line boundary, never to match a prefix of a longer identifier.
         let needs_eol = !old.ends_with('\n') && old.ends_with(char::is_whitespace);
-        let finder = memchr::memmem::Finder::new(&needle);
-        let mut from = 0;
         let mut start_map = None;
         let mut end_map = None;
-        let mut count = 0;
-        let mut found = None;
-        while let Some(i) = finder.find(&self.text.as_bytes()[from..]).map(|i| i + from) {
-            let end = i + needle.len();
-            from = i + 1;
-            if needs_eol && !matches!(self.text.as_bytes().get(end), None | Some(b'\n')) {
-                continue;
+        unique(&self.text, &needle, |at| {
+            if needs_eol && !matches!(self.text.as_bytes().get(at.end), None | Some(b'\n')) {
+                return None;
             }
-            if let Some(a) = self.original(src, i, false, &mut start_map)
-                && let Some(b) = self.original(src, end, true, &mut end_map)
-                && a < b
-            {
-                count += 1;
-                found = Some(a..b);
-            }
-        }
-        if count > 1 { Err(count) } else { Ok(found) }
+            let a = self.original(src, at.start, false, &mut start_map)?;
+            let b = self.original(src, at.end, true, &mut end_map)?;
+            (a < b).then_some(a..b)
+        })
     }
 
     fn original(

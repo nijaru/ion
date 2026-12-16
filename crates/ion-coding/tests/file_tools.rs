@@ -398,6 +398,33 @@ async fn edit_rejects_duplicates_across_line_endings_before_writing() {
 }
 
 #[tokio::test]
+async fn edit_counts_overlapping_matches_and_bounds_large_diagnostics() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("file");
+    for (src, old, count) in [
+        ("aaa".to_owned(), "aa".to_owned(), "2"),
+        (
+            "a".repeat(256 * 1024),
+            "a".repeat(32 * 1024),
+            "at least 100",
+        ),
+    ] {
+        fs::write(&path, &src).unwrap();
+        let args = json!({"path":"file","edits":[{"old_text":old,"new_text":"x"}]});
+        let err = EditTool::default()
+            .execute(args, ctx(dir.path()))
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains(&format!("matched {count} occurrences")),
+            "{err}"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), src);
+    }
+}
+
+#[tokio::test]
 async fn edit_preserves_distinct_breaks_and_uses_the_local_line_ending() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path();
