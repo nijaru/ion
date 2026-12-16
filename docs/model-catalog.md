@@ -1,9 +1,17 @@
 # Built-in model catalog
 
-Ion ships a reviewed subset of chat models. Opening the picker doesn't download a
-catalog. A saved route can override model settings. A custom Chat Completions
-endpoint can also report additional models and runtime context limits. A catalog
-entry doesn't establish that an account has access to the model.
+Ion ships a reviewed subset of chat models. The picker shows built-in and saved
+models immediately, without contacting built-in cloud providers. A catalog entry
+doesn't establish that an account has access to the model.
+
+For custom Chat Completions and Responses routes, the picker also requests
+`GET /models` under the configured API base (`/v1/models` at the server root).
+Ion keeps the last successful list in memory if a refresh fails. Selecting a
+discovered model saves its route for reuse. Explicit context limits take
+precedence over reported runtime limits.
+
+If one provider uses both protocols at the same base, the list alone can't tell
+Ion which protocol a new model supports. Bind that model explicitly with `ion use`.
 
 ## Updating the snapshot
 

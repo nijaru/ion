@@ -71,21 +71,29 @@ impl Cache {
             .map(|r| ((r.provider.as_str(), r.model.as_str()), r))
             .collect();
         let mut unique = BTreeMap::new();
-        for row in self
-            .snapshots
-            .values()
-            .filter(|s| s.backed_by(cfg))
-            .flat_map(|s| &s.rows)
-        {
-            let key = (row.provider.as_str(), row.model.as_str());
-            if configured.get(&key).is_some_and(|r| !same_endpoint(r, row)) {
+        for ((provider, url), snapshot) in &self.snapshots {
+            if !snapshot.backed_by(cfg) {
                 continue;
             }
-            // A provider/model ID must not pick an endpoint by map iteration order.
-            unique
-                .entry(key)
-                .and_modify(|found| *found = None)
-                .or_insert(Some(row));
+            // /models identifies models, not which inference API they accept.
+            // Recheck even cached lists when a second wire is configured.
+            let mixed = cfg.routes().any(|r| {
+                &r.provider == provider
+                    && discoverable(r.wire)
+                    && r.wire != snapshot.seed.wire
+                    && catalog_url(r).as_ref() == Some(url)
+            });
+            for row in &snapshot.rows {
+                let key = (row.provider.as_str(), row.model.as_str());
+                if configured.get(&key).is_some_and(|r| !same_endpoint(r, row)) {
+                    continue;
+                }
+                // A provider/model ID must not pick an endpoint by map iteration order.
+                unique
+                    .entry(key)
+                    .and_modify(|found| *found = None)
+                    .or_insert_with(|| (!mixed || configured.contains_key(&key)).then_some(row));
+            }
         }
         unique
     }
@@ -163,9 +171,7 @@ fn endpoints(home: &IonHome, routes: Vec<Route>) -> BTreeMap<Key, (Route, Endpoi
         .collect();
     let mut endpoints = BTreeMap::new();
     for route in routes {
-        if route.wire != WireFormat::ChatCompletions
-            || PROVIDERS.iter().any(|p| p.id == route.provider)
-        {
+        if !discoverable(route.wire) || PROVIDERS.iter().any(|p| p.id == route.provider) {
             continue;
         }
         let Ok(ep) = home.resolve_endpoint(&route) else {
@@ -196,11 +202,18 @@ fn endpoints(home: &IonHome, routes: Vec<Route>) -> BTreeMap<Key, (Route, Endpoi
     endpoints
 }
 
+fn discoverable(wire: WireFormat) -> bool {
+    matches!(wire, WireFormat::ChatCompletions | WireFormat::Responses)
+}
+
+fn catalog_url(route: &Route) -> Option<Url> {
+    Url::parse(&route.endpoint).ok().and_then(models_url)
+}
+
 fn same_endpoint(saved: &Route, found: &Route) -> bool {
-    let url = |route: &Route| Url::parse(&route.endpoint).ok().and_then(models_url);
     saved.wire == found.wire
         && (saved.endpoint == found.endpoint
-            || url(saved).is_some_and(|saved| Some(saved) == url(found)))
+            || catalog_url(saved).is_some_and(|saved| Some(saved) == catalog_url(found)))
 }
 
 fn models_url(mut url: Url) -> Option<Url> {
@@ -342,6 +355,12 @@ fn refresh_replaces_only_its_endpoint_and_rejects_retired_sources() {
         Some(&None)
     );
     assert!(visible(&cfg).contains(&(b.model.clone(), b.endpoint.clone())));
+    let mut responses = route("responses", 8000);
+    responses.wire = WireFormat::Responses;
+    responses.endpoint.push('/');
+    cfg.routes.push(responses);
+    assert_eq!(cache.candidates(&cfg).get(&("local", "old")), Some(&None));
+    cfg.routes.pop();
     cfg.routes.push(route("shared", 8000));
     assert!(visible(&cfg).contains(&("shared".into(), a.endpoint.clone())));
     cfg.routes.pop();
@@ -362,7 +381,7 @@ fn refresh_replaces_only_its_endpoint_and_rejects_retired_sources() {
 
 #[cfg(test)]
 #[test]
-fn catalog_url_uses_the_chat_base_path() {
+fn catalog_url_uses_the_openai_compatible_base_path() {
     for (base, want) in [
         ("", "/v1/models"),
         ("/v1/", "/v1/models"),

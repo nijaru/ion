@@ -665,7 +665,12 @@ async fn selected_models_refresh_preserves_edits_and_a_cleared_list() {
 
 #[tokio::test]
 async fn picker_keeps_cached_selection_when_catalog_refresh_fails() {
-    check_failed_refresh("302 Found", json!({"data":[{"id":"wrong"}]})).await;
+    check_failed_refresh(
+        WireFormat::Responses,
+        "302 Found",
+        json!({"data":[{"id":"wrong"}]}),
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -710,18 +715,20 @@ async fn conflicting_endpoints_require_a_binding_before_selection() {
 #[tokio::test]
 async fn unusable_catalog_does_not_erase_cached_models() {
     check_failed_refresh(
+        WireFormat::ChatCompletions,
         "200 OK",
         json!({"data":[{"id":" "}, {"error":"fixture-key"}]}),
     )
     .await;
 }
 
-async fn check_failed_refresh(status: &str, failure: Value) {
+async fn check_failed_refresh(wire: WireFormat, status: &str, failure: Value) {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();
     let mut base = route("base", sock.local_addr().unwrap());
+    base.wire = wire;
     base.api_key_env = Some("ION_TEST_LIST_KEY".into());
-    let home = save(&cli, vec![base]);
+    let home = save(&cli, vec![base.clone()]);
     let mut tty = Pty::open(
         cli.cmd(["--no-session"])
             .env("ION_TEST_LIST_KEY", "fixture-key"),
@@ -759,7 +766,8 @@ async fn check_failed_refresh(status: &str, failure: Value) {
     tty.until("\x1b[?2026l").await;
     tty.send("\r").await;
     tty.until("Model: local/cached").await;
-    assert!(home.load().unwrap().route("local", "cached").is_some());
+    base.model = "cached".into();
+    assert_eq!(home.load().unwrap().route("local", "cached"), Some(&base));
     assert_ne!(active(&home).model, "cached");
     tty.send("/quit\r").await;
     tty.done().await;
