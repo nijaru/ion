@@ -301,11 +301,11 @@ and cleanup to finish, so it may exit later.
   `--permission` defaults to `cancel`; alternatives are `reject`, `allow-once`, and `allow-always`.
   `--json` emits `initialized`, `session`, `update`, and `done` events as JSONL.
 
-The [Rust SDK example](crates/ion-runtime/examples/embedded.rs) uses a scripted provider.
+The [Rust SDK example](crates/ion-agent/examples/embedded.rs) uses a scripted provider.
 It defines `print_answer` to check the turn outcome before printing the reply.
 
 ```rust
-let rt = ion_runtime::Runtime::builder(provider, model).build()?;
+let rt = ion_agent::Runtime::builder(provider, model).build()?;
 let session = rt.open_memory().await?;
 let result = session.prompt("Say hello.").await;
 let report = session.close().await?;
@@ -317,17 +317,17 @@ print_answer(result?)?;
 
 ## Workspace
 
-`ion-wire` → `ion-core` → `ion-runtime` → `ion-coding` / `ion-proto` / `ion-tui` → `ion-cli`
+The application composes two independent parts: a coding harness over the agent
+and a terminal library that knows nothing about models or sessions.
 
 | Crate | Responsibility |
 | --- | --- |
-| `crates/ion-wire` | Provider-neutral messages, tool schemas, usage, and streaming wire adapters. |
-| `crates/ion-core` | Sans-I/O `TurnMachine`, context projection and `Transcript`. The `sqlite` feature adds `SqliteJournal` (WAL), artifact storage and detached `SqliteHistory` reads. Builds for Wasm without default features. |
-| `crates/ion-runtime` | Tokio driver, sole-writer `SessionActor`, disposable `Observer`, composable `RuntimeProfile` (tools, hooks, supervisor), and Rust SDK for prompting and keyed admission. |
-| `crates/ion-coding` | `read`, `write`, `edit`, `bash`, bounded Monty `code_exec`, MCP discovery and activation, and subagents. |
-| `crates/ion-proto` | Stdio JSONL RPC and ACP adapters over `Session` and `Observer`. |
-| `crates/ion-tui` | Input-first renderer with append-only inline scrollback and alternate-screen History and fullscreen views. |
-| `crates/ion-cli` | The `ion` binary. |
+| [ion](crates/ion/src) | Application startup, interactive workflows, transcript views, headless output, JSONL RPC and ACP. |
+| [ion-harness](crates/ion-harness/src) | `CodingHarness` binds tools, workspace instructions, skills and MCP recovery to the selected model runtime. |
+| [ion-agent](crates/ion-agent/src) | Async execution, tool scheduling, cancellation, session ownership and the Rust SDK. |
+| [ion-ai](crates/ion-ai/src) | Model providers, requests, streaming, codecs and provider-specific continuation data. Disable `http` for a transport-free build. |
+| [ion-session](crates/ion-session/src) | Conversation history, sans-I/O turn transitions, context projection and replay. The `sqlite` feature adds persistent journals, artifacts and detached history reads. |
+| [ion-tui](crates/ion-tui/src) | Terminal input, editor, pickers, layout, frame publication and incremental rendering. No async runtime required. |
 
 ## Checks
 
@@ -336,10 +336,11 @@ cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 cargo test --locked --workspace
 cargo test --locked --workspace --all-features
-cargo test --locked -p ion-core --no-default-features
-cargo test --locked -p ion-wire --no-default-features
-cargo check --locked -p ion-core --no-default-features --target wasm32-unknown-unknown
-cargo check --locked -p ion-wire --no-default-features --target wasm32-unknown-unknown
+cargo test --locked -p ion-tui
+cargo test --locked -p ion-session --no-default-features
+cargo test --locked -p ion-ai --no-default-features
+cargo check --locked -p ion-session --no-default-features --target wasm32-unknown-unknown
+cargo check --locked -p ion-ai --no-default-features --target wasm32-unknown-unknown
 CI=1 bash scripts/smoke.sh
 ```
 

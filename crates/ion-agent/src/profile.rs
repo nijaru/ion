@@ -1,0 +1,587 @@
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+use ion_ai::{CacheRetention, Effort, ModelContext, ModelRef, ReplaySource};
+use ion_session::{Authority, Clock, ContextConfig};
+
+use crate::{HookPipeline, ModelProvider, Policy, RuntimeError, SystemClock, Tool, ToolCatalog};
+
+#[derive(Clone)]
+pub struct CompactionPolicy {
+    /// Enable automatic threshold and overflow compaction.
+    pub enabled: bool,
+    /// Include informational context usage reminders.
+    pub hints: bool,
+    pub context_window: Option<u64>,
+    pub reserve_tokens: u64,
+    pub keep_recent_tokens: u64,
+    pub summarizer: Option<(Arc<dyn ModelProvider>, ModelRef)>,
+}
+
+impl CompactionPolicy {
+    pub(crate) fn input_tokens(&self) -> Option<u64> {
+        // Small local windows can be smaller than the default reserve.
+        self.context_window
+            .map(|win| win - self.reserve_tokens.min(win / 4))
+    }
+}
+
+impl Default for CompactionPolicy {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            hints: false,
+            context_window: None,
+            reserve_tokens: 16_384,
+            keep_recent_tokens: 20_000,
+            summarizer: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct RetryPolicy {
+    pub max_retries: u8,
+    pub initial_delay: Duration,
+}
+
+impl Default for RetryPolicy {
+    fn default() -> Self {
+        Self {
+            max_retries: 3,
+            initial_delay: Duration::from_millis(500),
+        }
+    }
+}
+
+type Render = dyn Fn(&ToolCatalog) -> String + Send + Sync;
+type PromptLoader = dyn Fn(&Path) -> Result<Arc<Render>, RuntimeError> + Send + Sync;
+
+#[derive(Clone)]
+struct WorkspacePrompt {
+    load: Arc<PromptLoader>,
+    render: Arc<Render>,
+}
+
+#[derive(Clone)]
+pub struct RuntimeProfile {
+    pub provider: Arc<dyn ModelProvider>,
+    pub model: ModelRef,
+    pub system: Vec<String>,
+    workspace_prompt: Option<WorkspacePrompt>,
+    identify_model: bool,
+    pub effort: Option<Effort>,
+    pub cache_retention: CacheRetention,
+    pub max_output: u32,
+    pub context: ContextConfig,
+    pub compaction: CompactionPolicy,
+    pub retry: RetryPolicy,
+    pub tools: ToolCatalog,
+    pub(crate) reserved: std::collections::BTreeMap<String, ion_ai::ToolSpec>,
+    pub(crate) restorer: Option<Arc<dyn crate::RestoreTools>>,
+    pub hooks: HookPipeline,
+    pub(crate) cwd: PathBuf,
+    pub clock: Arc<dyn Clock>,
+    pub max_steps: u64,
+    pub approval: Option<Arc<dyn crate::Approval>>,
+    pub policy: Policy,
+}
+
+impl RuntimeProfile {
+    pub(crate) fn bind_tools(mut self) -> Self {
+        self.tools = self.tools.for_policy(&self.policy);
+        self
+    }
+
+    pub(crate) fn summarizer_available(&self) -> bool {
+        self.compaction
+            .summarizer
+            .as_ref()
+            .map_or(&self.provider, |(client, _)| client)
+            .available()
+    }
+
+    pub fn cwd(&self) -> &Path {
+        &self.cwd
+    }
+
+    pub fn with_cwd(mut self, cwd: impl AsRef<Path>) -> Result<Self, RuntimeError> {
+        self.cwd = canonical_cwd(cwd.as_ref())?;
+        if let Some(prompt) = &mut self.workspace_prompt {
+            prompt.render = (prompt.load)(&self.cwd)?;
+        }
+        Ok(self)
+    }
+
+    /// Load workspace resources on setup or directory change. The returned
+    /// renderer must be pure: requests use it with the current tool catalog.
+    pub fn with_workspace_prompt<F>(
+        self,
+        load: impl Fn(&Path) -> Result<F, RuntimeError> + Send + Sync + 'static,
+    ) -> Result<Self, RuntimeError>
+    where
+        F: Fn(&ToolCatalog) -> String + Send + Sync + 'static,
+    {
+        self.with_workspace_resources(move |cwd| Ok((load(cwd)?, ())))
+            .map(|(profile, ())| profile)
+    }
+
+    /// Return host metadata from the same load as the initial prompt. A child
+    /// changing directories gets a fresh renderer, never the parent's UI state.
+    pub fn with_workspace_resources<F, T>(
+        mut self,
+        load: impl Fn(&Path) -> Result<(F, T), RuntimeError> + Send + Sync + 'static,
+    ) -> Result<(Self, T), RuntimeError>
+    where
+        F: Fn(&ToolCatalog) -> String + Send + Sync + 'static,
+    {
+        let (render, resources) = load(&self.cwd)?;
+        self.workspace_prompt = Some(WorkspacePrompt {
+            render: Arc::new(render),
+            load: Arc::new(move |cwd| Ok(Arc::new(load(cwd)?.0))),
+        });
+        Ok((self, resources))
+    }
+
+    pub fn system(&self) -> impl Iterator<Item = String> {
+        self.system.iter().cloned().chain(
+            self.workspace_prompt
+                .iter()
+                .map(|prompt| (prompt.render)(&self.tools)),
+        )
+    }
+
+    pub fn authority(&self) -> Authority {
+        self.authority_with(&self.tools.clone().for_policy(&self.policy))
+    }
+
+    pub(crate) fn authority_with(&self, tools: &ToolCatalog) -> Authority {
+        use sha2::{Digest, Sha256};
+
+        let mut scope = serde_json::json!([
+            "ion execution scope v1",
+            self.cwd.as_os_str().as_encoded_bytes(),
+            self.provider.execution_identity(),
+            tools.implementation_hash(),
+            self.hooks.identities(),
+            self.approval.as_ref().map(|a| a.execution_identity()),
+            if self.policy == Policy::default() {
+                // Preserve the authority of existing default-policy journals.
+                serde_json::Value::String(String::new())
+            } else {
+                serde_json::json!(self.policy.execution_identity())
+            },
+        ]);
+        if let Some((provider, model)) = &self.compaction.summarizer
+            && let Some(scope) = scope.as_array_mut()
+        {
+            scope.push(serde_json::json!([provider.execution_identity(), model]));
+        }
+        let auth =
+            tools.scoped_authority(self.model.clone(), Sha256::digest(scope.to_string()).into());
+        match self.cwd.to_str() {
+            Some(cwd) => auth.with_cwd(cwd),
+            None => auth,
+        }
+    }
+
+    pub(crate) fn validate(&self) -> Result<(), RuntimeError> {
+        if self.reserved.contains_key("") {
+            return Err(RuntimeError::InvalidConfig(
+                "empty reserved tool name".into(),
+            ));
+        }
+        if self.model.model.0.is_empty()
+            || self.model.provider.0.is_empty()
+            || self.max_output == 0
+            || self.max_steps == 0
+            || self.compaction.context_window == Some(0)
+            || self
+                .compaction
+                .summarizer
+                .as_ref()
+                .is_some_and(|(_, model)| model.model.0.is_empty() || model.provider.0.is_empty())
+            || self.context.max_input_bytes <= self.context.reply_reserve_bytes
+        {
+            return Err(RuntimeError::InvalidConfig(
+                "invalid model or context limits".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn replay_source(&self) -> ReplaySource {
+        ReplaySource {
+            model: self.model.clone(),
+            api: self.provider.wire_format(),
+            scope: self.provider.replay_scope(),
+        }
+    }
+
+    pub(crate) fn identify(&self, model: &ModelRef, system: &mut Vec<String>) {
+        if !self.identify_model {
+            return;
+        }
+        let id = serde_json::json!(model.model.0)
+            .to_string()
+            .replace('<', "\\u003c");
+        let provider = serde_json::json!(model.provider.0)
+            .to_string()
+            .replace('<', "\\u003c");
+        let section =
+            format!("<model>\nYou are powered by the model {id} (provider: {provider}).\n</model>");
+        // Some chat templates consume only the initial system message.
+        if let Some(first) = system.first_mut() {
+            first.push_str("\n\n");
+            first.push_str(&section);
+        } else {
+            system.push(section);
+        }
+    }
+
+    fn native_mask(&self, source: &ReplaySource) -> Option<ion_ai::WireFormat> {
+        use ion_ai::WireFormat::*;
+        let api = source.api?;
+        if (api != Anthropic && self.reserved.is_empty())
+            || source.scope.is_none()
+            || !self.provider.supports_tool_mask(&self.model.model.0)
+        {
+            return None;
+        }
+        match api {
+            Responses | Anthropic => Some(api),
+            Gemini => {
+                let toolbox = self.tools.toolbox();
+                self.tools
+                    .specs()
+                    .filter(|s| !toolbox.is_some_and(|t| t.dynamic(self, &s.name)))
+                    .chain(self.reserved.values())
+                    .all(ion_ai::codec::gemini::maskable)
+                    .then_some(api)
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn model_context(&self) -> ModelContext {
+        let mut system = self.system().collect();
+        self.identify(&self.model, &mut system);
+        let source = self.replay_source();
+        let mut tools: Vec<_> = self.tools.specs().cloned().collect();
+        let mut disabled = Vec::new();
+        let mask = self.native_mask(&source);
+        let nested = self
+            .tools
+            .toolbox()
+            .map_or_else(Vec::new, |t| t.nested(self, mask));
+        if mask.is_some() {
+            for spec in self.reserved.values() {
+                if self.tools.spec(&spec.name).is_none() {
+                    tools.push(spec.clone());
+                    disabled.push(spec.name.clone());
+                }
+            }
+            if !disabled.is_empty() {
+                tools.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+            }
+        }
+        let inline_settings = matches!(
+            source.api,
+            Some(ion_ai::WireFormat::Responses | ion_ai::WireFormat::Anthropic)
+        ) && source.scope.is_some()
+            && self.provider.supports_inline_settings(&self.model.model.0);
+        ModelContext {
+            inline_settings,
+            inline_tools: match source.api {
+                Some(ion_ai::WireFormat::Anthropic) => mask.is_some(),
+                Some(ion_ai::WireFormat::Responses) => {
+                    inline_settings && self.provider.supports_tool_mask(&self.model.model.0)
+                }
+                _ => false,
+            },
+            validated_tools: mask == Some(ion_ai::WireFormat::Gemini),
+            source,
+            system,
+            tools,
+            nested,
+            disabled,
+            max_output: self.max_output,
+            effort: self.effort,
+        }
+    }
+}
+
+pub struct RuntimeBuilder {
+    profile: RuntimeProfile,
+    tools: Option<Vec<Arc<dyn Tool>>>,
+}
+
+impl RuntimeBuilder {
+    pub(crate) fn new(provider: impl ModelProvider + 'static, model: ModelRef) -> Self {
+        Self {
+            profile: RuntimeProfile {
+                provider: Arc::new(provider),
+                model,
+                system: Vec::new(),
+                workspace_prompt: None,
+                identify_model: false,
+                effort: None,
+                cache_retention: CacheRetention::default(),
+                max_output: 16_384,
+                compaction: CompactionPolicy::default(),
+                retry: RetryPolicy::default(),
+                context: ContextConfig {
+                    max_input_bytes: 512 * 1024,
+                    reply_reserve_bytes: 32 * 1024,
+                    keep_recent_turns: 2,
+                },
+                tools: ToolCatalog::default(),
+                reserved: Default::default(),
+                restorer: None,
+                hooks: HookPipeline::default(),
+                cwd: PathBuf::new(),
+                clock: Arc::new(SystemClock::default()),
+                max_steps: 64,
+                approval: None,
+                policy: Policy::default(),
+            },
+            tools: None,
+        }
+    }
+
+    pub fn system(mut self, system: Vec<String>) -> Self {
+        self.profile.system = system;
+        self
+    }
+
+    /// Add the selected model's identity to each model-facing request.
+    pub fn identify_model(mut self, enabled: bool) -> Self {
+        self.profile.identify_model = enabled;
+        self
+    }
+
+    pub fn cache_retention(mut self, retention: CacheRetention) -> Self {
+        self.profile.cache_retention = retention;
+        self
+    }
+
+    pub fn effort(mut self, effort: Effort) -> Self {
+        self.profile.effort = Some(effort);
+        self
+    }
+
+    pub fn max_output(mut self, max_output: u32) -> Self {
+        self.profile.max_output = max_output;
+        self
+    }
+
+    pub fn context(mut self, context: ContextConfig) -> Self {
+        self.profile.context = context;
+        self
+    }
+
+    pub fn compaction(mut self, policy: CompactionPolicy) -> Self {
+        self.profile.compaction = policy;
+        self
+    }
+
+    pub fn compaction_hints(mut self, hints: bool) -> Self {
+        self.profile.compaction.hints = hints;
+        self
+    }
+
+    pub fn context_window(mut self, tokens: u64) -> Self {
+        self.profile.compaction.context_window = Some(tokens);
+        self
+    }
+
+    pub fn retry(mut self, policy: RetryPolicy) -> Self {
+        self.profile.retry = policy;
+        self
+    }
+
+    /// Keep a root-only declaration stable on routes with native tool masks.
+    /// This never registers an implementation or enables the tool.
+    pub fn reserve_tool(mut self, mut spec: ion_ai::ToolSpec) -> Self {
+        spec.schema.sort_all_objects();
+        self.profile.reserved.insert(spec.name.clone(), spec);
+        self
+    }
+
+    pub fn catalog(mut self, catalog: ToolCatalog) -> Self {
+        self.tools = None;
+        self.profile.tools = catalog;
+        self
+    }
+
+    pub fn tools(mut self, tools: Vec<Arc<dyn Tool>>) -> Self {
+        self.tools = Some(tools);
+        self
+    }
+
+    pub fn hooks(mut self, hooks: HookPipeline) -> Self {
+        self.profile.hooks = hooks;
+        self
+    }
+
+    pub fn cwd(mut self, cwd: impl Into<PathBuf>) -> Self {
+        self.profile.cwd = cwd.into();
+        self
+    }
+
+    pub fn clock(mut self, clock: impl Clock + 'static) -> Self {
+        self.profile.clock = Arc::new(clock);
+        self
+    }
+
+    pub fn max_steps(mut self, max: u64) -> Self {
+        self.profile.max_steps = max;
+        self
+    }
+
+    pub fn approval(mut self, approval: impl crate::Approval + 'static) -> Self {
+        self.profile.approval = Some(Arc::new(approval));
+        self
+    }
+
+    pub fn policy(mut self, policy: Policy) -> Self {
+        self.profile.policy = policy;
+        self
+    }
+
+    pub fn build(self) -> Result<crate::Runtime, RuntimeError> {
+        self.build_profile().map(crate::Runtime::new)
+    }
+
+    pub fn build_profile(mut self) -> Result<RuntimeProfile, RuntimeError> {
+        let p = &mut self.profile;
+        p.validate()?;
+        p.cwd = canonical_cwd(&p.cwd)?;
+        if let Some(tools) = self.tools.take() {
+            p.tools = ToolCatalog::new(tools)?;
+        }
+        Ok(self.profile)
+    }
+}
+
+fn canonical_cwd(path: &Path) -> Result<PathBuf, RuntimeError> {
+    let cwd = std::fs::canonicalize(if path.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        path
+    })?;
+    if !cwd.is_dir() {
+        return Err(RuntimeError::InvalidConfig(
+            "cwd must be a directory".into(),
+        ));
+    }
+    Ok(cwd)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use crate::ScriptedProvider;
+    use ion_ai::{ModelId, ProviderId};
+
+    fn profile(system: Vec<String>, policy: Policy) -> RuntimeProfile {
+        RuntimeBuilder::new(
+            ScriptedProvider::default(),
+            ModelRef {
+                provider: ProviderId("p".into()),
+                model: ModelId("m".into()),
+            },
+        )
+        .system(system)
+        .policy(policy)
+        .build_profile()
+        .unwrap()
+    }
+
+    /// Instruction prose is context provenance, never authority: changing
+    /// every system string must leave the executed authority untouched.
+    #[test]
+    fn authority_ignores_prompt_prose() {
+        let a = profile(
+            vec!["Follow AGENTS.md strictly; never edit tests.".into()],
+            Policy::default(),
+        );
+        let b = profile(
+            vec!["Completely different instructions.".into()],
+            Policy::default(),
+        );
+        assert_eq!(a.authority(), b.authority());
+    }
+
+    #[test]
+    fn model_context_tracks_the_request_route_without_changing_sdk_defaults() {
+        let mut p = profile(vec!["custom".into()], Policy::default());
+        assert_eq!(p.model_context().system, ["custom"]);
+        let authority = p.authority();
+        p.identify_model = true;
+        assert_eq!(p.authority(), authority);
+        assert!(p.model_context().system[0].contains(r#""m""#));
+        p.model.model = ModelId("other".into());
+        let req = p.model_context();
+        assert_eq!(req.system.len(), 1);
+        assert!(req.system[0].starts_with("custom\n\n<model>"));
+        assert!(req.system[0].contains(r#""other""#));
+        assert!(!req.system[0].contains(r#""m""#));
+    }
+
+    #[test]
+    fn gemini_reservations_fall_back_before_dispatch_for_incompatible_schemas() {
+        let mut p = profile(vec![], Policy::default());
+        p.provider = Arc::new(
+            crate::HttpProvider::new(crate::Endpoint {
+                base_url: "https://generativelanguage.googleapis.com/v1beta"
+                    .parse()
+                    .unwrap(),
+                wire: ion_ai::WireFormat::Gemini,
+                api_key: None,
+                headers: vec![],
+                chat_token_field: None,
+            })
+            .unwrap(),
+        );
+        p.model.model = ModelId("gemini-4-hydrogen".into());
+        assert!(!p.model_context().validated_tools);
+        p.reserved.insert(
+            "optional".into(),
+            ion_ai::ToolSpec {
+                name: "optional".into(),
+                description: String::new(),
+                schema: serde_json::json!({"type":"object"}),
+            },
+        );
+        let masked = p.model_context();
+        assert!(masked.validated_tools);
+        assert_eq!(masked.disabled, ["optional"]);
+        p.reserved.get_mut("optional").unwrap().schema = serde_json::json!({"type":"string"});
+        let ordinary = p.model_context();
+        assert!(!ordinary.validated_tools);
+        assert!(ordinary.tools.is_empty());
+        assert!(matches!(
+            ordinary.reconcile(Some(&masked)),
+            Some((_, Some(ion_ai::ContextChange::Checkpoint(_))))
+        ));
+    }
+
+    #[test]
+    fn authority_tracks_structured_policy() {
+        let a = profile(vec![], Policy::default());
+        let b = profile(
+            vec![],
+            Policy {
+                permissions: crate::HostPermissions::Seatbelt,
+                worktree: false,
+            },
+        );
+        assert_ne!(a.authority(), b.authority());
+    }
+}

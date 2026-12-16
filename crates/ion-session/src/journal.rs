@@ -1,0 +1,540 @@
+mod fold;
+mod mem;
+
+use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
+
+use ion_ai::{ImageData, Message, StopReason, Usage};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+use crate::{
+    ArtifactRef, AttemptId, OccurrenceId, RequestKey, Seq, SessionId, TurnId, WallMs,
+    machine::Authority,
+};
+
+pub use fold::fold_head;
+pub use fold::validate_tool_batch;
+pub(crate) use fold::{apply_entry, calls, tool_calls, validate_cut};
+pub use mem::MemJournal;
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReplayPolicy {
+    #[default]
+    Unsafe,
+    Idempotent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ToolStatus {
+    Ok,
+    Error,
+    Skipped,
+    Unknown,
+}
+
+impl ToolStatus {
+    /// Preserve uncertainty on protocols with only success and failure outcomes.
+    pub fn result_text(self, text: Cow<'_, str>) -> Cow<'_, str> {
+        if self == Self::Unknown {
+            format!("Tool outcome unknown; verify before retrying.\n{text}").into()
+        } else {
+            text
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TurnOutcome {
+    Completed,
+    Stopped,
+    Failed(String),
+    MaxTokens,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompactRequest {
+    pub instructions: Option<String>,
+    pub continue_after_compaction: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Scheduled {
+    AfterBatch(CompactRequest),
+    AfterTurn(Option<String>),
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptOrigin {
+    #[default]
+    User,
+    Continuation,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Entry {
+    ModelSelected {
+        model: ion_ai::ModelRef,
+    },
+    TurnStarted {
+        turn: TurnId,
+        #[serde(default)]
+        origin: PromptOrigin,
+        key: Option<RequestKey>,
+        input: Message,
+        wall_ms: WallMs,
+    },
+    OperatorStarted {
+        turn: TurnId,
+        call: OperatorCall,
+        wall_ms: WallMs,
+    },
+    SteerAdmitted {
+        turn: TurnId,
+        key: Option<RequestKey>,
+        input: Message,
+        wall_ms: WallMs,
+    },
+    AssistantCommitted {
+        turn: TurnId,
+        attempt: AttemptId,
+        input_rev: Seq,
+        msg: Message,
+        stop: StopReason,
+        usage: Option<Usage>,
+        response_id: Option<String>,
+    },
+    ModelAborted {
+        turn: TurnId,
+        attempt: AttemptId,
+    },
+    ToolIntent {
+        turn: TurnId,
+        generation: u64,
+        occ: OccurrenceId,
+        call_id: String,
+        tool: String,
+        args: Value,
+        replay: ReplayPolicy,
+    },
+    ToolResult {
+        turn: TurnId,
+        occ: OccurrenceId,
+        call_id: String,
+        tool: String,
+        status: ToolStatus,
+        model_view: String,
+        artifact: Option<ArtifactRef>,
+        images: Vec<ImageData>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        compact: Option<CompactRequest>,
+    },
+    ChildToolIntent {
+        turn: TurnId,
+        generation: u64,
+        parent: OccurrenceId,
+        tool: String,
+        args: Value,
+        replay: ReplayPolicy,
+    },
+    ChildToolObserved {
+        turn: TurnId,
+        occ: OccurrenceId,
+        status: ToolStatus,
+        model_view: String,
+        artifact: Option<ArtifactRef>,
+    },
+    AuthorityUpdated {
+        turn: TurnId,
+        attempt: AttemptId,
+        authority: Authority,
+    },
+    ModelContext {
+        turn: TurnId,
+        attempt: AttemptId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        change: Option<Box<ion_ai::ContextChange>>,
+    },
+    ContextPruned {
+        turn: TurnId,
+        attempt: AttemptId,
+        keep_from: Seq,
+        // Legacy retries signed the excerpt-only projection.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        summarize: bool,
+    },
+    Compaction {
+        covered_through: Seq,
+        summary: String,
+        pinned: Vec<String>,
+    },
+    TurnResumed {
+        turn: TurnId,
+        authority: Authority,
+        generation: u64,
+        wall_ms: WallMs,
+    },
+    TurnStopRequested {
+        turn: TurnId,
+        wall_ms: WallMs,
+    },
+    TurnEnded {
+        turn: TurnId,
+        outcome: TurnOutcome,
+        wall_ms: WallMs,
+    },
+}
+
+impl Entry {
+    #[cfg(feature = "sqlite")]
+    pub(crate) fn artifact(&self) -> Option<&ArtifactRef> {
+        match self {
+            Self::ToolResult { artifact, .. } | Self::ChildToolObserved { artifact, .. } => {
+                artifact.as_ref()
+            }
+            _ => None,
+        }
+    }
+
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::TurnStarted { .. } => "turn_started",
+            Self::OperatorStarted { .. } => "operator_started",
+            Self::SteerAdmitted { .. } => "steer_admitted",
+            Self::AssistantCommitted { .. } => "assistant_committed",
+            Self::ModelAborted { .. } => "model_aborted",
+            Self::ToolIntent { .. } => "tool_intent",
+            Self::ToolResult { .. } => "tool_result",
+            Self::ChildToolIntent { .. } => "child_tool_intent",
+            Self::ChildToolObserved { .. } => "child_tool_observed",
+            Self::AuthorityUpdated { .. } => "authority_updated",
+            Self::ModelContext { .. } => "model_context",
+            Self::ContextPruned { .. } => "context_pruned",
+            Self::ModelSelected { .. } => "model_selected",
+            Self::Compaction { .. } => "compaction",
+            Self::TurnResumed { .. } => "turn_resumed",
+            Self::TurnStopRequested { .. } => "turn_stop_requested",
+            Self::TurnEnded { .. } => "turn_ended",
+        }
+    }
+
+    pub(crate) fn admission(&self) -> Option<(&RequestKey, AdmissionKind, &Message, TurnId)> {
+        match self {
+            Self::TurnStarted {
+                turn,
+                key,
+                input,
+                origin: PromptOrigin::User,
+                ..
+            } => key
+                .as_ref()
+                .map(|key| (key, AdmissionKind::Start, input, *turn)),
+            Self::SteerAdmitted {
+                turn, key, input, ..
+            } => key
+                .as_ref()
+                .map(|key| (key, AdmissionKind::Steer(*turn), input, *turn)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn activity(&self) -> Option<WallMs> {
+        match self {
+            Self::TurnStarted { wall_ms, .. }
+            | Self::OperatorStarted { wall_ms, .. }
+            | Self::SteerAdmitted { wall_ms, .. }
+            | Self::TurnResumed { wall_ms, .. }
+            | Self::TurnStopRequested { wall_ms, .. }
+            | Self::TurnEnded { wall_ms, .. } => Some(*wall_ms),
+            _ => None,
+        }
+    }
+
+    pub fn turn(&self) -> Option<TurnId> {
+        match self {
+            Self::TurnStarted { turn, .. }
+            | Self::OperatorStarted { turn, .. }
+            | Self::SteerAdmitted { turn, .. }
+            | Self::AssistantCommitted { turn, .. }
+            | Self::ModelAborted { turn, .. }
+            | Self::AuthorityUpdated { turn, .. }
+            | Self::ChildToolIntent { turn, .. }
+            | Self::ChildToolObserved { turn, .. }
+            | Self::ToolIntent { turn, .. }
+            | Self::ToolResult { turn, .. }
+            | Self::ModelContext { turn, .. }
+            | Self::ContextPruned { turn, .. }
+            | Self::TurnResumed { turn, .. }
+            | Self::TurnStopRequested { turn, .. }
+            | Self::TurnEnded { turn, .. } => Some(*turn),
+            Self::Compaction { .. } | Self::ModelSelected { .. } => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Record {
+    pub seq: Seq,
+    pub entry: Entry,
+}
+
+impl Record {
+    /// External streams keep the cursor, not private instructions and declarations.
+    pub fn redact(&mut self) {
+        if let Entry::ModelContext { change, .. } = &mut self.entry {
+            *change = None;
+        }
+    }
+
+    pub(crate) fn into_public(mut self) -> Self {
+        self.redact();
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyReceipt {
+    pub key: RequestKey,
+    pub seq: Seq,
+    pub turn: TurnId,
+    pub input_hash: [u8; 32],
+    pub ended: Option<TurnOutcome>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommitOutcome {
+    /// The exact records accepted by the journal, in sequence order. Like
+    /// `records_from`, these include private context until redacted.
+    Applied(Vec<Record>),
+    Existing(KeyReceipt),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub(crate) enum AdmissionKind {
+    Start,
+    Steer(TurnId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitPlan {
+    pub expected_rev: Seq,
+    pub entries: Vec<Entry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum JournalError {
+    #[error("stale revision: expected {expected:?}, got {actual:?}")]
+    StaleRev { expected: Seq, actual: Seq },
+    #[error("commit outcome uncertain: {0}")]
+    CommitUncertain(String),
+    #[error("request key already used for different input: {key:?}")]
+    KeyConflict { key: RequestKey },
+    #[error("invalid journal transition: {0}")]
+    InvalidTransition(String),
+    #[error("journal writer is fenced")]
+    Fenced,
+    #[error("journal writer lease is held")]
+    LeaseHeld,
+    #[error("journal busy: {0}")]
+    Busy(String),
+    #[error("journal storage: {0}")]
+    Storage(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperatorCall {
+    pub tool: String,
+    pub args: Value,
+    pub include_in_context: bool,
+}
+
+impl OperatorCall {
+    pub(crate) fn queued(&self, seq: Seq) -> QueuedCall {
+        QueuedCall {
+            occ: OccurrenceId { seq, idx: 0 },
+            call_id: format!("operator-{}", seq.0),
+            tool: self.tool.clone(),
+            args: self.args.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueuedCall {
+    pub occ: OccurrenceId,
+    pub call_id: String,
+    pub tool: String,
+    pub args: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingIntent {
+    pub generation: u64,
+    pub occ: OccurrenceId,
+    pub call_id: String,
+    pub tool: String,
+    pub args: Value,
+    pub replay: ReplayPolicy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ChildIntent {
+    pub(crate) parent: OccurrenceId,
+    pub(crate) root: OccurrenceId,
+    pub(crate) generation: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveTurnSummary {
+    pub turn: TurnId,
+    pub prompt: Option<PromptOrigin>,
+    pub next_attempt: AttemptId,
+    pub stopping: bool,
+    pub generation: u64,
+    pub pending_intents: BTreeMap<OccurrenceId, Arc<PendingIntent>>,
+    pub(crate) children: BTreeMap<OccurrenceId, ChildIntent>,
+    pub(crate) nested_roots: std::collections::BTreeSet<OccurrenceId>,
+    pub unstarted_calls: BTreeMap<OccurrenceId, QueuedCall>,
+    pub steer_pending: bool,
+    pub(crate) compact: Option<Scheduled>,
+    pub(crate) unseen_unknown: bool,
+    pub last_attempt_input_rev: Seq,
+    pub context_pruned: bool,
+    pub(crate) keep_from: Option<Seq>,
+    pub(crate) authority: Option<Authority>,
+    pub(crate) unrecovered: usize,
+    pub(crate) assistant_stop: Option<StopReason>,
+    pub(crate) model_aborted: bool,
+    pub in_flight_attempt: Option<AttemptId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JournalHead {
+    pub session: SessionId,
+    pub rev: Seq,
+    pub next_turn: TurnId,
+    pub last_activity_ms: Option<WallMs>,
+    pub active: Option<Arc<ActiveTurnSummary>>,
+    pub authority_hash: Option<[u8; 32]>,
+    pub model_context: Option<Arc<ion_ai::ModelContext>>,
+    pub(crate) covered: Seq,
+}
+
+pub trait Journal {
+    fn head(&self) -> Result<JournalHead, JournalError>;
+    fn commit(&mut self, plan: CommitPlan) -> Result<CommitOutcome, JournalError>;
+    fn lookup_key(&self, key: &RequestKey) -> Result<Option<KeyReceipt>, JournalError>;
+    fn records_from(&self, after: Seq, limit: usize) -> Result<Vec<Record>, JournalError>;
+    /// Observer pages omit private context. Use records_from only for trusted replay.
+    fn public_page(&self, after: Seq, limit: usize) -> Result<Vec<Record>, JournalError> {
+        Ok(self
+            .records_from(after, limit)?
+            .into_iter()
+            .map(Record::into_public)
+            .collect())
+    }
+    fn all_records(&self) -> Result<Vec<Record>, JournalError> {
+        self.records_from(Seq(0), usize::MAX)
+    }
+}
+
+pub(crate) fn storage(err: impl std::fmt::Display) -> JournalError {
+    JournalError::Storage(err.to_string())
+}
+
+pub(crate) fn input_hash(kind: AdmissionKind, input: &Message) -> [u8; 32] {
+    let mut val = serde_json::json!([kind, input]);
+    val.sort_all_objects();
+    Sha256::digest(val.to_string()).into()
+}
+
+pub(crate) enum Prepared {
+    Apply {
+        head: JournalHead,
+        records: Vec<Record>,
+    },
+    Existing(KeyReceipt),
+}
+
+pub(crate) fn prepare(
+    head: &JournalHead,
+    plan: CommitPlan,
+    mut lookup: impl FnMut(&RequestKey) -> Result<Option<KeyReceipt>, JournalError>,
+    mut boundary: impl FnMut(Seq) -> Result<bool, JournalError>,
+) -> Result<Prepared, JournalError> {
+    let mut keys = std::collections::HashSet::new();
+    let mut existing = None;
+    for (key, kind, input, _) in plan.entries.iter().filter_map(Entry::admission) {
+        if !keys.insert(key) {
+            return Err(transition("repeated request key within commit"));
+        }
+        if let Some(old) = lookup(key)? {
+            if old.input_hash != input_hash(kind, input) {
+                return Err(JournalError::KeyConflict { key: key.clone() });
+            }
+            existing = Some(old);
+        }
+    }
+    if let Some(old) = existing {
+        let retry = match plan.entries.as_slice() {
+            [entry] => entry.admission().is_some(),
+            [
+                Entry::TurnStarted { turn, .. },
+                Entry::TurnResumed {
+                    turn: resumed,
+                    generation: 1,
+                    ..
+                },
+            ] => turn == resumed,
+            _ => false,
+        };
+        return if retry {
+            Ok(Prepared::Existing(old))
+        } else {
+            Err(transition(
+                "commit mixes duplicate admissions with other entries",
+            ))
+        };
+    }
+    if head.rev != plan.expected_rev {
+        return Err(JournalError::StaleRev {
+            expected: plan.expected_rev,
+            actual: head.rev,
+        });
+    }
+    if plan.entries.is_empty() {
+        return Err(transition("empty commit"));
+    }
+
+    let mut head = head.clone();
+    let mut records: Vec<Record> = Vec::with_capacity(plan.entries.len());
+    for entry in plan.entries {
+        let rec = Record {
+            seq: next_seq(head.rev)?,
+            entry,
+        };
+        apply_entry(&mut head, &rec, |seq| {
+            if let Ok(i) = records.binary_search_by_key(&seq, |rec| rec.seq) {
+                return Ok(matches!(records[i].entry, Entry::TurnEnded { .. }));
+            }
+            boundary(seq)
+        })?;
+        records.push(rec);
+    }
+    validate_cut(&head)?;
+    Ok(Prepared::Apply { head, records })
+}
+
+pub(crate) fn next_seq(rev: Seq) -> Result<Seq, JournalError> {
+    rev.0
+        .checked_add(1)
+        .map(Seq)
+        .ok_or_else(|| transition("sequence exhausted"))
+}
+
+pub(crate) fn transition(msg: &str) -> JournalError {
+    JournalError::InvalidTransition(msg.into())
+}

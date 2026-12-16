@@ -90,11 +90,11 @@ impl Composer {
         self.remember_as(text, false)
     }
 
-    pub(crate) fn literal(&self) -> bool {
+    pub fn literal(&self) -> bool {
         !matches!(self.literal, Literal::No)
     }
 
-    pub(crate) fn hold_prompt(&mut self, text: &str) {
+    pub fn hold_prompt(&mut self, text: &str) {
         self.insert(text);
         self.literal = match command_prefix(&self.text) {
             Some(b'/') => Literal::UntilEdit,
@@ -103,15 +103,15 @@ impl Composer {
         };
     }
 
-    pub(crate) fn rev(&self) -> u64 {
+    pub fn rev(&self) -> u64 {
         self.rev
     }
 
-    pub(crate) fn protect_prompt(&mut self) {
+    pub fn protect_prompt(&mut self) {
         self.literal = command_prefix(&self.text).map_or(Literal::No, Literal::Prefix);
     }
 
-    pub(crate) fn remember_prompt(&mut self, text: String) -> Result<(), String> {
+    pub fn remember_prompt(&mut self, text: String) -> Result<(), String> {
         let literal = command_prefix(&text).is_some();
         self.remember_as(text, literal)
     }
@@ -160,11 +160,11 @@ impl Composer {
         }
     }
 
-    pub(crate) fn clear(&mut self) {
+    pub fn clear(&mut self) {
         self.replace(0..self.text.len(), "");
     }
 
-    pub(crate) fn replace(&mut self, range: Range<usize>, text: &str) {
+    pub fn replace(&mut self, range: Range<usize>, text: &str) {
         self.edit(range, text, false);
     }
 
@@ -217,7 +217,7 @@ impl Composer {
         self.undo_bytes = 0;
     }
 
-    pub(crate) fn prepend_prompt(&mut self, mut text: String) {
+    pub fn prepend_prompt(&mut self, mut text: String) {
         // An unchanged history preview isn't the user's draft. If they edited
         // the preview, keep working on it and leave the original reachable via Down.
         if self
@@ -242,7 +242,7 @@ impl Composer {
         self.caret = self.boundary(caret);
     }
 
-    pub(crate) fn restore_shell(&mut self, text: String) -> Result<(), String> {
+    pub fn restore_shell(&mut self, text: String) -> Result<(), String> {
         // An empty edited history entry can still hide an unrelated draft.
         if !self.text.is_empty() || self.browsing.is_some() {
             return Err(text);
@@ -253,7 +253,7 @@ impl Composer {
         Ok(())
     }
 
-    pub(crate) fn cancel_jump(&mut self) {
+    pub fn cancel_jump(&mut self) {
         if matches!(self.last, Edit::Jump { .. }) {
             self.last = Edit::Other;
         }

@@ -1,0 +1,28 @@
+//! Provider-independent messages, inference clients and streaming model adapters.
+
+#[cfg(feature = "http")]
+mod provider;
+#[cfg(feature = "http")]
+pub use provider::{EventStream, HttpProvider, ModelProvider, ScriptedProvider, StreamFuture};
+
+pub mod codec;
+mod context;
+mod continuation;
+pub use context::{ContextChange, ModelContext};
+pub use continuation::{Continuation, ResponsePrefix, prefix_hash, prefix_hash_of};
+#[cfg(feature = "http")]
+pub mod http;
+mod json;
+pub use json::json_len;
+mod replay;
+mod sse;
+mod types;
+pub use replay::ReplayScope;
+
+pub use sse::{SseDecoder, SseEvent};
+pub use types::{
+    CacheRetention, ContentPart, Effort, ImageData, Message, ModelId, ModelRef, OpaqueSig,
+    ProviderId, ReplaySource, Request, Response, ResponsesCall, ResponsesMessage, ResponsesStatus,
+    Role, SettingsHistory, StopReason, StreamEvent, ToolPeriod, ToolSpec, Usage, WireError,
+    WireFormat, is_silent_overflow,
+};

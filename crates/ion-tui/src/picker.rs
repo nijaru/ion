@@ -1,15 +1,9 @@
-use std::{
-    io::Write,
-    ops::Range,
-    sync::atomic::{AtomicU64, Ordering},
-};
+use std::{io::Write, ops::Range};
 
 use crate::{
     Frame, Key, ShadowDiff,
     list::{ListRow, Window, paint_list},
 };
-
-static NEXT_PAINT: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PickerRow<Id> {
@@ -24,8 +18,7 @@ pub struct Picker<Id> {
     index: usize,
     window: Window,
     limit: usize,
-    painted: Option<PickerRow<Id>>,
-    pending: Option<(u64, PickerRow<Id>)>,
+    choice: crate::screen::Presentation<PickerRow<Id>>,
 }
 
 impl<Id: Eq + Clone> Default for Picker<Id> {
@@ -36,8 +29,7 @@ impl<Id: Eq + Clone> Default for Picker<Id> {
             index: 0,
             window: Window::default(),
             limit: Self::MAX_VISIBLE,
-            painted: None,
-            pending: None,
+            choice: Default::default(),
         }
     }
 }
@@ -45,15 +37,19 @@ impl<Id: Eq + Clone> Default for Picker<Id> {
 impl<Id: Eq + Clone> Picker<Id> {
     pub const MAX_VISIBLE: usize = 10;
 
-    pub(crate) fn select(&mut self, id: Option<Id>) {
+    pub fn select(&mut self, id: Option<Id>) {
         self.anchor = id;
     }
 
-    pub(crate) fn rows(&self) -> &[PickerRow<Id>] {
+    pub fn rows(&self) -> &[PickerRow<Id>] {
         &self.rows
     }
 
-    pub(crate) fn len(&self) -> usize {
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
         self.rows.len()
     }
 
@@ -77,7 +73,7 @@ impl<Id: Eq + Clone> Picker<Id> {
             .filter(|row| self.anchor.as_ref().is_none_or(|id| &row.id == id))
     }
 
-    pub(crate) fn position(&self) -> Option<(usize, usize)> {
+    pub fn position(&self) -> Option<(usize, usize)> {
         self.selected().map(|_| (self.index + 1, self.rows.len()))
     }
 
@@ -85,7 +81,7 @@ impl<Id: Eq + Clone> Picker<Id> {
         &self.rows[self.window.range(self.rows.len(), Self::MAX_VISIBLE)]
     }
 
-    pub(crate) fn scroll_by(&mut self, delta: isize) {
+    pub fn scroll_by(&mut self, delta: isize) {
         let Some(last) = self.rows.len().checked_sub(1) else {
             return;
         };
@@ -99,9 +95,9 @@ impl<Id: Eq + Clone> Picker<Id> {
         self.window.reveal(self.index, self.rows.len(), self.limit);
     }
 
-    pub(crate) fn painted_selection(&self) -> Option<&PickerRow<Id>> {
+    pub fn painted_selection(&self) -> Option<&PickerRow<Id>> {
         self.selected()
-            .filter(|row| Some(*row) == self.painted.as_ref())
+            .filter(|row| Some(*row) == self.choice.visible())
     }
 
     pub fn key(&mut self, key: Key) -> Option<Id> {
@@ -128,13 +124,13 @@ impl<Id: Eq + Clone> Picker<Id> {
         self.paint_until(frame, x, y..frame.size().1, None, None);
     }
 
-    pub(crate) fn reveal(&mut self, height: usize) -> &[PickerRow<Id>] {
+    pub fn reveal(&mut self, height: usize) -> &[PickerRow<Id>] {
         self.limit = height;
         let range = self.window.reveal(self.index, self.rows.len(), self.limit);
         &self.rows[range]
     }
 
-    pub(crate) fn paint_until(
+    pub fn paint_until(
         &mut self,
         frame: &mut Frame,
         x: u16,
@@ -165,7 +161,7 @@ impl<Id: Eq + Clone> Picker<Id> {
         );
     }
 
-    pub(crate) fn paint_with(
+    pub fn paint_with(
         &mut self,
         frame: &mut Frame,
         x: u16,
@@ -175,15 +171,14 @@ impl<Id: Eq + Clone> Picker<Id> {
     ) {
         // A spinner repaint doesn't revoke an already visible choice. Row
         // replacement, navigation and resize invalidate it at the source.
-        self.pending = None;
-        frame.picker = None;
         let (w, h) = frame.size();
         let area = area.start..area.end.min(h);
         if area.is_empty() || w.saturating_sub(x) <= 2 {
-            self.painted = None;
+            self.choice.invalidate();
             return;
         }
         if self.rows.is_empty() {
+            self.choice.invalidate();
             return paint_list(frame, area, x, &[], empty_text);
         }
         self.limit = area.len().min(Self::MAX_VISIBLE);
@@ -196,24 +191,17 @@ impl<Id: Eq + Clone> Picker<Id> {
             selected.map(|_| self.index - range.start),
         );
         if let Some(row) = selected.filter(|_| range.contains(&self.index)) {
-            let id = NEXT_PAINT.fetch_add(1, Ordering::Relaxed);
-            frame.picker = Some(id);
-            self.pending = Some((id, row.clone()));
+            self.choice.stage(frame, row.clone());
+        } else {
+            self.choice.invalidate();
         }
     }
 
     pub fn acknowledge<W: Write>(&mut self, out: &ShadowDiff<W>) {
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|(id, _)| out.shadow().and_then(|frame| frame.picker) == Some(*id))
-        {
-            self.painted = self.pending.take().map(|(_, row)| row);
-        }
+        self.choice.acknowledge(out);
     }
 
-    pub(crate) fn invalidate_paint(&mut self) {
-        self.pending = None;
-        self.painted = None;
+    pub fn invalidate_paint(&mut self) {
+        self.choice.invalidate();
     }
 }

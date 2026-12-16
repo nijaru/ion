@@ -6,7 +6,7 @@ use super::{
 };
 
 impl<W: Write> ShadowDiff<W> {
-    pub(crate) fn clear_resized_dock(
+    pub fn clear_resized_dock(
         &mut self,
         cursor: impl FnOnce() -> Option<(u16, u16)>,
     ) -> io::Result<WriteStatus> {
@@ -66,7 +66,7 @@ impl<W: Write> ShadowDiff<W> {
         self.drain()
     }
 
-    pub(crate) fn clear_inline(&mut self) -> io::Result<WriteStatus> {
+    pub fn clear_inline(&mut self) -> io::Result<WriteStatus> {
         if !matches!(self.surface, Surface::Inline(_)) || self.dock.is_none() {
             return Ok(WriteStatus::Drained);
         }
@@ -195,11 +195,7 @@ impl<W: Write> ShadowDiff<W> {
         Ok(Dock::at(self.geometry, rows, top))
     }
 
-    pub(crate) fn commit_row(
-        &mut self,
-        line: &[Span],
-        pad: u16,
-    ) -> io::Result<Option<WriteStatus>> {
+    pub fn commit_row(&mut self, line: &[Span], pad: u16) -> io::Result<Option<WriteStatus>> {
         self.require_idle()?;
         if self.rows_left == 0 {
             return Ok(None);

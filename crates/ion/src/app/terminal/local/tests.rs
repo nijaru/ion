@@ -1,0 +1,781 @@
+use super::super::switch_session;
+use super::*;
+use crate::{Intent, app::turns::Stop};
+use commands::completed;
+use ion_agent::{ModelId, ModelRef, ProviderId, Response, Runtime, ScriptedProvider, StopReason};
+use ion_ai::{ContentPart, Message, Role};
+use ion_session::{MachineError, TurnId};
+
+#[tokio::test]
+async fn switch_releases_old_writer_before_retirement_and_keeps_the_new_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old.db");
+    let rt = Runtime::builder(
+        ScriptedProvider::new([]),
+        ModelRef {
+            provider: ProviderId("test".into()),
+            model: ModelId("test".into()),
+        },
+    )
+    .build()
+    .unwrap();
+    let mut current = rt.open_new(&path).await.unwrap();
+    let next = rt.open_memory().await.unwrap();
+    let id = next.id().clone();
+    let switch = SessionSwitch {
+        session: next,
+        retire: Some(Box::pin(async move {
+            rt.open_existing(path).await.unwrap().close().await.unwrap();
+            Err("fixture cleanup".into())
+        })),
+    };
+    let mut status = Some("Cloned session".to_owned());
+    switch_session(&mut current, switch, &mut status)
+        .await
+        .unwrap();
+    assert_eq!(current.id(), &id);
+    current.status().await.unwrap();
+    let status = status.unwrap();
+    assert!(status.contains("Cloned session") && status.contains("fixture cleanup"));
+    current.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn model_action_refreshes_limits_and_prices_without_resetting_totals() {
+    use crate::{ModelMeta, ModelPricing, ModelRoute};
+    use ion_ai::Usage;
+    use std::sync::Arc;
+
+    struct Host;
+    impl TuiHost for Host {
+        async fn model(&self, id: &str) -> Result<ModelRoute, String> {
+            Ok((
+                Arc::new(ScriptedProvider::new([])),
+                ModelRef {
+                    provider: ProviderId("test".into()),
+                    model: ModelId(id.into()),
+                },
+            ))
+        }
+
+        fn model_meta(&self, model: &ModelRef) -> ModelMeta {
+            if model.model.0 == "priced" {
+                ModelMeta {
+                    context_window: Some(262_144),
+                    pricing: Some(ModelPricing::default()),
+                    default_effort: Some(ion_ai::Effort::High),
+                    ..Default::default()
+                }
+            } else {
+                ModelMeta::default()
+            }
+        }
+    }
+    let model = ModelRef {
+        provider: ProviderId("test".into()),
+        model: ModelId("unknown".into()),
+    };
+    let rt = Runtime::builder(ScriptedProvider::new([]), model)
+        .build()
+        .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    let mut app = TuiApp::new(100, 24);
+    app.session = Snapshot::read(&s, &Host).await.unwrap();
+    app.usage.totals = Usage {
+        input: 42,
+        ..Default::default()
+    };
+    assert!(
+        host_action(
+            &s,
+            &Host,
+            &mut app,
+            Action::Model {
+                id: "priced".into(),
+                effort: None,
+                save: false
+            }
+        )
+        .await
+        .is_none()
+    );
+    assert_eq!(app.status.as_deref(), Some("Model: priced"));
+    assert_eq!(s.settings().await.unwrap().context_window, Some(262_144));
+    assert_eq!(
+        s.settings().await.unwrap().effort,
+        Some(ion_ai::Effort::High)
+    );
+    app.status_options.show_tokens = true;
+    let line = |app: &TuiApp| {
+        app.session
+            .lines(100, 24, &app.usage, app.status_options, false, 0)[0]
+            .text()
+    };
+    let row = line(&app);
+    assert!(row.contains("0/262k · ↑42 ↓0"));
+    assert!(!row.contains('$'));
+    assert!(row.ends_with("priced · high"));
+    host_action(
+        &s,
+        &Host,
+        &mut app,
+        Action::Model {
+            id: "unknown".into(),
+            effort: None,
+            save: false,
+        },
+    )
+    .await;
+    assert_eq!(s.settings().await.unwrap().context_window, None);
+    let row = line(&app);
+    assert!(row.contains("↑42 ↓0"));
+    assert!(!row.contains('$'));
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn explicit_model_lookup_crosses_the_picker_scope_but_offline_does_not_select() {
+    use crate::app::terminal::actions::host_action;
+    use crate::{ModelRoute, PickerRow};
+    use ion_ai::{ModelId, ModelRef, ProviderId};
+    use std::sync::Arc;
+
+    struct Host;
+    impl TuiHost for Host {
+        fn models(&self) -> Result<crate::ModelCatalog, String> {
+            Ok([
+                ("local/inside", true),
+                ("local/outside", true),
+                ("local/offline", false),
+            ]
+            .map(|(id, available)| PickerRow {
+                id: id.into(),
+                label: id.into(),
+                available,
+            })
+            .to_vec()
+            .into())
+        }
+
+        async fn model(&self, id: &str) -> Result<ModelRoute, String> {
+            Ok((
+                Arc::new(ScriptedProvider::new([])),
+                ModelRef {
+                    provider: ProviderId(id.split_once('/').map_or("local", |(p, _)| p).into()),
+                    model: ModelId(id.split_once('/').map_or(id, |(_, m)| m).into()),
+                },
+            ))
+        }
+    }
+
+    let rt = Runtime::builder(
+        ScriptedProvider::new([]),
+        ModelRef {
+            provider: ProviderId("local".into()),
+            model: ModelId("inside".into()),
+        },
+    )
+    .build()
+    .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    let mut app = TuiApp::new(100, 24);
+    app.session = Snapshot::read(&s, &Host).await.unwrap();
+    app.model_scope = Some(vec!["local/inside".into()]);
+    host_action(
+        &s,
+        &Host,
+        &mut app,
+        Action::FindModel("local/outside".into()),
+    )
+    .await;
+    assert_eq!(app.status.as_deref(), Some("Model: local/outside"));
+    assert_eq!(s.settings().await.unwrap().model.model.0, "outside");
+    assert_eq!(app.actions.front(), None);
+    host_action(
+        &s,
+        &Host,
+        &mut app,
+        Action::FindModel("local/offline".into()),
+    )
+    .await;
+    assert_eq!(s.settings().await.unwrap().model.model.0, "outside");
+    assert!(app.menu.is_some());
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn lag_replays_commits_and_restores_stalled_live_text() {
+    use futures_util::{StreamExt, stream};
+    use ion_agent::{EventStream, StreamEvent};
+    use ion_session::LiveTail;
+
+    let responses = (0..66).map(|i| {
+        let events: EventStream = Box::pin(stream::iter([Ok(StreamEvent::Done(Response {
+            parts: vec![ContentPart::Text(format!("answer {i}"))],
+            stop: StopReason::EndTurn,
+            response_id: None,
+            usage: None,
+        }))]));
+        Ok(events)
+    });
+    let stalled: EventStream = Box::pin(
+        stream::iter([Ok(StreamEvent::TextDelta("stalled stream".into()))])
+            .chain(stream::pending()),
+    );
+    let rt = Runtime::builder(
+        ScriptedProvider::from_streams(responses.chain([Ok(stalled)])),
+        ModelRef {
+            model: ModelId("model".into()),
+            provider: ProviderId("test".into()),
+        },
+    )
+    .build()
+    .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    let mut obs = s.observe();
+    let mut app = TuiApp::new(80, 24);
+    app.composer.insert("draft");
+    for i in 0..66 {
+        s.prompt(format!("prompt {i}")).await.unwrap();
+    }
+    let mut live = s.observe();
+    let turn = s
+        .submit(Message {
+            role: Role::User,
+            parts: vec![ContentPart::Text("stream".into())],
+        })
+        .await
+        .unwrap()
+        .turn();
+    let live_rev = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Some(Notice::Live {
+                rev,
+                turn: Some(id),
+                tail,
+            }) = live.recv().await
+            {
+                assert_eq!(id, turn);
+                assert_eq!(tail.text, "stalled stream");
+                break rev;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    s.steer(
+        turn,
+        None,
+        Message {
+            role: Role::User,
+            parts: vec![ContentPart::Text("steer while stalled".into())],
+        },
+    )
+    .await
+    .unwrap();
+
+    let notice = obs.recv().await.unwrap();
+    assert!(matches!(notice, Notice::Lagged { .. }));
+    app.notice(notice).unwrap();
+    let (_, status) = s.observe_with_status().await.unwrap();
+    let rev = status.rev;
+    assert!(live_rev < rev);
+    let mut snapshot = replay::Snapshot::new(&mut app, status);
+    loop {
+        let page = replay::read(&s, snapshot, app.transcript.rev())
+            .await
+            .unwrap();
+        let Some(next) = replay::apply(&mut app, page, &()) else {
+            break;
+        };
+        snapshot = next;
+    }
+    let mut out = ShadowDiff::new(Vec::new());
+    app.render(Instant::now(), &mut out).unwrap();
+    let frame: String = out
+        .shadow()
+        .unwrap()
+        .cells()
+        .iter()
+        .map(|cell| cell.ch)
+        .collect();
+    assert!(frame.contains("stalled stream"));
+
+    for (rev, turn) in [(live_rev, turn), (rev, TurnId(turn.0 - 1))] {
+        app.notice(Notice::Live {
+            rev,
+            turn: Some(turn),
+            tail: LiveTail {
+                text: "stale".into(),
+                ..LiveTail::default()
+            }
+            .into(),
+        })
+        .unwrap();
+    }
+    assert_eq!(app.transcript.rev(), rev);
+    assert_eq!(app.observed.rev, rev);
+    assert_eq!(app.transcript.live().text, "stalled stream");
+    assert!(frame.contains("Steer: steer while stalled"));
+    assert_eq!(app.transcript.items().len(), 133);
+    assert_eq!(app.composer.text(), "draft");
+    assert_eq!(app.active, Some(turn));
+    s.interrupt().await.unwrap();
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn slash_resume_recovers_a_passive_reopened_turn() {
+    use ion_session::{Event, Journal, SessionId, SqliteJournal, TurnMachine, WallMs};
+
+    let rt = Runtime::builder(
+        ScriptedProvider::new([Response {
+            parts: vec![ContentPart::Text("recovered".into())],
+            stop: StopReason::EndTurn,
+            response_id: None,
+            usage: None,
+        }]),
+        ModelRef {
+            model: ModelId("model".into()),
+            provider: ProviderId("test".into()),
+        },
+    )
+    .build()
+    .unwrap();
+    let dir = std::env::temp_dir().join(format!("ion-tui-resume-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("journal.db");
+    let mut db = SqliteJournal::open_new(&path, SessionId("resume".into())).unwrap();
+    let step = TurnMachine::step(
+        &db.head().unwrap(),
+        None,
+        Event::Submit {
+            key: None,
+            input: Message {
+                role: Role::User,
+                parts: vec![ContentPart::Text("saved".into())],
+            },
+            authority: rt.profile().authority(),
+            wall_ms: WallMs(1),
+        },
+    )
+    .unwrap();
+    db.commit(step.plan.unwrap()).unwrap();
+    let turn = db.head().unwrap().active.unwrap().turn;
+    drop(db);
+
+    let session = rt.open_existing(&path).await.unwrap();
+    let mut app = TuiApp::new(80, 24);
+    app.sync_status(&session.status_detail().await.unwrap());
+    assert!(app.passive);
+    assert_eq!(app.active, Some(turn));
+    let mut out = ShadowDiff::new(Vec::new());
+    app.render(Instant::now(), &mut out).unwrap();
+    let frame = out.shadow().unwrap();
+    let screen: String = frame.cells().iter().map(|cell| cell.ch).collect();
+    assert!(screen.contains("Interrupted turn paused; type /recover to recover"));
+    app.composer.insert("/recover");
+    app.key(crate::Key::Enter);
+    let act = app.next_action().unwrap();
+    assert_eq!(act, Action::Resume);
+    let (act, res) = execute(&session, &(), act, Default::default()).await;
+    assert!(matches!(res, Ok(Some(id)) if id == turn));
+    assert_eq!(completed(&mut app, act, res).unwrap(), Some(turn));
+    assert!(!app.passive);
+    assert_eq!(
+        session.wait(turn).await.unwrap().outcome,
+        ion_session::TurnOutcome::Completed
+    );
+    session.close().await.unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn steering_never_starts_a_second_task_wait_or_retries_a_stopping_turn() {
+    let mut app = TuiApp::new(80, 24);
+    let turn = TurnId(1);
+    app.activate(turn);
+    for result in [Ok(Some(turn)), Err(MachineError::TurnStopping(turn).into())] {
+        app.queue_prompt("adjust".into(), false);
+        let action = app.next_action().unwrap();
+        assert_eq!(completed(&mut app, action, result).unwrap(), None);
+        assert_eq!(app.next_action(), None);
+    }
+    app.settle(turn);
+    assert_eq!(app.next_action(), None);
+    assert_eq!(app.composer.text(), "adjust");
+}
+
+#[test]
+fn passive_interrupt_keeps_the_turn_visible() {
+    let mut app = TuiApp::new(80, 24);
+    let turn = TurnId(1);
+    app.activate(turn);
+    app.stop = Stop::Requested;
+    completed(
+        &mut app,
+        Action::Interrupt,
+        Err(RuntimeError::PassiveTurn(turn)),
+    )
+    .unwrap();
+    assert_eq!(app.active, Some(turn));
+    assert!(!app.stopping());
+    assert!(app.passive);
+}
+
+#[test]
+fn a_large_rejected_prompt_is_recallable_without_displacing_the_draft() {
+    let mut app = TuiApp::new(80, 24);
+    app.composer.insert("draft");
+    let turn = TurnId(1);
+    let text = "x".repeat(600 * 1024);
+    completed(
+        &mut app,
+        Action::Submit {
+            intent: Intent::Steer(turn),
+            text: text.clone(),
+        },
+        Err(RuntimeError::PassiveTurn(turn)),
+    )
+    .unwrap();
+    assert_eq!(app.composer.text(), "draft");
+    assert!(
+        app.status
+            .as_deref()
+            .unwrap()
+            .starts_with("Prompt saved in history (↑ to recall)")
+    );
+    app.key(crate::Key::Up);
+    app.key(crate::Key::Up);
+    assert_eq!(app.composer.text(), text);
+    app.key(crate::Key::Ctrl('e'));
+    app.key(crate::Key::Down);
+    assert_eq!(app.composer.text(), "draft");
+}
+
+#[tokio::test]
+async fn compaction_conflict_keeps_dependent_input_with_the_retried_start() {
+    let session = Runtime::builder(
+        ScriptedProvider::new([]),
+        ModelRef {
+            provider: ProviderId("test".into()),
+            model: ModelId("test".into()),
+        },
+    )
+    .build()
+    .unwrap()
+    .open_memory()
+    .await
+    .unwrap();
+    let mut status = session.status_detail().await.unwrap();
+    status.compacting = true;
+    let mut app = TuiApp::new(80, 24);
+    app.queue_prompt("generate".into(), false);
+    let start = app.next_action().unwrap();
+    app.queue_prompt("use staging".into(), false);
+    app.queue_prompt("publish".into(), true);
+    app.composer.insert("draft");
+    app.sync_status(&status);
+    completed(&mut app, start, Err(RuntimeError::Compacting)).unwrap();
+    assert_eq!(app.composer.text(), "draft");
+    assert_eq!(app.next_action(), None);
+    status.compacting = false;
+    app.sync_status(&status);
+    for (id, text) in ["generate", "use staging", "publish"]
+        .into_iter()
+        .enumerate()
+    {
+        let turn = TurnId(id as u64 + 1);
+        assert_eq!(
+            app.next_action(),
+            Some(Action::Submit {
+                intent: Intent::FollowUp,
+                text: text.into()
+            })
+        );
+        app.admitted(turn);
+        app.settle(turn);
+    }
+    assert_eq!(app.next_action(), None);
+    session.close().await.unwrap();
+}
+
+#[test]
+fn refused_start_returns_the_entire_dependency_chain_to_the_user() {
+    for err in [
+        RuntimeError::PassiveTurn(TurnId(7)),
+        RuntimeError::Machine(MachineError::TurnActive(TurnId(7))),
+    ] {
+        let mut app = TuiApp::new(80, 24);
+        app.queue_prompt("generate".into(), false);
+        let start = app.next_action().unwrap();
+        app.queue_prompt("publish".into(), true);
+        app.queue_prompt("use staging".into(), false);
+        app.composer.insert("draft");
+        completed(&mut app, start, Err(err)).unwrap();
+        assert_eq!(app.queued(), 0);
+        assert_eq!(app.composer.text(), "use staging\n\npublish\n\ndraft");
+        app.settle(TurnId(7));
+        assert_eq!(app.next_action(), None);
+    }
+}
+
+#[test]
+fn refused_admission_does_not_send_dependent_followups() {
+    for first in ["!generate report", "generate report"] {
+        let mut app = TuiApp::new(80, 24);
+        app.composer.insert(first);
+        app.key(crate::Key::Enter);
+        let action = app.next_action().unwrap();
+        app.composer.insert("publish report");
+        app.key(crate::Key::AltEnter);
+        app.composer.insert("draft");
+        let err = if matches!(action, Action::Shell(_)) {
+            RuntimeError::InvalidConfig("Shell unavailable".into())
+        } else {
+            ion_ai::WireError::Auth("No model available".into()).into()
+        };
+        completed(&mut app, action, Err(err)).unwrap();
+        assert_eq!(app.next_action(), None);
+        assert_eq!(app.composer.take(), "publish report\n\ndraft");
+        app.key(crate::Key::Up);
+        assert_eq!(app.composer.text(), first);
+    }
+}
+
+#[test]
+fn rejected_literal_skill_is_restored_without_reinterpreting_it() {
+    let mut app = TuiApp::new(80, 24);
+    let text = "  /skill:review exact task";
+    app.composer.insert("  //skill:review exact task");
+    app.key(crate::Key::Enter);
+    let action = app.next_action().unwrap();
+    completed(
+        &mut app,
+        action,
+        Err(ion_ai::WireError::Auth("No model available".into()).into()),
+    )
+    .unwrap();
+    assert_eq!(app.composer.text(), text);
+    app.key(crate::Key::Enter);
+    assert_eq!(
+        app.next_action(),
+        Some(Action::Submit {
+            intent: Intent::Start,
+            text: text.into(),
+        })
+    );
+}
+
+#[test]
+fn stopped_or_failed_manual_compaction_never_releases_dependent_prompts() {
+    use ion_agent::CompactOutcome;
+    for (stop, outcome, status) in [
+        (true, Ok(CompactOutcome::Compacted), "Context compacted"),
+        (true, Ok(CompactOutcome::Cancelled), "Compaction cancelled"),
+        (
+            false,
+            Err(RuntimeError::Wire(ion_ai::WireError::Auth("denied".into()))),
+            "Compaction failed",
+        ),
+    ] {
+        let mut app = TuiApp::new(80, 24);
+        app.composer.insert("/compact");
+        app.submit_command();
+        assert_eq!(app.next_action(), Some(Action::Compact(None)));
+        app.queue_prompt("continue".into(), false);
+        app.composer.insert("draft");
+        if stop {
+            app.request_stop();
+        }
+        finish_compaction(&mut app, outcome);
+        assert_eq!(app.next_action(), None);
+        assert_eq!(app.composer.text(), "continue\n\ndraft");
+        assert!(app.status.as_deref().unwrap().starts_with(status));
+        assert!(!app.busy());
+
+        // A stop request belongs only to the compaction it targeted.
+        app.manual_compact = ManualCompact::InFlight;
+        app.queue_prompt("later".into(), false);
+        finish_compaction(&mut app, Ok(CompactOutcome::Compacted));
+        assert_eq!(
+            app.next_action(),
+            Some(Action::Submit {
+                intent: Intent::FollowUp,
+                text: "later".into(),
+            })
+        );
+    }
+}
+
+#[test]
+fn stopping_restores_all_followups_with_the_original_draft() {
+    let mut app = TuiApp::new(80, 24);
+    let turn = TurnId(1);
+    app.activate(turn);
+    for text in ["first", "second"] {
+        app.composer.insert(text);
+        app.key(crate::Key::AltEnter);
+    }
+    app.composer.insert("draft");
+    app.key(crate::Key::Escape);
+    let act = app.next_action().unwrap();
+    assert_eq!(act, Action::Interrupt);
+    app.settle(turn);
+    completed(&mut app, act, Ok(None)).unwrap();
+    assert_eq!(app.next_action(), None);
+    assert_eq!(app.composer.text(), "first\n\nsecond\n\ndraft");
+    assert_eq!(
+        app.status.as_deref(),
+        Some("Stopped — queued prompts restored")
+    );
+}
+
+#[test]
+fn prompt_after_interrupt_ack_does_not_steer_the_stopped_turn() {
+    let mut app = TuiApp::new(80, 24);
+    let turn = TurnId(1);
+    app.activate(turn);
+    app.queue_prompt("retry".into(), true);
+    app.key(crate::Key::Escape);
+    let action = app.next_action().unwrap();
+    assert_eq!(action, Action::Interrupt);
+    completed(&mut app, action, Ok(None)).unwrap();
+    app.key(crate::Key::Enter);
+    app.notice(Notice::TurnSettled {
+        turn,
+        continuation: None,
+        rev: ion_session::Seq(2),
+        outcome: ion_session::TurnOutcome::Stopped,
+    })
+    .unwrap();
+    commands::joined(
+        &mut app,
+        Ok(ion_agent::TurnSummary {
+            turn,
+            rev: ion_session::Seq(2),
+            outcome: ion_session::TurnOutcome::Stopped,
+            text: String::new(),
+            usage: Default::default(),
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        app.next_action(),
+        Some(Action::Submit {
+            intent: Intent::Start,
+            text: "retry".into(),
+        })
+    );
+    assert_eq!(app.next_action(), None);
+}
+
+#[test]
+fn cleanup_failure_keeps_the_restored_draft_editable() {
+    let mut app = TuiApp::new(80, 24);
+    app.activate(TurnId(1));
+    app.queue_prompt("later".into(), true);
+    app.key(crate::Key::Escape);
+    let action = app.next_action().unwrap();
+    app.settle(TurnId(1));
+    let err = RuntimeError::Tool(ion_agent::ToolError::Cleanup("hook failed".into()));
+    completed(&mut app, action, Err(err.clone())).unwrap();
+    commands::joined(&mut app, Err(err)).unwrap();
+    assert_eq!(
+        app.status
+            .as_deref()
+            .unwrap()
+            .matches("hook failed")
+            .count(),
+        1
+    );
+    app.key(crate::Key::Char('!'));
+    assert_eq!(app.composer.text(), "later!");
+}
+
+#[test]
+fn automatic_compaction_accepts_steering_but_holds_followups_until_settlement() {
+    let mut app = TuiApp::new(80, 24);
+    let turn = TurnId(1);
+    app.activate(turn);
+    app.notice(Notice::Compacting(true)).unwrap();
+    app.composer.insert("next");
+    app.key(crate::Key::AltEnter);
+    app.composer.insert("now");
+    app.key(crate::Key::Enter);
+    assert_eq!(
+        app.next_action(),
+        Some(Action::Submit {
+            intent: Intent::Steer(turn),
+            text: "now".into(),
+        })
+    );
+    assert_eq!(app.next_action(), None);
+    app.notice(Notice::TurnSettled {
+        continuation: None,
+        rev: ion_session::Seq(0),
+        turn,
+        outcome: ion_session::TurnOutcome::Completed,
+    })
+    .unwrap();
+    assert_eq!(app.next_action(), None);
+    app.notice(Notice::Compacting(false)).unwrap();
+    assert_eq!(
+        app.next_action(),
+        Some(Action::Submit {
+            intent: Intent::FollowUp,
+            text: "next".into()
+        })
+    );
+}
+
+#[test]
+fn continuation_keeps_the_queue_and_redirects_new_steering() {
+    let mut app = TuiApp::new(80, 24);
+    app.activate(TurnId(1));
+    app.queue_prompt("later".into(), true);
+    app.notice(Notice::TurnSettled {
+        turn: TurnId(1),
+        continuation: Some(TurnId(2)),
+        rev: ion_session::Seq(5),
+        outcome: ion_session::TurnOutcome::Completed,
+    })
+    .unwrap();
+    assert_eq!(app.next_action(), None);
+    app.queue_prompt("correction".into(), false);
+    assert_eq!(
+        app.next_action(),
+        Some(Action::Submit {
+            intent: Intent::Steer(TurnId(2)),
+            text: "correction".into()
+        })
+    );
+}
+
+#[test]
+fn settlement_after_the_last_commit_repaints_working_status() {
+    let mut app = TuiApp::new(80, 24);
+    let turn = TurnId(1);
+    app.activate(turn);
+    let now = Instant::now();
+    let mut out = ShadowDiff::new(Vec::<u8>::new());
+    app.render(now, &mut out).unwrap();
+    let status = |out: &ShadowDiff<Vec<u8>>| -> String {
+        out.shadow()
+            .unwrap()
+            .cells()
+            .iter()
+            .map(|cell| cell.ch)
+            .collect()
+    };
+    assert!(status(&out).contains("Working"));
+    app.notice(Notice::TurnSettled {
+        continuation: None,
+        rev: ion_session::Seq(0),
+        turn,
+        outcome: ion_session::TurnOutcome::Completed,
+    })
+    .unwrap();
+    app.render(now, &mut out).unwrap();
+    assert!(!status(&out).contains("Working"));
+}

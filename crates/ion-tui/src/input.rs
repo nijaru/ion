@@ -54,7 +54,7 @@ pub enum TermEvent {
     Resize(u16, u16),
 }
 
-pub(crate) const PASTE_LIMIT: usize = 1024 * 1024;
+pub const PASTE_LIMIT: usize = 1024 * 1024;
 const SEQUENCE_LIMIT: usize = 64;
 const PASTE_END: &[u8] = b"\x1b[201~";
 
@@ -128,12 +128,12 @@ impl Decoder {
     }
 
     #[cfg(unix)]
-    pub(crate) fn awaiting_escape(&self) -> bool {
+    pub fn awaiting_escape(&self) -> bool {
         self.buf.starts_with(b"\x1b") && !self.buf.starts_with(b"\x1b[<")
     }
 
     #[cfg(unix)]
-    pub(crate) fn finish(&mut self) -> Option<TermEvent> {
+    pub fn finish(&mut self) -> Option<TermEvent> {
         if self.paste.take().is_some() {
             return Some(TermEvent::PasteAborted);
         }

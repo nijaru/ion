@@ -8,7 +8,7 @@ mod clipboard;
 mod inline;
 use ansi::{attributes, position};
 
-pub(crate) const CLIPBOARD_LIMIT: usize = 64 * 1024;
+pub const CLIPBOARD_LIMIT: usize = 64 * 1024;
 
 const BEGIN: &[u8] = b"\x1b[?2026h";
 const END: &[u8] = b"\x1b[?2026l";
@@ -22,7 +22,7 @@ pub enum WriteStatus {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum RowStatus {
+pub enum RowStatus {
     Published,
     Uncertain,
     Cancelled,
@@ -143,7 +143,7 @@ impl<W: Write> ShadowDiff<W> {
         Self::with_modes(out, Modes::default())
     }
 
-    pub(crate) fn with_modes(out: W, modes: Modes) -> Self {
+    pub fn with_modes(out: W, modes: Modes) -> Self {
         Self {
             out,
             modes,
@@ -165,11 +165,11 @@ impl<W: Write> ShadowDiff<W> {
         }
     }
 
-    pub(crate) fn probe_geometry(&mut self, probe: Probe<W>) {
+    pub fn probe_geometry(&mut self, probe: Probe<W>) {
         self.probe = Some(probe);
     }
 
-    pub(crate) fn writing_frame(&self) -> bool {
+    pub fn writing_frame(&self) -> bool {
         self.pending.as_ref().is_some_and(|p| p.frame.is_some())
     }
 
@@ -203,7 +203,7 @@ impl<W: Write> ShadowDiff<W> {
         }
     }
 
-    pub(crate) fn invalidate_geometry(&mut self, h: u16) {
+    pub fn invalidate_geometry(&mut self, h: u16) {
         self.shadow = None;
         note_resize(&mut self.min_height, h);
         if let Some(p) = self.pending.as_mut().filter(|p| !p.clipboard) {
@@ -211,12 +211,12 @@ impl<W: Write> ShadowDiff<W> {
         }
     }
 
-    pub(crate) fn begin_tick(&mut self) {
+    pub fn begin_tick(&mut self) {
         self.row_bytes = ROW_BYTES;
         self.rows_left = ROWS;
     }
 
-    pub(crate) fn take_row(&mut self) -> Option<RowStatus> {
+    pub fn take_row(&mut self) -> Option<RowStatus> {
         self.row.take()
     }
 

@@ -1227,39 +1227,84 @@ version = "0.0.0"
 dependencies = [
  "base64",
  "clap",
+ "crossterm",
+ "crossterm_winapi",
  "futures-util",
- "ion-coding",
- "ion-core",
- "ion-proto",
- "ion-runtime",
+ "ion-agent",
+ "ion-ai",
+ "ion-harness",
+ "ion-session",
  "ion-tui",
- "ion-wire",
  "monty-alloc",
  "nix",
+ "pulldown-cmark",
  "reqwest",
+ "rusqlite",
  "rustix",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "signal-hook",
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-util",
+ "unicode-segmentation",
  "url",
  "uuid",
  "vt100",
 ]
 
 [[package]]
-name = "ion-coding"
+name = "ion-agent"
+version = "0.0.0"
+dependencies = [
+ "futures-util",
+ "ion-ai",
+ "ion-session",
+ "jsonschema",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "uuid",
+]
+
+[[package]]
+name = "ion-ai"
+version = "0.0.0"
+dependencies = [
+ "bytes",
+ "futures-core",
+ "futures-util",
+ "http",
+ "httpdate",
+ "memchr",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror",
+ "tokio",
+ "url",
+ "webpki-roots",
+]
+
+[[package]]
+name = "ion-harness"
 version = "0.0.0"
 dependencies = [
  "base64",
  "bstr",
  "futures-util",
  "gix-ignore",
- "ion-core",
- "ion-runtime",
- "ion-wire",
+ "ion-agent",
+ "ion-ai",
+ "ion-session",
  "libc",
  "memchr",
  "monty",
@@ -1281,10 +1326,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "ion-core"
+name = "ion-session"
 version = "0.0.0"
 dependencies = [
- "ion-wire",
+ "ion-ai",
  "libc",
  "rusqlite",
  "serde",
@@ -1295,82 +1340,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "ion-proto"
-version = "0.0.0"
-dependencies = [
- "futures-util",
- "ion-core",
- "ion-runtime",
- "ion-wire",
- "nix",
- "rusqlite",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "tokio-util",
-]
-
-[[package]]
-name = "ion-runtime"
-version = "0.0.0"
-dependencies = [
- "futures-core",
- "futures-util",
- "ion-core",
- "ion-wire",
- "jsonschema",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "thiserror",
- "tokio",
- "tokio-util",
- "uuid",
-]
-
-[[package]]
 name = "ion-tui"
 version = "0.0.0"
 dependencies = [
  "base64",
  "crossterm",
- "crossterm_winapi",
- "futures-util",
- "ion-core",
- "ion-runtime",
- "ion-wire",
- "pulldown-cmark",
- "rustix",
- "serde_json",
- "signal-hook",
- "tempfile",
- "thiserror",
- "tokio",
  "unicode-segmentation",
  "unicode-width",
-]
-
-[[package]]
-name = "ion-wire"
-version = "0.0.0"
-dependencies = [
- "bytes",
- "futures-core",
- "futures-util",
- "http",
- "httpdate",
- "memchr",
- "reqwest",
- "rustls",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "thiserror",
- "tokio",
- "url",
- "webpki-roots",
 ]
 
 [[package]]

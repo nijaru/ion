@@ -1,0 +1,552 @@
+use super::{Choice, MenuKind};
+use crate::{PickerRow, TuiApp};
+
+impl TuiApp {
+    pub(in crate::app) fn start_models(&mut self, query: &str) {
+        let active = self.current_model();
+        self.status = None;
+        self.open_menu(MenuKind::Model, Vec::new(), active);
+        if let Some(menu) = &mut self.menu {
+            menu.show_all_models = !query.is_empty();
+            menu.paste(query);
+        }
+    }
+
+    pub(in crate::app) fn current_model(&self) -> Option<Choice> {
+        self.session
+            .settings
+            .as_ref()
+            .filter(|s| !crate::app::host::is_unconfigured(&s.model))
+            .map(|s| Choice::Model(format!("{}/{}", s.model.provider.0, s.model.model.0)))
+    }
+
+    pub(in crate::app) fn models_request(&self) -> Option<u64> {
+        self.menu
+            .as_ref()
+            .filter(|menu| match menu.kind {
+                MenuKind::Model => menu.loading || menu.restore_models,
+                MenuKind::Scoped => menu.loading,
+                _ => false,
+            })
+            .map(|menu| menu.token)
+    }
+
+    pub(in crate::app) fn load_models(
+        &mut self,
+        token: u64,
+        host: &impl crate::TuiHost,
+        refresh: Option<Result<(), String>>,
+    ) {
+        if self.models_request() != Some(token) {
+            return;
+        }
+        if let Some(menu) = self.menu.as_mut().filter(|m| m.kind == MenuKind::Scoped) {
+            // The editor opens with a cached draft; discovery must not re-read its saved baseline.
+            if let Some(result) = refresh {
+                menu.refresh_scope(host, result);
+                self.scheduler.immediate();
+            }
+        } else {
+            self.model_rows(host, token, self.model_routes(host), refresh);
+        }
+    }
+
+    pub(in crate::app) fn model_routes(
+        &self,
+        host: &impl crate::TuiHost,
+    ) -> Result<crate::ModelCatalog, String> {
+        let mut catalog = host.models()?;
+        let rows = &mut catalog.rows;
+        if let Some(Choice::Model(id)) = self.current_model()
+            && !rows.iter().any(|r| r.id == id)
+        {
+            catalog.offline.retain(|r| r.id != id);
+            rows.push(PickerRow {
+                label: id.clone(),
+                id,
+                available: false,
+            });
+        }
+        Ok(catalog)
+    }
+
+    fn model_rows(
+        &mut self,
+        host: &impl crate::TuiHost,
+        token: u64,
+        rows: Result<crate::ModelCatalog, String>,
+        refresh: Option<Result<(), String>>,
+    ) {
+        if self.models_request() != Some(token) {
+            return;
+        }
+        let rows = rows.and_then(|catalog| {
+            let saved = host.saved_models()?;
+            let patterns = self.cycling(host, &saved);
+            let scoped = (!patterns.is_empty()).then(|| {
+                Choice::rows(
+                    host.cycle_order(catalog.rows.clone(), patterns),
+                    Choice::Model,
+                )
+            });
+            Ok((catalog, scoped))
+        });
+        let Some(menu) = self.menu.as_mut() else {
+            return;
+        };
+        self.scheduler.immediate();
+        let restore = std::mem::take(&mut menu.restore_models);
+        let (snapshot, scoped) = match rows {
+            Ok(rows) => rows,
+            Err(err) => {
+                self.menu = None;
+                self.status = Some(format!("Could not load models: {err}"));
+                self.update_complete();
+                return;
+            }
+        };
+        menu.loading = !restore && refresh.is_none();
+        menu.warning = refresh.and_then(Result::err);
+        let browse_len = snapshot.rows.len();
+        let default = host.default_model().map(Choice::Model);
+        let (rows, facts) = catalog(snapshot, menu.active.as_ref(), default.as_ref());
+        menu.default_model = default;
+        menu.models.facts = facts;
+        if rows != menu.all_rows || scoped != menu.scoped_rows || menu.browse_len != browse_len {
+            menu.browse_len = browse_len;
+            menu.scoped_rows = scoped;
+            let selected = menu
+                .picker
+                .selected()
+                .filter(|row| row.available)
+                .map(|row| row.id.clone());
+            menu.all_rows = rows;
+            if let Some(id) = selected {
+                menu.filter(Some(id));
+            } else {
+                menu.query_changed();
+            }
+        }
+    }
+}
+
+pub(in crate::app) fn catalog(
+    crate::ModelCatalog {
+        mut rows,
+        offline,
+        facts,
+    }: crate::ModelCatalog,
+    active: Option<&Choice>,
+    default: Option<&Choice>,
+) -> (Vec<PickerRow<Choice>>, super::super::model_list::Facts) {
+    let browse = rows.len();
+    rows.extend(offline);
+    fn model(choice: Option<&Choice>) -> Option<&String> {
+        match choice {
+            Some(Choice::Model(id)) => Some(id),
+            _ => None,
+        }
+    }
+    let active = model(active);
+    let default = model(default);
+    let key = |row: &PickerRow<String>| {
+        (
+            !row.available,
+            active != Some(&row.id),
+            default != Some(&row.id),
+        )
+    };
+    // Offline entries participate in search, but not in unfiltered browsing.
+    let (ready, offline) = rows.split_at_mut(browse);
+    for group in [ready, offline] {
+        group.sort_by(|a, b| {
+            key(a)
+                .cmp(&key(b))
+                .then_with(|| crate::models::compare(&a.id, &b.id, &facts))
+        });
+    }
+    (Choice::rows(rows, Choice::Model), facts)
+}
+
+pub(in crate::app) fn resolve<'a>(
+    rows: &[PickerRow<Choice>],
+    query: &'a str,
+) -> crate::ModelQuery<'a> {
+    let ids = rows.iter().map(|r| match &r.id {
+        Choice::Model(id) => id.as_str(),
+        _ => "",
+    });
+    crate::ModelQuery::resolve(query, ids)
+}
+
+#[cfg(test)]
+fn rank(rows: &[PickerRow<Choice>], query: &str) -> Vec<PickerRow<Choice>> {
+    rank_in(rows, rows, query)
+}
+
+pub(in crate::app) fn rank_in(
+    rows: &[PickerRow<Choice>],
+    all: &[PickerRow<Choice>],
+    query: &str,
+) -> Vec<PickerRow<Choice>> {
+    let resolved = resolve(all, query.trim());
+    let literal = resolved.name;
+    let folded = literal.to_lowercase();
+    let query = folded.as_str();
+    let terms: Vec<_> = query
+        .split(|c: char| c.is_whitespace() || c == '/')
+        .filter(|s| !s.is_empty())
+        .collect();
+    if terms.is_empty() {
+        return rows.to_vec();
+    }
+    let qualified = resolved.provider;
+    let mut ranked: Vec<_> = rows
+        .iter()
+        .filter_map(|row| {
+            let Choice::Model(id) = &row.id else {
+                return None;
+            };
+            let exact_route = id == literal;
+            let id = id.to_lowercase();
+            // Unresolved scope patterns may have no provider segment.
+            let (provider, model) = id.split_once('/').unwrap_or(("", &id));
+            if qualified.is_some_and(|p| !provider.eq_ignore_ascii_case(p)) {
+                return None;
+            }
+            let leaf = model.rsplit('/').next().unwrap_or(model);
+            let priority = if id == query || provider == query {
+                0
+            } else if model == query || leaf == query {
+                1
+            } else if terms.contains(&provider) {
+                2
+            } else {
+                3
+            };
+            let mut total = (0, 0, 0);
+            for term in &terms {
+                if term == &provider {
+                    continue;
+                }
+                let (kind, distance, pos) = score(&id, term)
+                    .into_iter()
+                    .chain(score(model, term))
+                    .chain(score(leaf, term))
+                    .min()?;
+                total.0 += kind;
+                total.1 += distance;
+                total.2 += pos;
+            }
+            Some((
+                (
+                    !exact_route,
+                    priority,
+                    total.0,
+                    !row.available,
+                    total.1,
+                    total.2,
+                ),
+                row,
+            ))
+        })
+        .collect();
+    ranked.sort_by_key(|(score, _)| *score);
+    ranked.into_iter().map(|(_, row)| row.clone()).collect()
+}
+
+fn score(text: &str, query: &str) -> Option<(usize, usize, usize)> {
+    if text == query {
+        return Some((0, 0, 0));
+    }
+    if let Some(i) = text.find(query) {
+        // A longer version or variant isn't a worse prefix match.
+        if i == 0 {
+            let numbered = text.as_bytes()[query.len()].is_ascii_digit();
+            return Some((1, 0, usize::from(!numbered)));
+        }
+        return Some((2, i, text.len()));
+    }
+    let mut chars = text.char_indices();
+    let mut query = query.chars();
+    let first = query.next()?;
+    let (start, _) = chars.find(|&(_, c)| c == first)?;
+    let mut end = start;
+    for c in query {
+        end = chars.find(|&(_, ch)| ch == c)?.0;
+    }
+    Some((3, end - start, start))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Key;
+
+    fn row(id: &str) -> PickerRow<String> {
+        PickerRow {
+            id: id.into(),
+            label: id.into(),
+            available: true,
+        }
+    }
+
+    #[test]
+    fn fuzzy_query_ranks_exact_prefix_substring_then_subsequence() {
+        let rows = Choice::rows(
+            [
+                "local/q-w-e-n",
+                "local/fast-qwen",
+                "local/qwen4",
+                "local/Qwen",
+                "local/llama",
+            ]
+            .map(row)
+            .to_vec(),
+            Choice::Model,
+        );
+        let ranked = rank(&rows, "qwen");
+        assert_eq!(
+            ranked.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(),
+            [
+                "local/Qwen",
+                "local/qwen4",
+                "local/fast-qwen",
+                "local/q-w-e-n"
+            ]
+        );
+        assert_eq!(rank(&rows, "l/qw").len(), 4);
+    }
+
+    #[test]
+    fn qualified_search_ranks_the_provider_before_a_proxy_with_the_same_id() {
+        let rows = Choice::rows(
+            [
+                "proxy/openai/gpt-6.3-astra",
+                "openai/gpt-6.3-astra",
+                "local/astra",
+            ]
+            .map(row)
+            .to_vec(),
+            Choice::Model,
+        );
+        for query in [
+            "openai/gpt-6.3-astra",
+            "openai/gpt",
+            "astra openai",
+            " openai  astra ",
+        ] {
+            let ranked = rank(&rows, query);
+            assert_eq!(
+                ranked.len(),
+                if query.contains('/') { 1 } else { 2 },
+                "{query}"
+            );
+            assert_eq!(ranked[0].label, "openai/gpt-6.3-astra", "{query}");
+        }
+        assert_eq!(rank(&rows, "astra")[0].label, "local/astra");
+    }
+
+    #[test]
+    fn case_distinct_routes_can_be_selected_by_their_full_id() {
+        let rows = Choice::rows(["local/a", "local/A"].map(row).to_vec(), Choice::Model);
+        for query in ["local/A", "local/a"] {
+            assert_eq!(rank(&rows, query)[0].label, query);
+        }
+    }
+
+    #[test]
+    fn confirmation_preserves_effort_but_refresh_can_reveal_a_literal_id() {
+        for literal in [false, true] {
+            let mut app = TuiApp::new(80, 24);
+            app.start_models("same:low");
+            let token = app.models_request().unwrap();
+            let mut rows = vec![row("local/same"), row("peer/same")];
+            app.model_rows(&(), token, Ok(rows.clone().into()), None);
+            if literal {
+                rows.push(row("local/same:low"));
+            }
+            app.model_rows(&(), token, Ok(rows.into()), Some(Ok(())));
+            app.render(
+                std::time::Instant::now(),
+                &mut crate::ShadowDiff::new(Vec::new()),
+            )
+            .unwrap();
+            app.key(Key::Enter);
+            assert_eq!(
+                app.next_action(),
+                Some(crate::Action::Model {
+                    id: if literal {
+                        "local/same:low"
+                    } else {
+                        "local/same"
+                    }
+                    .into(),
+                    effort: (!literal).then_some(ion_ai::Effort::Low),
+                    save: false,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn initial_query_prefers_the_best_match_over_the_active_model() {
+        let mut app = TuiApp::new(80, 24);
+        app.start_models("qwen");
+        app.menu.as_mut().unwrap().active = Some(Choice::Model("local/qwen-long".into()));
+        let token = app.models_request().unwrap();
+        app.model_rows(
+            &(),
+            token,
+            Ok(["local/qwen-long", "local/qwen4"].map(row).to_vec().into()),
+            Some(Ok(())),
+        );
+        assert_eq!(
+            app.menu.unwrap().picker.selected().unwrap().label,
+            "local/qwen4"
+        );
+    }
+
+    struct ScopedHost;
+
+    impl crate::TuiHost for ScopedHost {
+        fn models(&self) -> Result<crate::ModelCatalog, String> {
+            Ok([
+                ("local/a", true),
+                ("local/b", true),
+                ("local/c", true),
+                ("local/off", false),
+            ]
+            .map(|(id, available)| PickerRow {
+                id: id.into(),
+                label: id.into(),
+                available,
+            })
+            .to_vec()
+            .into())
+        }
+
+        fn saved_models(&self) -> Result<Vec<String>, String> {
+            Ok(vec!["local/c".into(), "local/a".into()])
+        }
+
+        fn default_model(&self) -> Option<String> {
+            Some("local/b".into())
+        }
+    }
+
+    #[test]
+    fn model_picker_defaults_to_the_configured_scope_and_tab_switches_to_all() {
+        let mut app = TuiApp::new(80, 24);
+        app.composer.insert("draft");
+        app.start_models("");
+        app.menu.as_mut().unwrap().active = Some(Choice::Model("local/a".into()));
+        let token = app.models_request().unwrap();
+        app.load_models(token, &ScopedHost, Some(Ok(())));
+        let menu = app.menu.as_ref().unwrap();
+        assert_eq!(menu.title(), "Model (2/2) · Selected");
+        assert_eq!(
+            menu.picker
+                .visible()
+                .iter()
+                .map(|row| row.id.clone())
+                .collect::<Vec<_>>(),
+            [
+                Choice::Model("local/c".into()),
+                Choice::Model("local/a".into())
+            ]
+        );
+        app.key(Key::Tab);
+        let menu = app.menu.as_ref().unwrap();
+        assert_eq!(menu.title(), "Model (1/4) · All");
+        assert_eq!(
+            menu.picker
+                .visible()
+                .iter()
+                .map(|row| row.id.clone())
+                .collect::<Vec<_>>(),
+            [
+                Choice::Model("local/a".into()),
+                Choice::Model("local/b".into()),
+                Choice::Model("local/c".into()),
+                Choice::Model("local/off".into()),
+            ]
+        );
+        assert_eq!(app.composer.text(), "draft");
+        app.menu.as_mut().unwrap().paste("c");
+        app.key(Key::Tab);
+        assert!(app.menu.as_ref().unwrap().title().ends_with(" · Selected"));
+        assert_eq!(app.menu.as_ref().unwrap().query, "c");
+        assert_eq!(app.composer.text(), "draft");
+    }
+
+    #[test]
+    fn scoped_picker_never_selects_an_unavailable_or_offline_route() {
+        struct Offline;
+        impl crate::TuiHost for Offline {
+            fn models(&self) -> Result<crate::ModelCatalog, String> {
+                Ok(vec![PickerRow {
+                    id: "local/off".into(),
+                    label: "local/off".into(),
+                    available: false,
+                }]
+                .into())
+            }
+
+            fn saved_models(&self) -> Result<Vec<String>, String> {
+                Ok(vec!["local/off".into()])
+            }
+        }
+        let mut app = TuiApp::new(80, 24);
+        app.start_models("");
+        let token = app.models_request().unwrap();
+        app.load_models(token, &Offline, Some(Ok(())));
+        app.key(Key::Enter);
+        assert_eq!(app.next_action(), None);
+        assert!(app.menu.is_some());
+    }
+
+    #[test]
+    fn refresh_keeps_the_highlight_but_typing_selects_the_best_match() {
+        let mut app = TuiApp::new(80, 24);
+        app.start_models("qw");
+        let token = app.models_request().unwrap();
+        app.model_rows(
+            &(),
+            token,
+            Ok(["local/qwen-a", "local/qwen-b"].map(row).to_vec().into()),
+            None,
+        );
+        app.key(Key::Down);
+        app.model_rows(
+            &(),
+            token,
+            Ok(["local/qwen-b", "local/qw"].map(row).to_vec().into()),
+            Some(Ok(())),
+        );
+        let select = |app: &TuiApp| {
+            app.menu
+                .as_ref()
+                .unwrap()
+                .picker
+                .selected()
+                .unwrap()
+                .label
+                .clone()
+        };
+        assert_eq!(select(&app), "local/qwen-b");
+        assert_eq!(app.menu.as_ref().unwrap().picker.len(), 2);
+        app.key(Key::Char('e'));
+        assert_eq!(select(&app), "local/qwen-b");
+        app.key(Key::Escape);
+        app.start_models("");
+        app.model_rows(
+            &(),
+            token,
+            Ok(vec![row("late")].into()),
+            Some(Err("late warning".into())),
+        );
+        assert!(app.menu.as_ref().unwrap().warning.is_none());
+        assert_eq!(app.menu.as_ref().unwrap().picker.len(), 0);
+    }
+}

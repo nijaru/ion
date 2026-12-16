@@ -28,10 +28,11 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --locked --workspace
       - run: cargo test --locked --workspace --all-features
-      - run: cargo test --locked -p ion-core --no-default-features
-      - run: cargo test --locked -p ion-wire --no-default-features
-      - run: cargo check --locked -p ion-core --no-default-features --target wasm32-unknown-unknown
-      - run: cargo check --locked -p ion-wire --no-default-features --target wasm32-unknown-unknown
+      - run: cargo test --locked -p ion-tui
+      - run: cargo test --locked -p ion-session --no-default-features
+      - run: cargo test --locked -p ion-ai --no-default-features
+      - run: cargo check --locked -p ion-session --no-default-features --target wasm32-unknown-unknown
+      - run: cargo check --locked -p ion-ai --no-default-features --target wasm32-unknown-unknown
       - run: CI=1 bash scripts/smoke.sh
 
   macos:

@@ -28,7 +28,7 @@ pub(super) enum RowAffinity {
     Trailing,
 }
 
-pub(crate) struct EditorRows<'a> {
+pub struct EditorRows<'a> {
     pub text: &'a str,
     pub ranges: &'a [Range<usize>],
     pub row: usize,
@@ -59,7 +59,7 @@ impl Composer {
         }
     }
 
-    pub(crate) fn layout(&mut self) -> EditorRows<'_> {
+    pub fn layout(&mut self) -> EditorRows<'_> {
         let row = self.row();
         let col = self.column(row);
         EditorRows {
@@ -70,7 +70,7 @@ impl Composer {
         }
     }
 
-    pub(crate) fn visible_rows(&mut self, h: usize) -> usize {
+    pub fn visible_rows(&mut self, h: usize) -> usize {
         self.wrap().len().min(h)
     }
 
@@ -123,7 +123,7 @@ impl Composer {
         true
     }
 
-    pub(crate) fn page(&mut self, down: bool, rows: usize) {
+    pub fn page(&mut self, down: bool, rows: usize) {
         self.last = Edit::Other;
         self.before_history = None;
         let i = self.row();

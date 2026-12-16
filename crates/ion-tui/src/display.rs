@@ -3,15 +3,15 @@ use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-pub(crate) fn margin(w: u16) -> u16 {
+pub fn margin(w: u16) -> u16 {
     u16::from(w >= 8)
 }
 
-pub(crate) fn content_width(w: u16) -> u16 {
+pub fn content_width(w: u16) -> u16 {
     w - 2 * margin(w)
 }
 
-pub(crate) fn glyph(g: &str, w: u16, col: usize) -> (&str, usize) {
+pub fn glyph(g: &str, w: u16, col: usize) -> (&str, usize) {
     if g == "\t" {
         let n = (4 - col % 4).min(usize::from(w).saturating_sub(col));
         return (&"    "[..n], n);
@@ -27,11 +27,11 @@ pub(crate) fn glyph(g: &str, w: u16, col: usize) -> (&str, usize) {
     }
 }
 
-pub(crate) fn printable_ascii(s: &str) -> bool {
+pub fn printable_ascii(s: &str) -> bool {
     s.is_ascii() && s.bytes().all(|b| (b' '..=b'~').contains(&b))
 }
 
-pub(crate) fn width(s: &str, w: u16) -> usize {
+pub fn width(s: &str, w: u16) -> usize {
     // Framed transcript lines are commonly ASCII plus single-cell box glyphs.
     // Restrict the shortcut to ranges without combining or joiner behavior.
     if printable_ascii(s) {
@@ -46,7 +46,7 @@ pub(crate) fn width(s: &str, w: u16) -> usize {
     s.graphemes(true).fold(0, |col, g| col + glyph(g, w, col).1)
 }
 
-pub(crate) fn spans(s: &str, w: u16) -> impl Iterator<Item = Range<usize>> {
+pub fn spans(s: &str, w: u16) -> impl Iterator<Item = Range<usize>> {
     let w = w.max(1);
     let mut col = 0;
 
@@ -79,7 +79,7 @@ pub(crate) fn spans(s: &str, w: u16) -> impl Iterator<Item = Range<usize>> {
 }
 
 /// Preserve both the provider namespace and the distinguishing model suffix.
-pub(crate) fn clip_middle(s: &str, w: u16) -> String {
+pub fn clip_middle(s: &str, w: u16) -> String {
     if width(s, w) <= usize::from(w) || w < 4 {
         return clip(s, w);
     }
@@ -88,7 +88,7 @@ pub(crate) fn clip_middle(s: &str, w: u16) -> String {
     format!("{head}{}", clip_left(s, w - width(head, w) as u16))
 }
 
-pub(crate) fn clip_left(s: &str, w: u16) -> String {
+pub fn clip_left(s: &str, w: u16) -> String {
     if w == 0 {
         return String::new();
     }
@@ -109,7 +109,7 @@ pub(crate) fn clip_left(s: &str, w: u16) -> String {
     format!("…{}", &s[start..])
 }
 
-pub(crate) fn clip(s: &str, w: u16) -> String {
+pub fn clip(s: &str, w: u16) -> String {
     if w == 0 {
         return String::new();
     }

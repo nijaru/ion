@@ -1,0 +1,46 @@
+use crate::{Color, Style};
+
+const BASE: Style = Style {
+    fg: None,
+    bg: None,
+    bold: false,
+    dim: false,
+    italic: false,
+    underline: false,
+    strike: false,
+    reverse: false,
+};
+
+pub const BOLD: Style = Style { bold: true, ..BASE };
+pub const DIM: Style = Style { dim: true, ..BASE };
+pub const THINK: Style = Style {
+    italic: true,
+    ..DIM
+};
+pub const ACCENT: Style = Style {
+    fg: Some(Color::DarkCyan),
+    ..BASE
+};
+pub const BRAND: Style = Style {
+    bold: true,
+    ..ACCENT
+};
+pub const OK: Style = Style {
+    fg: Some(Color::DarkGreen),
+    ..BASE
+};
+pub const ERR: Style = Style {
+    fg: Some(Color::DarkRed),
+    ..BASE
+};
+pub const WARN: Style = Style {
+    fg: Some(Color::DarkYellow),
+    ..BASE
+};
+pub const BORDER: Style = DIM;
+pub const LINK: Style = ACCENT;
+pub const CODE: Style = WARN;
+pub const SELECT: Style = Style {
+    fg: Some(Color::Blue),
+    ..BOLD
+};

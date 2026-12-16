@@ -1,0 +1,31 @@
+[package]
+name = "ion-session"
+description = "Ion turn engine, session journals, and conversation history"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["sqlite"]
+sqlite = ["dep:rusqlite", "dep:libc"]
+
+[dependencies]
+ion-ai = { workspace = true, default-features = false }
+rusqlite = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+rusqlite = { workspace = true }
+tempfile.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", optional = true }

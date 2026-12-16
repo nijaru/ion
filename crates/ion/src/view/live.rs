@@ -1,0 +1,711 @@
+use ion_session::{ActiveTool, LiveTail};
+
+use super::{
+    markdown::{
+        self,
+        cut::{Block, Line, MarkdownCut, fence, independent, inside, opening},
+    },
+    row::{Row, Rows, Wrap},
+    style::{BORDER, CODE, DIM, THINK},
+};
+
+#[derive(Default)]
+struct FencePrefix {
+    syntax: Option<markdown::Syntax>,
+    body: usize,
+    end: usize,
+    rows: usize,
+}
+
+impl FencePrefix {
+    fn update(
+        &mut self,
+        out: &mut Rows,
+        src: &str,
+        at: usize,
+        block: &Block,
+        w: u16,
+        has_stable: bool,
+    ) {
+        let Block::Fence {
+            mark,
+            body,
+            containers,
+            ..
+        } = block
+        else {
+            *self = Self::default();
+            reflow(out, src, w, Preview::Prose { at, has_stable });
+            return;
+        };
+        let mut rail = Row::plain("  ", Default::default());
+        if w > 4 {
+            rail.push("│ ", BORDER);
+        }
+        let bytes = src.len() - at;
+        if self.body != *body || self.syntax.is_some() && markdown::Syntax::oversized(bytes) {
+            *self = Self {
+                syntax: None,
+                body: *body,
+                end: *body,
+                rows: 0,
+            };
+            *out = Rows::default();
+            if let Some(lang) = fence(opening(&src[at..*body]).0)
+                .2
+                .split_whitespace()
+                .next()
+            {
+                self.syntax = markdown::Syntax::new(lang, bytes);
+                out.literal(lang, CODE, &rail, &rail, w, at);
+            }
+        } else {
+            out.rows.truncate(self.rows);
+            out.starts.truncate(self.rows);
+        }
+        let needs_lead = has_stable && self.rows == 0;
+        let mut keep = out.rows.len();
+        let mut start = self.end;
+        for line in src[start..].split_inclusive('\n') {
+            let content = inside(line, containers).unwrap_or(line);
+            let (c, _, rest) = fence(content);
+            // A closing line is not code, even while its fence marker is still arriving.
+            if line.ends_with('\n') || c != *mark || !rest.is_empty() {
+                let text = content.strip_suffix('\n').unwrap_or(content);
+                let text = text.strip_suffix('\r').unwrap_or(text);
+                let pos = start + line.len() - content.len();
+                if let Some(mut syntax) = self.syntax.clone()
+                    && !text.is_empty()
+                {
+                    let mut runs = Vec::new();
+                    let mut offsets = Vec::new();
+                    syntax.line(text, pos..pos + text.len(), &mut runs, &mut offsets);
+                    out.wrap(
+                        &runs,
+                        |i, off| offsets[i].start + off,
+                        (&rail, &rail),
+                        w,
+                        false,
+                    );
+                    // The unfinished line will be lexed again on the next delta.
+                    if line.ends_with('\n') {
+                        self.syntax = Some(syntax);
+                    }
+                } else {
+                    out.literal(text, Default::default(), &rail, &rail, w, pos);
+                }
+            }
+            start += line.len();
+            if line.ends_with('\n') {
+                self.end = start;
+                keep = out.rows.len();
+            }
+        }
+        if needs_lead && !out.rows.is_empty() {
+            out.rows.insert(0, Row::default());
+            out.starts.insert(0, at.saturating_sub(1));
+            keep += usize::from(keep != 0);
+        }
+        self.rows = keep;
+    }
+}
+
+enum Preview {
+    Prose { at: usize, has_stable: bool },
+    Reasoning,
+}
+
+fn reflow(out: &mut Rows, src: &str, w: u16, preview: Preview) {
+    // Appending can change the final grapheme's width and the preceding
+    // wrap, but never a completed hard line in literal reasoning.
+    let (at, mutable) = match preview {
+        Preview::Prose { at, .. } => (at, 2),
+        Preview::Reasoning if out.rows.last().is_some_and(|r| r.wrap == Wrap::Break) => (0, 1),
+        Preview::Reasoning => (0, 2),
+    };
+    let keep = out.rows.len().saturating_sub(mutable);
+    let (start, incoming) = if keep > 0 && out.starts[keep] > at {
+        let row = &out.rows[keep];
+        (out.starts[keep], Some((row.wrap, row.continuation)))
+    } else {
+        (at, None)
+    };
+    out.rows.truncate(if incoming.is_some() { keep } else { 0 });
+    out.starts.truncate(out.rows.len());
+    if start == src.len() {
+        return;
+    }
+    match preview {
+        Preview::Prose { has_stable, .. } => {
+            if incoming.is_none()
+                && has_stable
+                && src[..at]
+                    .lines()
+                    .next_back()
+                    .is_some_and(|line| line.trim().is_empty())
+            {
+                out.push(Row::default(), at.saturating_sub(1));
+            }
+            let indent = Row::plain("  ", Default::default());
+            out.wrap(
+                &[crate::Span::new(&src[start..], Default::default())],
+                |_, off| start + off,
+                (&indent, &indent),
+                w,
+                true,
+            );
+        }
+        Preview::Reasoning => {
+            let rail = Row::plain("  │ ", BORDER);
+            out.literal(&src[start..], THINK, &rail, &rail, w, start);
+        }
+    }
+    if let Some((wrap, continuation)) = incoming {
+        out.rows[keep].wrap = wrap;
+        out.rows[keep].continuation = continuation;
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum LiveOffset {
+    Reasoning(usize),
+    Text(usize),
+}
+
+#[derive(Default)]
+pub(crate) struct LiveRows {
+    geometry: (u16, bool),
+    text_len: usize,
+    reasoning_len: usize,
+    cut: MarkdownCut,
+    stable_len: usize,
+    tail: (usize, usize),
+    line: Option<Line>,
+    references: bool,
+    open_definition: bool,
+    #[cfg(test)]
+    rendered: usize,
+    stable: Rows,
+    preview_from: Option<usize>,
+    held: Rows,
+    fence: FencePrefix,
+    reasoning: Rows,
+    tools: Vec<ActiveTool>,
+    tool_rows: Vec<Row>,
+    tool_search: Vec<Row>,
+    lead: Option<Row>,
+}
+
+impl LiveRows {
+    pub fn fits(&self, w: u16, thinking: bool) -> bool {
+        self.geometry == (w, thinking)
+    }
+
+    pub fn update(&mut self, live: &LiveTail, w: u16, thinking: bool, append: bool) -> bool {
+        let mut changed = false;
+        if !append || !self.fits(w, thinking) {
+            changed = self.has_content();
+            *self = Self {
+                geometry: (w, thinking),
+                ..Self::default()
+            };
+        }
+        if self.text_len != live.text.len() {
+            if live.text[self.text_len..].contains('\n') {
+                let stable = self.cut.advance(&live.text);
+                if self.stable_len != stable {
+                    self.held = Rows::default();
+                    self.render(&live.text[..stable], w);
+                }
+            }
+            self.preview(&live.text, w);
+            self.text_len = live.text.len();
+            changed = true;
+        }
+        if thinking && self.reasoning_len != live.reasoning.len() {
+            reflow(&mut self.reasoning, &live.reasoning, w, Preview::Reasoning);
+            self.reasoning_len = live.reasoning.len();
+            changed = true;
+        }
+        if self.tools != live.active_tools {
+            self.tools.clone_from(&live.active_tools);
+            self.tool_rows.clear();
+            self.tool_search.clear();
+            const LIMIT: usize = 32;
+            let n = self.tools.len();
+            if n > 1 {
+                let mut head = Row::plain("• ", super::style::ACCENT);
+                head.push(&format!("{n} tool calls"), super::style::BOLD);
+                self.tool_rows.push(head.clipped(w));
+                self.tool_search.push(head);
+            }
+            for (i, tool) in self.tools.iter().take(LIMIT).enumerate() {
+                // Allow the whole target preview even at four bytes per scalar.
+                let end = tool.label.floor_char_boundary(1024);
+                let suffix = if end == tool.label.len() { "" } else { "…" };
+                let text = &tool.label[..end];
+                let (name, target) = text.split_once(": ").unwrap_or((text, ""));
+                let mut label = if n == 1 {
+                    Row::plain("• ", super::style::ACCENT)
+                } else {
+                    Row::plain(if i + 1 == n { "└ " } else { "├ " }, BORDER)
+                };
+                super::tool::name(&mut label, name, (!target.is_empty()).then_some(target));
+                label.push(suffix, DIM);
+                self.tool_rows.push(label.clipped(w));
+                self.tool_search.push(label);
+                if n == 1 {
+                    let mut recent: Vec<_> = tool
+                        .output
+                        .trim_end_matches('\n')
+                        .lines()
+                        .rev()
+                        .take(3)
+                        .collect();
+                    recent.reverse();
+                    for line in recent {
+                        let row = Row::plain(format!("  │ {line}"), DIM).clipped(w);
+                        self.tool_rows.push(row.clone());
+                        self.tool_search.push(row);
+                    }
+                }
+            }
+            if n > LIMIT {
+                let more = Row::plain(format!("└ … +{} more", n - LIMIT), DIM).clipped(w);
+                self.tool_search.push(more.clone());
+                self.tool_rows.push(more);
+            }
+            changed = true;
+        }
+        changed
+    }
+
+    fn preview(&mut self, text: &str, w: u16) {
+        // An unfinished line can extend the previous list, quote or paragraph.
+        // Repaint that block without advancing the completed-line checkpoint.
+        // Bound the speculative parse for long unbroken output.
+        const LIMIT: usize = 8192;
+        if matches!(self.cut.block, Block::Plain) && text.len() > self.stable_len {
+            let delta = &text[self.stable_len..];
+            let reparse = self.open_definition || delta.len() <= LIMIT && delta.contains("]:");
+            let (base, rows, continuation) = self.checkpoint(text, reparse, LIMIT);
+            if text.len() - base <= LIMIT {
+                #[cfg(test)]
+                {
+                    self.rendered += text.len() - base;
+                }
+                self.preview_from = Some(rows);
+                self.held.rows.clear();
+                self.held.starts.clear();
+                markdown::assistant(
+                    &mut self.held,
+                    &text[base..],
+                    base,
+                    w,
+                    !continuation && rows != 0,
+                );
+                return;
+            }
+        }
+        if self.preview_from.take().is_some() {
+            self.held = Rows::default();
+        }
+        self.fence.update(
+            &mut self.held,
+            text,
+            self.stable_len,
+            &self.cut.block,
+            w,
+            !self.stable.rows.is_empty(),
+        );
+    }
+
+    fn checkpoint(&self, text: &str, reparse: bool, limit: usize) -> (usize, usize, bool) {
+        let delta = &text[self.stable_len..];
+        if delta.len() <= limit && self.line.is_some() && self.line == independent(delta) {
+            return (self.stable_len, self.stable.rows.len(), true);
+        }
+        let (base, rows) = self.tail;
+        if reparse || self.references && text.len() - base <= limit && text[base..].contains('[') {
+            return (0, 0, false);
+        }
+        (base, rows, false)
+    }
+
+    fn render(&mut self, text: &str, w: u16) {
+        let delta = &text[self.stable_len..];
+        // Reference definitions can resolve links in already closed blocks.
+        // Definitions emit no rows, but their title or an indented paragraph
+        // continuation can arrive later. A blank line ends that dependency.
+        let mut reparse = self.open_definition;
+        for line in delta.lines() {
+            if line.contains("]:") {
+                self.references = true;
+                self.open_definition = true;
+                reparse = true;
+            } else if line.trim().is_empty() {
+                self.open_definition = false;
+            }
+        }
+        let (base, rows, continuation) = self.checkpoint(text, reparse, usize::MAX);
+        self.stable.rows.truncate(rows);
+        self.stable.starts.truncate(rows);
+        let last = markdown::assistant(
+            &mut self.stable,
+            &text[base..],
+            base,
+            w,
+            !continuation && rows != 0,
+        );
+        if !continuation {
+            self.tail = last;
+            self.line = independent(&text[last.0..]);
+        }
+        self.stable_len = text.len();
+        #[cfg(test)]
+        {
+            self.rendered += text.len() - base;
+        }
+    }
+
+    fn visible(&self) -> usize {
+        self.preview_from.unwrap_or(self.stable.rows.len())
+    }
+
+    pub fn has_content(&self) -> bool {
+        !self.tool_rows.is_empty()
+            || !self.reasoning.rows.is_empty()
+            || self.visible() != 0
+            || !self.held.rows.is_empty()
+    }
+
+    pub fn set_lead(&mut self, lead: bool) -> bool {
+        if self.has_lead() == lead {
+            return false;
+        }
+        self.lead = lead.then(Row::default);
+        true
+    }
+
+    pub(super) fn has_lead(&self) -> bool {
+        self.lead.is_some()
+    }
+
+    pub(super) fn offset(&self, row: usize) -> Option<(LiveOffset, usize)> {
+        let mut row = row.checked_sub(usize::from(self.has_lead()))?;
+        for (starts, offset) in [
+            (
+                self.reasoning.starts.as_slice(),
+                LiveOffset::Reasoning as fn(usize) -> LiveOffset,
+            ),
+            (&self.stable.starts[..self.visible()], LiveOffset::Text),
+            (&self.held.starts, LiveOffset::Text),
+        ] {
+            if let Some(&at) = starts.get(row) {
+                let first = starts.partition_point(|&start| start < at);
+                return Some((offset(at), row - first));
+            }
+            row -= starts.len();
+        }
+        None
+    }
+
+    pub fn has_single_tool_output(&self) -> bool {
+        matches!(self.tools.as_slice(), [tool] if !tool.output.is_empty())
+    }
+
+    pub fn is_tool_row(&self, row: usize) -> bool {
+        let [body @ .., tools] = self.slices();
+        let start = body.iter().map(|rows| rows.len()).sum::<usize>();
+        (start..start + tools.len()).contains(&row)
+    }
+
+    pub fn search_slices(&self) -> [&[Row]; 5] {
+        // A match in the clipped part of a label still anchors its single visible row.
+        let mut rows = self.slices();
+        rows[4] = &self.tool_search;
+        rows
+    }
+
+    pub fn slices(&self) -> [&[Row]; 5] {
+        [
+            self.lead.as_slice(),
+            &self.reasoning.rows,
+            &self.stable.rows[..self.visible()],
+            &self.held.rows,
+            &self.tool_rows,
+        ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn assistant_text_lines_up_with_tool_names() {
+        let live = LiveTail {
+            text: "alpha beta gamma".into(),
+            active_tools: vec![ActiveTool::new("bash: pwd")],
+            ..LiveTail::default()
+        };
+        let mut rows = LiveRows::default();
+        rows.update(&live, 12, false, false);
+        assert_eq!(rows.tool_rows[0].text(), "• Bash pwd");
+        assert_eq!(rows.held.rows[0].text(), "  alpha beta");
+        assert_eq!(rows.held.rows[1].text(), "  gamma");
+        assert_eq!(rows.held.rows[1].content(), "gamma");
+    }
+
+    fn assistant_rows(text: &str, w: u16) -> Rows {
+        let mut out = Rows::default();
+        markdown::assistant(&mut out, text, 0, w, false);
+        out
+    }
+
+    #[test]
+    fn streaming_block_boundaries_preserve_styles_and_offsets() {
+        for src in [
+            "intro\nsecond\n---\n\n*over\ntwo lines*\n\n# title\n> quote\ncontinued\n\nend\n",
+            "- one\n- two\n  - sub\n\n  paragraph\n\nnext\n\n    code\n\n    more\n",
+            "before\n\na | b\n--- | ---\na | b\n\nthen\n\n```rust\nlet x = 1;\n```\nafter\n",
+            "[later]\n\nother\n\n[later]: https://example.org\n\nmore\n\n[later]\ncontinued\n",
+            "[ref]: https://example.org\n    continuation\n\n",
+            "[ref]:\n  https://example.org\n    continuation\n\n",
+            "[x]: /first\n\n[x]: /second\n    continuation\n\n",
+        ] {
+            let mut live = LiveTail::default();
+            let mut rows = LiveRows::default();
+            for part in src.split_inclusive('\n') {
+                live.text.push_str(part);
+                rows.update(&live, 12, false, true);
+                let prefix = &live.text[..rows.stable_len];
+                let want = assistant_rows(prefix, 12);
+                assert_eq!(rows.stable.starts, want.starts, "{prefix:?}");
+                assert_eq!(rows.stable.rows, want.rows, "{prefix:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn streaming_markdown_matches_one_shot_with_linear_render_work() {
+        let mut live = LiveTail {
+            text: "[ref]: https://example.org\n".into(),
+            ..LiveTail::default()
+        };
+        let mut rows = LiveRows::default();
+        for line in [
+            "ordinary prose here\n",
+            "- next bullet\n",
+            "# Heading\n\n**bold** and α\n\n",
+            "- one\n- two\n\nnext\n\n",
+            "```\ncode\n```\n",
+        ] {
+            for _ in 0..1000 {
+                for part in line.split_inclusive('\n') {
+                    live.text.push_str(part);
+                    rows.update(&live, 18, false, true);
+                }
+            }
+            let want = assistant_rows(&live.text, 18);
+            assert_eq!(rows.stable.starts, want.starts);
+            assert_eq!(rows.stable.rows, want.rows);
+            assert!(rows.rendered <= 6 * live.text.len(), "{}", rows.rendered);
+        }
+    }
+
+    #[test]
+    fn formatted_bullets_stream_without_replaying_the_entire_list() {
+        let mut rows = LiveRows::default();
+        let mut live = LiveTail::default();
+        for i in 0..400 {
+            for part in [
+                "- **File",
+                " changed**: ",
+                &format!("`src/file_{i}.rs` — ok"),
+                "\n",
+            ] {
+                live.text.push_str(part);
+                rows.update(&live, 29, false, true);
+            }
+        }
+        let want = assistant_rows(&live.text, 29);
+        assert_eq!(rows.stable.rows, want.rows);
+        assert_eq!(rows.stable.starts, want.starts);
+        assert!(
+            rows.rendered <= live.text.len() * 6,
+            "{} rendered for {} bytes",
+            rows.rendered,
+            live.text.len()
+        );
+    }
+
+    #[test]
+    fn pending_tool_label_clips_to_one_row() {
+        let live = LiveTail {
+            active_tools: vec![ion_session::ActiveTool::new(
+                "bash: git commit -m long-message",
+            )],
+            ..LiveTail::default()
+        };
+        let mut rows = LiveRows::default();
+        rows.update(&live, 17, false, false);
+        assert_eq!(rows.tool_rows.len(), 1);
+        assert_eq!(rows.tool_rows[0].text(), "• Bash git commi…");
+    }
+
+    #[test]
+    fn streaming_reasoning_matches_fresh_wrap_after_each_scalar() {
+        let src = "word  👩🏽‍💻\tαβ e\u{301}  next\r\n\n🇺🇸終\rmore text ".repeat(3);
+        let rail = Row::plain("  │ ", BORDER);
+        for w in [1, 4, 5, 6, 9, 20] {
+            let mut rows = LiveRows::default();
+            let mut live = LiveTail::default();
+            for ch in src.chars() {
+                live.reasoning.push(ch);
+                rows.update(&live, w, true, true);
+                let mut want = Rows::default();
+                want.literal(&live.reasoning, THINK, &rail, &rail, w, 0);
+                assert_eq!(
+                    rows.reasoning.starts, want.starts,
+                    "{w}: {:?}",
+                    live.reasoning
+                );
+                assert_eq!(rows.reasoning.rows, want.rows, "{w}: {:?}", live.reasoning);
+            }
+        }
+    }
+
+    #[test]
+    fn append_wrap_matches_one_shot_across_resize_close_and_reset() {
+        let mut rows = LiveRows::default();
+        let mut live = LiveTail::default();
+        for (text, reason, w, append) in [
+            ("Intro\n\n> ```rust\r\n> α\t 👩", "αβγ\r", 8, true),
+            (
+                "🏽‍💻\r\n> \n> **literal**\n> ``",
+                "\n\nA tab\t and a wrap\n",
+                8,
+                true,
+            ),
+            ("", "", 14, true),
+            ("`", "last e", 14, true),
+            ("\n", "\u{301}\n", 14, true),
+            ("```\nnew\nunfinished", "replacement", 14, false),
+            ("\n", "\nmore", 14, true),
+            (" line\nnext", " line\nnext", 14, true),
+            ("", "", 3, true),
+            ("", "", 3, false),
+        ] {
+            if !append {
+                live = LiveTail::default();
+            }
+            live.text.push_str(text);
+            live.reasoning.push_str(reason);
+            rows.update(&live, w, true, append);
+            let mut want = LiveRows::default();
+            want.update(&live, w, true, false);
+            assert_eq!(rows.slices(), want.slices());
+            assert_eq!(rows.stable.starts, want.stable.starts);
+            assert_eq!(rows.held.starts, want.held.starts);
+            let rail = Row::plain("  │ ", BORDER);
+            let mut reason = Rows::default();
+            if !live.reasoning.is_empty() {
+                reason.literal(&live.reasoning, THINK, &rail, &rail, w, 0);
+            }
+            assert_eq!(rows.reasoning.rows, reason.rows);
+            assert_eq!(rows.reasoning.starts, reason.starts);
+            if live.text.ends_with("```\n") {
+                assert_eq!(rows.stable.rows, assistant_rows(&live.text, w).rows);
+            }
+        }
+    }
+
+    #[test]
+    fn streaming_prose_preserves_wrap_boundaries() {
+        for w in [1, 3, 9, 20] {
+            let mut rows = LiveRows::default();
+            let mut live = LiveTail::default();
+            let src = concat!(
+                "intro\n\nlong words     more\ttext 👩🏽‍💻 and e\u{301}   ending\r\n",
+                "a | b\n--- | ---\n1 | 2\n3 | 4\n\n```rs\nfn a() {}\n```\nmore words here",
+            );
+            for ch in src.chars() {
+                live.text.push(ch);
+                rows.update(&live, w, false, true);
+                let mut want = LiveRows::default();
+                want.update(&live, w, false, false);
+                assert_eq!(rows.slices(), want.slices(), "{w}: {:?}", live.text);
+                let count = rows.slices().iter().map(|s| s.len()).sum::<usize>();
+                for i in 0..count {
+                    assert_eq!(
+                        rows.offset(i),
+                        want.offset(i),
+                        "{w}, row {i}: {:?}",
+                        live.text
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unfinished_markdown_keeps_its_style_and_wrap_at_commit() {
+        for w in [9, 24, 80] {
+            for text in [
+                "[doc]: https://example.org\n\nSee [doc] here",
+                "One short line\nAnother line with **emphasis**",
+                "- first\n- second **item**",
+                "**Fixed** the `merge_ranges` bug",
+                "Summary:\n\n- **Reproduced**: α 👩🏽‍💻\n- **Verified**: `tests` passed",
+                "First\n\n1. step one\n2. step **two**",
+                "Before\n\n> note with `code`\n> next",
+                "## Heading\n\nFirst line\nSecond with a [link](https://example.org)",
+            ] {
+                let mut rows = LiveRows::default();
+                let mut live = LiveTail::default();
+                for ch in text.chars() {
+                    live.text.push(ch);
+                    rows.update(&live, w, false, true);
+                    let actual: Vec<_> = rows.slices().into_iter().flatten().cloned().collect();
+                    assert_eq!(
+                        actual,
+                        assistant_rows(&live.text, w).rows,
+                        "{w}: {:?}",
+                        live.text
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn partial_fence_keeps_only_completed_line_state() {
+        let mut rows = LiveRows::default();
+        let mut live = LiveTail::default();
+        for delta in ["```rs\nlet a = 1; /*", " note\nend */ let", " b = 2;\n"] {
+            live.text.push_str(delta);
+            rows.update(&live, 14, false, true);
+            let want = assistant_rows(&live.text, 14);
+            assert_eq!(rows.held.rows, want.rows);
+            assert_eq!(rows.held.starts, want.starts);
+        }
+    }
+
+    #[test]
+    fn trailing_table_row_anchors_at_the_end_of_the_live_text() {
+        let mut rows = LiveRows::default();
+        let live = LiveTail {
+            text: "Intro\n\na | b\n--- | ---\nα | β\n".into(),
+            ..LiveTail::default()
+        };
+        for w in [40, 5] {
+            rows.update(&live, w, false, true);
+            let last = rows.slices().iter().map(|s| s.len()).sum::<usize>() - 1;
+            assert_eq!(
+                rows.offset(last),
+                Some((LiveOffset::Text(live.text.len()), 0))
+            );
+        }
+    }
+}

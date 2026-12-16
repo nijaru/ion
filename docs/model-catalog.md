@@ -20,7 +20,7 @@ Ion which protocol a new model supports. Bind that model explicitly with `ion us
 
 ## Updating the snapshot
 
-Refresh the [offline catalog](../crates/ion-coding/src/config/metadata/catalog.rs)
+Refresh the [offline catalog](../crates/ion-harness/src/config/metadata/catalog.rs)
 from [models.dev v2](https://models.dev/experimental/v2.0/api.json),
 [OpenAI's Codex catalog](https://github.com/openai/codex/blob/main/codex-rs/models-manager/models.json)
 and [OpenRouter's model list](https://openrouter.ai/api/v1/models)
@@ -28,7 +28,7 @@ with Python 3, curl and rustfmt:
 
 ```sh
 python3 scripts/catalog.py
-git diff -- crates/ion-coding/src/config/metadata/catalog.rs
+git diff -- crates/ion-harness/src/config/metadata/catalog.rs
 ```
 
 Use `--check` to detect drift without writing. For a repeatable offline refresh,
@@ -40,7 +40,7 @@ ship. Missing models or invalid metadata stop generation before it writes.
 Codex IDs and windows come from visible Codex entries; their release dates
 come from matching OpenAI models. The generator caps OpenAI and DeepSeek
 windows to preserve Ion's compaction budgets. Provider defaults are explicit
-in [metadata.rs](../crates/ion-coding/src/config/metadata.rs), independent of
+in [metadata.rs](../crates/ion-harness/src/config/metadata.rs), independent of
 catalog order. Review effort mappings and direct-provider prices there separately.
 
 OpenRouter estimates use its listed token prices, converted from dollars per
@@ -55,7 +55,7 @@ advertised limits. For example, newer OpenAI routes use a 272k short-context
 budget and Codex has separate limits. Prices are estimates at standard rates;
 long-context tiers, subscriptions and negotiated discounts can differ.
 
-Run `cargo test --locked -p ion-coding --test config` and
+Run `cargo test --locked -p ion-harness --test config` and
 `cargo test --locked -p ion --test cli terminal::model` after an update.
 Check ambiguity across providers as well as sorting, default selection and
 saved overrides. These checks use fixtures, not live accounts.

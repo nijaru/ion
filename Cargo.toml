@@ -1,13 +1,12 @@
 [workspace]
 resolver = "3"
 members = [
-  "crates/ion-wire",
-  "crates/ion-core",
-  "crates/ion-runtime",
-  "crates/ion-coding",
-  "crates/ion-proto",
+  "crates/ion-ai",
+  "crates/ion-session",
+  "crates/ion-agent",
+  "crates/ion-harness",
   "crates/ion-tui",
-  "crates/ion-cli",
+  "crates/ion",
 ]
 
 [workspace.package]
@@ -29,11 +28,10 @@ unwrap_used = "deny"
 expect_used = "deny"
 
 [workspace.dependencies]
-ion-wire = { path = "crates/ion-wire" }
-ion-core = { path = "crates/ion-core" }
-ion-runtime = { path = "crates/ion-runtime" }
-ion-coding = { path = "crates/ion-coding" }
-ion-proto = { path = "crates/ion-proto" }
+ion-ai = { path = "crates/ion-ai" }
+ion-session = { path = "crates/ion-session" }
+ion-agent = { path = "crates/ion-agent" }
+ion-harness = { path = "crates/ion-harness" }
 ion-tui = { path = "crates/ion-tui" }
 
 base64 = "0.23.1"

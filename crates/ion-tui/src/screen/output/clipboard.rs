@@ -5,7 +5,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use super::{ShadowDiff, WriteStatus};
 
 impl<W: Write> ShadowDiff<W> {
-    pub(crate) fn request_clipboard(&mut self, text: &str) -> io::Result<WriteStatus> {
+    pub fn request_clipboard(&mut self, text: &str) -> io::Result<WriteStatus> {
         self.require_idle()?;
         if text.len() > super::CLIPBOARD_LIMIT {
             return Err(io::Error::new(

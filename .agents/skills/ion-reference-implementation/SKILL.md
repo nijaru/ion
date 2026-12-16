@@ -22,8 +22,8 @@ Derive display and declarations from the state that authorizes the operation. Bo
 Check what actually ran, independently of the assistant’s account. Choose the relevant boundary:
 
 - CLI: `cargo test --locked -p ion --test cli headless_sse_executes_coding_tools`. Inspect the next request, files and saved results.
-- Terminal: use the [PTY harness](../../../crates/ion-cli/tests/cli/terminal.rs) with an isolated home and workspace. Wait for visible state, not sleeps. Check intermediate frames as well as the settled view. Reserve raw byte assertions for protocol behavior.
-- Recovery: [simulated fault cuts](../../../crates/ion-core/tests/sim.rs). Compare incremental results with a fresh projection after retry or reopen.
-- Embedding: [external SDK probe](../../../crates/ion-runtime/tests/sdk_external.rs).
+- Terminal: use the [PTY harness](../../../crates/ion/tests/cli/terminal.rs) with an isolated home and workspace. Wait for visible state, not sleeps. Check intermediate frames as well as the settled view. Reserve raw byte assertions for protocol behavior.
+- Recovery: [simulated fault cuts](../../../crates/ion-session/tests/sim.rs). Compare incremental results with a fresh projection after retry or reopen.
+- Embedding: [external SDK probe](../../../crates/ion-agent/tests/sdk_external.rs).
 
 Scripted providers test mechanics, not model decisions. Only with explicit maintainer approval, test those decisions in a disposable, contained workspace. Give the goal, not the solution, and check the result independently.

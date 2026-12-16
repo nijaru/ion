@@ -1,0 +1,692 @@
+#![allow(clippy::unwrap_used)]
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+use ion_agent::{CancellationToken, Tool, ToolContext};
+use ion_harness::{
+    ChildEnv, FindTool, GrepTool, LsTool, ToolSelection, base_tools_with_env,
+    config::{CompactionSettings, Config},
+    instructions,
+    prompt::{SystemPromptOptions, build_system_prompt, tool_guidelines, tool_snippet},
+    read_only_tools, select_tools,
+    skills::{self, SkillOptions},
+};
+use ion_session::ReplayPolicy;
+use serde_json::json;
+
+fn ctx(cwd: &Path, cap: usize) -> ToolContext {
+    ToolContext::new(cwd.to_owned(), CancellationToken::new(), cap)
+}
+
+#[tokio::test]
+async fn search_resets_repo_rules_and_scans_non_utf8_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    fs::create_dir_all(cwd.join(".git/info")).unwrap();
+    fs::create_dir_all(cwd.join("nested/.git")).unwrap();
+    fs::write(cwd.join(".git/info/exclude"), "a.txt").unwrap();
+    fs::write(cwd.join(".ignore"), "b.txt").unwrap();
+    fs::write(cwd.join(".gitignore"), "c.txt").unwrap();
+    for name in ["a.txt", "b.txt", "nested/c.txt", "c.txt"] {
+        fs::write(cwd.join(name), b"bad\xff\nneedle").unwrap();
+    }
+    let out = GrepTool::default()
+        .execute(json!({"pattern":"needle", "glob":"*.txt"}), ctx(cwd, 1024))
+        .await
+        .unwrap();
+    assert_eq!(out.model_view, "nested/c.txt:2:needle");
+    let out = FindTool::default()
+        .execute(json!({"pattern":"*.txt"}), ctx(cwd, 10))
+        .await
+        .unwrap();
+    assert_eq!(out.model_view, "[bytes]");
+}
+
+#[tokio::test]
+async fn exploration_tools_search_and_bound_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    for d in ["src/nested", "target", "node_modules", ".git", "empty"] {
+        fs::create_dir_all(cwd.join(d)).unwrap();
+    }
+    for (file, text) in [
+        (".gitignore", "*.log\n!keep.log\n/src/skip.rs\n"),
+        ("src/main.rs", "first\nmatch.\nnext\nmatch!\nlast\n"),
+        ("src/nested/.gitignore", "skip.rs\n"),
+        ("src/nested/skip.rs", "match.\n"),
+        ("src/skip.rs", "match.\n"),
+        ("src/keep.log", "MATCH.\n"),
+        ("src/drop.log", "match.\n"),
+        ("target/drop.rs", "match.\n"),
+        ("node_modules/drop.rs", "match.\n"),
+        (".git/drop.rs", "match.\n"),
+        ("src/bin.rs", "match.\n\0"),
+        ("src/B.txt", ""),
+        (".dotfile", "meta"),
+    ] {
+        fs::write(cwd.join(file), text).unwrap();
+    }
+    fs::write(
+        cwd.join("src/min.rs"),
+        format!("needle {}", "é".repeat(1000)),
+    )
+    .unwrap();
+    let grep = GrepTool::default();
+    let out = grep
+        .execute(
+            json!({
+                "pattern":"MATCH.", "literal":true, "ignore_case":true, "context":1,
+            }),
+            ctx(cwd, 50 * 1024),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        out.model_view,
+        "src/keep.log:1:MATCH.\nsrc/main.rs-1-first\nsrc/main.rs:2:match.\nsrc/main.rs-3-next"
+    );
+    let out = grep
+        .execute(
+            json!({"path":"src","pattern":"^match[.!]","glob":"**/*.rs","limit":1}),
+            ctx(cwd, 1024),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        out.model_view,
+        "main.rs:2:match.\n[Results truncated: match limit]"
+    );
+    let out = grep
+        .execute(json!({"pattern":"needle","glob":"*.rs"}), ctx(cwd, 4096))
+        .await
+        .unwrap();
+    assert_eq!(
+        out.model_view.split_once(":1:").unwrap().1.chars().count(),
+        500
+    );
+    assert!(out.truncated);
+    assert!(out.model_view.ends_with('…'));
+    let out = grep
+        .execute(json!({"pattern":"needle"}), ctx(cwd, 128))
+        .await
+        .unwrap();
+    assert!(out.model_view.len() <= 128);
+    assert!(out.model_view.contains("needle"), "{}", out.model_view);
+    assert!(
+        grep.execute(json!({"pattern":"["}), ctx(cwd, 1024))
+            .await
+            .is_err()
+    );
+
+    let find = FindTool::default();
+    let out = find
+        .execute(
+            json!({"pattern":"src/**/*.{rs,txt}","limit":2}),
+            ctx(cwd, 1024),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        out.model_view,
+        "src/B.txt\nsrc/bin.rs\n[Results truncated: result limit]"
+    );
+    assert!(out.truncated);
+    let out = find
+        .execute(json!({"pattern":"src/[mb]*.rs"}), ctx(cwd, 1024))
+        .await
+        .unwrap();
+    assert_eq!(out.model_view, "src/bin.rs\nsrc/main.rs\nsrc/min.rs");
+
+    let ls = LsTool::default();
+    let out = ls.execute(json!({}), ctx(cwd, 1024)).await.unwrap();
+    assert_eq!(
+        out.model_view,
+        ".dotfile\n.git/\n.gitignore\nempty/\nnode_modules/\nsrc/\ntarget/"
+    );
+    let out = ls
+        .execute(json!({"path":"empty"}), ctx(cwd, 1024))
+        .await
+        .unwrap();
+    assert_eq!(out.model_view, "(empty directory)");
+    for tool in [&grep as &dyn Tool, &find, &ls] {
+        assert_eq!(tool.replay(), ReplayPolicy::Idempotent);
+    }
+}
+
+#[tokio::test]
+async fn exploration_tools_accept_encoded_directory_urls() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let src = cwd.join("source files");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("main.rs"), "needle").unwrap();
+    let url = url::Url::from_directory_path(&src).unwrap();
+    let path = url.as_str();
+    for (tool, args, expected) in [
+        (
+            &LsTool::default() as &dyn Tool,
+            json!({"path":path}),
+            "main.rs",
+        ),
+        (
+            &FindTool::default(),
+            json!({"path":path,"pattern":"*.rs"}),
+            "main.rs",
+        ),
+        (
+            &GrepTool::default(),
+            json!({"path":path,"pattern":"needle"}),
+            "main.rs:1:needle",
+        ),
+    ] {
+        let out = tool.execute(args, ctx(cwd, 1024)).await.unwrap();
+        assert_eq!(out.model_view, expected);
+    }
+}
+
+#[tokio::test]
+async fn gitignore_uses_git_bytes_and_literal_braces_not_find_globs() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    fs::write(
+        cwd.join(".gitignore"),
+        "\u{feff}hidden.txt\nkeep.txt\\ \nna?ve.txt\n{foo,bar}.txt\n",
+    )
+    .unwrap();
+    for name in [
+        "hidden.txt",
+        "keep.txt",
+        "naive.txt",
+        "naïve.txt",
+        "{foo,bar}.txt",
+        "foo.txt",
+        "bar.txt",
+    ] {
+        fs::write(cwd.join(name), "").unwrap();
+    }
+    for (pattern, expected) in [
+        ("*.txt", "bar.txt\nfoo.txt\nkeep.txt\nnaïve.txt"),
+        ("{foo,bar}.txt", "bar.txt\nfoo.txt"),
+    ] {
+        let out = FindTool::default()
+            .execute(json!({"pattern":pattern}), ctx(cwd, 1024))
+            .await
+            .unwrap();
+        assert_eq!(out.model_view, expected);
+    }
+}
+
+#[tokio::test]
+async fn gitignore_embedded_stars_stay_in_one_component() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    fs::create_dir_all(cwd.join("src/a/nested")).unwrap();
+    fs::write(cwd.join(".gitignore"), "src/a**b.txt\nsrc/**/hidden.txt\n").unwrap();
+    for path in [
+        "src/axb.txt",
+        "src/a/nested/b.txt",
+        "src/a/nested/hidden.txt",
+    ] {
+        fs::write(cwd.join(path), "").unwrap();
+    }
+    let out = FindTool::default()
+        .execute(json!({"pattern":"*.txt"}), ctx(cwd, 1024))
+        .await
+        .unwrap();
+    assert_eq!(out.model_view, "src/a/nested/b.txt");
+}
+
+#[tokio::test]
+async fn grep_keeps_the_hit_and_its_trailing_context_at_the_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let long = "é".repeat(40_000);
+    fs::write(
+        cwd.join("log"),
+        format!("a\nhit one\nb\n{long}hit two\r\nhit three\nc\nhit four"),
+    )
+    .unwrap();
+    let out = GrepTool::default()
+        .execute(
+            json!({"pattern":"hit","context":1,"limit":2}),
+            ctx(cwd, 4096),
+        )
+        .await
+        .unwrap();
+    assert!(
+        out.model_view
+            .starts_with("log-1-a\nlog:2:hit one\nlog-3-b\nlog:4:…")
+    );
+    assert!(
+        out.model_view
+            .ends_with("hit two\nlog-5-hit three\n[Results truncated: match limit]")
+    );
+    assert!(out.truncated);
+    fs::write(cwd.join("log"), format!("hit two{long}\nhit three")).unwrap();
+    let out = GrepTool::default()
+        .execute(json!({"pattern":"hit","limit":1}), ctx(cwd, 128))
+        .await
+        .unwrap();
+    assert!(out.model_view.contains("hit two"), "{}", out.model_view);
+    assert!(out.truncated && out.model_view.len() <= 128);
+}
+
+#[tokio::test]
+async fn find_uses_smart_case_and_grep_excludes_relative_globs() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    for path in ["src/Main.rs", "pkg/src/other.rs"] {
+        fs::create_dir_all(cwd.join(path).parent().unwrap()).unwrap();
+        fs::write(cwd.join(path), "needle").unwrap();
+    }
+    let find = FindTool::default();
+    for (pattern, expected) in [
+        ("././src/main.rs", "src/Main.rs"),
+        ("././main.rs", "src/Main.rs"),
+        ("src/MAIN.rs", "(no files found)"),
+        ("**/src/*.rs", "pkg/src/other.rs\nsrc/Main.rs"),
+    ] {
+        let out = find
+            .execute(json!({"pattern":pattern}), ctx(cwd, 1024))
+            .await
+            .unwrap();
+        assert_eq!(out.model_view, expected, "{pattern}");
+    }
+    let absolute = cwd.join("src/*.rs");
+    let out = find
+        .execute(json!({"pattern":absolute}), ctx(cwd, 1024))
+        .await
+        .unwrap();
+    assert_eq!(out.model_view, "src/Main.rs");
+    let grep = GrepTool::default();
+    for (glob, expected) in [
+        ("!././src/**", "pkg/src/other.rs:1:needle"),
+        ("././src/*.rs", "src/Main.rs:1:needle"),
+        ("src/main.rs", "(no matches)"),
+    ] {
+        let out = grep
+            .execute(json!({"pattern":"needle","glob":glob}), ctx(cwd, 1024))
+            .await
+            .unwrap();
+        assert_eq!(out.model_view, expected, "{glob}");
+    }
+}
+
+#[tokio::test]
+async fn grep_reports_files_it_could_not_scan() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    fs::File::create(cwd.join("big"))
+        .unwrap()
+        .set_len(65 * 1024 * 1024)
+        .unwrap();
+    let grep = GrepTool::default();
+    let err = grep
+        .execute(json!({"pattern":"needle","path":"big"}), ctx(cwd, 1024))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("file exceeds"), "{err}");
+    fs::write(cwd.join("ok"), "needle").unwrap();
+    let out = grep
+        .execute(json!({"pattern":"needle"}), ctx(cwd, 1024))
+        .await
+        .unwrap();
+    assert!(out.model_view.contains("ok:1:needle"));
+    assert!(out.model_view.contains("could not scan 1 file"));
+}
+
+#[tokio::test]
+async fn ls_sorts_names_before_adding_directory_markers() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    fs::create_dir(cwd.join("src")).unwrap();
+    fs::write(cwd.join("src.rs"), "").unwrap();
+    let out = LsTool::default()
+        .execute(json!({"limit":1}), ctx(cwd, 1024))
+        .await
+        .unwrap();
+    assert_eq!(out.model_view, "src/\n[Results truncated: result limit]");
+}
+
+#[test]
+fn selection_preserves_default_and_read_only_authority() {
+    let names = |tools: Vec<std::sync::Arc<dyn Tool>>| {
+        tools
+            .iter()
+            .map(|tool| tool.spec().name)
+            .collect::<Vec<_>>()
+    };
+    let code = cfg!(feature = "code-mode");
+    assert_eq!(
+        names(base_tools_with_env(ChildEnv::default())),
+        ["read", "write", "edit", "bash"]
+    );
+    let mut read_only_names = vec!["read", "grep", "find", "ls"];
+    if code {
+        read_only_names.push("code_exec");
+    }
+    assert_eq!(names(read_only_tools()), read_only_names);
+    let select = |opts| select_tools(ChildEnv::default(), opts, Vec::new()).map(names);
+    let mut default = vec!["read", "write", "edit", "bash"];
+    if code {
+        default.push("code_exec");
+    }
+    assert_eq!(select(ToolSelection::default()).unwrap(), default);
+    assert_eq!(
+        select(ToolSelection {
+            read_only: true,
+            ..ToolSelection::default()
+        })
+        .unwrap(),
+        read_only_names
+    );
+    assert_eq!(
+        select(ToolSelection {
+            defaults: Some("read"),
+            ..ToolSelection::default()
+        })
+        .unwrap(),
+        ["read"]
+    );
+    assert_eq!(
+        select(ToolSelection {
+            tools: Some("ls, read,grep,ls"),
+            ..ToolSelection::default()
+        })
+        .unwrap(),
+        ["ls", "read", "grep"]
+    );
+    let mut delta = vec!["read", "write"];
+    if code {
+        delta.push("code_exec");
+    }
+    delta.push("grep");
+    assert_eq!(
+        select(ToolSelection {
+            tools: Some("+grep,-bash"),
+            exclude_tools: Some("edit"),
+            ..ToolSelection::default()
+        })
+        .unwrap(),
+        delta
+    );
+    let mut excluded = vec!["read", "grep", "ls"];
+    if code {
+        excluded.push("code_exec");
+    }
+    assert_eq!(
+        select(ToolSelection {
+            read_only: true,
+            exclude_tools: Some("find"),
+            ..ToolSelection::default()
+        })
+        .unwrap(),
+        excluded
+    );
+    assert!(
+        select(ToolSelection {
+            read_only: true,
+            tools: Some("+bash"),
+            ..ToolSelection::default()
+        })
+        .is_err()
+    );
+    assert!(
+        select(ToolSelection {
+            no_tools: true,
+            tools: Some("read"),
+            ..ToolSelection::default()
+        })
+        .unwrap()
+        .is_empty()
+    );
+    if code {
+        assert_eq!(
+            select(ToolSelection {
+                read_only: true,
+                tools: Some("code_exec,read"),
+                ..ToolSelection::default()
+            })
+            .unwrap(),
+            ["code_exec", "read"]
+        );
+        assert_eq!(
+            select(ToolSelection {
+                tools: Some("-code_exec"),
+                ..ToolSelection::default()
+            })
+            .unwrap(),
+            ["read", "write", "edit", "bash"]
+        );
+        assert_eq!(
+            select(ToolSelection {
+                read_only: true,
+                exclude_tools: Some("code_exec"),
+                ..ToolSelection::default()
+            })
+            .unwrap(),
+            ["read", "grep", "find", "ls"]
+        );
+        assert!(
+            select(ToolSelection {
+                read_only: true,
+                tools: Some("code_exec,bash"),
+                ..ToolSelection::default()
+            })
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn skill_discovery_and_system_prompt_use_progressive_disclosure() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let home = cwd.join("home");
+    for folder in [
+        "home/skills/global",
+        ".ion/skills/local",
+        ".agents/skills/manual",
+        ".agents/skills/target/bad",
+    ] {
+        fs::create_dir_all(cwd.join(folder)).unwrap();
+    }
+    fs::write(
+        home.join("skills/global/SKILL.md"),
+        "---\nname: global\ndescription: >-\n  First part\n  second & more\n---\nprivate body",
+    )
+    .unwrap();
+    fs::write(
+        cwd.join(".ion/skills/local/SKILL.md"),
+        "---\nname: 'a''b'\ndescription: \"Use <locally> # here\"\n---\n",
+    )
+    .unwrap();
+    fs::write(cwd.join(".agents/skills/manual/SKILL.md"), "---\nname: manual\ndescription: hidden\ndisable-model-invocation: true # explicit only\n---\n").unwrap();
+    fs::write(
+        cwd.join(".agents/skills/target/bad/SKILL.md"),
+        "---\nname: skipped\ndescription: hidden\n---\n",
+    )
+    .unwrap();
+    fs::write(
+        cwd.join("extra.md"),
+        "\u{feff}---\r\nname: extra\r\ndescription: added\r\n---\r\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(home.join("skills/global"), cwd.join(".agents/skills/alias"))
+        .unwrap();
+    let found = skills::discover(SkillOptions {
+        cwd,
+        ion_home: Some(&home),
+        user_home: None,
+        explicit: &[
+            PathBuf::from("extra.md"),
+            PathBuf::from(".ion/skills/local"),
+        ],
+    });
+    assert!(found.warnings.is_empty(), "{:?}", found.warnings);
+    let mut names: Vec<_> = found.skills.iter().map(|s| s.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["a'b", "extra", "global", "manual"]);
+
+    fs::write(home.join("CLAUDE.MD"), "global rule").unwrap();
+    fs::write(cwd.join("AGENTS.md"), "local rule").unwrap();
+    let docs = instructions::discover_with_home(cwd, Some(cwd), Some(&home)).unwrap();
+    let mut opts = SystemPromptOptions::new(cwd, &["read", "bash", "edit", "compact", "read"]);
+    opts.instructions = &docs;
+    opts.skills = &found.skills;
+    opts.append_prompt = Some("appended");
+    let prompt = build_system_prompt(opts);
+    for text in [
+        "inside Ion",
+        "<tools>",
+        "<rules>",
+        "Use bash for file operations like ls, rg, find",
+        "Read a file before editing it.",
+        "- compact:",
+        "<addendum>\nappended",
+        "<project_context>",
+        "<project_instructions path=",
+        "global rule",
+        "local rule",
+        "<available_skills>",
+        "First part second &amp; more",
+        "a&apos;b",
+        "&lt;locally&gt; # here",
+        "<environment>",
+        "<cwd>",
+        std::env::consts::OS,
+    ] {
+        assert!(prompt.contains(text), "{text}");
+    }
+    assert_eq!(prompt.matches("- read:").count(), 1);
+    for text in [
+        "- write:",
+        "private body",
+        "<name>manual</name>",
+        "<name>skipped</name>",
+    ] {
+        assert!(!prompt.contains(text), "{text}");
+    }
+    let with_search = build_system_prompt(SystemPromptOptions::new(cwd, &["bash", "grep"]));
+    assert!(!with_search.contains("Use bash for file operations"));
+    let with_code = build_system_prompt(SystemPromptOptions::new(cwd, &["read", "code_exec"]));
+    assert!(with_code.contains("- code_exec:"));
+    assert!(with_code.contains("print(list_tools())"));
+    assert!(with_code.contains("bash tool is disabled"));
+    let with_shell = build_system_prompt(SystemPromptOptions::new(cwd, &["bash", "code_exec"]));
+    assert!(!with_shell.contains("bash tool is disabled"));
+    assert!(!with_shell.contains("README.md"));
+    opts.custom_prompt = Some("custom role");
+    let custom = build_system_prompt(opts);
+    assert!(custom.starts_with("custom role") && custom.contains("<available_skills>"));
+    assert!(!custom.contains("<tools>") && !custom.contains("<rules>"));
+    for tool in [
+        "read",
+        "write",
+        "edit",
+        "bash",
+        "grep",
+        "find",
+        "ls",
+        "code_exec",
+        "compact",
+        "mcp_search",
+    ] {
+        assert!(tool_snippet(tool).is_some());
+        assert!(!tool_guidelines(tool).is_empty());
+    }
+}
+
+#[test]
+fn ancestor_skills_stop_at_repo_root_and_prefer_the_nearest_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    let cwd = root.join("src/deep");
+    let home = dir.path().join("home");
+    fs::create_dir_all(&cwd).unwrap();
+    fs::write(root.join(".git"), "gitdir: elsewhere").unwrap();
+    for (base, path, name, desc) in [
+        (dir.path(), ".agents/skills/outer", "outer", "outside repo"),
+        (&root, ".agents/skills/test", "check", "root copy"),
+        (&root, ".agents/skills/build", "build", "inherited"),
+        (&root, "src/.agents/skills/test", "check", "nearest copy"),
+        (&home, "skills/test", "check", "home copy"),
+    ] {
+        let dir = base.join(path);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: {desc}\n---\n"),
+        )
+        .unwrap();
+    }
+    let found = skills::discover(SkillOptions {
+        cwd: &cwd,
+        ion_home: Some(&home),
+        user_home: None,
+        explicit: &[],
+    });
+    assert!(found.warnings.is_empty());
+    let skills: Vec<_> = found
+        .skills
+        .iter()
+        .map(|s| (s.name.as_str(), s.description.as_str()))
+        .collect();
+    assert_eq!(skills, [("check", "nearest copy"), ("build", "inherited")]);
+}
+
+#[test]
+fn shared_skills_keep_user_priority_when_home_is_a_workspace_ancestor() {
+    let dir = tempfile::tempdir().unwrap();
+    let user = dir.path().join("user");
+    let ion = dir.path().join("ion");
+    let cwd = user.join("work");
+    fs::create_dir_all(&cwd).unwrap();
+    fs::write(dir.path().join(".git"), "gitdir: elsewhere").unwrap();
+    for (path, desc) in [
+        (ion.join("skills/check"), "Ion copy"),
+        (user.join(".agents/skills/check"), "shared copy"),
+        (user.join(".agents/skills/build"), "shared only"),
+    ] {
+        fs::create_dir_all(&path).unwrap();
+        fs::write(
+            path.join("SKILL.md"),
+            format!("---\ndescription: {desc}\n---\n"),
+        )
+        .unwrap();
+    }
+    let found = skills::discover(SkillOptions {
+        cwd: &cwd,
+        ion_home: Some(&ion),
+        user_home: Some(&user),
+        explicit: &[],
+    });
+    assert!(found.warnings.is_empty());
+    assert_eq!(
+        found
+            .skills
+            .iter()
+            .map(|s| s.description.as_str())
+            .collect::<Vec<_>>(),
+        ["Ion copy", "shared only"]
+    );
+}
+
+#[test]
+fn compaction_defaults_and_overrides_deserialize() {
+    let cfg: Config = serde_json::from_value(json!({})).unwrap();
+    assert_eq!(cfg.compaction, CompactionSettings::default());
+    let cfg: Config = serde_json::from_value(
+        json!({"compaction":{"hints":true,"context_window":64000,"model":"compact"}}),
+    )
+    .unwrap();
+    assert!(cfg.compaction.enabled && cfg.compaction.hints);
+    assert_eq!(cfg.compaction.reserve_tokens, 16384);
+    assert_eq!(cfg.compaction.keep_recent_tokens, 20000);
+    assert_eq!(cfg.compaction.context_window, Some(64000));
+    assert_eq!(cfg.compaction.model.as_deref(), Some("compact"));
+}

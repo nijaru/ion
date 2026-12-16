@@ -10,7 +10,7 @@ from decimal import Decimal
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-OUTPUT = ROOT / "crates/ion-coding/src/config/metadata/catalog.rs"
+OUTPUT = ROOT / "crates/ion-harness/src/config/metadata/catalog.rs"
 MODELS = "https://models.dev/experimental/v2.0/api.json"
 OPENROUTER = "https://openrouter.ai/api/v1/models"
 CODEX = "https://raw.githubusercontent.com/openai/codex/main/codex-rs/models-manager/models.json"

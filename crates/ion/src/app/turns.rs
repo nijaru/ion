@@ -1,0 +1,364 @@
+use std::collections::VecDeque;
+
+use ion_session::TurnId;
+
+use super::{Action, Intent, TuiApp};
+
+#[derive(Default, PartialEq, Eq)]
+pub(super) enum ManualCompact {
+    #[default]
+    Idle,
+    Queued(Option<String>),
+    InFlight,
+    Cancelling,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Stop {
+    Idle,
+    Observed,
+    Requested,
+}
+
+impl Action {
+    pub(super) fn admits(&self) -> bool {
+        matches!(
+            self,
+            Self::Resume
+                | Self::Shell(_)
+                | Self::Submit {
+                    intent: Intent::Start | Intent::FollowUp,
+                    ..
+                }
+        )
+    }
+}
+
+// These are local drafts until dispatch. A steer gets a turn ID only when
+// handed to the driver; settlement moves all remaining steers ahead of follow-ups.
+#[derive(Default)]
+pub(super) struct Pending {
+    start: Admission,
+    steers: VecDeque<String>,
+    follow_ups: VecDeque<String>,
+}
+
+#[derive(Default)]
+enum Admission {
+    #[default]
+    Idle,
+    Queued(Start),
+    InFlight,
+}
+
+enum Start {
+    Prompt(String),
+    Shell(String),
+    Resume,
+}
+
+impl Pending {
+    pub(super) fn starting(&self) -> bool {
+        !matches!(self.start, Admission::Idle)
+    }
+
+    pub(super) fn in_flight(&self) -> bool {
+        matches!(self.start, Admission::InFlight)
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.steers.len() + self.follow_ups.len()
+    }
+
+    pub(super) fn previews(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        self.steers
+            .iter()
+            .map(|s| ("Steer", s.as_str()))
+            .chain(self.follow_ups.iter().map(|s| ("Follow-up", s.as_str())))
+    }
+
+    fn defer_steers(&mut self) {
+        while let Some(text) = self.steers.pop_back() {
+            self.follow_ups.push_front(text);
+        }
+    }
+
+    fn take_start(&mut self) -> Option<Start> {
+        match std::mem::take(&mut self.start) {
+            Admission::Queued(start) => Some(start),
+            other => {
+                self.start = other;
+                None
+            }
+        }
+    }
+}
+
+impl TuiApp {
+    pub fn next_action(&mut self) -> Option<Action> {
+        self.dispatch(true)
+    }
+
+    // A physical turn may settle before its task joins. Only a new admission
+    // must wait for the join; steering and host controls stay responsive.
+    pub(super) fn dispatch(&mut self, allow_start: bool) -> Option<Action> {
+        if matches!(self.actions.front(), Some(Action::Interrupt | Action::Exit)) {
+            return self.actions.pop_front();
+        }
+        if !allow_start && self.pending.starting() {
+            return None;
+        }
+        let action = if let Some(start) = self.pending.take_start() {
+            match start {
+                Start::Prompt(text) => Action::Submit {
+                    intent: Intent::Start,
+                    text,
+                },
+                Start::Shell(text) => Action::Shell(text),
+                Start::Resume => Action::Resume,
+            }
+        } else if let Some(turn) = self.active
+            && !self.pending.starting()
+            && !self.stopping()
+            && !self.passive
+            && let Some(text) = self.pending.steers.pop_front()
+        {
+            Action::Submit {
+                intent: Intent::Steer(turn),
+                text,
+            }
+        } else if let ManualCompact::Queued(instructions) = &mut self.manual_compact {
+            let action = Action::Compact(instructions.take());
+            self.manual_compact = ManualCompact::InFlight;
+            action
+        } else if let Some(action) = self.actions.pop_front() {
+            action
+        } else if allow_start && self.ready_follow_up() {
+            Action::Submit {
+                intent: Intent::FollowUp,
+                text: self.pending.follow_ups.pop_front()?,
+            }
+        } else {
+            return None;
+        };
+        if action.admits() {
+            self.pending.start = Admission::InFlight;
+        }
+        Some(action)
+    }
+
+    fn occupied(&self) -> bool {
+        self.stopping()
+            || self.pending.starting()
+            || self.active.is_some()
+            || self.compacting
+            || self.manual_compact != ManualCompact::Idle
+    }
+
+    pub(super) fn busy(&self) -> bool {
+        self.occupied() || !self.pending.follow_ups.is_empty()
+    }
+
+    fn ready_follow_up(&self) -> bool {
+        !self.occupied() && !self.pending.follow_ups.is_empty()
+    }
+
+    pub fn admitted(&mut self, turn: TurnId) {
+        self.activate(turn);
+        if self.pending.in_flight() {
+            self.pending.start = Admission::Idle;
+            if self.active != Some(turn) || self.stopping() {
+                self.pending.defer_steers();
+            }
+        }
+    }
+
+    pub(super) fn stopping(&self) -> bool {
+        self.stop != Stop::Idle
+    }
+
+    pub(super) fn queue_recovery(&mut self) {
+        if !self.pending.starting() && !self.stopping() {
+            self.pending.start = Admission::Queued(Start::Resume);
+        }
+    }
+
+    pub(super) fn queue_shell(&mut self, text: String) {
+        self.operator = true;
+        self.pending.start = Admission::Queued(Start::Shell(text));
+    }
+
+    pub(super) fn queue_prompt(&mut self, text: String, follow_up: bool) {
+        if !self.busy() {
+            self.pending.start = Admission::Queued(Start::Prompt(text));
+        } else if !follow_up
+            && !self.operator
+            && !self.stopping()
+            && self.manual_compact == ManualCompact::Idle
+            && (self.active.is_some() || self.pending.starting())
+        {
+            self.pending.steers.push_back(text);
+        } else {
+            self.pending.follow_ups.push_back(text);
+        }
+    }
+
+    pub(super) fn request_stop(&mut self) {
+        if matches!(self.manual_compact, ManualCompact::Queued(_)) {
+            self.manual_compact = ManualCompact::Idle;
+            self.status = Some(format!(
+                "Compaction cancelled{}",
+                self.restore_queue_suffix()
+            ));
+        } else if self.manual_compact != ManualCompact::Idle {
+            self.manual_compact = ManualCompact::Cancelling;
+            self.status = Some("Cancelling compaction".into());
+        } else if let Some(start) = self.pending.take_start() {
+            match start {
+                Start::Resume => {
+                    self.recall_queue();
+                    self.status = Some(Self::RECOVERY_CANCELLED.into());
+                }
+                Start::Shell(text) => {
+                    self.operator = false;
+                    self.recall_queue();
+                    self.restore_shell(text, "Shell command not run");
+                }
+                Start::Prompt(text) => {
+                    self.pending.steers.push_front(text);
+                    self.status = Some(self.restore_queue());
+                }
+            }
+        } else if self.ready_follow_up() {
+            self.status = Some(self.restore_queue());
+        } else if !self.stopping() {
+            self.stop = Stop::Requested;
+            self.pending.defer_steers();
+            self.actions.push_front(Action::Interrupt);
+        }
+    }
+
+    pub(super) const RECOVERY_CANCELLED: &str = "Recovery cancelled; turn remains paused";
+
+    pub(super) fn admission_failed(&mut self) {
+        if self.pending.in_flight() {
+            self.pending.start = Admission::Idle;
+            if !self.passive {
+                self.operator = false;
+            }
+            self.recall_queue();
+        }
+    }
+
+    // A late steer refusal can arrive after the next start was queued.
+    // Only the in-flight admission can be returned for a retry.
+    pub(super) fn retry_prompt(&mut self, text: String) {
+        if self.pending.in_flight() {
+            self.pending.start = Admission::Idle;
+            self.pending.defer_steers();
+        }
+        self.pending.follow_ups.push_front(text);
+    }
+
+    pub(super) fn restore(&mut self, text: String, reason: &str) {
+        let detail = if self.composer.text().is_empty() {
+            self.composer.prepend_prompt(text);
+            "Prompt restored"
+        } else if let Err(text) = self.composer.remember_prompt(text) {
+            self.composer.prepend_prompt(text);
+            "Prompt restored above draft"
+        } else {
+            "Prompt saved in history (↑ to recall)"
+        };
+        self.status = Some(format!("{detail} · {reason}"));
+        self.dismiss_complete();
+    }
+
+    pub(super) fn dequeue(&mut self) {
+        self.status = Some(
+            match self.recall_queue() {
+                0 if self.transcript.queued_steers().len() != 0 => {
+                    "Steering already accepted; only unsent prompts can be restored"
+                }
+                0 => "No queued prompts to restore",
+                1 => "Queued prompt restored",
+                _ => "Queued prompts restored",
+            }
+            .into(),
+        );
+    }
+
+    pub(super) fn restore_queue(&mut self) -> String {
+        format!("Stopped{}", self.restore_queue_suffix())
+    }
+
+    pub(super) fn restore_queue_suffix(&mut self) -> &'static str {
+        match self.recall_queue() {
+            0 => "",
+            1 => " — queued prompt restored",
+            _ => " — queued prompts restored",
+        }
+    }
+
+    pub(super) fn save_switch_draft(&mut self) {
+        let shell = match self.pending.take_start() {
+            Some(Start::Prompt(text)) => {
+                self.pending.steers.push_front(text);
+                None
+            }
+            Some(Start::Shell(text)) => Some(text),
+            _ => None,
+        };
+        let n = self.recall_queue();
+        if let Some(text) = shell {
+            self.restore_shell(text, "Shell command not run");
+        } else if n > 0 {
+            let noun = if n == 1 { "prompt" } else { "prompts" };
+            self.status = Some(format!("Moved {n} queued {noun} to draft"));
+        }
+    }
+
+    fn recall_queue(&mut self) -> usize {
+        let n = self.pending.len();
+        if n != 0 {
+            let text = self
+                .pending
+                .steers
+                .drain(..)
+                .chain(self.pending.follow_ups.drain(..))
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            self.composer.prepend_prompt(text);
+            self.dismiss_complete();
+        }
+        n
+    }
+
+    pub(super) fn activate(&mut self, turn: TurnId) {
+        if self.settled.is_none_or(|id| id.0 < turn.0) && self.active.is_none_or(|id| id.0 < turn.0)
+        {
+            if let Some(old) = self.active {
+                self.settle(old);
+            }
+            self.active = Some(turn);
+            self.activity = super::activity::Activity::default();
+            self.scheduler.immediate();
+        }
+    }
+
+    pub(super) fn settle(&mut self, turn: TurnId) {
+        if self.settled.is_none_or(|id| id.0 < turn.0) {
+            self.settled = Some(turn);
+        }
+        if self.active == Some(turn) {
+            self.pending.defer_steers();
+            self.active = None;
+            self.operator = false;
+            self.passive = false;
+            if self.stop == Stop::Observed {
+                self.stop = Stop::Idle;
+            }
+            self.scheduler.immediate();
+        }
+    }
+}

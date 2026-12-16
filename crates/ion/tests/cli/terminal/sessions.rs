@@ -1,0 +1,1002 @@
+use ion_agent::{HttpProvider, Runtime, ScriptedProvider, SystemClock};
+use ion_ai::{ContentPart, Message, ModelId, ModelRef, ProviderId, Response, Role, StopReason};
+use ion_session::{Clock, Event, Journal, SqliteHistory, SqliteJournal, TurnMachine, WallMs};
+
+use super::*;
+
+pub(super) async fn request(sock: &TcpListener) -> (tokio::net::TcpStream, Value) {
+    let (mut conn, _) = timeout(WAIT, sock.accept()).await.unwrap().unwrap();
+    let req = read_request(&mut conn).await;
+    (conn, req)
+}
+
+pub(super) async fn say(conn: &mut tokio::net::TcpStream, text: &str) {
+    respond(
+        conn,
+        &[
+            json!({"choices":[{"index":0,"delta":{"content":text}}]}),
+            json!({"choices":[{"index":0,"finish_reason":"stop"}]}),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn new_session_uses_reloaded_worktree_settings_without_moving_the_source() {
+    let cli = Cli::new();
+    let repo = crate::worktree::repo(cli.path()).canonicalize().unwrap();
+    let home = save(&cli, vec![route("first", "127.0.0.1:1")]);
+    let mut tty = Pty::open(&mut cli.cmd(["--cwd", "repo", "--session", "source.db"]));
+    tty.ready().await;
+    let parent = cli.path().canonicalize().unwrap().join("managed");
+    home.update_config::<_, ConfigError>(|cfg| {
+        cfg.worktree.enabled = true;
+        cfg.worktree.dir = Some(parent.clone());
+        Ok(())
+    })
+    .unwrap();
+    tty.send("/reload\r").await;
+    tty.until("Reloaded configuration and resources").await;
+    tty.send("/new\r/quit\r").await;
+    tty.done().await;
+
+    let workspace = |path: &Path| {
+        let db = SqliteHistory::open(path).unwrap();
+        PathBuf::from(db.header().unwrap().workspace.unwrap())
+    };
+    assert_eq!(workspace(&cli.path().join("source.db")), repo);
+    let child = fs::read_dir(home.sessions())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "db"))
+        .unwrap();
+    let cwd = workspace(&child);
+    assert_eq!(cwd.parent(), Some(parent.as_path()));
+    assert!(cwd.join("seed.txt").is_file());
+}
+
+#[tokio::test]
+async fn failed_creation_preflights_before_publishing_a_branch_or_worktree() {
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("first", "127.0.0.1:1")]);
+    let mut tty = Pty::open(&mut cli.cmd(["--session", "source.db"]));
+    tty.ready().await;
+    let config = home.path().join("config.json");
+    let saved = fs::read(&config).unwrap();
+    fs::write(&config, "{").unwrap();
+    tty.send("/clone\r").await;
+    tty.until("config.json").await;
+
+    fs::write(&config, saved).unwrap();
+    home.update_config::<_, ConfigError>(|cfg| {
+        cfg.worktree.enabled = true;
+        Ok(())
+    })
+    .unwrap();
+    fs::remove_dir(home.sessions()).unwrap(); // The failed clone must leave it empty.
+    fs::write(home.sessions(), "keep").unwrap();
+    tty.send("/new\r/quit\r").await;
+    tty.done().await;
+    assert!(!home.path().join("worktrees").exists());
+    assert_eq!(fs::read(home.sessions()).unwrap(), b"keep");
+    SqliteHistory::open(cli.path().join("source.db")).unwrap();
+}
+
+#[tokio::test]
+async fn startup_picker_does_not_create_a_journal_or_worktree() {
+    let cli = Cli::new();
+    let repo = crate::worktree::repo(cli.path());
+    let home = save(&cli, vec![route("first", "127.0.0.1:1")]);
+    fs::create_dir_all(home.sessions()).unwrap();
+    seeded(
+        &repo,
+        &home.sessions(),
+        "saved",
+        "find this session",
+        "saved answer",
+        SystemClock::default(),
+    )
+    .await;
+    home.update_config::<_, ConfigError>(|cfg| {
+        cfg.worktree.enabled = true;
+        Ok(())
+    })
+    .unwrap();
+    for select in [false, true] {
+        let mut tty = Pty::open(&mut cli.cmd(["--cwd", "repo", "-r"]));
+        tty.ready().await;
+        assert!(!cli.home().join("worktrees").exists());
+        tty.until_visible("find this session").await;
+        let header = concat!("ion v", env!("CARGO_PKG_VERSION"));
+        if select {
+            tty.send("\r").await;
+            tty.until_visible("saved answer").await;
+            let frame = tty.parser.screen().contents();
+            assert_eq!(frame.matches(header).count(), 1, "{frame}");
+            tty.send("/quit\r").await;
+        } else {
+            let frame = tty.parser.screen().contents();
+            assert!(!frame.contains(header), "{frame}");
+            tty.send("\x03/new\r").await;
+        }
+        tty.done().await;
+        assert_eq!(
+            fs::read_dir(home.sessions())
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|e| e.path().extension().is_some_and(|ext| ext == "db"))
+                .count(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn new_session_keeps_reloaded_prompt_files() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    save(&cli, vec![route("first", sock.local_addr().unwrap())]);
+    let write = |version: &str| {
+        fs::write(cli.path().join("base.txt"), format!("base-{version}")).unwrap();
+        fs::write(cli.path().join("extra.txt"), format!("extra-{version}")).unwrap();
+    };
+    for input in ["first\r", "/new\rsecond\r"] {
+        write("original");
+        let mut tty = Pty::open(&mut cli.cmd([
+            "--no-session",
+            "--system-prompt",
+            "base.txt",
+            "--append-system-prompt",
+            "extra.txt",
+        ]));
+        tty.ready().await;
+        write("updated");
+        tty.send("/reload\r").await;
+        tty.until("Reloaded configuration and resources").await;
+        if input.starts_with("/new") {
+            write("rejected");
+            fs::write(cli.home().join("mcp.json"), "{").unwrap();
+            tty.send("/reload\r").await;
+            tty.until("mcp.json").await;
+        }
+        tty.send(input).await;
+        let (mut conn, req) = request(&sock).await;
+        let messages = req["messages"].to_string();
+        assert!(messages.contains("base-updated"), "{input}: {messages}");
+        assert!(messages.contains("extra-updated"), "{input}: {messages}");
+        say(&mut conn, "received").await;
+        tty.until("received").await;
+        tty.send("/quit\r").await;
+        tty.done().await;
+    }
+}
+
+#[tokio::test]
+async fn toggling_thinking_preserves_other_sessions_settings() {
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("first", "127.0.0.1:1")]);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    home.update_config::<_, ion_harness::config::ConfigError>(|cfg| {
+        cfg.ui.show_tokens = true;
+        cfg.ui.inline_diffs = false;
+        cfg.compaction.enabled = false;
+        Ok(())
+    })
+    .unwrap();
+    tty.send("\x14/quit\r").await;
+    tty.done().await;
+    let cfg = home.load().unwrap();
+    assert!(cfg.ui.show_thinking);
+    assert!(cfg.ui.show_tokens);
+    assert!(!cfg.ui.inline_diffs);
+    assert!(!cfg.compaction.enabled);
+}
+
+#[tokio::test]
+async fn failed_settings_save_does_not_invert_the_next_toggle() {
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("first", "127.0.0.1:1")]);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    let path = home.path().join("config.json");
+    let saved = fs::read(&path).unwrap();
+    fs::write(&path, "{").unwrap();
+    tty.send("\x14").await;
+    tty.until("Could not save settings").await;
+    fs::write(path, saved).unwrap();
+    tty.send("\x14/quit\r").await;
+    tty.done().await;
+    assert!(home.load().unwrap().ui.show_thinking);
+}
+
+#[tokio::test]
+async fn tty_continuity_and_settings_use_the_saved_config() {
+    use ion_agent::ScriptedProvider;
+    use ion_ai::{Response, StopReason};
+
+    let cli = Cli::new();
+    cli.use_local("http://127.0.0.1:1/v1").await;
+    let mut tty = Pty::open(&mut cli.cmd(["-c"]));
+    tty.reply_cursor().await;
+    tty.until("No previous session in this folder; started a new session")
+        .await;
+    tty.send("/settings\r").await;
+    tty.until("Settings (1/11)").await;
+    tty.send(" \x1b[B\x1b[Dcache").await;
+    tty.until("Show latest prompt cache hit rate").await;
+    tty.send("\r\x14\x03/quit\r").await;
+    tty.done().await;
+    let cfg = decode(&fs::read_to_string(cli.home().join("config.json")).unwrap());
+    assert_eq!(cfg["ui"]["show_thinking"], false);
+    assert_eq!(cfg["ui"]["show_cache_hit"], true);
+    assert_eq!(cfg["ui"]["group_tools"], false);
+    assert_eq!(cfg["ui"]["inline_diffs"], false);
+
+    let other = cli.path().join("other");
+    fs::create_dir(&other).unwrap();
+    for (cwd, sample) in [
+        (cli.path(), "saved here"),
+        (other.as_path(), "saved elsewhere"),
+    ] {
+        let rt = Runtime::builder(
+            ScriptedProvider::new([Response {
+                parts: Vec::new(),
+                stop: StopReason::EndTurn,
+                usage: None,
+                response_id: None,
+            }]),
+            ModelRef {
+                provider: ProviderId("local".into()),
+                model: ModelId("test".into()),
+            },
+        )
+        .cwd(cwd)
+        .build()
+        .unwrap();
+        let s = rt
+            .open_or_create(cli.home().join("sessions").join(format!("{sample}.db")))
+            .await
+            .unwrap();
+        s.prompt(sample).await.unwrap();
+        s.close().await.unwrap();
+    }
+    let mut tty = Pty::open(&mut cli.cmd(["--continue"]));
+    tty.reply_cursor().await;
+    tty.until("saved here").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+
+    for flag in ["-r", "--resume"] {
+        let mut tty = Pty::open(&mut cli.cmd([flag]));
+        tty.reply_cursor().await;
+        tty.until("saved here").await;
+        tty.send("\t").await;
+        tty.until("saved elsewhere").await;
+        tty.send("\x03/quit\r").await;
+        tty.done().await;
+    }
+}
+
+#[tokio::test]
+async fn resume_picker_checks_cli_thinking_against_the_saved_model() {
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("first", "127.0.0.1:1")]);
+    fs::create_dir_all(home.sessions()).unwrap();
+    let rt = Runtime::builder(
+        ScriptedProvider::new([Response {
+            parts: vec![],
+            stop: StopReason::EndTurn,
+            usage: None,
+            response_id: None,
+        }]),
+        ModelRef {
+            provider: ProviderId("openai".into()),
+            model: ModelId("gpt-6.3-astra".into()),
+        },
+    )
+    .cwd(cli.path())
+    .build()
+    .unwrap();
+    let saved = rt
+        .open_or_create(home.sessions().join("astra.db"))
+        .await
+        .unwrap();
+    saved.prompt("saved on astra").await.unwrap();
+    saved.close().await.unwrap();
+
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--thinking", "minimal"]));
+    tty.ready().await;
+    tty.send("/resume\r").await;
+    tty.until("saved on astra").await;
+    tty.send("\r").await;
+    tty.until("minimal is unsupported").await;
+    tty.send("/session\r").await;
+    tty.until("local/first").await;
+    tty.send("\x1b[27u/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
+async fn initial_cli_and_stdin_prompts_are_literal() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    save(&cli, vec![route("first", sock.local_addr().unwrap())]);
+    for piped in [false, true] {
+        let mut cmd = cli.cmd(["--no-session", "--read-only"]);
+        let stdin = if piped {
+            let path = cli.path().join("prompt");
+            fs::write(&path, "/etc/hosts\n").unwrap();
+            Some(File::open(path).unwrap().into())
+        } else {
+            cmd.arg("/etc/hosts");
+            None
+        };
+        let mut tty = Pty::with_stdin(&mut cmd, stdin);
+        tty.reply_cursor().await;
+        let (mut conn, req) = request(&sock).await;
+        assert_eq!(
+            req["messages"].as_array().unwrap().last().unwrap()["content"],
+            "/etc/hosts"
+        );
+        say(&mut conn, "literal input accepted").await;
+        tty.until("literal input accepted").await;
+        tty.send("/quit\r").await;
+        tty.done().await;
+    }
+}
+
+async fn paused(home: &IonHome, route: &Route, cwd: &Path, saved_cwd: &Path) -> PathBuf {
+    let rt = Runtime::builder(
+        HttpProvider::new(home.resolve_endpoint(route).unwrap()).unwrap(),
+        ModelRef {
+            provider: ProviderId(route.provider.clone()),
+            model: ModelId(route.model.clone()),
+        },
+    )
+    .cwd(cwd)
+    .tools({
+        let mut tools = ion_harness::read_only_tools();
+        tools.push(std::sync::Arc::new(ion_agent::CompactTool));
+        tools
+    })
+    .build()
+    .unwrap();
+    let path = home.sessions().join("paused.db");
+    rt.open_or_create(&path)
+        .await
+        .unwrap()
+        .close()
+        .await
+        .unwrap();
+    let mut journal = SqliteJournal::open_existing(&path).unwrap();
+    let start = TurnMachine::step(
+        &journal.head().unwrap(),
+        None,
+        Event::Submit {
+            key: None,
+            input: Message {
+                role: Role::User,
+                parts: vec![ContentPart::Text("unfinished fixture".into())],
+            },
+            authority: rt
+                .profile()
+                .authority()
+                .with_cwd(saved_cwd.to_str().unwrap()),
+            wall_ms: WallMs(1),
+        },
+    )
+    .unwrap();
+    journal.commit(start.plan.unwrap()).unwrap();
+    path
+}
+
+#[tokio::test]
+async fn reopen_recovers_with_the_saved_route_and_workspace() {
+    let Some(sock) = listen().await else { return };
+    let addr = sock.local_addr().unwrap();
+    for flag in ["-c", "-r", "/resume"] {
+        let cli = Cli::new();
+        let cwd = cli.path().join("saved-workspace");
+        fs::create_dir(&cwd).unwrap();
+        fs::write(
+            cwd.join("AGENTS.md"),
+            "Instructions unique to the saved workspace.",
+        )
+        .unwrap();
+        let mut today = route("today", addr);
+        today.default_effort = Some(Effort::High);
+        let old = route("recorded", addr);
+        let home = save(&cli, vec![today, old.clone()]);
+        let alias = cli.path().join("alias");
+        std::os::unix::fs::symlink(&cwd, &alias).unwrap();
+        let path = paused(&home, &old, &cwd, &alias).await;
+        assert_eq!(
+            SqliteHistory::open(&path)
+                .unwrap()
+                .header()
+                .unwrap()
+                .workspace
+                .as_deref(),
+            alias.to_str()
+        );
+        let mut cmd = cli.cmd(["--read-only"]);
+        cmd.arg(if flag == "/resume" {
+            "--no-session"
+        } else {
+            flag
+        });
+        if flag == "-c" {
+            cmd.current_dir(&cwd);
+        }
+        let mut tty = Pty::open(&mut cmd);
+        tty.reply_cursor().await;
+        let _running = if flag == "/resume" {
+            tty.send("start here\r").await;
+            let (conn, req) = request(&sock).await;
+            assert_eq!(req["model"], "today");
+            tty.send("queued for review\x1b[13;3u/resume\r").await;
+            Some(conn)
+        } else {
+            None
+        };
+        if flag != "-c" {
+            tty.until("Tab scope").await;
+            tty.until("\x1b[?2026l").await;
+            tty.send("\t").await;
+            tty.until("unfinished fixture").await;
+            tty.until("\x1b[?2026l").await;
+            tty.send("\x10").await;
+            tty.until(path.file_name().unwrap().to_str().unwrap()).await;
+            tty.until("\x1b[?2026l").await;
+            tty.send("\r").await;
+        }
+        tty.until("/recover").await;
+        if flag == "/resume" {
+            tty.until("Moved 1 queued prompt to draft").await;
+            tty.send("\x15").await;
+        }
+        tty.send("/recover\r").await;
+        let (mut conn, req) = request(&sock).await;
+        assert_eq!(req["model"], "recorded");
+        assert!(req.get("reasoning_effort").is_none());
+        assert!(req["messages"].as_array().unwrap().iter().any(|msg| {
+            msg["content"]
+                .as_str()
+                .is_some_and(|s| s.contains("Instructions unique to the saved workspace."))
+        }));
+        assert_eq!(
+            req["messages"].as_array().unwrap().last().unwrap()["content"],
+            "unfinished fixture"
+        );
+        say(&mut conn, "recovered with saved authority").await;
+        tty.until("recovered with saved authority").await;
+        tty.send("/quit\r").await;
+        tty.done().await;
+        assert!(
+            SqliteHistory::open(path)
+                .unwrap()
+                .unfinished_turn()
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(active(&home).model, "today");
+    }
+}
+
+#[tokio::test]
+async fn unavailable_paused_route_reopens_passively_and_recovers_after_login() {
+    use ion_harness::auth::AuthStore;
+
+    let Some(sock) = listen().await else { return };
+    for flag in ["-c", "-r"] {
+        let cli = Cli::new();
+        let cwd = cli.path().join("workspace");
+        fs::create_dir(&cwd).unwrap();
+        let mut old = route("recorded", sock.local_addr().unwrap());
+        old.provider = "recorded-local".into();
+        old.api_key_env = Some("ION_PTY_RECORDED_KEY".into());
+        let home = save(
+            &cli,
+            vec![route("today", sock.local_addr().unwrap()), old.clone()],
+        );
+        let store = AuthStore::new(home.clone());
+        store
+            .save_api_key(&old.provider, "old-key".into())
+            .await
+            .unwrap();
+        let path = paused(&home, &old, &cwd, &cwd).await;
+        let before = SqliteHistory::open(&path).unwrap().head().unwrap().rev;
+        store.remove_api_key(&old.provider).await.unwrap();
+        let mut tty = Pty::open(cli.cmd(["--read-only", flag]).current_dir(&cwd));
+        tty.reply_cursor().await;
+        if flag == "-r" {
+            tty.until("unfinished fixture").await;
+            tty.send("\r").await;
+        }
+        tty.until("Paused turn requires recorded-local/recorded; run /login to recover or /new")
+            .await;
+        tty.send("/recover\r").await;
+        tty.until_visible("Paused model unavailable").await;
+        assert_eq!(
+            SqliteHistory::open(&path).unwrap().head().unwrap().rev,
+            before
+        );
+        super::auth::login_key(&mut tty, &old.provider).await;
+        tty.until("Active model recorded-local/recorded reloaded")
+            .await;
+        tty.send("/recover\r").await;
+        let (mut conn, headers, req) = crate::auth::request(&sock, "/v1/chat/completions").await;
+        assert_eq!(
+            headers["authorization"],
+            format!("Bearer {}", super::auth::KEY)
+        );
+        assert_eq!(decode(&req)["model"], "recorded");
+        say(&mut conn, "recovered exact route").await;
+        tty.until("recovered exact route").await;
+        tty.send("/quit\r").await;
+        tty.done().await;
+        assert_eq!(active(&home).model, "today");
+    }
+}
+
+#[tokio::test]
+async fn new_moves_queued_follow_ups_into_the_draft_without_sending() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    save(&cli, vec![route("first", sock.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--read-only"]));
+    tty.ready().await;
+    tty.send("keep running\r").await;
+    let (mut conn, _) = request(&sock).await;
+    for i in 0..3 {
+        tty.send(&format!("first-{i}\x1b[13;3usecond-{i}\x1b[13;3u/new\r"))
+            .await;
+        tty.until_visible("Moved 2 queued prompts to draft").await;
+        let frame = tty.parser.screen().contents();
+        assert!(frame.contains(&format!("first-{i}")), "{frame}");
+        assert!(frame.contains(&format!("second-{i}")), "{frame}");
+
+        tty.send(" edited\r").await;
+        let req;
+        (conn, req) = request(&sock).await;
+        let prompts: Vec<_> = req["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "user")
+            .map(|m| m["content"].as_str().unwrap())
+            .collect();
+        assert_eq!(prompts, [format!("first-{i}\n\nsecond-{i} edited")]);
+    }
+    say(&mut conn, "switch complete").await;
+    tty.until_visible("switch complete").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+    assert_eq!(
+        sock.into_std().unwrap().accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+}
+
+#[tokio::test]
+async fn compact_reports_no_op_success_local_fallback_and_busy_error() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("first", sock.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd(["--read-only"]));
+    tty.ready().await;
+    tty.send("/compact\r").await;
+    tty.until("No settled context to compact").await;
+    for (text, status) in [
+        ("compact summary", "Context compacted"),
+        ("", "Context compacted with local fallback"),
+    ] {
+        tty.send("work to summarize\r").await;
+        let (mut conn, _) = request(&sock).await;
+        say(&mut conn, "settled answer").await;
+        tty.until("settled answer").await;
+        let path = fs::read_dir(home.sessions())
+            .unwrap()
+            .filter_map(Result::ok)
+            .find(|f| f.path().extension().is_some_and(|ext| ext == "db"))
+            .unwrap()
+            .path();
+        let db = SqliteHistory::open(path).unwrap();
+        timeout(WAIT, async {
+            let mut poll = tokio::time::interval(Duration::from_millis(5));
+            while db.unfinished_turn().unwrap().is_some() {
+                poll.tick().await;
+            }
+        })
+        .await
+        .unwrap();
+        tty.send("/compact\r").await;
+        let (mut conn, req) = request(&sock).await;
+        assert!(
+            req["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("Summarize the settled transcript")
+        );
+        say(&mut conn, text).await;
+        tty.until_visible(status).await;
+    }
+    tty.send("hold this turn\r").await;
+    let (_conn, _) = request(&sock).await;
+    tty.send("/compact\r").await;
+    tty.until("A turn is active. Press Esc to stop it first.")
+        .await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+async fn seeded(
+    cwd: &Path,
+    dir: &Path,
+    name: &str,
+    prompt: &str,
+    reply: &str,
+    clock: impl Clock + 'static,
+) -> PathBuf {
+    let rt = Runtime::builder(
+        ScriptedProvider::new([Response {
+            parts: vec![ContentPart::Text(reply.into())],
+            stop: StopReason::EndTurn,
+            usage: None,
+            response_id: None,
+        }]),
+        ModelRef {
+            provider: ProviderId("local".into()),
+            model: ModelId("test".into()),
+        },
+    )
+    .cwd(cwd)
+    .clock(clock)
+    .build()
+    .unwrap();
+    let path = dir.join(format!("{name}.db"));
+    let session = rt.open_or_create(&path).await.unwrap();
+    session.prompt(prompt).await.unwrap();
+    session.close().await.unwrap();
+    path
+}
+
+#[tokio::test]
+async fn folder_resume_rejects_a_session_advanced_from_another_workspace() {
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("test", "127.0.0.1:1")]);
+    let dir = home.sessions();
+    fs::create_dir_all(&dir).unwrap();
+    let path = seeded(
+        cli.path(),
+        &dir,
+        "saved",
+        "listed in A",
+        "reply in A",
+        SystemClock::default(),
+    )
+    .await;
+    let before = SqliteHistory::open(&path).unwrap().header().unwrap();
+    let mut tty = Pty::open(&mut cli.cmd(["-r"]));
+    tty.ready().await;
+    tty.until("listed in A").await;
+    tty.until("\x1b[?2026l").await;
+
+    let other = cli.path().join("other");
+    fs::create_dir(&other).unwrap();
+    seeded(
+        &other,
+        &dir,
+        "saved",
+        "advanced in B",
+        "reply in B",
+        SystemClock::default(),
+    )
+    .await;
+    let after = SqliteHistory::open(&path).unwrap().header().unwrap();
+    assert_eq!(after.session, before.session);
+    assert!(after.rev > before.rev);
+    assert_eq!(
+        after.workspace.as_deref().map(Path::new),
+        Some(other.canonicalize().unwrap().as_path())
+    );
+    tty.send("\r").await;
+    tty.until("list sessions again").await;
+    assert!(SqliteJournal::open_existing(&path).is_ok());
+    tty.send("\x03").await;
+    tty.done().await;
+}
+
+#[tokio::test]
+async fn resume_active_row_is_a_no_op_but_same_id_backup_switches() {
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("test", "127.0.0.1:1")]);
+    let dir = home.sessions();
+    fs::create_dir_all(&dir).unwrap();
+    let path = seeded(
+        cli.path(),
+        &dir,
+        "original",
+        "first prompt",
+        "first reply",
+        SystemClock::default(),
+    )
+    .await;
+    let backup = dir.join("backup.db");
+    fs::copy(&path, &backup).unwrap();
+    seeded(
+        cli.path(),
+        &dir,
+        "backup",
+        "backup prompt",
+        "backup-only reply",
+        SystemClock::default(),
+    )
+    .await;
+    assert_eq!(
+        SqliteHistory::open(&path)
+            .unwrap()
+            .header()
+            .unwrap()
+            .session,
+        SqliteHistory::open(&backup)
+            .unwrap()
+            .header()
+            .unwrap()
+            .session
+    );
+
+    let mut tty = Pty::open(&mut cli.cmd(["--session", path.to_str().unwrap()]));
+    tty.ready().await;
+    tty.until("first reply").await;
+    tty.send("/name active branch\r").await;
+    tty.until("Session name saved").await;
+    tty.send("/resume\r").await;
+    tty.until("Sessions · folder (1/2)").await;
+    tty.until("Recent activity").await;
+    tty.until("Rev ").await;
+    tty.until("\x1b[?2026l").await;
+    // The terminal diff skips unchanged letters in Recent/Newest.
+    tty.send("\x13").await;
+    tty.until("created").await;
+    tty.send("\x13").await;
+    tty.until("activity").await;
+    tty.send("\x0e").await;
+    tty.until("Sessions · folder · named (1/1)").await;
+    tty.until("active branch").await;
+    tty.until("\x1b[?2026l").await;
+    tty.send("\x0e").await;
+    tty.until("Sessions · folder (").await;
+    tty.until("/2)").await;
+    tty.send("original.db").await;
+    tty.until("Sessions · folder (1/1)").await;
+    tty.until("\x1b[?2026l").await;
+    tty.send("\r").await;
+    let frame = tty.take_until("\x1b[?2026l").await;
+    assert!(!String::from_utf8_lossy(&frame).contains("writer lease"));
+    tty.send("/resume\r").await;
+    tty.until("Sessions · folder (1/2)").await;
+    tty.send("backup.db").await;
+    tty.until("Sessions · folder (1/1)").await;
+    tty.until("\x1b[?2026l").await;
+    tty.send("\r").await;
+    tty.until("backup-only reply").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
+async fn resume_search_reaches_a_session_older_than_the_fifty_newest() {
+    use ion_session::{FakeClock, InstantMs};
+
+    let cli = Cli::new();
+    save(&cli, vec![route("test", "127.0.0.1:1")]);
+    let dir = cli.home().join("sessions");
+    fs::create_dir_all(&dir).unwrap();
+    // A fixed epoch wall clock keeps this session behind every newer fixture.
+    let old = seeded(
+        cli.path(),
+        &dir,
+        "older",
+        "older-fifty marker alpha",
+        "old session settled reply",
+        FakeClock::new(InstantMs(0), WallMs(1)),
+    )
+    .await;
+    for i in 0..50 {
+        seeded(
+            cli.path(),
+            &dir,
+            &format!("newer-{i:02}"),
+            &format!("newer fixture {i}"),
+            "newer settled reply",
+            SystemClock::default(),
+        )
+        .await;
+    }
+    let hdr = SqliteHistory::open(&old).unwrap().header().unwrap();
+    let id = &hdr.session.0;
+    let short = &id[id.char_indices().rev().nth(7).map_or(0, |(i, _)| i)..];
+
+    let mut tty = Pty::open(&mut cli.cmd(["-r"]));
+    tty.ready().await;
+    tty.send("ALPHA older.db \"older-fifty marker\"").await;
+    // A lone match proves the older session was searched, not merely left off the newest page.
+    let frame =
+        String::from_utf8_lossy(&tty.take_until("older-fifty marker alpha").await).to_string();
+    assert!(frame.contains("1/1)"), "{frame}");
+    assert!(frame.contains(short), "{frame}");
+    tty.send("\r").await;
+    let history =
+        String::from_utf8_lossy(&tty.take_until("old session settled reply").await).to_string();
+    assert!(history.contains("older-fifty marker alpha"), "{history}");
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
+async fn fork_checks_the_prefix_workspace_before_publication() {
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("test", "127.0.0.1:1")]);
+    let old = cli.path().join("old");
+    fs::create_dir(&old).unwrap();
+    let src = seeded(
+        &old,
+        cli.path(),
+        "source",
+        "first",
+        "reply",
+        SystemClock::default(),
+    )
+    .await;
+    fs::remove_dir(old).unwrap();
+    let mut tty = Pty::open(&mut cli.cmd(["--cwd", ".", "--session", "source.db"]));
+    tty.reply_cursor().await;
+    tty.until("reply").await;
+    tty.send("/fork\r").await;
+    tty.until("Fork session").await;
+    tty.until("\x1b[?2026l").await;
+    tty.send("\r\x1b[27u").await;
+    tty.until("Saved workspace").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+    assert_eq!(fs::read_dir(home.sessions()).unwrap().count(), 0);
+    assert!(SqliteHistory::open(src).unwrap().rev().unwrap().0 > 0);
+}
+
+#[tokio::test]
+async fn fork_clone_and_tree_switch_branches() {
+    fn conversation(req: &Value) -> Vec<(&str, &str)> {
+        req["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] != "system")
+            .map(|m| (m["role"].as_str().unwrap(), m["content"].as_str().unwrap()))
+            .collect()
+    }
+
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("fork", sock.local_addr().unwrap())]);
+    let db = home.sessions().join("fork-src.db");
+    let mut tty = Pty::open(&mut cli.cmd(["--session", db.to_str().unwrap()]));
+    tty.ready().await;
+    for (prompt, answer) in [("one", "first-answer"), ("two", "second-answer")] {
+        tty.send(&format!("{prompt}\r")).await;
+        let (mut conn, _) = request(&sock).await;
+        say(&mut conn, answer).await;
+        tty.until_idle(answer).await;
+    }
+    tty.send("/fork\r").await;
+    tty.until_visible("Fork session (1/2)").await;
+    let db_count = |dir: &std::path::Path| {
+        fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "db"))
+            .count()
+    };
+    let before = db_count(&home.sessions());
+    tty.send("\r").await;
+    // The forked session replays its prefix history on install; that
+    // replay is the observable switch-complete sync point.
+    tty.until("first-answer").await;
+    assert_eq!(db_count(&home.sessions()), before + 1);
+    // Branch with a distinct prompt at the same settled prefix. Both choices
+    // must remain searchable in /tree even when the newer one has a clone.
+    tty.send("\x7f\x7fangent\r").await;
+    let (mut conn, req) = request(&sock).await;
+    assert_eq!(
+        conversation(&req),
+        [
+            ("user", "one"),
+            ("assistant", "first-answer"),
+            ("user", "tangent")
+        ]
+    );
+    say(&mut conn, "forked-answer").await;
+    tty.until_idle("forked-answer").await;
+
+    let before_clone = db_count(&home.sessions());
+    tty.send("/clone\r").await;
+    tty.until_visible("Cloned session").await;
+    assert_eq!(db_count(&home.sessions()), before_clone + 1);
+    tty.send("three\r").await;
+    let (mut conn, req) = request(&sock).await;
+    let branch = [
+        ("user", "one"),
+        ("assistant", "first-answer"),
+        ("user", "tangent"),
+        ("assistant", "forked-answer"),
+        ("user", "three"),
+    ];
+    assert_eq!(conversation(&req), branch);
+    say(&mut conn, "clone-answer").await;
+    tty.until_idle("clone-answer").await;
+
+    // Tree back to the point before "two": no journal ends there, so a new
+    // fork is created from the shared prefix and the prompt is the draft.
+    tty.send("/tree\r").await;
+    tty.until_visible("Session tree").await;
+    // The unfiltered tree already contains these labels. Wait for the
+    // filtered selection to be painted before accepting it.
+    tty.send("TWO").await;
+    tty.until_frame("TWO", |s| s.contains("TWO") && s.contains("· two"))
+        .await;
+    let before_tree = db_count(&home.sessions());
+    tty.send("\r").await;
+    tty.until("Navigated session tree").await;
+    assert_eq!(db_count(&home.sessions()), before_tree + 1);
+    tty.send("\r").await;
+    let (mut conn, req) = request(&sock).await;
+    assert_eq!(
+        conversation(&req),
+        [
+            ("user", "one"),
+            ("assistant", "first-answer"),
+            ("user", "two")
+        ]
+    );
+    say(&mut conn, "tree-answer").await;
+    tty.until_idle("tree-answer").await;
+
+    // The most recently active other tip is the clone, one turn past the fork.
+    tty.send("/tree\r").await;
+    tty.until_visible("Session tree").await;
+    tty.send("BRANCH TIP").await;
+    tty.until_frame("BRANCH TIP", |s| {
+        s.contains("BRANCH TIP") && s.contains("(branch tip)")
+    })
+    .await;
+    let before_tip = db_count(&home.sessions());
+    tty.send("\r").await;
+    tty.until("Navigated to the branch tip").await;
+    assert_eq!(db_count(&home.sessions()), before_tip);
+    tty.send("four\r").await;
+    let (mut conn, req) = request(&sock).await;
+    let mut tip = branch.to_vec();
+    tip.extend([("assistant", "clone-answer"), ("user", "four")]);
+    assert_eq!(conversation(&req), tip);
+    say(&mut conn, "tip-answer").await;
+    tty.until_idle("tip-answer").await;
+
+    tty.send("/quit\r").await;
+    tty.done().await;
+
+    let forks: Vec<_> = fs::read_dir(home.sessions())
+        .unwrap()
+        .filter_map(|entry| {
+            let path = entry.unwrap().path();
+            (path.extension().is_some_and(|ext| ext == "db")
+                && path.file_name().is_some_and(|name| {
+                    let name = name.to_string_lossy();
+                    name.starts_with("fork-") && name.as_ref() != "fork-src.db"
+                }))
+            .then_some(path)
+        })
+        .collect();
+    // Source + fork + clone + tree-back fork; tip navigation reused one.
+    assert_eq!(forks.len(), 3, "{forks:?}");
+}

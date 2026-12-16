@@ -4,15 +4,17 @@ use unicode_segmentation::UnicodeSegmentation;
 
 mod modes;
 mod output;
-pub(crate) use modes::Modes;
-pub(crate) use output::{CLIPBOARD_LIMIT, RowStatus};
+mod presentation;
+pub use modes::Modes;
+pub use output::{CLIPBOARD_LIMIT, RowStatus};
 pub use output::{ShadowDiff, WriteStatus};
+pub use presentation::Presentation;
 
-pub(crate) fn terminal_size(w: u16, h: u16) -> (u16, u16) {
+pub fn terminal_size(w: u16, h: u16) -> (u16, u16) {
     if w == 0 || h == 0 { (80, 24) } else { (w, h) }
 }
 
-pub(crate) fn geometry(w: u16, h: u16) -> (u16, u16) {
+pub fn geometry(w: u16, h: u16) -> (u16, u16) {
     let (w, h) = terminal_size(w, h);
     (w.min(512), h.min(256))
 }
@@ -109,7 +111,7 @@ impl Default for Cell {
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct Continuation {
+pub struct Continuation {
     pub indent: u16,
     pub gap: Option<usize>,
 }
@@ -121,8 +123,8 @@ pub struct Frame {
     cells: Vec<Cell>,
     extra: std::collections::HashMap<usize, String>,
     cursor: Option<(u16, u16)>,
-    pub(crate) picker: Option<u64>,
-    pub(crate) continuations: Vec<Continuation>,
+    focus: Option<u64>,
+    continuations: Vec<Continuation>,
 }
 
 impl Frame {
@@ -134,7 +136,7 @@ impl Frame {
             cells: vec![Cell::default(); usize::from(w) * usize::from(h)],
             extra: Default::default(),
             cursor: None,
-            picker: None,
+            focus: None,
             continuations: vec![Continuation::default(); usize::from(h)],
         }
     }
@@ -143,11 +145,20 @@ impl Frame {
         (self.w, self.h)
     }
 
+    pub fn continuation(&self, row: usize) -> Continuation {
+        self.continuations[row]
+    }
+
+    pub fn set_continuation(&mut self, row: u16, mut continuation: Continuation, margin: u16) {
+        continuation.indent += margin;
+        self.continuations[usize::from(row)] = continuation;
+    }
+
     pub fn cells(&self) -> &[Cell] {
         &self.cells
     }
 
-    pub(crate) fn same_rows(&self, other: &Self, rows: std::ops::Range<u16>) -> bool {
+    pub fn same_rows(&self, other: &Self, rows: std::ops::Range<u16>) -> bool {
         let w = usize::from(self.w);
         let r = usize::from(rows.start) * w..usize::from(rows.end) * w;
         let lines = usize::from(rows.start)..usize::from(rows.end);
@@ -162,13 +173,13 @@ impl Frame {
                 .all(|i| self.extra.get(i) == other.extra.get(i))
     }
 
-    pub(crate) fn reverse(&mut self, range: std::ops::Range<usize>) {
+    pub fn reverse(&mut self, range: std::ops::Range<usize>) {
         for cell in &mut self.cells[range] {
             cell.style.reverse = true;
         }
     }
 
-    pub(crate) fn push_cell(&self, i: usize, text: &mut String) {
+    pub fn push_cell(&self, i: usize, text: &mut String) {
         if let Some(g) = self.extra.get(&i) {
             text.push_str(g);
         } else if self.cells[i].width != 0 {
@@ -194,7 +205,7 @@ impl Frame {
             .resize(usize::from(self.w) * usize::from(self.h), Cell::default());
         self.extra.clear();
         self.cursor = None;
-        self.picker = None;
+        self.focus = None;
     }
 
     pub fn clear(&mut self) {
@@ -202,14 +213,14 @@ impl Frame {
         self.cells.fill(Cell::default());
         self.extra.clear();
         self.cursor = None;
-        self.picker = None;
+        self.focus = None;
     }
 
     pub fn put_str(&mut self, x: u16, y: u16, s: &str, style: Style) {
         self.put_str_width(x, y, s, style, self.w.saturating_sub(x));
     }
 
-    pub(crate) fn put_str_width(&mut self, x: u16, y: u16, s: &str, style: Style, width: u16) {
+    pub fn put_str_width(&mut self, x: u16, y: u16, s: &str, style: Style, width: u16) {
         self.put_spans(x, y, &[Span::new(s, style)], width);
     }
 
@@ -217,7 +228,7 @@ impl Frame {
         self.paint_spans(x, y, spans, width, false);
     }
 
-    pub(crate) fn put_row(&mut self, pad: u16, y: u16, spans: &[Span], marked: bool) {
+    pub fn put_row(&mut self, pad: u16, y: u16, spans: &[Span], marked: bool) {
         self.paint_spans(pad, y, spans, self.w - 2 * pad, marked);
     }
 

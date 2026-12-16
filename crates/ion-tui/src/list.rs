@@ -3,16 +3,16 @@ use std::ops::Range;
 use crate::{
     Frame, Style,
     display::{clip, clip_left, width},
-    view::style::{BOLD, BRAND, DIM, SELECT},
+    style::{BOLD, BRAND, DIM, SELECT},
 };
 
 #[derive(Default)]
-pub(crate) struct Window {
+pub struct Window {
     top: usize,
 }
 
 impl Window {
-    pub(crate) fn reveal(&mut self, index: usize, len: usize, visible: usize) -> Range<usize> {
+    pub fn reveal(&mut self, index: usize, len: usize, visible: usize) -> Range<usize> {
         if visible != 0 {
             let index = index.min(len.saturating_sub(1));
             self.top = self
@@ -25,13 +25,13 @@ impl Window {
         self.range(len, visible)
     }
 
-    pub(crate) fn range(&self, len: usize, visible: usize) -> Range<usize> {
+    pub fn range(&self, len: usize, visible: usize) -> Range<usize> {
         let top = self.top.min(len);
         top..top + visible.min(len - top)
     }
 }
 
-pub(crate) struct ListRow<'a> {
+pub struct ListRow<'a> {
     pub label: &'a str,
     pub detail: Option<&'a str>,
     pub selected: bool,
@@ -40,18 +40,18 @@ pub(crate) struct ListRow<'a> {
     pub elide_left: bool,
 }
 
-pub(crate) struct SettingsRow<'a> {
+pub struct SettingsRow<'a> {
     pub label: &'a str,
     pub value: SettingValue,
     pub selected: bool,
 }
 
-pub(crate) enum SettingValue {
+pub enum SettingValue {
     Toggle { on: bool, locked: bool },
     Submenu,
 }
 
-pub(crate) fn paint_settings(
+pub fn paint_settings(
     frame: &mut Frame,
     area: Range<u16>,
     x: u16,
@@ -111,7 +111,7 @@ pub(crate) fn paint_settings(
     }
 }
 
-pub(crate) fn paint_list(
+pub fn paint_list(
     frame: &mut Frame,
     area: Range<u16>,
     x: u16,

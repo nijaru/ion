@@ -1,0 +1,47 @@
+[package]
+name = "ion-harness"
+description = "Coding tools, MCP integration, and subagents for Ion"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+monty = { workspace = true, optional = true }
+monty-types = { workspace = true, optional = true }
+futures-util.workspace = true
+bstr = { version = "1.14", default-features = false, features = ["std"] }
+gix-ignore = { version = "0.25.0", default-features = false }
+ion-agent.workspace = true
+ion-session.workspace = true
+ion-ai.workspace = true
+reqwest.workspace = true
+serde = { workspace = true, features = ["rc"] }
+serde-saphyr.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time", "process", "io-util", "fs", "macros", "net"] }
+url.workspace = true
+similar = "2.7.0"
+tempfile.workspace = true
+memchr.workspace = true
+base64.workspace = true
+regex = "1.13.2"
+unicode-normalization = "0.1.26"
+uuid = { workspace = true, features = ["v4"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+nix = { version = "0.31.3", default-features = false, features = ["fs", "signal", "process", "event"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "test-util"] }
+
+[features]
+code-mode = ["dep:monty", "dep:monty-types"]
