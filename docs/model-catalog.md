@@ -6,9 +6,12 @@ doesn't establish that an account has access to the model.
 
 For custom Chat Completions and Responses routes, the picker also requests
 `GET /models` under the configured API base (`/v1/models` at the server root).
-Ion keeps the last successful list in memory if a refresh fails. Selecting a
-discovered model saves its route for reuse. Explicit context limits take
-precedence over reported runtime limits.
+Ion caches model IDs and runtime context limits under `$ION_HOME/model-cache/`.
+The picker can show the last successful list after a restart, even if the
+endpoint is offline. An empty list clears previous results; a failed refresh
+doesn't. Delete this directory to clear the cache. Selecting a discovered
+model saves its route separately. Explicit context limits take precedence
+over reported runtime limits.
 
 If one provider uses both protocols at the same base, the list alone can't tell
 Ion which protocol a new model supports. Bind that model explicitly with `ion use`.

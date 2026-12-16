@@ -14,6 +14,8 @@ use reqwest::{
 };
 use serde_json::Value;
 
+mod disk;
+
 const BODY_LIMIT: usize = 256 * 1024;
 const MODEL_LIMIT: usize = 200;
 
@@ -38,12 +40,25 @@ impl Snapshot {
 
 #[derive(Default)]
 pub(super) struct Cache {
+    restored: bool,
     routes: Vec<Route>,
     generation: u64,
     snapshots: Snapshots,
 }
 
 impl Cache {
+    pub(super) fn restore(&mut self, home: &IonHome, cfg: &Config) {
+        if self.restored {
+            return;
+        }
+        self.restored = true;
+        for (key, (seed, ep)) in endpoints(home, cfg.routes().cloned().collect()) {
+            if let Some(rows) = disk::load(home, &seed, &ep) {
+                self.snapshots.entry(key).or_insert(Snapshot { seed, rows });
+            }
+        }
+    }
+
     fn begin(&mut self, cfg: &Config) -> (u64, Vec<Route>) {
         self.snapshots.retain(|_, snapshot| snapshot.backed_by(cfg));
         self.routes = cfg.routes().cloned().collect();
@@ -51,8 +66,12 @@ impl Cache {
         (self.generation, self.routes.clone())
     }
 
-    fn replace(&mut self, generation: u64, cfg: &Config, found: Snapshots) {
+    fn replace(&mut self, home: &IonHome, generation: u64, cfg: &Config, found: Snapshots) {
         if generation == self.generation && cfg.routes().eq(&self.routes) {
+            for snapshot in found.values() {
+                // A read-only home must not disable discovery.
+                let _ = disk::save(home, snapshot);
+            }
             self.snapshots.extend(found);
         }
     }
@@ -123,7 +142,7 @@ pub(super) async fn refresh(
     if let Some(provider) = provider {
         routes.retain(|r| r.provider.eq_ignore_ascii_case(provider));
     }
-    let home = home.clone();
+    let source = home.clone();
     let client = Client::builder()
         .timeout(Duration::from_secs(2))
         .redirect(Policy::none())
@@ -131,7 +150,7 @@ pub(super) async fn refresh(
         .no_proxy()
         .build()
         .map_err(|_| "Could not initialize model discovery".to_owned())?;
-    let endpoints = tokio::task::spawn_blocking(move || endpoints(&home, routes))
+    let endpoints = tokio::task::spawn_blocking(move || endpoints(&source, routes))
         .await
         .map_err(|err| err.to_string())?;
     let mut probes = stream::iter(endpoints.into_iter().map(|(key, (seed, ep))| {
@@ -152,7 +171,7 @@ pub(super) async fn refresh(
         }
     }
     let cfg = load().await?;
-    lock()?.replace(generation, &cfg, found);
+    lock()?.replace(home, generation, &cfg, found);
     if failed.is_empty() {
         return Ok(());
     }
@@ -277,15 +296,19 @@ async fn probe(client: &Client, ep: Endpoint, url: Url, route: &Route) -> Option
     Some(
         models
             .into_iter()
-            .map(|(id, window)| Route {
-                model: id.into(),
-                context_window: window,
-                pricing: None,
-                default_effort: None,
-                ..route.clone()
-            })
+            .map(|(id, window)| discovered(route, id.into(), window))
             .collect(),
     )
+}
+
+fn discovered(seed: &Route, model: String, context_window: Option<u64>) -> Route {
+    Route {
+        model,
+        context_window,
+        pricing: None,
+        default_effort: None,
+        ..seed.clone()
+    }
 }
 
 #[cfg(test)]
@@ -318,9 +341,12 @@ fn refresh_replaces_only_its_endpoint_and_rejects_retired_sources() {
         routes: vec![a.clone(), b.clone()],
         ..Config::default()
     };
+    let dir = tempfile::tempdir().unwrap();
+    let home = IonHome::new(dir.path().into());
     let mut cache = Cache::default();
     let (g, _) = cache.begin(&cfg);
     cache.replace(
+        &home,
         g,
         &cfg,
         [
@@ -328,16 +354,16 @@ fn refresh_replaces_only_its_endpoint_and_rejects_retired_sources() {
                 &a,
                 vec![
                     route("old", 8000),
-                    route("shared", 8000),
                     route("seed-b", 8000),
+                    route("shared", 8000),
                 ],
             ),
             found(
                 &b,
                 vec![
                     route("other", 8001),
-                    route("shared", 8001),
                     route("seed-b", 8001),
+                    route("shared", 8001),
                 ],
             ),
         ]
@@ -365,7 +391,7 @@ fn refresh_replaces_only_its_endpoint_and_rejects_retired_sources() {
     assert!(visible(&cfg).contains(&("shared".into(), a.endpoint.clone())));
     cfg.routes.pop();
     let (g, _) = cache.begin(&cfg);
-    cache.replace(g, &cfg, [found(&a, vec![])].into());
+    cache.replace(&home, g, &cfg, [found(&a, vec![])].into());
     assert_eq!(
         cache
             .routes(&cfg)
@@ -373,10 +399,21 @@ fn refresh_replaces_only_its_endpoint_and_rejects_retired_sources() {
             .collect::<Vec<_>>(),
         ["other", "seed-b", "shared"]
     );
+    let mut restarted = Cache::default();
+    restarted.restore(&home, &cfg);
+    assert_eq!(restarted.routes(&cfg).count(), 3);
     let (g, _) = cache.begin(&cfg);
     cfg.routes[1] = route("seed-b", 8002);
-    cache.replace(g, &cfg, [found(&b, vec![route("late", 8001)])].into());
+    cache.replace(
+        &home,
+        g,
+        &cfg,
+        [found(&b, vec![route("late", 8001)])].into(),
+    );
     assert_eq!(cache.routes(&cfg).count(), 0);
+    let mut restarted = Cache::default();
+    restarted.restore(&home, &cfg);
+    assert_eq!(restarted.routes(&cfg).count(), 0);
 }
 
 #[cfg(test)]

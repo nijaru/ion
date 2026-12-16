@@ -735,7 +735,11 @@ async fn check_failed_refresh(wire: WireFormat, status: &str, failure: Value) {
     );
     tty.ready().await;
     for (status, body, cached) in [
-        ("200 OK", json!({"data":[{"id":"cached"}]}), false),
+        (
+            "200 OK",
+            json!({"data":[{"id":"cached","meta":{"n_ctx":65536},"extra":"private-fixture"}]}),
+            false,
+        ),
         (status, failure, true),
     ] {
         tty.send("\x0c").await;
@@ -759,6 +763,24 @@ async fn check_failed_refresh(wire: WireFormat, status: &str, failure: Value) {
             tty.until_model_row("cached", "local").await;
             tty.send("\x1b[27u").await;
             tty.until("\x1b[?2026l").await;
+            if wire == WireFormat::Responses {
+                tty.send("/quit\r").await;
+                tty.done().await;
+                let file = fs::read_dir(cli.home().join("model-cache"))
+                    .unwrap()
+                    .next()
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    fs::read_to_string(file.path()).unwrap(),
+                    r#"[["cached",65536]]"#
+                );
+                tty = Pty::open(
+                    cli.cmd(["--no-session"])
+                        .env("ION_TEST_LIST_KEY", "fixture-key"),
+                );
+                tty.ready().await;
+            }
         }
     }
     tty.until_clean("Could not refresh local", Some("fixture-key"))
@@ -767,6 +789,7 @@ async fn check_failed_refresh(wire: WireFormat, status: &str, failure: Value) {
     tty.send("\r").await;
     tty.until("Model: local/cached").await;
     base.model = "cached".into();
+    base.context_window = Some(65_536);
     assert_eq!(home.load().unwrap().route("local", "cached"), Some(&base));
     assert_ne!(active(&home).model, "cached");
     tty.send("/quit\r").await;

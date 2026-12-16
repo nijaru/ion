@@ -18,10 +18,11 @@ impl Host<'_> {
         let mut cached = Vec::new();
         let mut conflicts = Vec::new();
         {
-            let cache = self
+            let mut cache = self
                 .discovered
                 .lock()
                 .map_err(|_| "Model cache unavailable")?;
+            cache.restore(&s.home, cfg);
             for ((provider, model), route) in cache.candidates(cfg) {
                 match route {
                     Some(route) => {
