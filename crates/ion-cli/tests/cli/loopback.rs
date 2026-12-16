@@ -25,10 +25,14 @@ pub(super) async fn request(sock: &TcpListener, events: &[Value]) -> Value {
 }
 
 pub(super) async fn read_request(conn: &mut tokio::net::TcpStream) -> Value {
+    read_post(conn, "/v1/chat/completions").await
+}
+
+async fn read_post(conn: &mut tokio::net::TcpStream, path: &str) -> Value {
     let mut rx = BufReader::new(conn);
     let mut line = String::new();
     rx.read_line(&mut line).await.unwrap();
-    assert_eq!(line, "POST /v1/chat/completions HTTP/1.1\r\n");
+    assert_eq!(line, format!("POST {path} HTTP/1.1\r\n"));
     let mut n = None;
     loop {
         line.clear();

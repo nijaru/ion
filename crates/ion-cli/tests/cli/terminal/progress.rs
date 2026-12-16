@@ -117,6 +117,160 @@ async fn copy_replays_the_committed_answer_after_stopping_a_tool_batch() {
 }
 
 #[tokio::test]
+async fn interrupted_repair_reopens_on_responses_with_paired_results() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let addr = sock.local_addr().unwrap();
+    save(
+        &cli,
+        vec![
+            route("chat", addr),
+            Route {
+                wire: WireFormat::Responses,
+                ..route("next", addr)
+            },
+        ],
+    );
+    let script = cli.path().join("greet.sh");
+    fs::write(&script, "echo hello\n").unwrap();
+    let mut tty = Pty::open(&mut cli.cmd(["--session", "repair.db"]));
+    tty.ready().await;
+    tty.send("Make greet.sh greet its argument\r").await;
+    let (mut conn, _) = request(&sock).await;
+    bash_batch(
+        &mut conn,
+        &["test \"$(sh greet.sh Ada)\" = 'hello Ada' || { echo missing-name; exit 1; }"],
+    )
+    .await;
+    for (name, args, expected) in [
+        ("read", json!({"path":"greet.sh"}), "missing-name"),
+        (
+            "edit",
+            json!({"path":"greet.sh","edits":[{"old_text":"echo hello","new_text":"echo hello \"$1\""}]}),
+            "echo hello",
+        ),
+    ] {
+        let (mut conn, req) = request(&sock).await;
+        let last = req["messages"].as_array().unwrap().last().unwrap();
+        assert!(
+            last["content"].as_str().unwrap().contains(expected),
+            "{last}"
+        );
+        respond(&mut conn, &[
+            json!({"id":"chat-private","choices":[{"index":0,"delta":{
+                "reasoning_content":"private-plan",
+                "tool_calls":[{"index":0,"id":name,"function":{"name":name,"arguments":args.to_string()}}]
+            }}]}),
+            json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
+        ]).await;
+    }
+    let (mut conn, _) = request(&sock).await;
+    bash_batch(
+        &mut conn,
+        &[
+            "sh greet.sh Ada >> checks; printf '%s%s\\n' VERIFY_ RUNNING; exec sleep 20",
+            "echo skipped-effect >> checks",
+        ],
+    )
+    .await;
+    tty.until_visible("VERIFY_RUNNING").await;
+    tty.send("\x1b[27u").await;
+    tty.until_visible("Turn stopped").await;
+    let history = SqliteHistory::open(cli.path().join("repair.db")).unwrap();
+    settled(&history).await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+
+    let mut tty = Pty::open(&mut cli.cmd(["--session", "repair.db", "--model", "local/next"]));
+    tty.reply_cursor().await;
+    tty.until_visible("skipped").await;
+    tty.send("Also default to world\r").await;
+    let next_request = async || {
+        let (mut conn, _) = timeout(WAIT, sock.accept()).await.unwrap().unwrap();
+        let req = read_post(&mut conn, "/v1/responses").await;
+        (conn, req)
+    };
+    let (mut conn, req) = next_request().await;
+    let input = req["input"].as_array().unwrap();
+    assert!(
+        input
+            .last()
+            .unwrap()
+            .to_string()
+            .contains("Also default to world")
+    );
+    assert!(req.get("previous_response_id").is_none());
+    for private in ["chat-private", "private-plan"] {
+        assert!(!req.to_string().contains(private));
+    }
+    let calls: Vec<_> = input
+        .iter()
+        .filter(|v| v["type"] == "function_call")
+        .collect();
+    let results: Vec<_> = input
+        .iter()
+        .filter(|v| v["type"] == "function_call_output")
+        .collect();
+    assert_eq!(calls.len(), 5);
+    assert_eq!(results.len(), 5);
+    let mut ids = std::collections::HashSet::new();
+    for (call, result) in calls.iter().zip(&results) {
+        assert!(ids.insert(call["call_id"].as_str().unwrap()));
+        assert_eq!(call["call_id"], result["call_id"]);
+    }
+    assert!(
+        results[3]["output"]
+            .to_string()
+            .contains("Command cancelled")
+    );
+    assert!(results[4]["output"].to_string().contains("skipped"));
+    let args =
+        json!({"path":"greet.sh","edits":[{"old_text":"\"$1\"","new_text":"\"${1:-world}\""}]});
+    let completed = |item: Value| json!({"type":"response.completed","response":{"output":[item]}});
+    respond(
+        &mut conn,
+        &[completed(json!({
+            "type":"function_call","call_id":"fallback","name":"edit","arguments":args.to_string()
+        }))],
+    )
+    .await;
+    let (mut conn, next) = next_request().await;
+    let last = next["input"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["type"], "function_call_output");
+    assert_eq!(last["call_id"], "fallback");
+    respond(&mut conn, &[completed(json!({
+        "type":"message","role":"assistant","content":[{"type":"output_text","text":"Fallback added"}]
+    }))]).await;
+    tty.until("Fallback added").await;
+    settled(&history).await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+    let statuses: Vec<_> = history
+        .page(Seq(0), 64)
+        .unwrap()
+        .into_iter()
+        .filter_map(|r| match r.entry {
+            Entry::ToolResult { status, .. } => Some(status),
+            _ => None,
+        })
+        .collect();
+    use ToolStatus::{Error, Ok, Skipped};
+    assert_eq!(statuses, [Error, Ok, Ok, Error, Skipped, Ok]);
+    assert_eq!(fs::read(cli.path().join("checks")).unwrap(), b"hello Ada\n");
+    for (args, expected) in [(vec!["Grace"], "hello Grace\n"), (vec![], "hello world\n")] {
+        let out = std::process::Command::new("sh")
+            .env_clear()
+            .current_dir(cli.path())
+            .arg(&script)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        assert_eq!(out.stdout, expected.as_bytes());
+    }
+}
+
+#[tokio::test]
 async fn history_finds_and_copies_the_middle_of_a_saved_log_without_rerunning_it() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();
