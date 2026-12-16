@@ -11,7 +11,9 @@ Start with what the user needs to finish. Trace the entry point through the [own
 
 Compare the same task in current upstream [Pi](https://github.com/earendil-works/pi) (`packages/{coding-agent,tui,ai}`), [fx](https://github.com/vercel-labs/fx) (`src`) and [Codex](https://github.com/openai/codex) (`codex-rs`). Check `git ls-remote https://github.com/<owner>/<repo>.git HEAD` and read the matching source and nearby tests. Past revisions are evidence, not compatibility targets.
 
-Compare who owns state, when effects happen and how the workflow recovers from refusal or cancellation. Prefer a better stock experience over matching APIs. A difference alone isn't a defect. For recurring failures, consider replacing the shared mechanism rather than patching each caller. Preserve Ion’s guarantees even where the references differ.
+For a new workflow or recurring failures, design the whole interaction before choosing a patch boundary. Trace one difficult case through the references: who owns each decision, when effects happen, and what survives refusal or cancellation? Look for machinery they avoid and identify any guarantee they give up. A difference alone isn't a defect.
+
+Sketch what you'd build today without Ion's internal APIs. Compare that design with the current path. Keep working mechanisms that fit; replace the subsystem outright when its assumptions cause recurring failures. Migrate callers and remove the superseded path together. Preserve behavioral regressions and recovery guarantees, not tests of obsolete internals. Preserve Ion’s guarantees even where the references differ.
 
 Derive display and declarations from the state that authorizes the operation. Bound external input at entry. Don't hold a synchronous lock or SQLite transaction across host I/O.
 
