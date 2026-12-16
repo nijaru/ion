@@ -437,7 +437,45 @@ fn replays_assistant_reasoning_and_ignores_empty_deltas() {
 }
 
 #[test]
-fn limits_call_id_bytes_and_repeated_id_copies_per_frame() {
+fn parallel_calls_can_resume_in_reverse_order_across_frames() {
+    let mut dec = ChatDecoder::new();
+    for calls in [
+        json!([{"index":0,"id":"a","function":{"name":"read","arguments":"{"}},
+               {"index":1,"id":"b","function":{"name":"read","arguments":"{"}}]),
+        json!([{"index":1,"function":{"arguments":"\"path\":\"b\"}"}},
+               {"index":0,"function":{"arguments":"\"path\":\"a\"}"}}]),
+    ] {
+        dec.feed(&chunk(json!({"tool_calls":calls}))).unwrap();
+    }
+    dec.feed(&stop("tool_calls")).unwrap();
+    let resp = dec.finish().unwrap();
+    assert_eq!(resp.parts.len(), 2);
+    for (part, expected) in resp.parts.iter().zip(["a", "b"]) {
+        assert!(
+            matches!(part, ContentPart::ToolCall { id, args, .. } if id == expected && args["path"] == expected)
+        );
+    }
+}
+
+#[test]
+fn rejects_ambiguous_or_malformed_tool_deltas() {
+    for calls in [
+        json!([{"index":0,"id":"a","function":{"name":"read","arguments":"{"}},
+               {"index":0,"function":{"arguments":"}"}}]),
+        json!([{"index":0,"type":false}]),
+        json!([{"index":0,"function":[]}]),
+        json!([{"index":0,"function":{"arguments":{}}}]),
+        json!([{"index":0,"function":{"name":1}}]),
+    ] {
+        let mut dec = ChatDecoder::new();
+        let err = dec.feed(&chunk(json!({"tool_calls":calls}))).unwrap_err();
+        assert!(matches!(err, WireError::Protocol(_)));
+        assert_eq!(dec.finish().unwrap_err(), err);
+    }
+}
+
+#[test]
+fn limits_call_id_bytes_and_ignores_repeated_metadata() {
     let start = |id: &str| {
         fixture::event(json!({
             "choices":[{"delta":{"tool_calls":[{"index":0,"id":id,"function":{"name":"f"}}]}}]
@@ -453,10 +491,18 @@ fn limits_call_id_bytes_and_repeated_id_copies_per_frame() {
     assert!(matches!(dec.frame(&start(&id)).unwrap(), Frame::Ignored));
     let empty = chunk(json!({"tool_calls":[{"index":0,"function":{"arguments":""}}]}));
     assert!(matches!(dec.frame(&empty).unwrap(), Frame::Ignored));
-    let calls =
-        vec![json!({"index":0,"function":{"arguments":" "}}); budget::MAX_BYTES / id.len() + 1];
-    let ev = fixture::event(json!({"choices":[{"delta":{"tool_calls":calls}}]}));
-    assert!(ev.data.len() < budget::MAX_BYTES);
-    let err = dec.feed(&ev).unwrap_err();
+}
+
+#[test]
+fn queued_deltas_include_event_storage_in_the_frame_budget() {
+    let mut events = Events::default();
+    events
+        .push(budget::MAX_BYTES - 4 * size_of::<StreamEvent>(), || {
+            StreamEvent::TextDelta(String::new())
+        })
+        .unwrap();
+    let err = events
+        .push(1, || panic!("over-budget delta allocated"))
+        .unwrap_err();
     assert!(matches!(err, WireError::Protocol(s) if s.contains("queued")));
 }

@@ -204,6 +204,43 @@ struct Call {
     raw: String,
 }
 
+struct CallDelta<'a> {
+    index: u64,
+    id: Option<&'a str>,
+    name: Option<&'a str>,
+    args: &'a str,
+}
+
+impl<'a> CallDelta<'a> {
+    fn parse(val: &'a Value) -> Result<Self, WireError> {
+        fn optional<'a>(val: &'a Value, key: &str) -> Result<Option<&'a str>, WireError> {
+            match &val[key] {
+                Value::Null => Ok(None),
+                Value::String(s) if s.is_empty() => Ok(None),
+                _ => field(val, key).map(Some),
+            }
+        }
+
+        if !val["type"].is_null() && val["type"] != "function" {
+            return Err(protocol("unsupported Chat Completions tool type"));
+        }
+        let function = &val["function"];
+        if !function.is_null() && !function.is_object() {
+            return Err(protocol("invalid Chat Completions function delta"));
+        }
+        let id = optional(val, "id")?;
+        if id.is_some_and(|id| id.len() > MAX_CALL_ID) {
+            return Err(protocol("Chat Completions call ID exceeds 256 bytes"));
+        }
+        Ok(Self {
+            index: index(val, "index")?,
+            id,
+            name: optional(function, "name")?,
+            args: optional(function, "arguments")?.unwrap_or_default(),
+        })
+    }
+}
+
 impl ChatDecoder {
     pub fn new() -> Self {
         Self::default()
@@ -374,8 +411,14 @@ impl ChatDecoder {
             let calls = calls
                 .as_array()
                 .ok_or_else(|| protocol("invalid Chat Completions tool_calls"))?;
+            // An index identifies one call per delta, reused across frames.
+            let mut seen = HashSet::new();
             for call in calls {
-                self.update(call, out)?;
+                let fragment = CallDelta::parse(call)?;
+                if calls.len() > 1 && !seen.insert(fragment.index) {
+                    return Err(protocol("duplicate Chat Completions tool index in delta"));
+                }
+                self.update(fragment, out)?;
             }
         }
         Ok(())
@@ -388,19 +431,18 @@ impl ChatDecoder {
         }
     }
 
-    fn update(&mut self, val: &Value, out: &mut Events) -> Result<(), WireError> {
-        let i = index(val, "index")?;
+    fn update(&mut self, fragment: CallDelta<'_>, out: &mut Events) -> Result<(), WireError> {
+        let CallDelta {
+            index,
+            id,
+            name,
+            args: raw,
+        } = fragment;
         self.budget
-            .add(usize::from(!self.calls.contains_key(&i)), 0)?;
-        let call = self.calls.entry(i).or_default();
+            .add(usize::from(!self.calls.contains_key(&index)), 0)?;
+        let call = self.calls.entry(index).or_default();
         let unbound = call.id.is_empty();
-        if let Some(id) = val.get("id").filter(|v| !v.is_null() && *v != "") {
-            let id = id
-                .as_str()
-                .ok_or_else(|| protocol("invalid Chat Completions call ID"))?;
-            if id.len() > MAX_CALL_ID {
-                return Err(protocol("Chat Completions call ID exceeds 256 bytes"));
-            }
+        if let Some(id) = id {
             if !unbound && call.id != id {
                 return Err(protocol("Chat Completions call ID changed"));
             }
@@ -409,31 +451,11 @@ impl ChatDecoder {
                 call.id = id.into();
             }
         }
-        if let Some(kind) = val["type"].as_str()
-            && kind != "function"
-        {
-            return Err(protocol("unsupported Chat Completions tool type"));
-        }
-        let f = &val["function"];
-        let name = f
-            .get("name")
-            .filter(|v| !v.is_null())
-            .map(|v| {
-                v.as_str()
-                    .ok_or_else(|| protocol("invalid Chat Completions function name"))
-            })
-            .transpose()?
-            .filter(|s| !s.is_empty() && *s != call.name);
+        let name = name.filter(|s| *s != call.name);
         if let Some(s) = name {
             self.budget.metadata(s.len())?;
             call.name.push_str(s);
         }
-        let raw = match f.get("arguments").filter(|v| !v.is_null()) {
-            Some(v) => v
-                .as_str()
-                .ok_or_else(|| protocol("invalid Chat Completions arguments delta"))?,
-            None => "",
-        };
         self.budget.add(0, raw.len())?;
         call.raw.push_str(raw);
         // A stream index is local to this response; observers need the provider ID.
