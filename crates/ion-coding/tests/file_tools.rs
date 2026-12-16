@@ -407,6 +407,8 @@ async fn edit_preserves_distinct_breaks_and_uses_the_local_line_ending() {
         ("a\rb\nc", "\nB", "a\r\n\nB\nc"),
         ("a\nx\r\nb", "B\nC", "a\nx\r\nB\r\nC"),
         ("a\r\nx\nb", "B\nC", "a\r\nx\nB\nC"),
+        ("a\nb\rc\r\nd", "B\nC", "a\nB\rC\rc\r\nd"),
+        ("a\r\nx\rb", "B\nC", "a\r\nx\rB\rC"),
     ] {
         fs::write(&path, before).unwrap();
         let args = json!({"path":"file","edits":[{"old_text":"b", "new_text":new}]});

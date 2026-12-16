@@ -28,15 +28,14 @@ pub(super) fn replace(
         if cancel.is_cancelled() {
             return Err(ToolError::Cancelled);
         }
-        let old = without_bom(&e.old_text, bom);
-        let new = without_bom(&e.new_text, bom);
+        let old = lf(without_bom(&e.old_text, bom));
         let idx = i + 1;
         if old.is_empty() {
             return Err(ToolError::InvalidArgs(format!(
                 "edit {idx} has empty old_text"
             )));
         }
-        let (at, fuzzy) = match doc.find(old) {
+        let (at, fuzzy) = match doc.find(&old) {
             Ok(Some(found)) => found,
             Ok(None) => {
                 return Err(ToolError::Failed(format!(
@@ -51,12 +50,15 @@ pub(super) fn replace(
         };
         let eol = local_ending(body, at.start);
         let matched = &body[at.clone()];
-        let new = if lf(old) == lf(new) {
+        let new = lf(without_bom(&e.new_text, bom));
+        let new = if old == new {
             matched.to_owned()
         } else if fuzzy || matched.split(eol).any(|s| s.contains(['\r', '\n'])) {
-            preserve(matched, old, new, eol)
+            preserve(matched, &old, &new, eol)
+        } else if eol == "\n" {
+            new.into_owned()
         } else {
-            lf(new).replace('\n', eol)
+            new.replace('\n', eol)
         };
         replacements.push((at, new, idx));
     }
@@ -90,16 +92,16 @@ fn append(out: &mut String, part: &str) {
     out.push_str(part);
 }
 
-fn local_ending(src: &str, at: usize) -> &'static str {
-    let lf = src[at..]
-        .find('\n')
-        .map(|i| at + i)
-        .or_else(|| src[..at].rfind('\n'));
-    match lf {
-        Some(i) if src[..i].ends_with('\r') => "\r\n",
-        None if src.contains('\r') => "\r",
-        _ => "\n",
-    }
+fn local_ending(src: &str, at: usize) -> &str {
+    // The last unterminated line inherits the preceding line's break.
+    ending(&src[at..]).unwrap_or_else(|| {
+        let before = &src[..at];
+        match before.rfind(['\r', '\n']) {
+            Some(i) if before[..=i].ends_with("\r\n") => "\r\n",
+            Some(i) => &before[i..=i],
+            None => "\n",
+        }
+    })
 }
 
 fn without_bom(s: &str, bom: bool) -> &str {
@@ -180,19 +182,18 @@ impl<'a> Document<'a> {
     }
 
     fn find(&mut self, old: &str) -> Result<Match, usize> {
-        let old = lf(old);
-        let (span, fuzzy) = if let Some(span) = unique(&self.lines, &old, false)? {
+        let (span, fuzzy) = if let Some(span) = unique(&self.lines, old, false)? {
             (span, false)
         } else if let Some(span) = self
             .trimmed
             .get_or_insert_with(|| Lines::new(&self.lines, trim))
-            .find(&old, trim)?
+            .find(old, trim)?
         {
             (span, true)
         } else if let Some(span) = self
             .fuzzy
             .get_or_insert_with(|| Lines::new(&self.lines, normalize))
-            .find_fuzzy(&self.lines, &old)?
+            .find_fuzzy(&self.lines, old)?
         {
             (span, true)
         } else {
@@ -357,8 +358,6 @@ fn preserve(src: &str, old: &str, new: &str, eol: &str) -> String {
         };
         lines.push((line.trim_end_matches(['\r', '\n']), end));
     }
-    let old = lf(old);
-    let new = lf(new);
     let a: Vec<_> = old.split_inclusive('\n').collect();
     let b: Vec<_> = new.split_inclusive('\n').collect();
     let mut out = String::with_capacity(new.len());
