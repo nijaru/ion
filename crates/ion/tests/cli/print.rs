@@ -371,7 +371,16 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
     for (extra, names) in [
         (
             &[][..],
-            &["bash", "code_exec", "compact", "edit", "read", "write"][..],
+            &[
+                "bash",
+                "code_exec",
+                "compact",
+                "edit",
+                "find",
+                "grep",
+                "read",
+                "write",
+            ][..],
         ),
         (
             &["--read-only"][..],
@@ -379,7 +388,15 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
         ),
         (
             &["-t", "+grep,-bash"],
-            &["code_exec", "compact", "edit", "grep", "read", "write"],
+            &[
+                "code_exec",
+                "compact",
+                "edit",
+                "find",
+                "grep",
+                "read",
+                "write",
+            ],
         ),
         (
             &["--tools", "grep,read,ls", "--exclude-tools", "grep"],
@@ -392,6 +409,8 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
                 "code_exec",
                 "compact",
                 "edit",
+                "find",
+                "grep",
                 "read",
                 "subagent",
                 "write",
@@ -403,7 +422,16 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
         ),
         (
             &["--tools", "+compact"],
-            &["bash", "code_exec", "compact", "edit", "read", "write"],
+            &[
+                "bash",
+                "code_exec",
+                "compact",
+                "edit",
+                "find",
+                "grep",
+                "read",
+                "write",
+            ],
         ),
         (
             &["--read-only", "--tools", "+compact"],
@@ -412,15 +440,15 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
         (&["--no-tools"], &[]),
         (
             &["--no-compaction"],
-            &["bash", "code_exec", "edit", "read", "write"],
+            &["bash", "code_exec", "edit", "find", "grep", "read", "write"],
         ),
         (
             &["--tools", "-compact"],
-            &["bash", "code_exec", "edit", "read", "write"],
+            &["bash", "code_exec", "edit", "find", "grep", "read", "write"],
         ),
         (
             &["--tools", "-code_exec"],
-            &["bash", "compact", "edit", "read", "write"],
+            &["bash", "compact", "edit", "find", "grep", "read", "write"],
         ),
         (&["--tools", "read,code_exec"], &["code_exec", "read"]),
         (
@@ -429,7 +457,7 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
         ),
         (
             &["--exclude-tools", "code_exec"],
-            &["bash", "compact", "edit", "read", "write"],
+            &["bash", "compact", "edit", "find", "grep", "read", "write"],
         ),
         (&["--compaction-hints", "--tools", "read"], &["read"]),
     ] {
@@ -488,6 +516,8 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
                 "code_exec",
                 "compact",
                 "edit",
+                "find",
+                "grep",
                 "read",
                 "subagent",
                 "write",
@@ -495,7 +525,16 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
         ),
         (
             &["--tools", "-subagent"],
-            &["bash", "code_exec", "compact", "edit", "read", "write"],
+            &[
+                "bash",
+                "code_exec",
+                "compact",
+                "edit",
+                "find",
+                "grep",
+                "read",
+                "write",
+            ],
         ),
         (&["--tools", "read"], &["read"]),
         (

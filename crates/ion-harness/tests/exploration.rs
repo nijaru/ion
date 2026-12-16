@@ -97,7 +97,7 @@ async fn exploration_tools_search_and_bound_output() {
         .unwrap();
     assert_eq!(
         out.model_view,
-        "main.rs:2:match.\n[Results truncated: match limit]"
+        "main.rs:2:match.\n[Results truncated: match limit; next_offset=1]"
     );
     let out = grep
         .execute(json!({"pattern":"needle","glob":"*.rs"}), ctx(cwd, 4096))
@@ -131,7 +131,7 @@ async fn exploration_tools_search_and_bound_output() {
         .unwrap();
     assert_eq!(
         out.model_view,
-        "src/B.txt\nsrc/bin.rs\n[Results truncated: result limit]"
+        "src/B.txt\nsrc/bin.rs\n[Results truncated: result limit; next_offset=2]"
     );
     assert!(out.truncated);
     let out = find
@@ -240,6 +240,74 @@ async fn gitignore_embedded_stars_stay_in_one_component() {
 }
 
 #[tokio::test]
+async fn search_pages_count_results_not_context_and_resume_after_byte_clipping() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    for i in 0..15 {
+        fs::write(cwd.join(format!("file{i:02}.rs")), "hit hit\nmiddle\nhit\n").unwrap();
+    }
+    fs::write(cwd.join("binary.rs"), "hit\n\0").unwrap();
+    let grep = GrepTool::default();
+    let out = grep
+        .execute(
+            json!({"pattern":"hit","offset":1,"limit":1,"context":2}),
+            ctx(cwd, 512),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        out.model_view,
+        "file00.rs-1-hit hit\nfile00.rs-2-middle\nfile00.rs:3:hit\n[Results truncated: match limit; next_offset=2]"
+    );
+    let out = grep
+        .execute(
+            json!({"pattern":"hit","mode":"count","offset":13,"limit":2,"context":2}),
+            ctx(cwd, 512),
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.model_view, "file13.rs:2\nfile14.rs:2");
+    assert!(!out.truncated);
+    for (tool, mut args) in [
+        (&grep as &dyn Tool, json!({"pattern":"hit","mode":"files"})),
+        (
+            &FindTool::default() as &dyn Tool,
+            json!({"pattern":"file*.rs"}),
+        ),
+    ] {
+        let mut paths = Vec::new();
+        for _ in 0..15 {
+            let page = tool.execute(args.clone(), ctx(cwd, 96)).await.unwrap();
+            assert!(page.model_view.len() <= 96);
+            let mut lines = page.model_view.lines();
+            if page.truncated {
+                let footer = lines.next_back().unwrap();
+                let next: usize = footer
+                    .split_once("next_offset=")
+                    .unwrap()
+                    .1
+                    .trim_end_matches(']')
+                    .parse()
+                    .unwrap();
+                assert!(next > paths.len());
+                args["offset"] = json!(next);
+            }
+            paths.extend(lines.map(str::to_owned));
+            if !page.truncated {
+                break;
+            }
+            assert_eq!(args["offset"], paths.len());
+        }
+        assert_eq!(
+            paths,
+            (0..15)
+                .map(|i| format!("file{i:02}.rs"))
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[tokio::test]
 async fn grep_keeps_the_hit_and_its_trailing_context_at_the_limit() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path();
@@ -262,7 +330,7 @@ async fn grep_keeps_the_hit_and_its_trailing_context_at_the_limit() {
     );
     assert!(
         out.model_view
-            .ends_with("hit two\nlog-5-hit three\n[Results truncated: match limit]")
+            .ends_with("hit two\nlog-5-hit three\n[Results truncated: match limit; next_offset=2]")
     );
     assert!(out.truncated);
     fs::write(cwd.join("log"), format!("hit two{long}\nhit three")).unwrap();
@@ -362,7 +430,7 @@ fn selection_preserves_default_and_read_only_authority() {
     let code = cfg!(feature = "code-mode");
     assert_eq!(
         names(base_tools_with_env(ChildEnv::default())),
-        ["read", "write", "edit", "bash"]
+        ["read", "grep", "find", "write", "edit", "bash"]
     );
     let mut read_only_names = vec!["read", "grep", "find", "ls"];
     if code {
@@ -370,7 +438,7 @@ fn selection_preserves_default_and_read_only_authority() {
     }
     assert_eq!(names(read_only_tools()), read_only_names);
     let select = |opts| select_tools(ChildEnv::default(), opts, Vec::new()).map(names);
-    let mut default = vec!["read", "write", "edit", "bash"];
+    let mut default = vec!["read", "grep", "find", "write", "edit", "bash"];
     if code {
         default.push("code_exec");
     }
@@ -399,11 +467,25 @@ fn selection_preserves_default_and_read_only_authority() {
         .unwrap(),
         ["ls", "read", "grep"]
     );
-    let mut delta = vec!["read", "write"];
+    let mut config = Config {
+        default_tools: vec!["subagent".into()],
+        ..Default::default()
+    };
+    config.set_subagents(false);
+    let disabled = config.default_tools.join(",");
+    assert!(
+        select(ToolSelection {
+            defaults: Some(&disabled),
+            compact: true,
+            ..Default::default()
+        })
+        .unwrap()
+        .is_empty()
+    );
+    let mut delta = vec!["read", "grep", "find", "write"];
     if code {
         delta.push("code_exec");
     }
-    delta.push("grep");
     assert_eq!(
         select(ToolSelection {
             tools: Some("+grep,-bash"),
@@ -459,7 +541,7 @@ fn selection_preserves_default_and_read_only_authority() {
                 ..ToolSelection::default()
             })
             .unwrap(),
-            ["read", "write", "edit", "bash"]
+            ["read", "grep", "find", "write", "edit", "bash"]
         );
         assert_eq!(
             select(ToolSelection {

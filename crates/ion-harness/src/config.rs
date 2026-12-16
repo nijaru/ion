@@ -129,12 +129,11 @@ impl Config {
         } else if names.is_empty() {
             // An empty stored list means the stock preset. Preserve an explicitly empty
             // allowlist when removing its only tool.
-            names = ["-read", "-write", "-edit", "-bash", "-compact"]
+            names = crate::tools()
                 .into_iter()
-                .map(str::to_owned)
+                .map(|tool| format!("-{}", tool.spec().name))
                 .collect();
-            #[cfg(feature = "code-mode")]
-            names.push("-code_exec".into());
+            names.push("-compact".into());
         }
         self.default_tools = names;
     }

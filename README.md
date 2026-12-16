@@ -208,13 +208,15 @@ without `--worktree` to use that checkout again.
 
 ### Tool selection
 
-Ion starts with `read,write,edit,bash,code_exec,compact`. `code_exec` runs bounded
+Ion starts with `read,grep,find,write,edit,bash,code_exec,compact`. `find` matches paths by glob. `grep` returns matching lines by default, paths with `mode: "files"`, or matching-line counts per file with `mode: "count"`. To continue either search, pass `next_offset` as `offset` with the same query. Each page searches the current files again.
+
+`code_exec` runs bounded
 Python (Monty). Scripts use `call_tool("read", {"path": "README.md"})` for
 workspace access, not Python's `open()`. `list_tools()` shows what the script can
 call and `api(name)` returns the argument schema.
 
 Set `default_tools` in `config.json` or pass `--tools` with a comma-separated allowlist or
-signed changes (`+grep,-bash`). An allowlist replaces the previous selection; signed
+signed changes (`+ls,-bash`). An allowlist replaces the previous selection; signed
 changes modify it. Ion applies saved settings first, then CLI options.
 `--exclude-tools` removes built-ins by name.
 

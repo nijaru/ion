@@ -39,7 +39,7 @@ impl Tool for WriteTool {
             json!({
                 "path": {"type": "string"},
                 "content": {"type": "string"},
-                "base_digest": {"type": ["string", "null"]}
+                "base_digest": {"type": ["string", "null"], "description": "Use the hex value after sha256= from read to reject changes since that read."}
             }),
             &["path", "content"],
         )

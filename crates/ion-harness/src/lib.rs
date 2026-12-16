@@ -86,6 +86,8 @@ pub fn tools_with_env(env: ChildEnv) -> Vec<Arc<dyn Tool>> {
 pub fn base_tools_with_env(env: ChildEnv) -> Vec<Arc<dyn Tool>> {
     vec![
         Arc::new(ReadTool::default()),
+        Arc::new(GrepTool::default()),
+        Arc::new(FindTool::default()),
         Arc::new(WriteTool::default()),
         Arc::new(EditTool::default()),
         Arc::new(BashTool::with_env(PathBuf::new(), env)),

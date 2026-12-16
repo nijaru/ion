@@ -135,7 +135,7 @@ async fn read_only_intersects_tools_and_blocks_writes_and_shell() {
     ts.extend(
         ion_harness::read_only_tools()
             .into_iter()
-            .filter(|tool| matches!(tool.spec().name.as_str(), "grep" | "find" | "ls")),
+            .filter(|tool| tool.spec().name == "ls"),
     );
     ts.push(Arc::new(SubagentTool::new()));
     let s = rt(p.clone())
@@ -231,11 +231,11 @@ except Exception:
             .iter()
             .map(|t| t.name.as_str())
             .collect::<Vec<_>>(),
-        ["code_exec", "read"]
+        ["code_exec", "find", "grep", "read"]
     );
     let child_result = text_parts(&reqs[2], Role::Tool).join("\n");
     assert!(
-        child_result.contains(r#""available":["read"]"#),
+        child_result.contains(r#""available":["find","grep","read"]"#),
         "{child_result}"
     );
     assert!(child_result.contains(r#""blocked":true"#), "{child_result}");

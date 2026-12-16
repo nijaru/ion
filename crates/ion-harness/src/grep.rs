@@ -25,8 +25,21 @@ impl GrepTool {
     }
 }
 
+#[derive(Clone, Copy, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum Mode {
+    #[default]
+    Matches,
+    Files,
+    Count,
+}
+
 #[derive(Deserialize)]
 struct Args {
+    #[serde(default)]
+    mode: Mode,
+    #[serde(default)]
+    offset: usize,
     pattern: String,
     path: Option<String>,
     glob: Option<String>,
@@ -46,14 +59,16 @@ impl Tool for GrepTool {
     fn spec(&self) -> ToolSpec {
         spec(
             "grep",
-            "Search text files and show matching lines with paths and line numbers.",
+            "Search text files by regex or literal. Return matching lines with path and line number, matching paths, or matching-line counts per file. Respects ignore rules.",
             json!({
                 "pattern": {"type": "string"},
                 "path": {"type": "string"},
                 "glob": {"type": "string", "description": "File glob relative to the search path. Prefix with ! to exclude matches."},
                 "literal": {"type": "boolean"},
                 "ignore_case": {"type": "boolean"},
-                "context": {"type": "integer", "minimum": 0, "maximum": 2000},
+                "mode": {"type":"string","enum":["matches","files","count"],"description":"Default matches. Files and count return one result per matching file."},
+                "offset": {"type":"integer","minimum":0,"description":"Skip this many results, not context lines. Continue with next_offset."},
+                "context": {"type": "integer", "minimum": 0, "maximum": 2000,"description":"Surrounding lines in matches mode."},
                 "limit": {"type": "integer", "minimum": 1}
             }),
             &["pattern"],
@@ -111,6 +126,8 @@ fn run(root: PathBuf, a: Args, ctx: ToolContext) -> Result<ToolOutput, ToolError
     }
     let mut hits = Hits {
         re,
+        mode: a.mode,
+        skip: a.offset,
         left: limit,
         context,
         out: Output::new(ctx.byte_budget, None, usize::MAX)?,
@@ -133,7 +150,9 @@ fn run(root: PathBuf, a: Args, ctx: ToolContext) -> Result<ToolOutput, ToolError
             }
         }
     })?;
-    Ok(hits.out.finish_search("(no matches)", skipped + missed))
+    Ok(hits
+        .out
+        .finish_page("(no matches)", skipped + missed, a.offset))
 }
 
 // A late NUL or a changed file invalidates earlier hits. Reuse the scan buffer
@@ -151,6 +170,8 @@ fn source(path: &std::path::Path, ctx: &ToolContext, buf: &mut Vec<u8>) -> Resul
 }
 
 struct Hits {
+    mode: Mode,
+    skip: usize,
     re: Regex,
     left: usize,
     context: usize,
@@ -159,13 +180,17 @@ struct Hits {
 
 impl Hits {
     fn scan(&mut self, path: &str, src: &[u8], ctx: &ToolContext) -> Result<bool, ToolError> {
+        if self.mode != Mode::Matches {
+            return self.summary(path, src, ctx);
+        }
         let mut before = VecDeque::new();
         let mut after = 0;
         let mut omitted = false;
         for (i, line) in src.lines().enumerate() {
             file::check_cancel(&ctx.cancel)?;
             let n = i + 1;
-            let hit = self.re.find(line);
+            // Earlier hits can still provide leading context for this page.
+            let hit = self.re.find(line).filter(|_| !self.skip_result());
             if let Some(m) = hit
                 && self.left != 0
             {
@@ -186,7 +211,7 @@ impl Hits {
                 for prev in rows.iter().rev() {
                     self.out.push(prev);
                 }
-                if !self.out.push(&row) {
+                if !self.out.result(&row) {
                     return Ok(false);
                 }
                 after = self.context;
@@ -215,6 +240,39 @@ impl Hits {
             self.out.omit();
         }
         Ok(!omitted)
+    }
+
+    fn skip_result(&mut self) -> bool {
+        if self.skip == 0 {
+            return false;
+        }
+        self.skip -= 1;
+        true
+    }
+
+    fn summary(&mut self, path: &str, src: &[u8], ctx: &ToolContext) -> Result<bool, ToolError> {
+        let mut count = 0;
+        for line in src.lines() {
+            file::check_cancel(&ctx.cancel)?;
+            if !self.re.is_match(line) {
+                continue;
+            }
+            if count == 0 {
+                if self.skip_result() {
+                    return Ok(true);
+                }
+                if self.left == 0 {
+                    self.out.omit();
+                    return Ok(false);
+                }
+                self.left -= 1;
+                if self.mode == Mode::Files {
+                    return Ok(self.out.result(path));
+                }
+            }
+            count += 1;
+        }
+        Ok(count == 0 || self.out.result(&format!("{path}:{count}")))
     }
 
     fn row(

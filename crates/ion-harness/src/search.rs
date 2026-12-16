@@ -400,6 +400,9 @@ pub(crate) struct Output {
     count: usize,
     truncated: Option<&'static str>,
     pub(crate) clipped_row: bool,
+    // Byte ends of primary results, excluding optional context rows. A footer
+    // can displace rows, so a cursor cannot just count scanner hits.
+    ends: Vec<usize>,
 }
 
 impl Output {
@@ -419,6 +422,7 @@ impl Output {
             count: 0,
             truncated: None,
             clipped_row: false,
+            ends: Vec::new(),
         })
     }
 
@@ -426,7 +430,9 @@ impl Output {
     // the only result in a small grep response.
     pub(crate) fn grep_room(&self) -> usize {
         let room = self.remaining();
-        room.saturating_sub("\n[Results truncated: match limit]".len().min(room / 2))
+        const DIGITS: usize = usize::MAX.ilog10() as usize + 1;
+        let footer = "\n[Results truncated: match limit; next_offset=]".len() + DIGITS;
+        room.saturating_sub(footer.min(room / 2))
     }
 
     fn remaining(&self) -> usize {
@@ -449,6 +455,39 @@ impl Output {
         self.text.push_str(row);
         self.count += 1;
         true
+    }
+
+    pub(crate) fn result(&mut self, row: &str) -> bool {
+        if !self.push(row) {
+            return false;
+        }
+        self.ends.push(self.text.len());
+        true
+    }
+
+    pub(crate) fn finish_page(mut self, empty: &str, skipped: usize, offset: usize) -> ToolOutput {
+        // An incomplete traversal has no reliable continuation position.
+        if skipped == 0
+            && let Some(reason) = self.truncated
+        {
+            let total = self.ends.len();
+            while let Some(&end) = self.ends.last() {
+                let next = offset.saturating_add(self.ends.len());
+                let note = format!("[Results truncated: {reason}; next_offset={next}]");
+                if end + note.len() < self.cap {
+                    if self.ends.len() != total {
+                        self.text.truncate(end);
+                    }
+                    self.footer(&note);
+                    return ToolOutput {
+                        truncated: true,
+                        ..crate::text(self.text)
+                    };
+                }
+                self.ends.pop();
+            }
+        }
+        self.finish_search(empty, skipped)
     }
 
     pub(crate) fn omit(&mut self) {

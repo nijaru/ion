@@ -28,6 +28,8 @@ struct Args {
     pattern: String,
     path: Option<String>,
     limit: Option<usize>,
+    #[serde(default)]
+    offset: usize,
 }
 
 impl Tool for FindTool {
@@ -42,6 +44,7 @@ impl Tool for FindTool {
             json!({
                 "pattern": {"type": "string"},
                 "path": {"type": "string"},
+                "offset": {"type":"integer","minimum":0,"description":"Skip this many matching paths. Continue with next_offset."},
                 "limit": {"type": "integer", "minimum": 1}
             }),
             &["pattern"],
@@ -67,6 +70,7 @@ impl Tool for FindTool {
                 let glob = Glob::find(&posix(pattern))
                     .map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
                 let mut out = Output::new(ctx.byte_budget, a.limit, 1000)?;
+                let mut skip = a.offset;
                 let skipped = walk(&path, &ctx.cancel, |file, rel| {
                     let name = posix(rel);
                     let matched = match &base {
@@ -76,9 +80,13 @@ impl Tool for FindTool {
                         }
                         None => glob.matches(&name),
                     };
-                    Ok(!matched || out.push(&name))
+                    if matched && skip > 0 {
+                        skip -= 1;
+                        return Ok(true);
+                    }
+                    Ok(!matched || out.result(&name))
                 })?;
-                Ok(out.finish_search("(no files found)", skipped))
+                Ok(out.finish_page("(no files found)", skipped, a.offset))
             })
             .await
         })

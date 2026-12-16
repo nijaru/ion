@@ -72,12 +72,16 @@ async fn code_mode_uses_the_same_workspace_tools_as_direct_calls() {
         .await;
     let server = async {
         let code = r#"
-assert [t["name"] for t in list_tools()] == ["bash", "edit", "grep", "read", "write"]
+assert [t["name"] for t in list_tools()] == ["bash", "edit", "find", "grep", "read", "write"]
 r = call_tool("bash", {"command": "printf 'Maple' > tree.txt", "timeout": 5})
 assert r["ok"]
-g = call_tool("grep", {"path": "tree.txt", "pattern": "maple", "ignoreCase": True})
-assert "Maple" in g["output"]
-e = call_tool("edit", {"path": "tree.txt", "edits": [{"oldText": "Maple", "newText": "Cedar"}]})
+paths = call_tool("grep", {"glob": "*.txt", "pattern": "maple", "ignoreCase": True, "mode": "files"})
+path = paths["output"]
+assert path == "tree.txt"
+page = call_tool("read", {"path": path})["output"]
+assert "Maple" in page
+digest = page.split()[0].split("=")[1]
+e = call_tool("edit", {"path": path, "base_digest": digest, "edits": [{"oldText": "Maple", "newText": "Cedar"}]})
 assert e["ok"]
 call_tool("read", {"path": "tree.txt"})["output"]
 "#;
@@ -86,7 +90,7 @@ call_tool("read", {"path": "tree.txt"})["output"]
         finish(&sock).await
     };
     let (out, req) = timeout(WAIT, async {
-        tokio::join!(cli.run(&["-p", "check", "--tools", "+grep"]), server)
+        tokio::join!(cli.run(&["-p", "check"]), server)
     })
     .await
     .unwrap();
@@ -95,7 +99,7 @@ call_tool("read", {"path": "tree.txt"})["output"]
         .as_str()
         .unwrap();
     assert!(
-        result.contains("host_calls=5") && result.contains("Cedar"),
+        result.contains("host_calls=6") && result.contains("Cedar"),
         "{result}"
     );
     assert_eq!(
