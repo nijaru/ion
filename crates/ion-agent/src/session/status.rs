@@ -110,7 +110,8 @@ pub enum ReceiptStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Admission {
-    Started(TurnId),
+    Started(super::Run),
+    Steered(TurnId),
     Existing {
         receipt: KeyReceipt,
         status: ReceiptStatus,
@@ -118,9 +119,17 @@ pub enum Admission {
 }
 
 impl Admission {
+    pub(crate) fn into_run(self) -> Result<super::Run, crate::RuntimeError> {
+        match self {
+            Self::Started(run) => Ok(run),
+            _ => Err(ion_session::MachineError::InvalidEvent("expected a fresh run".into()).into()),
+        }
+    }
+
     pub fn turn(&self) -> TurnId {
         match self {
-            Self::Started(turn) => *turn,
+            Self::Started(run) => run.turn(),
+            Self::Steered(turn) => *turn,
             Self::Existing { receipt, .. } => receipt.turn,
         }
     }

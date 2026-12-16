@@ -26,7 +26,7 @@ pub(crate) enum Command {
     Resume {
         proof: RecoveryProof,
         cancel: CancellationToken,
-        tx: Reply<Option<TurnId>>,
+        tx: Reply<Option<crate::Run>>,
     },
     Wait {
         task: bool,

@@ -1,3 +1,5 @@
+mod run;
+pub use run::Run;
 mod status;
 pub use status::{
     Admission, CloseMode, CloseReport, CompactOutcome, InterruptReport, ReceiptStatus,
@@ -132,12 +134,12 @@ impl Session {
             role: Role::User,
             parts: vec![ContentPart::Text(text.into())],
         };
-        let adm = self.submit(input).await?;
-        self.wait_task(adm.turn()).await
+        self.submit(input).await?.wait().await
     }
 
-    pub async fn submit(&self, input: Message) -> Result<Admission, RuntimeError> {
-        self.admit(None, None, input, None).await
+    /// Accept a new prompt and subscribe to its logical completion atomically.
+    pub async fn submit(&self, input: Message) -> Result<Run, RuntimeError> {
+        self.admit(None, None, input, None).await?.into_run()
     }
 
     pub async fn submit_keyed(
@@ -160,11 +162,10 @@ impl Session {
 
     /// Runs an explicitly selected tool in an idle session without starting a model turn.
     /// The supplied arguments are exact: a hook can deny the call but cannot rewrite the recorded intent.
-    pub async fn run_tool(
-        &self,
-        call: ion_session::OperatorCall,
-    ) -> Result<Admission, RuntimeError> {
-        self.ask(|tx| Command::Operator { call, tx }).await
+    pub async fn run_tool(&self, call: ion_session::OperatorCall) -> Result<Run, RuntimeError> {
+        self.ask(|tx| Command::Operator { call, tx })
+            .await?
+            .into_run()
     }
 
     pub async fn steer(
@@ -252,7 +253,7 @@ impl Session {
         &self,
         proof: RecoveryProof,
         cancel: CancellationToken,
-    ) -> Result<Option<TurnId>, RuntimeError> {
+    ) -> Result<Option<Run>, RuntimeError> {
         if cancel.is_cancelled() {
             return Err(RuntimeError::RecoveryCancelled);
         }

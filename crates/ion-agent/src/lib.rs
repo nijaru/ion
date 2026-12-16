@@ -34,7 +34,7 @@ pub use policy::{HostPermissions, Policy};
 pub use profile::{CompactionPolicy, RetryPolicy, RuntimeBuilder, RuntimeProfile};
 pub use session::{
     Admission, CloseMode, CloseReport, CompactOutcome, Compaction, InterruptReport, ReceiptStatus,
-    RestoreTools, RestoredTools, Runtime, Session, SessionSettings, SessionStatus, ToolUpdate,
+    RestoreTools, RestoredTools, Run, Runtime, Session, SessionSettings, SessionStatus, ToolUpdate,
     TurnSummary,
 };
 pub use tokio_util::sync::CancellationToken;

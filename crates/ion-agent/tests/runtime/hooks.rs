@@ -349,7 +349,8 @@ async fn denied_idempotent_call_has_no_intent_to_replay_after_loss() {
                 Default::default()
             )
             .await
-            .unwrap(),
+            .unwrap()
+            .map(|run| run.turn()),
             Some(t.turn)
         );
         assert_eq!(
@@ -422,7 +423,8 @@ async fn hooks_can_steer_and_interrupt_reports_stop_warning() {
         .unwrap();
     let s = Arc::new(rt.open_memory().await.unwrap());
     *hook.session.lock().unwrap() = Arc::downgrade(&s);
-    let turn = s.submit(super::input("run")).await.unwrap().turn();
+    let run = s.submit(super::input("run")).await.unwrap();
+    let turn = run.turn();
     tokio::time::timeout(Duration::from_secs(5), started.notified())
         .await
         .unwrap();
@@ -440,8 +442,14 @@ async fn hooks_can_steer_and_interrupt_reports_stop_warning() {
     assert!(matches!(s.wait_task(turn).await,
         Err(ion_agent::RuntimeError::Tool(ion_agent::ToolError::Cleanup(msg))) if msg == "stop warning"
     ));
+    let next = s.submit(super::input("next")).await.unwrap();
+    assert!(!run.request_stop().await.unwrap());
+    next.wait().await.unwrap();
     let s = Arc::try_unwrap(s).ok().unwrap();
     assert_eq!(s.close().await.unwrap().cleanup_errors, ["stop warning"]);
+    assert!(matches!(run.wait().await,
+        Err(ion_agent::RuntimeError::Tool(ion_agent::ToolError::Cleanup(msg))) if msg == "stop warning"
+    ));
 }
 
 #[tokio::test]

@@ -119,7 +119,7 @@ async fn steer_reaches_next_request_and_dedupes_after_settlement() {
         s.steer(turn, Some(key.clone()), input("again"))
             .await
             .unwrap(),
-        Admission::Started(turn)
+        Admission::Steered(turn)
     );
     tx.send(()).unwrap();
     let out = s.wait(turn).await.unwrap();
@@ -339,7 +339,10 @@ async fn passive_reopen_requires_explicit_recovery_and_never_replays_unsafe_inte
         generation: t.generation,
     };
     assert_eq!(
-        s.resume(proof, Default::default()).await.unwrap(),
+        s.resume(proof, Default::default())
+            .await
+            .unwrap()
+            .map(|run| run.turn()),
         Some(t.turn)
     );
     let summary = s.wait(t.turn).await.unwrap();

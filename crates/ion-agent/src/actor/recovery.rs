@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use ion_session::{Authority, Event, MachineError, RecoveryProof, TurnId, TurnMachine};
+use ion_session::{Authority, Event, MachineError, RecoveryProof, TurnMachine};
 use tokio_util::sync::CancellationToken;
 
 use super::{
@@ -15,7 +15,7 @@ pub(super) type Restored = Result<Vec<Arc<dyn Tool>>, ToolError>;
 pub(super) struct Recovery {
     cancel: CancellationToken,
     proof: RecoveryProof,
-    tx: Reply<Option<TurnId>>,
+    tx: Reply<Option<crate::Run>>,
 }
 
 impl SessionActor {
@@ -41,7 +41,7 @@ impl SessionActor {
         &mut self,
         proof: RecoveryProof,
         cancel: CancellationToken,
-        tx: Reply<Option<TurnId>>,
+        tx: Reply<Option<crate::Run>>,
     ) -> Result<(), RuntimeError> {
         if cancel.is_cancelled() {
             return reply(tx, Err(RuntimeError::RecoveryCancelled));
@@ -104,7 +104,7 @@ impl SessionActor {
         proof: RecoveryProof,
         tools: Vec<Arc<dyn Tool>>,
         cancel: &CancellationToken,
-    ) -> Result<Option<TurnId>, RuntimeError> {
+    ) -> Result<Option<crate::Run>, RuntimeError> {
         let head = self.head().await?;
         if cancel.is_cancelled() {
             return Err(RuntimeError::RecoveryCancelled);
@@ -143,6 +143,6 @@ impl SessionActor {
             return Err(RuntimeError::RecoveryCancelled);
         }
         self.apply(step, Some(cancel), next).await?;
-        Ok(Some(turn))
+        self.run_receipt(turn).map(Some)
     }
 }

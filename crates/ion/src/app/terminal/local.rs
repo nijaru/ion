@@ -75,9 +75,12 @@ pub(super) async fn drive<W: Write>(
         app.usage
             .set_price(s.model.clone(), app.session.meta.pricing);
     }
+    // Attaching to an existing session has no admission receipt. New work
+    // supplies its own completion, including diagnostics after a later run.
+    use futures_util::FutureExt;
     let mut task = status
         .running_turn()
-        .map(|turn| Box::pin(session.wait_task(turn)));
+        .map(|turn| session.wait_task(turn).boxed());
     let mut replay = Some(Box::pin(replay::read(
         session,
         replay::Snapshot::new(app, status),
@@ -293,8 +296,8 @@ pub(super) async fn drive<W: Write>(
             (action, res) = optional(command.as_mut()) => {
                 command = None;
                 recovery = None;
-                if let Some(turn) = commands::resolve(session, app, action, res).await? {
-                    task = Some(Box::pin(session.wait_task(turn)));
+                if let Some(run) = commands::resolve(session, app, action, res).await? {
+                    task = Some(run.wait().boxed());
                 }
                 app.update_complete();
             }

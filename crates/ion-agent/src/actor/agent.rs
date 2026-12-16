@@ -183,7 +183,7 @@ impl Agent {
         let stop = CancellationToken::new();
         let signal = stop.clone();
         let join = tokio::spawn(async move {
-            let turn = match input {
+            let run = match input {
                 Input::Prompt { key, message } => {
                     let admission = session
                         .admit(None, key, message, Some(signal.clone()))
@@ -192,7 +192,7 @@ impl Agent {
                         Admission::Existing { receipt, .. } => {
                             return Ok(Outcome::Existing(receipt));
                         }
-                        Admission::Started(turn) => turn,
+                        other => other.into_run()?,
                     }
                 }
                 Input::Recover(proof) => session
@@ -200,14 +200,14 @@ impl Agent {
                     .await?
                     .ok_or(MachineError::NoActiveTurn)?,
             };
-            let wait = session.wait_task(turn);
+            let wait = run.wait();
             tokio::pin!(wait);
             let end = tokio::select! {
                 biased;
                 () = signal.cancelled() => {
                     // A rejected stop (e.g. a busy journal) does not join the
                     // running worker. Keep custody until settlement either way.
-                    let stop = session.interrupt().await;
+                    let stop = run.request_stop().await;
                     let end = wait.await;
                     stop?;
                     end?

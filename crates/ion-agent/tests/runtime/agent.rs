@@ -325,6 +325,36 @@ async fn stop_effect(drop_owner: bool) {
 }
 
 #[tokio::test]
+async fn run_stops_are_scoped_and_waits_do_not_own_execution() {
+    let provider = ScriptedProvider::from_streams(
+        (0..2).map(|_| Ok(Box::pin(futures_util::stream::pending()) as EventStream)),
+    );
+    let rt = Runtime::builder(provider, model()).build().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("run.db");
+    let s = rt.open_new(&path).await.unwrap();
+    let first = s.submit(input("first")).await.unwrap();
+    let mut wait = Box::pin(first.wait());
+    assert!(futures_util::poll!(&mut wait).is_pending());
+    drop(wait);
+    assert!(first.request_stop().await.unwrap());
+    let end = first.wait().await.unwrap();
+    assert_eq!(end.outcome, TurnOutcome::Stopped);
+
+    let second = s.submit(input("second")).await.unwrap();
+    assert!(!first.request_stop().await.unwrap());
+    assert_eq!(s.status().await.unwrap().1, Some(second.turn()));
+    let wait = second.wait();
+    drop(second);
+    s.interrupt().await.unwrap();
+    assert_eq!(wait.await.unwrap().outcome, TurnOutcome::Stopped);
+    s.close().await.unwrap();
+    let reopened = rt.open_existing(path).await.unwrap();
+    assert_eq!(first.wait().await.unwrap(), end);
+    reopened.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn one_join_follows_a_committed_continuation_without_a_synthetic_model_step() {
     let script = Arc::new(ScriptedProvider::new([
         calls(vec![call(

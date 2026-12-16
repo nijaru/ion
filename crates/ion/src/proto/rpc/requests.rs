@@ -201,7 +201,7 @@ async fn run(session: &Session, cmd: Command) -> Result<Response, ProtoError> {
             let msg = input(text, images);
             let adm = match key {
                 Some(key) => session.submit_keyed(key, msg).await?,
-                None => session.submit(msg).await?,
+                None => Admission::Started(session.submit(msg).await?),
             };
             admitted(adm)
         }
@@ -250,7 +250,9 @@ async fn run(session: &Session, cmd: Command) -> Result<Response, ProtoError> {
                 }
                 None => None,
             };
-            Response::Resumed { turn }
+            Response::Resumed {
+                turn: turn.map(|run| run.turn()),
+            }
         }
         Command::SetThinking { effort } => {
             session.set_effort(effort).await?;
@@ -285,7 +287,7 @@ async fn run(session: &Session, cmd: Command) -> Result<Response, ProtoError> {
 
 fn receipt_status(admission: Admission) -> Option<ion_agent::ReceiptStatus> {
     match admission {
-        Admission::Started(_) => None,
+        Admission::Started(_) | Admission::Steered(_) => None,
         Admission::Existing { status, .. } => Some(status),
     }
 }

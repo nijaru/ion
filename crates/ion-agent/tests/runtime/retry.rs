@@ -832,7 +832,7 @@ async fn steering_during_compaction_stays_on_the_active_turn() {
             s.steer(turn, Some(key.clone()), steer.clone())
                 .await
                 .unwrap(),
-            Admission::Started(turn)
+            Admission::Steered(turn)
         );
         assert!(matches!(
             s.steer(turn, Some(key), steer.clone()).await.unwrap(),

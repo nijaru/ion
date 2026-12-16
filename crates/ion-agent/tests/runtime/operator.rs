@@ -86,8 +86,8 @@ async fn detached_history_and_reopen_recover_a_lost_operator_without_execution_a
         }
     );
     assert_eq!(h.rev().unwrap(), rev);
-    let turn = s.resume(proof, Default::default()).await.unwrap().unwrap();
-    assert_eq!(s.wait(turn).await.unwrap().outcome, TurnOutcome::Completed);
+    let run = s.resume(proof, Default::default()).await.unwrap().unwrap();
+    assert_eq!(run.wait().await.unwrap().outcome, TurnOutcome::Completed);
     assert!(h.unfinished_turn().unwrap().is_none());
     assert!(h.page(rev, 16).unwrap().iter().any(|r| matches!(
         r.entry,

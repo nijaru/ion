@@ -379,11 +379,11 @@ async fn slash_resume_recovers_a_passive_reopened_turn() {
     let act = app.next_action().unwrap();
     assert_eq!(act, Action::Resume);
     let (act, res) = execute(&session, &(), act, Default::default()).await;
-    assert!(matches!(res, Ok(Some(id)) if id == turn));
-    assert_eq!(completed(&mut app, act, res).unwrap(), Some(turn));
+    let run = completed(&mut app, act, res).unwrap().unwrap();
+    assert_eq!(run.turn(), turn);
     assert!(!app.passive);
     assert_eq!(
-        session.wait(turn).await.unwrap().outcome,
+        run.wait().await.unwrap().outcome,
         ion_session::TurnOutcome::Completed
     );
     session.close().await.unwrap();
@@ -395,7 +395,7 @@ fn steering_never_starts_a_second_task_wait_or_retries_a_stopping_turn() {
     let mut app = TuiApp::new(80, 24);
     let turn = TurnId(1);
     app.activate(turn);
-    for result in [Ok(Some(turn)), Err(MachineError::TurnStopping(turn).into())] {
+    for result in [Ok(None), Err(MachineError::TurnStopping(turn).into())] {
         app.queue_prompt("adjust".into(), false);
         let action = app.next_action().unwrap();
         assert_eq!(completed(&mut app, action, result).unwrap(), None);

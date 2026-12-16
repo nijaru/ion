@@ -61,6 +61,15 @@ impl SessionActor {
                         }
                     }
                 }
+                // A run owns its stop channel across continuations. Check it
+                // before dispatch, without occupying the session's urgent slot.
+                Some(tx) = super::settlement::stop_request(&mut self.task) => {
+                    let stopped = self.stop().await;
+                    if stopped.is_ok() && let Some(task) = &mut self.task {
+                        task.stop = None;
+                    }
+                    reply(tx, stopped)?;
+                }
                 out = async {
                     match &mut self.stop_hook {
                         Some(job) => job.await,

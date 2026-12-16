@@ -89,11 +89,11 @@ async fn resume_child(
         }
     }
     if let Some(proof) = child.recovery().await? {
-        let turn = child
+        let run = child
             .resume(proof, cancel)
             .await?
             .ok_or(ion_session::MachineError::NoActiveTurn)?;
-        let end = child.wait_task(turn).await?;
+        let end = run.wait().await?;
         let reason = match end.outcome {
             TurnOutcome::Completed => return Ok(()),
             TurnOutcome::Failed(err) => err,

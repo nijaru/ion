@@ -45,7 +45,10 @@ async fn run(session: &Session) -> Result<(), Box<dyn std::error::Error>> {
     let admission = session.submit_keyed(key.clone(), msg.clone()).await?;
     let retry = session.submit_keyed(key, msg).await?;
     assert_eq!(admission.turn(), retry.turn());
-    print_answer(session.wait_task(admission.turn()).await?)
+    let ion_agent::Admission::Started(run) = admission else {
+        return Err("expected fresh admission".into());
+    };
+    print_answer(run.wait().await?)
 }
 
 fn print_answer(summary: TurnSummary) -> Result<(), Box<dyn std::error::Error>> {

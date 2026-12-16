@@ -3,7 +3,7 @@ use crate::{RuntimeError, ToolError};
 use ion_ai::Usage;
 use ion_session::{Entry, MachineError, PromptOrigin, Record, TurnId};
 use std::sync::Arc;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
 #[derive(Default)]
 pub(super) struct Output {
@@ -43,10 +43,20 @@ pub(super) struct Task {
     last: TurnId,
     cleanup: usize,
     joined: watch::Sender<ResultSlot>,
+    request: mpsc::Sender<super::Reply<bool>>,
+    pub(super) stop: Option<mpsc::Receiver<super::Reply<bool>>>,
+}
+
+pub(super) async fn stop_request(task: &mut Option<Task>) -> Option<super::Reply<bool>> {
+    match task.as_mut()?.stop.as_mut() {
+        Some(rx) => rx.recv().await,
+        None => None,
+    }
 }
 
 impl Task {
-    pub(super) fn finish(&self, result: Result<Arc<super::TurnSummary>, RuntimeError>) {
+    pub(super) fn finish(&mut self, result: Result<Arc<super::TurnSummary>, RuntimeError>) {
+        self.stop = None;
         if self.joined.borrow().is_none() {
             self.joined.send_replace(Some(result));
         }
@@ -54,6 +64,19 @@ impl Task {
 }
 
 impl SessionActor {
+    pub(super) fn run_receipt(&self, turn: TurnId) -> Result<crate::Run, RuntimeError> {
+        let task = self
+            .task
+            .as_ref()
+            .filter(|task| task.first == turn)
+            .ok_or_else(|| MachineError::InvalidEvent("missing admitted run".into()))?;
+        Ok(crate::Run::new(
+            turn,
+            task.joined.subscribe(),
+            task.request.clone(),
+        ))
+    }
+
     pub(super) fn track(&mut self, entry: &Entry) {
         let turn = match *entry {
             Entry::TurnStarted { turn, .. }
@@ -85,7 +108,10 @@ impl SessionActor {
         {
             task.last = turn;
         } else {
+            let (request, stop) = mpsc::channel(1);
             self.task = Some(Task {
+                request,
+                stop: Some(stop),
                 first: turn,
                 last: turn,
                 cleanup: self.cleanup_start,
@@ -96,8 +122,8 @@ impl SessionActor {
 
     // TurnEnded is observable before a final compaction or stop hook joins.
     // Only the actor's idle boundary can release a logical task waiter.
-    pub(super) fn finish_task(&self) -> Result<(), RuntimeError> {
-        let Some(task) = &self.task else {
+    pub(super) fn finish_task(&mut self) -> Result<(), RuntimeError> {
+        let Some(task) = &mut self.task else {
             return Ok(());
         };
         if task.joined.borrow().is_some() {

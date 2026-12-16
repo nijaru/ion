@@ -530,7 +530,7 @@ async fn accepted_steering_supersedes_the_compact_tools_finish_decision() {
             s.steer(turn, Some(RequestKey("steer".into())), steer.clone())
                 .await
                 .unwrap(),
-            Admission::Started(turn)
+            Admission::Steered(turn)
         );
         release.notify_one();
         assert_eq!(s.wait(turn).await.unwrap().text, "handled steering");

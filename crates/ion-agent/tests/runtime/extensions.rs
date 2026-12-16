@@ -659,7 +659,10 @@ async fn passive_turn_restores_the_deferred_catalog_before_recovery() {
     ));
     assert!(!s.catalog().iter_specs().any(|t| t.name == name));
     assert_eq!(
-        s.resume(proof(), Default::default()).await.unwrap(),
+        s.resume(proof(), Default::default())
+            .await
+            .unwrap()
+            .map(|run| run.turn()),
         Some(turn)
     );
     assert_eq!(s.wait(turn).await.unwrap().text, "recovered");

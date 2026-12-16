@@ -186,7 +186,7 @@ async fn drive(
             return Ok(None);
         }
         let mut obs = session.observe();
-        let turn = if let Some(proof) = recovery.take() {
+        let run = if let Some(proof) = recovery.take() {
             let cancel = CancellationToken::new();
             let _guard = cancel.clone().drop_guard();
             let mut job = std::pin::pin!(session.resume(proof, cancel.clone()));
@@ -204,7 +204,7 @@ async fn drive(
             }
             .ok_or_else(|| io::Error::other("interrupted turn disappeared during recovery"))?
         } else if let Some(prompt) = prompts.next() {
-            session.submit(crate::message(prompt)).await?.turn()
+            session.submit(crate::message(prompt)).await?
         } else {
             return Ok(None);
         };
@@ -212,14 +212,14 @@ async fn drive(
             biased;
             reason = stop.as_mut() => {
                 *interrupted = Some(reason);
-                session.interrupt().await?;
-                let end = session.wait_task(turn).await?;
+                run.request_stop().await?;
+                let end = run.wait().await?;
                 // A blocked JSON pipe must not retain the writer lease during shutdown.
                 out.defer = true;
                 replay(session, out).await?;
                 end
             }
-            res = notices(session, &mut obs, turn, out) => res?,
+            res = notices(session, &mut obs, &run, out) => res?,
         };
         if interrupted.is_some()
             || end.outcome != TurnOutcome::Completed
@@ -245,11 +245,11 @@ async fn drive(
 async fn notices(
     session: &Session,
     obs: &mut Observer,
-    turn: TurnId,
+    run: &ion_agent::Run,
     out: &mut Output<impl AsyncWrite + Unpin>,
 ) -> Result<TurnSummary> {
     let mut live = true;
-    let wait = session.wait_task(turn);
+    let wait = run.wait();
     tokio::pin!(wait);
     let end = loop {
         let note = tokio::select! {

@@ -183,7 +183,7 @@ impl SessionActor {
             if self.settled.borrow().is_none() {
                 self.settled.send_replace(Some(Err(err.clone())));
             }
-            if let Some(task) = self.task.take() {
+            if let Some(mut task) = self.task.take() {
                 task.finish(Err(err.clone()));
             }
             if let Some(tx) = self.interrupt {
@@ -205,6 +205,7 @@ impl SessionActor {
         next: Option<Activation>,
         guard: Option<CancellationToken>,
     ) -> Result<Admission, RuntimeError> {
+        let steering = matches!(ev, Event::Steer { .. });
         let key = match &ev {
             Event::Submit { key, .. } | Event::Steer { key, .. } => key.clone(),
             _ => None,
@@ -264,7 +265,8 @@ impl SessionActor {
         }
         let next = next.filter(|n| n.staged.is_some());
         match self.apply(step, guard.as_ref(), next).await? {
-            None => Ok(Admission::Started(turn)),
+            None if steering => Ok(Admission::Steered(turn)),
+            None => self.run_receipt(turn).map(Admission::Started),
             Some(rec) => {
                 let status = self.receipt_status(&head, &rec);
                 Ok(Admission::Existing {

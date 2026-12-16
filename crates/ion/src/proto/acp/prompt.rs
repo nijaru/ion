@@ -1,7 +1,7 @@
 use super::output::Sender;
 use ion_agent::{Notice, Observer, RuntimeError, ToolError};
 use ion_ai::Message;
-use ion_session::{TurnId, TurnOutcome};
+use ion_session::TurnOutcome;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
@@ -27,12 +27,12 @@ pub(super) async fn run(
         return Ok(stop(TurnOutcome::Stopped));
     }
     let obs = bound.opened.session.observe();
-    let turn = match bound.opened.session.submit(msg).await {
-        Ok(adm) => adm.turn(),
+    let run = match bound.opened.session.submit(msg).await {
+        Ok(run) => run,
         Err(err) => return Ok(Err(Fault::runtime(err))),
     };
     let updates = Updates { seq: status.rev };
-    let stream = stream(bound, tx, obs, turn, updates);
+    let stream = stream(bound, tx, obs, &run, updates);
     tokio::pin!(stream);
     tokio::select! {
         res = &mut stream => res,
@@ -56,11 +56,10 @@ async fn stream(
     bound: &Bound,
     tx: &Sender,
     mut obs: Observer,
-    turn: TurnId,
+    run: &ion_agent::Run,
     mut updates: Updates,
 ) -> Result<Result<Value, Fault>, ProtoError> {
-    let session = &bound.opened.session;
-    let wait = session.wait_task(turn);
+    let wait = run.wait();
     tokio::pin!(wait);
     let end = loop {
         tokio::select! {

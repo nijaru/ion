@@ -69,7 +69,10 @@ async fn passive_steer_and_wait_return_passive_turn() {
         }
     );
     assert_eq!(
-        s.resume(proof, Default::default()).await.unwrap(),
+        s.resume(proof, Default::default())
+            .await
+            .unwrap()
+            .map(|run| run.turn()),
         Some(turn)
     );
     let status = s.status_detail().await.unwrap();

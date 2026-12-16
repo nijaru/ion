@@ -1,6 +1,6 @@
-use ion_agent::{CancellationToken, RuntimeError, Session, ToolError};
+use ion_agent::{CancellationToken, Run, RuntimeError, Session, ToolError};
 use ion_ai::{ContentPart, Message, Role};
-use ion_session::{JournalError, MachineError, TurnId};
+use ion_session::{JournalError, MachineError};
 
 use crate::{Action, Intent, TuiApp, TuiError, TuiHost, app::turns::Stop};
 
@@ -17,8 +17,8 @@ pub(super) async fn resolve(
     session: &Session,
     app: &mut TuiApp,
     action: Action,
-    res: Result<Option<TurnId>, RuntimeError>,
-) -> Result<Option<TurnId>, TuiError> {
+    res: Result<Option<Run>, RuntimeError>,
+) -> Result<Option<Run>, TuiError> {
     // Compaction can acquire the runtime between settlement and admission.
     if matches!(
         (&action, &res),
@@ -37,7 +37,7 @@ pub(super) async fn execute(
     host: &impl TuiHost,
     action: Action,
     cancel: CancellationToken,
-) -> (Action, Result<Option<TurnId>, RuntimeError>) {
+) -> (Action, Result<Option<Run>, RuntimeError>) {
     let _guard = cancel.clone().drop_guard();
     let res = match &action {
         Action::Submit { intent, text } => {
@@ -45,21 +45,17 @@ pub(super) async fn execute(
                 role: Role::User,
                 parts: vec![ContentPart::Text(text.clone())],
             };
-            let res = match intent {
-                Intent::Steer(turn) => session.steer(*turn, None, msg).await,
-                Intent::Start | Intent::FollowUp => session.submit(msg).await,
-            };
-            res.map(|adm| Some(adm.turn()))
+            match intent {
+                Intent::Steer(turn) => session.steer(*turn, None, msg).await.map(|_| None),
+                Intent::Start | Intent::FollowUp => session.submit(msg).await.map(Some),
+            }
         }
         Action::Shell(text) => {
             let call = crate::app::shell::parse(text)
                 .filter(|(command, _)| !command.is_empty())
                 .and_then(|(command, include)| host.shell_call(command, include));
             match call {
-                Some(call) => session
-                    .run_tool(call)
-                    .await
-                    .map(|admission| Some(admission.turn())),
+                Some(call) => session.run_tool(call).await.map(Some),
                 None => Err(RuntimeError::InvalidConfig(
                     "Shell commands are unavailable".into(),
                 )),
@@ -113,8 +109,8 @@ pub(super) fn joined(
 pub(super) fn completed(
     app: &mut TuiApp,
     action: Action,
-    res: Result<Option<TurnId>, RuntimeError>,
-) -> Result<Option<TurnId>, TuiError> {
+    res: Result<Option<Run>, RuntimeError>,
+) -> Result<Option<Run>, TuiError> {
     app.scheduler.immediate();
     // Only a transient scheduling conflict may retain dependent input.
     let (action, res) = match (action, res) {
@@ -128,12 +124,12 @@ pub(super) fn completed(
         other => other,
     };
     // Only a new admission owns a task wait. A steer acknowledges an existing turn.
-    if let Ok(Some(turn)) = res {
+    if let Ok(Some(run)) = res {
         if action == Action::Resume {
             app.passive = false;
         }
-        app.admitted(turn);
-        return Ok(action.admits().then_some(turn));
+        app.admitted(run.turn());
+        return Ok(Some(run));
     }
     if action.admits() {
         app.admission_failed();

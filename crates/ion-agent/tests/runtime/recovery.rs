@@ -151,8 +151,8 @@ async fn refusing_a_retry_does_not_resolve_the_previous_effect() {
     drop(db);
     let s = rt.open_existing(&path).await.unwrap();
     let proof = s.status_detail().await.unwrap().recovery().unwrap();
-    let turn = s.resume(proof, Default::default()).await.unwrap().unwrap();
-    s.wait(turn).await.unwrap();
+    let run = s.resume(proof, Default::default()).await.unwrap().unwrap();
+    run.wait().await.unwrap();
     assert!(s.page(Seq(0), 32).await.unwrap().iter().any(|r| matches!(
         &r.entry, Entry::ToolResult { status: ToolStatus::Unknown, model_view, .. } if model_view.contains("retry denied")
     )));

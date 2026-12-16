@@ -141,7 +141,8 @@ async fn tier2() -> Result<(), RuntimeError> {
     let admission = session.submit_keyed(key, input).await?;
     let turn = admission.turn();
     match admission {
-        Admission::Started(turn) => println!("tier2: started turn {turn:?}"),
+        Admission::Started(run) => println!("tier2: started turn {:?}", run.turn()),
+        Admission::Steered(_) => unreachable!("a prompt cannot steer"),
         Admission::Existing { receipt, .. } => println!("tier2: existing turn {:?}", receipt.turn),
     }
     assert_eq!(session.wait_task(turn).await?.outcome, TurnOutcome::Completed);
@@ -160,13 +161,13 @@ async fn interrupt() -> Result<(), RuntimeError> {
     let rt = Runtime::builder(Waiting, model()).build()?;
     let session = rt.open_memory().await?;
     let mut obs = session.observe();
-    let turn = session.submit(Message {
+    let run = session.submit(Message {
         role: Role::User,
         parts: vec![ContentPart::Text("stop me".into())],
-    }).await?.turn();
+    }).await?;
     assert!(matches!(obs.recv().await, Some(Notice::Committed(_))));
-    assert!(session.interrupt().await?.cleanup_errors.is_empty());
-    assert_eq!(session.wait_task(turn).await?.outcome, TurnOutcome::Stopped);
+    assert!(run.request_stop().await?);
+    assert_eq!(run.wait().await?.outcome, TurnOutcome::Stopped);
     assert!(session.close().await?.cleanup_errors.is_empty());
     Ok(())
 }
