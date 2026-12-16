@@ -145,6 +145,25 @@ fn image(img: &ImageData) -> Value {
     json!({"type":"image_url","image_url":{"url":data_url(img)}})
 }
 
+fn empty_trailer(delta: &Value) -> bool {
+    let Some(fields) = delta.as_object() else {
+        return delta.is_null();
+    };
+    let empty = |v: &Value| v.is_null() || v == "";
+    fields.iter().all(|(key, v)| match key.as_str() {
+        "role" => v == "assistant",
+        "content" => empty(v),
+        "function_call" => {
+            v.is_null()
+                || v.as_object().is_some_and(|call| {
+                    call.iter()
+                        .all(|(k, v)| matches!(k.as_str(), "name" | "arguments") && empty(v))
+                })
+        }
+        _ => false,
+    })
+}
+
 #[derive(Debug, Default)]
 pub struct ChatDecoder {
     provider: Option<ProviderId>,
@@ -153,7 +172,7 @@ pub struct ChatDecoder {
     calls: BTreeMap<u64, Call>,
     usage: Option<Usage>,
     id: Option<String>,
-    stop: Option<StopReason>,
+    finish_reason: Option<String>,
     malformed: bool,
     terminal: Terminal,
     budget: Budget,
@@ -214,8 +233,18 @@ impl ChatDecoder {
         if self.id.is_none() {
             self.id = val["id"].as_str().map(str::to_owned);
         }
-        let usage = &val["usage"];
-        let prior = self.stop.is_some();
+        let choices = array(&val["choices"])
+            .iter()
+            .filter(|c| c["index"].as_u64().is_none_or(|i| i == 0));
+        let usage = if val["usage"].is_object() {
+            &val["usage"]
+        } else {
+            choices
+                .clone()
+                .find_map(|c| c.get("usage").filter(|u| u.is_object()))
+                .unwrap_or(&Value::Null)
+        };
+        let prior = self.finish_reason.is_some();
         let old = self.usage.unwrap_or_default();
         if usage.is_object() {
             let next = Usage {
@@ -234,20 +263,27 @@ impl ChatDecoder {
             }
         }
         let mut out = Events::default();
-        for c in array(&val["choices"]) {
-            if c["index"].as_u64().is_some_and(|i| i != 0) {
-                continue;
-            }
+        for c in choices {
             let val = &c["delta"];
             let reason = c["finish_reason"].as_str();
             if let Some(native) = c["native_finish_reason"].as_str()
                 && self.provider.as_ref().is_some_and(|p| p.0 == "openrouter")
             {
-                self.malformed = native.eq_ignore_ascii_case("MALFORMED_RESPONSE");
+                self.malformed |= native.eq_ignore_ascii_case("MALFORMED_RESPONSE");
             }
-            if self.stop.is_some()
-                && (val.as_object().is_some_and(|v| !v.is_empty()) || reason.is_some())
-            {
+            if let Some(finished) = &self.finish_reason {
+                // Some proxies repeat the finished choice with final usage.
+                // Never process another delta or change the original stop.
+                let empty = val.is_null() || val.as_object().is_some_and(|v| v.is_empty());
+                if c["finish_reason"].is_null() && empty {
+                    continue;
+                }
+                if usage.is_object()
+                    && (c["finish_reason"].is_null() || reason == Some(finished.as_str()))
+                    && empty_trailer(val)
+                {
+                    continue;
+                }
                 return Err(protocol(
                     "Chat Completions choice changed after finish_reason",
                 ));
@@ -294,20 +330,16 @@ impl ChatDecoder {
                 }
             }
             if let Some(s) = reason {
-                self.stop = Some(match s {
-                    "stop" => StopReason::EndTurn,
-                    "tool_calls" | "function_call" => StopReason::ToolUse,
-                    "length" => StopReason::MaxTokens,
-                    "content_filter" => StopReason::ContentFilter,
-                    "error" => return Err(truncated("Chat Completions finish_reason: error")),
-                    _ => StopReason::Other(s.into()),
-                });
+                if s == "error" {
+                    return Err(truncated("Chat Completions finish_reason: error"));
+                }
+                self.finish_reason = Some(s.into());
             }
         }
         if !out.buffered
             && out.events.is_empty()
             && self.usage.unwrap_or_default() == old
-            && prior == self.stop.is_some()
+            && prior == self.finish_reason.is_some()
         {
             Ok(Frame::Ignored)
         } else {
@@ -393,10 +425,14 @@ impl ChatDecoder {
     }
 
     fn complete(&mut self) -> Result<Response, WireError> {
-        let mut stop = self
-            .stop
-            .clone()
-            .ok_or_else(|| truncated("missing Chat Completions finish_reason"))?;
+        let mut stop = match self.finish_reason.as_deref() {
+            Some("stop") => StopReason::EndTurn,
+            Some("tool_calls" | "function_call") => StopReason::ToolUse,
+            Some("length") => StopReason::MaxTokens,
+            Some("content_filter") => StopReason::ContentFilter,
+            Some(s) => StopReason::Other(s.into()),
+            None => return Err(truncated("missing Chat Completions finish_reason")),
+        };
         // OpenRouter can report a clean stop after Gemini produced only reasoning.
         if self.malformed
             && stop == StopReason::EndTurn

@@ -174,6 +174,60 @@ fn puts_images_after_parallel_tool_replies() {
 }
 
 #[test]
+fn usage_trailers_may_repeat_the_finished_choice_but_not_change_it() {
+    for reason in [json!(null), json!("stop")] {
+        let mut dec = ChatDecoder::new();
+        dec.feed(&chunk(json!({"content":"answer"}))).unwrap();
+        dec.feed(&stop("stop")).unwrap();
+        let trailer = fixture::event(json!({
+            "choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":reason}],
+            "usage":{"prompt_tokens":16,"completion_tokens":6}
+        }));
+        assert!(matches!(dec.frame(&trailer).unwrap(), Frame::Progress(out) if out.is_empty()));
+        assert!(matches!(dec.frame(&trailer).unwrap(), Frame::Ignored));
+        let resp = dec.finish().unwrap();
+        assert_eq!(resp.usage.unwrap().output, 6);
+        assert_eq!(resp.parts, [ContentPart::Text("answer".into())]);
+    }
+    for (delta, reason) in [
+        (json!({"content":"late"}), "stop"),
+        (json!({"tool_calls":[{}]}), "stop"),
+        (json!({"function_call":{"name":"write"}}), "stop"),
+        (json!({"reasoning":"late"}), "stop"),
+        (json!({"role":"user"}), "stop"),
+        (json!({}), "length"),
+    ] {
+        let mut dec = ChatDecoder::new();
+        dec.feed(&stop("stop")).unwrap();
+        let trailer = fixture::event(
+            json!({"choices":[{"delta":delta,"finish_reason":reason}],"usage":{"completion_tokens":6}}),
+        );
+        assert!(matches!(dec.feed(&trailer), Err(WireError::Protocol(_))));
+    }
+}
+
+#[test]
+fn choice_usage_is_a_fallback_for_the_selected_choice_only() {
+    let mut dec = ChatDecoder::new();
+    dec.feed(&fixture::event(json!({"choices":[
+        {"index":1,"usage":{"completion_tokens":99}},
+        {"index":0,"delta":{"content":"ok"},"finish_reason":"stop","usage":{"completion_tokens":5}}
+    ]})))
+    .unwrap();
+    assert_eq!(dec.finish().unwrap().usage.unwrap().output, 5);
+
+    let mut dec = ChatDecoder::new();
+    dec.feed(&stop("stop")).unwrap();
+    dec.feed(&fixture::event(json!({
+        "usage":{"completion_tokens":6},
+        "choices":[{"finish_reason":"stop","usage":{"completion_tokens":5},
+            "delta":{"function_call":{"name":null,"arguments":""}}}]
+    })))
+    .unwrap();
+    assert_eq!(dec.finish().unwrap().usage.unwrap().output, 6);
+}
+
+#[test]
 fn streams_interleaved_tool_calls_and_late_usage() {
     let mut dec = ChatDecoder::new();
     assert_eq!(
