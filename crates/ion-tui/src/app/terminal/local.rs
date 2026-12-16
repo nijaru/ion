@@ -49,7 +49,12 @@ pub(super) async fn drive<W: Write>(
     app.sync_tools(session);
     if let Some(s) = &app.session.settings {
         app.auto_compact = s.auto_compact;
-        if status.passive() && !s.model_available && app.startup_notice.is_none() {
+        // Recovering an operator only records the lost outcome; it needs no model.
+        if status.passive()
+            && !status.operator()
+            && !s.model_available
+            && app.startup_notice.is_none()
+        {
             app.startup_notice = Some(format!(
                 "Paused turn requires {}/{}; run /login to recover or /new",
                 s.model.provider.0, s.model.model.0

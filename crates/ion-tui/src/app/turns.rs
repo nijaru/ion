@@ -137,21 +137,23 @@ impl TuiApp {
                 .iter()
                 .position(Action::admits)
                 .and_then(|i| self.actions.remove(i));
-            let shell = match action {
-                Some(Action::Shell(text)) => Some(text),
-                Some(Action::Submit { text, .. }) => {
-                    self.pending_steers.push_front(text);
-                    None
-                }
-                _ => None,
-            };
             self.starting = Admission::Idle;
-            self.operator = false;
-            let status = self.restore_queue();
-            if let Some(text) = shell {
-                self.restore_shell(text, "Shell command not run");
-            } else {
-                self.status = Some(status.into());
+            match action {
+                Some(Action::Resume) => {
+                    self.recall_queue();
+                    self.status = Some(Self::RECOVERY_CANCELLED.into());
+                }
+                Some(Action::Shell(text)) => {
+                    self.operator = false;
+                    self.recall_queue();
+                    self.restore_shell(text, "Shell command not run");
+                }
+                other => {
+                    if let Some(Action::Submit { text, .. }) = other {
+                        self.pending_steers.push_front(text);
+                    }
+                    self.status = Some(self.restore_queue().into());
+                }
             }
         } else if !self.stopping() {
             self.stop = Stop::Requested;
@@ -162,9 +164,17 @@ impl TuiApp {
         }
     }
 
+    pub(super) const RECOVERY_CANCELLED: &str = "Recovery cancelled; turn remains paused";
+
     pub(super) fn admission_failed(&mut self) {
         if self.starting == Admission::InFlight {
             self.starting = Admission::Idle;
+            // Recovery failed, not the original command. Keep its kind and
+            // return unsent input rather than sending it on a later retry.
+            if self.passive {
+                self.recall_queue();
+                return;
+            }
             self.operator = false;
             if !self.pending_steers.is_empty() {
                 let text = self

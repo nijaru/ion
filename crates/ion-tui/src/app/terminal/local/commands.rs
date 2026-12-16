@@ -108,7 +108,7 @@ pub(super) fn completed(
     }
     match (action, res) {
         (Action::Resume, Err(RuntimeError::RecoveryCancelled)) => {
-            app.status = Some("Recovery cancelled; turn remains paused".into());
+            app.status = Some(TuiApp::RECOVERY_CANCELLED.into());
         }
         (Action::Resume, Ok(turn)) => {
             if let Some(turn) = turn {

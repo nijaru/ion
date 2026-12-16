@@ -406,7 +406,12 @@ impl TuiApp {
         }
         let queued = self.queued();
         if self.passive {
-            let mut row = Row::plain("Interrupted turn paused; type /recover to recover", DIM);
+            let hint = if self.operator {
+                "Command interrupted · /recover records an unknown outcome without rerunning it"
+            } else {
+                "Interrupted turn paused; type /recover to recover"
+            };
+            let mut row = Row::plain(hint, DIM);
             if queued != 0 {
                 row.push(&format!(" · {queued} queued"), DIM);
             }

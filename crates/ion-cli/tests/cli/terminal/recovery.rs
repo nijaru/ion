@@ -10,6 +10,91 @@ use super::{
     *,
 };
 
+async fn lost_operator(cli: &Cli, home: &IonHome) -> (PathBuf, ModelRef) {
+    let model = ModelRef {
+        provider: ProviderId("local".into()),
+        model: ModelId("a".into()),
+    };
+    let rt = Runtime::builder(
+        ScriptedProvider::new([Response {
+            parts: vec![],
+            stop: StopReason::EndTurn,
+            usage: None,
+            response_id: None,
+        }]),
+        model.clone(),
+    )
+    .cwd(cli.path())
+    .tools(ion_coding::tools())
+    .build()
+    .unwrap();
+    let path = home.sessions().join("operator.db");
+    let s = rt.open_or_create(&path).await.unwrap();
+    s.prompt("first turn on A").await.unwrap();
+    s.close().await.unwrap();
+    let mut db = SqliteJournal::open_existing(&path).unwrap();
+    let step = TurnMachine::step(
+        &db.head().unwrap(),
+        None,
+        Event::Operator {
+            call: OperatorCall {
+                tool: "bash".into(),
+                args: json!({"command":"printf x >> effects"}),
+                include_in_context: false,
+            },
+            authority: rt.profile().authority(),
+            wall_ms: WallMs(2),
+        },
+    )
+    .unwrap();
+    db.commit(step.plan.unwrap()).unwrap();
+    drop(db);
+    // The command took effect, but its observation never reached the WAL.
+    let marker = cli.path().join("effects");
+    fs::write(&marker, "x").unwrap();
+    (path, model)
+}
+
+#[tokio::test]
+async fn picker_recovers_an_interrupted_operator_offline_without_rerunning_it() {
+    let cli = Cli::new();
+    let mut saved = route("a", "127.0.0.1:1");
+    saved.api_key_env = Some("ION_MISSING_FIXTURE_CRED".into());
+    let home = save(&cli, vec![route("b", "127.0.0.1:1"), saved]);
+    let (path, _) = lost_operator(&cli, &home).await;
+    let history = SqliteHistory::open(&path).unwrap();
+    let before = history.rev().unwrap();
+    let mut tty = Pty::open(&mut cli.cmd(["-r"]));
+    tty.reply_cursor().await;
+    tty.until_visible("first turn on A").await;
+    tty.send("\r").await;
+    tty.until_visible("/recover").await;
+    let frame = tty.parser.screen().contents();
+    assert!(!frame.contains("run /login to recover"), "{frame}");
+    assert!(frame.contains("without rerunning it"), "{frame}");
+    assert_eq!(history.rev().unwrap(), before);
+
+    tty.send("/recover\r").await;
+    tty.until_idle("outcome unknown").await;
+    settled(&history).await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+    let after = history.rev().unwrap();
+
+    let mut tty = Pty::open(&mut cli.cmd(["--session", path.to_str().unwrap()]));
+    tty.reply_cursor().await;
+    tty.until_visible("outcome unknown").await;
+    tty.send("\x0f").await;
+    tty.until_visible("History ·").await;
+    let frame = tty.parser.screen().contents();
+    assert_eq!(frame.matches("printf x >> effects").count(), 1, "{frame}");
+    assert!(frame.contains("outcome unknown"), "{frame}");
+    tty.send("\x1b[27u/quit\r").await;
+    tty.done().await;
+    assert_eq!(history.rev().unwrap(), after);
+    assert_eq!(fs::read_to_string(cli.path().join("effects")).unwrap(), "x");
+}
+
 #[tokio::test]
 async fn operator_recovery_keeps_the_previous_model_even_without_credentials() {
     let Some(sock) = listen().await else { return };
@@ -19,47 +104,8 @@ async fn operator_recovery_keeps_the_previous_model_even_without_credentials() {
         let mut a = route("a", addr);
         let mut b = route("b", addr);
         let home = save(&cli, vec![a.clone()]);
-        let model = ModelRef {
-            provider: ProviderId("local".into()),
-            model: ModelId("a".into()),
-        };
-        let rt = Runtime::builder(
-            ScriptedProvider::new([Response {
-                parts: vec![],
-                stop: StopReason::EndTurn,
-                usage: None,
-                response_id: None,
-            }]),
-            model.clone(),
-        )
-        .cwd(cli.path())
-        .tools(ion_coding::tools())
-        .build()
-        .unwrap();
-        let path = home.sessions().join("operator.db");
-        let s = rt.open_or_create(&path).await.unwrap();
-        s.prompt("first turn on A").await.unwrap();
-        s.close().await.unwrap();
-        let mut db = SqliteJournal::open_existing(&path).unwrap();
-        let step = TurnMachine::step(
-            &db.head().unwrap(),
-            None,
-            Event::Operator {
-                call: OperatorCall {
-                    tool: "bash".into(),
-                    args: json!({"command":"printf x >> effects"}),
-                    include_in_context: false,
-                },
-                authority: rt.profile().authority(),
-                wall_ms: WallMs(2),
-            },
-        )
-        .unwrap();
-        db.commit(step.plan.unwrap()).unwrap();
-        drop(db);
-        // The command took effect, but its observation never reached the WAL.
+        let (path, model) = lost_operator(&cli, &home).await;
         let marker = cli.path().join("effects");
-        fs::write(&marker, "x").unwrap();
         if offline {
             a.api_key_env = Some("ION_MISSING_FIXTURE_CRED".into());
             b.api_key_env = Some("ION_MISSING_DEFAULT_CRED".into());

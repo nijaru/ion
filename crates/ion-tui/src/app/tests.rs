@@ -305,6 +305,40 @@ fn in_flight_start_can_be_interrupted_before_its_receipt() {
 }
 
 #[test]
+fn cancelling_operator_recovery_keeps_the_paused_command() {
+    for in_flight in [false, true] {
+        let mut app = TuiApp::new(80, 24);
+        let turn = TurnId(1);
+        app.activate(turn);
+        app.passive = true;
+        app.operator = true;
+        burst(&mut app, b"/recover\rhold this\r");
+        if in_flight {
+            assert_eq!(app.next_action(), Some(Action::Resume));
+            app.admission_failed();
+        } else {
+            key(&mut app, Key::Escape);
+            assert_eq!(app.next_action(), None);
+            assert_eq!(
+                app.status.as_deref(),
+                Some("Recovery cancelled; turn remains paused")
+            );
+        }
+        assert!(app.passive && app.operator);
+        assert_eq!(app.composer.take(), "hold this");
+        assert_eq!(app.queued(), 0);
+        // A prompt entered during the next recovery must wait for settlement,
+        // not steer a shell command that cannot accept model input.
+        burst(&mut app, b"/recover\rnext\r");
+        assert_eq!(app.next_action(), Some(Action::Resume));
+        app.admitted(turn);
+        assert_eq!(app.next_action(), None);
+        app.settle(turn);
+        assert_eq!(app.next_action(), Some(submit(Intent::FollowUp, "next")));
+    }
+}
+
+#[test]
 fn failed_resume_restores_steers_without_guessing_a_turn() {
     let mut app = TuiApp::new(80, 24);
     app.passive = true;
