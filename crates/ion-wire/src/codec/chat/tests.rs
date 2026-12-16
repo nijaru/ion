@@ -339,7 +339,11 @@ fn limits_call_id_bytes_and_repeated_id_copies_per_frame() {
 
     let mut dec = ChatDecoder::new();
     dec.feed(&start(&id)).unwrap();
-    let calls = vec![json!({"index":0}); budget::MAX_BYTES / id.len() + 1];
+    assert!(matches!(dec.frame(&start(&id)).unwrap(), Frame::Ignored));
+    let empty = chunk(json!({"tool_calls":[{"index":0,"function":{"arguments":""}}]}));
+    assert!(matches!(dec.frame(&empty).unwrap(), Frame::Ignored));
+    let calls =
+        vec![json!({"index":0,"function":{"arguments":" "}}); budget::MAX_BYTES / id.len() + 1];
     let ev = fixture::event(json!({"choices":[{"delta":{"tool_calls":calls}}]}));
     assert!(ev.data.len() < budget::MAX_BYTES);
     let err = dec.feed(&ev).unwrap_err();

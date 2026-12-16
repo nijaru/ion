@@ -147,10 +147,11 @@ impl GeminiDecoder {
             if self.stop.is_some() && (!parts.is_empty() || reason.is_some()) {
                 return Err(protocol("Gemini candidate changed after finishReason"));
             }
-            progress |= !parts.is_empty() || reason.is_some();
+            let before = self.parts.len();
             for part in parts {
                 self.part(part, &mut out)?;
             }
+            progress |= reason.is_some() || !out.is_empty() || self.parts.len() != before;
             if let Some(s) = reason {
                 self.stop = Some(self.stop_reason(s)?);
             }

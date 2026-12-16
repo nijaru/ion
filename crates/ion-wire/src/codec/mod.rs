@@ -217,6 +217,21 @@ pub(crate) enum Frame {
 }
 
 impl Frame {
+    // Only for continuations: starting a block or binding a call ID is
+    // progress even when the initial payload is empty.
+    fn continuation(event: StreamEvent) -> Self {
+        match &event {
+            StreamEvent::TextDelta(s)
+            | StreamEvent::ReasoningDelta(s)
+            | StreamEvent::ToolCallDelta {
+                args_delta: s,
+                name: None,
+                ..
+            } if s.is_empty() => Self::Ignored,
+            _ => Self::Progress(vec![event]),
+        }
+    }
+
     fn events(self) -> Vec<StreamEvent> {
         match self {
             Self::Ignored => Vec::new(),
@@ -363,6 +378,35 @@ pub(crate) mod tests {
             panic!("expected terminal response");
         };
         resp
+    }
+
+    #[test]
+    fn empty_stream_fragments_do_not_extend_idle_deadlines() {
+        for kind in [
+            "response.output_text.delta",
+            "response.reasoning_text.delta",
+        ] {
+            let ev = event(serde_json::json!({"type":kind,"delta":""}));
+            let mut decoder = responses::ResponsesDecoder::new(crate::ProviderId("openai".into()));
+            assert!(matches!(decoder.frame(&ev).unwrap(), Frame::Ignored));
+        }
+        let mut claude = anthropic::AnthropicDecoder::default();
+        for val in [
+            serde_json::json!({"type":"message_start","message":{}}),
+            serde_json::json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+        ] {
+            claude.feed(&event(val)).unwrap();
+        }
+        let ev = event(
+            serde_json::json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":""}}),
+        );
+        assert!(matches!(claude.frame(&ev).unwrap(), Frame::Ignored));
+        let usage = event(serde_json::json!({"type":"message_delta","usage":{"output_tokens":7}}));
+        assert!(matches!(claude.frame(&usage).unwrap(), Frame::Progress(_)));
+        assert!(matches!(claude.frame(&usage).unwrap(), Frame::Ignored));
+        let mut google = gemini::GeminiDecoder::default();
+        let ev = event(serde_json::json!({"candidates":[{"content":{"parts":[{"text":""}]}}]}));
+        assert!(matches!(google.frame(&ev).unwrap(), Frame::Ignored));
     }
 
     pub(crate) fn event(val: Value) -> SseEvent {

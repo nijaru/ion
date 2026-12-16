@@ -215,7 +215,7 @@ impl ResponsesDecoder {
             }
             _ => return Ok(Frame::Ignored),
         };
-        Ok(Frame::Progress(vec![event]))
+        Ok(Frame::continuation(event))
     }
 
     pub fn finish(self) -> Result<Response, WireError> {

@@ -108,6 +108,29 @@ fn stalled_diagnostics_and_comment_only_streams_time_out() {
 }
 
 #[test]
+fn repeated_chat_tool_metadata_does_not_keep_a_stalled_stream_alive() {
+    runtime().block_on(async {
+        let chunks = stream::unfold((), |()| async {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+            let frame = b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"a\",\"function\":{\"name\":\"read\"}}]}}]}\n\n";
+            Some((Ok::<_, std::io::Error>(Bytes::from_static(frame)), ()))
+        });
+        let resp = ::http::Response::new(reqwest::Body::wrap_stream(chunks));
+        let mut rx = Incoming::new(
+            resp.into(),
+            WireFormat::ChatCompletions,
+            ProviderId("local".into()),
+            "model",
+            Secrets::default(),
+            timeouts().sse_idle,
+        );
+        assert!(matches!(rx.next().await.unwrap(), Some(StreamEvent::ToolCallDelta { .. })));
+        let err = tokio::time::timeout(Duration::from_secs(1), rx.next()).await.unwrap().unwrap_err();
+        assert!(matches!(err, WireError::Transport(s) if s.contains("without progress")));
+    });
+}
+
+#[test]
 fn redacts_all_needles_before_shortening_http_and_sse_errors() {
     let ep = Endpoint {
         api_key: Some("api-token-secret".into()),

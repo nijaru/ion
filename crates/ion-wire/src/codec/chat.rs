@@ -375,6 +375,10 @@ impl ChatDecoder {
             out.buffered |= name.is_some() || !raw.is_empty();
             return Ok(());
         }
+        // Repeated call metadata is not progress and must not reset SSE idle time.
+        if !unbound && name.is_none() && raw.is_empty() {
+            return Ok(());
+        }
         let (name, raw) = if unbound {
             (
                 (!call.name.is_empty()).then_some(call.name.as_str()),

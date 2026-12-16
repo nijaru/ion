@@ -129,7 +129,8 @@ impl AnthropicDecoder {
             "content_block_delta" => return self.update(&val),
             "content_block_stop" => self.close(index(&val, "index")?)?,
             "message_delta" => {
-                if let Some(s) = val["delta"]["stop_reason"].as_str() {
+                let reason = val["delta"]["stop_reason"].as_str();
+                if let Some(s) = reason {
                     if self.stop.is_some() {
                         return Err(protocol("duplicate Claude stop reason"));
                     }
@@ -144,7 +145,11 @@ impl AnthropicDecoder {
                         _ => StopReason::Other(s.into()),
                     });
                 }
+                let prior = self.usage;
                 self.usage(&val["usage"]);
+                if reason.is_none() && self.usage == prior {
+                    return Ok(Frame::Ignored);
+                }
             }
             "message_stop" => {
                 let stop = self
@@ -269,6 +274,9 @@ impl AnthropicDecoder {
             }
             (Some("signature_delta"), Block::Thinking { sig, .. }) => {
                 let s = field(val, "signature")?;
+                if s.is_empty() {
+                    return Ok(Frame::Ignored);
+                }
                 self.budget.metadata(s.len())?;
                 sig.push_str(s);
                 return Ok(Frame::Progress(Vec::new()));
@@ -298,7 +306,7 @@ impl AnthropicDecoder {
             }
             _ => return Ok(Frame::Ignored),
         };
-        Ok(Frame::Progress(vec![ev]))
+        Ok(Frame::continuation(ev))
     }
 
     fn close(&mut self, i: u64) -> Result<(), WireError> {
