@@ -329,6 +329,9 @@ fn boundary(
 pub fn supported_efforts(model: &str) -> &'static [Effort] {
     if adaptive_effort(model, Effort::Low).is_some() {
         &Effort::ALL[1..]
+    } else if thinking_budget(model, Effort::Low).is_some() {
+        // High and XHigh map to the same fixed budget. Offer it only once.
+        &Effort::ALL[..4]
     } else {
         &[]
     }

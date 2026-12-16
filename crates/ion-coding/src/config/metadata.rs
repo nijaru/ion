@@ -457,9 +457,13 @@ fn reasoning_levels_match_the_route_not_the_global_picker() {
         assert_eq!(route.supported_default_effort(), None);
     }
     let anthropic = Provider::find("anthropic").unwrap();
+    assert_eq!(
+        anthropic.route("claude-haiku-4-5").supported_efforts(),
+        &Effort::ALL[..4]
+    );
     assert!(
         anthropic
-            .route("claude-haiku-4-5")
+            .route("claude-3-haiku")
             .supported_efforts()
             .is_empty()
     );

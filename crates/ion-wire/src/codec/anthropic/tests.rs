@@ -366,6 +366,7 @@ fn budget_thinking_leaves_room_for_the_answer() {
         "claude-opus-4-20250514",
     ] {
         req.model.model.0 = model.into();
+        assert_eq!(supported_efforts(model), &Effort::ALL[..4]);
         for (&level, budget) in Effort::ALL.iter().zip([1024, 2048, 8192, 16384, 16384]) {
             req.effort = Some(level);
             req.max_output = 1;
