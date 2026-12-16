@@ -8,7 +8,7 @@ use url::Url;
 #[command(
     version,
     defer(scope_options),
-    about = "Ion coding agent. Tools run on the host without an OS sandbox."
+    about = "Ion coding agent. Tools run on the host without an OS sandbox by default."
 )]
 pub struct Cli {
     /// Set the working directory for instructions and coding tools.
@@ -35,6 +35,9 @@ pub struct Cli {
     /// Select read-only tools. This does not enforce OS isolation.
     #[arg(long)]
     pub read_only: bool,
+    /// Scope writes to the workspace and sandbox shell commands. Native reads retain host access.
+    #[arg(long, conflicts_with_all = ["read_only", "no_tools"])]
+    pub workspace_write: bool,
     /// Start a new session in a managed git worktree (not available for ACP).
     #[arg(long, conflicts_with = "no_worktree")]
     pub worktree: bool,
@@ -136,6 +139,7 @@ impl Cli {
                 (self.resume, "--resume"),
                 (self.recover_turn, "--recover-turn"),
                 (self.read_only, "--read-only"),
+                (self.workspace_write, "--workspace-write"),
                 (self.worktree, "--worktree"),
                 (self.no_worktree, "--no-worktree"),
                 (self.worktree_dir.is_some(), "--worktree-dir"),

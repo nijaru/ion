@@ -13,11 +13,16 @@ fn restricted_workspaces_keep_discovery_and_recovery_under_the_same_authority()
     let dir = tempfile::tempdir()?;
     std::fs::write(dir.path().join("AGENTS.md"), "Use the workspace formatter.")?;
     let manager = Arc::new(McpManager::new(McpConfig::default()));
-    for no_tools in [false, true] {
+    for (no_tools, workspace_write) in [(false, false), (true, false), (false, true)] {
+        if workspace_write && !cfg!(any(target_os = "macos", target_os = "linux")) {
+            continue;
+        }
         let prepare = || {
             CodingHarness::prepare(
                 ToolSelection {
-                    read_only: !no_tools,
+                    read_only: !no_tools && !workspace_write,
+                    workspace_write,
+                    defaults: workspace_write.then_some("+subagent"),
                     no_tools,
                     ..Default::default()
                 },
@@ -52,10 +57,17 @@ fn restricted_workspaces_keep_discovery_and_recovery_under_the_same_authority()
                 .eq(names.iter().copied())
         );
         assert_eq!(names.is_empty(), no_tools);
+        assert_eq!(
+            profile.policy.permissions != ion_agent::HostPermissions::Unsandboxed,
+            workspace_write
+        );
+        for tool in ["bash", "write", "edit"] {
+            assert_eq!(names.contains(&tool), workspace_write);
+        }
         assert!(
             !names
                 .iter()
-                .any(|name| matches!(*name, "mcp_search" | "subagent" | "bash" | "write" | "edit"))
+                .any(|name| matches!(*name, "mcp_search" | "subagent"))
         );
     }
     Ok(())

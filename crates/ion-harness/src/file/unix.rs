@@ -48,6 +48,60 @@ impl Target {
         })
     }
 
+    // Canonicalization chose the queue key before waiting for locks. Walk
+    // it again by descriptor so a replaced parent cannot redirect a write.
+    pub fn scoped(
+        root: &Path,
+        path: &Path,
+        create_dirs: bool,
+        cancel: &CancellationToken,
+    ) -> Result<Self, ToolError> {
+        use nix::sys::stat::mkdirat;
+        use std::path::Component;
+
+        let denied = || ToolError::Denied("invalid workspace write target".into());
+        let relative = path.strip_prefix(root).map_err(|_| denied())?;
+        let name = relative.file_name().ok_or_else(denied)?;
+        let mut dir = File::open("/")?;
+        let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+        for (part, create) in root
+            .strip_prefix("/")
+            .map_err(|_| denied())?
+            .components()
+            .map(|c| (c, false))
+            .chain(
+                relative
+                    .parent()
+                    .ok_or_else(denied)?
+                    .components()
+                    .map(|c| (c, create_dirs)),
+            )
+        {
+            check_cancel(cancel)?;
+            let Component::Normal(name) = part else {
+                return Err(denied());
+            };
+            let open = || openat(&dir, name, flags, Mode::empty());
+            let fd = match open() {
+                Err(Errno::ENOENT) if create => {
+                    match mkdirat(&dir, name, Mode::from_bits_truncate(0o777)) {
+                        Ok(()) => dir.sync_all()?,
+                        Err(Errno::EEXIST) => {}
+                        Err(err) => return Err(io::Error::from(err).into()),
+                    }
+                    open()
+                }
+                result => result,
+            }
+            .map_err(io::Error::from)?;
+            dir = File::from(fd);
+        }
+        Ok(Self {
+            dir,
+            name: name.into(),
+        })
+    }
+
     pub(super) fn open(&self) -> Result<Option<File>, ToolError> {
         match openat(
             &self.dir,
@@ -176,6 +230,20 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn scoped_target_rejects_a_replaced_parent_after_queue_resolution() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let root = base.join("work");
+        let parent = root.join("parent");
+        fs::create_dir_all(&parent).unwrap();
+        let selected = parent.canonicalize().unwrap().join("new/file");
+        fs::remove_dir(&parent).unwrap();
+        std::os::unix::fs::symlink(&base, parent).unwrap();
+        assert!(Target::scoped(&root, &selected, true, &CancellationToken::new()).is_err());
+        assert!(!base.join("new").exists());
+    }
 
     #[test]
     fn publication_stays_with_open_directory_after_rename() {

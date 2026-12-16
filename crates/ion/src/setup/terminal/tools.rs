@@ -147,7 +147,7 @@ impl Host<'_> {
     }
 
     pub(super) fn load_mcp(&self) -> Result<McpConfig, ion_harness::mcp::McpConfigError> {
-        if self.cli.read_only || self.cli.tuning.no_tools {
+        if self.cli.read_only || self.cli.workspace_write || self.cli.tuning.no_tools {
             Ok(McpConfig::default())
         } else {
             McpConfig::load(&self.setup.home)

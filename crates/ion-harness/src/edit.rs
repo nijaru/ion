@@ -41,6 +41,10 @@ struct Args {
 }
 
 impl Tool for EditTool {
+    fn supports_policy(&self, _: &ion_agent::Policy) -> bool {
+        true
+    }
+
     fn execution_identity(&self) -> String {
         crate::root_identity("ion-coding:edit:v4", &self.root)
     }
@@ -110,7 +114,7 @@ impl Tool for EditTool {
                 }
                 paths.push(paths::resolve(&self.root, &ctx.cwd, &a.path)?);
             }
-            mutate_many(paths, false, ctx.cancel.clone(), move |targets| {
+            mutate_many(paths, false, ctx, move |targets, ctx| {
                 edit(&targets, files, ctx)
             })
             .await

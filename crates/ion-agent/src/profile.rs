@@ -109,7 +109,7 @@ impl RuntimeProfile {
     }
 
     pub fn with_cwd(mut self, cwd: impl AsRef<Path>) -> Result<Self, RuntimeError> {
-        self.cwd = canonical_cwd(cwd.as_ref())?;
+        self.cwd = canonical_cwd(cwd.as_ref(), &self.policy)?;
         if let Some(prompt) = &mut self.workspace_prompt {
             prompt.render = (prompt.load)(&self.cwd)?;
         }
@@ -459,7 +459,7 @@ impl RuntimeBuilder {
     pub fn build_profile(mut self) -> Result<RuntimeProfile, RuntimeError> {
         let p = &mut self.profile;
         p.validate()?;
-        p.cwd = canonical_cwd(&p.cwd)?;
+        p.cwd = canonical_cwd(&p.cwd, &p.policy)?;
         if let Some(tools) = self.tools.take() {
             p.tools = ToolCatalog::new(tools)?;
         }
@@ -467,12 +467,19 @@ impl RuntimeBuilder {
     }
 }
 
-fn canonical_cwd(path: &Path) -> Result<PathBuf, RuntimeError> {
+fn canonical_cwd(path: &Path, policy: &Policy) -> Result<PathBuf, RuntimeError> {
     let cwd = std::fs::canonicalize(if path.as_os_str().is_empty() {
         Path::new(".")
     } else {
         path
     })?;
+    if policy.permissions != crate::HostPermissions::Unsandboxed
+        && (cwd.parent().is_none() || cwd.to_str().is_none())
+    {
+        return Err(RuntimeError::InvalidConfig(
+            "sandbox requires a non-root UTF-8 workspace directory".into(),
+        ));
+    }
     if !cwd.is_dir() {
         return Err(RuntimeError::InvalidConfig(
             "cwd must be a directory".into(),

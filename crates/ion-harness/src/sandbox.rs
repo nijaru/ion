@@ -23,7 +23,7 @@ pub(super) struct Launch {
     program: OsString,
     args: Vec<OsString>,
     #[cfg(target_os = "linux")]
-    root: Option<std::path::PathBuf>,
+    root: Option<linux::Roots>,
 }
 
 impl Launch {
@@ -35,7 +35,7 @@ impl Launch {
         &self.args
     }
 
-    pub(super) fn command(&self) -> tokio::process::Command {
+    pub(super) fn command(self) -> tokio::process::Command {
         use std::process::Stdio;
 
         let mut cmd = tokio::process::Command::new(self.program());
@@ -46,7 +46,7 @@ impl Launch {
         #[cfg(unix)]
         detach(cmd.as_std_mut());
         #[cfg(target_os = "linux")]
-        if let Some(root) = &self.root {
+        if let Some(root) = self.root {
             linux::apply(cmd.as_std_mut(), root);
         }
         cmd
@@ -74,6 +74,28 @@ pub(super) fn launch(
     policy: &Policy,
     cwd: &Path,
 ) -> Result<Launch, ToolError> {
+    launch_in(program, args, policy, cwd, None)
+}
+
+pub(super) fn launch_in(
+    program: &OsStr,
+    args: &[OsString],
+    policy: &Policy,
+    cwd: &Path,
+    workspace: Option<&Path>,
+) -> Result<Launch, ToolError> {
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+    let root = || {
+        let root = grant_root(cwd)?;
+        if workspace.is_some_and(|bound| !root.starts_with(bound)) {
+            return Err(ToolError::Denied(
+                "shell directory outside workspace".into(),
+            ));
+        }
+        Ok(root)
+    };
+    #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+    let _ = (cwd, workspace);
     match policy.permissions {
         HostPermissions::Unsandboxed => Ok(Launch {
             program: program.to_os_string(),
@@ -82,13 +104,13 @@ pub(super) fn launch(
             root: None,
         }),
         #[cfg(target_vendor = "apple")]
-        HostPermissions::Seatbelt => Ok(seatbelt::launch(program, args, &grant_root(cwd)?)),
+        HostPermissions::Seatbelt => Ok(seatbelt::launch(program, args, &root()?)),
         #[cfg(not(target_vendor = "apple"))]
         HostPermissions::Seatbelt => Err(ToolError::Failed(
             "Seatbelt sandbox is requested but this platform has no Seatbelt".into(),
         )),
         #[cfg(target_os = "linux")]
-        HostPermissions::LandlockSeccomp => Ok(linux::launch(program, args, grant_root(cwd)?)),
+        HostPermissions::LandlockSeccomp => linux::launch(program, args, &root()?),
         #[cfg(not(target_os = "linux"))]
         HostPermissions::LandlockSeccomp => Err(ToolError::Failed(
             "Linux Landlock/seccomp sandbox is requested but this platform is not Linux".into(),
@@ -98,12 +120,18 @@ pub(super) fn launch(
 
 #[cfg(any(target_os = "linux", target_vendor = "apple", test))]
 fn grant_root(cwd: &Path) -> Result<std::path::PathBuf, ToolError> {
-    cwd.canonicalize().map_err(|err| {
+    let root = cwd.canonicalize().map_err(|err| {
         ToolError::Failed(format!(
             "cannot resolve sandbox write root {}: {err}",
             cwd.display()
         ))
-    })
+    })?;
+    if root.parent().is_none() || !root.is_dir() || root.to_str().is_none() {
+        return Err(ToolError::Denied(
+            "sandbox requires a non-root UTF-8 workspace directory".into(),
+        ));
+    }
+    Ok(root)
 }
 
 #[cfg(test)]

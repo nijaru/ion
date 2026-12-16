@@ -13,11 +13,14 @@ export PATH="$PWD/target/debug:$PATH"
 ion
 ```
 
-**Ion runs tools on your host without an OS sandbox.** Tool restrictions and
-Git worktrees do not provide OS isolation.
+**By default, tools run on your host without an OS sandbox.** Use
+`--workspace-write` on macOS or Linux to restrict writes and sandbox shell
+commands. Native reads still have host access. Tool filters and Git worktrees
+alone do not provide OS isolation.
 
 ```sh
 ion "Find the tests for this module"
+ion --workspace-write "Fix the failing tests in this directory"
 ion -p "Explain this module" "Suggest a focused regression test"
 git diff | ion -p --read-only "Review this diff"
 ion -p --tools +grep,-bash --thinking high --compaction-hints "Trace the request path"
@@ -61,6 +64,19 @@ Use `Tab` to complete slash commands and arguments such as `/model` and `/thinki
 Type `@` and part of a path, then press `Tab` to enter a directory or insert a file. The
 completion trigger isn't part of the path. If the filename itself starts with
 `@`, Ion inserts `./@types/index.d.ts` to distinguish it from `types/index.d.ts`.
+
+### Workspace permissions
+
+Pass `--workspace-write` on each launch, including when reopening a session.
+The write root is the session’s working directory, not necessarily the Git root.
+Shell commands run under macOS Seatbelt or Linux Landlock (ABI 3 or newer)
+and seccomp. These restrict filesystem writes and network access. If a shell
+restriction cannot be applied, Ion refuses the command rather than running it
+unrestricted. Code Mode calls the same tools under the same policy.
+
+This mode does not isolate the whole application. Native file reads and searches
+can access files outside the workspace. Ion still contacts model providers and
+writes its own journals and logs. Use a separate environment for untrusted code.
 
 ### Shell commands
 
@@ -236,6 +252,7 @@ changes modify it. Ion applies saved settings first, then CLI options.
 | Option | Effect |
 | --- | --- |
 | `--tools +subagent` | Enable delegation for this launch. |
+| `--workspace-write` | Limit native edits and writes to the session working directory. Sandbox shell commands, including commands that yield. Disable MCP and delegation. |
 | `--read-only` | Ignore saved defaults, start with `read,grep,find,ls,code_exec,compact`, omit MCP, and reject delegation and write or shell tools. `code_exec` can call only the active read-only tools. |
 | `--tools -code_exec` | Keep direct tools but remove bounded code execution. |
 | `--no-tools` | Disable all model-callable tools, including code execution, delegation, MCP, and `compact`. |

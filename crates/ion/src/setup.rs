@@ -138,7 +138,7 @@ impl Setup {
         check_effort(route, opts.effort)?;
         let mut env = ChildEnv::default();
         env.deny(credential_names(&cfg, route));
-        let mcp_cfg = if opts.read_only || opts.tuning.no_tools {
+        let mcp_cfg = if opts.read_only || opts.workspace_write || opts.tuning.no_tools {
             McpConfig::default()
         } else {
             McpConfig::load(&home)?

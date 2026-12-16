@@ -63,6 +63,9 @@ pub(super) async fn run(
                 .ok_or_else(|| ToolError::InvalidArgs("timeout is too large".into()))
         })
         .transpose()?;
+    // A session's canonical workspace is part of the execution authority.
+    // The tool's configured cwd may narrow that grant, never enlarge it.
+    let workspace = ctx.active_tools().map(|_| ctx.cwd.clone());
     if let Some(wait) = wait {
         let env = env.clone();
         let policy = ctx.policy.clone();
@@ -70,12 +73,26 @@ pub(super) async fn run(
             .start_command(wait, move |io| async move {
                 let mut worker = ToolContext::new(cwd.clone(), io.stop.clone(), cap);
                 worker.policy = policy;
-                let child = spawn(&command, &cwd, &env, &worker.policy, true)?;
+                let child = spawn(
+                    &command,
+                    &cwd,
+                    &env,
+                    &worker.policy,
+                    workspace.as_deref(),
+                    true,
+                )?;
                 drive(child, capture, timeout, deadline, worker, Some(io)).await
             })
             .await;
     }
-    let child = spawn(&command, &cwd, env, &ctx.policy, false)?;
+    let child = spawn(
+        &command,
+        &cwd,
+        env,
+        &ctx.policy,
+        workspace.as_deref(),
+        false,
+    )?;
     drive(child, capture, timeout, deadline, ctx, None).await
 }
 
@@ -325,6 +342,7 @@ fn spawn(
     cwd: &Path,
     env: &ChildEnv,
     policy: &Policy,
+    workspace: Option<&Path>,
     interactive: bool,
 ) -> Result<Child, ToolError> {
     let mut shells = ["bash", "/bin/sh"].into_iter();
@@ -332,7 +350,7 @@ fn spawn(
     loop {
         // The launch seam may hard-refuse (unsupported or uninitializable
         // sandbox); a shell fallback never downgrades the policy.
-        let launch = sandbox::launch(OsStr::new(shell), &[], policy, cwd)?;
+        let launch = sandbox::launch_in(OsStr::new(shell), &[], policy, cwd, workspace)?;
         let mut cmd = launch.command();
         cmd.arg("-c")
             .arg(command)

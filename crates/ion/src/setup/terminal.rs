@@ -112,6 +112,9 @@ impl TuiHost for Host<'_> {
     }
 
     fn execution_summary(&self) -> Option<&str> {
+        if self.cli.workspace_write {
+            return Some("workspace writes · sandboxed shell · native reads use host access");
+        }
         Some("unsandboxed host (tool restrictions and worktrees are not sandboxes)")
     }
 
@@ -228,6 +231,7 @@ impl TuiHost for Host<'_> {
         let t = &self.cli.tuning;
         ion_harness::ToolSelection {
             read_only: self.cli.read_only,
+            workspace_write: self.cli.workspace_write,
             tools: t.tools.as_deref(),
             exclude_tools: t.exclude_tools.as_deref(),
             no_tools: t.no_tools,

@@ -11,6 +11,9 @@ pub struct ToolSelection<'a> {
     pub exclude_tools: Option<&'a str>,
     pub no_tools: bool,
     pub read_only: bool,
+    /// Restrict selection to stock workspace tools. CodingHarness::build
+    /// also installs the OS policy; selecting tools alone is not isolation.
+    pub workspace_write: bool,
     pub compact: bool,
 }
 
@@ -19,6 +22,7 @@ impl ToolSelection<'_> {
     pub fn locks(&self, tool: &str) -> bool {
         self.read_only
             || self.no_tools
+            || (self.workspace_write && tool == "subagent")
             || self.tools.is_some_and(|raw| {
                 !signed(raw) || names(raw).any(|s| s.trim_start_matches(['+', '-']) == tool)
             })
@@ -35,6 +39,15 @@ pub fn select_tools(
 ) -> Result<Vec<Arc<dyn Tool>>, ToolError> {
     if opts.no_tools {
         return Ok(Vec::new());
+    }
+    if opts.workspace_write
+        && opts
+            .tools
+            .is_some_and(|raw| names(raw).any(|name| matches!(name, "subagent" | "+subagent")))
+    {
+        return Err(ToolError::InvalidArgs(
+            "subagent unavailable in workspace-write mode".into(),
+        ));
     }
     let defaults = opts
         .defaults
@@ -74,6 +87,9 @@ pub fn select_tools(
             let tool = lookup(&available, name)?;
             selected.retain(|t| !Arc::ptr_eq(t, tool));
         }
+    }
+    if opts.workspace_write {
+        selected.retain(|tool| tool.spec().name != "subagent");
     }
     Ok(selected)
 }

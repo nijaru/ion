@@ -24,6 +24,75 @@ fn bash(root: &Path) -> ion_harness::BashTool {
     ion_harness::BashTool::new(root.to_path_buf())
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn workspace_write_preflights_all_paths_before_creating_or_publishing() {
+    use ion_harness::{EditTool, WriteTool};
+    use std::{fs, os::unix::fs::symlink};
+
+    let dir = tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let root = base.join("work");
+    let outside = base.join("sibling");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("file"), "original").unwrap();
+    symlink(&outside, root.join("alias")).unwrap();
+    symlink(outside.join("file"), root.join("target")).unwrap();
+    let context = || {
+        ctx(
+            &root,
+            policy(if cfg!(target_os = "linux") {
+                HostPermissions::LandlockSeccomp
+            } else {
+                HostPermissions::Seatbelt
+            }),
+        )
+    };
+    let write = WriteTool::default();
+    for path in [
+        "alias/new/file",
+        "target",
+        "../sibling/new/file",
+        outside.join("file").to_str().unwrap(),
+    ] {
+        let result = write
+            .execute(json!({"path":path,"content":"replacement"}), context())
+            .await;
+        assert!(
+            matches!(result, Err(ToolError::Denied(_))),
+            "{path}: {result:?}"
+        );
+    }
+    assert!(!outside.join("new").exists());
+    write
+        .execute(
+            json!({"path":"src/nested/file","content":"original"}),
+            context(),
+        )
+        .await
+        .unwrap();
+    let edits = json!([{"old_text":"original","new_text":"replacement"}]);
+    let edit = EditTool::default();
+    let result = edit.execute(json!({"path":"src/nested/file","edits":edits,"additional_files":[{"path":"alias/file","edits":edits}]}), context()).await;
+    assert!(matches!(result, Err(ToolError::Denied(_))), "{result:?}");
+    assert_eq!(
+        fs::read_to_string(root.join("src/nested/file")).unwrap(),
+        "original"
+    );
+    assert_eq!(
+        fs::read_to_string(outside.join("file")).unwrap(),
+        "original"
+    );
+    edit.execute(json!({"path":"src/nested/file","edits":edits}), context())
+        .await
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(root.join("src/nested/file")).unwrap(),
+        "replacement"
+    );
+}
+
 #[tokio::test]
 async fn unsandboxed_default_runs_unchanged() {
     let dir = tempdir().unwrap();

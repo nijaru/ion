@@ -13,6 +13,7 @@ use crate::{
 /// a worktree, but discover instructions and skills in the final workspace.
 pub struct CodingHarness {
     catalog: ToolCatalog,
+    permissions: Option<ion_agent::HostPermissions>,
     reserved: Option<ToolSpec>,
     mcp: Option<Arc<McpManager>>,
 }
@@ -24,7 +25,18 @@ impl CodingHarness {
         subagent: SubagentTool,
         mcp: Option<Arc<McpManager>>,
     ) -> Result<Self, RuntimeError> {
-        let restricted = selection.read_only || selection.no_tools;
+        let permissions = if !selection.workspace_write {
+            None
+        } else if cfg!(target_os = "macos") {
+            Some(ion_agent::HostPermissions::Seatbelt)
+        } else if cfg!(target_os = "linux") {
+            Some(ion_agent::HostPermissions::LandlockSeccomp)
+        } else {
+            return Err(RuntimeError::InvalidConfig(
+                "workspace-write requires macOS or Linux".into(),
+            ));
+        };
+        let restricted = selection.read_only || selection.workspace_write || selection.no_tools;
         let reserved =
             (!restricted && selection.tools.is_none() && selection.exclude_tools.is_none())
                 .then(|| subagent.spec());
@@ -38,6 +50,7 @@ impl CodingHarness {
         }
         Ok(Self {
             catalog: ToolCatalog::new(tools)?,
+            permissions,
             reserved,
             mcp,
         })
@@ -56,10 +69,17 @@ impl CodingHarness {
     pub fn build(
         self,
         builder: RuntimeBuilder,
-        prompt: WorkspacePrompt,
+        mut prompt: WorkspacePrompt,
         warn: impl Fn(&str) + Send + Sync + 'static,
     ) -> Result<(Runtime, WorkspaceResources), RuntimeError> {
         let mut builder = builder.identify_model(true).catalog(self.catalog);
+        if let Some(permissions) = self.permissions {
+            builder = builder.policy(ion_agent::Policy {
+                permissions,
+                ..Default::default()
+            });
+            prompt.append_prompt.get_or_insert_default().push_str("\nWorkspace-write mode: write only inside the working directory. Shell network access is restricted. Native reads use host access.");
+        }
         if let Some(spec) = self.reserved {
             builder = builder.reserve_tool(spec);
         }

@@ -275,6 +275,90 @@ async fn edit_shorthand_is_validated_and_replayed_as_canonical_edits() {
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn workspace_write_scopes_the_stock_catalog_and_real_effects() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
+        .await;
+    let cwd = cli.path().join("workspace");
+    fs::create_dir(&cwd).unwrap();
+    let server = tokio::spawn(async move {
+        let calls: Vec<_> = [
+            ("write",json!({"path":"src/file","content":"local"})),
+            ("write",json!({"path":"../outside","content":"forbidden"})),
+            ("bash",json!({"command":"echo denied > ../shell-outside","yield_ms":3000})),
+            ("code_exec",json!({"code":"call_tool('write', {'path':'nested','content':'ok'})\ncall_tool('write', {'path':'../nested-outside','content':'denied'})"})),
+            ("read",json!({"path":"src/file"})),
+        ].into_iter().enumerate().map(|(index,(name,args))|json!({
+            "index":index,"id":format!("call-{index}"),"function":{"name":name,"arguments":args.to_string()}
+        })).collect();
+        let first = request(
+            &sock,
+            &[
+                json!({"choices":[{"index":0,"delta":{"tool_calls":calls}}]}),
+                json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
+            ],
+        )
+        .await;
+        let second = request(
+            &sock,
+            &[
+                json!({"choices":[{"index":0,"delta":{"content":"done"}}]}),
+                json!({"choices":[{"index":0,"finish_reason":"stop"}]}),
+            ],
+        )
+        .await;
+        (first, second)
+    });
+    success(
+        cli.run(&[
+            "--workspace-write",
+            "--cwd",
+            "workspace",
+            "--model",
+            "local/test",
+            "-p",
+            "check",
+        ])
+        .await,
+    );
+    let (first, second) = timeout(WAIT, server).await.unwrap().unwrap();
+    let tools = first["tools"].as_array().unwrap();
+    for name in [
+        "bash",
+        "write",
+        "edit",
+        "grep",
+        "find",
+        "read",
+        "compact",
+        "code_exec",
+    ] {
+        assert!(
+            tools.iter().any(|tool| tool["function"]["name"] == name),
+            "{name}"
+        );
+    }
+    assert_eq!(tools.len(), 8);
+    assert!(
+        first["messages"]
+            .to_string()
+            .contains("Workspace-write mode")
+    );
+    assert!(
+        second["messages"]
+            .to_string()
+            .contains("write target outside workspace")
+    );
+    assert_eq!(fs::read_to_string(cwd.join("src/file")).unwrap(), "local");
+    assert!(!cli.path().join("outside").exists());
+    assert!(!cli.path().join("shell-outside").exists());
+    assert_eq!(fs::read_to_string(cwd.join("nested")).unwrap(), "ok");
+    assert!(!cli.path().join("nested-outside").exists());
+}
+
 #[tokio::test]
 async fn headless_sse_executes_coding_tools_and_inspects_saved_results() {
     let Some(mut sock) = listen().await else {

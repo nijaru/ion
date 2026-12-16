@@ -138,6 +138,10 @@ struct Args {
 }
 
 impl Tool for CodeExecTool {
+    fn supports_policy(&self, _: &ion_agent::Policy) -> bool {
+        true
+    }
+
     fn spec(&self) -> ToolSpec {
         spec(
             NAME,

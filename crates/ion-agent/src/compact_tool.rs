@@ -12,6 +12,10 @@ pub(crate) type CompactSlot = Arc<Mutex<Option<CompactRequest>>>;
 pub struct CompactTool;
 
 impl Tool for CompactTool {
+    fn supports_policy(&self, _: &crate::Policy) -> bool {
+        true
+    }
+
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "compact".into(),

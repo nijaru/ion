@@ -3,27 +3,49 @@ use super::Launch;
 #[cfg(target_os = "linux")]
 use std::{
     ffi::{OsStr, OsString},
-    path::{Path, PathBuf},
+    fs::File,
+    os::fd::AsRawFd,
+    path::Path,
 };
 
 #[cfg(target_os = "linux")]
-pub(super) fn launch(program: &OsStr, args: &[OsString], root: PathBuf) -> Launch {
-    Launch {
+#[derive(Debug)]
+pub(super) struct Roots {
+    host: File,
+    workspace: File,
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn launch(
+    program: &OsStr,
+    args: &[OsString],
+    root: &Path,
+) -> Result<Launch, ion_agent::ToolError> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let workspace = File::options()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(root)?;
+    Ok(Launch {
         program: program.to_os_string(),
         args: args.to_vec(),
-        root: Some(root),
-    }
+        root: Some(Roots {
+            host: File::open("/")?,
+            workspace,
+        }),
+    })
 }
 
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
-pub(super) fn apply(cmd: &mut std::process::Command, root: &Path) {
+pub(super) fn apply(cmd: &mut std::process::Command, root: Roots) {
     use std::os::unix::process::CommandExt;
-    let root = root.to_owned();
-    // SAFETY: the closure only runs syscalls and reads its owned
-    // root path; it touches no parent-process state.
+    // A forked child cannot safely allocate or acquire locks held by other threads.
+    let filter = network_filter();
+    // SAFETY: only syscalls and stack values in the hook; the closure owns
+    // both close-on-exec descriptors and the immutable filter backing store.
     unsafe {
-        cmd.pre_exec(move || restrict(&root));
+        cmd.pre_exec(move || restrict(&root, &filter));
     }
 }
 
@@ -131,18 +153,18 @@ fn deny_filter(denied: &[i32]) -> Vec<Ins> {
 
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
-fn restrict(root: &Path) -> std::io::Result<()> {
+fn restrict(root: &Roots, filter: &[Ins]) -> std::io::Result<()> {
     // NO_NEW_PRIVS is required before installing a seccomp filter.
     if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
         return Err(std::io::Error::last_os_error());
     }
     landlock(root)?;
-    seccomp_deny_network()
+    seccomp_deny_network(filter)
 }
 
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
-fn landlock(root: &Path) -> std::io::Result<()> {
+fn landlock(root: &Roots) -> std::io::Result<()> {
     let abi = unsafe {
         libc::syscall(
             libc::SYS_landlock_create_ruleset,
@@ -155,6 +177,11 @@ fn landlock(root: &Path) -> std::io::Result<()> {
         return Err(std::io::Error::last_os_error());
     }
     let abi = abi as i32;
+    // Earlier ABIs cannot mediate file truncation. Do not advertise a
+    // workspace write boundary when the kernel cannot enforce it.
+    if abi < 3 {
+        return Err(std::io::Error::from_raw_os_error(libc::EOPNOTSUPP));
+    }
     #[repr(C)]
     struct RulesetAttr {
         handled_access_fs: u64,
@@ -189,8 +216,8 @@ fn landlock(root: &Path) -> std::io::Result<()> {
     }
     let fd = fd as libc::c_int;
     let result = (|| {
-        add_beneath(fd, Path::new("/"), fs_read_exec(abi))?;
-        add_beneath(fd, root, fs_mask(abi))?;
+        add_beneath(fd, &root.host, fs_read_exec(abi))?;
+        add_beneath(fd, &root.workspace, fs_mask(abi))?;
         if unsafe { libc::syscall(libc::SYS_landlock_restrict_self, fd, 0u32) } != 0 {
             return Err(std::io::Error::last_os_error());
         }
@@ -202,14 +229,7 @@ fn landlock(root: &Path) -> std::io::Result<()> {
 
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
-fn add_beneath(ruleset: libc::c_int, path: &Path, allowed: u64) -> std::io::Result<()> {
-    use std::ffi::CString;
-    let cpath = CString::new(path.as_os_str().as_encoded_bytes())
-        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "path has NUL"))?;
-    let parent = unsafe { libc::open(cpath.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
-    if parent < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
+fn add_beneath(ruleset: libc::c_int, parent: &File, allowed: u64) -> std::io::Result<()> {
     #[repr(C)]
     struct PathBeneath {
         allowed_access_fs: u64,
@@ -217,7 +237,7 @@ fn add_beneath(ruleset: libc::c_int, path: &Path, allowed: u64) -> std::io::Resu
     }
     let attr = PathBeneath {
         allowed_access_fs: allowed,
-        parent_fd: parent,
+        parent_fd: parent.as_raw_fd(),
     };
     // LANDLOCK_RULE_PATH_BENEATH = 1.
     let rc = unsafe {
@@ -229,21 +249,14 @@ fn add_beneath(ruleset: libc::c_int, path: &Path, allowed: u64) -> std::io::Resu
             0u32,
         )
     };
-    let err = if rc != 0 {
-        Some(std::io::Error::last_os_error())
-    } else {
-        None
-    };
-    unsafe { libc::close(parent) };
-    match err {
-        Some(err) => Err(err),
-        None => Ok(()),
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error());
     }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
-#[allow(unsafe_code)]
-fn seccomp_deny_network() -> std::io::Result<()> {
+fn network_filter() -> Vec<Ins> {
     // Refuse network syscalls outright (any family): staying off the
     // network is the policy, and seccomp cannot dereference sockaddr
     // pointers to distinguish AF_UNIX safely. Tools that need unix
@@ -255,7 +268,12 @@ fn seccomp_deny_network() -> std::io::Result<()> {
         libc::SYS_listen as i32,
         libc::SYS_accept4 as i32,
     ];
-    let filter = deny_filter(&denied);
+    deny_filter(&denied)
+}
+
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn seccomp_deny_network(filter: &[Ins]) -> std::io::Result<()> {
     #[repr(C)]
     struct Fprog {
         len: u16,
@@ -325,6 +343,10 @@ mod tests {
         };
         let launch = super::super::launch(OsStr::new("/bin/sh"), &[], &policy, dir.path()).unwrap();
         assert_eq!(launch.program(), OsStr::new("/bin/sh"));
-        assert_eq!(launch.root, Some(root));
+        let fd = launch.root.unwrap().workspace;
+        assert_eq!(
+            std::fs::read_link(format!("/proc/self/fd/{}", fd.as_raw_fd())).unwrap(),
+            root
+        );
     }
 }

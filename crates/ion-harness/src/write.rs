@@ -28,6 +28,10 @@ struct Args {
 }
 
 impl Tool for WriteTool {
+    fn supports_policy(&self, _: &ion_agent::Policy) -> bool {
+        true
+    }
+
     fn execution_identity(&self) -> String {
         crate::root_identity("ion-coding:write:v3", &self.root)
     }
@@ -51,7 +55,7 @@ impl Tool for WriteTool {
             file::check_text_arg(&a.content)?;
             let path = paths::resolve(&self.root, &ctx.cwd, &a.path)?;
             let create_dirs = a.base_digest.is_none();
-            file::mutate(path, create_dirs, ctx.cancel.clone(), move |f| {
+            file::mutate(path, create_dirs, ctx, move |f, ctx| {
                 let base = a.base_digest.as_deref();
                 f.publish(a.content.as_bytes(), base, &ctx.cancel)?;
                 Ok(text(format!("Wrote {} bytes.", a.content.len())))

@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
-use ion_agent::{CancellationToken, ToolError, spawn_blocking};
+use ion_agent::{HostPermissions, ToolContext, ToolError, spawn_blocking};
 
 use super::{Target, check_cancel};
 
@@ -42,11 +42,11 @@ impl Drop for Entry {
 pub(crate) async fn mutate<T: Send + 'static>(
     path: PathBuf,
     create_dirs: bool,
-    cancel: CancellationToken,
-    run: impl FnOnce(Target) -> Result<T, ToolError> + Send + 'static,
+    ctx: ToolContext,
+    run: impl FnOnce(Target, ToolContext) -> Result<T, ToolError> + Send + 'static,
 ) -> Result<T, ToolError> {
-    mutate_many(vec![path], create_dirs, cancel, move |mut files| {
-        run(files.remove(0))
+    mutate_many(vec![path], create_dirs, ctx, move |mut files, ctx| {
+        run(files.remove(0), ctx)
     })
     .await
 }
@@ -54,8 +54,8 @@ pub(crate) async fn mutate<T: Send + 'static>(
 pub(crate) async fn mutate_many<T: Send + 'static>(
     paths: Vec<PathBuf>,
     create_dirs: bool,
-    cancel: CancellationToken,
-    run: impl FnOnce(Vec<Target>) -> Result<T, ToolError> + Send + 'static,
+    ctx: ToolContext,
+    run: impl FnOnce(Vec<Target>, ToolContext) -> Result<T, ToolError> + Send + 'static,
 ) -> Result<T, ToolError> {
     let paths = spawn_blocking(move || {
         paths
@@ -64,6 +64,17 @@ pub(crate) async fn mutate_many<T: Send + 'static>(
             .collect::<Result<Vec<_>, ToolError>>()
     })
     .await?;
+    // Check the entire group before opening or creating any directories.
+    let scoped = ctx.policy.permissions != HostPermissions::Unsandboxed;
+    if scoped
+        && (!ctx.cwd.is_absolute()
+            || ctx.cwd.parent().is_none()
+            || paths
+                .iter()
+                .any(|p| !p.starts_with(&ctx.cwd) || p == &ctx.cwd))
+    {
+        return Err(ToolError::Denied("write target outside workspace".into()));
+    }
     // Acquire in a global order, but prepare and publish in caller order.
     let mut order: Vec<_> = paths.iter().collect();
     order.sort_unstable();
@@ -77,7 +88,7 @@ pub(crate) async fn mutate_many<T: Send + 'static>(
         let entry = Entry::new(path.clone());
         let guard = tokio::select! {
             biased;
-            () = cancel.cancelled() => return Err(ToolError::Cancelled),
+            () = ctx.cancel.cancelled() => return Err(ToolError::Cancelled),
             guard = entry.lock.clone().lock_owned() => guard,
         };
         // Drop the guard before Entry checks the lock's reference count.
@@ -85,12 +96,20 @@ pub(crate) async fn mutate_many<T: Send + 'static>(
     }
     spawn_blocking(move || {
         let _held = held;
-        check_cancel(&cancel)?;
+        check_cancel(&ctx.cancel)?;
         let targets = paths
             .iter()
-            .map(|path| Target::new(path, create_dirs, &cancel))
+            .map(|path| {
+                if scoped {
+                    #[cfg(unix)]
+                    return Target::scoped(&ctx.cwd, path, create_dirs, &ctx.cancel);
+                    #[cfg(not(unix))]
+                    return Err(ToolError::Denied("workspace writes require Unix".into()));
+                }
+                Target::new(path, create_dirs, &ctx.cancel)
+            })
             .collect::<Result<_, _>>()?;
-        run(targets)
+        run(targets, ctx)
     })
     .await
 }
@@ -124,6 +143,11 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+    use ion_agent::CancellationToken;
+
+    fn context(cancel: CancellationToken) -> ToolContext {
+        ToolContext::new(PathBuf::new(), cancel, 1024)
+    }
     use std::time::Duration;
     use tokio::{sync::oneshot, time::timeout};
 
@@ -137,8 +161,8 @@ mod tests {
         let active = tokio::spawn(mutate(
             path.clone(),
             true,
-            CancellationToken::new(),
-            move |_| {
+            context(CancellationToken::new()),
+            move |_, _| {
                 started.send(()).unwrap();
                 held.recv().unwrap();
                 Ok(())
@@ -148,9 +172,12 @@ mod tests {
 
         let cancel = CancellationToken::new();
         let earlier = dir.path().join("earlier");
-        let waiter = mutate_many(vec![alias, earlier.clone()], true, cancel.clone(), |_| {
-            Err::<(), _>(ToolError::Failed("cancelled mutation ran".into()))
-        });
+        let waiter = mutate_many(
+            vec![alias, earlier.clone()],
+            true,
+            context(cancel.clone()),
+            |_, _| Err::<(), _>(ToolError::Failed("cancelled mutation ran".into())),
+        );
         tokio::pin!(waiter);
         assert!(
             timeout(Duration::from_millis(25), &mut waiter)
@@ -160,7 +187,12 @@ mod tests {
         let independent = dir.path().join("independent");
         timeout(
             Duration::from_secs(1),
-            mutate(independent, true, CancellationToken::new(), |_| Ok(())),
+            mutate(
+                independent,
+                true,
+                context(CancellationToken::new()),
+                |_, _| Ok(()),
+            ),
         )
         .await
         .unwrap()
@@ -171,7 +203,9 @@ mod tests {
         // unrelated owner of the last file to finish.
         timeout(
             Duration::from_secs(1),
-            mutate(earlier, true, CancellationToken::new(), |_| Ok(())),
+            mutate(earlier, true, context(CancellationToken::new()), |_, _| {
+                Ok(())
+            }),
         )
         .await
         .unwrap()

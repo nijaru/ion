@@ -44,6 +44,10 @@ struct Args {
 }
 
 impl Tool for ReadTool {
+    fn supports_policy(&self, _: &ion_agent::Policy) -> bool {
+        true
+    }
+
     fn execution_identity(&self) -> String {
         crate::root_identity("ion-coding:read:v2", &self.root)
     }
