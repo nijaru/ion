@@ -11,7 +11,7 @@ Trace the entry point through the [owning crates](../../../README.md#workspace) 
 
 ## Compare current implementations
 
-Check the upstream HEADs of [Pi](https://github.com/earendil-works/pi), [fx](https://github.com/vercel-labs/fx) and [Codex](https://github.com/openai/codex). Use `git ls-remote https://github.com/<owner>/<repo>.git HEAD` and record the revisions. Read relevant source and nearby tests at those SHAs, not a stale checkout. Use `git show <sha>:<path>` if available locally, otherwise `https://raw.githubusercontent.com/<owner>/<repo>/<sha>/<path>`.
+Use the latest upstream [Pi](https://github.com/earendil-works/pi), [fx](https://github.com/vercel-labs/fx) and [Codex](https://github.com/openai/codex) for each comparison. Check `git ls-remote https://github.com/<owner>/<repo>.git HEAD` before relying on a local checkout. Read the relevant implementation and nearby tests. Past revisions document evidence, not compatibility targets.
 
 Compare the same task across implementations. Start in Pi’s `packages/{coding-agent,tui,ai}` for workflows, editing and providers, fx’s `src` for tools, terminal behavior and gateway validation, and Codex’s `codex-rs` for Rust execution and streaming. Distinguish protocol-specific behavior from shared guarantees. Prefer stock usability over API parity; explain meaningful departures.
 
