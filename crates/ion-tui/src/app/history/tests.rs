@@ -380,6 +380,39 @@ fn live_search_deltas_keep_committed_matches_and_update_live_highlights() {
 }
 
 #[test]
+fn stopping_a_stream_keeps_the_remaining_search_hit_in_view() {
+    let mut app = TuiApp::new(80, 8);
+    tool(&mut app, 1, "bash", "needle in history".into());
+    tool(&mut app, 2, "bash", "ordinary output\n".repeat(20));
+    let turn = TurnId(1);
+    app.notice(Notice::Live {
+        rev: Seq(2),
+        turn: Some(turn),
+        tail: LiveTail {
+            text: "partial needle".into(),
+            ..LiveTail::default()
+        }
+        .into(),
+    })
+    .unwrap();
+    app.update_live(crate::Paint::Stream);
+    keys(&mut app, b"\x0f\x1b[102;6uneedle");
+    assert_eq!(highlighted(&mut app), "  partial needle");
+
+    app.notice(Notice::Committed(Record {
+        seq: Seq(3),
+        entry: Entry::TurnEnded {
+            turn,
+            outcome: ion_core::TurnOutcome::Stopped,
+            wall_ms: ion_core::WallMs(1),
+        },
+    }))
+    .unwrap();
+    assert!(highlighted(&mut app).contains("needle in history"));
+    assert_eq!(app.search.as_ref().unwrap().len(), 1);
+}
+
+#[test]
 fn history_search_refreshes_when_an_artifact_arrives() {
     use ion_core::{ArtifactId, ArtifactRef};
 

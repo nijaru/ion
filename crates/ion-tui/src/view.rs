@@ -126,7 +126,8 @@ impl Viewport {
 
     pub(crate) fn commit_live(&mut self, item: Option<&Item>, live: &LiveRows) {
         if let Some(Anchor::LiveTail { row }) = self.anchor {
-            self.leave_hit();
+            // Keep search tracking active: the next scan replaces the provisional
+            // hit with its committed match or the nearest surviving result.
             self.anchor = item.map(|item| {
                 let (source, sub_row) = live
                     .offset(row)
