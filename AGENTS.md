@@ -12,6 +12,6 @@ Before changing or reviewing an agent workflow, terminal interaction, provider p
 
 ## Changes
 
-Keep a single owner for each mutable fact. Prefer concrete types, short local names and modules split by responsibility. Explain non-obvious ordering, OS or terminal constraints in comments. Replace obsolete internal APIs with their callers rather than adding compatibility layers; preserve journal and replay semantics.
+When failures recur across a workflow, reconsider the subsystem before patching another path. Preserve observable guarantees, not the existing internal design. Keep a single owner for each mutable fact. Prefer concrete types, short local names and modules split by responsibility. Explain non-obvious ordering, OS or terminal constraints in comments. Replace obsolete internal APIs with their callers rather than adding compatibility layers; preserve journal and replay semantics.
 
 Use Rust regressions at the affected boundary. Run the [local checks](README.md#checks) and verify the [CI gates](.github/workflows/ci.yml) before delivery. Live inference requires explicit maintainer approval. Never depend on a contributor’s credentials or personal settings for tests.

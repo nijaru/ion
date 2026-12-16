@@ -15,7 +15,11 @@ Use the latest upstream [Pi](https://github.com/earendil-works/pi), [fx](https:/
 
 Compare the same task across implementations. Start in Pi’s `packages/{coding-agent,tui,ai}` for workflows, editing and providers, fx’s `src` for tools, terminal behavior and gateway validation, and Codex’s `codex-rs` for Rust execution and streaming. Distinguish protocol-specific behavior from shared guarantees. Prefer stock usability over API parity; explain meaningful departures.
 
-When related bugs recur, trace the whole decision before adding another check. For example, follow streamed fragments through completion to tool dispatch. Identify what makes a call executable and test a contradictory stream against the actual effect. Refactor or replace the owning code when that makes the guarantee simpler to enforce.
+## Choose the scope before coding
+
+For recurring failures, start from the workflow you would build today. Compare how the references own state, order effects and recover from refusal or cancellation. Trace those decisions through Ion’s clients and runtime. Identify what can be removed, then choose between a local change, substantial refactor and replacement. Keep existing machinery only where it earns its cost, including guarantees the references do not provide.
+
+Deliver a complete improvement to that workflow. For example, test that queued input is dispatched once or returned to the user across admission, interruption and settlement, rather than adding a guard and a test per error variant. Use focused checks while iterating and run the full gates on the coherent change. Judge progress by the user-visible capability or failure class addressed.
 
 ## Simplify the owner
 
