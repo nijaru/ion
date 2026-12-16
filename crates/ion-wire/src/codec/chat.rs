@@ -145,42 +145,8 @@ fn image(img: &ImageData) -> Value {
     json!({"type":"image_url","image_url":{"url":data_url(img)}})
 }
 
-fn selected_choice(choices: &[Value]) -> Result<Option<&Value>, WireError> {
-    let mut selected = None;
-    for choice in choices {
-        // A single choice may omit its index. Never splice fragments from
-        // ambiguous alternatives into the same tool arguments.
-        match choice.get("index") {
-            None if choices.len() == 1 && choice.is_object() => {}
-            Some(index) if index.as_u64() == Some(0) => {}
-            Some(index) if index.is_u64() => continue,
-            _ => return Err(protocol("invalid Chat Completions choice index")),
-        }
-        if selected.replace(choice).is_some() {
-            return Err(protocol("duplicate Chat Completions choice zero"));
-        }
-    }
-    Ok(selected)
-}
-
-fn empty_trailer(delta: &Value) -> bool {
-    let Some(fields) = delta.as_object() else {
-        return delta.is_null();
-    };
-    let empty = |v: &Value| v.is_null() || v == "";
-    fields.iter().all(|(key, v)| match key.as_str() {
-        "role" => v == "assistant",
-        "content" => empty(v),
-        "function_call" => {
-            v.is_null()
-                || v.as_object().is_some_and(|call| {
-                    call.iter()
-                        .all(|(k, v)| matches!(k.as_str(), "name" | "arguments") && empty(v))
-                })
-        }
-        _ => false,
-    })
-}
+mod parse;
+use parse::{CallDelta, Delta, empty_trailer, selected_choice};
 
 #[derive(Debug, Default)]
 pub struct ChatDecoder {
@@ -193,6 +159,7 @@ pub struct ChatDecoder {
     response_model: Option<String>,
     finish_reason: Option<String>,
     malformed: bool,
+    refused: bool,
     terminal: Terminal,
     budget: Budget,
 }
@@ -202,43 +169,6 @@ struct Call {
     id: String,
     name: String,
     raw: String,
-}
-
-struct CallDelta<'a> {
-    index: u64,
-    id: Option<&'a str>,
-    name: Option<&'a str>,
-    args: &'a str,
-}
-
-impl<'a> CallDelta<'a> {
-    fn parse(val: &'a Value) -> Result<Self, WireError> {
-        fn optional<'a>(val: &'a Value, key: &str) -> Result<Option<&'a str>, WireError> {
-            match &val[key] {
-                Value::Null => Ok(None),
-                Value::String(s) if s.is_empty() => Ok(None),
-                _ => field(val, key).map(Some),
-            }
-        }
-
-        if !val["type"].is_null() && val["type"] != "function" {
-            return Err(protocol("unsupported Chat Completions tool type"));
-        }
-        let function = &val["function"];
-        if !function.is_null() && !function.is_object() {
-            return Err(protocol("invalid Chat Completions function delta"));
-        }
-        let id = optional(val, "id")?;
-        if id.is_some_and(|id| id.len() > MAX_CALL_ID) {
-            return Err(protocol("Chat Completions call ID exceeds 256 bytes"));
-        }
-        Ok(Self {
-            index: index(val, "index")?,
-            id,
-            name: optional(function, "name")?,
-            args: optional(function, "arguments")?.unwrap_or_default(),
-        })
-    }
 }
 
 impl ChatDecoder {
@@ -353,7 +283,7 @@ impl ChatDecoder {
                     ));
                 }
             } else {
-                self.delta(val, &mut out)?;
+                self.delta(Delta::parse(val)?, &mut out)?;
                 if let Some(s) = reason {
                     if matches!(s, "error" | "network_error") {
                         return Err(truncated(&format!("Chat Completions finish_reason: {s}")));
@@ -373,12 +303,12 @@ impl ChatDecoder {
         }
     }
 
-    fn delta(&mut self, val: &Value, out: &mut Events) -> Result<(), WireError> {
-        if let Some(s) = val["reasoning_content"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .or_else(|| val["reasoning"].as_str().filter(|s| !s.is_empty()))
-        {
+    fn delta(&mut self, delta: Delta<'_>, out: &mut Events) -> Result<(), WireError> {
+        self.refused |= delta.refusal.is_some();
+        if self.refused && (!self.calls.is_empty() || !delta.calls.is_empty()) {
+            return Err(protocol("Chat Completions mixed a refusal with tool calls"));
+        }
+        if let Some(s) = delta.reasoning {
             let new = !matches!(self.parts.last(), Some(ContentPart::Reasoning { .. }));
             self.budget.add(usize::from(new), s.len())?;
             match self.parts.last_mut() {
@@ -394,11 +324,7 @@ impl ChatDecoder {
             }
             out.push(s.len(), || StreamEvent::ReasoningDelta(s.into()))?;
         }
-        for s in [val["content"].as_str(), val["refusal"].as_str()]
-            .into_iter()
-            .flatten()
-            .filter(|s| !s.is_empty())
-        {
+        for s in [delta.content, delta.refusal].into_iter().flatten() {
             let new = !matches!(self.parts.last(), Some(ContentPart::Text(_)));
             self.budget.add(usize::from(new), s.len())?;
             match self.parts.last_mut() {
@@ -407,19 +333,14 @@ impl ChatDecoder {
             }
             out.push(s.len(), || StreamEvent::TextDelta(s.into()))?;
         }
-        if let Some(calls) = val.get("tool_calls").filter(|v| !v.is_null()) {
-            let calls = calls
-                .as_array()
-                .ok_or_else(|| protocol("invalid Chat Completions tool_calls"))?;
-            // An index identifies one call per delta, reused across frames.
-            let mut seen = HashSet::new();
-            for call in calls {
-                let fragment = CallDelta::parse(call)?;
-                if calls.len() > 1 && !seen.insert(fragment.index) {
-                    return Err(protocol("duplicate Chat Completions tool index in delta"));
-                }
-                self.update(fragment, out)?;
+        // An index identifies one call per delta, reused across frames.
+        let mut seen = HashSet::new();
+        for call in delta.calls {
+            let fragment = CallDelta::parse(call)?;
+            if delta.calls.len() > 1 && !seen.insert(fragment.index) {
+                return Err(protocol("duplicate Chat Completions tool index in delta"));
             }
+            self.update(fragment, out)?;
         }
         Ok(())
     }

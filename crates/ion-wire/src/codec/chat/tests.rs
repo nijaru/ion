@@ -458,6 +458,43 @@ fn parallel_calls_can_resume_in_reverse_order_across_frames() {
 }
 
 #[test]
+fn refusal_is_visible_but_cannot_be_followed_by_a_tool_call() {
+    let refusal =
+        chunk(json!({"role":null,"refusal":"No.","function_call":{"arguments":"","name":null}}));
+    let mut dec = ChatDecoder::new();
+    dec.feed(&refusal).unwrap();
+    dec.feed(&stop("stop")).unwrap();
+    assert_eq!(
+        dec.finish().unwrap().parts,
+        [ContentPart::Text("No.".into())]
+    );
+
+    let mut dec = ChatDecoder::new();
+    dec.feed(&refusal).unwrap();
+    let call = chunk(
+        json!({"tool_calls":[{"index":0,"id":"a","function":{"name":"read","arguments":"{}"}}]}),
+    );
+    assert!(matches!(dec.feed(&call), Err(WireError::Protocol(_))));
+}
+
+#[test]
+fn invalid_assistant_deltas_cannot_be_silently_skipped() {
+    for delta in [
+        json!([]),
+        json!({"role":"user"}),
+        json!({"refusal":true}),
+        json!({"content":{}}),
+        json!({"function_call":{"name":"write"}}),
+    ] {
+        let mut dec = ChatDecoder::new();
+        assert!(matches!(
+            dec.feed(&chunk(delta)),
+            Err(WireError::Protocol(_))
+        ));
+    }
+}
+
+#[test]
 fn rejects_ambiguous_or_malformed_tool_deltas() {
     for calls in [
         json!([{"index":0,"id":"a","function":{"name":"read","arguments":"{"}},

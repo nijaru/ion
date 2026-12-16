@@ -182,6 +182,33 @@ async fn killed_during_summary_leaves_one_recoverable_continuation() {
 }
 
 #[tokio::test]
+async fn refusal_after_a_streamed_write_prevents_the_file_effect() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
+        .await;
+    let server = async move {
+        let args = json!({"path":"answer.txt", "content":"fixture"});
+        request(&sock, &[
+            json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"w",
+                "function":{"name":"write","arguments":args.to_string()}}]}}]}),
+            json!({"choices":[{"delta":{"refusal":"I cannot do that."},"finish_reason":"stop"}]}),
+        ]).await;
+    };
+    let (out, ()) = timeout(WAIT, async {
+        tokio::join!(cli.run(&["-p", "write"]), server)
+    })
+    .await
+    .unwrap();
+    assert!(!cli.path().join("answer.txt").exists());
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("refusal"),
+        "{out:?}"
+    );
+}
+
+#[tokio::test]
 async fn edit_shorthand_is_validated_and_replayed_as_canonical_edits() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();
