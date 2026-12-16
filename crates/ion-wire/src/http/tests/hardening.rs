@@ -214,6 +214,31 @@ fn gemini_http_done_includes_trailing_usage() {
 }
 
 #[test]
+fn buffered_heartbeats_yield_before_consuming_the_entire_body() {
+    runtime().block_on(async {
+        let body = ": keep-alive\n\n".repeat(100_000);
+        let resp = ::http::Response::new(reqwest::Body::from(body));
+        let mut rx = Incoming::new(
+            resp.into(),
+            WireFormat::Responses,
+            ProviderId("openai".into()),
+            "model",
+            Secrets::default(),
+            Duration::from_secs(10),
+        );
+        tokio::spawn(async move {
+            tokio::select! {
+                biased;
+                result = rx.next() => panic!("read through EOF before yielding: {result:?}"),
+                () = std::future::ready(()) => {}
+            }
+        })
+        .await
+        .unwrap();
+    });
+}
+
+#[test]
 fn silent_protocol_events_refresh_the_progress_deadline() {
     runtime().block_on(async {
         tokio::time::pause();

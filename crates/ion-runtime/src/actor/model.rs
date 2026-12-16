@@ -133,6 +133,10 @@ async fn stream(
         let mut at = Instant::now();
         let mut dirty = false;
         loop {
+            // A buffered or custom provider can stay ready indefinitely. Give
+            // the session actor a chance to request stop and the outer select
+            // a chance to observe it, even when no live preview is published.
+            tokio::task::consume_budget().await;
             let ev = tokio::select! {
                 biased;
                 () = sleep_until(at), if dirty => {

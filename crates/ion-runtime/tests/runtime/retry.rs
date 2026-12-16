@@ -120,6 +120,40 @@ async fn dropped_stream_retries_without_committing_or_repeating_live_text() {
 }
 
 #[tokio::test]
+async fn interrupt_preempts_a_continuously_ready_stream() {
+    let (started, ready) = oneshot::channel();
+    let (drained, mut end) = oneshot::channel();
+    // Bounded so a regression fails instead of hanging the single-thread executor.
+    let events: EventStream = Box::pin(
+        stream::once(async move {
+            started.send(()).unwrap();
+            Ok(StreamEvent::TextDelta("partial".into()))
+        })
+        .chain(stream::iter(
+            (0..100_000).map(|_| Ok(StreamEvent::TextDelta("x".into()))),
+        ))
+        .chain(stream::once(async move {
+            drained.send(()).unwrap();
+            std::future::pending().await
+        })),
+    );
+    let script = Arc::new(ScriptedProvider::from_streams([Ok(events)]));
+    let s = Runtime::builder(script.clone(), model())
+        .build()
+        .unwrap()
+        .open_memory()
+        .await
+        .unwrap();
+    let turn = s.submit(input("prompt")).await.unwrap().turn();
+    ready.await.unwrap();
+    s.interrupt().await.unwrap();
+    assert_eq!(s.wait(turn).await.unwrap().outcome, TurnOutcome::Stopped);
+    assert_eq!(end.try_recv(), Err(oneshot::error::TryRecvError::Closed));
+    assert_eq!(script.requests().len(), 1);
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn interrupt_cancels_retry_after_sleep() {
     let script = Arc::new(ScriptedProvider::from_streams([
         Err(WireError::RateLimit {

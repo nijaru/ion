@@ -37,7 +37,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, optional = true, features = ["time"] }
+tokio = { workspace = true, optional = true, features = ["rt", "time"] }
 url = { workspace = true, optional = true }
 webpki-roots = { version = "1.0.12", optional = true }
 

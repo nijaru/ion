@@ -60,6 +60,9 @@ impl Incoming {
             let Some((body, codec)) = &mut self.active else {
                 return Ok(None);
             };
+            // Buffered comments and silent frames may never return an event
+            // to the caller's cancellation loop or wait for socket readiness.
+            tokio::task::consume_budget().await;
             if Instant::now() >= deadline {
                 return Err(idle_timeout());
             }
