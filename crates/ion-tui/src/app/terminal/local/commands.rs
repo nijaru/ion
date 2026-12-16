@@ -154,7 +154,7 @@ pub(super) fn completed(
             let status = app.restore_queue();
             app.status = match res {
                 Err(err) => Some(format!("{status} · {err}")),
-                Ok(_) if status != "Stopped" => Some(status.into()),
+                Ok(_) if status != "Stopped" => Some(status),
                 Ok(_) => None,
             };
         }

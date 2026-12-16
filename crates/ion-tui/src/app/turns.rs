@@ -127,7 +127,10 @@ impl TuiApp {
         if self.manual_compact == Admission::Queued {
             self.actions.retain(|a| !matches!(a, Action::Compact(_)));
             self.manual_compact = Admission::Idle;
-            self.status = Some(self.cancelled_compaction().into());
+            self.status = Some(format!(
+                "Compaction cancelled{}",
+                self.restore_queue_suffix()
+            ));
         } else if self.manual_compact == Admission::InFlight {
             self.cancel_compact = true;
             self.status = Some("Cancelling compaction".into());
@@ -152,7 +155,7 @@ impl TuiApp {
                     if let Some(Action::Submit { text, .. }) = other {
                         self.pending_steers.push_front(text);
                     }
-                    self.status = Some(self.restore_queue().into());
+                    self.status = Some(self.restore_queue());
                 }
             }
         } else if !self.stopping() {
@@ -219,19 +222,15 @@ impl TuiApp {
         );
     }
 
-    pub(super) fn restore_queue(&mut self) -> &'static str {
-        match self.recall_queue() {
-            0 => "Stopped",
-            1 => "Stopped — queued prompt restored",
-            _ => "Stopped — queued prompts restored",
-        }
+    pub(super) fn restore_queue(&mut self) -> String {
+        format!("Stopped{}", self.restore_queue_suffix())
     }
 
-    pub(super) fn cancelled_compaction(&mut self) -> &'static str {
+    pub(super) fn restore_queue_suffix(&mut self) -> &'static str {
         match self.recall_queue() {
-            0 => "Compaction cancelled",
-            1 => "Compaction cancelled — queued prompt restored",
-            _ => "Compaction cancelled — queued prompts restored",
+            0 => "",
+            1 => " — queued prompt restored",
+            _ => " — queued prompts restored",
         }
     }
 

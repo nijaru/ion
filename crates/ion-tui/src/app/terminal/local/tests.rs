@@ -484,6 +484,49 @@ fn rejected_literal_skill_is_restored_without_reinterpreting_it() {
 }
 
 #[test]
+fn stopped_or_failed_manual_compaction_never_releases_dependent_prompts() {
+    use ion_runtime::CompactOutcome;
+    for (stop, outcome, status) in [
+        (true, Ok(CompactOutcome::Compacted), "Context compacted"),
+        (true, Ok(CompactOutcome::Cancelled), "Compaction cancelled"),
+        (
+            false,
+            Err(RuntimeError::Wire(ion_wire::WireError::Auth(
+                "denied".into(),
+            ))),
+            "Compaction failed",
+        ),
+    ] {
+        let mut app = TuiApp::new(80, 24);
+        app.composer.insert("/compact");
+        app.submit_command();
+        assert_eq!(app.next_action(), Some(Action::Compact(None)));
+        app.queue_prompt("continue".into(), false);
+        app.composer.insert("draft");
+        if stop {
+            app.request_stop();
+        }
+        finish_compaction(&mut app, outcome);
+        assert_eq!(app.next_action(), None);
+        assert_eq!(app.composer.text(), "continue\n\ndraft");
+        assert!(app.status.as_deref().unwrap().starts_with(status));
+        assert!(!app.busy());
+
+        // A stop request belongs only to the compaction it targeted.
+        app.manual_compact = Admission::InFlight;
+        app.queue_prompt("later".into(), false);
+        finish_compaction(&mut app, Ok(CompactOutcome::Compacted));
+        assert_eq!(
+            app.next_action(),
+            Some(Action::Submit {
+                intent: Intent::FollowUp,
+                text: "later".into(),
+            })
+        );
+    }
+}
+
+#[test]
 fn stopping_restores_all_followups_with_the_original_draft() {
     let mut app = TuiApp::new(80, 24);
     let turn = TurnId(1);

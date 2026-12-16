@@ -62,10 +62,16 @@ async fn compaction_auth_is_guarded_disabled_reloaded_and_fresh_in_new_sessions(
         store.api_key("summary-local").unwrap().as_deref(),
         Some("old-key")
     );
+    tty.send("after summary\r").await;
+    tty.until_visible("Follow-up: after summary").await;
     tty.send("\x1b[27u").await;
-    // ShadowDiff updates "Cancelling compaction" -> "Compaction cancelled" in place.
-    tty.until("ancelled").await;
-    tty.send("/logout summary-local\r").await;
+    tty.until_frame("restored compaction follow-up", |frame| {
+        frame.contains("Compaction cancelled — queued prompt restored")
+            && frame.contains("after summary")
+            && !frame.contains("Follow-up: after summary")
+    })
+    .await;
+    tty.send("\x03/logout summary-local\r").await;
     tty.until("Compaction model summary-local/summarizer unavailable")
         .await;
     assert!(store.api_key("summary-local").unwrap().is_none());

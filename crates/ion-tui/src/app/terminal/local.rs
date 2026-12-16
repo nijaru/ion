@@ -120,7 +120,7 @@ pub(super) async fn drive<W: Write>(
         {
             cancel.cancel();
         }
-        if std::mem::take(&mut app.cancel_compact)
+        if app.cancel_compact
             && let Some(job) = &compact
         {
             job.cancel();
@@ -177,10 +177,7 @@ pub(super) async fn drive<W: Write>(
                             app.status = None;
                             compact = Some(job);
                         }
-                        Err(err) => {
-                            app.manual_compact = Admission::Idle;
-                            app.status = Some(compact_status(Err(err)));
-                        }
+                        Err(err) => finish_compaction(app, Err(err)),
                     }
                 }
                 #[cfg(unix)]
@@ -314,15 +311,7 @@ pub(super) async fn drive<W: Write>(
             }
             out = optional(compact.as_mut().map(|job| job.wait())) => {
                 compact = None;
-                app.manual_compact = Admission::Idle;
-                app.status = Some(
-                    if matches!(out, Ok(ion_runtime::CompactOutcome::Cancelled)) {
-                        app.cancelled_compaction().into()
-                    } else {
-                        compact_status(out)
-                    },
-                );
-                app.scheduler.immediate();
+                finish_compaction(app, out);
             }
             loaded = skills.wait() => {
                 if let Some((id, rows)) = loaded {
@@ -335,6 +324,20 @@ pub(super) async fn drive<W: Write>(
             _ = poll.tick() => {}
         }
     }
+}
+
+fn finish_compaction(app: &mut TuiApp, out: Result<ion_runtime::CompactOutcome, RuntimeError>) {
+    app.manual_compact = Admission::Idle;
+    // Cancellation can lose the race with commit. Report the real outcome,
+    // but never treat a late success as permission to send queued prompts.
+    let restore = std::mem::take(&mut app.cancel_compact)
+        || matches!(out, Err(_) | Ok(ion_runtime::CompactOutcome::Cancelled));
+    let mut status = compact_status(out);
+    if restore {
+        status.push_str(app.restore_queue_suffix());
+    }
+    app.status = Some(status);
+    app.scheduler.immediate();
 }
 
 pub(super) async fn suspend<W: Write>(
