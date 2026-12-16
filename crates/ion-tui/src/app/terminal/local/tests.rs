@@ -437,6 +437,29 @@ fn a_large_rejected_prompt_is_recallable_without_displacing_the_draft() {
 }
 
 #[test]
+fn refused_admission_does_not_send_dependent_followups() {
+    for first in ["!generate report", "generate report"] {
+        let mut app = TuiApp::new(80, 24);
+        app.composer.insert(first);
+        app.key(crate::Key::Enter);
+        let action = app.next_action().unwrap();
+        app.composer.insert("publish report");
+        app.key(crate::Key::AltEnter);
+        app.composer.insert("draft");
+        let err = if matches!(action, Action::Shell(_)) {
+            RuntimeError::InvalidConfig("Shell unavailable".into())
+        } else {
+            ion_wire::WireError::Auth("No model available".into()).into()
+        };
+        completed(&mut app, action, Err(err)).unwrap();
+        assert_eq!(app.next_action(), None);
+        assert_eq!(app.composer.take(), "publish report\n\ndraft");
+        app.key(crate::Key::Up);
+        assert_eq!(app.composer.text(), first);
+    }
+}
+
+#[test]
 fn rejected_literal_skill_is_restored_without_reinterpreting_it() {
     let mut app = TuiApp::new(80, 24);
     let text = "  /skill:review exact task";

@@ -104,6 +104,13 @@ pub(super) fn completed(
 ) -> Result<(), TuiError> {
     app.scheduler.immediate();
     if action.admits() && !matches!(res, Ok(Some(_))) {
+        // A refused start has no task to join. Restore dependent follow-ups
+        // here instead of dispatching them as soon as admission clears.
+        if matches!(action, Action::Shell(_))
+            || matches!(res, Err(RuntimeError::Wire(ion_wire::WireError::Auth(_))))
+        {
+            app.dequeue();
+        }
         app.admission_failed();
     }
     match (action, res) {
