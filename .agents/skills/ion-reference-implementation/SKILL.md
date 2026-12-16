@@ -9,7 +9,7 @@ Start with what the user needs to finish. Trace the entry point through the [own
 
 ## Choose the design
 
-Compare the same task in current upstream [Pi](https://github.com/earendil-works/pi) (`packages/{coding-agent,tui,ai}`), [fx](https://github.com/vercel-labs/fx) (`src`) and [Codex](https://github.com/openai/codex) (`codex-rs`). Check `git ls-remote https://github.com/<owner>/<repo>.git HEAD` and read the matching source and nearby tests. Past revisions are evidence, not compatibility targets.
+Use [Pi](https://github.com/earendil-works/pi) (`packages/{coding-agent,tui,ai}`) and [fx](https://github.com/vercel-labs/fx) (`src`) to compare product scope and user workflows. Where they differ, choose what serves Ion’s users rather than combining both feature sets. Use [Codex](https://github.com/openai/codex) (`codex-rs`) for Rust implementation and performance, not to decide which features belong in Ion. Check `git ls-remote https://github.com/<owner>/<repo>.git HEAD` and read the matching source and nearby tests. Past revisions are evidence, not compatibility targets.
 
 For a new workflow or recurring failures, design the whole interaction before choosing a patch boundary. Trace one difficult case through the references: who owns each decision, when effects happen, and what survives refusal or cancellation? Look for machinery they avoid and identify any guarantee they give up. A difference alone isn't a defect.
 
