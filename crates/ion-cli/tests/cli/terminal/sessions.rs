@@ -106,12 +106,17 @@ async fn startup_picker_does_not_create_a_journal_or_worktree() {
         let mut tty = Pty::open(&mut cli.cmd(["--cwd", "repo", "-r"]));
         tty.ready().await;
         assert!(!cli.home().join("worktrees").exists());
-        tty.until("find this session").await;
+        tty.until_visible("find this session").await;
+        let header = concat!("ion v", env!("CARGO_PKG_VERSION"));
         if select {
             tty.send("\r").await;
-            tty.until("saved answer").await;
+            tty.until_visible("saved answer").await;
+            let frame = tty.parser.screen().contents();
+            assert_eq!(frame.matches(header).count(), 1, "{frame}");
             tty.send("/quit\r").await;
         } else {
+            let frame = tty.parser.screen().contents();
+            assert!(!frame.contains(header), "{frame}");
             tty.send("\x03/new\r").await;
         }
         tty.done().await;

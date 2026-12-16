@@ -133,6 +133,8 @@ pub async fn run_terminal_with_host(
         }
     }
     if start.pick_session {
+        // Inline rows cannot be retracted. Only the selected session owns a header.
+        app.header_consumed = true;
         app.start_sessions();
     } else if start.pick_login {
         app.providers(host, None);
