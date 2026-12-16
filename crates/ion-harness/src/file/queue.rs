@@ -45,18 +45,52 @@ pub(crate) async fn mutate<T: Send + 'static>(
     cancel: CancellationToken,
     run: impl FnOnce(Target) -> Result<T, ToolError> + Send + 'static,
 ) -> Result<T, ToolError> {
-    let path = spawn_blocking(move || Ok(canonical_target(&path)?)).await?;
-    let entry = Entry::new(path);
-    let guard = tokio::select! {
-        biased;
-        () = cancel.cancelled() => return Err(ToolError::Cancelled),
-        guard = entry.lock.clone().lock_owned() => guard,
-    };
+    mutate_many(vec![path], create_dirs, cancel, move |mut files| {
+        run(files.remove(0))
+    })
+    .await
+}
+
+pub(crate) async fn mutate_many<T: Send + 'static>(
+    paths: Vec<PathBuf>,
+    create_dirs: bool,
+    cancel: CancellationToken,
+    run: impl FnOnce(Vec<Target>) -> Result<T, ToolError> + Send + 'static,
+) -> Result<T, ToolError> {
+    let paths = spawn_blocking(move || {
+        paths
+            .iter()
+            .map(|path| Ok(canonical_target(path)?))
+            .collect::<Result<Vec<_>, ToolError>>()
+    })
+    .await?;
+    // Acquire in a global order, but prepare and publish in caller order.
+    let mut order: Vec<_> = paths.iter().collect();
+    order.sort_unstable();
+    if order.windows(2).any(|w| w[0] == w[1]) {
+        return Err(ToolError::InvalidArgs(
+            "combine edits for the same file into one entry".into(),
+        ));
+    }
+    let mut held = Vec::with_capacity(order.len());
+    for path in order {
+        let entry = Entry::new(path.clone());
+        let guard = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(ToolError::Cancelled),
+            guard = entry.lock.clone().lock_owned() => guard,
+        };
+        // Drop the guard before Entry checks the lock's reference count.
+        held.push((guard, entry));
+    }
     spawn_blocking(move || {
-        let _entry = entry;
-        let _guard = guard;
+        let _held = held;
         check_cancel(&cancel)?;
-        run(Target::new(&_entry.path, create_dirs, &cancel)?)
+        let targets = paths
+            .iter()
+            .map(|path| Target::new(path, create_dirs, &cancel))
+            .collect::<Result<_, _>>()?;
+        run(targets)
     })
     .await
 }
@@ -113,7 +147,8 @@ mod tests {
         running.await.unwrap();
 
         let cancel = CancellationToken::new();
-        let waiter = mutate(alias, true, cancel.clone(), |_| {
+        let earlier = dir.path().join("earlier");
+        let waiter = mutate_many(vec![alias, earlier.clone()], true, cancel.clone(), |_| {
             Err::<(), _>(ToolError::Failed("cancelled mutation ran".into()))
         });
         tokio::pin!(waiter);
@@ -132,6 +167,15 @@ mod tests {
         .unwrap();
         cancel.cancel();
         assert!(matches!(waiter.await, Err(ToolError::Cancelled)));
+        // Cancellation releases any earlier locks without waiting for the
+        // unrelated owner of the last file to finish.
+        timeout(
+            Duration::from_secs(1),
+            mutate(earlier, true, CancellationToken::new(), |_| Ok(())),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         release.send(()).unwrap();
         active.await.unwrap().unwrap();
         assert!(

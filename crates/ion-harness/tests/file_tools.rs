@@ -374,6 +374,42 @@ async fn text_mutations_reject_binary_input_before_changing_disk() {
 }
 
 #[tokio::test]
+async fn coordinated_edits_stage_every_file_before_publishing_any() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let edit = EditTool::default();
+    fs::write(cwd.join("first"), "old\r\n").unwrap();
+    fs::write(cwd.join("second"), "old\n").unwrap();
+    let mut request = json!({
+        "path":"first", "edits":[{"old_text":"old","new_text":"new"}],
+        "additional_files":[{"path":"second","edits":[{"old_text":"old","new_text":"new"}]}]
+    });
+    for invalid in [
+        json!({"path":"./first","edits":[{"old_text":"old","new_text":"other"}]}),
+        json!({"path":"second","edits":[{"old_text":"absent","new_text":"new"}]}),
+        json!({"path":"second","base_digest":"stale","edits":[{"old_text":"old","new_text":"new"}]}),
+        json!({"path":"missing","edits":[{"old_text":"old","new_text":"new"}]}),
+    ] {
+        let mut bad = request.clone();
+        bad["additional_files"][0] = invalid;
+        assert!(edit.execute(bad, ctx(cwd)).await.is_err());
+        assert_eq!(fs::read(cwd.join("first")).unwrap(), b"old\r\n");
+        assert_eq!(fs::read(cwd.join("second")).unwrap(), b"old\n");
+        assert_eq!(fs::read_dir(cwd).unwrap().count(), 2);
+    }
+    request["additional_files"][0]["edits"] = json!({"oldText":"old","newText":"new"});
+    edit.prepare_args(&mut request);
+    let out = edit.execute(request, ctx(cwd)).await.unwrap();
+    let diff = String::from_utf8(out.raw.unwrap()).unwrap();
+    assert!(
+        diff.contains("--- first") && diff.contains("--- second"),
+        "{diff}"
+    );
+    assert_eq!(fs::read(cwd.join("first")).unwrap(), b"new\r\n");
+    assert_eq!(fs::read(cwd.join("second")).unwrap(), b"new\n");
+}
+
+#[tokio::test]
 async fn edit_rejects_duplicates_across_line_endings_before_writing() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path();

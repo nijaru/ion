@@ -215,11 +215,10 @@ fn render_bounded(
             text
         };
         for line in text.lines() {
-            hunk |= line.starts_with("@@");
             let style = if error {
                 ERR
             } else if diff {
-                diff_style(line, hunk)
+                diff_style(line, &mut hunk)
             } else {
                 Style::default()
             };
@@ -559,8 +558,7 @@ pub(super) fn name(row: &mut Row, tool: &str, target: Option<&str>) {
 fn changes(text: &str) -> impl Iterator<Item = (&str, Style)> {
     let mut hunk = false;
     text.lines().filter_map(move |line| {
-        hunk |= line.starts_with("@@");
-        let style = diff_style(line, hunk);
+        let style = diff_style(line, &mut hunk);
         (style != Style::default()).then_some((line, style))
     })
 }
@@ -742,11 +740,12 @@ fn rail(w: u16, style: Style) -> Row {
     }
 }
 
-fn diff_style(line: &str, hunk: bool) -> Style {
+fn diff_style(line: &str, hunk: &mut bool) -> Style {
+    *hunk = !line.is_empty() && (*hunk || line.starts_with("@@"));
     match line.as_bytes().first() {
         Some(b'@') if line.starts_with("@@") => ACCENT,
-        Some(b'+') if hunk => OK,
-        Some(b'-') if hunk => ERR,
+        Some(b'+') if *hunk => OK,
+        Some(b'-') if *hunk => ERR,
         _ => Style::default(),
     }
 }

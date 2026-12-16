@@ -51,12 +51,7 @@ impl Target {
             .transpose()
     }
 
-    pub fn publish(
-        &self,
-        bytes: &[u8],
-        base: Option<&str>,
-        cancel: &CancellationToken,
-    ) -> Result<(), ToolError> {
+    pub fn stage(&self, bytes: &[u8], cancel: &CancellationToken) -> Result<Staged<'_>, ToolError> {
         let parent = self
             .path
             .parent()
@@ -68,9 +63,22 @@ impl Target {
                 .set_permissions(super::replacement_permissions(&meta)?)?;
         }
         tmp.as_file().sync_all()?;
-        self.verify_base(base, cancel)?;
+        Ok(Staged { target: self, tmp })
+    }
+}
+
+pub(crate) struct Staged<'a> {
+    target: &'a Target,
+    tmp: NamedTempFile,
+}
+
+impl Staged<'_> {
+    pub fn publish(self, base: Option<&str>, cancel: &CancellationToken) -> Result<(), ToolError> {
+        self.target.verify_base(base, cancel)?;
         check_cancel(cancel)?;
-        tmp.persist(&self.path).map_err(|err| err.error)?;
+        self.tmp
+            .persist(&self.target.path)
+            .map_err(|err| err.error)?;
         Ok(())
     }
 }

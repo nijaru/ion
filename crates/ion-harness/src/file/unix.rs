@@ -69,12 +69,7 @@ impl Target {
         }
     }
 
-    pub fn publish(
-        &self,
-        bytes: &[u8],
-        base: Option<&str>,
-        cancel: &CancellationToken,
-    ) -> Result<(), ToolError> {
+    pub fn stage(&self, bytes: &[u8], cancel: &CancellationToken) -> Result<Staged<'_>, ToolError> {
         let mut tmp = Stage::new(&self.dir)?;
         write_stage(&mut tmp.file, bytes, cancel)?;
         if let Some(file) = self.open()? {
@@ -90,17 +85,33 @@ impl Target {
             tmp.file.set_permissions(permissions)?;
         }
         tmp.file.sync_all()?;
-        self.verify_base(base, cancel)?;
+        Ok(Staged { target: self, tmp })
+    }
+}
+
+pub(crate) struct Staged<'a> {
+    target: &'a Target,
+    tmp: Stage<'a>,
+}
+
+impl Staged<'_> {
+    pub fn publish(
+        mut self,
+        base: Option<&str>,
+        cancel: &CancellationToken,
+    ) -> Result<(), ToolError> {
+        self.target.verify_base(base, cancel)?;
         check_cancel(cancel)?;
         renameat(
-            &self.dir,
-            tmp.name.as_str(),
-            &self.dir,
-            self.name.as_os_str(),
+            &self.target.dir,
+            self.tmp.name.as_str(),
+            &self.target.dir,
+            self.target.name.as_os_str(),
         )
         .map_err(io::Error::from)?;
-        tmp.name.clear();
-        self.dir
+        self.tmp.name.clear();
+        self.target
+            .dir
             .sync_all()
             .map_err(|err| ToolError::Cleanup(err.to_string()))
     }

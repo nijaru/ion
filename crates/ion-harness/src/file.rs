@@ -1,5 +1,5 @@
 mod queue;
-pub(super) use queue::mutate;
+pub(super) use queue::{mutate, mutate_many};
 #[cfg(not(unix))]
 mod portable;
 #[cfg(unix)]
@@ -15,9 +15,9 @@ use ion_agent::{CancellationToken, ToolError};
 use sha2::{Digest, Sha256};
 
 #[cfg(not(unix))]
-pub(super) use portable::Target;
+pub(super) use portable::{Staged, Target};
 #[cfg(unix)]
-pub(super) use unix::Target;
+pub(super) use unix::{Staged, Target};
 
 pub(super) fn has_nul(bytes: &[u8]) -> bool {
     memchr::memchr(0, bytes).is_some()
@@ -114,6 +114,15 @@ fn read_options(path: &Path, cap: u64, nofollow: bool) -> io::Result<Option<Vec<
 }
 
 impl Target {
+    pub fn publish(
+        &self,
+        bytes: &[u8],
+        base: Option<&str>,
+        cancel: &CancellationToken,
+    ) -> Result<(), ToolError> {
+        self.stage(bytes, cancel)?.publish(base, cancel)
+    }
+
     pub fn read(&self, cancel: &CancellationToken) -> Result<Vec<u8>, ToolError> {
         let mut file = self
             .open()?
@@ -125,7 +134,11 @@ impl Target {
         Ok(out)
     }
 
-    fn verify_base(&self, base: Option<&str>, cancel: &CancellationToken) -> Result<(), ToolError> {
+    pub(super) fn verify_base(
+        &self,
+        base: Option<&str>,
+        cancel: &CancellationToken,
+    ) -> Result<(), ToolError> {
         if let Some(base) = base {
             let mut file = self.open()?.ok_or_else(|| {
                 ToolError::Failed("base digest requires an existing target".into())

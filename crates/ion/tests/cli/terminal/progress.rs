@@ -164,6 +164,7 @@ async fn interrupted_repair_reopens_on_responses_with_paired_results() {
         ],
     );
     let script = cli.path().join("greet.sh");
+    fs::write(cli.path().join("usage.txt"), "greet.sh").unwrap();
     fs::write(&script, "echo hello\n").unwrap();
     let mut tty = Pty::open(&mut cli.cmd(["--session", "repair.db"]));
     tty.ready().await;
@@ -203,7 +204,8 @@ async fn interrupted_repair_reopens_on_responses_with_paired_results() {
         ("read", json!({"path":"greet.sh"}), "missing-name"),
         (
             "edit",
-            json!({"path":"greet.sh","edits":[{"old_text":"echo hello","new_text":"echo hello \"$1\""}]}),
+            json!({"path":"greet.sh","edits":[{"old_text":"echo hello","new_text":"echo hello \"$1\""}],
+                "additional_files":[{"path":"usage.txt","edits":[{"old_text":"greet.sh","new_text":"greet.sh NAME"}]}]}),
             "echo hello",
         ),
     ] {
@@ -244,7 +246,9 @@ async fn interrupted_repair_reopens_on_responses_with_paired_results() {
     std::fs::write(cli.path().join("unrelated.txt"), "local draft").unwrap();
     tty.send("parked draft\x1bc").await;
     tty.until_frame("recorded changes", |frame| {
-        frame.contains("Recorded edits and writes") && frame.contains("greet.sh")
+        frame.contains("Recorded edits and writes")
+            && frame.contains("greet.sh")
+            && frame.contains("usage.txt")
     })
     .await;
     tty.send("\r").await;
@@ -269,6 +273,11 @@ async fn interrupted_repair_reopens_on_responses_with_paired_results() {
     let input = req["input"].as_array().unwrap();
     let revision = input.last().unwrap().to_string();
     assert!(revision.contains("Revise the change") && revision.contains("greet.sh"));
+    assert!(revision.contains("usage.txt"));
+    assert_eq!(
+        fs::read(cli.path().join("usage.txt")).unwrap(),
+        b"greet.sh NAME"
+    );
     assert!(!revision.contains("parked draft"));
     assert!(
         req["input"]

@@ -230,7 +230,7 @@ impl TuiApp {
         let Some(item) = self
             .viewport
             .first_visible(self.transcript.items(), &self.live_rows, h)
-            .filter(|item| self.transcript.change_path(item.id.seq).is_some())
+            .filter(|item| self.transcript.change_paths(item.id.seq).is_some())
         else {
             return self.feedback("Scroll to an edit or write to revise it");
         };

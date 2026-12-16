@@ -92,6 +92,16 @@ pub(crate) fn operator_label(call: &OperatorCall) -> String {
     }
 }
 
+pub(crate) fn call_paths<'a>(tool: &str, args: &'a Value) -> impl Iterator<Item = &'a str> {
+    let extra = (tool == "edit")
+        .then(|| args.get("additional_files")?.as_array())
+        .flatten();
+    std::iter::once(args)
+        .chain(extra.into_iter().flatten())
+        .filter_map(|a| a.get("path")?.as_str())
+        .filter(|s| !s.is_empty())
+}
+
 pub fn tool_target(tool: &str, args: &Value, cwd: Option<&std::path::Path>) -> Option<String> {
     let keys: &[&str] = match tool {
         "bash" => &["command"],
@@ -203,7 +213,7 @@ pub struct Transcript {
     outstanding: usize,
     // Full arguments, not the shortened display target. Only observed successes
     // belong here; a proposed call is not evidence of a filesystem change.
-    changes: BTreeMap<Seq, String>,
+    changes: BTreeMap<Seq, Vec<String>>,
     pending_children: BTreeMap<OccurrenceId, Vec<ChildTool>>,
 }
 
@@ -212,9 +222,9 @@ impl Transcript {
         Self::default()
     }
 
-    /// Original path supplied to a successful direct edit or write, by result sequence.
-    pub fn change_path(&self, result: Seq) -> Option<&str> {
-        self.changes.get(&result).map(String::as_str)
+    /// Original paths supplied to a successful direct edit or write, by result sequence.
+    pub fn change_paths(&self, result: Seq) -> Option<&[String]> {
+        self.changes.get(&result).map(Vec::as_slice)
     }
 
     pub fn items(&self) -> &[Item] {
@@ -323,10 +333,12 @@ impl Transcript {
                                 && name == tool
                                 && id == call_id
                                 && matches!(name, "edit" | "write")
-                                && let Some(path) = args.get("path").and_then(Value::as_str)
-                                && !path.is_empty()
                             {
-                                self.changes.insert(rec.seq, path.to_owned());
+                                let paths: Vec<_> =
+                                    call_paths(name, args).map(str::to_owned).collect();
+                                if !paths.is_empty() {
+                                    self.changes.insert(rec.seq, paths);
+                                }
                             }
                             tool_target(tool, args, cwd)
                         }),

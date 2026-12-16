@@ -17,7 +17,7 @@ use ion_agent::{Tool, ToolContext, ToolError, ToolFuture, ToolOutput};
 use self::matching::{Edit, replace};
 use super::{
     args,
-    file::{self, Target, mutate},
+    file::{self, Target, mutate_many},
     paths, spec, text,
 };
 
@@ -42,76 +42,205 @@ struct Args {
 
 impl Tool for EditTool {
     fn execution_identity(&self) -> String {
-        crate::root_identity("ion-coding:edit:v3", &self.root)
+        crate::root_identity("ion-coding:edit:v4", &self.root)
     }
 
     fn spec(&self) -> ToolSpec {
-        // Advertise only the multi-hunk `edits` shape so models never pass conflicting fields.
+        let mut properties = json!({
+            "path": {"type": "string"},
+            "edits": {
+                "type": "array", "minItems": 1, "items": {
+                    "type": "object",
+                    "properties": {"old_text": {"type": "string", "minLength": 1}, "new_text": {"type": "string"}},
+                    "required": ["old_text", "new_text"],
+                    "additionalProperties": false
+                }
+            },
+            "base_digest": {"type": ["string", "null"], "description": "Use the hex value after sha256= from read to reject changes since that read."}
+        });
+        properties["additional_files"] = json!({
+            "type":"array","maxItems":MAX_FILES-1,
+            "description":"Other existing files in this change, one entry per distinct file.",
+            "items":{"type":"object","properties":properties.clone(),"required":["path","edits"],"additionalProperties":false}
+        });
         spec(
             "edit",
-            "Replace unique, non-overlapping text blocks in the original file in one atomic edit.",
-            json!({
-                "path": {"type": "string"},
-                "edits": {
-                    "type": "array", "minItems": 1, "items": {
-                        "type": "object",
-                        "properties": {"old_text": {"type": "string", "minLength": 1}, "new_text": {"type": "string"}},
-                        "required": ["old_text", "new_text"],
-                        "additionalProperties": false
-                    }
-                },
-                "base_digest": {"type": ["string", "null"], "description": "Use the hex value after sha256= from read to reject changes since that read."}
-            }),
+            "Replace unique non-overlapping blocks of original text. Validate and stage all files first, then publish each atomically in order. A late failure can leave earlier files changed.",
+            properties,
             &["path", "edits"],
         )
     }
 
     fn prepare_args(&self, val: &mut Value) {
-        fn fields(edit: &mut Value) {
-            crate::rename_arg(edit, "oldText", "old_text");
-            crate::rename_arg(edit, "newText", "new_text");
-        }
-        fields(val);
-        let Some(map) = val.as_object_mut() else {
-            return;
-        };
-        if let Some(edits) = map.get_mut("edits") {
-            // Leave conflicting top-level fields for strict validation to reject.
-            if let Some(s) = edits.as_str()
-                && let Ok(parsed @ (Value::Array(_) | Value::Object(_))) = serde_json::from_str(s)
-            {
-                *edits = parsed;
-            }
-            if edits.is_object() {
-                *edits = Value::Array(vec![edits.take()]);
-            }
-            if let Some(items) = edits.as_array_mut() {
-                items.iter_mut().for_each(fields);
-            }
-        } else if map.contains_key("old_text") || map.contains_key("new_text") {
-            let mut edit = serde_json::Map::new();
-            for key in ["old_text", "new_text"] {
-                if let Some(value) = map.remove(key) {
-                    edit.insert(key.to_owned(), value);
-                }
-            }
-            map.insert("edits".into(), Value::Array(vec![Value::Object(edit)]));
+        normalize(val);
+        if let Some(files) = val
+            .get_mut("additional_files")
+            .and_then(Value::as_array_mut)
+        {
+            files.iter_mut().for_each(normalize);
         }
     }
 
     fn execute(&self, val: Value, ctx: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move {
-            let a: Args = args(val)?;
-            for edit in &a.edits {
-                file::check_text_arg(&edit.new_text)?;
+            let mut val = val;
+            let extra = val
+                .as_object_mut()
+                .and_then(|o| o.remove("additional_files"));
+            let mut files = vec![args::<Args>(val)?];
+            if let Some(extra) = extra {
+                let Value::Array(entries) = extra else {
+                    return Err(ToolError::InvalidArgs(
+                        "additional_files must be an array".into(),
+                    ));
+                };
+                if entries.len() >= MAX_FILES {
+                    return Err(ToolError::InvalidArgs(format!(
+                        "edit accepts at most {MAX_FILES} files"
+                    )));
+                }
+                for item in entries {
+                    files.push(args(item)?);
+                }
             }
-            let path = paths::resolve(&self.root, &ctx.cwd, &a.path)?;
-            mutate(path, false, ctx.cancel.clone(), move |f| edit(f, a, ctx)).await
+            let mut paths = Vec::with_capacity(files.len());
+            for a in &files {
+                for edit in &a.edits {
+                    file::check_text_arg(&edit.new_text)?;
+                }
+                paths.push(paths::resolve(&self.root, &ctx.cwd, &a.path)?);
+            }
+            mutate_many(paths, false, ctx.cancel.clone(), move |targets| {
+                edit(&targets, files, ctx)
+            })
+            .await
         })
     }
 }
 
-fn edit(f: Target, a: Args, ctx: ToolContext) -> Result<ToolOutput, ToolError> {
+const MAX_FILES: usize = 16;
+
+fn normalize(val: &mut Value) {
+    fn fields(edit: &mut Value) {
+        crate::rename_arg(edit, "oldText", "old_text");
+        crate::rename_arg(edit, "newText", "new_text");
+    }
+    fields(val);
+    let Some(map) = val.as_object_mut() else {
+        return;
+    };
+    if let Some(edits) = map.get_mut("edits") {
+        // Leave conflicting top-level fields for strict validation to reject.
+        if let Some(s) = edits.as_str()
+            && let Ok(parsed @ (Value::Array(_) | Value::Object(_))) = serde_json::from_str(s)
+        {
+            *edits = parsed;
+        }
+        if edits.is_object() {
+            *edits = Value::Array(vec![edits.take()]);
+        }
+        if let Some(items) = edits.as_array_mut() {
+            items.iter_mut().for_each(fields);
+        }
+    } else if map.contains_key("old_text") || map.contains_key("new_text") {
+        let mut edit = serde_json::Map::new();
+        for key in ["old_text", "new_text"] {
+            if let Some(value) = map.remove(key) {
+                edit.insert(key.to_owned(), value);
+            }
+        }
+        map.insert("edits".into(), Value::Array(vec![Value::Object(edit)]));
+    }
+}
+
+fn edit(targets: &[Target], files: Vec<Args>, ctx: ToolContext) -> Result<ToolOutput, ToolError> {
+    let n: usize = files.iter().map(|a| a.edits.len()).sum();
+
+    let mut diff = Diff::default();
+    let mut staged = Vec::new();
+    let labels: Vec<_> = files.iter().map(|a| format!("{:?}", a.path)).collect();
+    for (i, (target, file)) in targets.iter().zip(files).enumerate() {
+        let prepare = || {
+            let (bytes, digest) = replacement(target, file, &ctx, &mut diff)?;
+            Ok((target.stage(bytes.as_bytes(), &ctx.cancel)?, digest))
+        };
+        staged.push(prepare().map_err(|err| {
+            if targets.len() > 1 {
+                preflight_error(err, &labels[i])
+            } else {
+                err
+            }
+        })?);
+    }
+    // Recheck the entire set after staging, then again immediately before
+    // each rename. External editors do not participate in our queue.
+    if targets.len() > 1 {
+        for (i, (target, (_, digest))) in targets.iter().zip(&staged).enumerate() {
+            target
+                .verify_base(Some(digest), &ctx.cancel)
+                .map_err(|err| preflight_error(err, &labels[i]))?;
+        }
+    }
+    publish(staged, &labels, &ctx.cancel)?;
+    let summary = if targets.len() == 1 {
+        format!("Replaced {n} block(s).")
+    } else {
+        format!(
+            "Replaced {n} block(s) across {} files: {}",
+            targets.len(),
+            labels.join(", ")
+        )
+    };
+    Ok(ToolOutput {
+        raw: Some(diff.bytes),
+        raw_truncated: diff.truncated,
+        ..text(summary)
+    })
+}
+
+fn preflight_error(err: ToolError, label: &str) -> ToolError {
+    match err {
+        ToolError::Failed(msg) => ToolError::Failed(format!("{label}: {msg}; no files changed")),
+        ToolError::InvalidArgs(msg) => {
+            ToolError::InvalidArgs(format!("{label}: {msg}; no files changed"))
+        }
+        err => err,
+    }
+}
+
+fn publish(
+    staged: Vec<(file::Staged<'_>, String)>,
+    labels: &[String],
+    cancel: &ion_agent::CancellationToken,
+) -> Result<(), ToolError> {
+    for (i, (stage, digest)) in staged.into_iter().enumerate() {
+        if let Err(err) = stage.publish(Some(&digest), cancel) {
+            if let ToolError::Cleanup(msg) = err {
+                return Err(ToolError::Cleanup(format!(
+                    "Published {}; directory sync failed: {msg}",
+                    labels[..=i].join(", ")
+                )));
+            }
+            if i == 0 {
+                return Err(err);
+            }
+            // Never roll back over a subsequent external edit.
+            return Err(ToolError::Failed(format!(
+                "Published {}. Stopped before {}: {err}. Re-read before retrying.",
+                labels[..i].join(", "),
+                labels[i]
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn replacement(
+    f: &Target,
+    a: Args,
+    ctx: &ToolContext,
+    diff: &mut Diff,
+) -> Result<(String, String), ToolError> {
     if a.edits.is_empty() {
         return Err(ToolError::InvalidArgs(
             "edits must contain at least one replacement".into(),
@@ -129,19 +258,25 @@ fn edit(f: Target, a: Args, ctx: ToolContext) -> Result<ToolOutput, ToolError> {
         .ok()
         .filter(|_| !file::has_nul(&raw))
         .ok_or_else(|| file::binary(raw.len() as u64))?;
-    let n = a.edits.len();
     let out = replace(src, a.edits, &ctx.cancel)?;
     if out == src {
         return Err(ToolError::Failed("edit produced no changes".into()));
     }
+    if diff.truncated {
+        return Ok((out, digest));
+    }
+    // Unified diff body lines always carry a prefix. A bare blank line
+    // separates files without making the next pair of headers look like edits.
+    if !diff.bytes.is_empty() && diff.bytes.len() < DIFF_CAP {
+        diff.bytes.push(b'\n');
+    }
     let label = a.path;
-    let mut diff = Diff::default();
     let rendered = TextDiff::configure()
         .timeout(Duration::from_millis(250))
         .diff_lines(src, &out)
         .unified_diff()
         .header(&label, &label)
-        .to_writer(&mut diff);
+        .to_writer(&mut *diff);
     if diff.truncated {
         const NOTE: &[u8] = b"\n[diff truncated at 256 KiB]\n";
         let n = (DIFF_CAP - NOTE.len()).min(diff.bytes.len());
@@ -152,15 +287,40 @@ fn edit(f: Target, a: Args, ctx: ToolContext) -> Result<ToolOutput, ToolError> {
     } else {
         rendered?;
     }
-    f.publish(out.as_bytes(), Some(&digest), &ctx.cancel)?;
-    Ok(ToolOutput {
-        raw: Some(diff.bytes),
-        raw_truncated: diff.truncated,
-        ..text(format!("Replaced {n} block(s)."))
-    })
+    Ok((out, digest))
 }
 
 const DIFF_CAP: usize = 256 * 1024;
+
+#[cfg(test)]
+#[test]
+#[allow(clippy::unwrap_used)]
+fn concurrent_change_after_staging_preserves_the_external_edit_and_reports_the_prefix() {
+    let dir = tempfile::tempdir().unwrap();
+    let cancel = ion_agent::CancellationToken::new();
+    let paths = ["a", "b", "c"].map(|name| dir.path().join(name));
+    let targets = paths.each_ref().map(|path| {
+        std::fs::write(path, "old").unwrap();
+        Target::new(path, false, &cancel).unwrap()
+    });
+    let staged = targets
+        .iter()
+        .map(|target| {
+            (
+                target.stage(b"new", &cancel).unwrap(),
+                format!("{:x}", Sha256::digest(b"old")),
+            )
+        })
+        .collect();
+    std::fs::write(&paths[1], "external").unwrap();
+    let err = publish(staged, &["a".into(), "b".into(), "c".into()], &cancel).unwrap_err();
+    assert!(err.to_string().contains("Published a. Stopped before b"));
+    assert_eq!(
+        paths.map(|path| std::fs::read_to_string(path).unwrap()),
+        ["new", "external", "old"]
+    );
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 3);
+}
 
 #[derive(Default)]
 struct Diff {

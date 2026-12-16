@@ -17,21 +17,15 @@ pub(super) fn collect(records: &[Record], prior: Option<&str>) -> (Vec<String>, 
                         "edit" | "write" => true,
                         _ => continue,
                     };
-                    if let Some(path) = args
-                        .get("path")
-                        .and_then(|p| p.as_str())
-                        .filter(|p| !p.is_empty())
-                    {
-                        pending.insert(occ, (write, path));
-                    }
+                    pending.insert(occ, (write, crate::transcript::call_paths(name, args)));
                 }
             }
             Entry::ToolResult { occ, status, .. } => {
-                if let Some((write, path)) = pending.remove(occ)
+                if let Some((write, targets)) = pending.remove(occ)
                     && *status == ToolStatus::Ok
                 {
                     let paths = if write { &mut modified } else { &mut read };
-                    paths.insert(path.to_owned());
+                    paths.extend(targets.map(str::to_owned));
                 }
             }
             _ => {}

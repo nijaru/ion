@@ -210,8 +210,9 @@ without `--worktree` to use that checkout again.
 
 Ion starts with `read,grep,find,write,edit,bash,code_exec,compact`. `find` matches paths by glob. `grep` returns matching lines by default, paths with `mode: "files"`, or matching-line counts per file with `mode: "count"`. To continue either search, pass `next_offset` as `offset` with the same query. Each page searches the current files again.
 
-`code_exec` runs bounded
-Python (Monty). Scripts use `call_tool("read", {"path": "README.md"})` for
+For a coordinated change, `edit` accepts up to 15 `additional_files` alongside the first file. Each entry has its own `path`, `edits` and optional `base_digest` from `read`. Ion checks and stages all replacements before publishing them in request order. Each file replacement is atomic, but the group is not. If publication stops partway through, check the reported paths and reread the files before retrying. Ion does not roll back over someone else’s edits.
+
+`code_exec` runs bounded Python (Monty). Scripts use `call_tool("read", {"path": "README.md"})` for
 workspace access, not Python's `open()`. `list_tools()` shows what the script can
 call and `api(name)` returns the argument schema.
 

@@ -311,13 +311,17 @@ fn compaction_plan_merges_file_lists_and_summarizes_only_the_new_prefix() {
             wall_ms: WallMs(10),
         },
     ));
-    let tools = ["read", "grep", "find", "ls", "edit", "write"]
+    let tools = ["read", "grep", "find", "ls", "edit", "write", "edit"]
         .into_iter()
         .enumerate()
         .map(|(i, name)| ContentPart::ToolCall {
             id: i.to_string(),
             name: name.into(),
-            args: json!({"path": match i { 0 => "unread", 1..=3 => "shared", 4 => "unchanged", _ => "created" }}),
+            args: match i {
+                4 => json!({"path":"unchanged","additional_files":[{"path":"also-unchanged"}]}),
+                6 => json!({"path":"main","additional_files":[{"path":"related"}]}),
+                _ => json!({"path": match i { 0 => "unread", 1..=3 => "shared", _ => "created" }}),
+            },
             replay: None,
         })
         .collect();
@@ -334,7 +338,7 @@ fn compaction_plan_merges_file_lists_and_summarizes_only_the_new_prefix() {
     let mut next = step.clone();
     for call in calls(&step) {
         let mut result = observe(call, "ok", None);
-        if matches!(call.tool.as_str(), "read" | "edit")
+        if matches!(call.call_id.as_str(), "0" | "4")
             && let Event::ToolObserved {
                 status, model_view, ..
             } = &mut result
@@ -365,7 +369,10 @@ fn compaction_plan_merges_file_lists_and_summarizes_only_the_new_prefix() {
     assert_eq!(plan.pinned, ["Exact pin"]);
     assert_eq!(plan.custom_instructions.as_deref(), Some("Keep paths"));
     assert_eq!(plan.read_files, ["prior", "shared"]);
-    assert_eq!(plan.modified_files, ["created", "written"]);
+    assert_eq!(
+        plan.modified_files,
+        ["created", "main", "related", "written"]
+    );
     let Some(Entry::Compaction {
         summary: fallback, ..
     }) = plan_compaction(&records, &route("provider"), &cfg, 0)
