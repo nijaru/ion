@@ -4,7 +4,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
     Span, Style,
-    display::{glyph, spans, width},
+    display::{glyph, printable_ascii, spans, width},
     screen::Continuation,
 };
 
@@ -189,8 +189,23 @@ impl Rows {
                 };
             }
             prev = Some(r.clone());
+            // Wrapping already chose grapheme boundaries. Printable ASCII
+            // needs neither glyph substitution nor cross-span clustering.
+            let line = &text[r.clone()];
+            if !line.is_empty() && printable_ascii(line) {
+                let mut pos = r.start;
+                while start + runs[i].text.len() < r.end {
+                    start += runs[i].text.len();
+                    row.push(&text[pos..start], runs[i].style);
+                    pos = start;
+                    i += 1;
+                }
+                row.push(&text[pos..r.end], runs[i].style);
+                self.push(row, at);
+                continue;
+            }
             let mut col = 0;
-            for (off, g) in text[r.clone()].grapheme_indices(true) {
+            for (off, g) in line.grapheme_indices(true) {
                 let off = off + r.start;
                 while runs.get(i).is_some_and(|s| start + s.text.len() <= off) {
                     start += runs[i].text.len();

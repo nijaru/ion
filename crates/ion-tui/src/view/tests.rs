@@ -118,6 +118,43 @@ fn task_markers_and_subheadings_survive_wrap_and_nesting() {
 }
 
 #[test]
+fn wrapped_ascii_preserves_styles_and_source_offsets_across_empty_runs() {
+    use super::row::Rows;
+    use crate::Span;
+
+    let runs = [
+        Span::new("abc", DIM),
+        Span::new("", ERR),
+        Span::new("DEFG", BOLD),
+        Span::new("hij", DIM),
+    ];
+    let expected = "abcDEFGhij";
+    for w in 1..=expected.len() {
+        let mut rows = Rows::default();
+        let prefix = Row::default();
+        rows.wrap(
+            &runs,
+            |i, offset| [0, 3, 3, 7][i] + offset,
+            (&prefix, &prefix),
+            w as u16,
+            false,
+        );
+        assert_eq!(
+            rows.starts,
+            (0..expected.len()).step_by(w).collect::<Vec<_>>()
+        );
+        for (row, chunk) in rows.rows.iter().zip(expected.as_bytes().chunks(w)) {
+            let mut want = Row::default();
+            for &byte in chunk {
+                let style = if byte.is_ascii_uppercase() { BOLD } else { DIM };
+                want.push(&char::from(byte).to_string(), style);
+            }
+            assert_eq!(row.spans, want.spans);
+        }
+    }
+}
+
+#[test]
 fn lists_hang_at_word_boundaries_and_graphemes_survive_style_boundaries() {
     let src = "- alpha beta gamma\n- end\n\n9. alpha beta gamma\n10. end";
     let rows = markdown::render(src, 13).rows;

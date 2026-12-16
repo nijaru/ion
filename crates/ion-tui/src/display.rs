@@ -27,10 +27,14 @@ pub(crate) fn glyph(g: &str, w: u16, col: usize) -> (&str, usize) {
     }
 }
 
+pub(crate) fn printable_ascii(s: &str) -> bool {
+    s.is_ascii() && s.bytes().all(|b| (b' '..=b'~').contains(&b))
+}
+
 pub(crate) fn width(s: &str, w: u16) -> usize {
     // Framed transcript lines are commonly ASCII plus single-cell box glyphs.
     // Restrict the shortcut to ranges without combining or joiner behavior.
-    if s.is_ascii() && s.bytes().all(|b| (b' '..=b'~').contains(&b)) {
+    if printable_ascii(s) {
         return s.len();
     }
     if let Some(n) = s.chars().try_fold(0usize, |n, c| match c {
