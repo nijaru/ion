@@ -47,7 +47,8 @@ pub(super) async fn execute(
             };
             match intent {
                 Intent::Steer(turn) => session.steer(*turn, None, msg).await.map(|_| None),
-                Intent::Start | Intent::FollowUp => session.submit(msg).await.map(Some),
+                Intent::Start => session.submit(msg).await.map(Some),
+                Intent::FollowUp => session.follow_up(msg).await.map(Some),
             }
         }
         Action::Shell(text) => {
@@ -191,6 +192,9 @@ pub(super) fn completed(
         }
         (Action::Submit { text, .. }, Err(RuntimeError::Wire(ion_ai::WireError::Auth(msg)))) => {
             app.restore(text, &msg);
+        }
+        (Action::Submit { text, .. }, Err(RuntimeError::AdmissionCancelled)) => {
+            app.restore(text, "Follow-up cancelled");
         }
         (Action::Submit { text, .. }, Err(RuntimeError::PassiveTurn(turn))) => {
             app.activate(turn);

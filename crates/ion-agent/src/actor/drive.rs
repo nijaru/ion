@@ -172,7 +172,7 @@ impl SessionActor {
 
     pub(super) async fn complete(&mut self, out: Done) -> Result<(), RuntimeError> {
         match out {
-            Done::Authorized(job) => self.dispatch_model(*job).await?,
+            Done::Authorized(job) => self.authorized(*job).await?,
             Done::Model(turn, attempt, sent_images, room, out) => {
                 let cancel = self.token()?;
                 if matches!(out, Err(WireError::UnsupportedImage(_)))

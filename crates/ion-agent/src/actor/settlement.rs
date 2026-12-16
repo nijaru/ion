@@ -64,6 +64,13 @@ impl Task {
 }
 
 impl SessionActor {
+    pub(super) fn unsettled_turn(&self) -> Option<TurnId> {
+        self.task
+            .as_ref()
+            .filter(|t| t.joined.borrow().is_none())
+            .map(|t| t.first)
+    }
+
     pub(super) fn run_receipt(&self, turn: TurnId) -> Result<crate::Run, RuntimeError> {
         let task = self
             .task
@@ -134,6 +141,11 @@ impl SessionActor {
             .as_ref()
             .ok_or_else(|| MachineError::InvalidEvent("idle task without settlement".into()))?;
         let errors = &self.report.cleanup_errors[task.cleanup..];
+        if !errors.is_empty()
+            || !matches!(result, Ok(end) if end.outcome == ion_session::TurnOutcome::Completed)
+        {
+            self.follow_ups.discard();
+        }
         task.finish(if errors.is_empty() {
             result.clone()
         } else {

@@ -389,6 +389,7 @@ impl Transcript {
             }
             Entry::ToolIntent { .. }
             | Entry::AuthorityUpdated { .. }
+            | Entry::SteeringApplied { .. }
             | Entry::ModelContext { .. }
             | Entry::ContextPruned { .. }
             | Entry::ModelSelected { .. }
@@ -403,7 +404,8 @@ impl Transcript {
                 kind,
             });
         }
-        // Steering cannot precede the reply or split the tool batch it interrupted.
+        // Pre-dispatch guidance precedes the reply. Later steering must not
+        // split the reply or tool batch it interrupted.
         // A stopped/failed turn still retains its accepted inputs in history.
         if self.outstanding == 0
             && matches!(
@@ -412,6 +414,7 @@ impl Transcript {
                     stop: ion_ai::StopReason::EndTurn,
                     ..
                 } | Entry::ToolResult { .. }
+                    | Entry::SteeringApplied { .. }
                     | Entry::TurnResumed { .. }
                     | Entry::TurnEnded { .. }
             )

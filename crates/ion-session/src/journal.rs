@@ -98,6 +98,11 @@ pub enum Entry {
         input: Message,
         wall_ms: WallMs,
     },
+    /// Guidance incorporated before the first provider dispatch.
+    SteeringApplied {
+        turn: TurnId,
+        attempt: AttemptId,
+    },
     AssistantCommitted {
         turn: TurnId,
         attempt: AttemptId,
@@ -204,6 +209,7 @@ impl Entry {
             Self::TurnStarted { .. } => "turn_started",
             Self::OperatorStarted { .. } => "operator_started",
             Self::SteerAdmitted { .. } => "steer_admitted",
+            Self::SteeringApplied { .. } => "steering_applied",
             Self::AssistantCommitted { .. } => "assistant_committed",
             Self::ModelAborted { .. } => "model_aborted",
             Self::ToolIntent { .. } => "tool_intent",
@@ -258,6 +264,7 @@ impl Entry {
             Self::TurnStarted { turn, .. }
             | Self::OperatorStarted { turn, .. }
             | Self::SteerAdmitted { turn, .. }
+            | Self::SteeringApplied { turn, .. }
             | Self::AssistantCommitted { turn, .. }
             | Self::ModelAborted { turn, .. }
             | Self::AuthorityUpdated { turn, .. }

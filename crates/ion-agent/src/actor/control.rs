@@ -105,6 +105,9 @@ impl SessionActor {
         if self.work.compacting() {
             return Err(RuntimeError::Compacting);
         }
+        if let Some(turn) = self.unsettled_turn() {
+            return Err(MachineError::TurnActive(turn).into());
+        }
         if let Some(a) = self.head().await?.active {
             if !self.has_active_worker() {
                 return Err(RuntimeError::PassiveTurn(a.turn));

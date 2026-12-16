@@ -823,7 +823,7 @@ async fn steering_during_compaction_stays_on_the_active_turn() {
     let s = rt.open_memory().await.unwrap();
     s.prompt("prior task").await.unwrap();
     let turn = s.submit(input("active")).await.unwrap().turn();
-    // The later steer alone exceeds the frozen attempt's compaction budget.
+    // The steer arrives after the compaction cut was chosen.
     let steer = input(&"change direction".repeat(2_000));
     let key = RequestKey("during-summary".into());
     let end = tokio::time::timeout(Duration::from_secs(2), async {
@@ -849,13 +849,13 @@ async fn steering_during_compaction_stays_on_the_active_turn() {
     assert_eq!(end.turn, turn);
     assert_eq!(end.outcome, TurnOutcome::Completed);
     let req = script.requests();
-    assert_eq!(req.len(), 3);
+    assert_eq!(req.len(), 2);
     assert!(
         matches!(&req[1].messages[0].parts[..], [ContentPart::Text(s)] if s.contains("summary"))
     );
-    assert_eq!(req[1].messages.last(), Some(&input("active")));
-    assert_eq!(req[2].messages.last(), Some(&steer));
-    assert_eq!(req[2].messages.iter().filter(|m| **m == steer).count(), 1);
+    assert!(req[1].messages.contains(&input("active")));
+    assert_eq!(req[1].messages.last(), Some(&steer));
+    assert_eq!(req[1].messages.iter().filter(|m| **m == steer).count(), 1);
     s.close().await.unwrap();
 }
 

@@ -192,7 +192,45 @@ impl SessionActor {
         Ok(())
     }
 
-    pub(super) async fn dispatch_model(&mut self, job: Dispatch) -> Result<(), RuntimeError> {
+    // Only long-running preparation yields the actor to new guidance. Once a
+    // provider has seen an attempt, retries must preserve its frozen input.
+    async fn absorb_steering(
+        &self,
+        turn: TurnId,
+        attempt: AttemptId,
+    ) -> Result<bool, RuntimeError> {
+        if self.dispatched == Some((turn, attempt)) {
+            return Ok(false);
+        }
+        self.store
+            .call(move |s| {
+                let head = s.journal().head()?;
+                if !head
+                    .active
+                    .as_ref()
+                    .is_some_and(|a| a.steer_pending && !a.stopping)
+                {
+                    return Ok(false);
+                }
+                s.commit(CommitPlan {
+                    expected_rev: head.rev,
+                    entries: vec![Entry::SteeringApplied { turn, attempt }],
+                })?;
+                Ok(true)
+            })
+            .await
+    }
+
+    pub(super) async fn authorized(&mut self, job: Dispatch) -> Result<(), RuntimeError> {
+        if self.absorb_steering(job.turn, job.attempt).await? {
+            // The hook authorized the old request. Recheck the new one.
+            self.sent = None;
+            return self.request_model(job.turn, job.attempt, false).await;
+        }
+        self.dispatch_model(job).await
+    }
+
+    async fn dispatch_model(&mut self, job: Dispatch) -> Result<(), RuntimeError> {
         let Dispatch {
             turn,
             attempt,
@@ -224,6 +262,7 @@ impl SessionActor {
         }
         let p = self.profile.clone();
         let port = self.store.port();
+        self.dispatched = Some((turn, attempt));
         self.work = Work::Model(tokio::spawn(async move {
             let result = model::attempt(&p, req, &port, turn, &cancel).await;
             if result.is_ok()
@@ -329,7 +368,10 @@ impl SessionActor {
                 )
                 .await
             }
-            Mode::BeforeModel(turn, attempt) => self.request_model(turn, attempt, false).await,
+            Mode::BeforeModel(turn, attempt) => {
+                self.absorb_steering(turn, attempt).await?;
+                self.request_model(turn, attempt, false).await
+            }
             Mode::Overflow(turn, attempt, err) => {
                 if !cancelled {
                     if self.retry_pruned(turn, attempt).await? {

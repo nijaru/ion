@@ -7,8 +7,7 @@ use ion_session::{MachineError, RecoveryProof};
 use tokio::{io::AsyncBufRead, sync::mpsc};
 
 use super::{
-    Command, CompactOutcome, End, ErrorCode, Reply, Request, Response, eof, follow_up, history,
-    runtime_code,
+    Command, CompactOutcome, End, ErrorCode, Reply, Request, Response, eof, history, runtime_code,
 };
 use crate::proto::{
     ProtoError,
@@ -53,7 +52,6 @@ pub(super) async fn commands(
     // blocking the reader behind a pending data request.
     // EOF discards outstanding reply waits, not admitted work.
     let mut line = Line::default();
-    let mut queue = follow_up::Queue::default();
     let mut in_flight: InFlight<'_> = futures_util::stream::FuturesUnordered::new();
     let mut pending = 0usize;
     loop {
@@ -129,12 +127,15 @@ pub(super) async fn commands(
                     cmd => {
                         let tx = tx.clone();
                         if matches!(cmd, Command::Interrupt) {
-                            queue.interrupt();
+                            session.cancel_follow_ups();
                         }
                         if let Command::FollowUp { key, text, images } = cmd {
-                            let queue = queue.clone();
+                            let admission = session.enqueue_follow_up(key, input(text, images));
                             in_flight.push(Box::pin(async move {
-                                queue.send(session, &tx, id, key, input(text, images)).await?;
+                                let ticket = admission.await;
+                                let slot = tx.reserve().await.map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
+                                let out = ticket.admit().await.map(admitted).map_err(Into::into);
+                                slot.send(reply(id, out)?);
                                 Ok(bytes)
                             }));
                             continue;

@@ -1,4 +1,3 @@
-mod follow_up;
 mod history;
 mod requests;
 mod types;

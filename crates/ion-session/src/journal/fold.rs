@@ -197,6 +197,16 @@ pub(crate) fn apply_entry(
                         active.compact = Some(Scheduled::AfterTurn(req.instructions.take()));
                     }
                 }
+                Entry::SteeringApplied { attempt, .. } => {
+                    if active.stopping
+                        || !active.steer_pending
+                        || active.in_flight_attempt != Some(*attempt)
+                    {
+                        return Err(transition("no pending steering for this attempt"));
+                    }
+                    active.last_attempt_input_rev = seq;
+                    active.steer_pending = false;
+                }
                 Entry::AssistantCommitted {
                     attempt,
                     input_rev,

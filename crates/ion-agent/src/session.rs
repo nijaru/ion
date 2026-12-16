@@ -1,3 +1,6 @@
+mod follow_up;
+pub use follow_up::FollowUp;
+pub(crate) use follow_up::FollowUps;
 mod run;
 pub use run::Run;
 mod status;
@@ -113,6 +116,7 @@ pub enum ToolUpdate {
 }
 
 pub struct Session {
+    pub(crate) follow_ups: Arc<FollowUps>,
     pub(crate) port: crate::actor::Port,
     pub(crate) active: watch::Receiver<Option<TurnId>>,
     pub(crate) tx: mpsc::Sender<Command>,
@@ -214,6 +218,7 @@ impl Session {
     /// The first poll requests a stop or joins one already in progress.
     /// Dropping a waiter does not withdraw the request or cancel cleanup.
     pub async fn interrupt(&self) -> Result<InterruptReport, RuntimeError> {
+        self.cancel_follow_ups();
         let rx = {
             // Join before enqueueing: a blocked send could otherwise stop a
             // later task when its caller is next polled.

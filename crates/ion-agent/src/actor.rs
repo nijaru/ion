@@ -59,6 +59,7 @@ pub(crate) struct SessionActor {
     settled: watch::Sender<ResultSlot>,
     output: settlement::Output,
     task: Option<settlement::Task>,
+    follow_ups: Arc<crate::session::FollowUps>,
     active: watch::Sender<Option<TurnId>>,
     cancel: Option<CancellationToken>,
     work: drive::Work,
@@ -68,6 +69,7 @@ pub(crate) struct SessionActor {
     cleanup_start: usize,
     stop_hook: Option<JoinHandle<Result<(), crate::HookError>>>,
     report: CloseReport,
+    dispatched: Option<(TurnId, ion_session::AttemptId)>,
     overflow_retried: bool,
     images_unsupported: Option<ModelRef>,
     hint: hints::Hint,
@@ -117,7 +119,9 @@ impl SessionActor {
         } else {
             CatalogHandle::restricted(profile.tools.clone())
         };
+        let follow_ups = Arc::default();
         let actor = Self {
+            follow_ups: Arc::clone(&follow_ups),
             catalog: catalog.clone(),
             path: history.as_ref().map(|h| h.path().to_owned()),
             root,
@@ -140,6 +144,7 @@ impl SessionActor {
             cleanup_start: 0,
             stop_hook: None,
             report: CloseReport::default(),
+            dispatched: None,
             overflow_retried: false,
             images_unsupported: None,
             hint: hints::Hint::default(),
@@ -148,6 +153,7 @@ impl SessionActor {
         };
         let task = tokio::spawn(actor.run(rx, urgent));
         Ok(Session {
+            follow_ups,
             port,
             active: target,
             tx,
@@ -230,6 +236,11 @@ impl SessionActor {
             }
             match &ev {
                 Event::Submit { .. } => {
+                    if head.active.is_none()
+                        && let Some(turn) = self.unsettled_turn()
+                    {
+                        return Err(MachineError::TurnActive(turn).into());
+                    }
                     if let Some(active) = &head.active
                         && !self.has_active_worker()
                     {

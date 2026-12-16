@@ -325,6 +325,45 @@ async fn stop_effect(drop_owner: bool) {
 }
 
 #[tokio::test]
+async fn failed_work_withdraws_the_entire_dependent_queue_but_not_new_input() {
+    for stop in [StopReason::MaxTokens, StopReason::ContentFilter] {
+        let gate = Arc::new(Notify::new());
+        let release = gate.clone();
+        let first = futures_util::stream::once(async move {
+            release.notified().await;
+            let mut response = say("partial");
+            response.stop = stop;
+            Ok(StreamEvent::Done(response))
+        });
+        let provider = Arc::new(ScriptedProvider::from_streams([
+            Ok(Box::pin(first) as EventStream),
+            Ok(Box::pin(futures_util::stream::once(async {
+                Ok(StreamEvent::Done(say("fresh")))
+            })) as EventStream),
+        ]));
+        let rt = Runtime::builder(provider.clone(), model()).build().unwrap();
+        let s = rt.open_memory().await.unwrap();
+        let run = s.submit(input("first")).await.unwrap();
+        {
+            let mut head = Box::pin(s.follow_up(input("dependent")));
+            let mut tail = Box::pin(s.follow_up(input("also dependent")));
+            let delayed = s.follow_up(input("not polled"));
+            assert!(futures_util::poll!(&mut head).is_pending());
+            assert!(futures_util::poll!(&mut tail).is_pending());
+            gate.notify_one();
+            assert_ne!(run.wait().await.unwrap().outcome, TurnOutcome::Completed);
+            for result in [head.await, tail.await, delayed.await] {
+                assert!(matches!(result, Err(RuntimeError::AdmissionCancelled)));
+            }
+        }
+        let fresh = s.follow_up(input("fresh")).await.unwrap();
+        assert_eq!(fresh.wait().await.unwrap().text, "fresh");
+        assert_eq!(provider.requests().len(), 2);
+        s.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn run_stops_are_scoped_and_waits_do_not_own_execution() {
     let provider = ScriptedProvider::from_streams(
         (0..2).map(|_| Ok(Box::pin(futures_util::stream::pending()) as EventStream)),

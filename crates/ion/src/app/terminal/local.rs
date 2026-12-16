@@ -117,10 +117,11 @@ pub(super) async fn drive<W: Write>(
             clear_dock(app, out, false).await?;
             return Ok(None);
         }
-        if matches!(app.actions.front(), Some(Action::Interrupt | Action::Exit))
-            && let Some(cancel) = &recovery
-        {
-            cancel.cancel();
+        if matches!(app.actions.front(), Some(Action::Interrupt | Action::Exit)) {
+            session.cancel_follow_ups();
+            if let Some(cancel) = &recovery {
+                cancel.cancel();
+            }
         }
         if app.manual_compact == ManualCompact::Cancelling
             && let Some(job) = &compact

@@ -11,6 +11,71 @@ use tempfile::tempdir;
 use super::{call, calls, model, say};
 
 #[tokio::test]
+async fn steering_rebuilds_and_reauthorizes_before_first_dispatch() {
+    struct Gate {
+        entered: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+        checked: Mutex<Vec<Vec<ion_agent::Message>>>,
+    }
+    impl Hook for Gate {
+        fn pre_model<'a>(&'a self, req: &'a ion_agent::Request) -> HookFuture<'a> {
+            Box::pin(async move {
+                self.checked.lock().unwrap().push(req.messages.clone());
+                if req.messages.len() == 1 {
+                    self.entered.notify_one();
+                    self.release.notified().await;
+                }
+                Ok(())
+            })
+        }
+    }
+    let gate = Arc::new(Gate {
+        entered: Default::default(),
+        release: Default::default(),
+        checked: Default::default(),
+    });
+    let provider = Arc::new(ScriptedProvider::new([say("done")]));
+    let rt = Runtime::builder(provider.clone(), model())
+        .hooks(HookPipeline::new(vec![gate.clone()]))
+        .build()
+        .unwrap();
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("steer.db");
+    let s = rt.open_new(&path).await.unwrap();
+    let run = s.submit(super::input("start")).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(3), gate.entered.notified())
+        .await
+        .unwrap();
+    s.steer(run.turn(), None, super::input("adjust"))
+        .await
+        .unwrap();
+    gate.release.notify_one();
+    assert_eq!(run.wait().await.unwrap().text, "done");
+    let expected = vec![super::input("start"), super::input("adjust")];
+    assert_eq!(
+        *gate.checked.lock().unwrap(),
+        [vec![super::input("start")], expected.clone()]
+    );
+    assert_eq!(provider.requests().len(), 1);
+    assert_eq!(provider.requests()[0].messages, expected);
+    let mut transcript = ion_session::Transcript::new();
+    let records = s.page(Seq(0), 32).await.unwrap();
+    let boundary = records
+        .iter()
+        .position(|r| matches!(r.entry, Entry::SteeringApplied { .. }))
+        .unwrap();
+    for rec in &records[..=boundary] {
+        transcript.apply(rec);
+    }
+    assert_eq!(transcript.queued_steers().len(), 0);
+    assert!(
+        matches!(&transcript.items().last().unwrap().kind, ion_session::ItemKind::Steer(msg) if msg == &expected[1])
+    );
+    s.close().await.unwrap();
+    rt.open_existing(path).await.unwrap().close().await.unwrap();
+}
+
+#[tokio::test]
 async fn rejected_or_interrupted_preflight_cannot_publish_model_context() {
     struct Check(Arc<tokio::sync::Notify>);
     impl Hook for Check {
