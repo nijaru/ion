@@ -322,10 +322,10 @@ print_answer(result?)?;
 | Crate | Responsibility |
 | --- | --- |
 | `crates/ion-wire` | Provider-neutral messages, tool schemas, usage, and streaming wire adapters. |
-| `crates/ion-core` | Sans-I/O `TurnMachine`, SQLite WAL `Journal` and `ArtifactStore`, detached `History`, `ContextConfig` projection, and semantic `Transcript`. Builds natively and for Wasm without default features. |
-| `crates/ion-runtime` | Tokio driver, sole-writer `SessionActor`, disposable `Observer`, composable `RuntimeProfile` (tools, hooks, supervisor), and Tier-1/Tier-2 Rust SDK. |
+| `crates/ion-core` | Sans-I/O `TurnMachine`, context projection and `Transcript`. The `sqlite` feature adds `SqliteJournal` (WAL), artifact storage and detached `SqliteHistory` reads. Builds for Wasm without default features. |
+| `crates/ion-runtime` | Tokio driver, sole-writer `SessionActor`, disposable `Observer`, composable `RuntimeProfile` (tools, hooks, supervisor), and Rust SDK for prompting and keyed admission. |
 | `crates/ion-coding` | `read`, `write`, `edit`, `bash`, bounded Monty `code_exec`, MCP discovery and activation, and subagents. |
-| `crates/ion-proto` | Stdio JSONL RPC and ACP adapters over `Session`, `History`, and `Observer`. |
+| `crates/ion-proto` | Stdio JSONL RPC and ACP adapters over `Session` and `Observer`. |
 | `crates/ion-tui` | Input-first renderer with append-only inline scrollback and alternate-screen History and fullscreen views. |
 | `crates/ion-cli` | The `ion` binary. |
 

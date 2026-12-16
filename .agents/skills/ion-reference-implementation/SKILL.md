@@ -5,32 +5,23 @@ description: Use when changing or reviewing an Ion agent workflow, terminal inte
 
 # Implement and verify an Ion workflow
 
-## Start with the user's task
+Start with what the user needs to finish. Trace the entry point through the [owning crates](../../../README.md#workspace), including other clients that share the decision. For a defect, reproduce it on the current build when possible.
 
-Trace the entry point through the [owning crates](../../../README.md#workspace) to an observable outcome. Read the relevant tests and callers, including alternate clients that share the decision. Reproduce a defect on the existing build when possible. Distinguish the model's description of an action from the actual request, tool invocation and effect.
+## Choose the design
 
-## Compare current implementations
+Compare the same task in current upstream [Pi](https://github.com/earendil-works/pi) (`packages/{coding-agent,tui,ai}`), [fx](https://github.com/vercel-labs/fx) (`src`) and [Codex](https://github.com/openai/codex) (`codex-rs`). Check `git ls-remote https://github.com/<owner>/<repo>.git HEAD` and read the matching source and nearby tests. Past revisions are evidence, not compatibility targets.
 
-Use the latest upstream [Pi](https://github.com/earendil-works/pi), [fx](https://github.com/vercel-labs/fx) and [Codex](https://github.com/openai/codex) for each comparison. Check `git ls-remote https://github.com/<owner>/<repo>.git HEAD` before relying on a local checkout. Read the relevant implementation and nearby tests. Past revisions document evidence, not compatibility targets.
+Compare who owns state, when effects happen and how the workflow recovers from refusal or cancellation. Prefer a better stock experience over matching APIs. A difference alone isn't a defect. For recurring failures, consider replacing the shared mechanism rather than patching each caller. Preserve Ion’s guarantees even where the references differ.
 
-Compare the same task across implementations. Start in Pi’s `packages/{coding-agent,tui,ai}` for workflows, editing and providers, fx’s `src` for tools, terminal behavior and gateway validation, and Codex’s `codex-rs` for Rust execution and streaming. Distinguish protocol-specific behavior from shared guarantees. Prefer stock usability over API parity; explain meaningful departures.
+Derive display and declarations from the state that authorizes the operation. Bound external input at entry. Don't hold a synchronous lock or SQLite transaction across host I/O.
 
-## Choose the scope before coding
+## Verify the outcome
 
-For recurring failures, start from the workflow you would build today. Compare how the references own state, order effects and recover from refusal or cancellation. Trace those decisions through Ion’s clients and runtime. Identify what can be removed, then choose between a local change, substantial refactor and replacement. Keep existing machinery only where it earns its cost, including guarantees the references do not provide.
+Check what actually ran, independently of the assistant’s account. Choose the relevant boundary:
 
-Deliver a complete improvement to that workflow. For example, test that queued input is dispatched once or returned to the user across admission, interruption and settlement, rather than adding a guard and a test per error variant. Use focused checks while iterating and run the full gates on the coherent change. Judge progress by the user-visible capability or failure class addressed.
+- CLI: `cargo test --locked -p ion --test cli headless_sse_executes_coding_tools`. Inspect the next request, files and saved results.
+- Terminal: use the [PTY harness](../../../crates/ion-cli/tests/cli/terminal.rs) with an isolated home and workspace. Wait for visible state, not sleeps. Check intermediate frames as well as the settled view. Reserve raw byte assertions for protocol behavior.
+- Recovery: [simulated fault cuts](../../../crates/ion-core/tests/sim.rs). Compare incremental results with a fresh projection after retry or reopen.
+- Embedding: [external SDK probe](../../../crates/ion-runtime/tests/sdk_external.rs).
 
-## Simplify the owner
-
-Identify what changes together. Derive display and declarations from the state that authorizes the operation. Keep unsent drafts, pending admissions and committed messages distinct. A provisional `LiveTail` is not a durable `Item`; an unknown effect is neither a failure nor a safe retry. Bound external input where it enters. Don't hold a synchronous lock or SQLite transaction over host I/O.
-
-## Verify the result
-
-Run the smallest relevant check first. Examples from the repository root:
-
-- Real CLI with a scripted provider: `cargo test --locked -p ion --test cli headless_sse_executes_coding_tools`. Inspect the next outbound request and verify files and saved history independently.
-- Terminal: `cargo test --locked -p ion --test cli interactive_skill_completion`. Use the [PTY harness](../../../crates/ion-cli/tests/cli/terminal.rs) with an isolated home and workspace. Wait for visible state, not sleeps. Inspect intermediate frames during streaming, resize and cancellation; use raw bytes for protocol assertions only.
-- Custody and recovery: [simulated fault cuts](../../../crates/ion-core/tests/sim.rs). Embedding: [external SDK probe](../../../crates/ion-runtime/tests/sdk_external.rs). Compare incremental results with a fresh projection at the consumer, including after retry or reopen.
-
-Scripted calls verify mechanics, not whether a model chooses the right tool. With approval, give a live model a task with an independently checkable outcome in a disposable, contained workspace. Don't supply the solution. Report what was tested, what failed and what remains unverified. Finish with the [workspace checks](../../../README.md#checks).
+Scripted providers test mechanics, not model decisions. Only with explicit maintainer approval, test those decisions in a disposable, contained workspace. Give the goal, not the solution, and check the result independently.
