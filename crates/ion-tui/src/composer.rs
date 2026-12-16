@@ -217,20 +217,27 @@ impl Composer {
         self.undo_bytes = 0;
     }
 
-    pub(crate) fn prepend(&mut self, mut text: String) {
-        // Restored prompts aren't user edits, and older inverse ranges refer to the old draft.
-        self.clear_undo();
+    pub(crate) fn prepend_prompt(&mut self, mut text: String) {
         if !self.text.is_empty() {
             text.push_str("\n\n");
         }
         let caret = self.caret + text.len();
-        text.push_str(&self.text);
+        // Restoring isn't an edit: old undo ranges refer to the unprefixed draft.
+        text.push_str(&self.take());
         self.text = text;
-        self.literal = Literal::No;
-        self.rev += 1;
-        self.browsing = None;
-        self.reset_motion();
+        self.protect_prompt();
         self.caret = self.boundary(caret);
+    }
+
+    pub(crate) fn restore_shell(&mut self, text: String) -> Result<(), String> {
+        // Never join a command to an unrelated draft.
+        if !self.text.is_empty() {
+            return Err(text);
+        }
+        self.take();
+        self.caret = text.len();
+        self.text = text;
+        Ok(())
     }
 
     pub(crate) fn cancel_jump(&mut self) {

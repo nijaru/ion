@@ -305,6 +305,21 @@ fn in_flight_start_can_be_interrupted_before_its_receipt() {
 }
 
 #[test]
+fn restored_queue_keeps_command_like_prompts_literal_above_a_draft() {
+    for text in ["!literal", "/quit"] {
+        let mut app = TuiApp::new(80, 24);
+        app.queue_prompt(text.into(), false);
+        app.composer.insert("draft");
+        key(&mut app, Key::Escape);
+        key(&mut app, Key::Enter);
+        assert_eq!(
+            app.next_action(),
+            Some(submit(Intent::Start, &format!("{text}\n\ndraft")))
+        );
+    }
+}
+
+#[test]
 fn cancelling_operator_recovery_keeps_the_paused_command() {
     for in_flight in [false, true] {
         let mut app = TuiApp::new(80, 24);

@@ -13,13 +13,12 @@ impl TuiApp {
     }
 
     pub(super) fn restore_shell(&mut self, text: String, reason: &str) {
-        let detail = if self.composer.text().is_empty() {
-            self.composer.prepend(text);
-            "Shell draft restored"
-        } else if self.composer.remember(text).is_ok() {
-            "Shell draft saved in history (↑ to recall)"
-        } else {
-            "Shell draft exceeds history limit"
+        let detail = match self.composer.restore_shell(text) {
+            Ok(()) => "Shell draft restored",
+            Err(text) => match self.composer.remember(text) {
+                Ok(()) => "Shell draft saved in history (↑ to recall)",
+                Err(_) => "Shell draft exceeds history limit",
+            },
         };
         self.status = Some(format!("{detail} · {reason}"));
         self.dismiss_complete();
@@ -125,5 +124,7 @@ mod tests {
         assert_eq!(app.next_action(), None);
         assert_eq!(app.composer.text(), draft);
         assert!(!app.busy());
+        app.key(Key::Enter);
+        assert_eq!(app.next_action(), Some(Action::Shell(draft.into())));
     }
 }

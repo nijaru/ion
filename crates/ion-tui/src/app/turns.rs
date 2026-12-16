@@ -182,8 +182,7 @@ impl TuiApp {
                     .drain(..)
                     .collect::<Vec<_>>()
                     .join("\n\n");
-                self.composer.prepend(text);
-                self.composer.protect_prompt();
+                self.composer.prepend_prompt(text);
                 self.dismiss_complete();
             }
         }
@@ -191,12 +190,10 @@ impl TuiApp {
 
     pub(super) fn restore(&mut self, text: String, reason: &str) {
         let detail = if self.composer.text().is_empty() {
-            self.composer.prepend(text);
-            self.composer.protect_prompt();
+            self.composer.prepend_prompt(text);
             "Prompt restored"
         } else if let Err(text) = self.composer.remember_prompt(text) {
-            self.composer.prepend(text);
-            self.composer.protect_prompt();
+            self.composer.prepend_prompt(text);
             "Prompt restored above draft"
         } else {
             "Prompt saved in history (↑ to recall)"
@@ -265,8 +262,7 @@ impl TuiApp {
         let n = self.follow_ups.len();
         if n != 0 {
             let text = self.follow_ups.drain(..).collect::<Vec<_>>().join("\n\n");
-            self.composer.prepend(text);
-            self.composer.protect_prompt();
+            self.composer.prepend_prompt(text);
             self.dismiss_complete();
         }
         n
