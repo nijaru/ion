@@ -595,7 +595,7 @@ fn grouped_results_leave_room_for_the_next_tool_preview() {
     let rows = app.inline_rows(6);
     assert_eq!(rows.len(), 6);
     assert!(rows[0].text().is_empty());
-    assert!(rows[1].text().contains("Read 8 files"));
+    assert!(rows[1].text().contains("8 reads"));
     assert_eq!(rows[5].text(), "• Bash echo next");
 
     app.live(
@@ -631,7 +631,7 @@ fn grouped_results_leave_room_for_the_next_tool_preview() {
     let rows = app.inline_rows(6);
     assert_eq!(rows.len(), 6);
     assert!(rows[0].text().is_empty());
-    assert!(rows[1].text().contains("Read 8 files"));
+    assert!(rows[1].text().contains("8 reads"));
     assert_eq!(rows[5].text(), "  │ latest");
     assert!(!rows.iter().any(|row| row.text().contains("oldest")));
     assert_eq!(

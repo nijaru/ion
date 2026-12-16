@@ -578,10 +578,14 @@ fn long_tool_targets_leave_room_for_plain_text_status() {
     }
     let refs: Vec<_> = items.iter().collect();
     let rows = tool::render_group(&refs, 30, false, false, &Default::default(), usize::MAX).rows;
-    assert!(rows[0].text().contains("Run 3 commands"));
-    assert!(rows[0].text().ends_with("1 failed"));
+    let wide = tool::render_group(&refs, 80, false, false, &Default::default(), 1);
+    assert_eq!(
+        wide.rows[0].text(),
+        "• 3 commands · 1 unknown · 1 failed · 1 skipped"
+    );
+    assert_eq!(rows[0].text(), "• 3 commands 1? 1! 1–");
     let narrow = tool::render_group(&refs, 10, false, false, &Default::default(), usize::MAX).rows;
-    assert!(narrow[0].text().starts_with('3') && narrow[0].text().ends_with("1!"));
+    assert_eq!(narrow[0].text(), "3 1? 1! 1–");
     for (rows, labels) in [
         (&rows, ["outcome unknown", "skipped", "error"]),
         (&narrow, ["unknown", "skip", "error"]),

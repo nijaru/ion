@@ -492,8 +492,8 @@ fn label(tool: &str) -> &str {
 
 fn same_summary(tool: &str, n: usize) -> String {
     match tool {
-        "read" | "write" | "edit" => format!("{} {n} files", label(tool)),
-        "bash" => format!("Run {n} commands"),
+        "read" | "write" | "edit" => format!("{n} {tool}s"),
+        "bash" => format!("{n} commands"),
         "subagent" => format!("{n} subagents"),
         _ => format!("{n} {} calls", label(tool)),
     }
@@ -593,21 +593,26 @@ pub(super) fn group_head(out: &mut Rows, items: &[&Item], w: u16, lead_blank: bo
     let ItemKind::Tool { tool: first, .. } = &items[0].kind else {
         unreachable!()
     };
-    let (mut failed, mut unknown, mut same) = (0, false, true);
+    let (mut failed, mut unknown, mut skipped) = (0, 0, 0);
+    let mut same = true;
     for item in items {
         let ItemKind::Tool { tool, status, .. } = &item.kind else {
             unreachable!()
         };
         same &= tool == first;
-        failed += usize::from(*status == ToolStatus::Error);
-        unknown |= *status == ToolStatus::Unknown;
+        match status {
+            ToolStatus::Ok => {}
+            ToolStatus::Error => failed += 1,
+            ToolStatus::Unknown => unknown += 1,
+            ToolStatus::Skipped => skipped += 1,
+        }
     }
     if lead_blank {
         out.push(Row::default(), 0);
     }
     let style = if failed > 0 {
         ERR
-    } else if unknown {
+    } else if unknown > 0 {
         WARN
     } else {
         DIM
@@ -618,7 +623,6 @@ pub(super) fn group_head(out: &mut Rows, items: &[&Item], w: u16, lead_blank: bo
     } else {
         format!("{n} tool calls")
     };
-    let short = format!("{n} calls");
     let count = n.to_string();
     let make = |text: &str| {
         let mut row = Row::plain("• ", style);
@@ -628,29 +632,45 @@ pub(super) fn group_head(out: &mut Rows, items: &[&Item], w: u16, lead_blank: bo
     let fit_head = |room| {
         if width(&title, w) + 2 <= usize::from(room) {
             make(&title)
-        } else if width(&short, w) + 2 <= usize::from(room) {
-            make(&short)
+        } else if 2 + count.len() + " calls".len() <= usize::from(room) {
+            make(&format!("{n} calls"))
         } else {
             Row::plain(&count, BOLD).clipped(room)
         }
     };
-    let mut head = fit_head(w);
-    if failed > 0 {
-        let full = format!(" · {failed} failed");
-        let short_failed = format!(" · {failed}!");
-        let tiny = format!(" {failed}!");
-        let total = width(&count, w);
-        if let Some(label) = [&full, &short_failed, &tiny]
-            .into_iter()
-            .find(|s| total + width(s, w) <= usize::from(w))
-        {
-            head = fit_head(w - width(label, w) as u16);
-            head.push(label, ERR);
-        } else {
-            head = suffix(head, w, &[tiny.trim(), "!"], ERR);
+    // The header may be the only visible row. Reserve outcomes before the title.
+    let outcomes = [
+        (unknown, "unknown", "?"),
+        (failed, "failed", "!"),
+        (skipped, "skipped", "–"),
+    ];
+    let Some((_, _, mark)) = outcomes.iter().find(|(n, ..)| *n != 0) else {
+        out.push(fit_head(w), 0);
+        return;
+    };
+    let mut label = String::new();
+    for compact in [false, true] {
+        use std::fmt::Write;
+        label.clear();
+        for (n, word, symbol) in outcomes {
+            if n == 0 {
+                continue;
+            }
+            if compact {
+                let _ = write!(label, " {n}{symbol}");
+            } else {
+                let _ = write!(label, " · {n} {word}");
+            }
+        }
+        let len = width(&label, w);
+        if count.len() + len <= usize::from(w) {
+            let mut head = fit_head(w - len as u16);
+            head.push(&label, style);
+            out.push(head, 0);
+            return;
         }
     }
-    out.push(head, 0);
+    out.push(Row::plain(*mark, style).clipped(w), 0);
 }
 
 pub(super) fn group_child(

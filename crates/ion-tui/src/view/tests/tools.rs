@@ -46,7 +46,7 @@ fn tool_display_options_are_independent_and_history_is_always_expanded() {
         line(&rows, &format!("{diag}failed once"));
         line(&rows, &format!("{diag}output lost"));
         let head = if grouped {
-            "• 6 tool calls · 1 failed"
+            "• 6 tool calls · 1 unknown · 1 failed"
         } else {
             "• Read src/**main**.rs"
         };
@@ -182,7 +182,9 @@ fn group_headers_are_compact_and_keep_failures_and_unknown_children() {
     let refs: Vec<_> = items.iter().collect();
     let rows = tool::render_group(&refs, 80, false, false, &Default::default(), usize::MAX).rows;
     let texts: Vec<_> = rows.iter().map(Row::text).collect();
-    assert_eq!(texts[0], "• Read 3 files · 1 failed");
+    assert_eq!(texts[0], "• 3 reads · 1 unknown · 1 failed");
+    let header = tool::render_group(&refs, 80, false, false, &Default::default(), 1);
+    assert_eq!(header.rows[0].text(), texts[0]);
     assert_eq!(rows[0].spans[0].style, ERR);
     assert!(texts.iter().any(|s| s == "├ Read src/**main**.rs"));
     assert!(texts.iter().any(|s| s == "├ Read src/**main**.rs · error"));
