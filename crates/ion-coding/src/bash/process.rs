@@ -130,7 +130,7 @@ pub(super) async fn run(
                     }
                     let waited = child.wait().await;
                     if waited.is_ok() {
-                        kill = group.reaped(kill);
+                        kill = group.reaped(kill).await;
                     } else {
                         group.0 = None;
                     }

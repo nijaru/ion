@@ -16,17 +16,24 @@ impl Group {
         Ok(())
     }
 
-    pub(crate) fn reaped(&mut self, kill: Result<(), Errno>) -> Result<(), Errno> {
+    pub(crate) async fn reaped(&mut self, kill: Result<(), Errno>) -> Result<(), Errno> {
         // Never signal this numeric group again once the leader's PID can be reused.
         let pid = self.0.take();
-        // Darwin can deny SIGKILL to a group containing only a zombie. After
-        // wait, a signal-zero probe can confirm that no members remain.
+        // Darwin can deny SIGKILL to a zombie-only group. Its last member
+        // may outlive wait briefly. Probe without signalling; only ESRCH
+        // proves disappearance, not the passage of time.
         if cfg!(target_vendor = "apple")
             && kill == Err(Errno::EPERM)
             && let Some(pid) = pid
-            && nix::sys::signal::killpg(pid, None) == Err(Errno::ESRCH)
         {
-            return Ok(());
+            for delay in [0, 1, 2, 4, 8, 16] {
+                if delay != 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                }
+                if nix::sys::signal::killpg(pid, None) == Err(Errno::ESRCH) {
+                    return Ok(());
+                }
+            }
         }
         kill
     }

@@ -277,7 +277,7 @@ impl Stdio {
         let reaped = matches!(waited, Ok(Ok(_)));
         #[cfg(unix)]
         let kill = if reaped {
-            self.group.reaped(kill)
+            self.group.reaped(kill).await
         } else {
             kill
         }
@@ -395,8 +395,8 @@ mod tests {
     }
 
     #[cfg(target_vendor = "apple")]
-    #[test]
-    fn denied_group_signal_requires_proof_the_group_is_gone() -> std::io::Result<()> {
+    #[tokio::test]
+    async fn denied_group_signal_requires_proof_the_group_is_gone() -> std::io::Result<()> {
         use nix::{errno::Errno, unistd::Pid};
         use std::os::unix::process::CommandExt;
         let mut child = std::process::Command::new("/bin/cat")
@@ -406,13 +406,20 @@ mod tests {
         let pid = Some(Pid::from_raw(child.id() as i32));
         let denied = Err(Errno::EPERM);
         let mut group = Group(pid);
-        assert_eq!(group.reaped(denied), denied);
+        assert_eq!(group.reaped(denied).await, denied);
         assert!(group.0.is_none());
-        child.stdin.take();
-        child.wait()?;
-        // Exercise the same probe after the last member exits. Neither probe
-        // delivers a signal, including if the numeric ID has already been reused.
-        assert_eq!(Group(pid).reaped(denied), Ok(()));
+        // The final member can disappear after the first signal-zero probe.
+        let mut group = Group(pid);
+        let (result, waited) = tokio::join!(biased;
+            group.reaped(denied),
+            async {
+                child.stdin.take();
+                child.wait()
+            }
+        );
+        waited?;
+        assert_eq!(result, Ok(()));
+        assert!(group.0.is_none());
         Ok(())
     }
 }
