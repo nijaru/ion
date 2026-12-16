@@ -769,8 +769,8 @@ async fn model_search_explains_offline_routes_and_reflects_login() {
     assert_eq!(route.provider, "openai-codex");
     assert_eq!(route.effective_context_window(), Some(500_000));
     assert_eq!(route.effective_pricing(), None);
-    tty.send("\x0c5-mini").await;
-    tty.until_model_row("gpt-5-mini", "openai").await;
+    tty.send("\x0c6.3-astra").await;
+    tty.until_model_row("gpt-6.3-astra", "openai").await;
     tty.send("\x1b[27u\x0cgemini").await;
     tty.until_model_row("gemini-4-neon", "google").await;
     tty.send("\x1b[27u\x04").await;

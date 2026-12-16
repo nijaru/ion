@@ -66,7 +66,8 @@ fn deepseek_and_openrouter_routes_carry_curated_wire_and_metadata() {
 
     for provider in &ion_coding::config::PROVIDERS {
         let models = catalog_models(provider.id);
-        assert_eq!(default_model(provider.id), Some(models[0].id));
+        let default = default_model(provider.id).unwrap();
+        assert!(models.iter().any(|m| m.id == default));
         for model in models {
             let route = provider.route(model.id);
             assert_eq!(route.effective_context_window(), Some(model.context_window));

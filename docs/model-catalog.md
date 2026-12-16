@@ -7,21 +7,27 @@ entry doesn't establish that an account has access to the model.
 
 ## Updating the snapshot
 
-The [catalog](../crates/ion-coding/src/config/metadata.rs) was checked against
-[models.dev v2](https://github.com/anomalyco/models.dev/tree/dev) on 2026-12-15.
-The schema is experimental. To review one provider, for example:
+Refresh the [offline catalog](../crates/ion-coding/src/config/metadata/catalog.rs)
+from [models.dev v2](https://models.dev/experimental/v2.0/api.json) and
+[OpenAI's Codex catalog](https://github.com/openai/codex/blob/main/codex-rs/models-manager/models.json)
+with Python 3, curl and rustfmt:
 
 ```sh
-curl -fsSL https://models.dev/experimental/v2.0/providers/anthropic.json |
-  jq '.models[] | select(.type == "chat" and .capabilities.tools.supported) |
-      [.id, .release_date, .limit.context, .capabilities.reasoning, .cost]'
+python3 scripts/catalog.py
+git diff -- crates/ion-coding/src/config/metadata/catalog.rs
 ```
 
-Use the provider's exact ID, including `openai-codex` for the subscription
-backend. That provider is opt-in in the [index](https://models.dev/experimental/v2.0/index.json?include=openai-codex).
-The older Codex Sol and Terra 5.6 dates come from the matching OpenAI releases.
-Leave dates unknown when there's no reliable match. The first entry defines the
-provider default, not its position in the picker.
+Use `--check` to detect drift without writing. For a repeatable offline refresh,
+pass the same downloaded files with `--models PATH --codex PATH`. Neither the
+build nor the picker runs the generator.
+
+Edit `SELECTION` in [the generator](../scripts/catalog.py) to change which models
+ship. Missing models or invalid metadata stop generation before it writes.
+Codex IDs and windows come from visible Codex entries; their release dates
+come from matching OpenAI models. The generator caps OpenAI and DeepSeek
+windows to preserve Ion's compaction budgets. Provider defaults are explicit
+in [metadata.rs](../crates/ion-coding/src/config/metadata.rs), independent of
+catalog order. Review prices and effort mappings there separately.
 
 Check reasoning levels and tool support against the actual wire codec before
 adding a model. Don't import endpoints, credentials or authentication policy
