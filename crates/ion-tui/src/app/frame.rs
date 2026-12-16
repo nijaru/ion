@@ -11,6 +11,15 @@ impl TuiApp {
     pub(super) fn update_live(&mut self, paint: Paint) {
         let w = content_width(self.size.0);
         let thinking = self.thinking;
+        // Both live notices and committed results can replace tool rows.
+        // A tracked search hit is repositioned by update_search instead.
+        if self.live_dirty
+            && !self.viewport.is_at_hit()
+            && let Some(crate::view::Anchor::LiveTail { row }) = self.viewport.anchor()
+            && self.live_rows.is_tool_row(row)
+        {
+            self.viewport.follow();
+        }
         let mut changed = false;
         if paint == Paint::Stream || self.live_dirty || !self.live_rows.fits(w, thinking) {
             changed = self

@@ -40,11 +40,6 @@ impl super::TuiApp {
             .map(|t| &t.label)
             .eq(old.active_tools.iter().map(|t| &t.label))
         {
-            if let Some(crate::view::Anchor::LiveTail { row }) = self.viewport.anchor()
-                && self.live_rows.is_tool_row(row)
-            {
-                self.viewport.clear_live();
-            }
             self.live_dirty = true;
             self.scheduler.immediate();
         }

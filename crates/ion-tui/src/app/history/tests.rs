@@ -357,7 +357,7 @@ fn first_stream_frame_highlights_the_match_after_the_separator() {
         rev: Seq(1),
         turn: Some(TurnId(1)),
         tail: LiveTail {
-            text: "first line wraps when the window narrows\nneedle here".into(),
+            text: "first line wraps when the window narrows\nneedle here\nneedle next".into(),
             ..Default::default()
         }
         .into(),
@@ -369,10 +369,14 @@ fn first_stream_frame_highlights_the_match_after_the_separator() {
     );
     assert_eq!(highlighted_text(out.shadow().unwrap()), "  needle here");
 
-    // Resize without another delta: the hit moves down as the first line wraps.
-    app.step(crate::TermEvent::Resize(24, 8), None).unwrap();
+    keys(&mut app, b"\r");
     assert!(app.render(now, &mut out).unwrap().is_some());
-    assert_eq!(highlighted_text(out.shadow().unwrap()), "  needle here");
+    assert_eq!(highlighted_text(out.shadow().unwrap()), "  needle next");
+
+    // After reflow the first match occupies the second match's old row.
+    app.step(crate::TermEvent::Resize(26, 8), None).unwrap();
+    assert!(app.render(now, &mut out).unwrap().is_some());
+    assert_eq!(highlighted_text(out.shadow().unwrap()), "  needle next");
 }
 
 #[test]
@@ -411,6 +415,51 @@ fn live_search_deltas_keep_committed_matches_and_update_live_highlights() {
     assert_eq!(app.search.as_ref().unwrap().len(), 2);
     keys(&mut app, b"\r");
     assert!(highlighted(&mut app).contains("another needle"));
+}
+
+#[test]
+fn a_committed_result_releases_a_vanished_tool_search_anchor() {
+    let mut app = TuiApp::new(48, 8);
+    let turn = TurnId(1);
+    app.activate(turn);
+    app.live(
+        turn,
+        Seq(0),
+        LiveTail {
+            active_tools: vec![ion_core::ActiveTool {
+                occ: Some(OccurrenceId {
+                    seq: Seq(0),
+                    idx: 0,
+                }),
+                output: "transient progress".into(),
+                ..ion_core::ActiveTool::new("bash: build")
+            }],
+            ..Default::default()
+        },
+    );
+    keys(&mut app, b"\x0f\x1b[102;6utransient");
+    let mut out = crate::ShadowDiff::new(Vec::new());
+    let now = Instant::now();
+    app.render(now, &mut out).unwrap();
+    assert!(highlighted_text(out.shadow().unwrap()).contains("transient progress"));
+
+    tool(&mut app, 1, "bash", "done".into());
+    app.render(now, &mut out).unwrap();
+    assert!(app.search.as_ref().unwrap().hit().is_none());
+
+    app.live(
+        turn,
+        Seq(1),
+        LiveTail {
+            text: format!("{}final answer", "more text\n".repeat(20)),
+            ..Default::default()
+        },
+    );
+    app.render(now + Duration::from_millis(20), &mut out)
+        .unwrap();
+    let screen: String = out.shadow().unwrap().cells().iter().map(|c| c.ch).collect();
+    assert!(screen.contains("final answer"), "{screen}");
+    assert!(app.viewport.follow_tail());
 }
 
 #[test]
@@ -832,6 +881,33 @@ fn live_hit_counts_once_and_stays_selected_when_its_item_commits() {
         Some(app.transcript.items()[1].id)
     );
     assert!(search.header(80).contains("2/2"));
+}
+
+#[test]
+fn resize_preserves_the_selected_match_within_one_tool_result() {
+    let mut app = TuiApp::new(80, 8);
+    tool(
+        &mut app,
+        1,
+        "bash",
+        concat!(
+            "needle one\nthis line wraps when the terminal narrows\nneedle two\n",
+            "0123456789abcdefg needle three      needle extra\nneedle four",
+        )
+        .into(),
+    );
+    keys(&mut app, b"\x0f\x1b[1;5H\x1b[102;6uneedle\r");
+    // The third match changes row start. The fourth changes ordinal because
+    // the two matches on the preceding line split into separate rows.
+    for expected in ["needle two", "needle three", "needle four"] {
+        for w in [80, 24, 80] {
+            app.resize(w, 8);
+            finish_previews(&mut app);
+            let line = highlighted(&mut app);
+            assert!(line.contains(expected), "{w}: {line}");
+        }
+        keys(&mut app, b"\r");
+    }
 }
 
 #[test]

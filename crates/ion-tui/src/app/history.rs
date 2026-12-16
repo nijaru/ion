@@ -47,7 +47,8 @@ pub(super) struct Search {
     full: Option<Full>,
     live: Vec<Hit>,
     selected: usize,
-    restore: Option<Hit>,
+    // Selected source and its match number within that item before reflow.
+    restore: Option<(Hit, usize)>,
     scanned: Option<Committed>,
     live_dirty: bool,
 }
@@ -68,20 +69,32 @@ impl Search {
     }
 
     pub fn hit(&self) -> Option<Hit> {
-        let full = self.full.as_ref().map_or(0, |f| f.hits.len());
-        if self.selected < self.committed.len() {
-            self.committed.get(self.selected).copied()
-        } else if self.selected < self.committed.len() + full {
-            self.full
-                .as_ref()?
-                .hits
-                .get(self.selected - self.committed.len())
-                .copied()
-        } else {
-            self.live
-                .get(self.selected - self.committed.len() - full)
-                .copied()
+        self.committed
+            .iter()
+            .chain(self.full_hits())
+            .chain(&self.live)
+            .nth(self.selected)
+            .copied()
+    }
+
+    // Each section is ordered by item. Full-content matches exclude items
+    // already found in the preview, and the live tail has no item ID.
+    fn item_hits(&self, hit: Hit) -> (usize, &[Hit]) {
+        let mut base = 0;
+        for section in [
+            self.committed.as_slice(),
+            self.full_hits(),
+            self.live.as_slice(),
+        ] {
+            let start = section.partition_point(|h| h.item() < hit.item());
+            let rest = &section[start..];
+            let count = rest.partition_point(|h| h.item() == hit.item());
+            if count != 0 {
+                return (base + start, &rest[..count]);
+            }
+            base += section.len();
         }
+        (base, &[])
     }
 
     fn len(&self) -> usize {
@@ -288,7 +301,7 @@ impl TuiApp {
         let reset = search.scanned != Some(stamp);
         if reset {
             if !search.jump && search.restore.is_none() {
-                search.restore = old;
+                search.restore = old.map(|hit| (hit, search.selected - search.item_hits(hit).0));
             }
             search.next = 0;
             search.committed.clear();
@@ -360,17 +373,16 @@ impl TuiApp {
         if (search.jump || search.restore.is_some()) && search.preview_pending {
             return;
         }
-        if let Some(hit) = search.restore {
-            let hits = || {
-                search
-                    .committed
+        if let Some((hit, ordinal)) = search.restore {
+            // Prefer a stable source anchor. Live rows have none, and wrapping
+            // within a line can change the source offset of a committed row.
+            let (start, group) = search.item_hits(hit);
+            let index = (!group.is_empty()).then(|| {
+                let offset = group
                     .iter()
-                    .chain(search.full_hits())
-                    .chain(&search.live)
-            };
-            let index = hits().position(|h| *h == hit).or_else(|| {
-                let id = hit.item()?;
-                hits().position(|h| h.item() == Some(id))
+                    .position(|h| h.same_source(hit))
+                    .unwrap_or_else(|| ordinal.min(group.len() - 1));
+                start + offset
             });
             if index.is_none() && search.full.as_ref().is_some_and(|f| !f.done) {
                 return;
@@ -391,17 +403,8 @@ impl TuiApp {
         } else if search.hit() != old {
             search.selected = old
                 .and_then(|hit| {
-                    if scan && let Some(i) = search.committed.iter().position(|&h| h == hit) {
-                        return Some(i);
-                    }
-                    if let Some(i) = search.full_hits().iter().position(|&h| h == hit) {
-                        return Some(search.committed.len() + i);
-                    }
-                    search
-                        .live
-                        .iter()
-                        .position(|&h| h == hit)
-                        .map(|i| search.committed.len() + search.full_hits().len() + i)
+                    let (start, group) = search.item_hits(hit);
+                    group.iter().position(|&h| h == hit).map(|i| start + i)
                 })
                 .unwrap_or_else(|| search.selected.min(search.len().saturating_sub(1)));
         }
@@ -415,7 +418,8 @@ impl TuiApp {
         if jump || self.viewport.is_at_hit() {
             if let Some(hit) = search.hit() {
                 self.viewport.jump(hit);
-            } else {
+            } else if self.viewport.is_at_hit() {
+                self.viewport.clear_live();
                 self.viewport.leave_hit();
             }
         }

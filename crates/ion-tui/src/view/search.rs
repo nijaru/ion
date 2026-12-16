@@ -9,6 +9,10 @@ pub(crate) struct Hit {
 }
 
 impl Hit {
+    pub(crate) fn same_source(self, other: Self) -> bool {
+        self.item().is_some() && self.anchor == other.anchor
+    }
+
     pub fn marks(self, id: Option<ItemId>, row: usize) -> bool {
         (self.item(), self.row) == (id, row)
     }
