@@ -134,9 +134,16 @@ fn ending(s: &str) -> Option<&str> {
 // byte. Once ambiguity is clear, bound the work spent on the diagnostic.
 const COUNT_LIMIT: usize = 100;
 
+enum Boundary {
+    Anywhere,
+    WholeLines,
+    LineEnd,
+}
+
 fn unique(
     src: &str,
     old: &str,
+    boundary: Boundary,
     mut project: impl FnMut(Range<usize>) -> Option<Range<usize>>,
 ) -> Result<Option<Range<usize>>, usize> {
     if old.is_empty() {
@@ -148,15 +155,33 @@ fn unique(
     let mut span = None;
     let mut count = 0;
     while let Some(i) = finder.find(&src[from..]).map(|i| i + from) {
-        if let Some(at) = project(i..i + old.len()) {
+        let end = i + old.len();
+        // Advance to the next possible boundary, not past the match: two
+        // overlapping multiline matches still make the edit ambiguous.
+        from = i + 1;
+        match boundary {
+            Boundary::WholeLines => {
+                from = memchr::memchr(b'\n', &src[i..]).map_or(src.len(), |n| i + n + 1);
+                if (i > 0 && src[i - 1] != b'\n')
+                    || (!old.ends_with('\n') && !matches!(src.get(end), None | Some(b'\n')))
+                {
+                    continue;
+                }
+            }
+            Boundary::LineEnd if !matches!(src.get(end), None | Some(b'\n')) => {
+                // The last line may end at EOF rather than a newline.
+                from = memchr::memchr(b'\n', &src[end..]).map_or(src.len() - old.len(), |n| i + n);
+                continue;
+            }
+            _ => {}
+        }
+        if let Some(at) = project(i..end) {
             count += 1;
             if count == COUNT_LIMIT {
                 return Err(count);
             }
             span = Some(at);
         }
-        // Overlapping occurrences also make an edit ambiguous.
-        from = i + 1;
     }
     if count > 1 { Err(count) } else { Ok(span) }
 }
@@ -191,7 +216,8 @@ impl<'a> Document<'a> {
     }
 
     fn find(&mut self, old: &str) -> Result<Match, usize> {
-        let (span, fuzzy) = if let Some(span) = unique(&self.lines, old, Some)? {
+        let (span, fuzzy) = if let Some(span) = unique(&self.lines, old, Boundary::Anywhere, Some)?
+        {
             (span, false)
         } else if let Some(span) = self
             .trimmed
@@ -245,13 +271,7 @@ impl Lines {
         let Some(needle) = normalized_lines(old, normalize) else {
             return Ok(None);
         };
-        let Some(at) = unique(&self.text, &needle, |at| {
-            let bytes = self.text.as_bytes();
-            let start = at.start == 0 || bytes[at.start - 1] == b'\n';
-            let end = needle.ends_with('\n') || matches!(bytes.get(at.end), None | Some(b'\n'));
-            (start && end).then_some(at)
-        })?
-        else {
+        let Some(at) = unique(&self.text, &needle, Boundary::WholeLines, Some)? else {
             return Ok(None);
         };
         let line = memchr::memchr_iter(b'\n', &self.text.as_bytes()[..at.start]).count();
@@ -273,10 +293,12 @@ impl Lines {
         let needs_eol = !old.ends_with('\n') && old.ends_with(char::is_whitespace);
         let mut start_map = None;
         let mut end_map = None;
-        unique(&self.text, &needle, |at| {
-            if needs_eol && !matches!(self.text.as_bytes().get(at.end), None | Some(b'\n')) {
-                return None;
-            }
+        let boundary = if needs_eol {
+            Boundary::LineEnd
+        } else {
+            Boundary::Anywhere
+        };
+        unique(&self.text, &needle, boundary, |at| {
             let a = self.original(src, at.start, false, &mut start_map)?;
             let b = self.original(src, at.end, true, &mut end_map)?;
             (a < b).then_some(a..b)

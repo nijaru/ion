@@ -425,6 +425,41 @@ async fn edit_counts_overlapping_matches_and_bounds_large_diagnostics() {
 }
 
 #[tokio::test]
+async fn trimmed_edit_finds_the_only_line_match_after_repeated_prefixes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("file");
+    let prefix = "a".repeat(64 * 1024);
+    let line = "a".repeat(8192);
+    fs::write(&path, format!("{prefix}x\n{line}")).unwrap();
+    let args =
+        json!({"path":"file","edits":[{"old_text":format!("{line} "),"new_text":"changed"}]});
+    EditTool::default()
+        .execute(args, ctx(dir.path()))
+        .await
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        format!("{prefix}x\nchanged")
+    );
+}
+
+#[tokio::test]
+async fn boundary_skips_keep_overlapping_lines_and_final_suffixes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("file");
+    for (src, old) in [("x\nx\nx", "x \nx "), ("ababa\nzababa", "aba ")] {
+        fs::write(&path, src).unwrap();
+        let args = json!({"path":"file","edits":[{"old_text":old,"new_text":"changed"}]});
+        let err = EditTool::default()
+            .execute(args, ctx(dir.path()))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("matched 2 occurrences"), "{err}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), src);
+    }
+}
+
+#[tokio::test]
 async fn edit_preserves_distinct_breaks_and_uses_the_local_line_ending() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path();
