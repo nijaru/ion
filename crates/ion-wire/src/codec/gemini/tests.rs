@@ -42,6 +42,40 @@ fn retry_info_rounds_up_and_ignores_unrelated_details() {
 }
 
 #[test]
+fn quota_failures_distinguish_allowances_from_burst_limits() {
+    for (violation, retryable) in [
+        (json!({"quotaId":"RequestsPerMinutePerUser"}), true),
+        (
+            json!({"quotaId":"RequestsPerMinutePerUser","quotaValue":"60"}),
+            true,
+        ),
+        (
+            json!({"quotaId":"RequestsPerMinutePerUser","quotaValue":"0"}),
+            false,
+        ),
+        (json!({"quotaValue":0}), false),
+        (
+            json!({"quotaId":"TokensPerDayPerUser","quotaValue":"250"}),
+            false,
+        ),
+        (json!({"quotaId":"RequestsPerMonthPerProject"}), false),
+    ] {
+        let ev = fixture::event(json!({"error":{
+            "code":429,"status":"RESOURCE_EXHAUSTED","message":"Quota exceeded",
+            "details":[
+                {"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"2s"},
+                {"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[
+                    {"quotaId":"TokensPerMinutePerProject"}, violation
+                ]}
+            ]
+        }}));
+        let err = GeminiDecoder::default().feed(&ev).unwrap_err();
+        assert_eq!(err.is_retryable(), retryable, "{violation}");
+        assert_eq!(err.retry_after_ms(), retryable.then_some(2000));
+    }
+}
+
+#[test]
 fn numeric_stream_errors_are_retryable() {
     for code in [429, 503] {
         let ev = fixture::event(json!({"error":{"code":code,"message":"busy"}}));

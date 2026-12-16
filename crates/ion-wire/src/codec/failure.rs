@@ -15,9 +15,34 @@ pub(crate) enum Kind {
     Transient,
 }
 
+fn rpc_details<'a>(err: &'a Value, kind: &'static str) -> impl Iterator<Item = &'a Value> {
+    err["details"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(move |v| v["@type"] == kind)
+}
+
 pub(crate) fn kind(err: &Value) -> Option<Kind> {
-    let codes = codes(err);
     use Kind::*;
+    // A burst limit and a longer allowance can fail together. A short
+    // RetryInfo for the burst cannot restore an exhausted allowance.
+    for violation in rpc_details(err, "type.googleapis.com/google.rpc.QuotaFailure")
+        .filter_map(|detail| detail["violations"].as_array())
+        .flatten()
+    {
+        let value = &violation["quotaValue"];
+        let id = violation["quotaId"].as_str().unwrap_or_default();
+        if value == "0"
+            || value.as_u64() == Some(0)
+            || ["PerDay", "PerWeek", "Per30Days", "PerMonth"]
+                .iter()
+                .any(|period| id.contains(period))
+        {
+            return Some(Quota);
+        }
+    }
+    let codes = codes(err);
     codes
         .into_iter()
         .filter_map(|code| match code {
@@ -107,11 +132,7 @@ fn overflow(err: &Value, msg: &str) -> bool {
 // google.rpc.RetryInfo specifies a minimum wait. Keep the longer delay
 // when a proxy also supplies Retry-After, including across the retry cap.
 pub(crate) fn retry_delay(err: &Value, prior: Option<u64>) -> Option<u64> {
-    let minimum = err["details"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|v| v["@type"] == "type.googleapis.com/google.rpc.RetryInfo")
+    let minimum = rpc_details(err, "type.googleapis.com/google.rpc.RetryInfo")
         .filter_map(|v| duration_ms(v["retryDelay"].as_str()?))
         .max();
     prior.or_else(|| suggested_delay(err)).max(minimum)
