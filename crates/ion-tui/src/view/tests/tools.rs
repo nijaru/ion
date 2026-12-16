@@ -109,6 +109,53 @@ fn short_live_groups_never_show_diff_lines_without_their_branch() {
 }
 
 #[test]
+fn tool_target_remains_searchable_after_settlement_and_resize() {
+    use crate::view::{LiveRows, search::live_hits};
+    use ion_core::{ActiveTool, ItemKind, LiveTail};
+
+    let path = "src/long-directory/another/needle.rs";
+    let mut live = LiveRows::default();
+    live.update(
+        &LiveTail {
+            active_tools: vec![ActiveTool::new(format!("read: {path}"))],
+            ..Default::default()
+        },
+        20,
+        false,
+        false,
+    );
+    assert_eq!(live_hits(live.search_slices(), "needle.rs").len(), 1);
+
+    for status in [ToolStatus::Ok, ToolStatus::Unknown, ToolStatus::Skipped] {
+        let mut read = kind("read", status, "result");
+        let ItemKind::Tool { target, .. } = &mut read else {
+            unreachable!()
+        };
+        *target = Some(path.into());
+        let items = [item(1, read)];
+        let mut view = Viewport::default();
+        for w in [20, 80, 12] {
+            view.set_geometry(w, true, false, ToolDisplay::default());
+            let mut hits = Vec::new();
+            view.committed_hits(&items, 0, "needle.rs", &mut hits);
+            let rows = view.snapshot(&items, [&[]; 5], 20);
+            assert_eq!(hits.len(), 1, "{w} {status:?}: {rows:?}");
+            let hit = (0..rows.len())
+                .find(|&i| hits[0].marks(Some(items[0].id), i))
+                .unwrap();
+            let visible: String = rows[hit..].iter().map(Row::content).collect();
+            assert!(visible.contains("needle.rs"), "{visible}");
+            assert!(
+                rows.iter()
+                    .map(Row::content)
+                    .collect::<String>()
+                    .contains(path)
+            );
+        }
+    }
+}
+
+#[test]
 fn single_completed_tool_is_one_row_and_becomes_a_connected_group() {
     let mut read = kind("read", ToolStatus::Ok, "contents");
     if let ion_core::ItemKind::Tool { target, .. } = &mut read {

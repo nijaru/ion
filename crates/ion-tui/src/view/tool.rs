@@ -115,7 +115,18 @@ fn render_bounded(
             status_style(*status),
         ),
     };
-    name(&mut head, tool, target.as_deref());
+    let partial = artifact.as_ref().is_some_and(|a| !a.complete);
+    let partial_label = branch.is_none()
+        && (partial || (captured.is_none() && preview.contains("[output omitted]")));
+    let labels = status_labels(*status, partial_label);
+    let separate = title(
+        &mut head,
+        tool,
+        target.as_deref(),
+        labels,
+        w,
+        detail == Detail::Expanded,
+    );
     if !children.is_empty() {
         let n = children.len();
         head.push(
@@ -131,7 +142,6 @@ fn render_bounded(
         }
     }
     let text = captured.map_or(preview.as_str(), |p| &p.text);
-    let partial = artifact.as_ref().is_some_and(|a| !a.complete);
     let diff = matches!(tool.as_str(), "edit" | "write")
         && *status == ToolStatus::Ok
         && !matches!(
@@ -164,21 +174,10 @@ fn render_bounded(
         changes.iter().map(|&(_, style)| style),
         partial || clipped,
     );
-    let head = if *status != ToolStatus::Ok {
-        status_head(head, *status, w)
-    } else if branch.is_none()
-        && (partial || (captured.is_none() && preview.contains("[output omitted]")))
-    {
-        suffix(
-            head,
-            w,
-            &[" · partial output", " · partial", "partial", "P"],
-            DIM,
-        )
-    } else {
-        head.clipped(w)
-    };
-    out.push(head, 0);
+    out.push(suffix(head, w, labels, status_style(*status)), 0);
+    if let Some(target) = separate {
+        target_rows(&mut out, target, w, &Row::plain("  ", DIM));
+    }
 
     let error = *status == ToolStatus::Error;
     let rail = match branch {
@@ -195,6 +194,7 @@ fn render_bounded(
     };
     if detail == Detail::Expanded {
         let mut hunk = false;
+        let header_rows = out.rows.len();
         let mut at = 1;
         if error
             && captured.is_some()
@@ -206,7 +206,7 @@ fn render_bounded(
             at += err.len() + 1;
         }
         let text = if error
-            && out.rows.len() == 1
+            && out.rows.len() == header_rows
             && text.trim().is_empty()
             && tail.is_none_or(|s| s.trim().is_empty())
         {
@@ -397,15 +397,24 @@ fn nested(
             status_style(call.status)
         };
         let mut row = Row::plain(format!("{base}{} ", if last { "└" } else { "├" }), marker);
-        name(&mut row, &call.tool, call.target.as_deref());
-        let row = if call.status == ToolStatus::Ok {
-            row.clipped(w)
-        } else {
-            status_head(row, call.status, w)
-        };
-        out.push(row, 0);
-        if expanded && !call.preview.trim().is_empty() {
+        let labels = status_labels(call.status, false);
+        let separate = title(
+            &mut row,
+            &call.tool,
+            call.target.as_deref(),
+            labels,
+            w,
+            expanded,
+        );
+        out.push(suffix(row, w, labels, status_style(call.status)), 0);
+        if expanded {
             let rail = Row::plain(format!("{base}{} ", if last { " " } else { "│" }), BORDER);
+            if let Some(target) = separate {
+                target_rows(out, target, w, &rail);
+            }
+            if call.preview.trim().is_empty() {
+                continue;
+            }
             let style = if call.status == ToolStatus::Error {
                 ERR
             } else {
@@ -436,7 +445,47 @@ fn diagnostic(text: &str) -> Option<&str> {
     Some(first)
 }
 
+// Compact rows can elide a target. History must still show and search it, including
+// when a status suffix takes the last columns. All header rows share source 0.
+fn title<'a>(
+    head: &mut Row,
+    tool: &str,
+    target: Option<&'a str>,
+    labels: &[&str],
+    w: u16,
+    expanded: bool,
+) -> Option<&'a str> {
+    if expanded && let Some(target) = target {
+        let mut text = head.text();
+        text.push_str(label(tool));
+        text.push(' ');
+        text.push_str(target);
+        if let Some(status) = labels.first() {
+            text.push_str(status);
+        }
+        if width(&text, w) > usize::from(w) {
+            name(head, tool, None);
+            return Some(target);
+        }
+    }
+    name(head, tool, target);
+    None
+}
+
+fn target_rows(out: &mut Rows, target: &str, w: u16, rail: &Row) {
+    out.wrap(
+        &[crate::Span::new(target, DIM)],
+        |_, _| 0,
+        (rail, rail),
+        w,
+        false,
+    );
+}
+
 fn suffix(head: Row, w: u16, labels: &[&str], style: Style) -> Row {
+    if labels.is_empty() {
+        return head.clipped(w);
+    }
     for &label in labels {
         let n = width(label, w);
         if let Some(room) = usize::from(w).checked_sub(n) {
@@ -455,14 +504,14 @@ fn suffix(head: Row, w: u16, labels: &[&str], style: Style) -> Row {
     Row::default()
 }
 
-fn status_head(head: Row, status: ToolStatus, w: u16) -> Row {
-    let labels = match status {
-        ToolStatus::Error => [" · error", " · err", "error", "err", "E"],
-        ToolStatus::Skipped => [" · skipped", " · skip", "skipped", "skip", "S"],
-        ToolStatus::Unknown => [" · outcome unknown", " · unknown", "unknown", "unk", "U"],
-        ToolStatus::Ok => return head.clipped(w),
-    };
-    suffix(head, w, &labels, status_style(status))
+fn status_labels(status: ToolStatus, partial: bool) -> &'static [&'static str] {
+    match status {
+        ToolStatus::Error => &[" · error", " · err", "error", "err", "E"],
+        ToolStatus::Skipped => &[" · skipped", " · skip", "skipped", "skip", "S"],
+        ToolStatus::Unknown => &[" · outcome unknown", " · unknown", "unknown", "unk", "U"],
+        ToolStatus::Ok if partial => &[" · partial output", " · partial", "partial", "P"],
+        ToolStatus::Ok => &[],
+    }
 }
 
 fn status_style(status: ToolStatus) -> Style {
