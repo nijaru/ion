@@ -91,7 +91,10 @@ impl Launch {
                 startup::Mode::Headless
             };
             let (setup, route_notice) = Setup::load(home, &cli, mode, saved)?;
-            let hold_prompt = route_notice.is_some();
+            // A paused command needs /recover, not provider setup, even when
+            // the session has never used a model.
+            let hold_prompt =
+                route_notice.is_some() || saved.is_some_and(|s| s.cut == reopen::Cut::Operator);
             let notice = match (notice, route_notice) {
                 (Some(a), Some(b)) => Some(format!("{a} · {b}")),
                 (Some(a), None) => Some(a.to_owned()),
