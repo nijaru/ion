@@ -1,6 +1,6 @@
-use super::{Prune, compact, has_calls};
+use super::{Destination, Prune, compact, has_calls};
 use crate::{Entry, OccurrenceId, Record, Seq, TurnId};
-use ion_wire::{ContentPart, ReplaySource};
+use ion_wire::ContentPart;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct Analysis<'a> {
@@ -18,7 +18,7 @@ pub(super) struct Analysis<'a> {
 impl<'a> Analysis<'a> {
     pub(super) fn new(
         records: &'a [Record],
-        target: Option<&ReplaySource>,
+        target: Destination<'_>,
         keep_recent_turns: usize,
         covered: Seq,
         boundary: Seq,
@@ -43,7 +43,7 @@ impl<'a> Analysis<'a> {
                     }
                     local_operator = false;
                 }
-                Entry::AssistantCommitted { msg, .. } => {
+                Entry::AssistantCommitted { msg, .. } if let Destination::Replay(t) = target => {
                     if msg
                         .parts
                         .iter()
@@ -57,13 +57,11 @@ impl<'a> Analysis<'a> {
                         if has_calls(msg) {
                             latest = Some(rec.seq);
                         }
-                        if target.is_some_and(|t| {
-                        msg.parts.iter().any(|part| {
+                        if msg.parts.iter().any(|part| {
                             matches!(part, ContentPart::Reasoning { sig: Some(_), .. } if t.accepts(part))
-                        })
-                    }) {
-                        signed = Some(rec.seq);
-                    }
+                        }) {
+                            signed = Some(rec.seq);
+                        }
                     }
                 }
                 Entry::ContextPruned {
@@ -71,7 +69,9 @@ impl<'a> Analysis<'a> {
                     keep_from,
                     summarize,
                     ..
-                } => {
+                } if matches!(target, Destination::Replay(_)) => {
+                    // A settled summary reads original evidence, not the lossy view
+                    // frozen for a previous model attempt.
                     // Later signatures were made against this cut and must not move it.
                     let next = (*keep_from, signed_through, *summarize);
                     let cut = cuts.entry(*turn).or_insert(next);

@@ -61,7 +61,7 @@ pub fn project_with_envelope(
 ) -> ProjectedContext {
     let req = project(
         records,
-        Some(target),
+        Destination::Replay(target),
         cfg.keep_recent_turns,
         latest_compaction(records),
         None,
@@ -80,7 +80,7 @@ pub fn project_with_usage(
 ) -> (ProjectedContext, ContextUsage) {
     let req = project(
         records,
-        Some(target),
+        Destination::Replay(target),
         cfg.keep_recent_turns,
         latest_compaction(records),
         None,
@@ -134,7 +134,7 @@ pub fn project_pruned(
     }
     let req = project(
         records,
-        Some(target),
+        Destination::Replay(target),
         cfg.keep_recent_turns,
         latest_compaction(records),
         Some((active, keep_from)),
@@ -195,7 +195,7 @@ pub fn estimate_with_recent(
     size(
         &project(
             records,
-            Some(target),
+            Destination::Replay(target),
             keep_recent_turns,
             latest_compaction(records),
             None,
@@ -227,9 +227,15 @@ fn has_calls(msg: &Message) -> bool {
         .any(|part| matches!(part, ContentPart::ToolCall { .. }))
 }
 
+#[derive(Clone, Copy)]
+enum Destination<'a> {
+    Replay(&'a ReplaySource),
+    Summary,
+}
+
 fn project<'a>(
     records: &'a [Record],
-    target: Option<&ReplaySource>,
+    target: Destination<'_>,
     keep_recent_turns: usize,
     compaction: Option<&'a Record>,
     pending: Option<(TurnId, Seq)>,
@@ -301,16 +307,19 @@ fn project<'a>(
                             .drain(..)
                             .map(|(_, input)| MessageView::for_target(input, target)),
                     );
+                    let command = crate::transcript::operator_label(call);
+                    let output = status.result_text(model_view.as_str().into());
+                    let text = match target {
+                        Destination::Replay(_) => {
+                            format!("Operator command: {command}\nResult ({status:?}):\n{output}")
+                        }
+                        Destination::Summary => {
+                            compact::evidence::operator(&command, *status, &output)
+                        }
+                    };
                     out.messages.push(MessageView {
                         role: Role::User,
-                        parts: vec![Part::View(View::Text(
-                            format!(
-                                "Operator command: {}\nResult ({status:?}):\n{}",
-                                crate::transcript::operator_label(call),
-                                status.result_text(model_view.as_str().into()),
-                            )
-                            .into(),
-                        ))],
+                        parts: vec![Part::View(View::Text(text.into()))],
                     });
                 }
             }
@@ -355,9 +364,9 @@ fn project<'a>(
                     out.messages.push(view);
                 }
                 if rec.seq > boundary
-                    && target.is_some_and(|t| {
-                        source.is_none_or(|s| s == t) && model.is_none_or(|m| m == &t.model)
-                    })
+                    && let Destination::Replay(t) = target
+                    && source.is_none_or(|s| s == t)
+                    && model.is_none_or(|m| m == &t.model)
                     && let Some(tokens) = usage::reported(stop, *usage)
                 {
                     out.usage = Some((rec.seq, out.messages.len(), tokens));
@@ -464,31 +473,32 @@ enum View<'a> {
 
 /// Whether a committed assistant message earns a position in this replay.
 pub fn projects_answer(msg: &Message, target: &ReplaySource) -> bool {
-    msg.parts.is_empty() || MessageView::parts(msg, Some(target)).next().is_some()
+    msg.parts.is_empty()
+        || MessageView::parts(msg, Destination::Replay(target))
+            .next()
+            .is_some()
 }
 
 impl<'a> MessageView<'a> {
-    fn for_target(msg: &'a Message, target: Option<&ReplaySource>) -> Self {
+    fn for_target(msg: &'a Message, target: Destination<'_>) -> Self {
         Self {
             role: msg.role,
             parts: Self::parts(msg, target).collect(),
         }
     }
 
-    fn parts(msg: &'a Message, target: Option<&ReplaySource>) -> impl Iterator<Item = Part<'a>> {
+    fn parts(msg: &'a Message, target: Destination<'_>) -> impl Iterator<Item = Part<'a>> {
         msg.parts.iter().filter_map(move |part| {
-            let replay = msg.role == Role::Assistant && target.is_some_and(|t| t.accepts(part));
+            let replay = msg.role == Role::Assistant
+                && matches!(target, Destination::Replay(t) if t.accepts(part));
             Some(match part {
                 ContentPart::Reasoning { .. } if !replay => return None,
                 ContentPart::ResponsesText { text, .. } if !replay => {
                     Part::View(View::Text(text.into()))
                 }
-                ContentPart::ToolCall {
-                    id,
-                    name,
-                    args,
-                    replay: Some(_),
-                } if !replay => Part::View(View::ToolCall { id, name, args }),
+                ContentPart::ToolCall { id, name, args, .. } if !replay => {
+                    Part::View(View::ToolCall { id, name, args })
+                }
                 _ => Part::Borrowed(part),
             })
         })
@@ -497,33 +507,35 @@ impl<'a> MessageView<'a> {
     fn into_owned(self) -> Message {
         Message {
             role: self.role,
-            parts: self
-                .parts
-                .into_iter()
-                .map(|part| match part {
-                    Part::Borrowed(part) => part.clone(),
-                    Part::View(View::Text(text)) => ContentPart::Text(text.into_owned()),
-                    Part::View(View::ToolCall { id, name, args }) => ContentPart::ToolCall {
-                        id: id.into(),
-                        name: name.into(),
-                        args: args.clone(),
-                        replay: None,
-                    },
-                    Part::View(View::ToolResult {
-                        call_id,
-                        name,
-                        text,
-                        images,
-                        is_error,
-                    }) => ContentPart::ToolResult {
-                        call_id: call_id.into(),
-                        name: name.into(),
-                        text: text.into_owned(),
-                        images: images.to_vec(),
-                        is_error,
-                    },
-                })
-                .collect(),
+            parts: self.parts.into_iter().map(Part::into_owned).collect(),
+        }
+    }
+}
+
+impl Part<'_> {
+    fn into_owned(self) -> ContentPart {
+        match self {
+            Part::Borrowed(part) => part.clone(),
+            Part::View(View::Text(text)) => ContentPart::Text(text.into_owned()),
+            Part::View(View::ToolCall { id, name, args }) => ContentPart::ToolCall {
+                id: id.into(),
+                name: name.into(),
+                args: args.clone(),
+                replay: None,
+            },
+            Part::View(View::ToolResult {
+                call_id,
+                name,
+                text,
+                images,
+                is_error,
+            }) => ContentPart::ToolResult {
+                call_id: call_id.into(),
+                name: name.into(),
+                text: text.into_owned(),
+                images: images.to_vec(),
+                is_error,
+            },
         }
     }
 }

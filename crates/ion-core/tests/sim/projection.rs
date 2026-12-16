@@ -368,6 +368,64 @@ fn split_requires_every_sibling_and_replays_the_same_checkpoint_after_recovery()
 }
 
 #[test]
+fn a_settled_checkpoint_revisits_the_evidence_behind_an_active_split() {
+    let mut j = MemJournal::new(sid());
+    let a = model(&run(&mut j, submit("Check the generated file")));
+    let large = ContentPart::ToolCall {
+        id: "generate".into(),
+        name: "tool".into(),
+        args: json!({"path":"src/generated.rs", "content":"source body".repeat(10_000)}),
+        replay: None,
+    };
+    let first = run(&mut j, done(a, StopReason::ToolUse, vec![large.clone()]));
+    let output = format!("generating\n{}\nfailed: no space left", "🦀".repeat(4_000));
+    let next = run(&mut j, observe(&calls(&first)[0], &output, None));
+    let second = run(&mut j, batch(model(&next), 1));
+    let attempt = model(&run(&mut j, observe(&calls(&second)[0], "checked", None)));
+    let target = route("provider");
+    let mut cfg = config(8_192);
+    cfg.keep_recent_turns = 0;
+    let records = j.all_records().unwrap();
+    assert_eq!(
+        project_messages(&records, &target, &cfg).messages[1].parts,
+        [large]
+    );
+    let (cut, frozen) = project_pruned(&records, attempt, &target, &cfg, 0).unwrap();
+    j.commit(CommitPlan {
+        expected_rev: j.head().unwrap().rev,
+        entries: vec![cut],
+    })
+    .unwrap();
+    finish(&mut j, attempt);
+    let records = j.reopen().all_records().unwrap();
+    let plan = prepare_compaction_prefix(&records, &cfg, None).unwrap();
+    let transcript = &plan.messages_to_summarize;
+    assert!(serde_json::to_vec(transcript).unwrap().len() < 4_096);
+    let [
+        ContentPart::ToolCall {
+            id,
+            args,
+            replay: None,
+            ..
+        },
+    ] = &transcript[1].parts[..]
+    else {
+        panic!("missing original call")
+    };
+    assert_eq!(args["target"], "src/generated.rs");
+    assert!(args["omitted_argument_bytes"].as_u64().unwrap() > 100_000);
+    assert!(
+        matches!(&transcript[2].parts[..], [ContentPart::ToolResult { call_id, text, .. }]
+        if call_id == id && text.starts_with("generating") && text.ends_with("failed: no space left") && text.len() <= 2000)
+    );
+    assert!(
+        project_messages(&records, &target, &cfg)
+            .messages
+            .starts_with(&frozen.messages)
+    );
+}
+
+#[test]
 fn legacy_prune_preserves_the_excerpt_prefix_of_a_signed_reply() {
     let mut j = MemJournal::new(sid());
     let first = model(&run(&mut j, submit("start")));

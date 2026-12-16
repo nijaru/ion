@@ -23,7 +23,7 @@ pub fn estimate_context_tokens(
 ) -> ContextUsage {
     let out = project(
         records,
-        Some(target),
+        super::Destination::Replay(target),
         cfg.keep_recent_turns,
         latest_compaction(records),
         None,
@@ -73,7 +73,7 @@ pub fn recent_turns(records: &[Record], target: &ReplaySource, limit: u64) -> us
         .rsplit(|r| matches!(r.entry, Entry::TurnEnded { .. }))
         .skip(1)
     {
-        let view = project(turn, Some(target), 0, None, None);
+        let view = project(turn, super::Destination::Replay(target), 0, None, None);
         if view.messages.is_empty() {
             continue;
         }

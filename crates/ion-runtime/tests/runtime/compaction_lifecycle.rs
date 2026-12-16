@@ -15,6 +15,13 @@ use super::{call, calls, input, model, say};
 const GOAL: &str = "Repair parsing without changing the public API.";
 const STEER: &str = "Keep the legacy delimiter; do not edit the compatibility fixture.";
 const EDIT_ERROR: &str = "original text did not match; file left untouched";
+
+fn diagnostic() -> String {
+    format!(
+        "parser.rs: patch rejected\n{}\n{EDIT_ERROR}",
+        "旧".repeat(900)
+    )
+}
 const PRIVATE_OUTPUT: &str = "local-only operator output";
 const PRIVATE_COMMAND: &str = "private-operator-command";
 const ACTIVE: &str = "Continue with the next authorized check.";
@@ -104,7 +111,7 @@ async fn repeated_cuts(first_model: bool) {
                 started.notify_one();
                 queued.notified().await;
                 Ok(ToolOutput {
-                    model_view: EDIT_ERROR.into(),
+                    model_view: diagnostic(),
                     is_error: true,
                     ..Default::default()
                 })
@@ -231,7 +238,7 @@ async fn repeated_cuts(first_model: bool) {
     assert_eq!(first_transcript.first(), Some(&input(&req)));
     assert!(first_transcript.contains(&input(STEER)));
     assert!(first_transcript.iter().flat_map(|m| &m.parts).any(|part| matches!(part,
-        ContentPart::ToolResult { name, text, is_error: true, .. } if name == "edit" && text == EDIT_ERROR
+        ContentPart::ToolResult { name, text, is_error: true, .. } if name == "edit" && text.starts_with("parser.rs: patch rejected") && text.ends_with(EDIT_ERROR) && text.len() < diagnostic().len()
     )));
     assert_eq!(
         second["settled_transcript"],
@@ -284,7 +291,7 @@ async fn repeated_cuts(first_model: bool) {
     assert!(history.iter().any(
         |rec| matches!(&rec.entry, Entry::SteerAdmitted { input: msg, .. } if *msg == input(STEER))
     ));
-    assert!(history.iter().any(|rec| matches!(&rec.entry, Entry::ToolResult { tool, status: ToolStatus::Error, model_view, .. } if tool == "edit" && model_view == EDIT_ERROR)));
+    assert!(history.iter().any(|rec| matches!(&rec.entry, Entry::ToolResult { tool, status: ToolStatus::Error, model_view, .. } if tool == "edit" && *model_view == diagnostic())));
     for text in [GOAL, STEER, EDIT_ERROR] {
         assert!(text2.contains(text), "second cut omitted {text:?}: {text2}");
     }

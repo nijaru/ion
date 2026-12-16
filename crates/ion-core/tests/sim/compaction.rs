@@ -374,6 +374,8 @@ fn compaction_plan_merges_file_lists_and_summarizes_only_the_new_prefix() {
     };
     assert!(fallback.contains("\"created\"") && fallback.contains("\"shared\""));
     assert!(!fallback.contains("\"unchanged\"") && !fallback.contains("\"unread\""));
+    assert!(fallback.contains("Tool (Error) edit (unchanged)"));
+    assert!(fallback.contains("Tool (Error) read (unread)"));
     assert_eq!(plan.messages_to_summarize.first(), Some(&msg("new turn")));
     assert!(!plan.messages_to_summarize.contains(&msg("active")));
     let mut summary = "## Read Files\n- prior\n\n## Modified Files\n- `written`".to_owned();

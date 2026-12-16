@@ -4,11 +4,12 @@ use ion_wire::{ContentPart, Message, ReplaySource};
 
 use crate::{Entry, Record, Seq, ToolStatus};
 
+pub(super) mod evidence;
 mod files;
 pub(super) mod split;
 pub(super) use split::split;
 
-use super::{ContextConfig, Part, View, latest_compaction, project, size, stub, tool_calls};
+use super::{ContextConfig, Destination, latest_compaction, project, size, stub, tool_calls};
 
 const SUMMARY_BYTES: usize = 4096;
 const EXCERPT_BYTES: usize = 160;
@@ -43,41 +44,7 @@ pub fn prepare_compaction_prefix(
     let a = records.partition_point(|rec| rec.seq <= covered);
     let b = records.partition_point(|rec| rec.seq <= covered_through);
     let prior_summary = prev.map(|(_, summary, _)| summary.to_owned());
-    let messages_to_summarize: Vec<_> = project(&records[a..b], None, 0, None, None)
-        .messages
-        .into_iter()
-        .filter_map(|mut msg| {
-            msg.parts.retain_mut(|part| match part {
-                Part::Borrowed(ContentPart::Image(img)) => {
-                    *part = Part::View(View::Text(
-                        format!("[Image omitted from compaction: {}]", img.media_type).into(),
-                    ));
-                    true
-                }
-                Part::View(View::ToolResult { text, images, .. }) => {
-                    let omitted = images.len();
-                    *images = &[];
-                    let n = text.floor_char_boundary(2000);
-                    if n < text.len() {
-                        *text = format!(
-                            "{}\n[... {} more bytes truncated]",
-                            &text[..n],
-                            text.len() - n
-                        )
-                        .into();
-                    }
-                    if omitted != 0 {
-                        *text =
-                            format!("{text}\n[{omitted} tool image(s) omitted from compaction]")
-                                .into();
-                    }
-                    true
-                }
-                _ => true,
-            });
-            (!msg.parts.is_empty()).then(|| msg.into_owned())
-        })
-        .collect();
+    let messages_to_summarize = evidence::messages(&records[a..b]);
     let (read_files, modified_files) = files::collect(&records[a..b], prior_summary.as_deref());
     Some(CompactionPlan {
         covered_through,
@@ -113,7 +80,7 @@ pub fn plan_compaction(
     };
     let req = project(
         &records[split..],
-        Some(target),
+        Destination::Replay(target),
         cfg.keep_recent_turns,
         Some(&rec),
         None,
@@ -322,13 +289,19 @@ fn select(records: &[Record], mut room: usize) -> Option<(Vec<String>, usize)> {
     if let Some(seq) = omitted {
         chosen.push((seq, OMITTED.into()));
     }
-    Some(observations(records, chosen, room))
+    Some(observations(
+        records,
+        chosen,
+        room,
+        evidence::Output::Checkpoint,
+    ))
 }
 
 fn observations(
     records: &[Record],
     mut chosen: Vec<(Seq, String)>,
     mut room: usize,
+    output: evidence::Output,
 ) -> (Vec<String>, usize) {
     for rec in records.iter().rev() {
         if room < MIN_LINE {
@@ -364,8 +337,8 @@ fn observations(
                 if size(&head).saturating_sub(2) > room {
                     continue;
                 }
-                let tool = excerpt(tool);
-                let text = excerpt(model_view);
+                let tool = output.label(records, *occ, tool);
+                let text = output.render(model_view);
                 let span = artifact.as_ref().map(stub).unwrap_or_default();
                 format!("{head} {tool} {span} {text}")
             }

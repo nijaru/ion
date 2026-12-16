@@ -135,6 +135,31 @@ async fn interrupted_repair_reopens_on_responses_with_paired_results() {
     fs::write(&script, "echo hello\n").unwrap();
     let mut tty = Pty::open(&mut cli.cmd(["--session", "repair.db"]));
     tty.ready().await;
+    // Only the end of the check output names the failing case. Carry it through
+    // a settled checkpoint, then keep the interrupted repair as a live tail.
+    tty.send("Diagnose the failing check\r").await;
+    let (mut conn, _) = request(&sock).await;
+    bash_batch(
+        &mut conn,
+        &["printf 'build-start\\n%6000s\\n' noise; printf '%s%s\\n' failed- greeting-42; exit 1"],
+    )
+    .await;
+    let (mut conn, _) = request(&sock).await;
+    say(&mut conn, "Check failed").await;
+    tty.until("Check failed").await;
+    let history = SqliteHistory::open(cli.path().join("repair.db")).unwrap();
+    settled(&history).await;
+    tty.send("/compact\r").await;
+    let (mut conn, summary) = request(&sock).await;
+    let body = summary["messages"].as_array().unwrap().last().unwrap()["content"]
+        .as_str()
+        .unwrap();
+    let evidence: Value = serde_json::from_str(body).unwrap();
+    let transcript = evidence["settled_transcript"].to_string();
+    assert!(transcript.contains("failed-greeting-42"));
+    assert!(!transcript.contains(&" ".repeat(3000)));
+    say(&mut conn, "Failed case: failed-greeting-42").await;
+    tty.until_visible("Context compacted").await;
     tty.send("Make greet.sh greet its argument\r").await;
     let (mut conn, _) = request(&sock).await;
     bash_batch(
@@ -176,7 +201,6 @@ async fn interrupted_repair_reopens_on_responses_with_paired_results() {
     tty.until_visible("VERIFY_RUNNING").await;
     tty.send("\x1b[27u").await;
     tty.until_visible("Turn stopped").await;
-    let history = SqliteHistory::open(cli.path().join("repair.db")).unwrap();
     settled(&history).await;
     tty.send("/quit\r").await;
     tty.done().await;
@@ -192,6 +216,12 @@ async fn interrupted_repair_reopens_on_responses_with_paired_results() {
     };
     let (mut conn, req) = next_request().await;
     let input = req["input"].as_array().unwrap();
+    assert!(
+        req["input"]
+            .to_string()
+            .contains("Failed case: failed-greeting-42")
+    );
+    assert!(!req["input"].to_string().contains("build-start"));
     assert!(
         input
             .last()
@@ -255,7 +285,7 @@ async fn interrupted_repair_reopens_on_responses_with_paired_results() {
         })
         .collect();
     use ToolStatus::{Error, Ok, Skipped};
-    assert_eq!(statuses, [Error, Ok, Ok, Error, Skipped, Ok]);
+    assert_eq!(statuses, [Error, Error, Ok, Ok, Error, Skipped, Ok]);
     assert_eq!(fs::read(cli.path().join("checks")).unwrap(), b"hello Ada\n");
     for (args, expected) in [(vec!["Grace"], "hello Grace\n"), (vec![], "hello world\n")] {
         let out = std::process::Command::new("sh")

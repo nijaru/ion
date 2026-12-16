@@ -47,7 +47,12 @@ pub(crate) fn split(
     for (i, first) in spans.into_iter().rev() {
         let mut summary = String::from("Earlier work this turn:");
         let room = budget.checked_sub(summary.len())?;
-        let (lines, _) = observations(&batch[i..end], Vec::new(), room);
+        let (lines, _) = observations(
+            &batch[i..end],
+            Vec::new(),
+            room,
+            super::evidence::Output::Frozen,
+        );
         if lines.is_empty() {
             return None;
         }
