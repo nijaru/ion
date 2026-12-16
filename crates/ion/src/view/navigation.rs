@@ -10,7 +10,7 @@ impl Viewport {
         live: &LiveRows,
         h: usize,
     ) -> Option<&'a Item> {
-        let n = live.slices().iter().map(|r| r.len()).sum();
+        let n = live.len();
         let (i, row) = self.start(items, n).or_else(|| self.tail(items, n, h))?;
         let mut left = h;
         for (j, item) in items.iter().enumerate().skip(i) {
@@ -68,13 +68,13 @@ impl Viewport {
     }
 
     pub(super) fn position(&mut self, items: &[Item], at: (usize, usize), tail: (usize, usize)) {
-        self.leave_hit();
-        self.anchor = if at >= tail {
+        let anchor = if at >= tail {
             None
         } else if let Some(item) = items.get(at.0) {
             self.layout(items, at.0).anchor(item.id, at.1)
         } else {
             Some(Anchor::LiveTail { row: at.1 })
         };
+        self.set_anchor(anchor);
     }
 }

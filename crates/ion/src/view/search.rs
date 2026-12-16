@@ -177,7 +177,7 @@ impl Viewport {
     }
 
     pub(crate) fn jump(&mut self, hit: Hit) {
-        self.anchor = Some(hit.anchor);
+        self.set_anchor(Some(hit.anchor));
         self.at_hit = true;
     }
 

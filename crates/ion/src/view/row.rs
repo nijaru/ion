@@ -102,6 +102,12 @@ pub(crate) struct Rows {
     pub starts: Vec<usize>,
 }
 
+pub(super) fn row_at(starts: &[usize], source: usize, sub_row: usize) -> usize {
+    let first = starts.partition_point(|&at| at < source);
+    let end = starts.partition_point(|&at| at <= source);
+    first.saturating_add(sub_row).min(end.saturating_sub(1))
+}
+
 impl Rows {
     pub fn push(&mut self, row: Row, at: usize) {
         self.rows.push(row);

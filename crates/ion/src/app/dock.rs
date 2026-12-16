@@ -17,7 +17,7 @@ use crate::{
 
 pub(super) struct DockLayout {
     pub live: Range<u16>,
-    pub inline_rows: Vec<Row>,
+    inline_group: Vec<Row>,
     footer: Range<u16>,
     footer_rows: Vec<Row>,
     dock: Option<BottomDock>,
@@ -45,6 +45,15 @@ enum Body {
 }
 
 impl DockLayout {
+    pub(super) fn inline_rows<'a>(
+        &'a self,
+        live: &'a crate::view::LiveRows,
+    ) -> impl Iterator<Item = &'a Row> {
+        self.inline_group
+            .iter()
+            .chain(live.inline(self.live.len().saturating_sub(self.inline_group.len())))
+    }
+
     pub(super) fn input_len(&self) -> usize {
         match &self.dock {
             Some(BottomDock {
@@ -76,7 +85,7 @@ impl TuiApp {
         if self.mode == Mode::Viewer {
             return DockLayout {
                 live: self.viewer_header_rows()..h,
-                inline_rows: Vec::new(),
+                inline_group: Vec::new(),
                 footer: h..h,
                 footer_rows: Vec::new(),
                 dock: None,
@@ -179,47 +188,35 @@ impl TuiApp {
         if framed && y > reserve {
             y -= 1;
         }
-        let (live, inline_rows) = if inline {
+        let (live, inline_group) = if inline {
             let room = y.saturating_sub(reserve);
             let cap = usize::from(if self.transcript.live().text.is_empty() {
                 room.min(6)
             } else {
                 room
             });
-            let rows = self.inline_rows(cap);
-            (y - rows.len() as u16..y, rows)
+            let (height, group) = self.inline_window(cap);
+            (y - height as u16..y, group)
         } else {
             (0..y, Vec::new())
         };
         DockLayout {
             live,
-            inline_rows,
+            inline_group,
             footer,
             footer_rows,
             dock: Some(BottomDock { top, bottom, body }),
         }
     }
 
-    fn inline_rows(&self, cap: usize) -> Vec<Row> {
-        if cap == 0 {
-            return Vec::new();
-        }
-        let [live @ .., tools] = self.live_rows.slices();
-        let preview = self.live_rows.has_single_tool_output();
-        let tool_cap = tools.len().min(cap);
-        let body = cap - tool_cap;
-        let mut group = self.open_group_rows(body);
-        let n = live.iter().map(|rows| rows.len()).sum::<usize>();
-        let skip = n.saturating_sub(body - group.len());
-        group.extend(live.into_iter().flatten().skip(skip).cloned());
-        let room = cap - group.len();
-        if preview && tools.len() > room {
-            group.push(tools[0].clone());
-            group.extend_from_slice(&tools[tools.len() + 1 - room..]);
+    fn inline_window(&self, cap: usize) -> (usize, Vec<Row>) {
+        let room = cap.saturating_sub(self.live_rows.tool_height());
+        let group = if room == 0 {
+            Vec::new()
         } else {
-            group.extend(tools.iter().take(room).cloned());
-        }
-        group
+            self.open_group_rows(room)
+        };
+        (cap.min(group.len() + self.live_rows.len()), group)
     }
 
     pub(super) fn paint_dock(&mut self, frame: &mut Frame, layout: &DockLayout) {

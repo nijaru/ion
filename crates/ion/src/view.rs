@@ -104,6 +104,7 @@ pub struct Viewport {
     groups: HashMap<(ItemId, bool), Option<ItemGroup>>,
     artifact_version: u64,
     anchor: Option<Anchor>,
+    live_origin: Option<(live::LiveOffset, usize)>,
     at_hit: bool,
     geometry: (u16, bool, bool),
     tool_display: ToolDisplay,
@@ -120,17 +121,44 @@ impl Viewport {
     }
 
     pub fn follow(&mut self) {
-        self.anchor = None;
+        self.set_anchor(None);
+    }
+
+    fn set_anchor(&mut self, anchor: Option<Anchor>) {
+        self.live_origin = None;
+        self.anchor = anchor;
         self.leave_hit();
+    }
+
+    // Resolve the original source position on every reflow. Sampling the new
+    // top row again would drift backwards by a partial line on each resize.
+    pub(crate) fn reflow_live(
+        &mut self,
+        live: &mut LiveRows,
+        update: impl FnOnce(&mut LiveRows) -> bool,
+    ) -> bool {
+        if !self.at_hit
+            && let Some(Anchor::LiveTail { row }) = self.anchor
+        {
+            self.live_origin = self.live_origin.or_else(|| live.offset(row));
+        }
+        let changed = update(live);
+        if changed
+            && let Some((source, sub)) = self.live_origin
+            && let Some(row) = live.row_at(source, sub)
+        {
+            self.anchor = Some(Anchor::LiveTail { row });
+        }
+        changed
     }
 
     pub(crate) fn commit_live(&mut self, item: Option<&Item>, live: &LiveRows) {
         if let Some(Anchor::LiveTail { row }) = self.anchor {
             // Keep search tracking active: the next scan replaces the provisional
             // hit with its committed match or the nearest surviving result.
+            let origin = self.live_origin.take().or_else(|| live.offset(row));
             self.anchor = item.map(|item| {
-                let (source, sub_row) = live
-                    .offset(row)
+                let (source, sub_row) = origin
                     .and_then(|(at, sub)| project::assistant_source(item, at).map(|s| (s, sub)))
                     .unwrap_or_default();
                 Anchor::Item {
@@ -228,8 +256,8 @@ impl Viewport {
             }
         }
         let skip = if i == items.len() { r } else { 0 };
-        for (index, row) in live.into_iter().flatten().enumerate().skip(skip).take(left) {
-            paint(row, hit.is_some_and(|m| m.marks(None, index)));
+        for (index, row) in live::window(live, skip).take(left).enumerate() {
+            paint(row, hit.is_some_and(|m| m.marks(None, skip + index)));
         }
     }
 
@@ -246,10 +274,18 @@ impl Viewport {
 
     fn group(&mut self, item: &Item) -> Option<ItemGroup> {
         let thinking = self.geometry.2;
-        *self
-            .groups
-            .entry((item.id, thinking))
-            .or_insert_with(|| item_group(item, thinking))
+        let key = (item.id, thinking);
+        if let Some(&group) = self.groups.get(&key) {
+            return group;
+        }
+        // Full-history search visits even invisible items. Don't retain a
+        // second transcript-sized index for this layout optimization.
+        if self.groups.len() >= 2 * Cache::CAP {
+            self.groups.clear();
+        }
+        let group = item_group(item, thinking);
+        self.groups.insert(key, group);
+        group
     }
 
     fn detail(&mut self, items: &[Item], i: usize) -> Detail {

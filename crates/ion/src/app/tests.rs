@@ -17,6 +17,35 @@ fn key(app: &mut TuiApp, key: Key) {
 }
 
 #[test]
+fn live_anchor_tracks_source_through_repeated_resize_and_stream_growth() {
+    use crate::{Mode, Paint};
+    for mode in [Mode::Viewer, Mode::Fullscreen] {
+        let mut app = TuiApp::new(32, 10);
+        app.set_mode(mode);
+        app.activate(TurnId(1));
+        let mut text = (0..180).map(|i| format!("word{i:03} ")).collect::<String>();
+        app.live(TurnId(1), Seq(0), tail(&text));
+        app.update_live(Paint::Stream);
+        app.scroll(-15);
+        let first =
+            |app: &mut TuiApp| app.viewport.snapshot(&[], app.live_rows.slices(), 1)[0].text();
+        let original = first(&mut app);
+        let word = original.split_whitespace().next().unwrap();
+        for width in [77, 21, 53, 32] {
+            app.resize(width, 10);
+            text.push_str("more output ");
+            app.live(TurnId(1), Seq(0), tail(&text));
+            app.update_live(Paint::Stream);
+            let line = first(&mut app);
+            assert!(line.contains(word), "{width}: {original:?} -> {line:?}");
+        }
+        assert_eq!(first(&mut app), original);
+        key(&mut app, Key::CtrlEnd);
+        assert!(app.viewport.follow_tail());
+    }
+}
+
+#[test]
 fn live_scroll_anchor_survives_commit_and_ctrl_end_resumes_following() {
     use ion_agent::Notice;
     use ion_ai::{ContentPart, Message, Role, StopReason};

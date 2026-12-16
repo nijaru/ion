@@ -259,7 +259,7 @@ impl TuiApp {
                 let h = self.history_height();
                 let items = self.transcript.items();
                 if key == Key::CtrlHome {
-                    let n = self.live_rows.slices().iter().map(|r| r.len()).sum();
+                    let n = self.live_rows.len();
                     self.viewport.top(items, n, h);
                 } else {
                     self.viewport
@@ -290,12 +290,8 @@ impl TuiApp {
     pub(super) fn scroll(&mut self, by: isize) {
         self.set_view_geometry();
         let h = self.history_height();
-        self.viewport.scroll_items(
-            self.transcript.items(),
-            self.live_rows.slices().iter().map(|rows| rows.len()).sum(),
-            h,
-            by,
-        );
+        self.viewport
+            .scroll_items(self.transcript.items(), self.live_rows.len(), h, by);
     }
 
     pub(super) fn history_height(&mut self) -> usize {

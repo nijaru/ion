@@ -556,6 +556,11 @@ fn narrow_activity_keeps_the_queue_count_in_the_footer() {
 
 #[test]
 fn grouped_results_leave_room_for_the_next_tool_preview() {
+    let preview = |app: &TuiApp, cap| {
+        let (height, mut group) = app.inline_window(cap);
+        group.extend(app.live_rows.inline(height - group.len()).cloned());
+        group
+    };
     use ion_session::{Entry, LiveTail, OccurrenceId, Record, Seq, ToolStatus};
 
     let mut app = TuiApp::new(80, 24);
@@ -592,7 +597,7 @@ fn grouped_results_leave_room_for_the_next_tool_preview() {
         },
     );
     app.update_live(Paint::Stream);
-    let rows = app.inline_rows(6);
+    let rows = preview(&app, 6);
     assert_eq!(rows.len(), 6);
     assert!(rows[0].text().is_empty());
     assert!(rows[1].text().contains("8 reads"));
@@ -609,7 +614,7 @@ fn grouped_results_leave_room_for_the_next_tool_preview() {
         },
     );
     app.update_live(Paint::Stream);
-    let rows = app.inline_rows(6);
+    let rows = preview(&app, 6);
     assert_eq!(
         rows[3..].iter().map(Row::text).collect::<Vec<_>>(),
         ["• 2 tool calls", "├ Read a.rs", "└ Read b.rs"]
@@ -628,14 +633,14 @@ fn grouped_results_leave_room_for_the_next_tool_preview() {
         },
     );
     app.update_live(Paint::Stream);
-    let rows = app.inline_rows(6);
+    let rows = preview(&app, 6);
     assert_eq!(rows.len(), 6);
     assert!(rows[0].text().is_empty());
     assert!(rows[1].text().contains("8 reads"));
     assert_eq!(rows[5].text(), "  │ latest");
     assert!(!rows.iter().any(|row| row.text().contains("oldest")));
     assert_eq!(
-        app.inline_rows(2).iter().map(Row::text).collect::<Vec<_>>(),
+        preview(&app, 2).iter().map(Row::text).collect::<Vec<_>>(),
         ["• Bash echo next", "  │ latest"]
     );
 }
@@ -747,7 +752,10 @@ fn streaming_reply_keeps_its_separator_when_committed() {
         let layout = app.dock_layout();
         if mode == Mode::Inline {
             assert_eq!(
-                layout.inline_rows.iter().map(Row::text).collect::<Vec<_>>(),
+                layout
+                    .inline_rows(&app.live_rows)
+                    .map(Row::text)
+                    .collect::<Vec<_>>(),
                 ["", "  Reply"]
             );
         }

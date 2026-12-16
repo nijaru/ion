@@ -172,6 +172,19 @@ pub(super) enum LiveOffset {
     Text(usize),
 }
 
+// Drop entire offscreen slices before iterating any rows. This also handles
+// windows crossing from stable Markdown into the speculative tail.
+pub(super) fn window<const N: usize>(
+    parts: [&[Row]; N],
+    mut skip: usize,
+) -> impl Iterator<Item = &Row> {
+    parts.into_iter().flat_map(move |rows| {
+        let n = skip.min(rows.len());
+        skip -= n;
+        &rows[n..]
+    })
+}
+
 #[derive(Default)]
 pub(crate) struct LiveRows {
     geometry: (u16, bool),
@@ -410,7 +423,46 @@ impl LiveRows {
         None
     }
 
-    pub fn has_single_tool_output(&self) -> bool {
+    pub(super) fn row_at(&self, source: LiveOffset, sub: usize) -> Option<usize> {
+        let lead = usize::from(self.has_lead());
+        let reasoning = self.reasoning.starts.len();
+        let (base, starts, at) = match source {
+            LiveOffset::Reasoning(at) => (lead, self.reasoning.starts.as_slice(), at),
+            LiveOffset::Text(at) => {
+                let stable = &self.stable.starts[..self.visible()];
+                let held = self.held.starts.as_slice();
+                if held.first().is_some_and(|&start| start <= at) || stable.is_empty() {
+                    (lead + reasoning + stable.len(), held, at)
+                } else {
+                    (lead + reasoning, stable, at)
+                }
+            }
+        };
+        (!starts.is_empty()).then(|| base + super::row::row_at(starts, at, sub))
+    }
+
+    pub fn len(&self) -> usize {
+        self.slices().iter().map(|rows| rows.len()).sum()
+    }
+
+    pub fn tool_height(&self) -> usize {
+        self.tool_rows.len()
+    }
+
+    // Keep the latest prose and reserve the tool label before its output tail.
+    // Borrow the rendered spans; the dock owns only unpublished group rows.
+    pub fn inline(&self, cap: usize) -> impl Iterator<Item = &Row> {
+        let [body @ .., tools] = self.slices();
+        let skip = self.len().saturating_sub(cap);
+        let (head, tail) = if cap != 0 && self.has_single_tool_output() && tools.len() > cap {
+            (&tools[..1], &tools[tools.len() + 1 - cap..])
+        } else {
+            (&tools[..tools.len().min(cap)], &tools[..0])
+        };
+        window(body, skip).chain(head).chain(tail)
+    }
+
+    fn has_single_tool_output(&self) -> bool {
         matches!(self.tools.as_slice(), [tool] if !tool.output.is_empty())
     }
 
@@ -636,8 +688,14 @@ mod tests {
                 let mut want = LiveRows::default();
                 want.update(&live, w, false, false);
                 assert_eq!(rows.slices(), want.slices(), "{w}: {:?}", live.text);
-                let count = rows.slices().iter().map(|s| s.len()).sum::<usize>();
-                for i in 0..count {
+                for i in 0..rows.len() {
+                    let (at, sub) = rows.offset(i).unwrap();
+                    assert_eq!(
+                        rows.row_at(at, sub),
+                        Some(i),
+                        "{w}, row {i}: {:?}",
+                        live.text
+                    );
                     assert_eq!(
                         rows.offset(i),
                         want.offset(i),

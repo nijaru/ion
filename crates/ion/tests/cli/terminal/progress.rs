@@ -37,10 +37,12 @@ async fn prompt_search_recalls_for_editing_then_returns_to_the_draft() {
     tty.send("check parser\r").await;
     let (mut conn, _) = request(&sock).await;
     say(&mut conn, "checked").await;
-    tty.until_visible("checked").await;
+    tty.until_idle("checked").await;
     tty.send("parked draft\x12parser").await;
-    tty.until_visible("Prompt history").await;
-    tty.until_visible("Enter recall").await;
+    tty.until_frame("prompt picker", |frame| {
+        frame.contains("Prompt history") && frame.contains("Enter recall")
+    })
+    .await;
     tty.send("\r again\r").await;
     let (mut conn, req) = request(&sock).await;
     assert_eq!(
@@ -48,8 +50,11 @@ async fn prompt_search_recalls_for_editing_then_returns_to_the_draft() {
         "check parser again"
     );
     say(&mut conn, "rechecked").await;
-    tty.until_visible("rechecked").await;
-    tty.until_visible("parked draft").await;
+    // Both can arrive in the last frame; don't require another repaint.
+    tty.until_frame("reply and restored draft", |frame| {
+        frame.contains("rechecked") && frame.contains("parked draft")
+    })
+    .await;
     tty.send("\x15/quit\r").await;
     tty.done().await;
 }

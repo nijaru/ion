@@ -327,9 +327,7 @@ impl Layout {
     }
 
     pub fn row_at(&self, source: usize, sub_row: usize) -> usize {
-        let first = self.starts.partition_point(|&at| at < source);
-        let end = self.starts.partition_point(|&at| at <= source);
-        first.saturating_add(sub_row).min(end.saturating_sub(1))
+        super::row::row_at(&self.starts, source, sub_row)
     }
 
     pub fn bytes(&self) -> usize {
@@ -374,6 +372,22 @@ mod tests {
             history.rows[1..].iter().map(Row::text).collect::<Vec<_>>(),
             ["Summary of", "changes", "Pinned", "keep"]
         );
+    }
+
+    #[test]
+    fn scanning_history_does_not_keep_every_item_in_the_group_cache() {
+        let mut view = Viewport::default();
+        for seq in 1..=10_000 {
+            let item = Item {
+                id: ItemId {
+                    seq: Seq(seq),
+                    sub: 0,
+                },
+                kind: ItemKind::Operator("pwd".into()),
+            };
+            assert_eq!(view.group(&item), Some(ItemGroup::Message));
+            assert!(view.groups.len() <= 2 * super::super::Cache::CAP);
+        }
     }
 
     #[test]

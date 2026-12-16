@@ -20,25 +20,25 @@ impl TuiApp {
         {
             self.viewport.follow();
         }
-        let mut changed = false;
-        if paint == Paint::Stream || self.live_dirty || !self.live_rows.fits(w, thinking) {
-            changed = self
-                .live_rows
-                .update(self.transcript.live(), w, thinking, self.live_append);
-            self.live_append = true;
-            self.live_dirty = false;
-        }
-        // The separator occupies a row in both search hits and viewport anchors.
-        // The preceding group can change even without a new stream delta.
-        let lead = self.live_rows.has_content() && {
-            let prev = if self.mode == Mode::Inline {
-                Some(self.prev_visible_group)
-            } else {
-                last_group(self.transcript.items(), thinking)
+        let changed = self.viewport.reflow_live(&mut self.live_rows, |rows| {
+            let mut changed = false;
+            if paint == Paint::Stream || self.live_dirty || !rows.fits(w, thinking) {
+                changed = rows.update(self.transcript.live(), w, thinking, self.live_append);
+                self.live_append = true;
+                self.live_dirty = false;
+            }
+            // The separator occupies a row in both search hits and viewport anchors.
+            // The preceding group can change even without a new stream delta.
+            let lead = rows.has_content() && {
+                let prev = if self.mode == Mode::Inline {
+                    Some(self.prev_visible_group)
+                } else {
+                    last_group(self.transcript.items(), thinking)
+                };
+                ItemGroup::Message.lead_blank(prev)
             };
-            ItemGroup::Message.lead_blank(prev)
-        };
-        changed |= self.live_rows.set_lead(lead);
+            rows.set_lead(lead) || changed
+        });
         if changed && let Some(search) = &mut self.search {
             search.live_changed();
         }
@@ -65,7 +65,7 @@ impl TuiApp {
         let n = layout.live.len();
         let pad = margin(w);
         if self.mode == Mode::Inline {
-            for (y, row) in layout.live.clone().zip(&layout.inline_rows) {
+            for (y, row) in layout.live.clone().zip(layout.inline_rows(&self.live_rows)) {
                 frame.put_spans(pad, y, &row.spans, content_width(w));
             }
         } else {
