@@ -41,6 +41,7 @@ fn off_requests_zero_or_the_lowest_level_while_default_omits_thinking() {
         ("gemini-2.5-flash", json!({"thinkingBudget":0})),
         ("gemini-3-flash-preview", json!({"thinkingLevel":"MINIMAL"})),
         ("models/gemini-4-neon", json!({"thinkingLevel":"LOW"})),
+        ("gemini-3.8-flash", json!({"thinkingLevel":"LOW"})),
     ] {
         req.model.model.0 = model.into();
         req.effort = None;
@@ -65,6 +66,7 @@ fn effort_choices_match_native_levels_and_budgets() {
         ("gemini-4-carbon", "LOW", "HIGH"),
         ("models/gemini-4-neon", "LOW", "XHIGH"),
         ("gemini-4-hydrogen", "LOW", "XHIGH"),
+        ("models/gemini-3.8-flash", "LOW", "HIGH"),
         ("gemini-3.1-pro-preview", "LOW", "HIGH"),
         ("gemini-3-flash-preview", "MINIMAL", "HIGH"),
     ] {

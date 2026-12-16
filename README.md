@@ -122,8 +122,9 @@ in the editor. Sign in or switch models, then press `Enter` to send it.
 - **Thinking level:** `Shift+Tab` cycles levels without changing the default. In `/thinking`, `Enter` applies a level and `Ctrl+S` also saves it as that model's default.
 
 `--thinking` (`--effort`) accepts `off`, `minimal`, `low`, `medium`, `high`, or
-`xhigh`, subject to model support. `off` disables reasoning where the wire format
-allows it (for example, Gemini thinking budget `0`) and omits effort elsewhere.
+`xhigh`, subject to model support. `off` requests no reasoning where supported. On Gemini
+models with mandatory thinking levels, it requests the lowest supported level
+without asking for thought summaries. Leaving the level unset uses the route default.
 
 ### Selected models
 

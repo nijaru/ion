@@ -151,9 +151,6 @@ impl Route {
             return ion_wire::codec::anthropic::supported_efforts(&self.model);
         }
         if self.wire == WireFormat::Gemini {
-            if self.cloud_model() == Some(("google", "gemini-3.8-flash")) {
-                return &Effort::ALL[1..4];
-            }
             return ion_wire::codec::gemini::supported_efforts(&self.model);
         }
         if self.wire == WireFormat::ChatCompletions
@@ -412,6 +409,7 @@ fn gemini_pro_requires_thinking() {
 #[test]
 fn catalog_rates_and_efforts_are_route_specific() {
     for (model, rates, levels) in [
+        ("gemini-3.8-flash", (0.75, 3.75, 0.075), &Effort::ALL[1..4]),
         ("gemini-4-argon", (4.0, 20.0, 0.20), &Effort::ALL[1..4]),
         ("gemini-4-carbon", (4.0, 20.0, 0.20), &Effort::ALL[1..4]),
         ("gemini-4-hydrogen", (1.5, 7.5, 0.075), &Effort::ALL[1..]),

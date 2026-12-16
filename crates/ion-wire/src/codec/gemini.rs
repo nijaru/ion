@@ -17,7 +17,9 @@ pub(crate) fn model_id(model: &str) -> &str {
 pub fn supported_efforts(model: &str) -> &'static [Effort] {
     match model_id(model) {
         "gemini-4-hydrogen" | "gemini-4-neon" => &Effort::ALL[1..],
-        "gemini-4-argon" | "gemini-4-carbon" | "gemini-3.1-pro-preview" => &Effort::ALL[1..4],
+        "gemini-4-argon" | "gemini-4-carbon" | "gemini-3.8-flash" | "gemini-3.1-pro-preview" => {
+            &Effort::ALL[1..4]
+        }
         _ => &Effort::ALL[..4],
     }
 }
