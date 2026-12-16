@@ -10,7 +10,7 @@ use crate::{
     display::{clip, clip_left, content_width, margin, spans, width},
     list::{SettingValue, SettingsRow, paint_settings},
     view::{
-        ItemGroup, Row, last_group,
+        Row,
         style::{BORDER, BRAND, DIM, WARN},
     },
 };
@@ -73,15 +73,6 @@ impl TuiApp {
         let (w, h) = self.size;
         let w = content_width(w);
         let inline = self.mode == Mode::Inline;
-        let lead = self.live_rows.has_content() && {
-            let prev = if inline {
-                Some(self.prev_visible_group)
-            } else {
-                last_group(self.transcript.items(), self.thinking)
-            };
-            ItemGroup::Message.lead_blank(prev)
-        };
-        self.live_rows.set_lead(lead);
         if self.mode == Mode::Viewer {
             return DockLayout {
                 live: self.viewer_header_rows()..h,

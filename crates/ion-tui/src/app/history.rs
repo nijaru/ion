@@ -50,7 +50,6 @@ pub(super) struct Search {
     restore: Option<Hit>,
     scanned: Option<Committed>,
     live_dirty: bool,
-    live_lead: bool,
 }
 
 struct Full {
@@ -299,10 +298,7 @@ impl TuiApp {
         let next = &mut search.next;
         let scan = reset || *next < items.len();
         let live = self.live_rows.search_slices();
-        let lead = !live[0].is_empty();
-        let scan_live = search.live_dirty
-            || lead != search.live_lead
-            || (!search.live.is_empty() && !self.live_rows.has_content());
+        let scan_live = search.live_dirty;
         if !scan
             && !scan_live
             && search
@@ -360,7 +356,6 @@ impl TuiApp {
         if scan_live {
             search.live = live_hits(live, &query);
             search.live_dirty = false;
-            search.live_lead = lead;
         }
         if (search.jump || search.restore.is_some()) && search.preview_pending {
             return;

@@ -197,9 +197,13 @@ pub(crate) struct LiveRows {
 }
 
 impl LiveRows {
+    pub fn fits(&self, w: u16, thinking: bool) -> bool {
+        self.geometry == (w, thinking)
+    }
+
     pub fn update(&mut self, live: &LiveTail, w: u16, thinking: bool, append: bool) -> bool {
         let mut changed = false;
-        if !append || self.geometry != (w, thinking) {
+        if !append || !self.fits(w, thinking) {
             changed = self.has_content();
             *self = Self {
                 geometry: (w, thinking),
@@ -375,8 +379,12 @@ impl LiveRows {
             || !self.held.rows.is_empty()
     }
 
-    pub fn set_lead(&mut self, lead: bool) {
+    pub fn set_lead(&mut self, lead: bool) -> bool {
+        if self.has_lead() == lead {
+            return false;
+        }
         self.lead = lead.then(Row::default);
+        true
     }
 
     pub(super) fn has_lead(&self) -> bool {

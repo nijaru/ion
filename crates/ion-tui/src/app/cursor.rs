@@ -59,9 +59,11 @@ impl super::TuiApp {
         self.transcript.set_live(LiveTail::default());
         self.live_stamp = None;
         self.live_append = false;
-        self.live_geometry = None;
         self.live_dirty = false;
         self.live_rows = LiveRows::default();
+        if let Some(search) = &mut self.search {
+            search.live_changed();
+        }
         self.viewport.clear_live();
     }
 

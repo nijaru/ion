@@ -1,23 +1,37 @@
 use super::{Frame, Mode, Paint, TuiApp, dock::DockLayout, footer};
 use crate::{
     display::{content_width, margin, spans},
-    view::style::{BRAND, DIM, WARN},
+    view::{
+        ItemGroup, last_group,
+        style::{BRAND, DIM, WARN},
+    },
 };
 
 impl TuiApp {
     pub(super) fn update_live(&mut self, paint: Paint) {
         let w = content_width(self.size.0);
         let thinking = self.thinking;
-        if paint == Paint::Stream || self.live_dirty || self.live_geometry != Some((w, thinking)) {
-            let live = self.transcript.live();
-            if self.live_rows.update(live, w, thinking, self.live_append)
-                && let Some(search) = &mut self.search
-            {
-                search.live_changed();
-            }
+        let mut changed = false;
+        if paint == Paint::Stream || self.live_dirty || !self.live_rows.fits(w, thinking) {
+            changed = self
+                .live_rows
+                .update(self.transcript.live(), w, thinking, self.live_append);
             self.live_append = true;
-            self.live_geometry = Some((w, thinking));
             self.live_dirty = false;
+        }
+        // The separator occupies a row in both search hits and viewport anchors.
+        // The preceding group can change even without a new stream delta.
+        let lead = self.live_rows.has_content() && {
+            let prev = if self.mode == Mode::Inline {
+                Some(self.prev_visible_group)
+            } else {
+                last_group(self.transcript.items(), thinking)
+            };
+            ItemGroup::Message.lead_blank(prev)
+        };
+        changed |= self.live_rows.set_lead(lead);
+        if changed && let Some(search) = &mut self.search {
+            search.live_changed();
         }
     }
 

@@ -207,7 +207,11 @@ fn history_copy_uses_tool_preview_and_y_still_types_in_find() {
 
 fn highlighted(app: &mut TuiApp) -> String {
     let layout = app.dock_layout();
-    app.frame(&layout)
+    highlighted_text(&app.frame(&layout))
+}
+
+fn highlighted_text(frame: &crate::Frame) -> String {
+    frame
         .cells()
         .iter()
         .filter(|c| c.style.reverse)
@@ -339,6 +343,36 @@ fn narrow_search_header_keeps_query_before_count_and_hints() {
         assert!(header.starts_with(&format!("?{tail} 1/2")), "{header:?}");
         assert_eq!(header.trim_end().ends_with("Esc"), escape, "{header:?}");
     }
+}
+
+#[test]
+fn first_stream_frame_highlights_the_match_after_the_separator() {
+    let mut app = TuiApp::new(80, 8);
+    tool(&mut app, 1, "bash", "previous output".into());
+    keys(&mut app, b"\x0f\x1b[102;6uneedle");
+    let mut out = crate::ShadowDiff::new(Vec::new());
+    let now = Instant::now();
+    app.render(now, &mut out).unwrap();
+    app.notice(Notice::Live {
+        rev: Seq(1),
+        turn: Some(TurnId(1)),
+        tail: LiveTail {
+            text: "first line wraps when the window narrows\nneedle here".into(),
+            ..Default::default()
+        }
+        .into(),
+    })
+    .unwrap();
+    assert_eq!(
+        app.render(now, &mut out).unwrap(),
+        Some(crate::Paint::Stream)
+    );
+    assert_eq!(highlighted_text(out.shadow().unwrap()), "  needle here");
+
+    // Resize without another delta: the hit moves down as the first line wraps.
+    app.step(crate::TermEvent::Resize(24, 8), None).unwrap();
+    assert!(app.render(now, &mut out).unwrap().is_some());
+    assert_eq!(highlighted_text(out.shadow().unwrap()), "  needle here");
 }
 
 #[test]
