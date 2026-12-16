@@ -207,6 +207,13 @@ fn respects_retry_budget_and_stops_on_terminal_errors() {
             2,
             Some(0),
         ),
+        (
+            "429 Too Many Requests",
+            "Retry-After: 0\r\n",
+            r#"{"error":{"status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"60.000001s"}]}}"#,
+            0,
+            Some(60_001),
+        ),
         ("413 Payload Too Large", "", "body too large", 0, None),
     ] {
         let Some(sock) = listener() else { return };

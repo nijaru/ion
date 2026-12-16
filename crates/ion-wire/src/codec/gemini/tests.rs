@@ -21,6 +21,27 @@ fn only_changed_usage_is_progress() {
 }
 
 #[test]
+fn retry_info_rounds_up_and_ignores_unrelated_details() {
+    for (delay, expected) in [
+        ("12s", Some(12_000)),
+        ("1.001s", Some(1001)),
+        ("0.000000001s", Some(1)),
+        ("-1s", None),
+        ("5ms", None),
+    ] {
+        let ev = fixture::event(json!({"error":{
+            "status":"RESOURCE_EXHAUSTED","message":"busy",
+            "details":[
+                {"@type":"other","retryDelay":"99s"},
+                {"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":delay}
+            ]
+        }}));
+        let err = GeminiDecoder::default().feed(&ev).unwrap_err();
+        assert_eq!(err.retry_after_ms(), expected, "{delay}");
+    }
+}
+
+#[test]
 fn numeric_stream_errors_are_retryable() {
     for code in [429, 503] {
         let ev = fixture::event(json!({"error":{"code":code,"message":"busy"}}));

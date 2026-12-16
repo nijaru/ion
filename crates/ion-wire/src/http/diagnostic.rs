@@ -234,14 +234,11 @@ pub(super) async fn status(mut resp: Response, secrets: &Secrets, wait: Duration
         .or_else(|| err.as_str())
         .or_else(|| val["message"].as_str());
     let text = parsed.unwrap_or(&raw);
-    let retry = retry
-        .or_else(|| retry_delay(err))
-        .or_else(|| retry_delay(&val))
-        .or_else(|| {
-            (status.as_u16() == 429 || status.as_u16() == 529)
-                .then(|| crate::codec::failure::advice(text))
-                .flatten()
-        });
+    let retry = retry_delay(&val, retry_delay(err, retry)).or_else(|| {
+        (status.as_u16() == 429 || status.as_u16() == 529)
+            .then(|| crate::codec::failure::advice(text))
+            .flatten()
+    });
     let fields = [
         err["code"].as_str(),
         err["type"].as_str(),

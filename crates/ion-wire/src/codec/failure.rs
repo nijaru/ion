@@ -82,7 +82,7 @@ pub(super) fn provider_error(err: &Value) -> WireError {
         // Gemini uses RESOURCE_EXHAUSTED for both context overflow and throttling.
         Some(Kind::Exhausted) if overflow(err, &msg) => WireError::ContextOverflow(msg),
         Some(kind @ (Kind::Rate | Kind::Exhausted | Kind::Transient)) => {
-            let retry_after_ms = retry_delay(err)
+            let retry_after_ms = retry_delay(err, None)
                 .or_else(|| (kind != Kind::Transient).then(|| advice(&msg)).flatten());
             if kind != Kind::Transient || retry_after_ms.is_some() {
                 WireError::RateLimit {
@@ -104,7 +104,20 @@ fn overflow(err: &Value, msg: &str) -> bool {
     !fields.clone().any(throttled) && fields.any(context_overflow)
 }
 
-pub(crate) fn retry_delay(err: &Value) -> Option<u64> {
+// google.rpc.RetryInfo specifies a minimum wait. Keep the longer delay
+// when a proxy also supplies Retry-After, including across the retry cap.
+pub(crate) fn retry_delay(err: &Value, prior: Option<u64>) -> Option<u64> {
+    let minimum = err["details"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|v| v["@type"] == "type.googleapis.com/google.rpc.RetryInfo")
+        .filter_map(|v| duration_ms(v["retryDelay"].as_str()?))
+        .max();
+    prior.or_else(|| suggested_delay(err)).max(minimum)
+}
+
+fn suggested_delay(err: &Value) -> Option<u64> {
     let header = err["headers"].as_object().and_then(|headers| {
         let values = |name: &'static str| {
             headers
@@ -126,6 +139,33 @@ pub(crate) fn retry_delay(err: &Value) -> Option<u64> {
         .into_iter()
         .find_map(|(key, scale)| delay(&err[key], scale))
     })
+}
+
+// Protobuf durations use seconds with up to nine fractional digits. Round
+// sub-millisecond waits up without floating-point error at the cap.
+fn duration_ms(s: &str) -> Option<u64> {
+    let s = s.strip_suffix('s')?;
+    let (seconds, nanos) = match s.split_once('.') {
+        Some((seconds, fraction))
+            if (1..=9).contains(&fraction.len())
+                && fraction.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            (
+                seconds,
+                fraction.parse::<u64>().ok()? * 10u64.pow(9 - fraction.len() as u32),
+            )
+        }
+        Some(_) => return None,
+        None => (s, 0),
+    };
+    if !seconds.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    seconds
+        .parse::<u64>()
+        .ok()?
+        .checked_mul(1000)?
+        .checked_add(nanos.div_ceil(1_000_000))
 }
 
 fn header_delay(val: &Value) -> Option<u64> {
