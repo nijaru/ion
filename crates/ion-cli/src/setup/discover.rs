@@ -304,7 +304,8 @@ async fn probe(client: &Client, ep: Endpoint, url: Url, route: &Route) -> Option
 fn discovered(seed: &Route, model: String, context_window: Option<u64>) -> Route {
     Route {
         model,
-        context_window,
+        context_window: None,
+        reported_context_window: context_window,
         pricing: None,
         default_effort: None,
         ..seed.clone()
@@ -322,6 +323,7 @@ fn refresh_replaces_only_its_endpoint_and_rejects_retired_sources() {
         api_key_env: None,
         chat_token_field: None,
         context_window: None,
+        reported_context_window: None,
         pricing: None,
         default_effort: None,
     };

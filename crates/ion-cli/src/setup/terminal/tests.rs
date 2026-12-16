@@ -65,6 +65,7 @@ async fn model_changes_keep_the_idle_loadout_until_resource_reload() {
         api_key_env: None,
         chat_token_field: None,
         context_window: None,
+        reported_context_window: None,
         pricing: None,
         default_effort: None,
     };
@@ -607,6 +608,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         api_key_env: None,
         chat_token_field: None,
         context_window: Some(262_144),
+        reported_context_window: None,
         pricing: None,
         default_effort: None,
     };
@@ -618,6 +620,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         api_key_env: None,
         chat_token_field: None,
         context_window: Some(128_000),
+        reported_context_window: None,
         pricing: None,
         default_effort: Some(Effort::Low),
     };

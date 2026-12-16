@@ -26,7 +26,7 @@ impl Host<'_> {
             for ((provider, model), route) in cache.candidates(cfg) {
                 match route {
                     Some(route) => {
-                        if let Some(n) = route.context_window {
+                        if let Some(n) = route.reported_context_window {
                             facts.entry(route_key(route)).or_default().context = Some(n);
                         }
                         cached.push(route.clone());
@@ -46,9 +46,11 @@ impl Host<'_> {
             .map(|route| (route_key(route), route))
             .filter(|(id, _)| seen.insert(id.clone()))
             .map(|(id, route)| {
-                if let Some(n) = route.effective_context_window() {
-                    facts.entry(id.clone()).or_default().context = Some(n);
-                }
+                let info = facts.entry(id.clone()).or_default();
+                info.context = route
+                    .context_window
+                    .or(info.context)
+                    .or_else(|| route.effective_context_window());
                 PickerRow {
                     label: id.clone(),
                     id,

@@ -72,6 +72,9 @@ pub struct Route {
     pub chat_token_field: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
+    /// Last runtime limit on selection, not an explicit user override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_context_window: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pricing: Option<Pricing>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -276,6 +279,7 @@ impl Provider {
             api_key_env: None,
             chat_token_field: self.chat_token_field.map(str::to_owned),
             context_window: None,
+            reported_context_window: None,
             pricing: None,
             default_effort: None,
         }
@@ -299,7 +303,7 @@ impl Route {
     }
 
     fn endpoint(&self) -> Result<Endpoint, ConfigError> {
-        if self.context_window == Some(0) {
+        if self.context_window == Some(0) || self.reported_context_window == Some(0) {
             return Err(ConfigError::Route("context window must be positive".into()));
         }
         if let Some(p) = self.pricing

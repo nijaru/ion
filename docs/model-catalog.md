@@ -10,8 +10,10 @@ Ion caches model IDs and runtime context limits under `$ION_HOME/model-cache/`.
 The picker can show the last successful list after a restart, even if the
 endpoint is offline. An empty list clears previous results; a failed refresh
 doesn't. Delete this directory to clear the cache. Selecting a discovered
-model saves its route separately. Explicit context limits take precedence
-over reported runtime limits.
+model saves its route separately. The last reported limit (`reported_context_window`)
+is a fallback for offline use. Selecting the model again after a refresh updates
+that limit. An explicit `context_window` always wins. If an older Ion version
+saved a discovered limit as `context_window`, remove that field to resume updates.
 
 If one provider uses both protocols at the same base, the list alone can't tell
 Ion which protocol a new model supports. Bind that model explicitly with `ion use`.

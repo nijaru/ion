@@ -166,21 +166,25 @@ impl Route {
     }
 
     pub fn effective_context_window(&self) -> Option<u64> {
-        self.context_window.or_else(|| {
-            let (p, m) = self.cloud_model()?;
-            catalog_models(p)
-                .iter()
-                .find_map(|entry| (entry.id == m).then_some(entry.context_window))
-                .or_else(|| match p {
-                    "anthropic" if m.starts_with("claude-") => Some(200_000),
-                    "google" if family(m, "gemini-4") => None,
-                    "openai" if family(m, "gpt-6.3-astra") => None,
-                    "google" if m.starts_with("gemini-") => Some(1_048_576),
-                    "openai" if m.starts_with("gpt-5") || m.starts_with("gpt-6") => Some(400_000),
-                    "openai" if family(m, "o3") || family(m, "o4") => Some(200_000),
-                    _ => None,
-                })
-        })
+        self.context_window
+            .or(self.reported_context_window)
+            .or_else(|| {
+                let (p, m) = self.cloud_model()?;
+                catalog_models(p)
+                    .iter()
+                    .find_map(|entry| (entry.id == m).then_some(entry.context_window))
+                    .or_else(|| match p {
+                        "anthropic" if m.starts_with("claude-") => Some(200_000),
+                        "google" if family(m, "gemini-4") => None,
+                        "openai" if family(m, "gpt-6.3-astra") => None,
+                        "google" if m.starts_with("gemini-") => Some(1_048_576),
+                        "openai" if m.starts_with("gpt-5") || m.starts_with("gpt-6") => {
+                            Some(400_000)
+                        }
+                        "openai" if family(m, "o3") || family(m, "o4") => Some(200_000),
+                        _ => None,
+                    })
+            })
     }
 
     /// Built-in prices are estimates at standard (non-batch, short-context) rates.

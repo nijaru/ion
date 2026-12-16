@@ -146,6 +146,8 @@ pub fn config(json: bool) -> Result<()> {
                 Some(n),
                 if route.is_some_and(|r| r.context_window.is_some()) {
                     "route"
+                } else if route.is_some_and(|r| r.reported_context_window.is_some()) {
+                    "discovery"
                 } else {
                     "catalog"
                 },

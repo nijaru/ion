@@ -789,9 +789,27 @@ async fn check_failed_refresh(wire: WireFormat, status: &str, failure: Value) {
     tty.send("\r").await;
     tty.until("Model: local/cached").await;
     base.model = "cached".into();
-    base.context_window = Some(65_536);
+    base.reported_context_window = Some(65_536);
     assert_eq!(home.load().unwrap().route("local", "cached"), Some(&base));
     assert_ne!(active(&home).model, "cached");
+    tty.send("\x0c").await;
+    let mut conn = models_request(&sock).await;
+    let body = r#"{"data":[{"id":"cached","meta":{"n_ctx":131072}}]}"#;
+    conn.write_all(
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .as_bytes(),
+    )
+    .await
+    .unwrap();
+    tty.until_visible("131k context").await;
+    tty.send("\x13").await;
+    tty.until("Default model: local/cached").await;
+    assert_eq!(active(&home).context_window, None);
+    assert_eq!(active(&home).effective_context_window(), Some(131_072));
+    tty.send("\x1b[27u").await;
     tty.send("/quit\r").await;
     tty.done().await;
 }

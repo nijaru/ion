@@ -27,9 +27,11 @@ impl Host<'_> {
             .routes(cfg)
             .find(|r| r.provider == provider && r.model == model);
         if let Some(mut route) = configured.cloned() {
-            route.context_window = route
-                .context_window
-                .or(found.and_then(|r| r.context_window));
+            if route.context_window.is_none()
+                && let Some(window) = found.and_then(|r| r.reported_context_window)
+            {
+                route.reported_context_window = Some(window);
+            }
             return Some(route);
         }
         found

@@ -61,7 +61,7 @@ pub(super) fn save(home: &IonHome, snapshot: &Snapshot) -> io::Result<()> {
     let entries: Vec<_> = snapshot
         .rows
         .iter()
-        .map(|r| (&r.model, r.context_window))
+        .map(|r| (&r.model, r.reported_context_window))
         .collect();
     serde_json::to_writer(&mut tmp, &entries)?;
     tmp.persist(path)?;

@@ -415,6 +415,7 @@ fn route(model: &str, addr: impl std::fmt::Display) -> Route {
         api_key_env: None,
         chat_token_field: None,
         context_window: None,
+        reported_context_window: None,
         pricing: None,
         default_effort: None,
     }
@@ -687,7 +688,7 @@ async fn model_discovery_merges_in_place_and_persists_runtime_windows() {
                 .unwrap()
                 .route("local", model)
                 .unwrap()
-                .context_window,
+                .effective_context_window(),
             window
         );
         assert_eq!(active(&home).model, "qwen-base");

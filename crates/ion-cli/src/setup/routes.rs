@@ -43,6 +43,7 @@ pub fn set_route(home: &IonHome, args: RouteArgs, context_window: Option<u64>) -
                     api_key_env: None,
                     chat_token_field: None,
                     context_window: None,
+                    reported_context_window: None,
                     pricing: None,
                     default_effort: None,
                 },
@@ -52,6 +53,7 @@ pub fn set_route(home: &IonHome, args: RouteArgs, context_window: Option<u64>) -
             let wire = wire.into();
             if route.wire != wire {
                 route.chat_token_field = None;
+                route.reported_context_window = None;
             }
             route.wire = wire;
         }
@@ -59,6 +61,7 @@ pub fn set_route(home: &IonHome, args: RouteArgs, context_window: Option<u64>) -
             && route.endpoint != url
         {
             route.endpoint = url;
+            route.reported_context_window = None;
             route.api_key_env = None;
         }
         if args.api_key_env.is_some() {

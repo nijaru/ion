@@ -77,6 +77,7 @@ async fn run<R: AsyncBufRead + Unpin, W: Write>(
         api_key_env: None,
         chat_token_field: None,
         context_window: None,
+        reported_context_window: None,
         pricing: None,
         default_effort: None,
     };
