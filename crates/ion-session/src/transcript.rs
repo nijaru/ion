@@ -104,7 +104,7 @@ pub(crate) fn call_paths<'a>(tool: &str, args: &'a Value) -> impl Iterator<Item 
 
 pub fn tool_target(tool: &str, args: &Value, cwd: Option<&std::path::Path>) -> Option<String> {
     let keys: &[&str] = match tool {
-        "bash" => &["command"],
+        "bash" => &["command", "command_id"],
         "read" | "edit" | "write" => &["path"],
         "subagent" => &["prompt", "child_id"],
         _ => &["path", "file_path", "command", "query", "url", "name"],

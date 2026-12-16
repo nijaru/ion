@@ -150,7 +150,7 @@ impl Preview {
         let label = &label[..label.floor_char_boundary(cap)];
         let room = cap - label.len();
         let mut out = label.to_owned();
-        if spill.is_none() && complete {
+        if spill.is_none() && complete && !self.truncated(room) {
             for row in &self.last.rows {
                 out.push_str(&row.text);
             }

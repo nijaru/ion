@@ -29,6 +29,19 @@ impl TuiApp {
                         target.as_deref()
                     };
                     let verdict = match status {
+                        // This is a historical receipt, not a live process list.
+                        ToolStatus::Ok
+                            if artifact.is_none()
+                                && preview.starts_with("Running: command_id=") =>
+                        {
+                            "yielded"
+                        }
+                        ToolStatus::Ok
+                            if artifact.is_none()
+                                && preview.starts_with("Stopping: command_id=") =>
+                        {
+                            "stop requested"
+                        }
                         ToolStatus::Ok => "ok",
                         ToolStatus::Error => "failed",
                         ToolStatus::Skipped => "skipped",

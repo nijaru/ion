@@ -68,11 +68,9 @@ pub(super) fn recent(records: &[Record], previous: Option<&Record>) -> Vec<Execu
         else {
             return None;
         };
-        let key = match tool.as_str() {
-            "bash" => "command",
-            "edit" | "write" => "path",
-            _ => return None,
-        };
+        if !matches!(tool.as_str(), "bash" | "edit" | "write") {
+            return None;
+        }
         let i = records.binary_search_by_key(&occ.seq, |r| r.seq).ok()?;
         let args = match &records[i].entry {
             Entry::OperatorStarted { call, .. } if call.include_in_context => &call.args,
@@ -81,7 +79,13 @@ pub(super) fn recent(records: &[Record], previous: Option<&Record>) -> Vec<Execu
             }
             _ => return None,
         };
-        let target = args.get(key)?.as_str()?;
+        let target = if tool == "bash" {
+            args.get("command")
+                .and_then(|v| v.as_str())
+                .or_else(|| args.get("command_id")?.as_str())?
+        } else {
+            args.get("path")?.as_str()?
+        };
         Some(ExecutionNote {
             seq: rec.seq,
             tool: tool.clone(),

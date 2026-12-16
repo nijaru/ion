@@ -15,6 +15,8 @@ mod step;
 mod store;
 pub(crate) use store::{Disk, Port};
 pub(crate) mod command;
+mod commands;
+pub use commands::CommandIo;
 mod execution;
 mod model;
 use crate::{Admission, CloseMode, CloseReport, InterruptReport, ReceiptStatus, TurnSummary};
@@ -48,6 +50,7 @@ struct Activation {
 
 pub(crate) struct SessionActor {
     store: Store,
+    commands: commands::Commands,
     profile: Arc<RuntimeProfile>,
     catalog: CatalogHandle,
     path: Option<PathBuf>,
@@ -120,6 +123,7 @@ impl SessionActor {
         };
         let follow_ups = Arc::default();
         let actor = Self {
+            commands: Default::default(),
             follow_ups: Arc::clone(&follow_ups),
             catalog: catalog.clone(),
             path: history.as_ref().map(|h| h.path().to_owned()),
@@ -192,9 +196,11 @@ impl SessionActor {
             if let Some(tx) = self.interrupt {
                 tx.send_replace(Some(Err(err.clone())));
             }
+            self.commands.close(&mut self.report.cleanup_errors).await;
             let _ = self.store.close().await;
             return Err(err);
         }
+        self.commands.close(&mut self.report.cleanup_errors).await;
         if let Err(err) = self.store.close().await {
             self.terminal.send_replace(Some(err.clone()));
             return Err(err);

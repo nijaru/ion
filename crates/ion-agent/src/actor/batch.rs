@@ -256,6 +256,7 @@ impl SessionActor {
         let port = self.store.port();
         let tracker = EffectTracker::new(port.clone(), ctx.cancel.clone());
         ctx.scope = Some(super::Scope {
+            commands: self.commands.clone(),
             context,
             port,
             profile: self.profile.clone(),

@@ -112,6 +112,7 @@ tokio::task_local! {
 
 #[derive(Clone)]
 pub(crate) struct Scope {
+    pub(super) commands: super::commands::Commands,
     pub(super) tracker: EffectTracker,
     pub(super) port: Port,
     pub(super) profile: Arc<RuntimeProfile>,

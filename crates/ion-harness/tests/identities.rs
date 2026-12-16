@@ -14,7 +14,7 @@ fn builtins_have_stable_identities_and_scope_custom_settings() {
         (&FindTool::default(), "find:v3"),
         (&GrepTool::default(), "grep:v3"),
         (&LsTool::default(), "ls:v2"),
-        (&BashTool::default(), "bash:v1"),
+        (&BashTool::default(), "bash:v2"),
         (&SubagentTool::default(), "subagent:v3"),
     ];
     for (tool, id) in tools {

@@ -9,7 +9,7 @@ use std::{
 
 use nix::unistd::Pid;
 use tokio::{
-    io::AsyncReadExt,
+    io::{AsyncReadExt, AsyncWriteExt},
     process::Child,
     time::{Instant, sleep_until},
 };
@@ -29,6 +29,7 @@ pub(super) async fn run(
     timeout: Option<Duration>,
     ctx: ToolContext,
     env: &ChildEnv,
+    wait: Option<Duration>,
 ) -> Result<ToolOutput, ToolError> {
     if ctx.cancel.is_cancelled() {
         return Err(ToolError::Cancelled);
@@ -51,7 +52,7 @@ pub(super) async fn run(
         }
     }
     let cap = ctx.byte_budget.min(CAP);
-    let mut capture = Capture::new(cap).await?;
+    let capture = Capture::new(cap).await?;
     if ctx.cancel.is_cancelled() {
         return Err(ToolError::Cancelled);
     }
@@ -62,7 +63,30 @@ pub(super) async fn run(
                 .ok_or_else(|| ToolError::InvalidArgs("timeout is too large".into()))
         })
         .transpose()?;
-    let mut child = spawn(&command, &cwd, env, &ctx.policy)?;
+    if let Some(wait) = wait {
+        let env = env.clone();
+        let policy = ctx.policy.clone();
+        return ctx
+            .start_command(wait, move |io| async move {
+                let mut worker = ToolContext::new(cwd.clone(), io.stop.clone(), cap);
+                worker.policy = policy;
+                let child = spawn(&command, &cwd, &env, &worker.policy, true)?;
+                drive(child, capture, timeout, deadline, worker, Some(io)).await
+            })
+            .await;
+    }
+    let child = spawn(&command, &cwd, env, &ctx.policy, false)?;
+    drive(child, capture, timeout, deadline, ctx, None).await
+}
+
+async fn drive(
+    mut child: Child,
+    mut capture: Capture,
+    timeout: Option<Duration>,
+    deadline: Option<Instant>,
+    ctx: ToolContext,
+    control: Option<ion_agent::CommandIo>,
+) -> Result<ToolOutput, ToolError> {
     let pid = child
         .id()
         .and_then(|id| i32::try_from(id).ok())
@@ -70,6 +94,35 @@ pub(super) async fn run(
     let pid = Pid::from_raw(pid);
     let mut watch = Watch::new(pid);
     let mut group = Group(Some(pid));
+    let (input, preview) = control.map(ion_agent::CommandIo::started).unzip();
+    let mut stdin = child.stdin.take();
+    // Poll input alongside the pipes. A full stdin must never prevent us
+    // draining stdout, handling cancellation or enforcing the deadline.
+    let mut pump = std::pin::pin!(async move {
+        let Some(mut input) = input else { return };
+        while let Some((text, ack)) = input.recv().await {
+            let result = match stdin.as_mut() {
+                None => Err("stdin is closed".into()),
+                Some(_) if text.is_empty() => {
+                    stdin.take();
+                    Ok(())
+                }
+                Some(pipe) => {
+                    let mut buf = text.as_bytes();
+                    let deadline = Duration::from_secs(2);
+                    let result = tokio::time::timeout(deadline, pipe.write_all_buf(&mut buf)).await;
+                    let written = text.len() - buf.len();
+                    match result {
+                        Ok(Ok(())) => Ok(()),
+                        Ok(Err(e)) => Err(format!("{e} after {written} bytes")),
+                        Err(_) => Err(format!("Input timed out after {written} bytes")),
+                    }
+                }
+            };
+            let _ = ack.send(result);
+        }
+    });
+    let mut pumping = preview.is_some();
     let mut stdout = child
         .stdout
         .take()
@@ -147,6 +200,7 @@ pub(super) async fn run(
                     }
                 }
             }
+            () = &mut pump, if pumping && reaped.is_none() => pumping = false,
             read = async {
                 let read = async {
                     tokio::select! {
@@ -170,6 +224,8 @@ pub(super) async fn run(
                         if let Err(err) = capture.push(&buf[..n], is_stderr).await {
                             cleanup.push(format!("could not save shell output: {err}"));
                             let _ = group.kill();
+                        } else if let Some(report) = &preview {
+                            report(capture.live());
                         } else if ctx.observes_output() {
                             ctx.report_output(&capture.live());
                         }
@@ -189,11 +245,21 @@ pub(super) async fn run(
     let status = settled(reaped, cleanup)?;
     let (is_error, label) = match &reason {
         Some(reason) => (true, format!("{reason}\n")),
+        None if status.success() && preview.is_some() => {
+            (false, "Command exited successfully.\n".into())
+        }
         None if status.success() => (false, String::new()),
         None => (true, format!("Command failed ({status}).\n")),
     };
     let (model_view, capture, truncated) = capture
-        .finish(drained && reason.is_none(), is_error, &label)
+        // A managed command may finish without anyone collecting it. Keep
+        // the capture for the journal, not a permanent unclaimed temp path.
+        .finish(
+            drained && reason.is_none(),
+            is_error,
+            &label,
+            preview.is_none(),
+        )
         .await?;
     Ok(ToolOutput {
         model_view,
@@ -254,7 +320,13 @@ async fn at(t: Option<Instant>) {
     }
 }
 
-fn spawn(command: &str, cwd: &Path, env: &ChildEnv, policy: &Policy) -> Result<Child, ToolError> {
+fn spawn(
+    command: &str,
+    cwd: &Path,
+    env: &ChildEnv,
+    policy: &Policy,
+    interactive: bool,
+) -> Result<Child, ToolError> {
     let mut shells = ["bash", "/bin/sh"].into_iter();
     let mut shell = "/bin/bash";
     loop {
@@ -265,7 +337,11 @@ fn spawn(command: &str, cwd: &Path, env: &ChildEnv, policy: &Policy) -> Result<C
         cmd.arg("-c")
             .arg(command)
             .current_dir(cwd)
-            .stdin(Stdio::null());
+            .stdin(if interactive {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            });
         env.apply(cmd.as_std_mut());
         match cmd.spawn() {
             Err(err)

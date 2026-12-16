@@ -38,7 +38,11 @@ impl BashTool {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Args {
-    command: String,
+    command: Option<String>,
+    command_id: Option<String>,
+    yield_ms: Option<u64>,
+    stdin: Option<String>,
+    stop: Option<bool>,
     timeout_secs: Option<f64>,
 }
 
@@ -50,7 +54,7 @@ impl Tool for BashTool {
     }
 
     fn execution_identity(&self) -> String {
-        let mut id = crate::root_identity("ion-coding:bash:v1", &self.root);
+        let mut id = crate::root_identity("ion-coding:bash:v2", &self.root);
         if let Some(hash) = self.env.fingerprint() {
             id.push_str(":env:");
             id.push_str(&hash);
@@ -61,12 +65,16 @@ impl Tool for BashTool {
     fn spec(&self) -> ToolSpec {
         spec(
             "bash",
-            "Run a shell command and capture its stdout, stderr, and exit status. Host permissions follow the session execution policy; any sandbox is enforced at launch.",
+            "Run command to completion, or set yield_ms (0–60000) to return a session command_id if still running. Pass command_id instead of command to poll (yield_ms: 0), wait (default 1000ms), send stdin (include newline; empty closes input), or request stop:true. Running/Stopping are not exit verdicts. Collect the final result. At most eight outstanding; session close stops them.",
             json!({
-                "command": {"type": "string"},
+                "command": {"type": ["string","null"]},
+                "command_id": {"type": ["string","null"]},
+                "yield_ms": {"type": ["integer","null"], "minimum":0,"maximum":60000},
+                "stdin": {"type": ["string","null"], "maxLength":65536},
+                "stop": {"type": ["boolean","null"]},
                 "timeout_secs": {"type": ["number", "null"], "exclusiveMinimum": 0}
             }),
-            &["command"],
+            &[],
         )
     }
 
@@ -77,6 +85,33 @@ impl Tool for BashTool {
     fn execute(&self, val: Value, ctx: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move {
             let a: Args = args(val)?;
+            if a.yield_ms.is_some_and(|ms| ms > 60000)
+                || a.stdin.as_ref().is_some_and(|s| s.len() > 65536)
+            {
+                return Err(ToolError::InvalidArgs(
+                    "yield_ms exceeds 60000 or stdin exceeds 65536 bytes".into(),
+                ));
+            }
+            let wait = a.yield_ms.map(Duration::from_millis);
+            if let Some(id) = a.command_id {
+                let stop = a.stop.unwrap_or(false);
+                if a.command.is_some() || a.timeout_secs.is_some() || (stop && a.stdin.is_some()) {
+                    return Err(ToolError::InvalidArgs(
+                        "command_id accepts only yield_ms and either stdin or stop".into(),
+                    ));
+                }
+                return ctx
+                    .interact_command(&id, a.stdin, stop, wait.unwrap_or(Duration::from_secs(1)))
+                    .await;
+            }
+            let command = a
+                .command
+                .filter(|_| a.stdin.is_none() && !a.stop.unwrap_or(false))
+                .ok_or_else(|| {
+                    ToolError::InvalidArgs(
+                        "supply command to launch or command_id to interact".into(),
+                    )
+                })?;
             let timeout = a
                 .timeout_secs
                 .map(|n| {
@@ -91,7 +126,7 @@ impl Tool for BashTool {
                 })
                 .transpose()?;
             let cwd = path(&self.root, &ctx, std::path::Path::new(""));
-            run(a.command, cwd, timeout, ctx, &self.env).await
+            run(command, cwd, timeout, ctx, &self.env, wait).await
         })
     }
 }
@@ -106,6 +141,7 @@ async fn run(
     _: Option<Duration>,
     _: ToolContext,
     _: &crate::ChildEnv,
+    _: Option<Duration>,
 ) -> Result<ToolOutput, ToolError> {
     Err(ToolError::Failed(
         "bash requires Unix process groups".into(),

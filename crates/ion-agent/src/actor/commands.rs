@@ -1,0 +1,231 @@
+//! Live shell commands belong to one open session, never to a shared tool
+//! catalog or a journal PID. Only the process driver can report settlement.
+use crate::{Policy, ToolContext, ToolError, ToolOutput};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::{
+    sync::{mpsc, oneshot},
+    task::JoinHandle,
+};
+use tokio_util::sync::CancellationToken;
+
+type Outcome = Result<ToolOutput, ToolError>;
+type Input = (String, oneshot::Sender<Result<(), String>>);
+
+#[derive(Clone, Default)]
+pub(super) struct Commands(Arc<Mutex<Table>>);
+
+#[derive(Default)]
+struct Table {
+    closed: bool,
+    entries: HashMap<String, Arc<Command>>,
+}
+
+enum Action {
+    Launch(oneshot::Receiver<()>),
+    Wait,
+    Input(String),
+    Stop,
+}
+
+struct Command {
+    policy: Policy,
+    stop: CancellationToken,
+    tail: Arc<Mutex<String>>,
+    input: mpsc::Sender<Input>,
+    task: tokio::sync::Mutex<Option<JoinHandle<Outcome>>>,
+}
+
+impl Drop for Command {
+    fn drop(&mut self) {
+        self.stop.cancel();
+    }
+}
+
+/// Process-side endpoints. Draining output must continue while input blocks.
+pub struct CommandIo {
+    pub stop: CancellationToken,
+    tail: Arc<Mutex<String>>,
+    input: mpsc::Receiver<Input>,
+    ready: oneshot::Sender<()>,
+}
+
+impl CommandIo {
+    /// Signal only after launch succeeded and the process group is owned.
+    pub fn started(self) -> (mpsc::Receiver<Input>, impl Fn(String)) {
+        let _ = self.ready.send(());
+        (self.input, move |text| {
+            *self.tail.lock().unwrap_or_else(|e| e.into_inner()) = text
+        })
+    }
+}
+
+impl Commands {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Table> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(super) async fn close(&self, errors: &mut Vec<String>) {
+        let commands = {
+            let mut table = self.lock();
+            table.closed = true;
+            std::mem::take(&mut table.entries)
+        };
+        for cmd in commands.values() {
+            cmd.stop.cancel();
+        }
+        for cmd in commands.into_values() {
+            let Some(task) = cmd.task.lock().await.take() else {
+                continue;
+            };
+            match task.await {
+                Err(e) => errors.push(e.to_string()),
+                Ok(Err(ToolError::Cleanup(e))) => errors.push(e),
+                _ => {}
+            }
+        }
+    }
+}
+
+impl ToolContext {
+    fn commands(&self) -> Result<&Commands, ToolError> {
+        self.scope
+            .as_ref()
+            .map(|s| &s.commands)
+            .ok_or_else(|| ToolError::Denied("managed commands require an open session".into()))
+    }
+
+    pub async fn start_command<F, Fut>(&self, wait: Duration, run: F) -> Outcome
+    where
+        F: FnOnce(CommandIo) -> Fut + Send + 'static,
+        Fut: Future<Output = Outcome> + Send + 'static,
+    {
+        let commands = self.commands()?;
+        let id = uuid::Uuid::now_v7().to_string();
+        let (ready, started) = oneshot::channel();
+        let cmd = {
+            let mut table = commands.lock();
+            if table.closed {
+                return Err(ToolError::Cancelled);
+            }
+            if table.entries.len() >= 8 {
+                return Err(ToolError::Failed(
+                    "Eight commands outstanding; collect or stop one first".into(),
+                ));
+            }
+            if self.cancel.is_cancelled() {
+                return Err(ToolError::Cancelled);
+            }
+            let (input, rx) = mpsc::channel(1);
+            let stop = CancellationToken::new();
+            let tail = Arc::default();
+            let io = CommandIo {
+                stop: stop.clone(),
+                tail: Arc::clone(&tail),
+                input: rx,
+                ready,
+            };
+            let task = tokio::spawn(async move { run(io).await });
+            let cmd = Arc::new(Command {
+                policy: self.policy.clone(),
+                stop,
+                tail,
+                input,
+                task: tokio::sync::Mutex::new(Some(task)),
+            });
+            table.entries.insert(id.clone(), cmd.clone());
+            cmd
+        };
+        self.collect(&id, cmd, wait, Action::Launch(started)).await
+    }
+
+    pub async fn interact_command(
+        &self,
+        id: &str,
+        input: Option<String>,
+        stop: bool,
+        wait: Duration,
+    ) -> Outcome {
+        let cmd = self
+            .commands()?
+            .lock()
+            .entries
+            .get(id)
+            .cloned()
+            .ok_or_else(|| ToolError::Failed("No such command in this open session".into()))?;
+        if cmd.policy != self.policy {
+            return Err(ToolError::Denied("command policy changed".into()));
+        }
+        if self.cancel.is_cancelled() {
+            return Err(ToolError::Cancelled);
+        }
+        let action = match (stop, input) {
+            (true, None) => Action::Stop,
+            (false, Some(text)) => Action::Input(text),
+            (false, None) => Action::Wait,
+            (true, Some(_)) => {
+                return Err(ToolError::InvalidArgs(
+                    "cannot stop and send input together".into(),
+                ));
+            }
+        };
+        self.collect(id, cmd, wait, action).await
+    }
+
+    async fn collect(
+        &self,
+        id: &str,
+        cmd: Arc<Command>,
+        wait: Duration,
+        action: Action,
+    ) -> Outcome {
+        let mut slot = cmd
+            .task
+            .try_lock()
+            .map_err(|_| ToolError::Failed("Command already being collected".into()))?;
+        let task = slot
+            .as_mut()
+            .ok_or_else(|| ToolError::Failed("Command already collected".into()))?;
+        // Claim the sole collector before touching stdin. Cancellation of a
+        // poll releases the slot, not the command. An interrupted launch has
+        // not returned an ID yet, so it must stop and join instead.
+        let launching = matches!(action, Action::Launch(_));
+        let mut can_yield = true;
+        match action {
+            Action::Launch(started) => can_yield = started.await.is_ok(),
+            Action::Wait => {}
+            Action::Stop => cmd.stop.cancel(),
+            Action::Input(text) => {
+                let (tx, rx) = oneshot::channel();
+                cmd.input
+                    .try_send((text, tx))
+                    .map_err(|_| ToolError::Failed("Command input busy or closed".into()))?;
+                tokio::select! {
+                    result = rx => result.map_err(|_| ToolError::Unknown("command exited during input".into()))?.map_err(ToolError::Failed)?,
+                    () = self.cancel.cancelled() => return Err(ToolError::Unknown("command input delivery interrupted".into())),
+                }
+            }
+        }
+        let result = tokio::select! {
+            biased;
+            result = &mut *task => result,
+            () = self.cancel.cancelled() => {
+                if !launching { return Err(ToolError::Cancelled); }
+                cmd.stop.cancel();
+                (&mut *task).await
+            }
+            () = tokio::time::sleep(wait), if can_yield => {
+                let state = if cmd.stop.is_cancelled() { "Stopping" } else { "Running" };
+                let tail = cmd.tail.lock().unwrap_or_else(|e| e.into_inner());
+                let model_view = format!("{state}: command_id={id}\nLatest output:\n{tail}");
+                return Ok(ToolOutput { model_view, ..Default::default() });
+            }
+        };
+        slot.take();
+        self.commands()?.lock().entries.remove(id);
+        result.map_err(|e| ToolError::Cleanup(e.to_string()))?
+    }
+}

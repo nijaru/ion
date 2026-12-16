@@ -28,6 +28,69 @@ async fn bash_batch(conn: &mut tokio::net::TcpStream, commands: &[&str]) {
 }
 
 #[tokio::test]
+async fn model_can_yield_and_finish_a_command_on_the_next_turn() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    save(&cli, vec![route("local", sock.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd(["--session", "managed.db"]));
+    tty.ready().await;
+    let bash = |args: Value| {
+        [
+            json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"shell","function":{"name":"bash","arguments":args.to_string()}}]}}]}),
+            json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
+        ]
+    };
+    tty.send("start a reader\r").await;
+    let (mut conn, _) = request(&sock).await;
+    respond(
+        &mut conn,
+        &bash(json!({"command":"read x; echo reply-$x","yield_ms":0,"timeout_secs":20})),
+    )
+    .await;
+    let (mut conn, req) = request(&sock).await;
+    let last = |req: &Value| {
+        req["messages"].as_array().unwrap().last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let view = last(&req);
+    let id = view
+        .lines()
+        .next()
+        .unwrap()
+        .strip_prefix("Running: command_id=")
+        .unwrap();
+    say(&mut conn, "Reader ready").await;
+    tty.until_idle("Reader ready").await;
+    tty.send("send the value\r").await;
+    let (mut conn, _) = request(&sock).await;
+    respond(
+        &mut conn,
+        &bash(json!({"command_id":id,"stdin":"mars\n","yield_ms":3000})),
+    )
+    .await;
+    let (mut conn, req) = request(&sock).await;
+    let result = last(&req);
+    assert!(
+        result.contains("exited successfully") && result.contains("reply-mars"),
+        "{result}"
+    );
+    say(&mut conn, "Reader finished").await;
+    tty.until_idle("Reader finished").await;
+    tty.send("\x1be").await;
+    tty.until_frame("command receipts", |frame| {
+        frame.contains("yielded")
+            && frame.contains("read x")
+            && frame.contains("ok")
+            && frame.contains(&id[..8])
+    })
+    .await;
+    tty.send("\x1b[27u/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn prompt_search_recalls_for_editing_then_returns_to_the_draft() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();

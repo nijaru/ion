@@ -10,6 +10,7 @@ pub mod policy;
 mod profile;
 mod session;
 mod tool;
+pub use actor::CommandIo;
 
 pub use actor::{Agent, Feed, Input, Outcome};
 pub use clock::SystemClock;

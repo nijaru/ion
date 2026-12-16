@@ -3,6 +3,9 @@
 #[cfg(unix)]
 #[path = "coding/bash.rs"]
 mod bash;
+#[cfg(unix)]
+#[path = "coding/managed.rs"]
+mod managed;
 
 use std::path::Path;
 #[cfg(unix)]

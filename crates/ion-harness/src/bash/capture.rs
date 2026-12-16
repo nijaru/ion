@@ -55,6 +55,7 @@ impl Capture {
         complete: bool,
         is_error: bool,
         label: &str,
+        allow_spill: bool,
     ) -> Result<(String, ToolCapture, bool), ToolError> {
         self.file.flush().await?;
         self.preview.end();
@@ -66,7 +67,7 @@ impl Capture {
             self.cap,
             label,
             is_error,
-            spill.then_some(path.as_ref()),
+            (spill && allow_spill).then_some(path.as_ref()),
             complete,
         );
         if kept {
