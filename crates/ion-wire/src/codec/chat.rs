@@ -172,6 +172,7 @@ pub struct ChatDecoder {
     calls: BTreeMap<u64, Call>,
     usage: Option<Usage>,
     id: Option<String>,
+    response_model: Option<String>,
     finish_reason: Option<String>,
     malformed: bool,
     terminal: Terminal,
@@ -230,8 +231,25 @@ impl ChatDecoder {
             return Ok(Frame::Progress(vec![StreamEvent::Done(resp)]));
         }
         let val = packet(ev)?;
-        if self.id.is_none() {
-            self.id = val["id"].as_str().map(str::to_owned);
+        // An alias may resolve to a different model, but fragments of a
+        // single call must all come from the same response and model.
+        for (key, slot) in [("id", &mut self.id), ("model", &mut self.response_model)] {
+            if val[key].is_null() || val[key] == "" {
+                continue;
+            }
+            let value = field(&val, key)?;
+            match slot {
+                Some(prior) if prior != value => {
+                    return Err(protocol(format!(
+                        "Chat Completions {key} changed during stream"
+                    )));
+                }
+                Some(_) => {}
+                None => {
+                    self.budget.metadata(value.len())?;
+                    *slot = Some(value.into());
+                }
+            }
         }
         let choices = array(&val["choices"])
             .iter()
@@ -330,8 +348,8 @@ impl ChatDecoder {
                 }
             }
             if let Some(s) = reason {
-                if s == "error" {
-                    return Err(truncated("Chat Completions finish_reason: error"));
+                if matches!(s, "error" | "network_error") {
+                    return Err(truncated(&format!("Chat Completions finish_reason: {s}")));
                 }
                 self.finish_reason = Some(s.into());
             }

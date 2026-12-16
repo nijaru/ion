@@ -39,12 +39,45 @@ fn end() -> SseEvent {
 }
 
 #[test]
+fn tool_fragments_cannot_cross_response_or_model_boundaries() {
+    for (id, model, valid) in [
+        ("other", "resolved", false),
+        ("first", "other", false),
+        ("first", "resolved", true),
+    ] {
+        let mut dec = ChatDecoder::for_model(ProviderId("local".into()), "alias");
+        dec.feed(&fixture::event(
+            json!({"id":"first","model":"resolved","choices":[{"delta":{
+                "tool_calls":[{"index":0,"id":"a","function":{"name":"run","arguments":"{"}}]
+            }}]}),
+        ))
+        .unwrap();
+        let next = dec.feed(&fixture::event(
+            json!({"id":id,"model":model,"choices":[{"delta":{
+                "tool_calls":[{"index":0,"function":{"arguments":"}"}}]
+            }}]}),
+        ));
+        if valid {
+            next.unwrap();
+            dec.feed(&stop("tool_calls")).unwrap();
+            assert_eq!(dec.finish().unwrap().stop, StopReason::ToolUse);
+        } else {
+            let err = next.unwrap_err();
+            assert!(matches!(err, WireError::Protocol(_)));
+            assert_eq!(dec.finish().unwrap_err(), err);
+        }
+    }
+}
+
+#[test]
 fn error_finish_discards_partial_output_and_stays_retryable() {
-    let mut dec = ChatDecoder::new();
-    dec.feed(&chunk(json!({"content":"partial"}))).unwrap();
-    let err = dec.feed(&stop("error")).unwrap_err();
-    assert!(err.is_retryable());
-    assert_eq!(dec.finish().unwrap_err(), err);
+    for reason in ["error", "network_error"] {
+        let mut dec = ChatDecoder::new();
+        dec.feed(&chunk(json!({"content":"partial"}))).unwrap();
+        let err = dec.feed(&stop(reason)).unwrap_err();
+        assert!(err.is_retryable());
+        assert_eq!(dec.finish().unwrap_err(), err);
+    }
 
     let mut dec = ChatDecoder::new();
     dec.feed(&stop("content_filter")).unwrap();
