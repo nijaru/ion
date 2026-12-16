@@ -437,6 +437,26 @@ fn a_large_rejected_prompt_is_recallable_without_displacing_the_draft() {
 }
 
 #[test]
+fn refused_start_returns_the_entire_dependency_chain_to_the_user() {
+    for err in [
+        RuntimeError::PassiveTurn(TurnId(7)),
+        RuntimeError::Machine(MachineError::TurnActive(TurnId(7))),
+    ] {
+        let mut app = TuiApp::new(80, 24);
+        app.queue_prompt("generate".into(), false);
+        let start = app.next_action().unwrap();
+        app.queue_prompt("publish".into(), true);
+        app.queue_prompt("use staging".into(), false);
+        app.composer.insert("draft");
+        completed(&mut app, start, Err(err)).unwrap();
+        assert_eq!(app.queued(), 0);
+        assert_eq!(app.composer.text(), "use staging\n\npublish\n\ndraft");
+        app.settle(TurnId(7));
+        assert_eq!(app.next_action(), None);
+    }
+}
+
+#[test]
 fn refused_admission_does_not_send_dependent_followups() {
     for first in ["!generate report", "generate report"] {
         let mut app = TuiApp::new(80, 24);
@@ -513,7 +533,7 @@ fn stopped_or_failed_manual_compaction_never_releases_dependent_prompts() {
         assert!(!app.busy());
 
         // A stop request belongs only to the compaction it targeted.
-        app.manual_compact = Admission::InFlight;
+        app.manual_compact = ManualCompact::InFlight;
         app.queue_prompt("later".into(), false);
         finish_compaction(&mut app, Ok(CompactOutcome::Compacted));
         assert_eq!(

@@ -15,7 +15,7 @@ use super::{
     actions::{compact_status, host_action, save_prefs},
     artifacts, auth, editor, replay,
 };
-use crate::app::{session::Snapshot, skill, turns::Admission};
+use crate::app::{session::Snapshot, skill, turns::ManualCompact};
 use crate::{Action, SessionSwitch, ShadowDiff, TuiApp, TuiError, TuiHost};
 
 mod commands;
@@ -120,7 +120,7 @@ pub(super) async fn drive<W: Write>(
         {
             cancel.cancel();
         }
-        if app.cancel_compact
+        if app.manual_compact == ManualCompact::Cancelling
             && let Some(job) = &compact
         {
             job.cancel();
@@ -158,8 +158,7 @@ pub(super) async fn drive<W: Write>(
         // Physical settlement can precede a continuation, summary, or stop hook.
         // Keep control and steering responsive while the actor joins the task.
         if command.is_none()
-            && (task.is_none() || app.actions.front().is_some_and(|a| !a.admits()))
-            && let Some(action) = app.next_action()
+            && let Some(action) = app.dispatch(task.is_none())
         {
             // Host actions may await while newer keystrokes accumulate.
             drained = false;
@@ -276,7 +275,7 @@ pub(super) async fn drive<W: Write>(
                 });
             }
             // A lag snapshot must not resolve an admission whose receipt is still pending.
-            notice = observer.recv(), if replay.is_none() && app.starting != Admission::InFlight => {
+            notice = observer.recv(), if replay.is_none() && !app.pending.in_flight() => {
                 let Some(notice) = notice else { return Err(RuntimeError::Closed.into()) };
                 let lagged = matches!(notice, Notice::Lagged { .. });
                 if lagged || matches!(notice, Notice::TurnSettled { .. }) {
@@ -327,10 +326,10 @@ pub(super) async fn drive<W: Write>(
 }
 
 fn finish_compaction(app: &mut TuiApp, out: Result<ion_runtime::CompactOutcome, RuntimeError>) {
-    app.manual_compact = Admission::Idle;
+    let state = std::mem::take(&mut app.manual_compact);
     // Cancellation can lose the race with commit. Report the real outcome,
     // but never treat a late success as permission to send queued prompts.
-    let restore = std::mem::take(&mut app.cancel_compact)
+    let restore = state == ManualCompact::Cancelling
         || matches!(out, Err(_) | Ok(ion_runtime::CompactOutcome::Cancelled));
     let mut status = compact_status(out);
     if restore {

@@ -81,7 +81,7 @@ pub(super) fn joined(
         Err(err @ RuntimeError::Tool(ToolError::Cleanup(_))) => Some(err.to_string()),
         Err(err) => return Err(err.into()),
     };
-    if !app.follow_ups.is_empty() {
+    if app.pending.len() != 0 {
         app.dequeue();
     }
     if let Some(warning) = warning {
@@ -103,14 +103,18 @@ pub(super) fn completed(
     res: Result<Option<TurnId>, RuntimeError>,
 ) -> Result<(), TuiError> {
     app.scheduler.immediate();
-    if action.admits() && !matches!(res, Ok(Some(_))) {
-        // A refused start has no task to join. Restore dependent follow-ups
-        // here instead of dispatching them as soon as admission clears.
-        if matches!(action, Action::Shell(_))
-            || matches!(res, Err(RuntimeError::Wire(ion_wire::WireError::Auth(_))))
-        {
-            app.dequeue();
+    // Only a transient scheduling conflict may retain dependent input.
+    let (action, res) = match (action, res) {
+        (
+            Action::Submit { intent, text },
+            Err(RuntimeError::Machine(MachineError::TurnActive(_)) | RuntimeError::Compacting),
+        ) if intent == Intent::FollowUp || app.compacting => {
+            app.retry_prompt(text);
+            return Ok(());
         }
+        other => other,
+    };
+    if action.admits() && !matches!(res, Ok(Some(_))) {
         app.admission_failed();
     }
     match (action, res) {
@@ -183,14 +187,10 @@ pub(super) fn completed(
             app.restore(text, "Type /recover to recover the paused turn");
         }
         (
-            Action::Submit { intent, text },
+            Action::Submit { text, .. },
             Err(RuntimeError::Machine(MachineError::TurnActive(_)) | RuntimeError::Compacting),
         ) => {
-            if intent == Intent::FollowUp || app.compacting {
-                app.follow_ups.push_front(text);
-            } else {
-                app.restore(text, "A turn is already active");
-            }
+            app.restore(text, "A turn is already active");
         }
         (
             Action::Submit {
@@ -203,7 +203,7 @@ pub(super) fn completed(
             if let Some(turn) = active {
                 app.activate(turn);
             }
-            app.follow_ups.push_front(text);
+            app.retry_prompt(text);
         }
         (
             Action::Submit {

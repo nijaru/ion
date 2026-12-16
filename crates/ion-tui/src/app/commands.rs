@@ -249,12 +249,13 @@ impl TuiApp {
                 return;
             }
             Kind::Compact => {
-                if self.compacting || self.manual_compact != super::turns::Admission::Idle {
+                if self.compacting || self.manual_compact != super::turns::ManualCompact::Idle {
                     self.status = Some("Compaction already running".into());
                     return;
                 }
-                self.manual_compact = super::turns::Admission::Queued;
-                Action::Compact((!args.is_empty()).then_some(args))
+                self.manual_compact =
+                    super::turns::ManualCompact::Queued((!args.is_empty()).then_some(args));
+                return;
             }
             Kind::Scoped => Action::ScopedModels,
             Kind::Settings => {
@@ -309,7 +310,7 @@ impl TuiApp {
             Kind::New => Action::New,
             Kind::Recover => {
                 if self.passive {
-                    self.queue_admission(Action::Resume);
+                    self.queue_recovery();
                 } else {
                     self.status = Some("No paused turn to recover".into());
                 }

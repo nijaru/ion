@@ -1,4 +1,4 @@
-use super::{Action, TuiApp};
+use super::TuiApp;
 
 pub(super) fn parse(text: &str) -> Option<(&str, bool)> {
     let rest = text.trim_start().strip_prefix('!')?;
@@ -37,9 +37,8 @@ impl TuiApp {
         } else if self.composer.text().len() > 64 * 1024 {
             Some("Shell command exceeds 64 KiB".into())
         } else {
-            self.operator = true;
             let text = self.composer.take();
-            self.queue_admission(Action::Shell(text));
+            self.queue_shell(text);
             None
         };
     }
@@ -48,7 +47,7 @@ impl TuiApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Intent, Key};
+    use crate::{Action, Intent, Key};
 
     #[test]
     fn replay_only_recalls_operators_the_host_can_reconstruct() {

@@ -47,21 +47,8 @@ impl Activity {
 }
 
 impl TuiApp {
-    fn steers(&self) -> impl Iterator<Item = &String> {
-        self.actions.iter().filter_map(|a| match a {
-            super::Action::Submit {
-                intent: super::Intent::Steer(_),
-                text,
-            } => Some(text),
-            _ => None,
-        })
-    }
-
     pub(super) fn queued(&self) -> usize {
-        self.transcript.queued_steers().len()
-            + self.follow_ups.len()
-            + self.pending_steers.len()
-            + self.steers().count()
+        self.transcript.queued_steers().len() + self.pending.len()
     }
 
     pub(super) fn previews(&self) -> impl Iterator<Item = (&'static str, &str)> {
@@ -73,13 +60,8 @@ impl TuiApp {
                 .unwrap_or("[attachment]")
         });
         admitted
-            .chain(
-                self.steers()
-                    .chain(&self.pending_steers)
-                    .map(String::as_str),
-            )
             .map(|s| ("Steer", s))
-            .chain(self.follow_ups.iter().map(|s| ("Follow-up", s.as_str())))
+            .chain(self.pending.previews())
     }
 
     pub(super) fn activity_row(&self, w: u16) -> Option<Row> {

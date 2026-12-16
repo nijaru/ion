@@ -139,13 +139,9 @@ impl TuiApp {
                 || matches!(input.front(), Some(TermEvent::Key(Key::Tab | Key::Down | Key::Up))) && self.complete.needs_arguments()
                 || moved
                 || menu != self.menu.is_some()
-                || matches!(self.actions.front(), Some(Action::Exit | Action::Interrupt))
                 // Only turn controls may share an input batch. Host actions can
                 // replace the session, draft, or picker before the next key.
-                || !matches!(
-                    self.actions.back(),
-                    None | Some(Action::Submit { .. } | Action::Shell(_) | Action::Compact(_) | Action::Resume)
-                )
+                || !self.actions.is_empty()
             {
                 break;
             }
@@ -352,7 +348,7 @@ impl TuiApp {
             .is_some_and(|s| !s.model_available)
         {
             self.status = Some("No model configured; run /providers or press Ctrl+L twice".into());
-        } else if self.passive && self.starting == super::turns::Admission::Idle {
+        } else if self.passive && !self.pending.starting() {
             self.status = Some("Turn paused; run /recover or /new".into());
         } else {
             return true;

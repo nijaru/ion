@@ -350,7 +350,7 @@ fn alt_up_restores_local_queues_without_touching_in_flight_work() {
         feed(&mut app, bytes);
         assert_eq!(app.composer.text(), "steer\n\nfollow-up\n\ndraft");
         assert_eq!(app.active, Some(turn));
-        assert!(app.follow_ups.is_empty());
+        assert!(app.pending.len() == 0);
         assert_eq!(app.next_action(), None);
     }
     let mut app = TuiApp::new(80, 24);
@@ -360,6 +360,6 @@ fn alt_up_restores_local_queues_without_touching_in_flight_work() {
     app.queue_prompt("follow-up".into(), true);
     app.step(TermEvent::Key(Key::AltUp), None).unwrap();
     assert_eq!(app.composer.text(), "pending steer\n\nfollow-up");
-    assert!(app.pending_steers.is_empty());
+    assert!(app.pending.len() == 0);
     assert!(app.next_action().is_none());
 }

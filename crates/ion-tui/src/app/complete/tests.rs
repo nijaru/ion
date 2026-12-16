@@ -60,7 +60,7 @@ fn slash_filters_paints_completes_and_executes() {
 
     feed(&mut app, b"/co\r");
     assert_eq!(app.next_action(), Some(Action::Compact(None)));
-    app.manual_compact = crate::app::turns::Admission::Idle;
+    app.manual_compact = crate::app::turns::ManualCompact::Idle;
     feed(&mut app, b"//model");
     assert_eq!(app.complete.len(), 0);
     feed(&mut app, b"\r");

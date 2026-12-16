@@ -2,7 +2,7 @@
 
 use ion_core::{LiveTail, Seq, TurnId};
 
-use super::{TuiApp, turns::Admission};
+use super::TuiApp;
 use crate::{Action, Decoder, Intent, Key, TermEvent, ToolDisplay};
 
 fn tail(s: &str) -> LiveTail {
@@ -220,12 +220,12 @@ fn submit(intent: Intent, text: &str) -> Action {
 fn start_burst_queues_follow_up_until_settlement() {
     let mut app = TuiApp::new(80, 24);
     burst(&mut app, b"first\rsecond\x1b[13;3u");
-    assert!(app.starting == Admission::Queued);
+    assert!(app.pending.starting() && !app.pending.in_flight());
     assert_eq!(app.next_action(), Some(submit(Intent::Start, "first")));
     assert_eq!(app.next_action(), None);
     let turn = TurnId(3);
     app.admitted(turn);
-    assert!(app.starting == Admission::Idle);
+    assert!(!app.pending.starting());
     assert_eq!(app.next_action(), None);
     app.settle(turn);
     assert_eq!(app.next_action(), Some(submit(Intent::FollowUp, "second")));
@@ -247,6 +247,55 @@ fn start_burst_binds_enter_to_the_admitted_turn() {
     );
     app.settle(turn);
     assert_eq!(app.next_action(), Some(submit(Intent::FollowUp, "third")));
+}
+
+#[test]
+fn mixed_input_is_dispatched_or_recalled_once_across_turn_boundaries() {
+    // Vary the order of Enter and Alt+Enter, when admission completes, and
+    // how many steers the driver takes before the turn settles.
+    let inputs = ["one", "two", "three", "four"];
+    let turn = TurnId(3);
+    for mask in 0..1 << inputs.len() {
+        let (steers, later): (Vec<_>, Vec<_>) =
+            (0..inputs.len()).partition(|i| mask & (1 << i) == 0);
+        for admitted_at in 0..=inputs.len() {
+            for sent in 0..=steers.len() {
+                let mut app = TuiApp::new(80, 24);
+                app.queue_prompt("start".into(), false);
+                assert_eq!(app.dispatch(false), None);
+                assert_eq!(app.dispatch(true), Some(submit(Intent::Start, "start")));
+                for (i, text) in inputs.iter().enumerate() {
+                    if i == admitted_at {
+                        app.admitted(turn);
+                    }
+                    app.queue_prompt(text.to_string(), later.contains(&i));
+                }
+                if admitted_at == inputs.len() {
+                    app.admitted(turn);
+                }
+                for &i in &steers[..sent] {
+                    assert_eq!(
+                        app.dispatch(false),
+                        Some(submit(Intent::Steer(turn), inputs[i]))
+                    );
+                }
+                let remaining: Vec<_> = steers[sent..]
+                    .iter()
+                    .chain(&later)
+                    .map(|&i| inputs[i])
+                    .collect();
+                assert_eq!(
+                    app.previews().map(|(_, text)| text).collect::<Vec<_>>(),
+                    remaining
+                );
+                app.settle(turn);
+                assert_eq!(app.dispatch(false), None, "task has not joined");
+                app.dequeue();
+                assert_eq!(app.composer.text(), remaining.join("\n\n"));
+                assert_eq!(app.next_action(), None);
+            }
+        }
+    }
 }
 
 #[test]
@@ -296,7 +345,7 @@ fn start_burst_escape_cancels_unsent_admission_without_losing_text() {
         let mut app = TuiApp::new(80, 24);
         burst(&mut app, bytes);
         assert_eq!(app.next_action(), None);
-        assert!(app.starting == Admission::Idle);
+        assert!(!app.pending.starting());
         assert!(!app.stopping());
         assert_eq!(app.composer.text(), draft);
     }
@@ -377,7 +426,7 @@ fn failed_resume_restores_steers_without_guessing_a_turn() {
     assert_eq!(app.next_action(), Some(Action::Resume));
     assert_eq!(app.next_action(), None);
     app.admission_failed();
-    assert!(app.starting == Admission::Idle);
+    assert!(!app.pending.starting());
     assert_eq!(app.composer.text(), "queued\n\ndraft");
     assert_eq!(app.next_action(), None);
 }
@@ -692,7 +741,7 @@ fn composer_rules_and_activity_only_animate_during_work() {
                 .is_none()
         );
         app.set_compacting(true);
-        app.follow_ups.push_back("next".into());
+        app.queue_prompt("next".into(), true);
         app.render(now + Duration::from_secs(3), &mut out).unwrap();
         app.render(now + Duration::from_millis(4200), &mut out)
             .unwrap();

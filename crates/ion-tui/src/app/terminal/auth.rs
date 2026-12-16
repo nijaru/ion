@@ -58,7 +58,7 @@ pub(super) async fn can_prompt(
     app.scheduler.immediate();
     let status = session.status_detail().await?;
     if status.compacting
-        || app.manual_compact != crate::app::turns::Admission::Idle
+        || app.manual_compact != crate::app::turns::ManualCompact::Idle
         || status.running_turn().is_some()
     {
         app.status = Some(format!(
