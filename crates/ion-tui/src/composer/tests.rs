@@ -1,6 +1,25 @@
 use super::*;
 
 #[test]
+fn restoring_over_an_edited_history_entry_keeps_the_underlying_draft() {
+    let mut c = Composer::default();
+    c.set_wrap_width(40);
+    c.remember("old".into()).unwrap();
+    c.insert("draft");
+    c.key(Key::Up);
+    c.key(Key::Up);
+    c.clear();
+    assert_eq!(c.restore_shell("!pwd".into()), Err("!pwd".into()));
+    c.insert("edited");
+    c.prepend_prompt("queued".into());
+    assert_eq!(c.text(), "queued\n\nedited");
+    c.key(Key::Down);
+    assert_eq!(c.text(), "draft");
+    c.key(Key::Ctrl('-'));
+    assert_eq!(c.text(), "");
+}
+
+#[test]
 fn undo_groups_typing_but_not_navigation_paste_or_newlines() {
     let mut c = Composer::default();
     for ch in "hello  界!".chars() {

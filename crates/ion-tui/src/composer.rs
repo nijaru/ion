@@ -218,20 +218,33 @@ impl Composer {
     }
 
     pub(crate) fn prepend_prompt(&mut self, mut text: String) {
+        // An unchanged history preview isn't the user's draft. If they edited
+        // the preview, keep working on it and leave the original reachable via Down.
+        if self
+            .browsing
+            .as_ref()
+            .and_then(|b| b.index)
+            .is_some_and(|i| self.history[i].text == self.text)
+        {
+            self.restore_draft();
+        }
         if !self.text.is_empty() {
             text.push_str("\n\n");
         }
         let caret = self.caret + text.len();
         // Restoring isn't an edit: old undo ranges refer to the unprefixed draft.
-        text.push_str(&self.take());
+        self.clear_undo();
+        self.reset_motion();
+        self.rev += 1;
+        text.push_str(&self.text);
         self.text = text;
         self.protect_prompt();
         self.caret = self.boundary(caret);
     }
 
     pub(crate) fn restore_shell(&mut self, text: String) -> Result<(), String> {
-        // Never join a command to an unrelated draft.
-        if !self.text.is_empty() {
+        // An empty edited history entry can still hide an unrelated draft.
+        if !self.text.is_empty() || self.browsing.is_some() {
             return Err(text);
         }
         self.take();

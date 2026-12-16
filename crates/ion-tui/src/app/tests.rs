@@ -269,6 +269,22 @@ fn unsent_steers_count_as_queued_until_dispatch_or_recall() {
 }
 
 #[test]
+fn queue_recall_does_not_duplicate_a_history_preview_or_lose_the_draft() {
+    let mut app = TuiApp::new(80, 24);
+    app.activate(TurnId(7));
+    app.composer.remember("older prompt".into()).unwrap();
+    burst(&mut app, b"queued\rdraft");
+    key(&mut app, Key::Left);
+    key(&mut app, Key::Up);
+    key(&mut app, Key::Up);
+    assert_eq!(app.composer.text(), "older prompt");
+    key(&mut app, Key::AltUp);
+    assert_eq!(app.composer.text(), "queued\n\ndraft");
+    assert_eq!(app.composer.caret(), "queued\n\ndraf".len());
+    assert_eq!(app.queued(), 0);
+}
+
+#[test]
 fn start_burst_escape_cancels_unsent_admission_without_losing_text() {
     for (bytes, draft) in [
         (b"first\r\x1b".as_slice(), "first"),
