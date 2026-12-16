@@ -111,25 +111,25 @@ fn manual_scroll_steps_through_table_header_divider_and_wrapped_cells() {
         }),
     }];
     let mut view = Viewport::default();
-    let rows = view.rows(&session(), &items, &[], 10, 30, true);
+    let rows = view.rows(&session(), &items, &[], 12, 30, true);
     assert!(
         rows[1].contains("heading") || rows[1].contains("head"),
         "{rows:?}"
     );
     assert!(rows.iter().position(|s| s.contains('┼')).unwrap() > 1);
     assert!(rows.iter().position(|s| s.contains("words")).unwrap() > 3);
-    assert_eq!(view.rows(&session(), &items, &[], 10, 1, true), ["End"]);
+    assert_eq!(view.rows(&session(), &items, &[], 12, 1, true), ["  End"]);
     for row in rows[..rows.len() - 1].iter().rev() {
         view.scroll(&session(), &items, 0, 1, -1);
         assert_eq!(
-            view.rows(&session(), &items, &[], 10, 1, true),
+            view.rows(&session(), &items, &[], 12, 1, true),
             [row.as_str()]
         );
     }
     for row in &rows[1..] {
         view.scroll(&session(), &items, 0, 1, 1);
         assert_eq!(
-            view.rows(&session(), &items, &[], 10, 1, true),
+            view.rows(&session(), &items, &[], 12, 1, true),
             [row.as_str()]
         );
     }
@@ -242,12 +242,12 @@ fn disclosure_preserves_source_position_after_reasoning_is_hidden() {
     view.scroll(&session(), &items, 0, 1, -2);
     assert_eq!(
         view.rows(&session(), &items, &[], 20, 1, true),
-        ["keep this line"]
+        ["  keep this line"]
     );
     let anchor = view.anchor();
     assert_eq!(
         view.rows(&session(), &items, &[], 18, 1, false),
-        ["keep this line"]
+        ["  keep this line"]
     );
     assert_eq!(view.anchor(), anchor);
 }

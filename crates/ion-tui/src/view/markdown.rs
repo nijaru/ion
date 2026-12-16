@@ -39,13 +39,25 @@ pub(super) fn render(text: &str, w: u16) -> Rows {
 }
 
 // Only the last top-level block can still grow (including lazy continuations).
-pub(super) fn append(
+// Reserve the tool marker columns before wrapping, including tables and code.
+pub(super) fn assistant(
     out: &mut Rows,
     text: &str,
     base: usize,
     w: u16,
     blank: bool,
 ) -> (usize, usize) {
+    let start = out.rows.len();
+    let last = append(out, text, base, if w > 2 { w - 2 } else { w }, blank);
+    if w > 2 {
+        for row in &mut out.rows[start..] {
+            row.indent_assistant();
+        }
+    }
+    last
+}
+
+fn append(out: &mut Rows, text: &str, base: usize, w: u16, blank: bool) -> (usize, usize) {
     let mut md = Markdown {
         w,
         blank,

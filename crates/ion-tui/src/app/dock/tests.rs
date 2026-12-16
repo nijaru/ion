@@ -748,7 +748,7 @@ fn streaming_reply_keeps_its_separator_when_committed() {
         if mode == Mode::Inline {
             assert_eq!(
                 layout.inline_rows.iter().map(Row::text).collect::<Vec<_>>(),
-                ["", "Reply"]
+                ["", "  Reply"]
             );
         }
         let streamed = app.frame(&layout);

@@ -38,7 +38,10 @@ impl FencePrefix {
             held_prose(out, src, at, w, has_stable);
             return;
         };
-        let rail = Row::plain("│ ", BORDER);
+        let mut rail = Row::plain("  ", Default::default());
+        if w > 4 {
+            rail.push("│ ", BORDER);
+        }
         let bytes = src.len() - at;
         if self.body != *body || self.syntax.is_some() && markdown::Syntax::oversized(bytes) {
             *self = Self {
@@ -131,11 +134,11 @@ fn held_prose(out: &mut Rows, src: &str, at: usize, w: u16, has_stable: bool) {
     {
         out.push(Row::default(), at.saturating_sub(1));
     }
-    let empty = Row::default();
+    let indent = Row::plain("  ", Default::default());
     out.wrap(
         &[crate::Span::new(&src[start..], Default::default())],
         |_, off| start + off,
-        (&empty, &empty),
+        (&indent, &indent),
         w,
         true,
     );
@@ -284,7 +287,7 @@ impl LiveRows {
                 self.preview_from = Some(rows);
                 self.held.rows.clear();
                 self.held.starts.clear();
-                markdown::append(
+                markdown::assistant(
                     &mut self.held,
                     &text[base..],
                     base,
@@ -337,7 +340,7 @@ impl LiveRows {
         let (base, rows, continuation) = self.checkpoint(text, reparse, usize::MAX);
         self.stable.rows.truncate(rows);
         self.stable.starts.truncate(rows);
-        let last = markdown::append(
+        let last = markdown::assistant(
             &mut self.stable,
             &text[base..],
             base,
@@ -426,6 +429,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn assistant_text_lines_up_with_tool_names() {
+        let live = LiveTail {
+            text: "alpha beta gamma".into(),
+            active_tools: vec![ActiveTool::new("bash: pwd")],
+            ..LiveTail::default()
+        };
+        let mut rows = LiveRows::default();
+        rows.update(&live, 12, false, false);
+        assert_eq!(rows.tool_rows[0].text(), "• Bash pwd");
+        assert_eq!(rows.held.rows[0].text(), "  alpha beta");
+        assert_eq!(rows.held.rows[1].text(), "  gamma");
+        assert_eq!(rows.held.rows[1].content(), "gamma");
+    }
+
+    fn assistant_rows(text: &str, w: u16) -> Rows {
+        let mut out = Rows::default();
+        markdown::assistant(&mut out, text, 0, w, false);
+        out
+    }
+
+    #[test]
     fn streaming_block_boundaries_preserve_styles_and_offsets() {
         for src in [
             "intro\nsecond\n---\n\n*over\ntwo lines*\n\n# title\n> quote\ncontinued\n\nend\n",
@@ -442,7 +466,7 @@ mod tests {
                 live.text.push_str(part);
                 rows.update(&live, 12, false, true);
                 let prefix = &live.text[..rows.stable_len];
-                let want = markdown::render(prefix, 12);
+                let want = assistant_rows(prefix, 12);
                 assert_eq!(rows.stable.starts, want.starts, "{prefix:?}");
                 assert_eq!(rows.stable.rows, want.rows, "{prefix:?}");
             }
@@ -469,7 +493,7 @@ mod tests {
                     rows.update(&live, 18, false, true);
                 }
             }
-            let want = markdown::render(&live.text, 18);
+            let want = assistant_rows(&live.text, 18);
             assert_eq!(rows.stable.starts, want.starts);
             assert_eq!(rows.stable.rows, want.rows);
             assert!(rows.rendered <= 6 * live.text.len(), "{}", rows.rendered);
@@ -491,7 +515,7 @@ mod tests {
                 rows.update(&live, 29, false, true);
             }
         }
-        let want = markdown::render(&live.text, 29);
+        let want = assistant_rows(&live.text, 29);
         assert_eq!(rows.stable.rows, want.rows);
         assert_eq!(rows.stable.starts, want.starts);
         assert!(
@@ -556,7 +580,7 @@ mod tests {
             assert_eq!(rows.reasoning.rows, reason.rows);
             assert_eq!(rows.reasoning.starts, reason.starts);
             if live.text.ends_with("```\n") {
-                assert_eq!(rows.stable.rows, markdown::render(&live.text, w).rows);
+                assert_eq!(rows.stable.rows, assistant_rows(&live.text, w).rows);
             }
         }
     }
@@ -610,7 +634,7 @@ mod tests {
                     let actual: Vec<_> = rows.slices().into_iter().flatten().cloned().collect();
                     assert_eq!(
                         actual,
-                        markdown::render(&live.text, w).rows,
+                        assistant_rows(&live.text, w).rows,
                         "{w}: {:?}",
                         live.text
                     );
@@ -626,7 +650,7 @@ mod tests {
         for delta in ["```rs\nlet a = 1; /*", " note\nend */ let", " b = 2;\n"] {
             live.text.push_str(delta);
             rows.update(&live, 14, false, true);
-            let want = markdown::render(&live.text, 14);
+            let want = assistant_rows(&live.text, 14);
             assert_eq!(rows.held.rows, want.rows);
             assert_eq!(rows.held.starts, want.starts);
         }
