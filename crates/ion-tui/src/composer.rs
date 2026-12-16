@@ -1,4 +1,4 @@
-use std::{collections::VecDeque, ops::Range};
+use std::{collections::VecDeque, ops::Range, sync::Arc};
 
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -64,6 +64,7 @@ enum Edit {
 // Undo ranges refer to one particular draft, never to a recalled entry.
 struct Browse {
     index: Option<usize>,
+    preview: HistoryEntry,
     text: String,
     caret: usize,
     affinity: RowAffinity,
@@ -71,10 +72,21 @@ struct Browse {
     undo: VecDeque<Undo>,
 }
 
-#[derive(PartialEq, Eq)]
-struct HistoryEntry {
-    text: String,
+/// Immutable recall identity. A picker may outlive eviction from the history ring.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct HistoryEntry {
+    text: Arc<str>,
     literal: bool,
+}
+
+impl HistoryEntry {
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn literal(&self) -> bool {
+        self.literal
+    }
 }
 
 impl Composer {
@@ -121,7 +133,10 @@ impl Composer {
         if text.len() > PASTE_LIMIT || text.trim().is_empty() {
             return Err(text);
         }
-        let entry = HistoryEntry { text, literal };
+        let entry = HistoryEntry {
+            text: text.into(),
+            literal,
+        };
         if self.history.back() == Some(&entry) {
             return Ok(());
         }
@@ -138,14 +153,18 @@ impl Composer {
         Ok(())
     }
 
+    /// Submit the visible buffer, not the draft parked behind a history preview.
     pub fn take(&mut self) -> String {
+        let text = std::mem::take(&mut self.text);
+        if self.restore_draft() {
+            return text;
+        }
         self.clear_undo();
         self.caret = 0;
         self.literal = Literal::No;
         self.rev += 1;
-        self.browsing = None;
         self.reset_motion();
-        std::mem::take(&mut self.text)
+        text
     }
 
     pub fn insert(&mut self, text: &str) {
@@ -220,19 +239,13 @@ impl Composer {
     pub fn prepend_prompt(&mut self, mut text: String) {
         // An unchanged history preview isn't the user's draft. If they edited
         // the preview, keep working on it and leave the original reachable via Down.
-        if self
-            .browsing
-            .as_ref()
-            .and_then(|b| b.index)
-            .is_some_and(|i| self.history[i].text == self.text)
-        {
-            self.restore_draft();
-        }
+        self.cancel_preview();
         if !self.text.is_empty() {
             text.push_str("\n\n");
         }
         let caret = self.caret + text.len();
-        // Restoring isn't an edit: old undo ranges refer to the unprefixed draft.
+        // The queue no longer owns this text. Undo must not discard it or
+        // apply an old edit at an offset in the newly restored prefix.
         self.clear_undo();
         self.reset_motion();
         self.rev += 1;
@@ -442,14 +455,38 @@ impl Composer {
         }
     }
 
+    pub fn history(&self) -> impl Iterator<Item = &HistoryEntry> {
+        self.history.iter().rev()
+    }
+
+    pub fn previewing(&self) -> bool {
+        self.browsing
+            .as_ref()
+            .is_some_and(|saved| saved.preview.text() == self.text)
+    }
+
+    pub fn cancel_preview(&mut self) -> bool {
+        self.previewing() && self.restore_draft()
+    }
+
+    pub fn recall_entry(&mut self, entry: HistoryEntry) {
+        let index = self.history.iter().rposition(|item| item == &entry);
+        self.preview(entry, index, true);
+    }
+
     fn recall(&mut self, i: usize, down: bool) {
+        self.preview(self.history[i].clone(), Some(i), down);
+    }
+
+    fn preview(&mut self, entry: HistoryEntry, index: Option<usize>, down: bool) {
         let browse = self.browsing.get_or_insert_with(|| {
             let (caret, affinity) = self
                 .before_history
                 .take()
                 .unwrap_or((self.caret, self.affinity));
             Browse {
-                index: None,
+                index,
+                preview: entry.clone(),
                 text: std::mem::take(&mut self.text),
                 caret,
                 affinity,
@@ -457,11 +494,12 @@ impl Composer {
                 undo: std::mem::take(&mut self.undo),
             }
         });
-        browse.index = Some(i);
+        browse.index = index;
+        browse.preview = entry.clone();
         self.clear_undo();
         self.reset_motion();
-        let entry = &self.history[i];
-        self.text.clone_from(&entry.text);
+        self.text.clear();
+        self.text.push_str(entry.text());
         self.caret = if down { self.text.len() } else { 0 };
         self.literal = Literal::No;
         if entry.literal {

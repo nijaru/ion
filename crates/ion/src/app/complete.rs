@@ -410,7 +410,7 @@ impl TuiApp {
         if self.mode == Mode::Viewer || self.menu.is_some() {
             return;
         }
-        if self.composer.literal() || self.shell_draft().is_some() {
+        if self.composer.previewing() || self.composer.literal() || self.shell_draft().is_some() {
             self.dismiss_complete();
             return;
         }

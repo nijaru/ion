@@ -28,6 +28,33 @@ async fn bash_batch(conn: &mut tokio::net::TcpStream, commands: &[&str]) {
 }
 
 #[tokio::test]
+async fn prompt_search_recalls_for_editing_then_returns_to_the_draft() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    save(&cli, vec![route("local", sock.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd(["--session", "recall.db"]));
+    tty.ready().await;
+    tty.send("check parser\r").await;
+    let (mut conn, _) = request(&sock).await;
+    say(&mut conn, "checked").await;
+    tty.until_visible("checked").await;
+    tty.send("parked draft\x12parser").await;
+    tty.until_visible("Prompt history").await;
+    tty.until_visible("Enter recall").await;
+    tty.send("\r again\r").await;
+    let (mut conn, req) = request(&sock).await;
+    assert_eq!(
+        req["messages"].as_array().unwrap().last().unwrap()["content"],
+        "check parser again"
+    );
+    say(&mut conn, "rechecked").await;
+    tty.until_visible("rechecked").await;
+    tty.until_visible("parked draft").await;
+    tty.send("\x15/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn queue_recall_and_branch_refresh_follow_the_turn() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();

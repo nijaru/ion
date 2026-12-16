@@ -390,6 +390,8 @@ pub fn hints(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
         MenuKind::Sessions => {
             "Ctrl+S sort · Tab scope · Ctrl+N named · Ctrl+P path · ↑↓ · Enter · Esc close"
         }
+        MenuKind::Prompts if w < 45 => "Enter recall · Esc cancel",
+        MenuKind::Prompts => "Ctrl+R older · ↑↓ · Enter recall · Esc cancel",
         MenuKind::Help | MenuKind::SessionInfo if !tall && w < 42 => "↑↓/PgUp/PgDn · Esc close",
         MenuKind::Help | MenuKind::SessionInfo => "Type to filter · ↑↓/PgUp/PgDn · Esc close",
         _ if menu.picker.selected().is_none() => "Esc close",

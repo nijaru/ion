@@ -40,6 +40,7 @@ impl Menu {
             MenuKind::Sessions => "Sessions · folder",
             MenuKind::Fork => "Fork session",
             MenuKind::Tree => "Session tree",
+            MenuKind::Prompts => "Prompt history",
         };
         let mut title: String = if self.loading {
             format!("{title} (loading)")
@@ -105,6 +106,8 @@ impl Menu {
             "No models configured · Use /providers"
         } else if self.named_only && self.query.trim().is_empty() {
             "No named sessions · Ctrl+N to show all"
+        } else if self.kind == MenuKind::Prompts && self.all_rows.is_empty() {
+            "No prompts yet"
         } else if self.kind == MenuKind::Sessions && self.all_rows.is_empty() {
             "No saved sessions"
         } else {
@@ -118,7 +121,9 @@ impl Menu {
             self.update_sessions(0, preferred);
             return;
         }
-        let rows: Vec<_> = if self.kind == MenuKind::Model {
+        let rows: Vec<_> = if self.kind == MenuKind::Prompts {
+            super::prompts::filter(&self.all_rows, &self.query)
+        } else if self.kind == MenuKind::Model {
             let source = self
                 .scoped_rows
                 .as_ref()
@@ -162,7 +167,7 @@ impl Menu {
                 .active
                 .clone()
                 .filter(|id| self.all_rows.iter().any(|r| r.available && &r.id == id)),
-            MenuKind::Model | MenuKind::Scoped => None,
+            MenuKind::Model | MenuKind::Scoped | MenuKind::Prompts => None,
             MenuKind::Providers | MenuKind::Sessions | MenuKind::Login | MenuKind::Logout
                 if !self.query.trim().is_empty() =>
             {
@@ -199,6 +204,11 @@ impl Menu {
     }
 
     pub(super) fn key(&mut self, key: Key) -> Option<Choice> {
+        if self.kind == MenuKind::Prompts && matches!(key, Key::Ctrl('r') | Key::CtrlShift('r')) {
+            self.picker
+                .scroll_by(if key == Key::Ctrl('r') { 1 } else { -1 });
+            return None;
+        }
         // Settings are local and their rows never change asynchronously.
         if self.kind == MenuKind::Settings
             && (matches!(key, Key::Enter | Key::Left | Key::Right) || key == Key::Char(' '))

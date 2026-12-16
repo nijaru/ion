@@ -1,6 +1,25 @@
 use super::*;
 
 #[test]
+fn recall_survives_eviction_and_queue_restoration_keeps_the_draft() {
+    let mut c = Composer::default();
+    c.remember_prompt("/status".into()).unwrap();
+    let entry = c.history().next().unwrap().clone();
+    c.insert("draft界");
+    c.key(Key::Left);
+    for i in 0..205 {
+        c.remember(format!("new {i}")).unwrap();
+    }
+    c.recall_entry(entry);
+    assert!(c.previewing() && c.literal());
+    c.prepend_prompt("!literal".into());
+    assert_eq!(c.text(), "!literal\n\ndraft界");
+    assert!(c.literal());
+    assert_eq!(c.caret(), "!literal\n\ndraft".len());
+    assert!(!c.key(Key::Ctrl('-')));
+}
+
+#[test]
 fn restoring_over_an_edited_history_entry_keeps_the_underlying_draft() {
     let mut c = Composer::default();
     c.set_wrap_width(40);

@@ -39,6 +39,7 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 | `Esc` | Dismiss suggestions first, then stop the current turn or shell command. |
 | `Ctrl+C` | Clear the draft. Press twice quickly to quit. |
 | `Ctrl+-` | Undo a draft edit. |
+| `Ctrl+R` | Search recent prompts and shell commands. Type to filter, press `Ctrl+R` again for an older match, then `Enter` to edit without sending. |
 | `Ctrl+Y`, `Alt+Y` | Restore cut text, then cycle through earlier cuts. |
 | `Ctrl+Z` | Suspend Ion in a Unix shell with job control. Run `fg` to resume. |
 | `Ctrl+L`, `/model` | Open the model picker. Press `Ctrl+L` again to manage providers without losing your draft. |
@@ -67,6 +68,8 @@ from model context. History records both forms. Neither works in read-only mode
 or with `bash` disabled. Ion shows the tail of the output while the command runs.
 
 ### History, search, and copy
+
+Use `↑` at the start of the draft or `Ctrl+R` to recall an earlier prompt. Ion keeps the draft and its cursor position while you edit the recalled prompt. Sending it brings the draft back. To return without sending, press `Ctrl+-` until you’ve undone the recall.
 
 Ion highlights fenced Markdown code blocks as replies stream and in History.
 In History or fullscreen, `Ctrl+Up` and `Ctrl+Down` jump between messages without

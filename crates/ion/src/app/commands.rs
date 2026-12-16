@@ -7,6 +7,7 @@ mod hotkeys;
 mod menu;
 pub(super) mod models;
 mod navigation;
+mod prompts;
 mod providers;
 mod scoped;
 mod sessions;
@@ -152,6 +153,7 @@ pub(super) enum Choice {
     Login(String),
     Logout(String),
     Shortcut(usize),
+    Recall(ion_tui::composer::HistoryEntry),
     Setting(Setting),
     SelectedModels,
 }
@@ -169,6 +171,7 @@ pub(super) enum MenuKind {
     Sessions,
     Fork,
     Tree,
+    Prompts,
     Help,
     SessionInfo,
 }
@@ -582,6 +585,12 @@ impl TuiApp {
                     browse: false,
                 },
                 Choice::Logout(id) => Action::Logout(id),
+                Choice::Recall(entry) => {
+                    self.menu = None;
+                    self.composer.recall_entry(entry);
+                    self.dismiss_complete();
+                    return true;
+                }
                 Choice::Shortcut(_) => return true,
                 Choice::SelectedModels => {
                     self.actions.push_back(Action::ScopedModels);

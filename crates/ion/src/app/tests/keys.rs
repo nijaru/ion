@@ -12,6 +12,70 @@ fn feed(app: &mut TuiApp, bytes: &[u8]) {
 }
 
 #[test]
+fn history_search_previews_without_dispatch_and_restores_the_parked_draft() {
+    let mut app = TuiApp::new(80, 24);
+    let mut out = crate::ShadowDiff::new(Vec::new());
+    let prompt = format!("!{}\nneedle 界", "long line ".repeat(50));
+    app.composer.remember_prompt(prompt.clone()).unwrap();
+    app.composer.remember("!echo newer".into()).unwrap();
+    app.composer.insert("draft🐈");
+    app.composer.key(Key::Left);
+    feed(&mut app, b"\x12NEEDLE\r");
+    assert!(
+        app.menu.is_some(),
+        "an unpainted selection cannot be confirmed"
+    );
+    assert_eq!(app.composer.text(), "draft🐈");
+    assert!(
+        app.menu
+            .as_ref()
+            .unwrap()
+            .picker
+            .selected()
+            .unwrap()
+            .label
+            .contains("needle 界")
+    );
+    app.render(std::time::Instant::now(), &mut out).unwrap();
+    app.composer.remember("new arrival".into()).unwrap();
+    feed(&mut app, b"\r");
+    assert!(app.menu.is_none());
+    assert_eq!(app.composer.text(), prompt);
+    assert!(app.composer.literal());
+    assert_eq!(app.next_action(), None);
+    feed(&mut app, b"\r");
+    assert_eq!(
+        app.next_action(),
+        Some(Action::Submit {
+            intent: Intent::Start,
+            text: prompt
+        })
+    );
+    assert_eq!((app.composer.text(), app.composer.caret()), ("draft🐈", 5));
+    feed(&mut app, b"\x1f");
+    assert!(app.composer.text().is_empty());
+}
+
+#[test]
+fn search_cancel_and_preview_escape_do_not_steal_completion_or_submit() {
+    let mut app = TuiApp::new(80, 24);
+    app.composer.remember("older".into()).unwrap();
+    app.composer.remember("@src".into()).unwrap();
+    app.composer.insert("draft");
+    feed(&mut app, b"\x12\x12");
+    assert_eq!(app.menu.as_ref().unwrap().picker.position(), Some((2, 2)));
+    app.step(TermEvent::Key(Key::Escape), None).unwrap();
+    assert_eq!(app.composer.text(), "draft");
+    feed(&mut app, b"\x1b[A\x1b[A");
+    assert_eq!(app.composer.text(), "@src");
+    app.step(TermEvent::Key(Key::End), None).unwrap();
+    assert!(app.file_scan().is_none());
+    app.step(TermEvent::Key(Key::Escape), None).unwrap();
+    assert_eq!(app.composer.text(), "draft");
+    assert!(app.next_action().is_none());
+}
+
+#[test]
 fn startup_preferences_are_independent_of_live_layout_and_auto_compaction() {
     let mut app = TuiApp::new(80, 20);
     let mode = app.mode();

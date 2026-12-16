@@ -182,6 +182,7 @@ impl TuiApp {
             self.dismiss_complete();
         }
         match key {
+            Key::Ctrl('r') => self.search_prompts(),
             Key::Ctrl('l') => self.start_models(""),
             Key::Ctrl('p') | Key::CtrlShift('p') | Key::AltChar('p') => {
                 self.actions.push_back(Action::CycleModel {
@@ -193,6 +194,7 @@ impl TuiApp {
             Key::Ctrl('x') => self.copy_answer(),
             Key::ShiftTab => self.cycle_thinking(),
             Key::Escape if self.busy() => self.request_stop(),
+            Key::Escape if self.composer.cancel_preview() => {}
             Key::Ctrl('c') => self.clear_or_exit(Instant::now()),
             #[cfg(unix)]
             Key::Ctrl('z') => self.actions.push_back(Action::Suspend),

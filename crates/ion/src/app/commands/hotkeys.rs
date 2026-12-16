@@ -12,6 +12,7 @@ const KEYS: &[&str] = &[
     "Ctrl+S · Save the selection in /model or /thinking as default",
     "Ctrl+X · Copy the last assistant reply",
     "Ctrl+T · Show or hide thinking",
+    "Ctrl+R · Search prompt history; Enter recalls without sending",
     "Ctrl+G · Edit draft externally",
     "Ctrl+- · Undo",
     #[cfg(unix)]

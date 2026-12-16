@@ -1,8 +1,13 @@
-use super::{Composer, Edit, HistoryEntry, PASTE_LIMIT, Range, VecDeque};
+use super::{Composer, Edit, PASTE_LIMIT, Range, VecDeque};
+
+struct Cut {
+    text: String,
+    literal: bool,
+}
 
 #[derive(Default)]
 pub(super) struct Ring {
-    entries: VecDeque<HistoryEntry>,
+    entries: VecDeque<Cut>,
     bytes: usize,
 }
 
@@ -34,7 +39,7 @@ impl Ring {
             }
             last.literal |= literal;
         } else {
-            self.entries.push_back(HistoryEntry {
+            self.entries.push_back(Cut {
                 text: text.into(),
                 literal,
             });
