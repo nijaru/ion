@@ -5,7 +5,7 @@ use super::{
         self,
         cut::{Block, Line, MarkdownCut, fence, independent, inside, opening},
     },
-    row::{Row, Rows},
+    row::{Row, Rows, Wrap},
     style::{BORDER, CODE, DIM, THINK},
 };
 
@@ -35,7 +35,7 @@ impl FencePrefix {
         } = block
         else {
             *self = Self::default();
-            held_prose(out, src, at, w, has_stable);
+            reflow(out, src, w, Preview::Prose { at, has_stable });
             return;
         };
         let mut rail = Row::plain("  ", Default::default());
@@ -110,10 +110,20 @@ impl FencePrefix {
     }
 }
 
-fn held_prose(out: &mut Rows, src: &str, at: usize, w: u16, has_stable: bool) {
-    // An appended scalar can change the final grapheme's width and the
-    // preceding word break. Reflow both rows, keeping their incoming gap.
-    let keep = out.rows.len().saturating_sub(2);
+enum Preview {
+    Prose { at: usize, has_stable: bool },
+    Reasoning,
+}
+
+fn reflow(out: &mut Rows, src: &str, w: u16, preview: Preview) {
+    // Appending can change the final grapheme's width and the preceding
+    // wrap, but never a completed hard line in literal reasoning.
+    let (at, mutable) = match preview {
+        Preview::Prose { at, .. } => (at, 2),
+        Preview::Reasoning if out.rows.last().is_some_and(|r| r.wrap == Wrap::Break) => (0, 1),
+        Preview::Reasoning => (0, 2),
+    };
+    let keep = out.rows.len().saturating_sub(mutable);
     let (start, incoming) = if keep > 0 && out.starts[keep] > at {
         let row = &out.rows[keep];
         (out.starts[keep], Some((row.wrap, row.continuation)))
@@ -125,23 +135,31 @@ fn held_prose(out: &mut Rows, src: &str, at: usize, w: u16, has_stable: bool) {
     if start == src.len() {
         return;
     }
-    if incoming.is_none()
-        && has_stable
-        && src[..at]
-            .lines()
-            .next_back()
-            .is_some_and(|line| line.trim().is_empty())
-    {
-        out.push(Row::default(), at.saturating_sub(1));
+    match preview {
+        Preview::Prose { has_stable, .. } => {
+            if incoming.is_none()
+                && has_stable
+                && src[..at]
+                    .lines()
+                    .next_back()
+                    .is_some_and(|line| line.trim().is_empty())
+            {
+                out.push(Row::default(), at.saturating_sub(1));
+            }
+            let indent = Row::plain("  ", Default::default());
+            out.wrap(
+                &[crate::Span::new(&src[start..], Default::default())],
+                |_, off| start + off,
+                (&indent, &indent),
+                w,
+                true,
+            );
+        }
+        Preview::Reasoning => {
+            let rail = Row::plain("  │ ", BORDER);
+            out.literal(&src[start..], THINK, &rail, &rail, w, start);
+        }
     }
-    let indent = Row::plain("  ", Default::default());
-    out.wrap(
-        &[crate::Span::new(&src[start..], Default::default())],
-        |_, off| start + off,
-        (&indent, &indent),
-        w,
-        true,
-    );
     if let Some((wrap, continuation)) = incoming {
         out.rows[keep].wrap = wrap;
         out.rows[keep].continuation = continuation;
@@ -172,8 +190,6 @@ pub(crate) struct LiveRows {
     held: Rows,
     fence: FencePrefix,
     reasoning: Rows,
-    reason_end: usize,
-    reason_rows: usize,
     tools: Vec<ActiveTool>,
     tool_rows: Vec<Row>,
     tool_search: Vec<Row>,
@@ -203,18 +219,7 @@ impl LiveRows {
             changed = true;
         }
         if thinking && self.reasoning_len != live.reasoning.len() {
-            let rows = &mut self.reasoning;
-            rows.rows.truncate(self.reason_rows);
-            rows.starts.truncate(self.reason_rows);
-            let rail = Row::plain("  │ ", BORDER);
-            let text = &live.reasoning[self.reason_end..];
-            rows.literal(text, THINK, &rail, &rail, w, self.reason_end);
-            if let Some(end) = text.rfind('\n') {
-                // The final row belongs to the mutable suffix even after a trailing newline.
-                self.reason_end += end + 1;
-                self.reason_rows = self.reason_rows
-                    + rows.starts[self.reason_rows..].partition_point(|&at| at < self.reason_end);
-            }
+            reflow(&mut self.reasoning, &live.reasoning, w, Preview::Reasoning);
             self.reasoning_len = live.reasoning.len();
             changed = true;
         }
@@ -539,6 +544,28 @@ mod tests {
         rows.update(&live, 17, false, false);
         assert_eq!(rows.tool_rows.len(), 1);
         assert_eq!(rows.tool_rows[0].text(), "• Bash git commi…");
+    }
+
+    #[test]
+    fn streaming_reasoning_matches_fresh_wrap_after_each_scalar() {
+        let src = "word  👩🏽‍💻\tαβ e\u{301}  next\r\n\n🇺🇸終\rmore text ".repeat(3);
+        let rail = Row::plain("  │ ", BORDER);
+        for w in [1, 4, 5, 6, 9, 20] {
+            let mut rows = LiveRows::default();
+            let mut live = LiveTail::default();
+            for ch in src.chars() {
+                live.reasoning.push(ch);
+                rows.update(&live, w, true, true);
+                let mut want = Rows::default();
+                want.literal(&live.reasoning, THINK, &rail, &rail, w, 0);
+                assert_eq!(
+                    rows.reasoning.starts, want.starts,
+                    "{w}: {:?}",
+                    live.reasoning
+                );
+                assert_eq!(rows.reasoning.rows, want.rows, "{w}: {:?}", live.reasoning);
+            }
+        }
     }
 
     #[test]
