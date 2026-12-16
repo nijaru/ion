@@ -11,7 +11,7 @@ use crate::{
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Row {
     pub spans: Vec<Span>,
-    prefix: usize,
+    pub(super) prefix: usize,
     pub wrap: Wrap,
     pub continuation: Continuation,
 }
@@ -57,6 +57,7 @@ impl Row {
         }
     }
 
+    #[cfg(test)]
     pub fn content(&self) -> String {
         let text = self.text();
         text[self.prefix..].to_owned()

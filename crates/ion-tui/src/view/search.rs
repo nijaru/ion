@@ -33,10 +33,14 @@ fn matching<'a>(rows: impl Iterator<Item = &'a Row>, query: &str) -> Vec<usize> 
     let mut starts = Vec::new();
     let mut hits = Vec::new();
     for (i, row) in rows.enumerate() {
-        if normalize(&row.text()).contains(query) {
+        let line = row.text();
+        let (prefix, body) = line.split_at(row.prefix);
+        // match_run already covers single rows. Only visible markers can add
+        // a match that isn't in the body, and they don't join wrapped lines.
+        if !prefix.trim().is_empty() && normalize(&line).contains(query) {
             hits.push(i);
         }
-        let body = normalize(&row.content());
+        let body = normalize(body);
         if row.wrap == Wrap::Break || body.is_empty() {
             match_run(&text, &starts, query, &mut hits);
             text.clear();
