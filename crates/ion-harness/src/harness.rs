@@ -25,18 +25,8 @@ impl CodingHarness {
         subagent: SubagentTool,
         mcp: Option<Arc<McpManager>>,
     ) -> Result<Self, RuntimeError> {
-        let permissions = if !selection.workspace_write {
-            None
-        } else if cfg!(target_os = "macos") {
-            Some(ion_agent::HostPermissions::Seatbelt)
-        } else if cfg!(target_os = "linux") {
-            Some(ion_agent::HostPermissions::LandlockSeccomp)
-        } else {
-            return Err(RuntimeError::InvalidConfig(
-                "workspace-write requires macOS or Linux".into(),
-            ));
-        };
-        let restricted = selection.read_only || selection.workspace_write || selection.no_tools;
+        let permissions = selection.access.sandbox()?;
+        let restricted = selection.access != crate::Access::FullAccess || selection.no_tools;
         let reserved =
             (!restricted && selection.tools.is_none() && selection.exclude_tools.is_none())
                 .then(|| subagent.spec());

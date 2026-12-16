@@ -69,6 +69,7 @@ async fn run(mut cli: Cli, headless: bool) -> Result<u8> {
         Some(Command::Models) => local::models(cli.json)?,
         Some(Command::Use(args)) => local::activate(args, cli.tuning.context_window, cli.json)?,
         Some(Command::Config) => local::config(cli.json)?,
+        Some(Command::Access { mode }) => local::access(mode, cli.json)?,
         Some(Command::Login(args)) => return auth::login(args).await,
         Some(Command::Logout(args)) => return auth::logout(args).await,
         Some(Command::Rpc) => {

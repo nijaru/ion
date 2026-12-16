@@ -1,6 +1,41 @@
 use super::*;
 
 #[tokio::test]
+async fn saved_access_is_explicit_and_invalid_values_never_fall_back() {
+    let cli = Cli::new();
+    let access = || cli.run(&["access", "--json"]);
+    assert_eq!(decode(&success(access().await))["access"], "full-access");
+    assert!(!cli.home().join("config.json").exists());
+    cli.use_local("http://127.0.0.1:1/v1").await;
+    let path = cli.home().join("config.json");
+    let before = decode(&fs::read_to_string(&path).unwrap());
+    success(cli.run(&["access", "read-only"]).await);
+    assert_eq!(decode(&success(access().await))["access"], "read-only");
+    let report = decode(&success(cli.run(&["config", "--json"]).await));
+    assert_eq!(report["access"], "read-only");
+    assert!(
+        report["effective"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t != "bash" && t != "edit" && t != "write")
+    );
+    assert!(!cli.run(&["access", "auto"]).await.status.success());
+    assert!(
+        !cli.run(&["--full-access", "rpc", "--read-only"])
+            .await
+            .status
+            .success()
+    );
+    let mut saved = decode(&fs::read_to_string(&path).unwrap());
+    assert_eq!(saved["active"], before["active"]);
+    assert_eq!(saved["access"], "read-only");
+    saved["access"] = json!("unknown");
+    fs::write(path, saved.to_string()).unwrap();
+    assert!(!access().await.status.success());
+}
+
+#[tokio::test]
 async fn config_reports_worktree_settings() {
     let cli = Cli::new();
     cli.use_local("http://127.0.0.1:1/v1").await;

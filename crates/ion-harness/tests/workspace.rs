@@ -20,8 +20,11 @@ fn restricted_workspaces_keep_discovery_and_recovery_under_the_same_authority()
         let prepare = || {
             CodingHarness::prepare(
                 ToolSelection {
-                    read_only: !no_tools && !workspace_write,
-                    workspace_write,
+                    access: if workspace_write {
+                        ion_harness::Access::WorkspaceWrite
+                    } else {
+                        ion_harness::Access::ReadOnly
+                    },
                     defaults: workspace_write.then_some("+subagent"),
                     no_tools,
                     ..Default::default()

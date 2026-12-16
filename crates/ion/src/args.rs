@@ -38,6 +38,9 @@ pub struct Cli {
     /// Scope writes to the workspace and sandbox shell commands. Native reads retain host access.
     #[arg(long, conflicts_with_all = ["read_only", "no_tools"])]
     pub workspace_write: bool,
+    /// Run enabled tools with host permissions for this launch, overriding saved access.
+    #[arg(long, conflicts_with_all = ["read_only", "workspace_write", "no_tools"])]
+    pub full_access: bool,
     /// Start a new session in a managed git worktree (not available for ACP).
     #[arg(long, conflicts_with = "no_worktree")]
     pub worktree: bool,
@@ -86,7 +89,10 @@ fn scope_options(cmd: clap::Command) -> clap::Command {
             let id = arg.get_id().as_str();
             let name = sub.get_name();
             let shared = match id {
-                "json" => matches!(name, "use" | "config" | "models" | "inspect" | "acp"),
+                "json" => matches!(
+                    name,
+                    "use" | "config" | "access" | "models" | "inspect" | "acp"
+                ),
                 "context_window" => matches!(name, "use" | "rpc" | "acp"),
                 "print" | "prompts" | "timeout" | "fullscreen" | "inline" | "models" => false,
                 _ => matches!(name, "rpc" | "acp"),
@@ -115,6 +121,23 @@ impl Cli {
         if self.session.is_some() && self.no_session {
             return Err(conflict("--session cannot be used with --no-session"));
         }
+        // Clap validates each side of a subcommand separately. Check the
+        // merged launch flags before resolving a saved access preference.
+        if [
+            self.full_access,
+            self.workspace_write,
+            self.read_only,
+            self.tuning.no_tools,
+        ]
+        .into_iter()
+        .filter(|set| *set)
+        .count()
+            > 1
+        {
+            return Err(conflict(
+                "choose only one of --full-access, --workspace-write, --read-only, or --no-tools",
+            ));
+        }
         if self.worktree && self.no_worktree {
             return Err(conflict("--worktree cannot be used with --no-worktree"));
         }
@@ -140,6 +163,7 @@ impl Cli {
                 (self.recover_turn, "--recover-turn"),
                 (self.read_only, "--read-only"),
                 (self.workspace_write, "--workspace-write"),
+                (self.full_access, "--full-access"),
                 (self.worktree, "--worktree"),
                 (self.no_worktree, "--no-worktree"),
                 (self.worktree_dir.is_some(), "--worktree-dir"),
@@ -355,6 +379,12 @@ pub enum Command {
     Models,
     /// Save a route and make it active.
     Use(RouteArgs),
+    /// Show or save default tool access for future launches.
+    Access {
+        /// full-access, workspace-write, or read-only.
+        #[arg(value_name = "MODE")]
+        mode: Option<ion_harness::Access>,
+    },
     /// Show saved configuration, effective tools and context window without credentials.
     Config,
     /// Sign in to a provider or save an API key.

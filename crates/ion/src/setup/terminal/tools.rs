@@ -104,7 +104,8 @@ impl Host<'_> {
             .prepare(cfg, route.as_ref(), Some(definitions));
         setup.env = next.env.clone();
         setup.cfg = next.cfg.clone();
-        setup.opts = Options::from(self.cli);
+        // Reload tools and prompts, never the launch's access boundary.
+        setup.opts = Options::new(self.cli, self.setup.opts.access);
         setup.opts.effort = settings.effort;
         let mcp = next.mcp();
         let out = async {
@@ -147,7 +148,7 @@ impl Host<'_> {
     }
 
     pub(super) fn load_mcp(&self) -> Result<McpConfig, ion_harness::mcp::McpConfigError> {
-        if self.cli.read_only || self.cli.workspace_write || self.cli.tuning.no_tools {
+        if !self.setup.opts.external_tools() {
             Ok(McpConfig::default())
         } else {
             McpConfig::load(&self.setup.home)

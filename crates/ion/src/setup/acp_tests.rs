@@ -89,7 +89,7 @@ for line in sys.stdin:
             model: ModelId("test".into()),
         },
         cfg: Arc::new(Config::default()),
-        opts: Options::from(&cli),
+        opts: Options::new(&cli, Default::default()),
         env: ChildEnv::default(),
         worktrees: Default::default(),
         mcp_cfg: McpConfig::from_json(

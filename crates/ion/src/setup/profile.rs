@@ -22,16 +22,16 @@ pub(super) struct Options {
     pub(super) tuning: Tuning,
     pub(super) worktree: Option<bool>,
     pub(super) worktree_dir: Option<PathBuf>,
-    pub(super) read_only: bool,
-    pub(super) workspace_write: bool,
+    pub(super) access: ion_harness::Access,
     pub(super) effort: Option<ion_ai::Effort>,
     no_instructions: bool,
     pub(super) warn_instructions: bool,
     compaction: CompactionPolicy,
 }
 
-impl From<&Cli> for Options {
-    fn from(cli: &Cli) -> Self {
+impl Options {
+    pub(super) fn new(cli: &Cli, default_access: ion_harness::Access) -> Self {
+        use ion_harness::Access;
         Self {
             tuning: cli.tuning.clone(),
             worktree: if cli.worktree {
@@ -42,17 +42,26 @@ impl From<&Cli> for Options {
                 None
             },
             worktree_dir: cli.worktree_dir.clone(),
-            read_only: cli.read_only,
-            workspace_write: cli.workspace_write,
+            access: if cli.read_only {
+                Access::ReadOnly
+            } else if cli.workspace_write {
+                Access::WorkspaceWrite
+            } else if cli.full_access {
+                Access::FullAccess
+            } else {
+                default_access
+            },
             effort: cli.tuning.thinking.map(crate::args::Thinking::effort),
             no_instructions: cli.no_instructions,
             warn_instructions: !cli.json,
             compaction: CompactionPolicy::default(),
         }
     }
-}
 
-impl Options {
+    pub(super) fn external_tools(&self) -> bool {
+        self.access == ion_harness::Access::FullAccess && !self.tuning.no_tools
+    }
+
     pub(super) fn worktree_enabled(&self, saved: &ion_harness::config::WorktreeSettings) -> bool {
         self.worktree.unwrap_or(saved.enabled)
     }
@@ -146,8 +155,7 @@ impl Setup {
                 tools: t.tools.as_deref(),
                 exclude_tools: t.exclude_tools.as_deref(),
                 no_tools: t.no_tools,
-                read_only: opts.read_only,
-                workspace_write: opts.workspace_write,
+                access: opts.access,
                 compact: !t.no_compaction,
             },
             self.env.clone(),
@@ -284,7 +292,7 @@ mod tests {
             ),
         ] {
             let cli = Cli::try_parse_from(args).unwrap();
-            let mut opts = Options::from(&cli);
+            let mut opts = Options::new(&cli, Default::default());
             opts.prepare(&cfg, route_window, resolve.clone()).unwrap();
             let p = opts.compaction;
             assert_eq!(p.context_window, Some(window));
@@ -343,7 +351,7 @@ mod tests {
                 model: ModelId("test".into()),
             },
             cfg: Arc::new(Config::default()),
-            opts: Options::from(&cli),
+            opts: Options::new(&cli, Default::default()),
             env: ChildEnv::default(),
             mcp_cfg: McpConfig::default(),
             worktrees: Default::default(),

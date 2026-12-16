@@ -119,10 +119,10 @@ impl Setup {
         mode: startup::Mode,
         saved: Option<&reopen::Saved>,
     ) -> Result<(Self, Option<String>)> {
-        let mut opts = Options::from(cli);
+        let cfg = home.load()?;
+        let mut opts = Options::new(cli, cfg.access);
         // Delegated sessions reuse this callback after the TUI owns stderr.
         opts.warn_instructions &= mode != startup::Mode::Terminal;
-        let cfg = home.load()?;
         let binding = saved.and_then(|s| s.model.as_ref());
         let startup::Selection {
             route,
@@ -138,7 +138,7 @@ impl Setup {
         check_effort(route, opts.effort)?;
         let mut env = ChildEnv::default();
         env.deny(credential_names(&cfg, route));
-        let mcp_cfg = if opts.read_only || opts.workspace_write || opts.tuning.no_tools {
+        let mcp_cfg = if !opts.external_tools() {
             McpConfig::default()
         } else {
             McpConfig::load(&home)?

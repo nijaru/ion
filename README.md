@@ -67,9 +67,22 @@ completion trigger isn't part of the path. If the filename itself starts with
 
 ### Workspace permissions
 
-Pass `--workspace-write` on each launch, including when reopening a session.
-The write root is the session’s working directory, not necessarily the Git root.
-Shell commands run under macOS Seatbelt or Linux Landlock (ABI 3 or newer)
+Run `ion access` to see the default for future launches. In the terminal,
+`/session` shows the access in effect now.
+
+```sh
+ion access workspace-write    # Save a default on macOS or Linux
+ion --read-only "Review this diff"  # Override it once
+ion access full-access        # Restore the original default
+```
+
+The choices are `full-access`, `workspace-write` and `read-only`. Ion saves
+`access` in `$ION_HOME/config.json`. Launch flags override the saved value
+without changing it. Restart to apply a changed default; `/reload` keeps the
+current access. Full access still respects tool selection.
+
+In workspace-write mode, the write root is the session’s working directory,
+not necessarily the Git root. Shell commands run under macOS Seatbelt or Linux Landlock (ABI 3 or newer)
 and seccomp. These restrict filesystem writes and network access. If a shell
 restriction cannot be applied, Ion refuses the command rather than running it
 unrestricted. Code Mode calls the same tools under the same policy.
@@ -252,6 +265,7 @@ changes modify it. Ion applies saved settings first, then CLI options.
 | Option | Effect |
 | --- | --- |
 | `--tools +subagent` | Enable delegation for this launch. |
+| `--full-access` | Run enabled tools with host permissions for one launch. |
 | `--workspace-write` | Limit native edits and writes to the session working directory. Sandbox shell commands, including commands that yield. Disable MCP and delegation. |
 | `--read-only` | Ignore saved defaults, start with `read,grep,find,ls,code_exec,compact`, omit MCP, and reject delegation and write or shell tools. `code_exec` can call only the active read-only tools. |
 | `--tools -code_exec` | Keep direct tools but remove bounded code execution. |

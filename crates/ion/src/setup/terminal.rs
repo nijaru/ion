@@ -112,10 +112,11 @@ impl TuiHost for Host<'_> {
     }
 
     fn execution_summary(&self) -> Option<&str> {
-        if self.cli.workspace_write {
-            return Some("workspace writes · sandboxed shell · native reads use host access");
-        }
-        Some("unsandboxed host (tool restrictions and worktrees are not sandboxes)")
+        Some(if self.setup.opts.tuning.no_tools {
+            "No tools"
+        } else {
+            self.setup.opts.access.summary()
+        })
     }
 
     fn saved_models(&self) -> std::result::Result<Vec<String>, String> {
@@ -230,8 +231,7 @@ impl TuiHost for Host<'_> {
     fn tool_locked(&self, tool: ion::ToolSetting) -> bool {
         let t = &self.cli.tuning;
         ion_harness::ToolSelection {
-            read_only: self.cli.read_only,
-            workspace_write: self.cli.workspace_write,
+            access: self.setup.opts.access,
             tools: t.tools.as_deref(),
             exclude_tools: t.exclude_tools.as_deref(),
             no_tools: t.no_tools,
@@ -292,15 +292,17 @@ impl TuiHost for Host<'_> {
         command: &str,
         include_in_context: bool,
     ) -> Option<ion_session::OperatorCall> {
-        (cfg!(unix) && !self.setup.opts.read_only).then(|| ion_session::OperatorCall {
-            tool: "bash".into(),
-            args: serde_json::json!({"command": command}),
-            include_in_context,
+        (cfg!(unix) && !self.read_only() && !self.setup.opts.tuning.no_tools).then(|| {
+            ion_session::OperatorCall {
+                tool: "bash".into(),
+                args: serde_json::json!({"command": command}),
+                include_in_context,
+            }
         })
     }
 
     fn read_only(&self) -> bool {
-        self.setup.opts.read_only
+        self.setup.opts.access == ion_harness::Access::ReadOnly
     }
 
     fn model_meta(&self, model: &ModelRef) -> ModelMeta {

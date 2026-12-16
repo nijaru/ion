@@ -102,6 +102,37 @@ pub fn activate(args: RouteArgs, context_window: Option<u64>, json: bool) -> Res
     Ok(out.flush()?)
 }
 
+pub fn access(mode: Option<ion_harness::Access>, json: bool) -> Result<()> {
+    let home = IonHome::resolve()?;
+    let access = if let Some(mode) = mode {
+        mode.sandbox()?;
+        home.update_config::<_, ion_harness::config::ConfigError>(|cfg| {
+            cfg.access = mode;
+            Ok(mode)
+        })?
+    } else {
+        home.load()?.access
+    };
+    let mut out = io::stdout().lock();
+    if json {
+        line(&mut out, &serde_json::json!({"access":access}))?;
+    } else {
+        let label = if mode.is_some() {
+            "Saved for future launches"
+        } else {
+            "Default access"
+        };
+        writeln!(out, "{label}: {}", access.summary())?;
+        if mode.is_none() {
+            writeln!(
+                out,
+                "Set with: ion access <full-access|workspace-write|read-only>"
+            )?;
+        }
+    }
+    Ok(())
+}
+
 pub fn config(json: bool) -> Result<()> {
     #[derive(Serialize)]
     struct Effective {
@@ -123,6 +154,7 @@ pub fn config(json: bool) -> Result<()> {
         worktree: WorktreeSettings,
         enabled_models: &'a [String],
         default_tools: &'a [String],
+        access: ion_harness::Access,
         subagents: bool,
         agent_compaction: bool,
     }
@@ -135,6 +167,7 @@ pub fn config(json: bool) -> Result<()> {
         ion_harness::ToolSelection {
             defaults: (!cfg.default_tools.is_empty()).then_some(defaults.as_str()),
             compact: true,
+            access: cfg.access,
             ..Default::default()
         },
         vec![std::sync::Arc::new(ion_harness::SubagentTool::default())],
@@ -182,6 +215,7 @@ pub fn config(json: bool) -> Result<()> {
         worktree: cfg.worktree,
         enabled_models: &cfg.enabled_models,
         default_tools: &cfg.default_tools,
+        access: cfg.access,
     };
     let mut out = io::stdout().lock();
     if json {
@@ -207,6 +241,7 @@ pub fn config(json: bool) -> Result<()> {
             ion_ai::CacheRetention::Long => "long",
         };
         writeln!(out, "Cache retention: {retention}")?;
+        writeln!(out, "Default access: {}", report.access.summary())?;
         writeln!(out, "Worktree: {}", enabled(report.worktree.enabled))?;
         if let Some(dir) = report.worktree.dir {
             writeln!(out, "  Directory: {}", dir.display())?;

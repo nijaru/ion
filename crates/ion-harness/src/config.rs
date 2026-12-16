@@ -89,6 +89,7 @@ pub struct Config {
     pub routes: Vec<Route>,
     pub enabled_models: Vec<String>,
     pub default_tools: Vec<String>,
+    pub access: crate::Access,
     pub compaction: CompactionSettings,
     #[serde(default)]
     pub ui: UiSettings,

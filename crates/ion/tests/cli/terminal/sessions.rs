@@ -22,6 +22,45 @@ pub(super) async fn say(conn: &mut tokio::net::TcpStream, text: &str) {
 }
 
 #[tokio::test]
+async fn reload_does_not_widen_saved_access_and_overrides_are_temporary() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    save(&cli, vec![route("local", sock.local_addr().unwrap())]);
+    success(cli.run(&["access", "read-only"]).await);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    success(cli.run(&["access", "full-access"]).await);
+    fs::write(cli.home().join("mcp.json"), "not valid JSON").unwrap();
+    tty.send("/reload\r").await;
+    tty.until("Reloaded configuration and resources").await;
+    tty.send("/session\r").await;
+    tty.until_visible("Execution: Read only").await;
+    tty.send("\x1b[27ucheck access\r").await;
+    let (mut conn, req) = request(&sock).await;
+    let tools = req["tools"].as_array().unwrap();
+    assert!(tools.iter().all(|t| !matches!(
+        t["function"]["name"].as_str(),
+        Some("bash" | "edit" | "write")
+    )));
+    say(&mut conn, "checked").await;
+    tty.until_idle("checked").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+    fs::remove_file(cli.home().join("mcp.json")).unwrap();
+    success(cli.run(&["access", "read-only"]).await);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--full-access"]));
+    tty.ready().await;
+    tty.send("/session\r").await;
+    tty.until_visible("Execution: Full access").await;
+    tty.send("\x1b[27u/quit\r").await;
+    tty.done().await;
+    assert_eq!(
+        decode(&success(cli.run(&["access", "--json"]).await))["access"],
+        "read-only"
+    );
+}
+
+#[tokio::test]
 async fn new_session_uses_reloaded_worktree_settings_without_moving_the_source() {
     let cli = Cli::new();
     let repo = crate::worktree::repo(cli.path()).canonicalize().unwrap();

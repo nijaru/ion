@@ -445,7 +445,7 @@ fn selection_preserves_default_and_read_only_authority() {
     assert_eq!(select(ToolSelection::default()).unwrap(), default);
     assert_eq!(
         select(ToolSelection {
-            read_only: true,
+            access: ion_harness::Access::ReadOnly,
             ..ToolSelection::default()
         })
         .unwrap(),
@@ -501,7 +501,7 @@ fn selection_preserves_default_and_read_only_authority() {
     }
     assert_eq!(
         select(ToolSelection {
-            read_only: true,
+            access: ion_harness::Access::ReadOnly,
             exclude_tools: Some("find"),
             ..ToolSelection::default()
         })
@@ -510,7 +510,7 @@ fn selection_preserves_default_and_read_only_authority() {
     );
     assert!(
         select(ToolSelection {
-            read_only: true,
+            access: ion_harness::Access::ReadOnly,
             tools: Some("+bash"),
             ..ToolSelection::default()
         })
@@ -528,7 +528,7 @@ fn selection_preserves_default_and_read_only_authority() {
     if code {
         assert_eq!(
             select(ToolSelection {
-                read_only: true,
+                access: ion_harness::Access::ReadOnly,
                 tools: Some("code_exec,read"),
                 ..ToolSelection::default()
             })
@@ -545,7 +545,7 @@ fn selection_preserves_default_and_read_only_authority() {
         );
         assert_eq!(
             select(ToolSelection {
-                read_only: true,
+                access: ion_harness::Access::ReadOnly,
                 exclude_tools: Some("code_exec"),
                 ..ToolSelection::default()
             })
@@ -554,7 +554,7 @@ fn selection_preserves_default_and_read_only_authority() {
         );
         assert!(
             select(ToolSelection {
-                read_only: true,
+                access: ion_harness::Access::ReadOnly,
                 tools: Some("code_exec,bash"),
                 ..ToolSelection::default()
             })
