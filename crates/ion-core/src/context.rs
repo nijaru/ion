@@ -305,8 +305,9 @@ fn project<'a>(
                         role: Role::User,
                         parts: vec![Part::View(View::Text(
                             format!(
-                                "Operator command: {}\nResult ({status:?}):\n{model_view}",
+                                "Operator command: {}\nResult ({status:?}):\n{}",
                                 crate::transcript::operator_label(call),
+                                status.result_text(model_view.as_str().into()),
                             )
                             .into(),
                         ))],

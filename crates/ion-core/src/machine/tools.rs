@@ -322,7 +322,7 @@ fn skip(step: &mut PlanBuilder, active: &ActiveTurnSummary) {
 fn result(turn: TurnId, occ: OccurrenceId, call_id: &str, tool: &str, status: ToolStatus) -> Entry {
     let msg = match status {
         ToolStatus::Skipped => "Tool skipped because the turn was stopped.",
-        _ => "Tool outcome unknown after interruption.",
+        _ => "Interrupted before a result was recorded. The tool may have partially run.",
     };
     Entry::ToolResult {
         turn,

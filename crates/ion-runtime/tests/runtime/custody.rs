@@ -303,6 +303,19 @@ async fn passive_reopen_requires_explicit_recovery_and_never_replays_unsafe_inte
     };
     let step = TurnMachine::step(&db.head().unwrap(), None, ev).unwrap();
     db.commit(step.plan.unwrap()).unwrap();
+    let steer = input("Check the effect before continuing.");
+    let step = TurnMachine::step(
+        &db.head().unwrap(),
+        None,
+        Event::Steer {
+            turn: t.turn,
+            key: None,
+            input: steer.clone(),
+            wall_ms: WallMs(3),
+        },
+    )
+    .unwrap();
+    db.commit(step.plan.unwrap()).unwrap();
     tool.execute(
         json!({}),
         ion_runtime::ToolContext::new(dir.path().into(), Default::default(), 1024),
@@ -341,13 +354,25 @@ async fn passive_reopen_requires_explicit_recovery_and_never_replays_unsafe_inte
             ..
         }
     )));
-    assert!(
-        script.requests()[0]
-            .messages
-            .iter()
-            .flat_map(|msg| &msg.parts)
-            .any(|part| matches!(part, ContentPart::ToolResult { is_error: true, .. }))
-    );
+    let requests = script.requests();
+    assert_eq!(requests.len(), 1);
+    let messages = &requests[0].messages;
+    assert_eq!(messages.iter().filter(|m| **m == steer).count(), 1);
+    assert_eq!(messages.last(), Some(&steer));
+    let [
+        ContentPart::ToolResult {
+            call_id,
+            is_error: true,
+            text,
+            ..
+        },
+    ] = messages[messages.len() - 2].parts.as_slice()
+    else {
+        panic!("expected tool result before steering: {messages:?}");
+    };
+    assert_eq!(call_id, "a");
+    assert_eq!(text.matches("outcome unknown").count(), 1, "{text}");
+    assert!(text.contains("verify before retrying"), "{text}");
     s.close().await.unwrap();
 }
 

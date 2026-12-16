@@ -42,7 +42,8 @@ impl ModelProvider for Offline {
 
 #[tokio::test]
 async fn detached_history_and_reopen_recover_a_lost_operator_without_execution_authority() {
-    let approved = Runtime::builder(ScriptedProvider::new([]), model())
+    let script = Arc::new(ScriptedProvider::new([say("checked")]));
+    let approved = Runtime::builder(script.clone(), model())
         .tools(vec![Arc::new(fn_tool(spec(), |_: Value, _| async {
             panic!("do not launch fixture")
         }))])
@@ -56,7 +57,10 @@ async fn detached_history_and_reopen_recover_a_lost_operator_without_execution_a
         &j.head().unwrap(),
         None,
         Event::Operator {
-            call: call(),
+            call: OperatorCall {
+                include_in_context: true,
+                ..call()
+            },
             authority: approved.profile().authority(),
             wall_ms: WallMs(1),
         },
@@ -92,6 +96,13 @@ async fn detached_history_and_reopen_recover_a_lost_operator_without_execution_a
             ..
         }
     )));
+    s.close().await.unwrap();
+
+    let s = approved.open_existing(&path).await.unwrap();
+    s.prompt("continue").await.unwrap();
+    let requests = script.requests();
+    let text = requests[0].messages[0].parts[0].text().unwrap();
+    assert!(text.contains("verify before retrying"), "{text}");
     s.close().await.unwrap();
 }
 
