@@ -217,6 +217,12 @@ async fn stop_effect(drop_owner: bool) {
             move |_: Value, ctx| {
                 let (entered, stopped, release) = gate.clone();
                 async move {
+                    use std::io::Write;
+                    std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(ctx.cwd.join("receipts"))?
+                        .write_all(b"x")?;
                     entered.notify_one();
                     ctx.cancel.cancelled().await;
                     stopped.notify_one();
@@ -233,15 +239,23 @@ async fn stop_effect(drop_owner: bool) {
         ]),
         say("next"),
     ]));
+    let dir = tempfile::tempdir().unwrap();
     let rt = Runtime::builder(script.clone(), model())
+        .cwd(dir.path())
         .tools(vec![Arc::new(tool)])
+        .compaction(CompactionPolicy {
+            summarizer: Some((
+                Arc::new(ScriptedProvider::new([say("Work paused.")])),
+                model(),
+            )),
+            ..Default::default()
+        })
         .build()
         .unwrap();
-    let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("stop.db");
     let mut agent = Agent::saved(&rt, &path).await.unwrap();
     agent.start(Input::text("hold")).unwrap();
-    let mut agent = timeout(Duration::from_secs(5), async {
+    let agent = timeout(Duration::from_secs(5), async {
         tokio::select! {
             end = agent.join() => panic!("early completion: {end:?}"),
             () = entered.notified() => {}
@@ -288,8 +302,26 @@ async fn stop_effect(drop_owner: bool) {
         })
         .collect();
     assert_eq!(results, [&ToolStatus::Unknown, &ToolStatus::Skipped]);
+    agent.close().await.unwrap();
+    let session = rt.open_existing(&path).await.unwrap();
+    assert_eq!(
+        session.compact(None).await.unwrap(),
+        CompactOutcome::Compacted
+    );
+    session.close().await.unwrap();
+    let mut agent = Agent::existing(&rt, &path).await.unwrap();
     assert_eq!(agent.prompt("next").await.unwrap().text, "next");
     agent.close().await.unwrap();
+    assert_eq!(std::fs::read(dir.path().join("receipts")).unwrap(), b"x");
+    let requests = script.requests();
+    assert_eq!(requests.len(), 2);
+    let context = serde_json::to_string(&requests[1].messages).unwrap();
+    assert!(context.contains("Work paused."), "{context}");
+    assert!(
+        context.contains("hold (one): outcome unknown; verify before retrying"),
+        "{context}"
+    );
+    assert!(context.contains("hold (two): skipped"), "{context}");
 }
 
 #[tokio::test]

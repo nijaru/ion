@@ -362,6 +362,7 @@ async fn a_tight_budget_keeps_the_explicit_task_and_an_unobserved_effect() {
         calls(vec![call("send-1", REMOTE, json!({}))]),
         say("The receipt is unconfirmed."),
         say("Reviewed the ledger."),
+        say("No further action."),
     ]));
     let cfg = ContextConfig {
         max_input_bytes: 2600,
@@ -430,8 +431,22 @@ async fn a_tight_budget_keeps_the_explicit_task_and_an_unobserved_effect() {
         }
     }
     assert!(first.contains("(Unknown)"), "{first}");
+    s.close().await.unwrap();
+    let s = rt
+        .open_existing(dir.path().join("journal.db"))
+        .await
+        .unwrap();
+    s.prompt("Review only.").await.unwrap();
+    assert_eq!(task.requests().len(), sent + 2);
     let limit = cfg.max_input_bytes - cfg.reply_reserve_bytes;
     for req in &task.requests()[sent..] {
+        let context = serde_json::to_string(&req.messages).unwrap();
+        assert_eq!(
+            context.matches("verify before retrying").count(),
+            1,
+            "{context}"
+        );
+        assert!(context.contains("send-1"), "{context}");
         let bytes = serde_json::to_vec(req).unwrap().len();
         assert!(bytes <= limit, "{bytes} > {limit}");
     }

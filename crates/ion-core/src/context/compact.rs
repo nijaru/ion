@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use ion_wire::{ContentPart, Message, ReplaySource};
 
-use crate::{Entry, Record, Seq};
+use crate::{Entry, Record, Seq, ToolStatus};
 
 mod files;
 pub(super) mod split;
@@ -82,7 +82,7 @@ pub fn prepare_compaction_prefix(
     Some(CompactionPlan {
         covered_through,
         prior_summary,
-        pinned: prev.map_or_else(Vec::new, |(_, _, pinned)| pinned.to_vec()),
+        pinned: pins(&records[a..b], prev),
         messages_to_summarize,
         read_files,
         modified_files,
@@ -108,7 +108,7 @@ pub fn plan_compaction(
         entry: Entry::Compaction {
             covered_through: cut,
             summary: String::new(),
-            pinned: prev.map_or_else(Vec::new, |(_, _, pinned)| pinned.to_vec()),
+            pinned: pins(&records[..split], prev),
         },
     };
     let req = project(
@@ -161,6 +161,64 @@ fn previous(records: &[Record]) -> Option<(Seq, &str, &[String])> {
         } => Some((*covered_through, summary, pinned)),
         _ => None,
     }
+}
+
+fn private_operator(records: &[Record], seq: Seq) -> bool {
+    records.binary_search_by_key(&seq, |rec| rec.seq).is_ok_and(|i| {
+        matches!(&records[i].entry, Entry::OperatorStarted { call, .. } if !call.include_in_context)
+    })
+}
+
+// A successful summary can omit an interruption just as easily as a local excerpt.
+// Carry the journal's verdict independently, without pinning arguments or output.
+fn pins(records: &[Record], prev: Option<(Seq, &str, &[String])>) -> Vec<String> {
+    const MORE: &str =
+        "Additional tool outcomes unknown; check history and verify before retrying.";
+    let mut pins = prev.map_or_else(Vec::new, |(_, _, pinned)| pinned.to_vec());
+    let mut uncertain = BTreeSet::new();
+    for status in [ToolStatus::Unknown, ToolStatus::Skipped] {
+        for rec in records {
+            let Entry::ToolResult {
+                occ,
+                tool,
+                call_id,
+                status: actual,
+                ..
+            } = &rec.entry
+            else {
+                continue;
+            };
+            if *actual != status || private_operator(records, occ.seq) {
+                continue;
+            }
+            if status == ToolStatus::Unknown {
+                uncertain.insert(occ.seq);
+            } else if !uncertain.contains(&occ.seq) {
+                continue;
+            }
+            // Repeated stops must not grow the mandatory context indefinitely.
+            if pins.len() >= 4 {
+                if status == ToolStatus::Unknown && !pins.iter().any(|s| s == MORE) {
+                    pins.push(MORE.into());
+                }
+                return pins;
+            }
+            let verdict = if status == ToolStatus::Unknown {
+                "outcome unknown; verify before retrying"
+            } else {
+                "skipped"
+            };
+            let label = if tool.len() + call_id.len() <= 80
+                && !tool.chars().chain(call_id.chars()).any(char::is_control)
+            {
+                format!("{tool} ({call_id})")
+            } else {
+                format!("Tool call {}:{}", occ.seq.0, occ.idx)
+            };
+            pins.push(format!("{label}: {verdict}."));
+        }
+    }
+    pins
 }
 
 fn select_cut(records: &[Record], keep_recent_turns: usize) -> Option<Seq> {
@@ -297,9 +355,7 @@ fn observations(
                 occ,
                 ..
             } => {
-                if let Ok(i) = records.binary_search_by_key(&occ.seq, |rec| rec.seq)
-                    && matches!(&records[i].entry, Entry::OperatorStarted { call, .. } if !call.include_in_context)
-                {
+                if private_operator(records, occ.seq) {
                     continue;
                 }
                 // Reserve the status ahead of the name and text: a cut that clips an
