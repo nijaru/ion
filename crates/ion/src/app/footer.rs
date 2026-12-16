@@ -390,6 +390,7 @@ pub fn hints(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
         MenuKind::Sessions => {
             "Ctrl+S sort · Tab scope · Ctrl+N named · Ctrl+P path · ↑↓ · Enter · Esc close"
         }
+        MenuKind::Commands => "Enter inspect · Esc back",
         MenuKind::Changes => "Enter inspect · Ctrl+R revise · Esc back",
         MenuKind::Prompts if w < 45 => "Enter recall · Esc cancel",
         MenuKind::Prompts => "Ctrl+R older · ↑↓ · Enter recall · Esc cancel",

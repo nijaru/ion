@@ -276,6 +276,7 @@ pub(super) async fn summarize(
         covered_through: plan.covered_through,
         summary,
         pinned: plan.pinned,
+        recent: plan.recent,
     })
 }
 

@@ -360,11 +360,11 @@ impl Transcript {
             }
             Entry::Compaction {
                 covered_through,
-                summary,
                 pinned,
+                ..
             } => Some(ItemKind::Compaction {
                 covered_through: *covered_through,
-                summary: summary.clone(),
+                summary: rec.entry.checkpoint_text().unwrap_or_default(),
                 pinned: pinned.clone(),
             }),
             Entry::TurnStopRequested { .. } => None,

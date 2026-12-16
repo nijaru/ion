@@ -34,6 +34,39 @@ fn tool(app: &mut TuiApp, seq: u64, name: &str, output: String) {
     .unwrap();
 }
 
+#[test]
+fn command_picker_anchors_the_painted_result_without_replacing_the_draft() {
+    let mut app = TuiApp::new(80, 24);
+    tool(&mut app, 1, "bash", "earlier log".into());
+    tool(&mut app, 2, "bash", "latest log".into());
+    keys(&mut app, b"my draft\x1be");
+    keys(&mut app, b"earlier");
+    keys(&mut app, b"\r");
+    let menu = app.menu.as_ref().unwrap();
+    assert_eq!(menu.query, "earlier");
+    assert!(
+        menu.picker
+            .selected()
+            .unwrap()
+            .label
+            .contains("earlier log")
+    );
+    app.render(
+        std::time::Instant::now(),
+        &mut crate::ShadowDiff::new(Vec::new()),
+    )
+    .unwrap();
+    keys(&mut app, b"\r");
+    assert_eq!(app.mode, Mode::Viewer);
+    assert!(
+        matches!(app.viewport.anchor(), Some(crate::view::Anchor::Item { id, .. }) if id.seq == Seq(1))
+    );
+    assert!(app.log.is_none());
+    keys(&mut app, b"\x1b");
+    assert_eq!(app.composer.text(), "my draft");
+    assert_eq!(app.next_action(), None);
+}
+
 fn pointer(app: &mut TuiApp, kind: crate::Pointer, x: u16, y: u16) {
     app.step(crate::TermEvent::Pointer { kind, x, y }, None)
         .unwrap();

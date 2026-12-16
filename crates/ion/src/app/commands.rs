@@ -4,6 +4,7 @@ use super::{Action, TuiApp};
 use crate::{Key, Picker, PickerRow};
 
 mod changes;
+mod executions;
 mod hotkeys;
 mod menu;
 pub(super) mod models;
@@ -33,6 +34,7 @@ enum Kind {
     Logout,
     Resume,
     Changes,
+    Commands,
     Fork,
     Tree,
     Clone,
@@ -108,6 +110,12 @@ impl Command {
         Self::new(Kind::New, "/new", "Start a fresh session", false),
         Self::new(Kind::Compact, "/compact", "Compact older context", true),
         Self::new(
+            Kind::Commands,
+            "/commands",
+            "Inspect recorded shell commands and output",
+            false,
+        ),
+        Self::new(
             Kind::SessionInfo,
             "/session",
             "Show session identity, model, usage, and recovery state",
@@ -162,6 +170,7 @@ pub(super) enum Choice {
     Logout(String),
     Shortcut(usize),
     Change(ion_session::ItemId),
+    Command(ion_session::ItemId),
     Recall(ion_tui::composer::HistoryEntry),
     Setting(Setting),
     SelectedModels,
@@ -182,6 +191,7 @@ pub(super) enum MenuKind {
     Tree,
     Prompts,
     Changes,
+    Commands,
     Help,
     SessionInfo,
 }
@@ -243,12 +253,20 @@ impl TuiApp {
     }
 
     pub(super) fn run_command(&mut self, cmd: &Command, args: String) {
-        if matches!(cmd.kind, Kind::Fork | Kind::Copy | Kind::Changes) && !self.history_ready() {
+        if matches!(
+            cmd.kind,
+            Kind::Fork | Kind::Copy | Kind::Changes | Kind::Commands
+        ) && !self.history_ready()
+        {
             return;
         }
         self.composer.take();
         self.status = None;
         let action = match cmd.kind {
+            Kind::Commands => {
+                self.review_commands();
+                return;
+            }
             Kind::Changes => {
                 self.review_changes();
                 return;
@@ -600,6 +618,13 @@ impl TuiApp {
                     browse: false,
                 },
                 Choice::Logout(id) => Action::Logout(id),
+                Choice::Command(id) => {
+                    self.menu = None;
+                    self.set_mode(crate::Mode::Viewer);
+                    self.viewport.focus_item(id);
+                    self.open_selected_log(id);
+                    return true;
+                }
                 Choice::Change(id) => {
                     self.open_change(id, revise);
                     return true;

@@ -90,6 +90,71 @@ fn operator_turn_does_not_replace_the_model_binding_on_reopen() {
 }
 
 #[test]
+fn command_evidence_survives_repeated_cuts_without_private_output_or_unbounded_growth() {
+    let mut j = MemJournal::new(sid());
+    let cfg = super::compaction::tight(8192);
+    let authority = Authority::new(
+        auth("model").model().clone(),
+        vec![ToolFingerprint {
+            name: "bash".into(),
+            schema_hash: [0; 32],
+            replay: ReplayPolicy::Unsafe,
+        }],
+        [0; 32],
+    );
+    for i in 0..9 {
+        let shared = i != 4;
+        let step = run(
+            &mut j,
+            Event::Operator {
+                call: OperatorCall {
+                    tool: "bash".into(),
+                    args: json!({"command":format!("check-{i}")}),
+                    include_in_context: shared,
+                },
+                authority: authority.clone(),
+                wall_ms: WallMs(100),
+            },
+        );
+        let result = observe(
+            &calls(&step)[0],
+            &format!("{}end-{i}", "界".repeat(500)),
+            None,
+        );
+        run(&mut j, result);
+        if i == 3 || i == 5 || i == 8 {
+            let records = j.all_records().unwrap();
+            let plan = prepare_compaction_prefix(&records, &cfg, None).unwrap();
+            assert!(plan.recent.len() <= 6);
+            assert!(
+                plan.recent
+                    .iter()
+                    .all(|n| n.target != "check-4" && !n.excerpt.contains("end-4"))
+            );
+            assert_eq!(plan.recent.last().unwrap().target, format!("check-{i}"));
+            assert!(
+                plan.recent
+                    .last()
+                    .unwrap()
+                    .excerpt
+                    .ends_with(&format!("end-{i}"))
+            );
+            assert!(
+                plan.recent
+                    .iter()
+                    .any(|n| n.target == format!("check-{}", if i == 5 { 3 } else { i - 1 }))
+            );
+            super::compaction::cut(&mut j, &cfg);
+        }
+    }
+    let projected = project_messages(&j.all_records().unwrap(), &route("provider"), &cfg);
+    let text = projected.messages[0].parts[0].text().unwrap();
+    assert!(!text.contains("end-4") && !text.contains("check-4"));
+    assert_eq!(text.matches("end-8").count(), 1);
+    assert!(!text.contains("end-0"));
+}
+
+#[test]
 fn operator_output_is_user_context_only_when_included() {
     let mut j = MemJournal::new(sid());
     for include in [false, true] {

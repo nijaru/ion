@@ -107,9 +107,13 @@ fn texts(entry: &Entry, out: &mut String) {
             out.push_str(model_view)
         }
         Entry::Compaction {
-            summary, pinned, ..
+            summary,
+            pinned,
+            recent,
+            ..
         } => {
             out.push_str(summary);
+            crate::ExecutionNote::append(out, recent);
             for text in pinned {
                 out.push('\n');
                 out.push_str(text);

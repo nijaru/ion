@@ -103,6 +103,7 @@ fn planner_advances_past_old_summary_and_keeps_pins_recent_turn_and_steering() {
             covered_through: prior,
             summary: "Earlier decision".into(),
             pinned: vec![pin.into()],
+            recent: vec![],
         }],
     })
     .unwrap();
@@ -183,6 +184,7 @@ fn planner_advances_past_old_summary_and_keeps_pins_recent_turn_and_steering() {
         covered_through,
         summary,
         pinned,
+        ..
     } = &entry
     else {
         unreachable!()
@@ -332,6 +334,7 @@ fn compaction_plan_merges_file_lists_and_summarizes_only_the_new_prefix() {
             covered_through: prior,
             summary: "## Read Files\n- prior\n\n## Modified Files\n- written".into(),
             pinned: vec!["Exact pin".into()],
+            recent: vec![],
         }],
     })
     .unwrap();
@@ -374,14 +377,21 @@ fn compaction_plan_merges_file_lists_and_summarizes_only_the_new_prefix() {
         ["created", "main", "related", "written"]
     );
     let Some(Entry::Compaction {
-        summary: fallback, ..
+        summary: fallback,
+        recent,
+        ..
     }) = plan_compaction(&records, &route("provider"), &cfg, 0)
     else {
         panic!("expected local fallback")
     };
     assert!(fallback.contains("\"created\"") && fallback.contains("\"shared\""));
     assert!(!fallback.contains("\"unchanged\"") && !fallback.contains("\"unread\""));
-    assert!(fallback.contains("Tool (Error) edit (unchanged)"));
+    assert_eq!(recent, plan.recent);
+    assert_eq!(recent.len(), 3);
+    assert_eq!(recent[0].status, ToolStatus::Error);
+    assert_eq!(recent[0].target, "unchanged");
+    assert_eq!(recent[0].excerpt, "path does not exist");
+    assert!(recent.windows(2).all(|pair| pair[0].seq < pair[1].seq));
     assert!(fallback.contains("Tool (Error) read (unread)"));
     assert_eq!(plan.messages_to_summarize.first(), Some(&msg("new turn")));
     assert!(!plan.messages_to_summarize.contains(&msg("active")));
@@ -461,6 +471,7 @@ fn context_usage_anchors_to_reported_usage_and_reestimates_after_compaction() {
             covered_through: cut,
             summary: "summary".into(),
             pinned: vec![],
+            recent: vec![],
         }],
     })
     .unwrap();
@@ -625,6 +636,7 @@ fn a_carried_summary_keeps_whole_lines_only() {
             covered_through: end,
             summary: prior.into(),
             pinned: Vec::new(),
+            recent: vec![],
         }],
     })
     .unwrap();

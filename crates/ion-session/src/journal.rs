@@ -33,6 +33,16 @@ pub enum ToolStatus {
     Unknown,
 }
 
+/// A bounded observation from a settled tool call, independent of summary prose.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecutionNote {
+    pub seq: Seq,
+    pub tool: String,
+    pub status: ToolStatus,
+    pub target: String,
+    pub excerpt: String,
+}
+
 impl ToolStatus {
     /// Preserve uncertainty on protocols with only success and failure outcomes.
     pub fn result_text(self, text: Cow<'_, str>) -> Cow<'_, str> {
@@ -175,6 +185,8 @@ pub enum Entry {
         covered_through: Seq,
         summary: String,
         pinned: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        recent: Vec<ExecutionNote>,
     },
     TurnResumed {
         turn: TurnId,

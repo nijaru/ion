@@ -420,6 +420,7 @@ async fn recovering_a_continuation_does_not_reenable_recursive_compaction() {
             covered_through: end.rev,
             summary: "summary".into(),
             pinned: vec![],
+            recent: vec![],
         }],
     })
     .unwrap();

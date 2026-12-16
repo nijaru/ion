@@ -114,7 +114,9 @@ impl TuiApp {
             return false;
         };
         if let Some(menu) = &self.menu {
-            return matches!(key, Key::Enter | Key::Ctrl('s')) || menu.edits_scope(key);
+            return matches!(key, Key::Enter | Key::Ctrl('s'))
+                || (menu.kind == super::commands::MenuKind::Changes && *key == Key::Ctrl('r'))
+                || menu.edits_scope(key);
         }
         matches!(key, Key::Enter | Key::AltEnter | Key::Tab)
             && self.complete.selected_file().is_some()
@@ -183,6 +185,7 @@ impl TuiApp {
         }
         match key {
             Key::AltChar('c') => self.review_changes(),
+            Key::AltChar('e') => self.review_commands(),
             Key::Ctrl('r') => self.search_prompts(),
             Key::Ctrl('l') => self.start_models(""),
             Key::Ctrl('p') | Key::CtrlShift('p') | Key::AltChar('p') => {

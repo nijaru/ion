@@ -112,6 +112,7 @@ fn context(j: &mut impl Journal, span: ArtifactRef) {
             covered_through: cut,
             summary: "prior work".into(),
             pinned: vec!["keep me".into()],
+            recent: vec![],
         }],
     })
     .unwrap();

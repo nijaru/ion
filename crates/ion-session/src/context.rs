@@ -250,24 +250,25 @@ fn project<'a>(
                 covered_through,
                 summary,
                 pinned,
+                recent,
             },
     }) = compaction
     {
         covered = *covered_through;
         boundary = *seq;
         out.pinned = pinned;
+        let mut checkpoint = format!("Summary of earlier conversation:\n{summary}");
+        crate::ExecutionNote::append(&mut checkpoint, recent);
         out.messages.push(MessageView {
             // Summaries can quote tool output; they are conversation history, not host instructions.
             role: Role::User,
-            parts: std::iter::once(Part::View(View::Text(
-                format!("Summary of earlier conversation:\n{summary}").into(),
-            )))
-            .chain(
-                pinned
-                    .iter()
-                    .map(|text| Part::View(View::Text(text.into()))),
-            )
-            .collect(),
+            parts: std::iter::once(Part::View(View::Text(checkpoint.into())))
+                .chain(
+                    pinned
+                        .iter()
+                        .map(|text| Part::View(View::Text(text.into()))),
+                )
+                .collect(),
         });
     }
 

@@ -175,7 +175,7 @@ async fn repeated_cuts(first_model: bool) {
     );
     let rev1 = h.rev().unwrap();
     let cut1 = h.page(end1, 4).unwrap();
-    let text1 = cut_text(&cut1, end1);
+    let text1 = &*cut_text(&cut1, end1);
     assert_eq!(rev1.0, end1.0 + 1);
     for text in [GOAL, STEER, EDIT_ERROR] {
         assert!(text1.contains(text), "first cut omitted {text:?}: {text1}");
@@ -210,7 +210,7 @@ async fn repeated_cuts(first_model: bool) {
         .into_iter()
         .filter(|r| matches!(r.entry, Entry::Compaction { .. }))
         .collect();
-    let text2 = cut_text(&cut2, end2);
+    let text2 = &*cut_text(&cut2, end2);
     let rev2 = h.rev().unwrap();
     s.close().await.unwrap();
     let s = rt.open_existing(&path).await.unwrap();
@@ -301,14 +301,14 @@ fn checkpoint(text: &str) -> Message {
     input(&format!("Summary of earlier conversation:\n{text}"))
 }
 
-fn cut_text(records: &[Record], end: Seq) -> &str {
+fn cut_text(records: &[Record], end: Seq) -> String {
     let [
         Record {
             entry:
                 Entry::Compaction {
                     covered_through,
-                    summary,
                     pinned,
+                    ..
                 },
             ..
         },
@@ -318,7 +318,7 @@ fn cut_text(records: &[Record], end: Seq) -> &str {
     };
     assert_eq!(*covered_through, end);
     assert!(pinned.is_empty());
-    summary
+    records[0].entry.checkpoint_text().unwrap()
 }
 
 fn spec(name: &str) -> ToolSpec {

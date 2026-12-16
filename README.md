@@ -39,6 +39,7 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 | `Esc` | Dismiss suggestions first, then stop the current turn or shell command. |
 | `Ctrl+C` | Clear the draft. Press twice quickly to quit. |
 | `Ctrl+-` | Undo a draft edit. |
+| `Alt+E` | Filter shell commands by status, command or output preview. `Enter` inspects the result without rerunning it. |
 | `Alt+C` | Filter recorded edits and writes. `Enter` opens the result in History. `Ctrl+R` drafts a revision without sending it. |
 | `Ctrl+R` | Search recent prompts and shell commands. Type to filter, press `Ctrl+R` again for an older match, then `Enter` to edit without sending. |
 | `Ctrl+Y`, `Alt+Y` | Restore cut text, then cycle through earlier cuts. |
@@ -170,6 +171,7 @@ An explicit `/model provider/model` still selects a route outside the scope.
 | `ion --session ID`, `ion inspect ID` | Reopen or inspect a saved session by ID. |
 | `/session` | Show identity, recovery state, model, and usage. |
 | `/name <name>`, `/name --clear` | Name a saved session or remove its name. |
+| `/commands` | Inspect recorded shell commands, newest first. Open the saved log when available, otherwise jump to the result in History. |
 | `/changes` | List successful direct `edit` and `write` calls, newest first. These are session records, not a working-tree diff. In History, press `r` to revise the top visible change. |
 | `/fork`, `/tree`, `/clone` | Branch from an earlier user message, navigate branches, or duplicate the current session. |
 | `/compact` | Summarize older context without removing it from History. |
@@ -279,6 +281,8 @@ Type `/skill:` to list skills and press `Tab` to complete a name. `/skill:design
 sends the skill body and task. Unknown names stay in the draft. `//skill:design` sends literal text.
 
 ### Context and caching
+
+Checkpoints retain recent shell, edit and write outcomes separately from the generated summary. They show results in execution order so you can tell whether a check ran before or after an edit. Local-only `!!` commands stay out of model context.
 
 Automatic compaction and the `compact` tool are on by default. The model calls `compact` directly, not through `code_exec`. SDK callers must add `CompactTool` to their tool catalog.
 

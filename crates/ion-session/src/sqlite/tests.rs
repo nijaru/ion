@@ -126,6 +126,7 @@ fn indexed_head_matches_full_fold_across_turns() {
             covered_through: Seq(6 * i - 1),
             summary: "summary".into(),
             pinned: Vec::new(),
+            recent: vec![],
         };
         let aborted = Entry::ModelAborted {
             turn,

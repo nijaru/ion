@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use ion_ai::{ContentPart, Message, ReplaySource};
 
-use crate::{Entry, Record, Seq, ToolStatus};
+use crate::{Entry, ExecutionNote, Record, Seq, ToolStatus};
 
 pub(super) mod evidence;
 mod files;
@@ -19,6 +19,7 @@ const MIN_LINE: usize = 16;
 pub struct CompactionPlan {
     pub covered_through: Seq,
     pub prior_summary: Option<String>,
+    pub recent: Vec<ExecutionNote>,
     pub pinned: Vec<String>,
     pub messages_to_summarize: Vec<Message>,
     pub read_files: Vec<String>,
@@ -43,12 +44,14 @@ pub fn prepare_compaction_prefix(
     let covered = prev.map_or(Seq(0), |(seq, _, _)| seq);
     let a = records.partition_point(|rec| rec.seq <= covered);
     let b = records.partition_point(|rec| rec.seq <= covered_through);
-    let prior_summary = prev.map(|(_, summary, _)| summary.to_owned());
+    let prior_summary = latest_compaction(records).and_then(|r| r.entry.checkpoint_text());
     let messages_to_summarize = evidence::messages(&records[a..b]);
-    let (read_files, modified_files) = files::collect(&records[a..b], prior_summary.as_deref());
+    let (read_files, modified_files) =
+        files::collect(&records[a..b], prev.map(|(_, summary, _)| summary));
     Some(CompactionPlan {
         covered_through,
         prior_summary,
+        recent: evidence::recent(&records[a..b], latest_compaction(records)),
         pinned: pins(&records[a..b], prev),
         messages_to_summarize,
         read_files,
@@ -66,6 +69,7 @@ pub fn plan_compaction(
 ) -> Option<Entry> {
     let prev = previous(records);
     let covered = prev.map_or(Seq(0), |(seq, _, _)| seq);
+    let checkpoint = latest_compaction(records);
     let after = records.partition_point(|rec| rec.seq <= covered);
     let records = &records[after..];
     let cut = select_cut(records, cfg.keep_recent_turns)?;
@@ -75,6 +79,7 @@ pub fn plan_compaction(
         entry: Entry::Compaction {
             covered_through: cut,
             summary: String::new(),
+            recent: Vec::new(),
             pinned: pins(&records[..split], prev),
         },
     };
@@ -93,19 +98,26 @@ pub fn plan_compaction(
         .min(SUMMARY_BYTES);
     let prefix = &records[..split];
     let prior = prev.map(|(_, summary, _)| summary);
+    let mut recent = evidence::recent(prefix, checkpoint);
     let (read, modified) = files::collect(prefix, prior);
     let mut lists = String::new();
     files::append(&mut lists, &read, &modified);
     let cost = size(&lists).saturating_sub(2);
     let summary = if cost <= budget / 2 {
-        let mut summary = summarize(prefix, prior, budget - cost)?;
+        let mut summary = summarize(prefix, prior, budget - cost, &mut recent)?;
         files::append(&mut summary, &read, &modified);
         summary
     } else {
-        summarize(prefix, prior, budget)?
+        summarize(prefix, prior, budget, &mut recent)?
     };
-    if let Entry::Compaction { summary: text, .. } = &mut rec.entry {
+    if let Entry::Compaction {
+        summary: text,
+        recent: notes,
+        ..
+    } = &mut rec.entry
+    {
         *text = summary;
+        *notes = recent;
     }
     Some(rec.entry)
 }
@@ -125,6 +137,7 @@ fn previous(records: &[Record]) -> Option<(Seq, &str, &[String])> {
             covered_through,
             summary,
             pinned,
+            ..
         } => Some((*covered_through, summary, pinned)),
         _ => None,
     }
@@ -220,7 +233,12 @@ fn select_cut(records: &[Record], keep_recent_turns: usize) -> Option<Seq> {
     ends[..n].iter().rev().find_map(|seq| *seq)
 }
 
-fn summarize(records: &[Record], prior: Option<&str>, mut room: usize) -> Option<String> {
+fn summarize(
+    records: &[Record],
+    prior: Option<&str>,
+    mut room: usize,
+    recent: &mut Vec<ExecutionNote>,
+) -> Option<String> {
     const HEADER: &str = "Earlier turns:";
     room = room.checked_sub(HEADER.len())?;
     let prior = prior
@@ -237,7 +255,7 @@ fn summarize(records: &[Record], prior: Option<&str>, mut room: usize) -> Option
             .min(room)
     };
     room -= reserved;
-    let (lines, left) = select(records, room)?;
+    let (lines, left) = select(records, room, recent)?;
     let mut summary = String::from(HEADER);
     summary.push_str(&carried(prior, left + reserved)?);
     for line in lines {
@@ -247,7 +265,11 @@ fn summarize(records: &[Record], prior: Option<&str>, mut room: usize) -> Option
 }
 
 // Reserve complete user instructions before observations; emit the selected lines in journal order.
-fn select(records: &[Record], mut room: usize) -> Option<(Vec<String>, usize)> {
+fn select(
+    records: &[Record],
+    mut room: usize,
+    recent: &mut Vec<ExecutionNote>,
+) -> Option<(Vec<String>, usize)> {
     // Reserve the omission notice before selecting partial instructions.
     // If every instruction fits, don't charge the notice against the budget.
     let mut available = room;
@@ -289,11 +311,12 @@ fn select(records: &[Record], mut room: usize) -> Option<(Vec<String>, usize)> {
     if let Some(seq) = omitted {
         chosen.push((seq, OMITTED.into()));
     }
+    room -= evidence::fit_recent(recent, room);
     Some(observations(
         records,
         chosen,
         room,
-        evidence::Output::Checkpoint,
+        evidence::Output::Checkpoint(recent),
     ))
 }
 
@@ -301,7 +324,7 @@ fn observations(
     records: &[Record],
     mut chosen: Vec<(Seq, String)>,
     mut room: usize,
-    output: evidence::Output,
+    output: evidence::Output<'_>,
 ) -> (Vec<String>, usize) {
     for rec in records.iter().rev() {
         if room < MIN_LINE {
@@ -328,7 +351,9 @@ fn observations(
                 occ,
                 ..
             } => {
-                if private_operator(records, occ.seq) {
+                if private_operator(records, occ.seq)
+                    || matches!(output, evidence::Output::Checkpoint(notes) if notes.iter().any(|n| n.seq == rec.seq))
+                {
                     continue;
                 }
                 // Reserve the status ahead of the name and text: a cut that clips an

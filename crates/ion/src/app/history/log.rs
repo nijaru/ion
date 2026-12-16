@@ -318,16 +318,26 @@ impl Log {
 }
 
 impl TuiApp {
-    pub(in crate::app) fn open_log(&mut self) {
+    // A selected command without a capture must never open another command's log.
+    pub(in crate::app) fn open_selected_log(&mut self, id: ion_session::ItemId) {
         let items = self.transcript.items();
-        self.log = match self.viewport.anchor() {
-            Some(Anchor::Item { id, .. }) => items
-                .iter()
-                .find(|item| item.id == id)
-                .and_then(Log::from_item),
-            _ => None,
+        self.log = items
+            .binary_search_by_key(&id, |item| item.id)
+            .ok()
+            .and_then(|i| Log::from_item(&items[i]));
+    }
+
+    pub(in crate::app) fn open_log(&mut self) {
+        if let Some(Anchor::Item { id, .. }) = self.viewport.anchor() {
+            self.open_selected_log(id);
+            return;
         }
-        .or_else(|| items.iter().rev().find_map(Log::from_item));
+        self.log = self
+            .transcript
+            .items()
+            .iter()
+            .rev()
+            .find_map(Log::from_item);
     }
 
     pub(crate) fn log_key(&mut self, key: Key) -> bool {

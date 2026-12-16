@@ -191,10 +191,14 @@ async fn interrupted_repair_reopens_on_responses_with_paired_results() {
     let transcript = evidence["settled_transcript"].to_string();
     assert!(transcript.contains("failed-greeting-42"));
     assert!(!transcript.contains(&" ".repeat(3000)));
-    say(&mut conn, "Failed case: failed-greeting-42").await;
+    // The summarizer omits the failure entirely. The recorded outcome still
+    // needs to reach both the current model and the route used after reopen.
+    say(&mut conn, "Investigated greeting behavior.").await;
     tty.until_visible("Context compacted").await;
     tty.send("Make greet.sh greet its argument\r").await;
-    let (mut conn, _) = request(&sock).await;
+    let (mut conn, after_cut) = request(&sock).await;
+    let checkpoint = after_cut["messages"].to_string();
+    assert!(checkpoint.contains("Error bash") && checkpoint.contains("failed-greeting-42"));
     bash_batch(
         &mut conn,
         &["test \"$(sh greet.sh Ada)\" = 'hello Ada' || { echo missing-name; exit 1; }"],
@@ -279,12 +283,9 @@ async fn interrupted_repair_reopens_on_responses_with_paired_results() {
         b"greet.sh NAME"
     );
     assert!(!revision.contains("parked draft"));
-    assert!(
-        req["input"]
-            .to_string()
-            .contains("Failed case: failed-greeting-42")
-    );
-    assert!(!req["input"].to_string().contains("build-start"));
+    assert!(req["input"].to_string().contains("failed-greeting-42"));
+    assert!(req["input"].to_string().contains("Error bash"));
+    assert!(!req["input"].to_string().contains(&" ".repeat(3000)));
     assert!(
         input
             .last()
@@ -422,7 +423,12 @@ async fn history_finds_and_copies_the_middle_of_a_saved_log_without_rerunning_it
     let mut tty = Pty::open(&mut cli.cmd(["-c"]));
     tty.ready().await;
     tty.until("FIXTURE_LOG_SAVED").await;
-    tty.send("\x0fo").await;
+    tty.send("/commands\r").await;
+    tty.until_frame("saved command", |frame| {
+        frame.contains("Command history") && frame.contains("printf x") && frame.contains("ok")
+    })
+    .await;
+    tty.send("\r").await;
     tty.until("1/11").await;
     tty.send("\x1b[C\x1b[C\x1b[C\x1b[C").await;
     let page = tty.take_until("MIDDLE_DIAGNOSTIC").await;

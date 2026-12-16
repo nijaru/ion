@@ -40,6 +40,7 @@ impl Menu {
             MenuKind::Sessions => "Sessions · folder",
             MenuKind::Fork => "Fork session",
             MenuKind::Tree => "Session tree",
+            MenuKind::Commands => "Command history",
             MenuKind::Changes => "Recorded edits and writes",
             MenuKind::Prompts => "Prompt history",
         };
@@ -168,7 +169,11 @@ impl Menu {
                 .active
                 .clone()
                 .filter(|id| self.all_rows.iter().any(|r| r.available && &r.id == id)),
-            MenuKind::Model | MenuKind::Scoped | MenuKind::Prompts | MenuKind::Changes => None,
+            MenuKind::Model
+            | MenuKind::Scoped
+            | MenuKind::Prompts
+            | MenuKind::Changes
+            | MenuKind::Commands => None,
             MenuKind::Providers | MenuKind::Sessions | MenuKind::Login | MenuKind::Logout
                 if !self.query.trim().is_empty() =>
             {
