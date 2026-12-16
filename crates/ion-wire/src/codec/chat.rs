@@ -72,7 +72,13 @@ pub fn encode_request(req: &Request, token_field: &str) -> Result<Value, WireErr
                         .iter()
                         .filter_map(|v| v["text"].as_str())
                         .collect::<Vec<_>>()
-                        .join("\n")
+                        // Assistant part boundaries can be signed stream fragments,
+                        // not line breaks. Keep separate prompt blocks delimited.
+                        .join(if msg.role == Role::Assistant {
+                            ""
+                        } else {
+                            "\n"
+                        })
                 );
             } else if !content.is_empty() {
                 val["content"] = json!(content);

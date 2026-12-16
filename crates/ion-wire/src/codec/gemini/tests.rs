@@ -333,6 +333,49 @@ fn thought_images_round_trip_as_opaque_parts() {
 }
 
 #[test]
+fn chat_replays_signed_fragments_as_one_answer_with_linked_tool_output() {
+    let mut req = fixture::request("gemini");
+    let mut dec = GeminiDecoder::for_model(req.model.provider.clone(), &req.model.model.0);
+    dec.feed(&fixture::event(frame(json!([
+        {"thought":true,"text":"private plan","thoughtSignature":"plan-sig"},
+        {"text":"Read src/","thoughtSignature":"text-sig"},
+        {"text":"main.rs"},
+        {"functionCall":{"id":"call:1","name":"read","args":{"path":"src/main.rs"}},"thoughtSignature":"call-sig"}
+    ])))).unwrap();
+    dec.feed(&fixture::event(
+        json!({"candidates":[{"finishReason":"STOP"}]}),
+    ))
+    .unwrap();
+    req.messages.push(Message {
+        role: Role::Assistant,
+        parts: dec.finish().unwrap().parts,
+    });
+    req.messages.push(Message {
+        role: Role::Tool,
+        parts: vec![ContentPart::ToolResult {
+            call_id: "call:1".into(),
+            name: "read".into(),
+            text: "fn main() {}".into(),
+            images: vec![],
+            is_error: false,
+        }],
+    });
+    req.model.provider.0 = "local".into();
+    req.model.model.0 = "chat".into();
+    let body = crate::codec::chat::encode_request(&req, "max_tokens").unwrap();
+    let messages = body["messages"].as_array().unwrap();
+    let [.., answer, result] = messages.as_slice() else {
+        panic!("missing replay")
+    };
+    assert_eq!(answer["content"], "Read src/main.rs");
+    assert_eq!(answer["tool_calls"][0]["id"], "call_1");
+    assert_eq!(result["tool_call_id"], "call_1");
+    assert_eq!(result["content"], "fn main() {}");
+    assert!(!body.to_string().contains("private plan"));
+    assert!(!body.to_string().contains("-sig"));
+}
+
+#[test]
 fn coalesces_unsigned_text_without_changing_signed_boundaries() {
     let mut req = fixture::request("gemini");
     let mut dec = GeminiDecoder::for_model(req.model.provider.clone(), &req.model.model.0);
