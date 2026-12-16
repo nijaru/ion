@@ -64,10 +64,12 @@ fn copy_uses_committed_reply_boundaries_not_live_or_tool_only_output() {
             replay: None,
         },
     ];
-    assert_eq!(
-        copy(&mut app, tool, StopReason::ToolUse).as_deref(),
-        Some("  hello\n")
-    );
+    for stop in [StopReason::ToolUse, StopReason::EndTurn] {
+        assert_eq!(
+            copy(&mut app, tool.clone(), stop).as_deref(),
+            Some("  hello\n")
+        );
+    }
     assert_eq!(copy(&mut app, vec![], StopReason::EndTurn), None);
     assert_eq!(
         app.status.as_deref(),

@@ -274,7 +274,7 @@ impl Transcript {
                 self.outstanding = crate::journal::tool_calls(rec.seq, msg).count();
                 self.live = Arc::default();
                 // An empty final reply supersedes the previous answer; a tool-only step does not.
-                if *stop == ion_wire::StopReason::EndTurn
+                if (self.outstanding == 0 && *stop == ion_wire::StopReason::EndTurn)
                     || msg
                         .parts
                         .iter()

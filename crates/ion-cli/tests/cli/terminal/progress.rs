@@ -5,6 +5,28 @@ use super::{
     *,
 };
 
+async fn bash_batch(conn: &mut tokio::net::TcpStream, commands: &[&str]) {
+    let calls: Vec<_> = commands
+        .iter()
+        .enumerate()
+        .map(|(index, command)| {
+            let args = json!({"command":command, "timeout_secs":20});
+            json!({
+                "index":index, "id":format!("bash{index}"),
+                "function":{"name":"bash", "arguments":args.to_string()}
+            })
+        })
+        .collect();
+    respond(
+        conn,
+        &[
+            json!({"choices":[{"index":0,"delta":{"tool_calls":calls}}]}),
+            json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
+        ],
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn queue_recall_and_branch_refresh_follow_the_turn() {
     let Some(sock) = listen().await else { return };
@@ -34,7 +56,7 @@ async fn queue_recall_and_branch_refresh_follow_the_turn() {
 }
 
 #[tokio::test]
-async fn copy_replays_the_committed_answer_as_osc52() {
+async fn copy_replays_the_committed_answer_after_stopping_a_tool_batch() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();
     save(&cli, vec![route("local", sock.local_addr().unwrap())]);
@@ -44,14 +66,36 @@ async fn copy_replays_the_committed_answer_as_osc52() {
     let (mut conn, _) = request(&sock).await;
     say(&mut conn, "hello\nworld").await;
     tty.until("world").await;
-    // The streamed text can precede the commit; quitting then can stop the turn.
-    settled(&SqliteHistory::open(cli.path().join("copy.db")).unwrap()).await;
+    let history = SqliteHistory::open(cli.path().join("copy.db")).unwrap();
+    settled(&history).await;
+    tty.send("run checks\r").await;
+    let (mut conn, _) = request(&sock).await;
+    let checks = [
+        "printf x >> effects; printf '%s%s\\n' CHECK_ RUNNING; exec sleep 20",
+        "printf y >> effects",
+    ];
+    bash_batch(&mut conn, &checks).await;
+    tty.until_visible("CHECK_RUNNING").await;
+    tty.send("\x1b[27u").await;
+    tty.until_visible("Turn stopped").await;
+    settled(&history).await;
+    let statuses: Vec<_> = history
+        .page(Seq(0), 32)
+        .unwrap()
+        .into_iter()
+        .filter_map(|r| match r.entry {
+            Entry::ToolResult { status, .. } => Some(status),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(statuses, [ToolStatus::Error, ToolStatus::Skipped]);
     tty.send("/quit\r").await;
     tty.done().await;
 
     let mut tty = Pty::open(&mut cli.cmd(["--session", "copy.db"]));
     tty.reply_cursor().await;
-    tty.until("world").await;
+    tty.until_visible("skipped").await;
+    assert_eq!(fs::read(cli.path().join("effects")).unwrap(), b"x");
     tty.send("/copy\r").await;
     tty.until("\x1b]52;c;aGVsbG8Kd29ybGQ=\x07").await;
     tty.until("Clipboard copy requested").await;
@@ -63,6 +107,9 @@ async fn copy_replays_the_committed_answer_as_osc52() {
         req["messages"].as_array().unwrap().last().unwrap()["content"],
         "retained draft"
     );
+    let messages = req["messages"].to_string();
+    assert!(messages.contains("Command cancelled"), "{messages}");
+    assert!(messages.contains("skipped"), "{messages}");
     say(&mut conn, "received").await;
     tty.until("received").await;
     tty.send("/quit\r").await;
@@ -86,12 +133,7 @@ async fn history_finds_and_copies_the_middle_of_a_saved_log_without_rerunning_it
         awk 'BEGIN {for(i=0;i<900;i++) printf \"%063d\\n\", i}'; \
         printf '\\033[31m%s%s %s\\033[0m\\n' middle_ diagnostic SECOND; \
         awk 'BEGIN {for(i=0;i<700;i++) printf \"%063d\\n\", i}'; printf '%s%s\\n' PAGER_ END";
-    respond(&mut conn, &[
-        json!({"choices":[{"index":0,"delta":{"tool_calls":[
-            {"index":0,"id":"paged","function":{"name":"bash","arguments":json!({"command":command}).to_string()}}
-        ]}}]}),
-        json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
-    ]).await;
+    bash_batch(&mut conn, &[command]).await;
     let (mut conn, _) = request(&sock).await;
     say(&mut conn, "FIXTURE_LOG_SAVED").await;
     tty.until("FIXTURE_LOG_SAVED").await;
@@ -168,12 +210,7 @@ async fn running_command_keeps_its_place_until_the_queued_steer_is_delivered() {
         "printf 'stage%s\\n' one; while [ ! -f release ]; do sleep 0.02; done; : {} check_file_suffix_marker",
         "x".repeat(200)
     );
-    respond(&mut conn, &[
-        json!({"choices":[{"index":0,"delta":{"tool_calls":[
-            {"index":0,"id":"wait","function":{"name":"bash","arguments":json!({"command":command,"timeout_secs":20}).to_string()}}
-        ]}}]}),
-        json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
-    ]).await;
+    bash_batch(&mut conn, &[&command]).await;
     tty.until_visible("stageone").await;
     tty.send("check again\r").await;
     tty.until_visible("Steer: check again").await;
@@ -218,12 +255,7 @@ async fn running_bash_output_previews_then_commits_once() {
         let command = "printf x >> effects; printf '\\033[31m%s%s\\033[0m\\n' ION_BUILD_ LIVE; \
             while [ ! -f release ]; do sleep 0.02; done; \
             printf '\\033[31m%s%s\\033[0m\\n' ION_BUILD_ FAILED >&2; exit 7";
-        respond(&mut conn, &[
-            json!({"choices":[{"index":0,"delta":{"tool_calls":[
-                {"index":0,"id":"build","function":{"name":"bash","arguments":json!({"command":command,"timeout_secs":20}).to_string()}}
-            ]}}]}),
-            json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
-        ]).await;
+        bash_batch(&mut conn, &[command]).await;
         let live = tty.take_until("ION_BUILD_LIVE").await;
         assert!(!String::from_utf8_lossy(&live).contains("31mION_BUILD_LIVE"));
         let history = SqliteHistory::open(&db).unwrap();
