@@ -22,25 +22,47 @@ impl Hit {
 }
 
 pub(crate) fn normalize(s: &str) -> String {
-    s.split_whitespace()
-        .map(str::to_lowercase)
-        .collect::<Vec<_>>()
-        .join(" ")
+    let mut out = String::with_capacity(s.len());
+    normalize_into(s, &mut out);
+    out
+}
+
+fn normalize_into(s: &str, out: &mut String) {
+    out.clear();
+    for word in s.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        if word.is_ascii() {
+            out.push_str(word);
+        } else {
+            // Keep contextual casing (e.g. Greek final sigma) within each word.
+            out.push_str(&word.to_lowercase());
+        }
+    }
+    out.make_ascii_lowercase();
 }
 
 fn matching<'a>(rows: impl Iterator<Item = &'a Row>, query: &str) -> Vec<usize> {
     let mut text = String::new();
     let mut starts = Vec::new();
     let mut hits = Vec::new();
+    let mut line = String::new();
+    let mut normalized = String::new();
     for (i, row) in rows.enumerate() {
-        let line = row.text();
+        line.clear();
+        line.extend(row.spans.iter().map(|span| span.text.as_str()));
         let (prefix, body) = line.split_at(row.prefix);
         // match_run already covers single rows. Only visible markers can add
         // a match that isn't in the body, and they don't join wrapped lines.
-        if !prefix.trim().is_empty() && normalize(&line).contains(query) {
-            hits.push(i);
+        if !prefix.trim().is_empty() {
+            normalize_into(&line, &mut normalized);
+            if normalized.contains(query) {
+                hits.push(i);
+            }
         }
-        let body = normalize(body);
+        normalize_into(body, &mut normalized);
+        let body = normalized.as_str();
         if row.wrap == Wrap::Break || body.is_empty() {
             match_run(&text, &starts, query, &mut hits);
             text.clear();
@@ -51,7 +73,7 @@ fn matching<'a>(rows: impl Iterator<Item = &'a Row>, query: &str) -> Vec<usize> 
                 text.push(' ');
             }
             starts.push((text.len(), i));
-            text.push_str(&body);
+            text.push_str(body);
         }
     }
     match_run(&text, &starts, query, &mut hits);
@@ -161,5 +183,20 @@ impl Viewport {
 
     pub(crate) fn leave_hit(&mut self) {
         self.at_hit = false;
+    }
+}
+
+#[test]
+fn live_search_normalizes_whitespace_and_contextual_case_across_wraps() {
+    let mut rows = super::LiveRows::default();
+    let live = ion_core::LiveTail {
+        reasoning: "OTHER\nΟΣ   NEXT\nunchanged".into(),
+        ..Default::default()
+    };
+    rows.update(&live, 9, true, false);
+    for (query, row) in [("ος\u{2003}next", 1), ("│ ΟΣ", 1), ("NEXT", 2)] {
+        let hits = live_hits(rows.search_slices(), &normalize(query));
+        assert_eq!(hits.len(), 1, "{query}");
+        assert!(hits[0].marks(None, row));
     }
 }
