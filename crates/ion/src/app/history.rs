@@ -224,6 +224,21 @@ impl TuiApp {
         }
     }
 
+    pub(super) fn revise_visible(&mut self) {
+        self.set_view_geometry();
+        let h = self.history_height();
+        let Some(item) = self
+            .viewport
+            .first_visible(self.transcript.items(), &self.live_rows, h)
+            .filter(|item| self.transcript.change_path(item.id.seq).is_some())
+        else {
+            return self.feedback("Scroll to an edit or write to revise it");
+        };
+        let id = item.id;
+        self.set_mode(self.previous);
+        self.open_change(id, true);
+    }
+
     pub(super) fn copy_item(&mut self) {
         use crate::screen::CLIPBOARD_LIMIT;
         use ion_session::ItemKind;

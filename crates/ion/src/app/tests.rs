@@ -17,6 +17,87 @@ fn key(app: &mut TuiApp, key: Key) {
 }
 
 #[test]
+fn review_uses_the_successful_occurrence_and_full_path_not_the_display_target() {
+    use ion_ai::{ContentPart, Message, Role, StopReason};
+    use ion_session::{AttemptId, Entry, OccurrenceId, Record, ToolStatus};
+    let mut app = TuiApp::new(80, 24);
+    let turn = TurnId(1);
+    let path = format!(
+        "dir/{}-hidden-middle-{}.rs",
+        "a".repeat(105),
+        "z".repeat(70)
+    );
+    let calls = [
+        ("edit", "failed.rs", ToolStatus::Error),
+        ("write", "unknown.rs", ToolStatus::Unknown),
+        ("edit", "skipped.rs", ToolStatus::Skipped),
+        ("read", "unrelated.rs", ToolStatus::Ok),
+        ("write", path.as_str(), ToolStatus::Ok),
+    ];
+    let parts = calls
+        .iter()
+        .enumerate()
+        .map(|(i, (name, path, _))| ContentPart::ToolCall {
+            id: i.to_string(),
+            name: (*name).into(),
+            args: serde_json::json!({"path":path,"content":"example"}),
+            replay: None,
+        })
+        .collect();
+    app.transcript.apply(&Record {
+        seq: Seq(1),
+        entry: Entry::AssistantCommitted {
+            turn,
+            attempt: AttemptId(1),
+            input_rev: Seq(0),
+            msg: Message {
+                role: Role::Assistant,
+                parts,
+            },
+            stop: StopReason::ToolUse,
+            usage: None,
+            response_id: None,
+        },
+    });
+    for (i, (tool, _, status)) in calls.into_iter().enumerate() {
+        app.transcript.apply(&Record {
+            seq: Seq(i as u64 + 2),
+            entry: Entry::ToolResult {
+                turn,
+                occ: OccurrenceId {
+                    seq: Seq(1),
+                    idx: i as u16,
+                },
+                call_id: i.to_string(),
+                tool: tool.into(),
+                status,
+                model_view: "result".into(),
+                artifact: None,
+                compact: None,
+                images: vec![],
+            },
+        });
+    }
+    app.composer.insert("my draft");
+    key(&mut app, Key::AltChar('c'));
+    let rows = &app.menu.as_ref().unwrap().all_rows;
+    assert_eq!(rows.len(), 1);
+    assert!(!rows[0].label.contains("hidden-middle"));
+    key(&mut app, Key::Ctrl('r'));
+    assert_eq!(app.composer.text(), "my draft", "unpainted choice");
+    app.render(
+        std::time::Instant::now(),
+        &mut crate::ShadowDiff::new(Vec::new()),
+    )
+    .unwrap();
+    key(&mut app, Key::Ctrl('r'));
+    assert!(app.composer.text().contains(&path));
+    assert_eq!(app.next_action(), None);
+    key(&mut app, Key::Escape);
+    assert_eq!(app.composer.text(), "my draft");
+}
+
+#[test]
 fn live_anchor_tracks_source_through_repeated_resize_and_stream_growth() {
     use crate::{Mode, Paint};
     for mode in [Mode::Viewer, Mode::Fullscreen] {

@@ -25,6 +25,14 @@ impl Viewport {
         None
     }
 
+    pub(crate) fn focus_item(&mut self, id: ion_session::ItemId) {
+        self.set_anchor(Some(Anchor::Item {
+            id,
+            source: 0,
+            sub_row: 0,
+        }));
+    }
+
     pub(crate) fn top(&mut self, items: &[Item], live: usize, h: usize) {
         let Some(tail) = self.tail(items, live, h) else {
             return;

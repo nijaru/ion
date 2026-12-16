@@ -469,6 +469,23 @@ impl Composer {
         self.previewing() && self.restore_draft()
     }
 
+    /// Park the current draft for a suggested prompt. Never replace an edited
+    /// recall: its original draft already occupies the parking slot.
+    pub fn suggest_prompt(&mut self, text: String) -> bool {
+        if self.browsing.is_some() && !self.previewing() {
+            return false;
+        }
+        self.preview(
+            HistoryEntry {
+                text: text.into(),
+                literal: true,
+            },
+            None,
+            true,
+        );
+        true
+    }
+
     pub fn recall_entry(&mut self, entry: HistoryEntry) {
         let index = self.history.iter().rposition(|item| item == &entry);
         self.preview(entry, index, true);

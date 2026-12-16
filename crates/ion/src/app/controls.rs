@@ -182,6 +182,7 @@ impl TuiApp {
             self.dismiss_complete();
         }
         match key {
+            Key::AltChar('c') => self.review_changes(),
             Key::Ctrl('r') => self.search_prompts(),
             Key::Ctrl('l') => self.start_models(""),
             Key::Ctrl('p') | Key::CtrlShift('p') | Key::AltChar('p') => {
@@ -241,6 +242,7 @@ impl TuiApp {
             Key::ToggleFullscreen => self.set_mode(Mode::Fullscreen),
             Key::Char('o') => self.open_log(),
             Key::Char('y') => self.copy_item(),
+            Key::Char('r') => self.revise_visible(),
             Key::Up | Key::Down => self.scroll(if key == Key::Up { -1 } else { 1 }),
             _ => return false,
         }

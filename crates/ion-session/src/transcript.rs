@@ -201,12 +201,20 @@ pub struct Transcript {
     rev: Seq,
     steers: Vec<(Seq, Message)>,
     outstanding: usize,
+    // Full arguments, not the shortened display target. Only observed successes
+    // belong here; a proposed call is not evidence of a filesystem change.
+    changes: BTreeMap<Seq, String>,
     pending_children: BTreeMap<OccurrenceId, Vec<ChildTool>>,
 }
 
 impl Transcript {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Original path supplied to a successful direct edit or write, by result sequence.
+    pub fn change_path(&self, result: Seq) -> Option<&str> {
+        self.changes.get(&result).map(String::as_str)
     }
 
     pub fn items(&self) -> &[Item] {
@@ -310,7 +318,18 @@ impl Transcript {
                 let target = match source {
                     Some(ItemKind::Assistant(msg)) => crate::journal::tool_calls(occ.seq, msg)
                         .nth(usize::from(occ.idx))
-                        .and_then(|(_, _, _, args)| tool_target(tool, args, cwd)),
+                        .and_then(|(_, id, name, args)| {
+                            if *status == ToolStatus::Ok
+                                && name == tool
+                                && id == call_id
+                                && matches!(name, "edit" | "write")
+                                && let Some(path) = args.get("path").and_then(Value::as_str)
+                                && !path.is_empty()
+                            {
+                                self.changes.insert(rec.seq, path.to_owned());
+                            }
+                            tool_target(tool, args, cwd)
+                        }),
                     _ => None,
                 };
                 let operator = matches!(source, Some(ItemKind::Operator(_)));

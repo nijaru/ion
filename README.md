@@ -39,6 +39,7 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 | `Esc` | Dismiss suggestions first, then stop the current turn or shell command. |
 | `Ctrl+C` | Clear the draft. Press twice quickly to quit. |
 | `Ctrl+-` | Undo a draft edit. |
+| `Alt+C` | Filter recorded edits and writes. `Enter` opens the result in History. `Ctrl+R` drafts a revision without sending it. |
 | `Ctrl+R` | Search recent prompts and shell commands. Type to filter, press `Ctrl+R` again for an older match, then `Enter` to edit without sending. |
 | `Ctrl+Y`, `Alt+Y` | Restore cut text, then cycle through earlier cuts. |
 | `Ctrl+Z` | Suspend Ion in a Unix shell with job control. Run `fg` to resume. |
@@ -169,6 +170,7 @@ An explicit `/model provider/model` still selects a route outside the scope.
 | `ion --session ID`, `ion inspect ID` | Reopen or inspect a saved session by ID. |
 | `/session` | Show identity, recovery state, model, and usage. |
 | `/name <name>`, `/name --clear` | Name a saved session or remove its name. |
+| `/changes` | List successful direct `edit` and `write` calls, newest first. These are session records, not a working-tree diff. In History, press `r` to revise the top visible change. |
 | `/fork`, `/tree`, `/clone` | Branch from an earlier user message, navigate branches, or duplicate the current session. |
 | `/compact` | Summarize older context without removing it from History. |
 | `/recover` | Recover an interrupted turn. In print mode use `ion -p --recover-turn --session PATH`. |

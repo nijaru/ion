@@ -240,6 +240,25 @@ async fn interrupted_repair_reopens_on_responses_with_paired_results() {
     let mut tty = Pty::open(&mut cli.cmd(["--session", "repair.db", "--model", "local/next"]));
     tty.reply_cursor().await;
     tty.until_visible("skipped").await;
+    // Reopened history must point to the recorded edit, not a fresh worktree diff.
+    std::fs::write(cli.path().join("unrelated.txt"), "local draft").unwrap();
+    tty.send("parked draft\x1bc").await;
+    tty.until_frame("recorded changes", |frame| {
+        frame.contains("Recorded edits and writes") && frame.contains("greet.sh")
+    })
+    .await;
+    tty.send("\r").await;
+    tty.until_frame("recorded hunk", |frame| {
+        frame.contains("History ·")
+            && frame.contains("+echo hello")
+            && !frame.contains("unrelated.txt")
+    })
+    .await;
+    tty.send("r").await;
+    tty.until_frame("revision draft", |frame| {
+        frame.contains("Revise the change") && frame.contains("greet.sh")
+    })
+    .await;
     tty.send("Also default to world\r").await;
     let next_request = async || {
         let (mut conn, _) = timeout(WAIT, sock.accept()).await.unwrap().unwrap();
@@ -248,6 +267,9 @@ async fn interrupted_repair_reopens_on_responses_with_paired_results() {
     };
     let (mut conn, req) = next_request().await;
     let input = req["input"].as_array().unwrap();
+    let revision = input.last().unwrap().to_string();
+    assert!(revision.contains("Revise the change") && revision.contains("greet.sh"));
+    assert!(!revision.contains("parked draft"));
     assert!(
         req["input"]
             .to_string()
@@ -303,9 +325,25 @@ async fn interrupted_repair_reopens_on_responses_with_paired_results() {
     respond(&mut conn, &[completed(json!({
         "type":"message","role":"assistant","content":[{"type":"output_text","text":"Fallback added"}]
     }))]).await;
-    tty.until("Fallback added").await;
+    tty.until_frame("restored draft", |frame| {
+        frame.contains("Fallback added") && frame.contains("parked draft")
+    })
+    .await;
     settled(&history).await;
-    tty.send("/quit\r").await;
+    tty.send("\x15/changes\r").await;
+    tty.until_frame("both successful edits", |frame| {
+        frame.contains("Recorded edits and writes")
+            && frame.contains("1/2")
+            && frame.contains("greet.sh")
+    })
+    .await;
+    tty.send("\x12").await;
+    tty.until_visible("Requested revision:").await;
+    tty.send("\x1b[27u/quit\r").await;
+    assert_eq!(
+        fs::read(cli.path().join("unrelated.txt")).unwrap(),
+        b"local draft"
+    );
     tty.done().await;
     let statuses: Vec<_> = history
         .page(Seq(0), 64)

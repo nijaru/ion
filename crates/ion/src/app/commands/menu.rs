@@ -40,6 +40,7 @@ impl Menu {
             MenuKind::Sessions => "Sessions · folder",
             MenuKind::Fork => "Fork session",
             MenuKind::Tree => "Session tree",
+            MenuKind::Changes => "Recorded edits and writes",
             MenuKind::Prompts => "Prompt history",
         };
         let mut title: String = if self.loading {
@@ -167,7 +168,7 @@ impl Menu {
                 .active
                 .clone()
                 .filter(|id| self.all_rows.iter().any(|r| r.available && &r.id == id)),
-            MenuKind::Model | MenuKind::Scoped | MenuKind::Prompts => None,
+            MenuKind::Model | MenuKind::Scoped | MenuKind::Prompts | MenuKind::Changes => None,
             MenuKind::Providers | MenuKind::Sessions | MenuKind::Login | MenuKind::Logout
                 if !self.query.trim().is_empty() =>
             {

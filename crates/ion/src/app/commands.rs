@@ -3,6 +3,7 @@ use ion_ai::Effort;
 use super::{Action, TuiApp};
 use crate::{Key, Picker, PickerRow};
 
+mod changes;
 mod hotkeys;
 mod menu;
 pub(super) mod models;
@@ -31,6 +32,7 @@ enum Kind {
     Login,
     Logout,
     Resume,
+    Changes,
     Fork,
     Tree,
     Clone,
@@ -82,6 +84,12 @@ impl Command {
             Kind::Fork,
             "/fork",
             "Fork from an earlier user message",
+            false,
+        ),
+        Self::new(
+            Kind::Changes,
+            "/changes",
+            "Review recorded edits and writes",
             false,
         ),
         Self::new(Kind::Tree, "/tree", "Navigate session branches", false),
@@ -153,6 +161,7 @@ pub(super) enum Choice {
     Login(String),
     Logout(String),
     Shortcut(usize),
+    Change(ion_session::ItemId),
     Recall(ion_tui::composer::HistoryEntry),
     Setting(Setting),
     SelectedModels,
@@ -172,6 +181,7 @@ pub(super) enum MenuKind {
     Fork,
     Tree,
     Prompts,
+    Changes,
     Help,
     SessionInfo,
 }
@@ -233,12 +243,16 @@ impl TuiApp {
     }
 
     pub(super) fn run_command(&mut self, cmd: &Command, args: String) {
-        if matches!(cmd.kind, Kind::Fork | Kind::Copy) && !self.history_ready() {
+        if matches!(cmd.kind, Kind::Fork | Kind::Copy | Kind::Changes) && !self.history_ready() {
             return;
         }
         self.composer.take();
         self.status = None;
         let action = match cmd.kind {
+            Kind::Changes => {
+                self.review_changes();
+                return;
+            }
             Kind::Help => {
                 self.open_menu(MenuKind::Help, hotkeys::rows(), None);
                 return;
@@ -550,7 +564,8 @@ impl TuiApp {
             }
             let save =
                 matches!(menu.kind, MenuKind::Thinking | MenuKind::Model) && key == Key::Ctrl('s');
-            let Some(choice) = menu.key(if save { Key::Enter } else { key }) else {
+            let revise = menu.kind == MenuKind::Changes && key == Key::Ctrl('r');
+            let Some(choice) = menu.key(if save || revise { Key::Enter } else { key }) else {
                 return true;
             };
             let action = match choice {
@@ -585,6 +600,10 @@ impl TuiApp {
                     browse: false,
                 },
                 Choice::Logout(id) => Action::Logout(id),
+                Choice::Change(id) => {
+                    self.open_change(id, revise);
+                    return true;
+                }
                 Choice::Recall(entry) => {
                     self.menu = None;
                     self.composer.recall_entry(entry);
