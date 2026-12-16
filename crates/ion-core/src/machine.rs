@@ -165,6 +165,8 @@ pub struct Step {
 pub enum MachineError {
     #[error("turn is already active: {0:?}")]
     TurnActive(TurnId),
+    #[error("turn is stopping")]
+    TurnStopping(TurnId),
     #[error("no active turn")]
     NoActiveTurn,
     #[error("stale turn: expected {expected:?}, active {active:?}")]
@@ -252,7 +254,7 @@ impl TurnMachine {
                     return Err(MachineError::TurnActive(turn));
                 }
                 if head.active.as_ref().is_some_and(|active| active.stopping) {
-                    return Err(invalid("turn is stopping"));
+                    return Err(MachineError::TurnStopping(turn));
                 }
                 let mut step = PlanBuilder::new(
                     head.rev,

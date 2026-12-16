@@ -13,7 +13,7 @@ Compare the same task in current upstream [Pi](https://github.com/earendil-works
 
 For a new workflow or recurring failures, design the whole interaction before choosing a patch boundary. Trace one difficult case through the references: who owns each decision, when effects happen, and what survives refusal or cancellation? Look for machinery they avoid and identify any guarantee they give up. A difference alone isn't a defect.
 
-Sketch what you'd build today without Ion's internal APIs. Compare that design with the current path. Keep working mechanisms that fit; replace the subsystem outright when its assumptions cause recurring failures. Migrate callers and remove the superseded path together. Preserve behavioral regressions and recovery guarantees, not tests of obsolete internals. Preserve Ion’s guarantees even where the references differ.
+Sketch what you'd build today without Ion's internal APIs. Trace the application, session and agent loop together before fixing a client boundary. Judge a new abstraction by which decisions callers no longer make. Compare that design with the current path. Keep working mechanisms that fit; replace the subsystem outright when its assumptions cause recurring failures. Migrate callers and remove the superseded path together. Preserve behavioral regressions and recovery guarantees, not tests of obsolete internals. Preserve Ion’s guarantees even where the references differ.
 
 Derive display and declarations from the state that authorizes the operation. Bound external input at entry. Don't hold a synchronous lock or SQLite transaction across host I/O.
 

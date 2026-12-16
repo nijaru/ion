@@ -63,7 +63,7 @@ impl super::TuiApp {
     }
 
     pub(super) fn sync_status(&mut self, st: &ion_runtime::SessionStatus) {
-        self.admission_failed();
+        // A snapshot describes execution, not the disposition of a pending submission.
         self.set_compacting(st.compacting);
         if let Some(turn) = st.active_turn() {
             self.activate(turn);

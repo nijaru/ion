@@ -6,7 +6,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ion_core::MachineError;
 use ion_runtime::{CancellationToken, Notice, RuntimeError, Session};
 use tokio::time::MissedTickBehavior;
 
@@ -19,7 +18,7 @@ use crate::app::{session::Snapshot, skill, turns::ManualCompact};
 use crate::{Action, SessionSwitch, ShadowDiff, TuiApp, TuiError, TuiHost};
 
 mod commands;
-use commands::{completed, execute, open_status, stop};
+use commands::{execute, stop};
 
 pub(super) async fn drive<W: Write>(
     session: &Session,
@@ -294,14 +293,9 @@ pub(super) async fn drive<W: Write>(
             (action, res) = optional(command.as_mut()) => {
                 command = None;
                 recovery = None;
-                if matches!((&action, &res), (Action::Submit { .. }, Err(RuntimeError::Machine(MachineError::TurnActive(_)) | RuntimeError::Compacting))) {
-                    // Compaction can acquire the runtime between settlement and admission.
-                    open_status(session, app).await?;
+                if let Some(turn) = commands::resolve(session, app, action, res).await? {
+                    task = Some(Box::pin(session.wait_task(turn)));
                 }
-                if action.admits() && let Ok(Some(turn)) = &res {
-                    task = Some(Box::pin(session.wait_task(*turn)));
-                }
-                completed(app, action, res)?;
                 app.update_complete();
             }
             end = optional(task.as_mut()), if app.active.is_none() && command.is_none() => {

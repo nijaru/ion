@@ -1,7 +1,8 @@
 use super::super::switch_session;
 use super::*;
 use crate::{Intent, app::turns::Stop};
-use ion_core::TurnId;
+use commands::completed;
+use ion_core::{MachineError, TurnId};
 use ion_runtime::{ModelId, ModelRef, ProviderId, Response, Runtime, ScriptedProvider, StopReason};
 use ion_wire::{ContentPart, Message, Role};
 
@@ -365,7 +366,7 @@ async fn slash_resume_recovers_a_passive_reopened_turn() {
 
     let session = rt.open_existing(&path).await.unwrap();
     let mut app = TuiApp::new(80, 24);
-    open_status(&session, &mut app).await.unwrap();
+    app.sync_status(&session.status_detail().await.unwrap());
     assert!(app.passive);
     assert_eq!(app.active, Some(turn));
     let mut out = ShadowDiff::new(Vec::new());
@@ -379,7 +380,7 @@ async fn slash_resume_recovers_a_passive_reopened_turn() {
     assert_eq!(act, Action::Resume);
     let (act, res) = execute(&session, &(), act, Default::default()).await;
     assert!(matches!(res, Ok(Some(id)) if id == turn));
-    completed(&mut app, act, res).unwrap();
+    assert_eq!(completed(&mut app, act, res).unwrap(), Some(turn));
     assert!(!app.passive);
     assert_eq!(
         session.wait(turn).await.unwrap().outcome,
@@ -387,6 +388,22 @@ async fn slash_resume_recovers_a_passive_reopened_turn() {
     );
     session.close().await.unwrap();
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn steering_never_starts_a_second_task_wait_or_retries_a_stopping_turn() {
+    let mut app = TuiApp::new(80, 24);
+    let turn = TurnId(1);
+    app.activate(turn);
+    for result in [Ok(Some(turn)), Err(MachineError::TurnStopping(turn).into())] {
+        app.queue_prompt("adjust".into(), false);
+        let action = app.next_action().unwrap();
+        assert_eq!(completed(&mut app, action, result).unwrap(), None);
+        assert_eq!(app.next_action(), None);
+    }
+    app.settle(turn);
+    assert_eq!(app.next_action(), None);
+    assert_eq!(app.composer.text(), "adjust");
 }
 
 #[test]
@@ -434,6 +451,53 @@ fn a_large_rejected_prompt_is_recallable_without_displacing_the_draft() {
     app.key(crate::Key::Ctrl('e'));
     app.key(crate::Key::Down);
     assert_eq!(app.composer.text(), "draft");
+}
+
+#[tokio::test]
+async fn compaction_conflict_keeps_dependent_input_with_the_retried_start() {
+    let session = Runtime::builder(
+        ScriptedProvider::new([]),
+        ModelRef {
+            provider: ProviderId("test".into()),
+            model: ModelId("test".into()),
+        },
+    )
+    .build()
+    .unwrap()
+    .open_memory()
+    .await
+    .unwrap();
+    let mut status = session.status_detail().await.unwrap();
+    status.compacting = true;
+    let mut app = TuiApp::new(80, 24);
+    app.queue_prompt("generate".into(), false);
+    let start = app.next_action().unwrap();
+    app.queue_prompt("use staging".into(), false);
+    app.queue_prompt("publish".into(), true);
+    app.composer.insert("draft");
+    app.sync_status(&status);
+    completed(&mut app, start, Err(RuntimeError::Compacting)).unwrap();
+    assert_eq!(app.composer.text(), "draft");
+    assert_eq!(app.next_action(), None);
+    status.compacting = false;
+    app.sync_status(&status);
+    for (id, text) in ["generate", "use staging", "publish"]
+        .into_iter()
+        .enumerate()
+    {
+        let turn = TurnId(id as u64 + 1);
+        assert_eq!(
+            app.next_action(),
+            Some(Action::Submit {
+                intent: Intent::FollowUp,
+                text: text.into()
+            })
+        );
+        app.admitted(turn);
+        app.settle(turn);
+    }
+    assert_eq!(app.next_action(), None);
+    session.close().await.unwrap();
 }
 
 #[test]

@@ -13,10 +13,23 @@ pub(super) async fn stop(session: &Session) -> Result<(), RuntimeError> {
     }
 }
 
-pub(super) async fn open_status(session: &Session, app: &mut TuiApp) -> Result<(), RuntimeError> {
-    let st = session.status_detail().await?;
-    app.sync_status(&st);
-    Ok(())
+pub(super) async fn resolve(
+    session: &Session,
+    app: &mut TuiApp,
+    action: Action,
+    res: Result<Option<TurnId>, RuntimeError>,
+) -> Result<Option<TurnId>, TuiError> {
+    // Compaction can acquire the runtime between settlement and admission.
+    if matches!(
+        (&action, &res),
+        (
+            Action::Submit { .. },
+            Err(RuntimeError::Machine(MachineError::TurnActive(_)) | RuntimeError::Compacting)
+        )
+    ) {
+        app.sync_status(&session.status_detail().await?);
+    }
+    completed(app, action, res)
 }
 
 pub(super) async fn execute(
@@ -101,7 +114,7 @@ pub(super) fn completed(
     app: &mut TuiApp,
     action: Action,
     res: Result<Option<TurnId>, RuntimeError>,
-) -> Result<(), TuiError> {
+) -> Result<Option<TurnId>, TuiError> {
     app.scheduler.immediate();
     // Only a transient scheduling conflict may retain dependent input.
     let (action, res) = match (action, res) {
@@ -110,24 +123,27 @@ pub(super) fn completed(
             Err(RuntimeError::Machine(MachineError::TurnActive(_)) | RuntimeError::Compacting),
         ) if intent == Intent::FollowUp || app.compacting => {
             app.retry_prompt(text);
-            return Ok(());
+            return Ok(None);
         }
         other => other,
     };
-    if action.admits() && !matches!(res, Ok(Some(_))) {
+    // Only a new admission owns a task wait. A steer acknowledges an existing turn.
+    if let Ok(Some(turn)) = res {
+        if action == Action::Resume {
+            app.passive = false;
+        }
+        app.admitted(turn);
+        return Ok(action.admits().then_some(turn));
+    }
+    if action.admits() {
         app.admission_failed();
     }
     match (action, res) {
         (Action::Resume, Err(RuntimeError::RecoveryCancelled)) => {
             app.status = Some(TuiApp::RECOVERY_CANCELLED.into());
         }
-        (Action::Resume, Ok(turn)) => {
-            if let Some(turn) = turn {
-                app.passive = false;
-                app.admitted(turn);
-            } else {
-                app.status = Some("No paused turn to recover".into());
-            }
+        (Action::Resume, Ok(None)) => {
+            app.status = Some("No paused turn to recover".into());
         }
         (Action::Resume, Err(RuntimeError::Machine(MachineError::AuthorityMismatch))) => {
             app.status = Some(
@@ -148,7 +164,6 @@ pub(super) fn completed(
         ) => {
             app.status = Some(format!("Resume refused: {err}"));
         }
-        (_, Ok(Some(turn))) => app.admitted(turn),
         (Action::Interrupt, res @ (Ok(None) | Err(RuntimeError::Tool(ToolError::Cleanup(_))))) => {
             // The actor has joined the task, but its settlement notice can still be queued.
             if let Some(turn) = app.active {
@@ -210,12 +225,12 @@ pub(super) fn completed(
                 intent: Intent::Steer(_),
                 text,
             },
-            Err(RuntimeError::Machine(MachineError::InvalidEvent(s))),
-        ) if s == "turn is stopping" => {
+            Err(RuntimeError::Machine(MachineError::TurnStopping(_))),
+        ) => {
             app.restore(text, "Target turn is stopping");
         }
         (_, Err(err)) => return Err(err.into()),
-        (_, Ok(None)) => {}
+        (_, Ok(_)) => {}
     }
-    Ok(())
+    Ok(None)
 }

@@ -393,6 +393,18 @@ fn stop_mid_tool<J: Journal>(mut j: J, reopen: impl Fn(J) -> J) {
     assert_eq!(stop.effects, [Effect::CancelActive { turn: TurnId(1) }]);
     assert_eq!(stop.settled, None);
     assert!(j.head().unwrap().active.unwrap().stopping);
+    assert_eq!(
+        self::plan(
+            &j,
+            Event::Steer {
+                turn: TurnId(1),
+                key: None,
+                input: msg("too late"),
+                wall_ms: WallMs(111),
+            }
+        ),
+        Err(MachineError::TurnStopping(TurnId(1)))
+    );
     assert!(
         j.all_records()
             .unwrap()
