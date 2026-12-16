@@ -3,13 +3,16 @@
 import argparse
 import datetime
 import json
+import math
 import re
 import subprocess
+from decimal import Decimal
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "crates/ion-coding/src/config/metadata/catalog.rs"
 MODELS = "https://models.dev/experimental/v2.0/api.json"
+OPENROUTER = "https://openrouter.ai/api/v1/models"
 CODEX = "https://raw.githubusercontent.com/openai/codex/main/codex-rs/models-manager/models.json"
 
 # Reviewed selections, not account entitlements. Order does not set defaults.
@@ -105,7 +108,32 @@ def read(source):
     return json.loads(Path(source).read_bytes())
 
 
-def generate(data, codex):
+def per_million(value):
+    # OpenRouter returns USD per token as a decimal string.
+    rate = float(Decimal(value) * 1_000_000)
+    if not math.isfinite(rate) or rate < 0:
+        raise ValueError(f"invalid OpenRouter token price: {value}")
+    return rate
+
+
+def openrouter_rates(data):
+    prices = {item["id"]: item["pricing"] for item in data["data"]}
+    yield "pub(super) fn openrouter_rates(id: &str) -> Option<(f64, f64, f64, f64)> {"
+    yield "Some(match id {"
+    for model in SELECTION["openrouter"].split():
+        price = prices[model]
+        rates = (
+            per_million(price["prompt"]),
+            per_million(price["completion"]),
+            per_million(price.get("input_cache_read", "0")),
+            per_million(price.get("input_cache_write", "0")),
+        )
+        yield f'"{model}" => {rates},'
+    yield "_ => return None,"
+    yield "})}"
+
+
+def generate(data, codex, openrouter):
     windows = {
         m["slug"]: m["context_window"]
         for m in codex["models"]
@@ -154,6 +182,7 @@ def generate(data, codex):
                 window = min(window, 1_000_000)
             lines.append(f'    model("{model}", {window:_}, Some("{date}")),')
         lines.append("];")
+    lines.extend(openrouter_rates(openrouter))
     return subprocess.run(
         ["rustfmt", "--edition", "2024", "--emit", "stdout"],
         input="\n".join(lines),
@@ -171,10 +200,13 @@ def main():
     )
     parser.add_argument("--codex", default=CODEX, help="Codex models.json file or URL")
     parser.add_argument(
+        "--openrouter", default=OPENROUTER, help="OpenRouter models JSON file or URL"
+    )
+    parser.add_argument(
         "--check", action="store_true", help="report drift without writing"
     )
     args = parser.parse_args()
-    generated = generate(read(args.models), read(args.codex))
+    generated = generate(read(args.models), read(args.codex), read(args.openrouter))
     if args.check:
         if OUTPUT.read_text() != generated:
             raise SystemExit(

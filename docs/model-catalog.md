@@ -21,8 +21,9 @@ Ion which protocol a new model supports. Bind that model explicitly with `ion us
 ## Updating the snapshot
 
 Refresh the [offline catalog](../crates/ion-coding/src/config/metadata/catalog.rs)
-from [models.dev v2](https://models.dev/experimental/v2.0/api.json) and
+from [models.dev v2](https://models.dev/experimental/v2.0/api.json),
 [OpenAI's Codex catalog](https://github.com/openai/codex/blob/main/codex-rs/models-manager/models.json)
+and [OpenRouter's model list](https://openrouter.ai/api/v1/models)
 with Python 3, curl and rustfmt:
 
 ```sh
@@ -31,8 +32,8 @@ git diff -- crates/ion-coding/src/config/metadata/catalog.rs
 ```
 
 Use `--check` to detect drift without writing. For a repeatable offline refresh,
-pass the same downloaded files with `--models PATH --codex PATH`. Neither the
-build nor the picker runs the generator.
+pass the same downloaded files with `--models PATH --codex PATH --openrouter PATH`.
+Neither the build nor the picker runs the generator.
 
 Edit `SELECTION` in [the generator](../scripts/catalog.py) to change which models
 ship. Missing models or invalid metadata stop generation before it writes.
@@ -40,7 +41,12 @@ Codex IDs and windows come from visible Codex entries; their release dates
 come from matching OpenAI models. The generator caps OpenAI and DeepSeek
 windows to preserve Ion's compaction budgets. Provider defaults are explicit
 in [metadata.rs](../crates/ion-coding/src/config/metadata.rs), independent of
-catalog order. Review prices and effort mappings there separately.
+catalog order. Review effort mappings and direct-provider prices there separately.
+
+OpenRouter estimates use its listed token prices, converted from dollars per
+token to dollars per million. Actual routing can change the price. Direct
+[DeepSeek](https://api-docs.deepseek.com/quick_start/pricing) estimates use
+peak rates; off-peak calls cost half as much.
 
 Check reasoning levels and tool support against the actual wire codec before
 adding a model. Don't import endpoints, credentials or authentication policy

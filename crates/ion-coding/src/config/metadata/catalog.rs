@@ -88,3 +88,25 @@ pub(super) const META: &[CatalogModel] = &[
     model("muse-ember-1.1", 1_048_576, Some("2026-12-08")),
     model("muse-spark-1.3", 1_048_576, Some("2026-09-02")),
 ];
+pub(super) fn openrouter_rates(id: &str) -> Option<(f64, f64, f64, f64)> {
+    Some(match id {
+        "moonshotai/kimi-k2.7-code" => (0.63, 3.5, 0.15, 0.0),
+        "deepseek/deepseek-v4.1-flash" => (0.05, 0.48, 0.018, 0.0),
+        "deepseek/deepseek-v4-pro" => (0.52066, 1.5604, 0.22, 0.0),
+        "deepseek/deepseek-v4-flash" => (0.09, 0.18, 0.018, 0.0),
+        "deepseek/deepseek-chat" => (0.2574, 1.0287, 0.0, 0.0),
+        "openai/gpt-5.4" => (2.5, 15.0, 0.25, 0.0),
+        "openai/gpt-5.5" => (5.0, 30.0, 0.5, 0.0),
+        "openai/gpt-5.5-pro" => (30.0, 180.0, 0.0, 0.0),
+        "openai/gpt-5.6-terra" => (2.0, 12.0, 0.2, 2.5),
+        "openai/gpt-6.2-sol" => (2.0, 10.0, 0.1, 2.5),
+        "google/gemini-4-neon" => (3.0, 15.0, 0.15, 0.0833333333333333),
+        "google/gemini-3.8-flash" => (0.825, 4.125, 0.0825, 0.0416666666666667),
+        "z-ai/glm-5.3" => (0.0697, 1.4, 0.0689, 0.0),
+        "z-ai/glm-4.5v" => (0.6, 1.8, 0.11, 0.0),
+        "xiaomi/mimo-v2.6-pro" => (0.435, 0.87, 0.0036, 0.0),
+        "meta/muse-spark-1.3" => (1.25, 4.25, 0.15, 0.0),
+        "mistralai/mistral-small-3.2-24b-instruct" => (0.075, 0.2, 0.0, 0.0),
+        _ => return None,
+    })
+}

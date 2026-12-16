@@ -251,25 +251,7 @@ impl Route {
                 "xiaomi" if m == "mimo-v2.6-flash" => (0.14, 0.28, 0.0028, 0.0),
                 "deepseek" if m == "deepseek-flash" => (0.30, 1.20, 0.006, 0.0),
                 "deepseek" if m == "deepseek-v4-pro" => (1.32, 3.96, 0.044, 0.0),
-                "openrouter" if m == "moonshotai/kimi-k2.7-code" => (0.63, 3.50, 0.15, 0.0),
-                "openrouter" if m == "deepseek/deepseek-v4.1-flash" => (0.05, 0.48, 0.018, 0.0),
-                "openrouter" if m == "deepseek/deepseek-v4-pro" => (0.50207, 1.5862, 0.23, 0.0),
-                "openrouter" if m == "deepseek/deepseek-v4-flash" => (0.09, 0.18, 0.018, 0.0),
-                "openrouter" if m == "deepseek/deepseek-chat" => (0.32, 0.89, 0.0, 0.0),
-                "openrouter" if m == "openai/gpt-5.4" => (2.50, 15.0, 0.25, 0.0),
-                "openrouter" if m == "openai/gpt-5.5" => (5.0, 30.0, 0.50, 0.0),
-                "openrouter" if m == "openai/gpt-5.5-pro" => (30.0, 180.0, 0.0, 0.0),
-                "openrouter" if m == "openai/gpt-5.6-terra" => (2.0, 12.0, 0.20, 2.50),
-                "openrouter" if m == "openai/gpt-6.2-sol" => (2.0, 10.0, 0.10, 2.50),
-                "openrouter" if m == "google/gemini-4-neon" => (3.0, 15.0, 0.15, 0.083333),
-                "openrouter" if m == "google/gemini-3.8-flash" => (0.825, 4.125, 0.0825, 0.041667),
-                "openrouter" if m == "z-ai/glm-5.3" => (0.0697, 1.40, 0.0689, 0.0),
-                "openrouter" if m == "z-ai/glm-4.5v" => (0.60, 1.80, 0.11, 0.0),
-                "openrouter" if m == "xiaomi/mimo-v2.6-pro" => (0.435, 0.87, 0.0036, 0.0),
-                "openrouter" if m == "meta/muse-spark-1.3" => (1.25, 4.25, 0.15, 0.0),
-                "openrouter" if m == "mistralai/mistral-small-3.2-24b-instruct" => {
-                    (0.075, 0.20, 0.0, 0.0)
-                }
+                "openrouter" => catalog::openrouter_rates(m)?,
                 _ => return None,
             };
             Some(Pricing {
