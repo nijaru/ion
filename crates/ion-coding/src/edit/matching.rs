@@ -317,23 +317,16 @@ impl Lines {
             .partition_point(|&(_, _, pos)| pos <= at)
             .checked_sub(1)?;
         let (a, b, norm) = self.spans[line];
-        // A match ending just after a newline doesn't own the next line's
-        // whitespace, even when normalization erased that entire line.
-        if end && at == norm {
-            return Some(a);
-        }
-        let norm_end = self.spans.get(line + 1).map_or_else(
-            || self.text.len() - usize::from(src.ends_with('\n')),
-            |&(_, _, pos)| pos - 1,
-        );
-        if at > norm_end {
-            return Some(b + 1);
-        }
-        if at == norm_end && (!end || at == self.text.len()) {
+        // A match starting at a newline skips trimmed whitespace. Its end
+        // never owns whitespace on either side of a line break.
+        if !end && self.text.as_bytes().get(at) == Some(&b'\n') {
             return Some(b);
         }
         if at == norm {
             return Some(a);
+        }
+        if at == self.text.len() && src.ends_with('\n') {
+            return Some(src.len());
         }
         if cached.as_ref().is_none_or(|(i, _)| *i != line) {
             *cached = Some((line, fuzzy::Map::new(&src[a..b])));

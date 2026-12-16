@@ -528,6 +528,24 @@ async fn fuzzy_edits_do_not_trim_a_separator_inside_a_line() {
 }
 
 #[tokio::test]
+async fn fuzzy_fragment_preserves_trailing_whitespace_with_or_without_final_newline() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("file");
+    for ending in ["\n", "\r\n", ""] {
+        fs::write(&path, format!("left ‘hello’  \t{ending}")).unwrap();
+        let args = json!({"path":"file","edits":[{"old_text":"'hello'","new_text":"hi"}]});
+        EditTool::default()
+            .execute(args, ctx(dir.path()))
+            .await
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            format!("left hi  \t{ending}")
+        );
+    }
+}
+
+#[tokio::test]
 async fn fuzzy_edits_preserve_the_boundary_before_a_whitespace_only_line() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path();
