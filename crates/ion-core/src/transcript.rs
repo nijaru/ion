@@ -111,12 +111,16 @@ pub fn tool_target(tool: &str, args: &Value, cwd: Option<&std::path::Path>) -> O
             } else {
                 line
             };
-            let mut cs = line.chars();
-            let mut target: String = cs.by_ref().take(96).collect();
-            if cs.next().is_some() {
-                target.push('…');
-            }
-            Some(target)
+            // Keep the command verb and the final operand or filename. Scan
+            // from both ends so even a huge argument has a bounded preview.
+            let Some((head, _)) = line.char_indices().nth(96) else {
+                return Some(line.to_owned());
+            };
+            let Some((last, ch)) = line[head..].char_indices().nth_back(64) else {
+                return Some(line.to_owned());
+            };
+            let tail = head + last + ch.len_utf8();
+            Some(format!("{}…{}", &line[..head], &line[tail..]))
         })
 }
 

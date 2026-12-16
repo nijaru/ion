@@ -231,7 +231,8 @@ impl LiveRows {
                 self.tool_search.push(head);
             }
             for (i, tool) in self.tools.iter().take(LIMIT).enumerate() {
-                let end = tool.label.floor_char_boundary(256);
+                // Allow the whole target preview even at four bytes per scalar.
+                let end = tool.label.floor_char_boundary(1024);
                 let suffix = if end == tool.label.len() { "" } else { "…" };
                 let text = &tool.label[..end];
                 let (name, target) = text.split_once(": ").unwrap_or((text, ""));

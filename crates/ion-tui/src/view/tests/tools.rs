@@ -109,6 +109,28 @@ fn short_live_groups_never_show_diff_lines_without_their_branch() {
 }
 
 #[test]
+fn live_search_keeps_the_filename_after_a_long_unicode_directory() {
+    use crate::view::{LiveRows, search::live_hits};
+    use ion_core::{ActiveTool, LiveTail, transcript::tool_target};
+
+    let path = format!("{}needle.rs", "資料/".repeat(80));
+    let target = tool_target("read", &serde_json::json!({"path": path}), None).unwrap();
+    assert_eq!(target.chars().count(), 161);
+    assert!(target.contains('…'));
+    let mut live = LiveRows::default();
+    live.update(
+        &LiveTail {
+            active_tools: vec![ActiveTool::new(format!("read: {target}"))],
+            ..Default::default()
+        },
+        20,
+        false,
+        false,
+    );
+    assert_eq!(live_hits(live.search_slices(), "needle.rs").len(), 1);
+}
+
+#[test]
 fn tool_target_remains_searchable_after_settlement_and_resize() {
     use crate::view::{LiveRows, search::live_hits};
     use ion_core::{ActiveTool, ItemKind, LiveTail};

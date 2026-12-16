@@ -164,7 +164,10 @@ async fn running_command_keeps_its_place_until_the_queued_steer_is_delivered() {
     tty.ready().await;
     tty.send("run fixture\r").await;
     let (mut conn, _) = request(&sock).await;
-    let command = "printf 'stage%s\\n' one; while [ ! -f release ]; do sleep 0.02; done; : check_file_suffix_marker";
+    let command = format!(
+        "printf 'stage%s\\n' one; while [ ! -f release ]; do sleep 0.02; done; : {} check_file_suffix_marker",
+        "x".repeat(200)
+    );
     respond(&mut conn, &[
         json!({"choices":[{"index":0,"delta":{"tool_calls":[
             {"index":0,"id":"wait","function":{"name":"bash","arguments":json!({"command":command,"timeout_secs":20}).to_string()}}
@@ -190,7 +193,7 @@ async fn running_command_keeps_its_place_until_the_queued_steer_is_delivered() {
     .await;
     say(&mut conn, "verified").await;
     tty.until_idle("verified").await;
-    // The command fits the transcript target but not the one-line Bash heading.
+    // Even when the command's middle is omitted, its suffix remains searchable.
     tty.send("\x0f").await;
     tty.until_visible("check_file_suffix_marker").await;
     tty.send("\x1b[102;6usuffix_marker").await;
