@@ -2,7 +2,7 @@
 
 These instructions are for contributors to this repository. Ion’s built-in coding prompt lives in `crates/ion-coding/src/prompt.rs`.
 
-Before changing or reviewing an agent workflow, terminal interaction or SDK contract, follow the [implementation skill](.agents/skills/ion-reference-implementation/SKILL.md). The [workspace map](README.md#workspace) identifies the owning crate.
+Before changing or reviewing an agent workflow, terminal interaction, provider protocol, runtime, tool or SDK contract, follow the [implementation skill](.agents/skills/ion-reference-implementation/SKILL.md). The [workspace map](README.md#workspace) identifies the owning crate.
 
 ## Boundaries
 

@@ -1,6 +1,6 @@
 ---
 name: ion-reference-implementation
-description: Use when changing or reviewing an Ion agent workflow, terminal interaction, runtime, tool or SDK contract. Not for unrelated housekeeping.
+description: Use when changing or reviewing an Ion agent workflow, terminal interaction, provider protocol, runtime, tool or SDK contract. Not for unrelated housekeeping.
 ---
 
 # Implement and verify an Ion workflow
@@ -9,7 +9,13 @@ description: Use when changing or reviewing an Ion agent workflow, terminal inte
 
 Trace the entry point through the [owning crates](../../../README.md#workspace) to an observable outcome. Read the relevant tests and callers, including alternate clients that share the decision. Reproduce a defect on the existing build when possible. Distinguish the model's description of an action from the actual request, tool invocation and effect.
 
-Compare the matching [stock Pi implementation and nearest test](https://github.com/earendil-works/pi/tree/b1f64e1284573870c024037c21149245307e1715/packages). Use `git show b1f64e1284:packages/<path>` in a Pi checkout. Start with `coding-agent` for workflows, `tui` for editing or `ai` for provider behavior. Consult [fx](https://github.com/vercel-labs/fx/tree/main/src) for coding tools, input and terminal presentation; use [Codex](https://github.com/openai/codex/tree/main/codex-rs) for Rust execution, streaming or protocol boundaries when relevant. Record revisions for comparisons. Compare equivalent tasks, not similarly named features. Prefer stock usability over API parity; explain meaningful departures.
+## Compare current implementations
+
+Check the upstream HEADs of [Pi](https://github.com/earendil-works/pi), [fx](https://github.com/vercel-labs/fx) and [Codex](https://github.com/openai/codex). Use `git ls-remote https://github.com/<owner>/<repo>.git HEAD` and record the revisions. Read relevant source and nearby tests at those SHAs, not a stale checkout. Use `git show <sha>:<path>` if available locally, otherwise `https://raw.githubusercontent.com/<owner>/<repo>/<sha>/<path>`.
+
+Compare the same task across implementations. Start in Pi’s `packages/{coding-agent,tui,ai}` for workflows, editing and providers, fx’s `src` for tools, terminal behavior and gateway validation, and Codex’s `codex-rs` for Rust execution and streaming. Distinguish protocol-specific behavior from shared guarantees. Prefer stock usability over API parity; explain meaningful departures.
+
+When related bugs recur, trace the whole decision before adding another check. For example, follow streamed fragments through completion to tool dispatch. Identify what makes a call executable and test a contradictory stream against the actual effect. Refactor or replace the owning code when that makes the guarantee simpler to enforce.
 
 ## Simplify the owner
 
