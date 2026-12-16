@@ -141,15 +141,13 @@ fn run(root: PathBuf, a: Args, ctx: ToolContext) -> Result<ToolOutput, ToolError
 fn source(path: &std::path::Path, ctx: &ToolContext, buf: &mut Vec<u8>) -> Result<bool, ToolError> {
     let mut file = file::open_regular(path)?;
     buf.clear();
-    let mut binary = false;
     file::chunks_until(&mut file, 0, file::SCAN_LIMIT, &ctx.cancel, |chunk| {
-        binary = memchr::memchr(0, chunk).is_some();
-        if !binary {
-            buf.extend_from_slice(chunk);
+        if file::has_nul(chunk) {
+            return false;
         }
-        !binary
-    })?;
-    Ok(!binary)
+        buf.extend_from_slice(chunk);
+        true
+    })
 }
 
 struct Hits {

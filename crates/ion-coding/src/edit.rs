@@ -17,7 +17,7 @@ use ion_runtime::{Tool, ToolContext, ToolError, ToolFuture, ToolOutput};
 use self::matching::{Edit, replace};
 use super::{
     args,
-    file::{Target, mutate},
+    file::{self, Target, mutate},
     paths, spec, text,
 };
 
@@ -102,6 +102,9 @@ impl Tool for EditTool {
     fn execute(&self, val: Value, ctx: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move {
             let a: Args = args(val)?;
+            for edit in &a.edits {
+                file::check_text_arg(&edit.new_text)?;
+            }
             let path = paths::resolve(&self.root, &ctx.cwd, &a.path)?;
             mutate(path, false, ctx.cancel.clone(), move |f| edit(f, a, ctx)).await
         })
@@ -122,7 +125,10 @@ fn edit(f: Target, a: Args, ctx: ToolContext) -> Result<ToolOutput, ToolError> {
     {
         return Err(ToolError::Failed("base digest mismatch".into()));
     }
-    let src = std::str::from_utf8(&raw).map_err(|err| ToolError::Failed(err.to_string()))?;
+    let src = std::str::from_utf8(&raw)
+        .ok()
+        .filter(|_| !file::has_nul(&raw))
+        .ok_or_else(|| file::binary(raw.len() as u64))?;
     let n = a.edits.len();
     let out = replace(src, a.edits, &ctx.cancel)?;
     if out == src {

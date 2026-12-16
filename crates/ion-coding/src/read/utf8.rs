@@ -6,9 +6,6 @@ pub(super) struct Utf8 {
 
 impl Utf8 {
     pub(super) fn push(&mut self, mut buf: &[u8]) -> bool {
-        if memchr::memchr(0, buf).is_some() {
-            return false;
-        }
         if self.len != 0 {
             let n = (4 - self.len).min(buf.len());
             self.tail[self.len..self.len + n].copy_from_slice(&buf[..n]);

@@ -50,10 +50,11 @@ pub(super) fn replace(
             }
         };
         let eol = local_ending(body, at.start);
+        let matched = &body[at.clone()];
         let new = if lf(old) == lf(new) {
-            body[at.clone()].to_owned()
-        } else if fuzzy {
-            preserve(&body[at.clone()], old, new, eol)
+            matched.to_owned()
+        } else if fuzzy || matched.split(eol).any(|s| s.contains(['\r', '\n'])) {
+            preserve(matched, old, new, eol)
         } else {
             lf(new).replace('\n', eol)
         };
@@ -346,7 +347,7 @@ fn normalize(s: &str) -> Cow<'_, str> {
 
 fn preserve(src: &str, old: &str, new: &str, eol: &str) -> String {
     let src = src.split_inclusive(['\r', '\n']);
-    let mut lines: Vec<&str> = Vec::new();
+    let mut lines = Vec::new();
     let mut src = src.peekable();
     while let Some(line) = src.next() {
         let end = if line.ends_with('\r') && src.next_if_eq(&"\n").is_some() {
@@ -354,8 +355,7 @@ fn preserve(src: &str, old: &str, new: &str, eol: &str) -> String {
         } else {
             ending(line).unwrap_or("")
         };
-        lines.push(line.trim_end_matches(['\r', '\n']));
-        lines.push(end);
+        lines.push((line.trim_end_matches(['\r', '\n']), end));
     }
     let old = lf(old);
     let new = lf(new);
@@ -370,10 +370,18 @@ fn preserve(src: &str, old: &str, new: &str, eol: &str) -> String {
     ) {
         if op.tag() == DiffTag::Equal {
             for i in op.old_range() {
-                append(&mut out, lines[i * 2]);
-                append(&mut out, lines[i * 2 + 1]);
+                let (body, end) = lines[i];
+                append(&mut out, body);
+                append(&mut out, end);
             }
         } else {
+            // A hunk can start with unchanged context in a different line style.
+            let start = op.old_range().start;
+            let eol = lines
+                .get(start)
+                .filter(|(_, end)| !end.is_empty())
+                .or_else(|| lines[..start].last())
+                .map_or(eol, |&(_, end)| end);
             for line in &b[op.new_range()] {
                 if let Some(line) = line.strip_suffix('\n') {
                     out.push_str(line);

@@ -19,6 +19,25 @@ pub(super) use portable::Target;
 #[cfg(unix)]
 pub(super) use unix::Target;
 
+pub(super) fn has_nul(bytes: &[u8]) -> bool {
+    memchr::memchr(0, bytes).is_some()
+}
+
+pub(super) fn check_text_arg(text: &str) -> Result<(), ToolError> {
+    if has_nul(text.as_bytes()) {
+        return Err(ToolError::InvalidArgs(
+            "text must not contain NUL bytes".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn binary(size: u64) -> ToolError {
+    ToolError::Failed(format!(
+        "File appears to be binary ({size} bytes), not UTF-8 text"
+    ))
+}
+
 pub(super) fn open_regular(path: &Path) -> Result<File, ToolError> {
     if !path.metadata()?.is_file() {
         return Err(ToolError::Failed("target must be a regular file".into()));
@@ -158,16 +177,18 @@ pub(super) fn chunks(
     chunks_until(file, 0, cap, cancel, |chunk| {
         apply(chunk);
         true
-    })
+    })?;
+    Ok(())
 }
 
+/// Returns true at EOF, false if the consumer stopped early.
 pub(super) fn chunks_until(
     file: &mut File,
     offset: u64,
     cap: u64,
     cancel: &CancellationToken,
     mut apply: impl FnMut(&[u8]) -> bool,
-) -> Result<(), ToolError> {
+) -> Result<bool, ToolError> {
     let before = file.metadata()?;
     if before.len() > cap {
         return Err(too_large(cap));
@@ -194,7 +215,7 @@ pub(super) fn chunks_until(
     if (eof && total != before.len()) || !same_file(&before, &file.metadata()?)? {
         return Err(ToolError::Failed("file changed during read".into()));
     }
-    Ok(())
+    Ok(eof)
 }
 
 fn too_large(cap: u64) -> ToolError {

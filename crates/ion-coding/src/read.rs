@@ -129,16 +129,14 @@ fn read(
     let paged = a.offset.is_some() || a.byte_offset.is_some() || a.limit.is_some();
     let cached = paged.then(|| cache.get(stamp)).flatten();
     let mut utf8 = utf8::Utf8::default();
-    let mut binary = false;
     let (mut at, mut line) = cached
         .as_ref()
         .map_or((0, 1), |stats| stats.checkpoint(start, a.byte_offset));
     let mut blocks = Vec::new();
     let mut done = false;
-    file::chunks_until(&mut f, at as u64, file::SCAN_LIMIT, &ctx.cancel, |chunk| {
+    let eof = file::chunks_until(&mut f, at as u64, file::SCAN_LIMIT, &ctx.cancel, |chunk| {
         if cached.is_none() {
-            if !utf8.push(chunk) {
-                binary = true;
+            if file::has_nul(chunk) || !utf8.push(chunk) {
                 return false;
             }
             hash.update(chunk);
@@ -155,11 +153,9 @@ fn read(
         cached.is_none() || !done
     })?;
     unchanged(&f, &opened, &path)?;
-    if binary || !utf8.complete() {
-        return Err(ToolError::Failed(format!(
-            "File appears to be binary ({} bytes), not UTF-8 text",
-            opened.len()
-        )));
+    // Only verified, cached reads can stop as soon as a page fills.
+    if cached.is_none() && (!eof || !utf8.complete()) {
+        return Err(file::binary(opened.len()));
     }
     let stats = cached.unwrap_or_else(|| {
         let stats = Stats {

@@ -3,9 +3,7 @@
 use std::{fs, path::Path};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-#[cfg(unix)]
-use ion_coding::WriteTool;
-use ion_coding::{EditTool, ReadTool, paths};
+use ion_coding::{EditTool, ReadTool, WriteTool, paths};
 use ion_runtime::{CancellationToken, Tool, ToolCatalog, ToolContext};
 use serde_json::json;
 
@@ -351,6 +349,31 @@ async fn atomic_replacement_respects_read_only_files() {
 }
 
 #[tokio::test]
+async fn text_mutations_reject_binary_input_before_changing_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let path = cwd.join("file");
+    let edit = EditTool::default();
+    let args = |new: &str| json!({"path":"file", "edits":[{"old_text":"old", "new_text":new}]});
+    for bytes in [b"old\n\0", b"old\n\xff"] {
+        fs::write(&path, bytes).unwrap();
+        let err = edit.execute(args("new"), ctx(cwd)).await.unwrap_err();
+        assert!(err.to_string().contains("binary"), "{err}");
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+    fs::write(&path, "old").unwrap();
+    let err = edit.execute(args("new\0"), ctx(cwd)).await.unwrap_err();
+    assert!(err.to_string().contains("NUL"), "{err}");
+    assert_eq!(fs::read(&path).unwrap(), b"old");
+    let err = WriteTool::default()
+        .execute(json!({"path":"new/file", "content":"bad\0"}), ctx(cwd))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("NUL"), "{err}");
+    assert!(!cwd.join("new").exists());
+}
+
+#[tokio::test]
 async fn edit_rejects_duplicates_across_line_endings_before_writing() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path();
@@ -389,6 +412,34 @@ async fn edit_preserves_distinct_breaks_and_uses_the_local_line_ending() {
         let args = json!({"path":"file","edits":[{"old_text":"b", "new_text":new}]});
         EditTool::default().execute(args, ctx(cwd)).await.unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), after);
+    }
+}
+
+#[tokio::test]
+async fn multiline_edit_keeps_mixed_endings_in_context_and_on_the_changed_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let path = cwd.join("file");
+    let read = ReadTool::default();
+    for (first, local) in [("\n", "\r\n"), ("\r\n", "\n")] {
+        let original = format!("head{first}before{local}old{local}after{first}tail");
+        fs::write(&path, &original).unwrap();
+        let before = read
+            .execute(json!({"path":"file"}), ctx(cwd))
+            .await
+            .unwrap();
+        let (header, body) = before.model_view.split_once('\n').unwrap();
+        let args = json!({"path":"file","base_digest":header.strip_prefix("sha256=").unwrap(),
+            "edits":[{"old_text":body.replace("\r\n", "\n"),
+                      "new_text":"head\nbefore\nnew\nextra\nafter\ntail"}]});
+        EditTool::default().execute(args, ctx(cwd)).await.unwrap();
+        let expected = original.replace("old", &format!("new{local}extra"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+        let after = read
+            .execute(json!({"path":"file","offset":1}), ctx(cwd))
+            .await
+            .unwrap();
+        assert_eq!(after.model_view.split_once('\n').unwrap().1, expected);
     }
 }
 
