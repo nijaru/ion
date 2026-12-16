@@ -363,7 +363,7 @@ mod tests {
         let (rt, _) = setup.runtime(cwd.clone(), None).unwrap();
         let p = rt.profile();
         let names: Vec<_> = p.tools.specs().map(|tool| tool.name.as_str()).collect();
-        assert_eq!(names, ["code_exec", "compact", "find", "grep", "read"]);
+        assert_eq!(names, ["codemode", "compact", "find", "grep", "read"]);
         assert_eq!(p.cache_retention, ion_ai::CacheRetention::Long);
         assert_eq!(p.effort, Some(ion_ai::Effort::High));
         assert_eq!(p.max_output, 123);
@@ -375,7 +375,7 @@ mod tests {
         };
         for text in [
             "expert coding assistant",
-            "- code_exec:",
+            "- codemode:",
             "- compact:",
             "- grep:",
             "Keep public names",

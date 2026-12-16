@@ -159,13 +159,13 @@ pub(crate) fn check_defaults(tokens: &[String]) -> std::io::Result<()> {
         .enumerate()
         .flat_map(|(i, raw)| raw.split(',').map(move |token| (i, token)));
     for (i, token) in entries {
-        let raw = token.trim();
+        let raw = canonical_token(token.trim());
         let name = raw.strip_prefix(['+', '-']).unwrap_or(raw);
         let problem = if delta && name == raw {
             "use an allowlist or signed deltas, not both"
         } else if !matches!(
             name,
-            "write" | "edit" | "bash" | "code_exec" | "compact" | "subagent"
+            "write" | "edit" | "bash" | "codemode" | "compact" | "subagent"
         ) && !crate::READ_ONLY.contains(&name)
         {
             "unknown tool"
@@ -221,6 +221,19 @@ fn apply(
     Ok(())
 }
 
+// Accept old presets and launch flags without advertising a second model tool.
+pub(crate) fn canonical_token(token: &str) -> &str {
+    match token {
+        "code_exec" => "codemode",
+        "+code_exec" => "+codemode",
+        "-code_exec" => "-codemode",
+        _ => token,
+    }
+}
+
 fn names(raw: &str) -> impl Iterator<Item = &str> {
-    raw.split(',').map(str::trim).filter(|s| !s.is_empty())
+    raw.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(canonical_token)
 }

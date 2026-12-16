@@ -58,7 +58,7 @@ impl CodeRuntime for MontyRuntime {
         slice(ctx, move |ctx| {
             let vm = MontyRun::new(
                 code,
-                "code_exec.py",
+                "codemode.py",
                 vec![
                     "INPUT".into(),
                     CALL_TOOL.into(),
@@ -276,7 +276,7 @@ fn request(call: &FunctionCall, limits: CodeLimits) -> Result<HostRequest, CodeE
                     CodeError::HostCall("tool name must be a non-empty string".into())
                 })?;
             if name == NAME {
-                return Err(CodeError::HostCall("code_exec cannot call itself".into()));
+                return Err(CodeError::HostCall("codemode cannot call itself".into()));
             }
             if name.len() > limits.max_result_bytes {
                 return Err(CodeError::HostCall(

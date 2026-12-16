@@ -245,13 +245,13 @@ async fn acp_without_a_route_or_credentials_explains_how_to_configure_one() {
 }
 
 #[tokio::test]
-async fn stdio_protocols_accept_default_tools_and_code_exec_exclusion() {
+async fn stdio_protocols_accept_default_tools_and_codemode_exclusion() {
     let cli = Cli::new();
     cli.use_local("http://127.0.0.1:1/v1").await;
     for mode in ["rpc", "acp"] {
         success(cli.run(&[mode, "--no-session"]).await);
         success(
-            cli.run(&[mode, "--no-session", "--tools", "-code_exec"])
+            cli.run(&[mode, "--no-session", "--tools", "-codemode"])
                 .await,
         );
     }

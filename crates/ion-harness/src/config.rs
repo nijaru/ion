@@ -105,7 +105,7 @@ impl Config {
 
     #[cfg(feature = "code-mode")]
     pub fn set_code_exec(&mut self, enabled: bool) {
-        self.set_default_tool("code_exec", true, enabled);
+        self.set_default_tool("codemode", true, enabled);
     }
 
     fn set_default_tool(&mut self, tool: &str, stock: bool, enabled: bool) {
@@ -115,6 +115,7 @@ impl Config {
             .flat_map(|raw| raw.split(','))
             .map(str::trim)
             .filter(|name| !name.is_empty())
+            .map(crate::selection::canonical_token)
             .map(str::to_owned)
             .collect();
         let delta =

@@ -533,7 +533,7 @@ fn label(tool: &str) -> &str {
         "subagent" => "Subagent",
         "compact" => "Compact",
         "toolbox" => "Toolbox",
-        "code_exec" => "Code",
+        "codemode" | "code_exec" => "Code",
         _ => tool,
     }
 }

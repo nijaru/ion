@@ -909,7 +909,7 @@ async fn code_mode_setting_updates_requests_and_respects_launch_policy() {
     for (flags, enabled) in [
         (vec!["--no-session"], false),
         (vec!["--no-session", "--tools", "+grep"], true),
-        (vec!["--no-session", "--exclude-tools", "code_exec"], false),
+        (vec!["--no-session", "--exclude-tools", "codemode"], false),
         (vec!["--no-session", "--tools", "read"], false),
     ] {
         let locked = flags.len() > 1 && !flags.contains(&"+grep");
@@ -936,13 +936,13 @@ async fn code_mode_setting_updates_requests_and_respects_launch_policy() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|t| t["function"]["name"] == "code_exec"),
+                .any(|t| t["function"]["name"] == "codemode"),
             enabled
         );
         let prompt = req["messages"][0]["content"].as_str().unwrap();
         assert!(prompt.contains("original workspace instructions"));
         assert!(!prompt.contains("new instructions require reload"));
-        assert_eq!(prompt.contains("- code_exec:"), enabled);
+        assert_eq!(prompt.contains("- codemode:"), enabled);
         assert_eq!(
             prompt.contains(r#"call_tool("read", {"path": "README.md"})"#),
             enabled
@@ -956,7 +956,7 @@ async fn code_mode_setting_updates_requests_and_respects_launch_policy() {
             let (mut conn, req) = request(&sock).await;
             let prompt = req["messages"][0]["content"].as_str().unwrap();
             assert!(prompt.contains("new instructions require reload"));
-            assert_eq!(prompt.contains("- code_exec:"), enabled);
+            assert_eq!(prompt.contains("- codemode:"), enabled);
             say(&mut conn, "rechecked").await;
             tty.until_idle("rechecked").await;
         }
@@ -964,7 +964,7 @@ async fn code_mode_setting_updates_requests_and_respects_launch_policy() {
         if enabled || locked {
             assert!(saved.is_empty())
         } else {
-            assert_eq!(saved, ["-code_exec"])
+            assert_eq!(saved, ["-codemode"])
         }
         tty.send("/quit\r").await;
         tty.done().await;

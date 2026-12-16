@@ -31,7 +31,7 @@ fn provider(args: Value) -> ScriptedProvider {
         response(
             vec![ContentPart::ToolCall {
                 id: "script".into(),
-                name: "code_exec".into(),
+                name: "codemode".into(),
                 args,
                 replay: None,
             }],
@@ -61,7 +61,7 @@ fn result(entries: &[ion_session::Record]) -> (ToolStatus, &str) {
                 status,
                 model_view,
                 ..
-            } if tool == "code_exec" => Some((*status, model_view.as_str())),
+            } if tool == "codemode" => Some((*status, model_view.as_str())),
             _ => None,
         })
         .unwrap()
@@ -121,7 +121,7 @@ except RuntimeError:
 schema = api("read")["schema"]
 assert "path" in schema["properties"]
 try:
-    api("code_exec")
+    api("codemode")
     assert False
 except RuntimeError:
     pass
@@ -131,7 +131,7 @@ for path in INPUT["paths"]:
     assert result["ok"]
     matches.extend(line for line in result["output"].splitlines() if line.startswith("keep "))
 print("filtered", len(matches))
-{"matches": matches, "has_read": "read" in available, "has_self": "code_exec" in available}
+{"matches": matches, "has_read": "read" in available, "has_self": "codemode" in available}
 "#;
     let mut tools = ion_harness::base_tools_with_env(ion_harness::ChildEnv::default());
     tools.push(Arc::new(CodeExecTool::new(
@@ -169,7 +169,7 @@ print("filtered", len(matches))
         .find_map(|r| match &r.entry {
             Entry::ToolIntent {
                 occ, tool, replay, ..
-            } if tool == "code_exec" => {
+            } if tool == "codemode" => {
                 assert_eq!(*replay, ReplayPolicy::Unsafe);
                 Some(*occ)
             }

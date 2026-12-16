@@ -289,7 +289,7 @@ async fn workspace_write_scopes_the_stock_catalog_and_real_effects() {
             ("write",json!({"path":"src/file","content":"local"})),
             ("write",json!({"path":"../outside","content":"forbidden"})),
             ("bash",json!({"command":"echo denied > ../shell-outside","yield_ms":3000})),
-            ("code_exec",json!({"code":"call_tool('write', {'path':'nested','content':'ok'})\ncall_tool('write', {'path':'../nested-outside','content':'denied'})"})),
+            ("codemode",json!({"code":"call_tool('write', {'path':'nested','content':'ok'})\ncall_tool('write', {'path':'../nested-outside','content':'denied'})"})),
             ("read",json!({"path":"src/file"})),
         ].into_iter().enumerate().map(|(index,(name,args))|json!({
             "index":index,"id":format!("call-{index}"),"function":{"name":name,"arguments":args.to_string()}
@@ -327,14 +327,7 @@ async fn workspace_write_scopes_the_stock_catalog_and_real_effects() {
     let (first, second) = timeout(WAIT, server).await.unwrap().unwrap();
     let tools = first["tools"].as_array().unwrap();
     for name in [
-        "bash",
-        "write",
-        "edit",
-        "grep",
-        "find",
-        "read",
-        "compact",
-        "code_exec",
+        "bash", "write", "edit", "grep", "find", "read", "compact", "codemode",
     ] {
         assert!(
             tools.iter().any(|tool| tool["function"]["name"] == name),
@@ -446,7 +439,7 @@ async fn headless_sse_executes_coding_tools_and_inspects_saved_results() {
         assert_eq!(first["tools"], second["tools"]);
         let code = tools
             .iter()
-            .find(|v| v["function"]["name"] == "code_exec")
+            .find(|v| v["function"]["name"] == "codemode")
             .unwrap();
         let params = &code["function"]["parameters"];
         assert_eq!(params["required"], json!(["code"]));

@@ -249,26 +249,26 @@ without `--worktree` to use that checkout again.
 
 ### Tool selection
 
-Ion starts with `read,grep,find,write,edit,bash,code_exec,compact`. `find` matches paths by glob. `grep` returns matching lines by default, paths with `mode: "files"`, or matching-line counts per file with `mode: "count"`. To continue either search, pass `next_offset` as `offset` with the same query. Each page searches the current files again.
+Ion starts with `read,grep,find,write,edit,bash,codemode,compact`. `find` matches paths by glob. `grep` returns matching lines by default, paths with `mode: "files"`, or matching-line counts per file with `mode: "count"`. To continue either search, pass `next_offset` as `offset` with the same query. Each page searches the current files again.
 
 For a coordinated change, `edit` accepts up to 15 `additional_files` alongside the first file. Each entry has its own `path`, `edits` and optional `base_digest` from `read`. Ion checks and stages all replacements before publishing them in request order. Each file replacement is atomic, but the group is not. If publication stops partway through, check the reported paths and reread the files before retrying. Ion does not roll back over someone else’s edits.
 
-`code_exec` runs bounded Python (Monty). Scripts use `call_tool("read", {"path": "README.md"})` for
+`codemode` runs bounded Python (Monty). Scripts use `call_tool("read", {"path": "README.md"})` for
 workspace access, not Python's `open()`. `list_tools()` shows what the script can
 call and `api(name)` returns the argument schema.
 
 Set `default_tools` in `config.json` or pass `--tools` with a comma-separated allowlist or
 signed changes (`+ls,-bash`). An allowlist replaces the previous selection; signed
 changes modify it. Ion applies saved settings first, then CLI options.
-`--exclude-tools` removes built-ins by name.
+`--exclude-tools` removes built-ins by name. Existing presets and flags using `code_exec` still select `codemode`.
 
 | Option | Effect |
 | --- | --- |
 | `--tools +subagent` | Enable delegation for this launch. |
 | `--full-access` | Run enabled tools with host permissions for one launch. |
 | `--workspace-write` | Limit native edits and writes to the session working directory. Sandbox shell commands, including commands that yield. Disable MCP and delegation. |
-| `--read-only` | Ignore saved defaults, start with `read,grep,find,ls,code_exec,compact`, omit MCP, and reject delegation and write or shell tools. `code_exec` can call only the active read-only tools. |
-| `--tools -code_exec` | Keep direct tools but remove bounded code execution. |
+| `--read-only` | Ignore saved defaults, start with `read,grep,find,ls,codemode,compact`, omit MCP, and reject delegation and write or shell tools. `codemode` can call only the active read-only tools. |
+| `--tools -codemode` | Keep direct tools but remove bounded code execution. |
 | `--no-tools` | Disable all model-callable tools, including code execution, delegation, MCP, and `compact`. |
 
 While idle, toggle **Code Mode** or **Subagents** in `/settings` to change the
@@ -282,7 +282,7 @@ invalidate the provider's prompt cache.
 
 With MCP servers configured, `mcp_search` loads matching tools for the next
 model request. The model can then call them by name, directly or from
-`code_exec`. Search loads up to five new matches by default, subject to a byte
+`codemode`. Search loads up to five new matches by default, subject to a byte
 budget and a session limit of 64 MCP tools. Use `refresh: true` to update
 existing definitions. Searching doesn't run a matching tool.
 
@@ -325,7 +325,7 @@ sends the skill body and task. Unknown names stay in the draft. `//skill:design`
 
 Checkpoints retain recent shell, edit and write outcomes separately from the generated summary. They show results in execution order so you can tell whether a check ran before or after an edit. Local-only `!!` commands stay out of model context.
 
-Automatic compaction and the `compact` tool are on by default. The model calls `compact` directly, not through `code_exec`. SDK callers must add `CompactTool` to their tool catalog.
+Automatic compaction and the `compact` tool are on by default. The model calls `compact` directly, not through `codemode`. SDK callers must add `CompactTool` to their tool catalog.
 
 - `--compaction-hints` enables optional context usage reminders; `--no-compaction-hints` suppresses them.
 - `--tools -compact` keeps automatic compaction but removes the tool.

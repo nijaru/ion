@@ -57,7 +57,7 @@ async fn list_tools_fits_the_conversion_budget_with_a_large_catalog() {
 }
 
 #[tokio::test]
-async fn code_exec_requires_explicit_opt_out_without_a_tracking_allocator() {
+async fn codemode_requires_explicit_opt_out_without_a_tracking_allocator() {
     let args = json!({"code":"42"});
     let err = CodeExecTool::new(CodeLimits::default())
         .execute(args.clone(), ctx(1024))
@@ -104,12 +104,12 @@ async fn execution_limits_and_self_call() {
         .unwrap_err();
     assert!(out.to_string().contains("host suspensions"), "{out}");
     let out = CodeExecTool::new(limits)
-        .execute(json!({"code": "call_tool('code_exec', {})"}), ctx(1024))
+        .execute(json!({"code": "call_tool('codemode', {})"}), ctx(1024))
         .await
         .unwrap_err();
     assert!(
         out.to_string()
-            .contains("RuntimeError: code_exec cannot call itself"),
+            .contains("RuntimeError: codemode cannot call itself"),
         "{out}"
     );
     let err = complete(

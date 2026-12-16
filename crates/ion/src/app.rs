@@ -263,7 +263,7 @@ impl TuiApp {
     fn sync_tools(&mut self, session: &ion_agent::Session) {
         let catalog = session.catalog();
         self.subagents = catalog.iter_specs().any(|s| s.name == "subagent");
-        self.code_exec = catalog.iter_specs().any(|s| s.name == "code_exec");
+        self.code_exec = catalog.iter_specs().any(|s| s.name == "codemode");
     }
 
     fn ui_prefs(&self) -> UiPrefs {

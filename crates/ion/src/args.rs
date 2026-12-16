@@ -262,7 +262,7 @@ impl Cli {
 
 #[derive(Args, Clone, Default)]
 pub struct Tuning {
-    /// Built-in tool allowlist or signed changes (e.g. +subagent,-code_exec).
+    /// Built-in tool allowlist or signed changes (e.g. +subagent,-codemode).
     #[arg(short, long, value_name = "LIST", allow_hyphen_values = true)]
     pub tools: Option<String>,
     /// Built-in tool denylist, separated by commas.

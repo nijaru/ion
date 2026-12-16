@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{CAP, args, spec};
 
-pub(super) const NAME: &str = "code_exec";
+pub(super) const NAME: &str = "codemode";
 
 #[derive(Debug, Clone, Default)]
 pub struct CodeExecTool {
@@ -147,7 +147,7 @@ impl Tool for CodeExecTool {
             NAME,
             "Call active tools from bounded Python and combine their results. Use call_tool(name, args) for workspace access; direct filesystem and process APIs are disabled.",
             json!({
-                "code": {"type": "string", "description": "Python script, no code fences. Built-ins (no imports): print(list_tools()) shows callable tools (up to 128; optional query; excludes compact and code_exec). api(name) gives the schema. call_tool(name, args) takes a dict and returns {ok, output, omitted_images, truncated}. Use print(...) or a final expression, not a top-level return."},
+                "code": {"type": "string", "description": "Python script, no code fences. Built-ins (no imports): print(list_tools()) shows callable tools (up to 128; optional query; excludes compact and codemode). api(name) gives the schema. call_tool(name, args) takes a dict and returns {ok, output, omitted_images, truncated}. Use print(...) or a final expression, not a top-level return."},
                 "input": {"type": "object", "description": "Values available to the script as INPUT."}
             }),
             &["code"],

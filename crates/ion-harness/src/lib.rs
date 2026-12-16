@@ -59,7 +59,7 @@ const READ_ONLY: &[&str] = &[
     "find",
     "ls",
     #[cfg(feature = "code-mode")]
-    "code_exec",
+    "codemode",
 ];
 
 pub fn tools() -> Vec<Arc<dyn Tool>> {

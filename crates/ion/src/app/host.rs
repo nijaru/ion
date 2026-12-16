@@ -202,7 +202,7 @@ impl ToolSetting {
     pub fn name(self) -> &'static str {
         match self {
             Self::Subagents => "subagent",
-            Self::CodeExec => "code_exec",
+            Self::CodeExec => "codemode",
         }
     }
     pub fn label(self) -> &'static str {

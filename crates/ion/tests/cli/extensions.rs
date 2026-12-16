@@ -85,7 +85,7 @@ e = call_tool("edit", {"path": path, "base_digest": digest, "edits": [{"oldText"
 assert e["ok"]
 call_tool("read", {"path": "tree.txt"})["output"]
 "#;
-        let req = call(&sock, "code_exec", json!({"code":code})).await;
+        let req = call(&sock, "codemode", json!({"code":code})).await;
         assert!(!names(&req).contains(&"toolbox"));
         finish(&sock).await
     };
@@ -109,7 +109,7 @@ call_tool("read", {"path": "tree.txt"})["output"]
 }
 
 #[tokio::test]
-async fn read_only_code_exec_journals_nested_read() {
+async fn read_only_codemode_journals_nested_read() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();
     cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
@@ -129,16 +129,16 @@ out = call_tool("read", {"path": "answer.txt"})
 assert out["ok"]
 out["output"]
 "#;
-        let req = call(&sock, "code_exec", json!({"code":code})).await;
+        let req = call(&sock, "codemode", json!({"code":code})).await;
         assert_eq!(
             names(&req),
-            ["code_exec", "compact", "find", "grep", "ls", "read"]
+            ["codemode", "compact", "find", "grep", "ls", "read"]
         );
         let code = req["tools"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|t| t["function"]["name"] == "code_exec")
+            .find(|t| t["function"]["name"] == "codemode")
             .unwrap();
         assert_eq!(code["function"]["parameters"]["required"], json!(["code"]));
         assert_eq!(
@@ -169,7 +169,7 @@ out["output"]
     let entries = journal["entries"].as_array().unwrap();
     let parent = entries
         .iter()
-        .find(|r| r["entry"]["kind"] == "tool_intent" && r["entry"]["tool"] == "code_exec")
+        .find(|r| r["entry"]["kind"] == "tool_intent" && r["entry"]["tool"] == "codemode")
         .unwrap();
     let child = entries
         .iter()
@@ -262,7 +262,7 @@ for line in sys.stdin:
         )
         .await;
         let base = names(&req);
-        for name in ["read", "subagent", "code_exec", "mcp_search"] {
+        for name in ["read", "subagent", "codemode", "mcp_search"] {
             assert!(base.contains(&name), "{base:?}");
         }
         assert!(!base.contains(&ECHO));
@@ -275,7 +275,7 @@ out = call_tool("mcp__demo__echo")
 assert out["ok"]
 out["output"]
 "#;
-        let req = call(&sock, "code_exec", json!({"code":code})).await;
+        let req = call(&sock, "codemode", json!({"code":code})).await;
         assert!(names(&req).contains(&ECHO));
         assert!(!names(&req).contains(&"mcp__demo__archive"));
         let req = call(&sock, ECHO, json!({})).await;

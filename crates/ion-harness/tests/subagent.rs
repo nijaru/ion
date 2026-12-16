@@ -116,7 +116,7 @@ async fn read_only_intersects_tools_and_blocks_writes_and_shell() {
     std::fs::write(dir.path().join("input"), "child can read this").unwrap();
     let p = Arc::new(ScriptedProvider::new([
         delegate(
-            json!({"prompt":"inspect", "read_only":true, "tools":["read","grep","find","ls","write","bash","subagent","code_exec"]}),
+            json!({"prompt":"inspect", "read_only":true, "tools":["read","grep","find","ls","write","bash","subagent","codemode"]}),
         ),
         calls(vec![
             call("r", "read", json!({"path":"input"})),
@@ -153,7 +153,7 @@ async fn read_only_intersects_tools_and_blocks_writes_and_shell() {
     let reqs = p.requests();
     let mut expected = vec!["find", "grep", "ls", "read"];
     if cfg!(feature = "code-mode") {
-        expected.insert(0, "code_exec");
+        expected.insert(0, "codemode");
     }
     assert_eq!(
         reqs[1]
@@ -190,7 +190,7 @@ async fn read_only_intersects_tools_and_blocks_writes_and_shell() {
 
 #[cfg(feature = "code-mode")]
 #[tokio::test]
-async fn read_only_child_code_exec_sees_only_its_active_tools() {
+async fn read_only_child_codemode_sees_only_its_active_tools() {
     let dir = tempdir().unwrap();
     let code = r#"
 available = sorted(tool["name"] for tool in list_tools())
@@ -203,7 +203,7 @@ except Exception:
 "#;
     let p = Arc::new(ScriptedProvider::new([
         delegate(json!({"prompt":"inspect", "read_only":true})),
-        calls(vec![call("c", "code_exec", json!({"code":code}))]),
+        calls(vec![call("c", "codemode", json!({"code":code}))]),
         say("inspected"),
         say("parent finished"),
     ]));
@@ -231,7 +231,7 @@ except Exception:
             .iter()
             .map(|t| t.name.as_str())
             .collect::<Vec<_>>(),
-        ["code_exec", "find", "grep", "read"]
+        ["codemode", "find", "grep", "read"]
     );
     let child_result = text_parts(&reqs[2], Role::Tool).join("\n");
     assert!(
@@ -540,8 +540,8 @@ async fn same_cwd_read_only_child_rebuilds_the_workspace_tool_prompt() {
     }
     assert!(child.system[0].contains("- read:"));
     if cfg!(feature = "code-mode") {
-        assert!(child.system[0].contains("- code_exec:"));
-        assert!(child.tools.iter().any(|tool| tool.name == "code_exec"));
+        assert!(child.system[0].contains("- codemode:"));
+        assert!(child.tools.iter().any(|tool| tool.name == "codemode"));
     }
     s.close().await.unwrap();
 }

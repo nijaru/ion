@@ -189,11 +189,11 @@ fn preamble(active_tools: &[&str]) -> String {
             }
         }
     }
-    if has("code_exec") && !has("bash") {
+    if has("codemode") && !has("bash") {
         rules.push("The bash tool is disabled. Python cannot spawn processes. Distinguish simulations from actual test runs.");
     }
-    if has("code_exec") && has("read") {
-        rules.push(r#"In code_exec, read workspace files with call_tool("read", {"path": "README.md"})["output"], not open()."#);
+    if has("codemode") && has("read") {
+        rules.push(r#"In codemode, read workspace files with call_tool("read", {"path": "README.md"})["output"], not open()."#);
     }
     parts.push(section("rules", &format!("- {}", rules.join("\n- "))));
     parts.join("\n\n")
@@ -212,7 +212,7 @@ pub fn tool_snippet(name: &str) -> Option<&'static str> {
         "grep" => "Search file contents.",
         "find" => "Find files by glob pattern.",
         "ls" => "List directory contents.",
-        "code_exec" => "Use Python to call tools, filter their output and return a compact result.",
+        "codemode" => "Use Python to call tools, filter their output and return a compact result.",
         "compact" => "Compact older conversation context.",
         "mcp_search" => "Find and load MCP tools for the next request.",
         _ => return None,
@@ -230,8 +230,8 @@ pub fn tool_guidelines(name: &str) -> &'static [&'static str] {
         "grep" => &["Narrow content searches with a path or glob when possible."],
         "find" => &["Use find to locate files by name or path pattern."],
         "ls" => &["Use ls to inspect a single directory."],
-        "code_exec" => &[
-            "Prefer a direct tool call for a single operation. In code_exec, print(list_tools()), api(name) and call_tool(name, args) work without imports.",
+        "codemode" => &[
+            "Prefer a direct tool call for a single operation. In codemode, print(list_tools()), api(name) and call_tool(name, args) work without imports.",
             "call_tool executes the real tool. Check ok, don't repeat successful calls, and return only what you need.",
         ],
         "compact" => &[

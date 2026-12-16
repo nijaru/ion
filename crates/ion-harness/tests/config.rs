@@ -150,15 +150,26 @@ fn saved_tool_errors_locate_the_exact_entry_on_load_and_save() {
     }
 }
 
+#[cfg(feature = "code-mode")]
 #[test]
-fn code_exec_is_selectable_and_an_explicit_empty_preset_stays_empty() {
+fn editing_legacy_code_mode_presets_preserves_other_choices() {
+    let mut cfg = Config {
+        default_tools: vec!["-code_exec,+subagent".into()],
+        ..Config::default()
+    };
+    cfg.set_code_exec(true);
+    assert_eq!(cfg.default_tools, ["+subagent"]);
+}
+
+#[test]
+fn codemode_is_selectable_and_an_explicit_empty_preset_stays_empty() {
     use std::sync::Arc;
 
     use ion_harness::{ChildEnv, SubagentTool, ToolSelection, select_tools};
 
     let dir = tempfile::tempdir().unwrap();
     let home = IonHome::new(dir.path().into());
-    for tool in ["code_exec", "+code_exec", "-code_exec"] {
+    for tool in ["codemode", "+codemode", "-codemode"] {
         let tools = vec![tool.to_owned()];
         home.update_config::<_, ConfigError>(|cfg| {
             cfg.default_tools = tools.clone();
@@ -173,7 +184,7 @@ fn code_exec_is_selectable_and_an_explicit_empty_preset_stays_empty() {
     };
     cfg.set_subagents(false);
     assert_eq!(
-        cfg.default_tools.iter().any(|name| name == "-code_exec"),
+        cfg.default_tools.iter().any(|name| name == "-codemode"),
         cfg!(feature = "code-mode")
     );
     let defaults = cfg.default_tools.join(",");

@@ -177,12 +177,12 @@ async fn stdio_redacts_discovery_and_successful_artifacts_and_refreshes_the_spec
 
 #[cfg(feature = "code-mode")]
 #[tokio::test]
-async fn unobserved_mcp_call_propagates_through_code_exec() {
+async fn unobserved_mcp_call_propagates_through_codemode() {
     let dir = tempfile::tempdir().unwrap();
     let mcp = stdio(dir.path(), &[]);
     let code = call(
         "script",
-        "code_exec",
+        "codemode",
         json!({
             "code":format!("try:\n    call_tool('{ECHO}', {{'text':'crash'}})\nexcept Exception:\n    pass")
         }),
@@ -218,7 +218,7 @@ async fn unobserved_mcp_call_propagates_through_code_exec() {
                 status,
                 model_view,
                 ..
-            } if tool == "code_exec" => Some((status, model_view)),
+            } if tool == "codemode" => Some((status, model_view)),
             _ => None,
         })
         .unwrap();

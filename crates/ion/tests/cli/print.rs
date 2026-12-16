@@ -372,30 +372,17 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
         (
             &[][..],
             &[
-                "bash",
-                "code_exec",
-                "compact",
-                "edit",
-                "find",
-                "grep",
-                "read",
-                "write",
+                "bash", "codemode", "compact", "edit", "find", "grep", "read", "write",
             ][..],
         ),
         (
             &["--read-only"][..],
-            &["code_exec", "compact", "find", "grep", "ls", "read"][..],
+            &["codemode", "compact", "find", "grep", "ls", "read"][..],
         ),
         (
             &["-t", "+grep,-bash"],
             &[
-                "code_exec",
-                "compact",
-                "edit",
-                "find",
-                "grep",
-                "read",
-                "write",
+                "codemode", "compact", "edit", "find", "grep", "read", "write",
             ],
         ),
         (
@@ -405,15 +392,7 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
         (
             &["--tools", "+subagent"],
             &[
-                "bash",
-                "code_exec",
-                "compact",
-                "edit",
-                "find",
-                "grep",
-                "read",
-                "subagent",
-                "write",
+                "bash", "codemode", "compact", "edit", "find", "grep", "read", "subagent", "write",
             ],
         ),
         (
@@ -423,40 +402,33 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
         (
             &["--tools", "+compact"],
             &[
-                "bash",
-                "code_exec",
-                "compact",
-                "edit",
-                "find",
-                "grep",
-                "read",
-                "write",
+                "bash", "codemode", "compact", "edit", "find", "grep", "read", "write",
             ],
         ),
         (
             &["--read-only", "--tools", "+compact"],
-            &["code_exec", "compact", "find", "grep", "ls", "read"],
+            &["codemode", "compact", "find", "grep", "ls", "read"],
         ),
         (&["--no-tools"], &[]),
         (
             &["--no-compaction"],
-            &["bash", "code_exec", "edit", "find", "grep", "read", "write"],
+            &["bash", "codemode", "edit", "find", "grep", "read", "write"],
         ),
         (
             &["--tools", "-compact"],
-            &["bash", "code_exec", "edit", "find", "grep", "read", "write"],
+            &["bash", "codemode", "edit", "find", "grep", "read", "write"],
         ),
         (
-            &["--tools", "-code_exec"],
+            &["--tools", "-codemode"],
             &["bash", "compact", "edit", "find", "grep", "read", "write"],
         ),
-        (&["--tools", "read,code_exec"], &["code_exec", "read"]),
+        (&["--tools", "read,codemode"], &["codemode", "read"]),
         (
-            &["--read-only", "--tools", "read,code_exec"],
-            &["code_exec", "read"],
+            &["--read-only", "--tools", "read,codemode"],
+            &["codemode", "read"],
         ),
         (
-            &["--exclude-tools", "code_exec"],
+            &["--exclude-tools", "codemode"],
             &["bash", "compact", "edit", "find", "grep", "read", "write"],
         ),
         (&["--compaction-hints", "--tools", "read"], &["read"]),
@@ -474,12 +446,12 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
         args.extend_from_slice(extra);
         let (_, req) = capture(&cli, &sock, &args, "").await;
         assert_eq!(tools(&req), names);
-        if names.contains(&"code_exec") {
+        if names.contains(&"codemode") {
             let code = req["tools"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .find(|t| t["function"]["name"] == "code_exec")
+                .find(|t| t["function"]["name"] == "codemode")
                 .unwrap();
             let params = &code["function"]["parameters"];
             assert_eq!(params["required"], json!(["code"]));
@@ -512,34 +484,19 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
         (
             &[][..],
             &[
-                "bash",
-                "code_exec",
-                "compact",
-                "edit",
-                "find",
-                "grep",
-                "read",
-                "subagent",
-                "write",
+                "bash", "codemode", "compact", "edit", "find", "grep", "read", "subagent", "write",
             ][..],
         ),
         (
             &["--tools", "-subagent"],
             &[
-                "bash",
-                "code_exec",
-                "compact",
-                "edit",
-                "find",
-                "grep",
-                "read",
-                "write",
+                "bash", "codemode", "compact", "edit", "find", "grep", "read", "write",
             ],
         ),
         (&["--tools", "read"], &["read"]),
         (
             &["--read-only"],
-            &["code_exec", "compact", "find", "grep", "ls", "read"],
+            &["codemode", "compact", "find", "grep", "ls", "read"],
         ),
     ] {
         let mut args = vec!["-p", "test", "--no-session"];

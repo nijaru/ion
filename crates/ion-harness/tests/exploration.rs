@@ -434,13 +434,13 @@ fn selection_preserves_default_and_read_only_authority() {
     );
     let mut read_only_names = vec!["read", "grep", "find", "ls"];
     if code {
-        read_only_names.push("code_exec");
+        read_only_names.push("codemode");
     }
     assert_eq!(names(read_only_tools()), read_only_names);
     let select = |opts| select_tools(ChildEnv::default(), opts, Vec::new()).map(names);
     let mut default = vec!["read", "grep", "find", "write", "edit", "bash"];
     if code {
-        default.push("code_exec");
+        default.push("codemode");
     }
     assert_eq!(select(ToolSelection::default()).unwrap(), default);
     assert_eq!(
@@ -484,7 +484,7 @@ fn selection_preserves_default_and_read_only_authority() {
     );
     let mut delta = vec!["read", "grep", "find", "write"];
     if code {
-        delta.push("code_exec");
+        delta.push("codemode");
     }
     assert_eq!(
         select(ToolSelection {
@@ -497,7 +497,7 @@ fn selection_preserves_default_and_read_only_authority() {
     );
     let mut excluded = vec!["read", "grep", "ls"];
     if code {
-        excluded.push("code_exec");
+        excluded.push("codemode");
     }
     assert_eq!(
         select(ToolSelection {
@@ -529,11 +529,11 @@ fn selection_preserves_default_and_read_only_authority() {
         assert_eq!(
             select(ToolSelection {
                 access: ion_harness::Access::ReadOnly,
-                tools: Some("code_exec,read"),
+                tools: Some("code_exec,codemode,read"),
                 ..ToolSelection::default()
             })
             .unwrap(),
-            ["code_exec", "read"]
+            ["codemode", "read"]
         );
         assert_eq!(
             select(ToolSelection {
@@ -546,7 +546,7 @@ fn selection_preserves_default_and_read_only_authority() {
         assert_eq!(
             select(ToolSelection {
                 access: ion_harness::Access::ReadOnly,
-                exclude_tools: Some("code_exec"),
+                exclude_tools: Some("codemode"),
                 ..ToolSelection::default()
             })
             .unwrap(),
@@ -555,7 +555,7 @@ fn selection_preserves_default_and_read_only_authority() {
         assert!(
             select(ToolSelection {
                 access: ion_harness::Access::ReadOnly,
-                tools: Some("code_exec,bash"),
+                tools: Some("codemode,bash"),
                 ..ToolSelection::default()
             })
             .is_err()
@@ -655,11 +655,11 @@ fn skill_discovery_and_system_prompt_use_progressive_disclosure() {
     }
     let with_search = build_system_prompt(SystemPromptOptions::new(cwd, &["bash", "grep"]));
     assert!(!with_search.contains("Use bash for file operations"));
-    let with_code = build_system_prompt(SystemPromptOptions::new(cwd, &["read", "code_exec"]));
-    assert!(with_code.contains("- code_exec:"));
+    let with_code = build_system_prompt(SystemPromptOptions::new(cwd, &["read", "codemode"]));
+    assert!(with_code.contains("- codemode:"));
     assert!(with_code.contains("print(list_tools())"));
     assert!(with_code.contains("bash tool is disabled"));
-    let with_shell = build_system_prompt(SystemPromptOptions::new(cwd, &["bash", "code_exec"]));
+    let with_shell = build_system_prompt(SystemPromptOptions::new(cwd, &["bash", "codemode"]));
     assert!(!with_shell.contains("bash tool is disabled"));
     assert!(!with_shell.contains("README.md"));
     opts.custom_prompt = Some("custom role");
@@ -674,7 +674,7 @@ fn skill_discovery_and_system_prompt_use_progressive_disclosure() {
         "grep",
         "find",
         "ls",
-        "code_exec",
+        "codemode",
         "compact",
         "mcp_search",
     ] {
