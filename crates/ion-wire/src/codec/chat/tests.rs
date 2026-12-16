@@ -240,6 +240,30 @@ fn usage_trailers_may_repeat_the_finished_choice_but_not_change_it() {
 }
 
 #[test]
+fn ambiguous_choices_cannot_assemble_a_tool_call() {
+    let first = json!({"index":0,"delta":{"tool_calls":[{"index":0,"id":"a",
+        "function":{"name":"read","arguments":"{\"path\":\""}}]}});
+    let rest = json!({"delta":{"tool_calls":[{"index":0,"function":{"arguments":"other\"}"}}]},
+        "finish_reason":"tool_calls"});
+    for index in [
+        None,
+        Some(json!(0)),
+        Some(json!(-1)),
+        Some(json!("0")),
+        Some(Value::Null),
+    ] {
+        let mut second = rest.clone();
+        if let Some(index) = index {
+            second["index"] = index;
+        }
+        let mut dec = ChatDecoder::new();
+        let frame = fixture::event(json!({"choices":[first, second]}));
+        let result = dec.feed(&frame).and_then(|_| dec.finish());
+        assert!(matches!(result, Err(WireError::Protocol(_))), "{result:?}");
+    }
+}
+
+#[test]
 fn choice_usage_is_a_fallback_for_the_selected_choice_only() {
     let mut dec = ChatDecoder::new();
     dec.feed(&fixture::event(json!({"choices":[

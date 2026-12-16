@@ -145,6 +145,24 @@ fn image(img: &ImageData) -> Value {
     json!({"type":"image_url","image_url":{"url":data_url(img)}})
 }
 
+fn selected_choice(choices: &[Value]) -> Result<Option<&Value>, WireError> {
+    let mut selected = None;
+    for choice in choices {
+        // A single choice may omit its index. Never splice fragments from
+        // ambiguous alternatives into the same tool arguments.
+        match choice.get("index") {
+            None if choices.len() == 1 && choice.is_object() => {}
+            Some(index) if index.as_u64() == Some(0) => {}
+            Some(index) if index.is_u64() => continue,
+            _ => return Err(protocol("invalid Chat Completions choice index")),
+        }
+        if selected.replace(choice).is_some() {
+            return Err(protocol("duplicate Chat Completions choice zero"));
+        }
+    }
+    Ok(selected)
+}
+
 fn empty_trailer(delta: &Value) -> bool {
     let Some(fields) = delta.as_object() else {
         return delta.is_null();
@@ -251,16 +269,11 @@ impl ChatDecoder {
                 }
             }
         }
-        let choices = array(&val["choices"])
-            .iter()
-            .filter(|c| c["index"].as_u64().is_none_or(|i| i == 0));
+        let choice = selected_choice(array(&val["choices"]))?;
         let usage = if val["usage"].is_object() {
             &val["usage"]
         } else {
-            choices
-                .clone()
-                .find_map(|c| c.get("usage").filter(|u| u.is_object()))
-                .unwrap_or(&Value::Null)
+            choice.and_then(|c| c.get("usage")).unwrap_or(&Value::Null)
         };
         let prior = self.finish_reason.is_some();
         let old = self.usage.unwrap_or_default();
@@ -281,7 +294,7 @@ impl ChatDecoder {
             }
         }
         let mut out = Events::default();
-        for c in choices {
+        if let Some(c) = choice {
             let val = &c["delta"];
             let reason = c["finish_reason"].as_str();
             if let Some(native) = c["native_finish_reason"].as_str()
@@ -293,65 +306,23 @@ impl ChatDecoder {
                 // Some proxies repeat the finished choice with final usage.
                 // Never process another delta or change the original stop.
                 let empty = val.is_null() || val.as_object().is_some_and(|v| v.is_empty());
-                if c["finish_reason"].is_null() && empty {
-                    continue;
-                }
-                if usage.is_object()
+                let unchanged = c["finish_reason"].is_null() && empty;
+                let trailer = usage.is_object()
                     && (c["finish_reason"].is_null() || reason == Some(finished.as_str()))
-                    && empty_trailer(val)
-                {
-                    continue;
+                    && empty_trailer(val);
+                if !unchanged && !trailer {
+                    return Err(protocol(
+                        "Chat Completions choice changed after finish_reason",
+                    ));
                 }
-                return Err(protocol(
-                    "Chat Completions choice changed after finish_reason",
-                ));
-            }
-            if let Some(s) = val["reasoning_content"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .or_else(|| val["reasoning"].as_str().filter(|s| !s.is_empty()))
-            {
-                let new = !matches!(self.parts.last(), Some(ContentPart::Reasoning { .. }));
-                self.budget.add(usize::from(new), s.len())?;
-                match self.parts.last_mut() {
-                    Some(ContentPart::Reasoning { text, .. }) => text.push_str(s),
-                    _ => self.parts.push(ContentPart::Reasoning {
-                        text: s.into(),
-                        sig: self.provider.clone().map(|provider| OpaqueSig {
-                            provider,
-                            payload: Value::Null,
-                        }),
-                        source: self.source.clone(),
-                    }),
+            } else {
+                self.delta(val, &mut out)?;
+                if let Some(s) = reason {
+                    if matches!(s, "error" | "network_error") {
+                        return Err(truncated(&format!("Chat Completions finish_reason: {s}")));
+                    }
+                    self.finish_reason = Some(s.into());
                 }
-                out.push(s.len(), || StreamEvent::ReasoningDelta(s.into()))?;
-            }
-            for s in [val["content"].as_str(), val["refusal"].as_str()]
-                .into_iter()
-                .flatten()
-                .filter(|s| !s.is_empty())
-            {
-                let new = !matches!(self.parts.last(), Some(ContentPart::Text(_)));
-                self.budget.add(usize::from(new), s.len())?;
-                match self.parts.last_mut() {
-                    Some(ContentPart::Text(buf)) => buf.push_str(s),
-                    _ => self.parts.push(ContentPart::Text(s.into())),
-                }
-                out.push(s.len(), || StreamEvent::TextDelta(s.into()))?;
-            }
-            if let Some(calls) = val.get("tool_calls").filter(|v| !v.is_null()) {
-                let calls = calls
-                    .as_array()
-                    .ok_or_else(|| protocol("invalid Chat Completions tool_calls"))?;
-                for call in calls {
-                    self.update(call, &mut out)?;
-                }
-            }
-            if let Some(s) = reason {
-                if matches!(s, "error" | "network_error") {
-                    return Err(truncated(&format!("Chat Completions finish_reason: {s}")));
-                }
-                self.finish_reason = Some(s.into());
             }
         }
         if !out.buffered
@@ -363,6 +334,51 @@ impl ChatDecoder {
         } else {
             Ok(Frame::Progress(out.events))
         }
+    }
+
+    fn delta(&mut self, val: &Value, out: &mut Events) -> Result<(), WireError> {
+        if let Some(s) = val["reasoning_content"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or_else(|| val["reasoning"].as_str().filter(|s| !s.is_empty()))
+        {
+            let new = !matches!(self.parts.last(), Some(ContentPart::Reasoning { .. }));
+            self.budget.add(usize::from(new), s.len())?;
+            match self.parts.last_mut() {
+                Some(ContentPart::Reasoning { text, .. }) => text.push_str(s),
+                _ => self.parts.push(ContentPart::Reasoning {
+                    text: s.into(),
+                    sig: self.provider.clone().map(|provider| OpaqueSig {
+                        provider,
+                        payload: Value::Null,
+                    }),
+                    source: self.source.clone(),
+                }),
+            }
+            out.push(s.len(), || StreamEvent::ReasoningDelta(s.into()))?;
+        }
+        for s in [val["content"].as_str(), val["refusal"].as_str()]
+            .into_iter()
+            .flatten()
+            .filter(|s| !s.is_empty())
+        {
+            let new = !matches!(self.parts.last(), Some(ContentPart::Text(_)));
+            self.budget.add(usize::from(new), s.len())?;
+            match self.parts.last_mut() {
+                Some(ContentPart::Text(buf)) => buf.push_str(s),
+                _ => self.parts.push(ContentPart::Text(s.into())),
+            }
+            out.push(s.len(), || StreamEvent::TextDelta(s.into()))?;
+        }
+        if let Some(calls) = val.get("tool_calls").filter(|v| !v.is_null()) {
+            let calls = calls
+                .as_array()
+                .ok_or_else(|| protocol("invalid Chat Completions tool_calls"))?;
+            for call in calls {
+                self.update(call, out)?;
+            }
+        }
+        Ok(())
     }
 
     pub fn finish(mut self) -> Result<Response, WireError> {
