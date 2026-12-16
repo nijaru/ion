@@ -11,13 +11,13 @@ use ion_session::{
 };
 use std::{borrow::Cow, sync::Arc};
 
-pub(super) struct Context<'a> {
+pub(in crate::actor) struct Context<'a> {
     pub port: Port,
     pub profile: &'a Arc<RuntimeProfile>,
     pub hint: crate::actor::hints::Hint,
 }
 
-pub(super) struct Projection {
+pub(in crate::actor) struct Projection {
     pub req: Request,
     pub source: ReplaySource,
     pub change: Option<ContextChange>,
@@ -105,7 +105,7 @@ impl Context<'_> {
         instructions: Option<String>,
     ) -> Result<Option<(CompactionPlan, usize)>, RuntimeError> {
         let cfg = self.profile.clone();
-        let forced = instructions.is_some() || !matches!(mode, Mode::BeforeModel(..));
+        let forced = instructions.is_some() || !matches!(mode, Mode::BeforeModel);
         self.port
             .call(move |s| {
                 // Only settled turns determine the cut. Budget the retained tail at commit.

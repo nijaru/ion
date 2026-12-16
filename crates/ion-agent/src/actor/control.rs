@@ -6,13 +6,77 @@ use tokio::sync::mpsc;
 use super::{CloseMode, Command, Control, InterruptReport, SessionActor, reply};
 use crate::{RuntimeError, ToolUpdate};
 
+pub(super) struct Inbox<'a> {
+    rx: &'a mut mpsc::Receiver<Command>,
+    urgent: &'a mut mpsc::Receiver<Control>,
+    closing: Option<CloseMode>,
+}
+
+enum Wake<T> {
+    Step(T),
+    Work(super::drive::Next),
+    Closed,
+}
+
+impl<'a> Inbox<'a> {
+    pub(super) fn new(
+        rx: &'a mut mpsc::Receiver<Command>,
+        urgent: &'a mut mpsc::Receiver<Control>,
+    ) -> Self {
+        Self {
+            rx,
+            urgent,
+            closing: None,
+        }
+    }
+}
+
 impl SessionActor {
-    pub(super) async fn drive(
+    // A model step can wait on hooks, summarization or inference. Service the
+    // same control plane at every wait, without detaching the worker on error.
+    pub(super) async fn next_work(
         &mut self,
-        rx: &mut mpsc::Receiver<Command>,
-        urgent: &mut mpsc::Receiver<Control>,
-    ) -> Result<(), RuntimeError> {
-        let mut closing = None;
+        inbox: &mut Inbox<'_>,
+    ) -> Result<Option<super::drive::Next>, RuntimeError> {
+        match self
+            .service(inbox, std::future::pending::<std::convert::Infallible>())
+            .await?
+        {
+            Wake::Work(done) => Ok(Some(done)),
+            Wake::Closed => Ok(None),
+            Wake::Step(never) => match never {},
+        }
+    }
+
+    pub(super) async fn join_step<T: Send + 'static>(
+        &mut self,
+        inbox: &mut Inbox<'_>,
+        mut job: tokio::task::JoinHandle<T>,
+    ) -> Result<T, RuntimeError> {
+        match self.service(inbox, &mut job).await {
+            Ok(Wake::Step(out)) => out.map_err(super::join_error),
+            other => {
+                // A control failure must not detach an owned provider or hook.
+                // Cancel reentrant calls before waiting for the worker to leave.
+                if let Some(cancel) = &self.cancel {
+                    cancel.cancel();
+                }
+                let _ = job.await;
+                Err(other.err().unwrap_or(RuntimeError::Closed))
+            }
+        }
+    }
+
+    async fn service<T>(
+        &mut self,
+        inbox: &mut Inbox<'_>,
+        mut job: impl Future<Output = T> + Unpin,
+    ) -> Result<Wake<T>, RuntimeError> {
+        let Inbox {
+            rx,
+            urgent,
+            closing,
+        } = inbox;
         loop {
             // A stop racing admission belongs after the receipt, but before a
             // cancelled worker can settle the turn as a provider failure.
@@ -27,7 +91,7 @@ impl SessionActor {
                     }));
                 }
                 if closing.is_some() {
-                    return Ok(());
+                    return Ok(Wake::Closed);
                 }
             }
             let hook_running = self.stop_hook.is_some();
@@ -39,11 +103,11 @@ impl SessionActor {
                         cmd = urgent.recv() => cmd,
                         () = self.root.cancelled() => None,
                     }
-                }, if closing != Some(CloseMode::StopAndJoin) => {
+                }, if *closing != Some(CloseMode::StopAndJoin) => {
                     match cmd {
-                        Some(Control::Close(CloseMode::Drain)) => closing = Some(CloseMode::Drain),
+                        Some(Control::Close(CloseMode::Drain)) => *closing = Some(CloseMode::Drain),
                         Some(Control::Close(CloseMode::StopAndJoin)) | None => {
-                            closing = Some(CloseMode::StopAndJoin);
+                            *closing = Some(CloseMode::StopAndJoin);
                             rx.close();
                             if self.interrupt.is_none() && (self.cancel.is_some() || self.work.restoring()) {
                                 self.stop().await?;
@@ -83,9 +147,10 @@ impl SessionActor {
                         Err(err) => self.report.cleanup_errors.push(err.to_string()),
                     }
                 }
-                out = self.work.next(hook_running) => self.complete(out?).await?,
+                out = &mut job, if !hook_running => return Ok(Wake::Step(out)),
+                out = self.work.next(hook_running) => return out.map(Wake::Work),
                 () = std::future::ready(()), if self.work.idle() && !hook_running && self.has_calls() => {
-                    self.dispatch().await?;
+                    return Ok(Wake::Work(super::drive::Next::Dispatch));
                 }
                 Some(cmd) = rx.recv(), if closing.is_none() => self.handle(cmd).await?,
             }

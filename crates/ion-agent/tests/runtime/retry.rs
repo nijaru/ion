@@ -17,6 +17,67 @@ fn overflow() -> WireError {
 }
 
 #[tokio::test]
+async fn a_new_step_reopens_steering_after_the_previous_request_was_frozen() {
+    #[derive(Default)]
+    struct Gate {
+        checking: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+    }
+    impl Hook for Gate {
+        fn pre_model<'a>(&'a self, req: &'a Request) -> HookFuture<'a> {
+            Box::pin(async move {
+                if req.messages.last() == Some(&input("during stream")) {
+                    self.checking.notify_one();
+                    self.release.notified().await;
+                }
+                Ok(())
+            })
+        }
+    }
+    let (entered, streaming) = oneshot::channel();
+    let (finish, release) = oneshot::channel();
+    let first: EventStream = Box::pin(stream::once(async move {
+        entered.send(()).unwrap();
+        release.await.unwrap();
+        Ok(StreamEvent::Done(say("first")))
+    }));
+    let provider = Arc::new(ScriptedProvider::from_streams([Ok(first), done("second")]));
+    let gate = Arc::new(Gate::default());
+    let s = Runtime::builder(provider.clone(), model())
+        .hooks(HookPipeline::new(vec![gate.clone()]))
+        .build()
+        .unwrap()
+        .open_memory()
+        .await
+        .unwrap();
+    let run = s.submit(input("start")).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        streaming.await.unwrap();
+        s.steer(run.turn(), None, input("during stream"))
+            .await
+            .unwrap();
+        finish.send(()).unwrap();
+        gate.checking.notified().await;
+        s.steer(run.turn(), None, input("during next check"))
+            .await
+            .unwrap();
+        gate.release.notify_one();
+        assert_eq!(run.wait().await.unwrap().outcome, TurnOutcome::Completed);
+    })
+    .await
+    .unwrap();
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].messages, [input("start")]);
+    assert!(
+        requests[1]
+            .messages
+            .ends_with(&[input("during stream"), input("during next check")])
+    );
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn bounded_preview_remains_a_prefix_across_unicode_deltas() {
     let prefix = "a".repeat(50 * 1024 - 1);
     let answer = format!("{prefix}🐈!");

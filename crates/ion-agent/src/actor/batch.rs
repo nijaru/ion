@@ -5,7 +5,7 @@ use std::{
 
 use super::{
     EffectTracker, Progress, SessionActor,
-    drive::{Approved, Done, Work},
+    drive::{Approved, Next, Work},
     execution::{self, Admission, Call, ToolDone},
     progress,
     store::Port,
@@ -227,11 +227,11 @@ impl SessionActor {
                     // The last observation can advance the machine to another model call.
                     // Deliver it with the join, never while this group still owns work.
                     if jobs.is_empty() {
-                        return Done::Tool(Box::new(Ok(result)));
+                        return Next::Tool(Box::new(Ok(result)));
                     }
                     let _ = results.send(result).await;
                 }
-                Done::Tool(Box::new(Err(MachineError::InvalidEvent(
+                Next::Tool(Box::new(Err(MachineError::InvalidEvent(
                     "empty tool group".into(),
                 ))))
             }),

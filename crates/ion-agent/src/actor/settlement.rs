@@ -104,7 +104,6 @@ impl SessionActor {
         self.active.send_replace(Some(turn));
         self.settled = watch::channel(None).0;
         self.cleanup_start = self.report.cleanup_errors.len();
-        self.overflow_retried = false;
         if matches!(
             entry,
             Entry::TurnStarted {

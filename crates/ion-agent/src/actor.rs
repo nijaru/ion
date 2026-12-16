@@ -11,6 +11,7 @@ mod progress;
 mod recovery;
 mod scope;
 mod settlement;
+mod step;
 mod store;
 pub(crate) use store::{Disk, Port};
 pub(crate) mod command;
@@ -69,8 +70,6 @@ pub(crate) struct SessionActor {
     cleanup_start: usize,
     stop_hook: Option<JoinHandle<Result<(), crate::HookError>>>,
     report: CloseReport,
-    dispatched: Option<(TurnId, ion_session::AttemptId)>,
-    overflow_retried: bool,
     images_unsupported: Option<ModelRef>,
     hint: hints::Hint,
     sent: Option<ion_ai::ResponsePrefix>,
@@ -144,8 +143,6 @@ impl SessionActor {
             cleanup_start: 0,
             stop_hook: None,
             report: CloseReport::default(),
-            dispatched: None,
-            overflow_retried: false,
             images_unsupported: None,
             hint: hints::Hint::default(),
             sent: None,

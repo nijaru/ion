@@ -5,7 +5,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     Reply, SessionActor,
-    drive::{Done, Work},
+    drive::{Next, Work},
     reply,
 };
 use crate::{RuntimeError, Tool, ToolError};
@@ -72,7 +72,7 @@ impl SessionActor {
                     cancel: cancel.clone(),
                     join: tokio::spawn(async move {
                         let out = restorer.restore(names, cancel.clone()).await;
-                        Done::Restored(Recovery { cancel, proof, tx }, out)
+                        Next::Restored(Recovery { cancel, proof, tx }, out)
                     }),
                 };
                 Ok(())

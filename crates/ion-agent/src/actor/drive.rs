@@ -1,5 +1,4 @@
-use ion_ai::WireError;
-use ion_session::{AttemptId, CommitPlan, Effect, Entry, LiveTail, MachineError, TurnId};
+use ion_session::{AttemptId, CommitPlan, Effect, Entry, MachineError, TurnId};
 use std::time::Duration;
 use tokio::{sync::mpsc, task::JoinHandle, time::timeout};
 use tokio_util::sync::CancellationToken;
@@ -7,27 +6,26 @@ use tokio_util::sync::CancellationToken;
 use super::{
     SessionActor,
     batch::Room,
-    compact::Mode,
+    control::Inbox,
     execution::{Call, ToolDone},
-    model::{self, Model},
 };
 use crate::RuntimeError;
 
 pub(super) enum Work {
     Idle,
-    Model(JoinHandle<Done>),
-    Compact(JoinHandle<Done>),
+    Request(TurnId, AttemptId, Option<String>),
+    Compact(JoinHandle<Next>),
     Restore {
         cancel: CancellationToken,
-        join: JoinHandle<Done>,
+        join: JoinHandle<Next>,
     },
     Tools {
         results: mpsc::Receiver<(Call, ToolDone)>,
-        join: JoinHandle<Done>,
+        join: JoinHandle<Next>,
     },
 }
 
-pub(super) struct Approved(Room);
+pub(super) struct Approved(pub(super) Room);
 
 impl Approved {
     pub fn room(self) -> Room {
@@ -35,9 +33,9 @@ impl Approved {
     }
 }
 
-pub(super) enum Done {
-    Authorized(Box<super::compact::Dispatch>),
-    Model(TurnId, AttemptId, bool, Room, Result<Model, WireError>),
+pub(super) enum Next {
+    Dispatch,
+    Request(TurnId, AttemptId, Option<String>),
     Compacted(Box<super::compact::Compacted>),
     Restored(super::recovery::Recovery, super::recovery::Restored),
     Tool(Box<Result<(Call, ToolDone), MachineError>>),
@@ -54,15 +52,21 @@ impl Work {
         matches!(self, Self::Restore { .. })
     }
 
-    pub async fn next(&mut self, hook_running: bool) -> Result<Done, RuntimeError> {
+    pub async fn next(&mut self, hook_running: bool) -> Result<Next, RuntimeError> {
         let join = match self {
             Self::Idle => return std::future::pending().await,
-            Self::Model(join) | Self::Compact(join) | Self::Restore { join, .. } => join,
+            Self::Request(..) if hook_running => return std::future::pending().await,
+            Self::Request(turn, attempt, instructions) => {
+                let request = Next::Request(*turn, *attempt, instructions.take());
+                *self = Self::Idle;
+                return Ok(request);
+            }
+            Self::Compact(join) | Self::Restore { join, .. } => join,
             Self::Tools { results, join } => {
                 // The worker drops its sender before it joins. Drain in order even
                 // when the join is already ready, without racing two select arms.
                 if let Some(result) = results.recv().await {
-                    return Ok(Done::Tool(Box::new(Ok(result))));
+                    return Ok(Next::Tool(Box::new(Ok(result))));
                 }
                 join
             }
@@ -77,8 +81,8 @@ impl Work {
 
     pub async fn shutdown(self) {
         let join = match self {
-            Self::Idle => return,
-            Self::Model(join) | Self::Compact(join) => join,
+            Self::Idle | Self::Request(..) => return,
+            Self::Compact(join) => join,
             Self::Restore { cancel, join } => {
                 cancel.cancel();
                 join
@@ -134,21 +138,7 @@ impl SessionActor {
                     .await?;
             }
             Effect::CallModel { turn, attempt } => {
-                if attempt.0 > self.profile.max_steps {
-                    self.work = Work::Model(tokio::spawn(async move {
-                        Done::Model(
-                            turn,
-                            attempt,
-                            false,
-                            Room::new(0),
-                            Err(WireError::InvalidRequest("turn step limit reached".into())),
-                        )
-                    }));
-                    return Ok(());
-                }
-                self.activate_for_request(turn, attempt).await?;
-
-                self.request_model(turn, attempt, true).await?;
+                self.work = Work::Request(turn, attempt, None);
             }
             Effect::RunTools {
                 calls, operator, ..
@@ -170,44 +160,29 @@ impl SessionActor {
         Ok(())
     }
 
-    pub(super) async fn complete(&mut self, out: Done) -> Result<(), RuntimeError> {
-        match out {
-            Done::Authorized(job) => self.authorized(*job).await?,
-            Done::Model(turn, attempt, sent_images, room, out) => {
-                let cancel = self.token()?;
-                if matches!(out, Err(WireError::UnsupportedImage(_)))
-                    && sent_images
-                    && self.images_unsupported.as_ref() != Some(&self.profile.model)
-                    && !cancel.is_cancelled()
-                {
-                    self.images_unsupported = Some(self.profile.model.clone());
-                    self.store.port().live(turn, LiveTail::default()).await?;
-                    return self.request_model(turn, attempt, false).await;
+    // Commands and journal transitions schedule work, never recursively drive it.
+    // Each tool observation commits before the next group or model step starts.
+    pub(super) async fn drive(
+        &mut self,
+        rx: &mut mpsc::Receiver<super::Command>,
+        urgent: &mut mpsc::Receiver<super::Control>,
+    ) -> Result<(), RuntimeError> {
+        let mut inbox = Inbox::new(rx, urgent);
+        while let Some(next) = self.next_work(&mut inbox).await? {
+            match next {
+                Next::Request(turn, attempt, instructions) => {
+                    self.run_step(&mut inbox, turn, attempt, instructions)
+                        .await?;
                 }
-                if let Err(err @ WireError::ContextOverflow(_)) = &out
-                    && self.profile.compaction.enabled
-                    && !self.overflow_retried
-                    && !cancel.is_cancelled()
-                {
-                    self.overflow_retried = true;
-                    self.store.port().live(turn, LiveTail::default()).await?;
-                    if self
-                        .start_compaction(Mode::Overflow(turn, attempt, err.clone()), None)
-                        .await?
-                        || self.retry_pruned(turn, attempt).await?
-                    {
-                        return Ok(());
-                    }
+                Next::Dispatch => self.dispatch().await?,
+                Next::Tool(result) => {
+                    let (call, done) = (*result)?;
+                    self.complete_tool(call, done).await?;
                 }
-                let approved = (out.is_ok() && !cancel.is_cancelled()).then_some(Approved(room));
-                let ev = model::model_event(&self.profile, turn, attempt, out);
-                self.advance(ev, approved).await?;
-            }
-            Done::Compacted(out) => self.finish_compaction(*out).await?,
-            Done::Restored(job, out) => self.finish_recovery(job, out).await?,
-            Done::Tool(result) => {
-                let (call, done) = (*result)?;
-                self.complete_tool(call, done).await?;
+                Next::Compacted(out) => {
+                    self.finish_compaction(*out).await?;
+                }
+                Next::Restored(job, out) => self.finish_recovery(job, out).await?,
             }
         }
         Ok(())
@@ -241,16 +216,6 @@ impl SessionActor {
             self.batch = None;
         }
         self.advance(ev, None).await
-    }
-
-    pub(super) async fn finish_model(
-        &mut self,
-        turn: TurnId,
-        attempt: AttemptId,
-        out: Result<Model, WireError>,
-    ) -> Result<(), RuntimeError> {
-        self.advance(model::model_event(&self.profile, turn, attempt, out), None)
-            .await
     }
 
     pub(super) fn token(&self) -> Result<CancellationToken, RuntimeError> {

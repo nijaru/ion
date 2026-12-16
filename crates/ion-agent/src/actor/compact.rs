@@ -1,22 +1,22 @@
 mod budget;
-mod context;
+pub(super) mod context;
 
-use context::{Context, Projection};
-use ion_ai::{ContentPart, Message, Request, Role, StopReason, WireError, WireFormat};
-use ion_session::{AttemptId, CommitPlan, CompactionPlan, Entry, TurnId, estimate_context_tokens};
+use context::Context;
+use ion_ai::{ContentPart, Message, Request, Role, StopReason, WireError};
+use ion_session::{AttemptId, CompactionPlan, Entry, TurnId, estimate_context_tokens};
 use tokio_util::sync::CancellationToken;
 
 use super::{
     SessionActor,
-    drive::{Done, Work},
-    images, model, reply,
+    drive::{Next, Work},
+    model, reply,
 };
 use crate::{CompactOutcome, Notice, RuntimeError, RuntimeProfile};
 const CONTINUATION: &str = "Preserve the active user request, verified progress, remaining authorized work, the next concrete action, and any blockers or missing permissions for the continuation.";
 
 pub(super) enum Mode {
-    BeforeModel(TurnId, AttemptId),
-    Overflow(TurnId, AttemptId, WireError),
+    BeforeModel,
+    Overflow(AttemptId),
     Manual {
         cancel: CancellationToken,
         tx: Option<super::Reply<CompactOutcome>>,
@@ -26,20 +26,10 @@ pub(super) enum Mode {
 impl Mode {
     fn overflow(&self) -> Option<AttemptId> {
         match self {
-            Self::Overflow(_, attempt, _) => Some(*attempt),
+            Self::Overflow(attempt) => Some(*attempt),
             _ => None,
         }
     }
-}
-
-pub(super) struct Dispatch {
-    turn: TurnId,
-    attempt: AttemptId,
-    req: Request,
-    change: Option<ion_ai::ContextChange>,
-    sent_images: bool,
-    room: super::batch::Room,
-    hint: Option<super::hints::Receipt>,
 }
 
 pub(super) struct Compacted {
@@ -58,7 +48,7 @@ fn continuation_instructions(instructions: Option<String>) -> String {
 }
 
 impl SessionActor {
-    fn context(&self) -> Context<'_> {
+    pub(super) fn context(&self) -> Context<'_> {
         Context {
             port: self.store.port(),
             profile: &self.profile,
@@ -92,190 +82,6 @@ impl SessionActor {
             .await
     }
 
-    pub(super) async fn request_model(
-        &mut self,
-        turn: TurnId,
-        attempt: AttemptId,
-        proactive: bool,
-    ) -> Result<(), RuntimeError> {
-        let ctx = self.context().project(None).await?.ok_or_else(|| {
-            ion_session::MachineError::InvalidEvent("missing model projection".into())
-        })?;
-        // Only fresh model attempts renew the overflow retry budget.
-        self.overflow_retried = ctx.pruned || (!proactive && self.overflow_retried);
-        if proactive && ctx.compact {
-            if self
-                .start_compaction(Mode::BeforeModel(turn, attempt), None)
-                .await?
-            {
-                return Ok(());
-            }
-            if ctx.split && self.retry_pruned(turn, attempt).await? {
-                return Ok(());
-            }
-        }
-        self.send_request(turn, attempt, ctx).await
-    }
-
-    pub(super) async fn retry_pruned(
-        &mut self,
-        turn: TurnId,
-        attempt: AttemptId,
-    ) -> Result<bool, RuntimeError> {
-        let Some(out) = self.context().project(Some(attempt)).await? else {
-            return Ok(false);
-        };
-        self.send_request(turn, attempt, out).await?;
-        Ok(true)
-    }
-
-    async fn send_request(
-        &mut self,
-        turn: TurnId,
-        attempt: AttemptId,
-        projection: Projection,
-    ) -> Result<(), RuntimeError> {
-        let Projection {
-            mut req,
-            source,
-            change,
-            estimated_bytes,
-            tokens,
-            hint,
-            ..
-        } = projection;
-        let p = self.profile.clone();
-        let cancel = self.token()?;
-        let window = p.compaction.context_window;
-        if let Some(n) = tokens.filter(|_| window.is_some()) {
-            self.publish(Notice::ContextTokens(n));
-        }
-        let room = super::batch::Room::new(
-            p.context
-                .max_input_bytes
-                .saturating_sub(p.context.reply_reserve_bytes)
-                .saturating_sub(estimated_bytes),
-        );
-        let scope = source
-            .scope
-            .filter(|_| source.api == Some(WireFormat::Responses) && p.provider.store_responses());
-        req.cache_retention = p.cache_retention;
-        req.store_responses = scope.is_some();
-        let sent_images = if self.images_unsupported.as_ref() == Some(&p.model) {
-            images::omit(&mut req);
-            false
-        } else {
-            images::present(&req)
-        };
-        // Include any ephemeral hint in the sent prefix. Codex always sends full input.
-        let previous = self.anchor.take();
-        self.sent = scope.map(|scope| ion_ai::ResponsePrefix::begin(&mut req, scope, previous));
-        let job = Dispatch {
-            turn,
-            attempt,
-            req,
-            change,
-            sent_images,
-            room,
-            hint,
-        };
-        if p.hooks.is_empty() {
-            return self.dispatch_model(job).await;
-        }
-        // Hooks can re-enter the session. Leave the actor free to service them and stop.
-        self.work = Work::Model(tokio::spawn(async move {
-            match model::check_request(&p, &job.req, &cancel).await {
-                Ok(()) => Done::Authorized(Box::new(job)),
-                Err(err) => Done::Model(turn, attempt, sent_images, job.room, Err(err)),
-            }
-        }));
-        Ok(())
-    }
-
-    // Only long-running preparation yields the actor to new guidance. Once a
-    // provider has seen an attempt, retries must preserve its frozen input.
-    async fn absorb_steering(
-        &self,
-        turn: TurnId,
-        attempt: AttemptId,
-    ) -> Result<bool, RuntimeError> {
-        if self.dispatched == Some((turn, attempt)) {
-            return Ok(false);
-        }
-        self.store
-            .call(move |s| {
-                let head = s.journal().head()?;
-                if !head
-                    .active
-                    .as_ref()
-                    .is_some_and(|a| a.steer_pending && !a.stopping)
-                {
-                    return Ok(false);
-                }
-                s.commit(CommitPlan {
-                    expected_rev: head.rev,
-                    entries: vec![Entry::SteeringApplied { turn, attempt }],
-                })?;
-                Ok(true)
-            })
-            .await
-    }
-
-    pub(super) async fn authorized(&mut self, job: Dispatch) -> Result<(), RuntimeError> {
-        if self.absorb_steering(job.turn, job.attempt).await? {
-            // The hook authorized the old request. Recheck the new one.
-            self.sent = None;
-            return self.request_model(job.turn, job.attempt, false).await;
-        }
-        self.dispatch_model(job).await
-    }
-
-    async fn dispatch_model(&mut self, job: Dispatch) -> Result<(), RuntimeError> {
-        let Dispatch {
-            turn,
-            attempt,
-            req,
-            change,
-            sent_images,
-            room,
-            hint,
-        } = job;
-        let cancel = self.token()?;
-        // A stop may win the actor's select after the hook returned. The stream
-        // polls cancellation before touching the provider, including on retry.
-        if !cancel.is_cancelled()
-            && let Some(change) = change
-        {
-            self.store
-                .call(move |s| {
-                    s.commit(CommitPlan {
-                        expected_rev: s.journal().head()?.rev,
-                        entries: vec![Entry::ModelContext {
-                            turn,
-                            attempt,
-                            change: Some(Box::new(change)),
-                        }],
-                    })?;
-                    Ok(())
-                })
-                .await?;
-        }
-        let p = self.profile.clone();
-        let port = self.store.port();
-        self.dispatched = Some((turn, attempt));
-        self.work = Work::Model(tokio::spawn(async move {
-            let result = model::attempt(&p, req, &port, turn, &cancel).await;
-            if result.is_ok()
-                && !cancel.is_cancelled()
-                && let Some(hint) = hint
-            {
-                hint.sent();
-            }
-            Done::Model(turn, attempt, sent_images, room, result)
-        }));
-        Ok(())
-    }
-
     pub(super) async fn requested_compaction(
         &mut self,
         instructions: Option<String>,
@@ -292,14 +98,11 @@ impl SessionActor {
             .await?;
             return Ok(());
         };
-        self.activate_for_request(turn, AttemptId(1)).await?;
-        let instructions = continuation_instructions(instructions);
-        if !self
-            .start_compaction(Mode::BeforeModel(turn, AttemptId(1)), Some(instructions))
-            .await?
-        {
-            self.request_model(turn, AttemptId(1), false).await?;
-        }
+        self.work = Work::Request(
+            turn,
+            AttemptId(1),
+            Some(continuation_instructions(instructions)),
+        );
         Ok(())
     }
 
@@ -336,7 +139,7 @@ impl SessionActor {
         let id = self.id.0.clone();
         self.work = Work::Compact(tokio::spawn(async move {
             let summary = summarize(&p, plan, id, &cancel).await;
-            Done::Compacted(Box::new(Compacted {
+            Next::Compacted(Box::new(Compacted {
                 mode,
                 summary,
                 keep_recent_turns,
@@ -345,7 +148,7 @@ impl SessionActor {
         Ok(true)
     }
 
-    pub(super) async fn finish_compaction(&mut self, out: Compacted) -> Result<(), RuntimeError> {
+    pub(super) async fn finish_compaction(&mut self, out: Compacted) -> Result<bool, RuntimeError> {
         let cancelled = self.token()?.is_cancelled();
         let (summary, err) = match out.summary {
             Ok(entry) => (Some(entry), None),
@@ -360,29 +163,7 @@ impl SessionActor {
         };
         self.publish(Notice::Compacting(false));
         match out.mode {
-            Mode::BeforeModel(turn, attempt) if cancelled => {
-                self.finish_model(
-                    turn,
-                    attempt,
-                    Err(WireError::Transport("model work cancelled".into())),
-                )
-                .await
-            }
-            Mode::BeforeModel(turn, attempt) => {
-                self.absorb_steering(turn, attempt).await?;
-                self.request_model(turn, attempt, false).await
-            }
-            Mode::Overflow(turn, attempt, err) => {
-                if !cancelled {
-                    if self.retry_pruned(turn, attempt).await? {
-                        return Ok(());
-                    }
-                    if saved.is_some() {
-                        return self.request_model(turn, attempt, false).await;
-                    }
-                }
-                self.finish_model(turn, attempt, Err(err)).await
-            }
+            Mode::BeforeModel | Mode::Overflow(_) => Ok(saved.is_some()),
             Mode::Manual { tx, .. } => {
                 self.cancel = None;
                 if let Some(tx) = tx {
@@ -398,7 +179,7 @@ impl SessionActor {
                     reply(tx, outcome)?;
                 }
 
-                Ok(())
+                Ok(false)
             }
         }
     }
