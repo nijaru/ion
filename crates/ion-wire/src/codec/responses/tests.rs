@@ -629,6 +629,55 @@ fn refuses_invalid_calls_and_eof_without_completion() {
 }
 
 #[test]
+fn refusal_evidence_survives_terminal_replacement_and_blocks_calls() {
+    let refusal = json!({"type":"refusal","refusal":"No."});
+    let message = json!({"type":"message","content":[refusal]});
+    let call = json!({"type":"function_call","call_id":"a","name":"run","arguments":"{}"});
+    for start in [
+        json!({"type":"response.refusal.delta","output_index":0,"delta":"No."}),
+        json!({"type":"response.refusal.done","output_index":0,"refusal":"No."}),
+        json!({"type":"response.content_part.done","output_index":0,"part":refusal}),
+        json!({"type":"response.output_item.done","output_index":0,"item":message}),
+        Value::Null,
+    ] {
+        let mut dec = ResponsesDecoder::default();
+        let final_message = if start.is_null() {
+            message.clone()
+        } else {
+            dec.feed(&fixture::event(start)).unwrap();
+            json!({"type":"message","content":[]})
+        };
+        let end = fixture::event(
+            json!({"type":"response.completed","response":{"output":[final_message,call]}}),
+        );
+        let err = dec.feed(&end).unwrap_err();
+        assert!(matches!(err, WireError::Protocol(_)));
+        assert_eq!(dec.finish(), Err(err));
+    }
+}
+
+#[test]
+fn streamed_refusal_keeps_its_replay_kind_when_final_content_is_missing() {
+    let mut dec = ResponsesDecoder::default();
+    dec.feed(&fixture::event(
+        json!({"type":"response.refusal.delta","delta":"No."}),
+    ))
+    .unwrap();
+    let resp = fixture::done(
+        dec.feed(&fixture::event(
+            json!({"type":"response.completed","response":{"output":[
+                {"type":"message","id":"msg_1","content":[]}
+            ]}}),
+        ))
+        .unwrap(),
+    );
+    assert!(matches!(
+        &resp.parts[..],
+        [ContentPart::ResponsesText { refusal: true, .. }]
+    ));
+}
+
+#[test]
 fn a_responses_slot_cannot_turn_into_a_tool_call() {
     let call = json!({"type":"function_call","call_id":"a","name":"run","arguments":"{}"});
     for start in [

@@ -20,6 +20,20 @@ pub struct ResponsesDecoder {
     terminal: Terminal,
     draft: Budget,
     closed: Budget,
+    refused: bool,
+}
+
+#[derive(Debug)]
+struct MessagePart {
+    text: String,
+    refusal: bool,
+}
+
+fn has_refusal(item: &Value) -> bool {
+    item["type"] == "message"
+        && array(&item["content"])
+            .iter()
+            .any(|p| p["type"] == "refusal")
 }
 
 #[derive(Debug)]
@@ -27,7 +41,7 @@ enum Slot {
     Message {
         id: Option<String>,
         phase: Option<String>,
-        text: BTreeMap<u64, String>,
+        text: BTreeMap<u64, MessagePart>,
     },
     Reasoning(String),
     Call(Call),
@@ -91,6 +105,7 @@ impl ResponsesDecoder {
             terminal: Terminal::default(),
             draft: Budget::default(),
             closed: Budget::default(),
+            refused: false,
         }
     }
 
@@ -125,6 +140,16 @@ impl ResponsesDecoder {
         let val = packet(ev)?;
         let item = &val["item"];
         let kind = tag(ev, &val);
+        // A terminal snapshot can omit earlier content. It must not turn a
+        // refusal observed anywhere in the stream into an executable call.
+        self.refused |= match kind {
+            "response.refusal.delta" | "response.refusal.done" => true,
+            "response.content_part.added" | "response.content_part.done" => {
+                val["part"]["type"] == "refusal"
+            }
+            "response.output_item.added" | "response.output_item.done" => has_refusal(item),
+            _ => false,
+        };
         let event = match kind {
             "response.output_text.delta" | "response.refusal.delta" => {
                 let i = optional_index(&val, "output_index")?;
@@ -141,7 +166,17 @@ impl ResponsesDecoder {
                 };
                 self.draft
                     .add(usize::from(!text.contains_key(&j)), s.len())?;
-                text.entry(j).or_default().push_str(s);
+                let refusal = kind == "response.refusal.delta";
+                let part = text.entry(j).or_insert_with(|| MessagePart {
+                    text: String::new(),
+                    refusal,
+                });
+                if part.refusal != refusal {
+                    return Err(protocol(
+                        "Responses content changed between text and refusal",
+                    ));
+                }
+                part.text.push_str(s);
                 StreamEvent::TextDelta(s.into())
             }
             "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {

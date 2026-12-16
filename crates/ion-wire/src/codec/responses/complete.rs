@@ -114,6 +114,7 @@ impl ResponsesDecoder {
         };
 
         let items = self.output(&val["output"], incomplete)?;
+        let mut refused = self.refused;
         let model = self
             .model
             .clone()
@@ -221,14 +222,17 @@ impl ResponsesDecoder {
                     for part in content {
                         let s = match part["type"].as_str() {
                             Some("output_text") => field(part, "text")?,
-                            Some("refusal") => field(part, "refusal")?,
+                            Some("refusal") => {
+                                refused = true;
+                                field(part, "refusal")?
+                            }
                             _ => continue,
                         };
                         parts.push(text(&mut budget, s, part["type"] == "refusal")?);
                     }
                     if let Some(Slot::Message { text: streamed, .. }) = self.slots.get(&i) {
-                        for (_, s) in streamed.range(content.len() as u64..) {
-                            parts.push(text(&mut budget, s, false)?);
+                        for (_, part) in streamed.range(content.len() as u64..) {
+                            parts.push(text(&mut budget, &part.text, part.refusal)?);
                         }
                     }
                 }
@@ -260,6 +264,9 @@ impl ResponsesDecoder {
             }
         }
         if !incomplete && !ids.is_empty() {
+            if refused {
+                return Err(protocol("Responses mixed a refusal with tool calls"));
+            }
             stop = StopReason::ToolUse;
         }
         let usage = &val["usage"];
