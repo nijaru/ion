@@ -6,8 +6,8 @@ use std::{
 };
 
 use futures_util::StreamExt;
-use ion_core::{AttemptId, Event, LiveTail, RejectedCall, TurnId};
-use ion_wire::{ContentPart, ReplaySource, Request, Response, StopReason, StreamEvent, WireError};
+use ion_core::{AttemptId, Event, LiveTail, RejectedCall, TurnId, TurnMachine};
+use ion_wire::{ContentPart, ReplaySource, Request, Response, StreamEvent, WireError};
 use tokio::time::{Instant, sleep, sleep_until};
 use tokio_util::sync::CancellationToken;
 
@@ -195,9 +195,10 @@ async fn prepare(
     direct: Option<&[String]>,
 ) -> Result<Model, WireError> {
     let mut rejected = Vec::new();
-    if !cancel.is_cancelled() && matches!(resp.stop, StopReason::EndTurn | StopReason::ToolUse) {
-        ion_core::validate_tool_batch(&resp.parts)
-            .map_err(|err| WireError::Protocol(err.into()))?;
+    if TurnMachine::tool_batch(&resp, cancel.is_cancelled())
+        .map_err(|err| WireError::Protocol(err.into()))?
+        .is_some_and(|n| n > 0)
+    {
         let calls = resp.parts.iter_mut().filter_map(|part| match part {
             ContentPart::ToolCall {
                 id,

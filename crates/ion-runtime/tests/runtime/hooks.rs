@@ -98,6 +98,43 @@ fn spec(schema: Value) -> ToolSpec {
 }
 
 #[tokio::test]
+async fn contradictory_provider_batch_fails_before_any_tool_hook() {
+    let gate = Arc::new(Gate {
+        seen: Mutex::new(Vec::new()),
+        deny: true,
+    });
+    let response = calls(vec![
+        call("a", "typed", json!({"n":1})),
+        ion_runtime::ContentPart::ResponsesText {
+            text: "No.".into(),
+            refusal: true,
+            replay: None,
+        },
+    ]);
+    let tool = fn_tool(spec(json!({"type":"object"})), |_: Args, _| async {
+        panic!("refused call executed")
+    });
+    let rt = Runtime::builder(ScriptedProvider::new([response]), model())
+        .tools(vec![Arc::new(tool)])
+        .hooks(HookPipeline::new(vec![gate.clone()]))
+        .build()
+        .unwrap();
+    let dir = tempdir().unwrap();
+    let s = rt.open_or_create(dir.path().join("test.db")).await.unwrap();
+    let out = s.prompt("test").await.unwrap();
+    assert!(
+        matches!(out.outcome, ion_runtime::TurnOutcome::Failed(msg) if msg.contains("refusal"))
+    );
+    assert!(gate.seen.lock().unwrap().is_empty());
+    let records = s.history().unwrap().page(Seq(0), 32).unwrap();
+    assert!(!records.iter().any(|r| matches!(
+        r.entry,
+        Entry::ToolIntent { .. } | Entry::AssistantCommitted { .. }
+    )));
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn typed_tool_observes_final_args_and_hook_denial_is_ordered() {
     let gate = Arc::new(Gate {
         seen: Mutex::new(Vec::new()),

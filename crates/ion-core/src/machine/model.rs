@@ -7,6 +7,32 @@ use crate::{
 };
 use ion_wire::{ContentPart, Message, Response, Role, StopReason};
 
+impl super::TurnMachine {
+    /// Check a fresh response before runtime hooks and again before planning.
+    /// None means the response cannot dispatch tools. Historical commits use
+    /// only structural batch validation, not today's admission policy.
+    pub fn tool_batch(resp: &Response, stopping: bool) -> Result<Option<usize>, &'static str> {
+        if stopping || !matches!(resp.stop, StopReason::ToolUse | StopReason::EndTurn) {
+            return Ok(None);
+        }
+        let count = validate_tool_batch(&resp.parts)?;
+        if count != 0 {
+            for part in &resp.parts {
+                match part {
+                    ContentPart::ResponsesText { refusal: true, .. } => {
+                        return Err("model response mixed a refusal with tool calls");
+                    }
+                    ContentPart::ToolCall { id, name, .. } if id.is_empty() || name.is_empty() => {
+                        return Err("empty tool call ID or name");
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(Some(count))
+    }
+}
+
 pub(super) fn done(
     head: &JournalHead,
     active: &ActiveTurnSummary,
@@ -16,11 +42,10 @@ pub(super) fn done(
     wall_ms: WallMs,
 ) -> Result<Step, MachineError> {
     let turn = active.turn;
-    let dispatch =
-        !active.stopping && matches!(resp.stop, StopReason::ToolUse | StopReason::EndTurn);
+    let batch_size = super::TurnMachine::tool_batch(&resp, active.stopping).map_err(invalid)?;
     if active.stopping || resp.stop == StopReason::MaxTokens {
         resp.parts.retain(|part| part.text().is_some());
-    } else if !dispatch {
+    } else if batch_size.is_none() {
         resp.parts
             .retain(|part| !matches!(part, ContentPart::ToolCall { .. }));
     }
@@ -29,10 +54,7 @@ pub(super) fn done(
         parts: resp.parts,
     };
     let mut rejected_by_idx = BTreeMap::new();
-    let batch = if !dispatch {
-        Vec::new()
-    } else {
-        let n = validate_tool_batch(&msg.parts).map_err(invalid)?;
+    let batch = if let Some(n) = batch_size {
         for call in rejected {
             if usize::from(call.idx) >= n || rejected_by_idx.insert(call.idx, call.reason).is_some()
             {
@@ -56,6 +78,8 @@ pub(super) fn done(
                 Ok((call, disposition))
             })
             .collect::<Result<Vec<_>, MachineError>>()?
+    } else {
+        Vec::new()
     };
     let mut step = PlanBuilder::new(head.rev, Vec::new());
     next(attempt)?;

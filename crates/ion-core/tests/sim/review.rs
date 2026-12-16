@@ -185,6 +185,31 @@ fn nested_only_authority_cannot_plan_or_commit_a_direct_call() {
 }
 
 #[test]
+fn direct_provider_cannot_dispatch_a_refused_or_unidentified_call() {
+    let mut j = MemJournal::new(sid());
+    let attempt = model(&run(&mut j, submit("start")));
+    let before = j.head().unwrap();
+    let refusal = ContentPart::ResponsesText {
+        text: "No.".into(),
+        refusal: true,
+        replay: None,
+    };
+    let mut unidentified = call();
+    if let ContentPart::ToolCall { id, .. } = &mut unidentified {
+        id.clear();
+    }
+    for parts in [vec![call(), refusal], vec![unidentified]] {
+        for stop in [StopReason::ToolUse, StopReason::EndTurn] {
+            assert!(matches!(
+                plan(&j, done(attempt, stop, parts.clone())),
+                Err(MachineError::InvalidEvent(_))
+            ));
+        }
+    }
+    assert_eq!(j.head().unwrap(), before);
+}
+
+#[test]
 fn undeclared_tool_rejects_the_entire_batch() {
     let mut j = MemJournal::new(sid());
     let attempt = model(&run(&mut j, submit("start")));
