@@ -175,7 +175,7 @@ fn settings_menu_toggles_status_options_independently_in_place() {
     app.composer.insert("/sess");
     app.update_complete();
     key(&mut app, Key::Tab);
-    assert_eq!(app.composer.take().trim_end(), "/session");
+    assert_eq!(app.composer.take(), "/session ");
     app.update_complete();
 
     app.composer.insert("/settings");

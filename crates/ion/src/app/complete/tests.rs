@@ -58,6 +58,13 @@ fn slash_filters_paints_completes_and_executes() {
         Some(Action::Think(Some(ion_ai::Effort::High)))
     );
 
+    feed(&mut app, b"/set\t");
+    assert_eq!(app.composer.text(), "/settings ");
+    assert_eq!(app.composer.caret(), "/settings ".len());
+    feed(&mut app, b"\r");
+    assert!(app.menu.is_some());
+    feed(&mut app, b"\x1b");
+
     feed(&mut app, b"/co\r");
     assert_eq!(app.next_action(), Some(Action::Compact(None)));
     app.manual_compact = crate::app::turns::ManualCompact::Idle;

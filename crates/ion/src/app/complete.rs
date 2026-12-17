@@ -526,17 +526,19 @@ impl TuiApp {
                     let Some(Token::Argument(command, _)) = c.token else {
                         return false;
                     };
-                    self.composer.replace(
-                        command.len() + 1..self.composer.text().len(),
-                        &c.args.matches[i],
-                    );
+                    let mut text = c.args.matches[i].clone();
+                    if key == Key::Tab {
+                        text.push(' ');
+                    }
+                    self.composer
+                        .replace(command.len() + 1..self.composer.text().len(), &text);
                     self.dismiss_complete();
                 }
                 Choice::Command(cmd) => {
                     if key == Key::Enter {
                         self.run_command(cmd, String::new());
                     } else {
-                        let text = if cmd.args {
+                        let text = if key == Key::Tab || cmd.args {
                             format!("{} ", cmd.name)
                         } else {
                             cmd.name.into()
