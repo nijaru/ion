@@ -111,7 +111,7 @@ impl HttpClient {
         req: &Request,
         auth: &RequestAuth,
     ) -> Result<(HeaderMap, Secrets), WireError> {
-        self.feature_headers(req, auth, req.signed_summary.is_some())
+        self.feature_headers(req, auth, req.native_summary.is_some())
     }
 
     pub(super) fn feature_headers(

@@ -79,7 +79,24 @@ fn hash_messages(hash: &mut Sha256, messages: &[Message]) {
     }
 }
 
+impl Request {
+    /// Native windows can carry developer messages. Never let one replace
+    /// changed instructions, declarations, settings, or a different session.
+    pub fn envelope_hash(&self) -> [u8; 32] {
+        hash_envelope(self).finalize().into()
+    }
+}
+
 fn hash_params(req: &Request) -> Sha256 {
+    let mut hash = hash_envelope(req);
+    if let Some(crate::NativeSummary::Window(w)) = &req.native_summary {
+        hash.update(b"responses-window\0");
+        serde_json::to_writer(&mut hash, &w.output).unwrap_or_else(|_| unreachable!("JSON window"));
+    }
+    hash
+}
+
+fn hash_envelope(req: &Request) -> Sha256 {
     let mut hash = Sha256::new();
     hash.update(b"ion-wire request prefix v1\0");
     frame(

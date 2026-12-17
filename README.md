@@ -335,10 +335,17 @@ Checkpoints retain recent shell, edit and write outcomes separately from the gen
 
 Automatic compaction is on by default. Use `--tools +compact` to let the model request compaction too. The model calls `compact` directly, not through `codemode`. SDK callers must add `CompactTool` to their tool catalog.
 
-On Anthropic’s direct Messages API, Ion can use signed compaction for
-`claude-opus-5-5`. The signature stays with the original route and model;
-other models resume from the readable summary. Custom summary instructions,
-a separate compaction model, and unsupported routes use portable compaction.
+Ion uses native compaction on these direct API routes:
+
+- **OpenAI Responses:** `gpt-6.3-astra`, `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-5.5` and `gpt-5.4`.
+  Ion keeps the full replacement window and a local text checkpoint. If you change
+  routes, models, instructions or tools, Ion can resume from the text without
+  sending the encrypted window to another provider.
+- **Anthropic Messages:** `claude-opus-5-5`. Other routes and models receive the
+  readable summary without its signature.
+
+Custom summary instructions, a separate compaction model, unsupported routes
+and pending inline configuration changes use portable compaction.
 
 - `--compaction-hints` enables optional context usage reminders; `--no-compaction-hints` suppresses them.
 - `--tools -compact` keeps automatic compaction but removes the tool.

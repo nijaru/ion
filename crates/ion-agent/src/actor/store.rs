@@ -365,12 +365,17 @@ impl Owner {
     pub(super) fn envelope(
         &self,
         desired: ion_ai::ModelContext,
+        profile: &crate::RuntimeProfile,
     ) -> Result<(ion_session::JournalHead, Envelope), RuntimeError> {
         let head = self.journal().head()?;
-        let env = self
+        let mut env = self
             .index
             .timeline
             .project(&head, self.context(), desired)?;
+        if super::compact::context::supports_native(profile, &env.source) {
+            env.req.native_summary =
+                super::compact::context::native_summary(self.context(), &env.source, &env.req);
+        }
         Ok((head, env))
     }
 

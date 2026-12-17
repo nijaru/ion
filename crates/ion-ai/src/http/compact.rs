@@ -1,23 +1,41 @@
 use super::{HttpClient, RequestAuth, WireFormat, anthropic, invalid, transport};
-use crate::{ReplaySource, Request, SignedSummary, SummarySignature, WireError};
+use crate::{
+    NativeSummary, ReplaySource, Request, ResponsesWindow, SignedSummary, SummarySignature,
+    WireError,
+};
 use serde_json::{Value, json};
 
 impl HttpClient {
-    pub(crate) fn supports_signed_compaction(&self, model: &str) -> bool {
-        self.wire == WireFormat::Anthropic
-            && self.resource.as_str() == "https://api.anthropic.com/v1/messages"
-            && model == "claude-opus-5-5"
-            && self.replay_scope(None).is_some()
+    pub(crate) fn supports_native_compaction(&self, model: &str) -> bool {
+        self.replay_scope(None).is_some()
+            && match self.wire {
+                WireFormat::Anthropic => {
+                    self.resource.as_str() == "https://api.anthropic.com/v1/messages"
+                        && model == "claude-opus-5-5"
+                }
+                WireFormat::Responses => {
+                    self.resource.as_str() == "https://api.openai.com/v1/responses"
+                        && matches!(
+                            model,
+                            "gpt-6.3-astra"
+                                | "gpt-6.2-astra"
+                                | "gpt-6.2-sol"
+                                | "gpt-5.5"
+                                | "gpt-5.4"
+                        )
+                }
+                _ => false,
+            }
     }
 
-    pub(crate) async fn compact(&self, req: &Request) -> Result<SignedSummary, WireError> {
-        if !self.supports_signed_compaction(&req.model.model.0) {
-            return Err(invalid("unsupported signed compaction route"));
+    pub(crate) async fn compact(&self, req: &Request) -> Result<NativeSummary, WireError> {
+        if !self.supports_native_compaction(&req.model.model.0) {
+            return Err(invalid("unsupported native compaction route"));
         }
         self.summarize(req).await
     }
 
-    pub(super) async fn summarize(&self, req: &Request) -> Result<SignedSummary, WireError> {
+    pub(super) async fn summarize(&self, req: &Request) -> Result<NativeSummary, WireError> {
         let (mut headers, secrets) = self.feature_headers(req, &RequestAuth::default(), true)?;
         headers.insert(
             reqwest::header::ACCEPT,
@@ -29,10 +47,23 @@ impl HttpClient {
             scope: self.scope(None, &headers),
         };
         let req = req.for_transport(&source);
-        let mut body = anthropic::encode_request(&req)?;
-        body["stream"] = json!(false);
-        body["compaction"] = json!({"type":"summarize"});
-        let url = self.url(&req.model.model.0)?;
+        let mut url = self.url(&req.model.model.0)?;
+        let body = match self.wire {
+            WireFormat::Anthropic => {
+                let mut body = anthropic::encode_request(&req)?;
+                body["stream"] = json!(false);
+                body["max_tokens"] = json!(req.max_output.min(4096));
+                body["compaction"] = json!({"type":"summarize"});
+                body
+            }
+            WireFormat::Responses => {
+                url.path_segments_mut()
+                    .map_err(|_| invalid("invalid compact URL"))?
+                    .push("compact");
+                crate::codec::responses::encode_compact(&req)?
+            }
+            _ => return Err(invalid("unsupported native compaction route")),
+        };
         let body = serde_json::to_vec(&body).map_err(|_| invalid("invalid compaction request"))?;
         let mut response = self.post(url, body.into(), headers, &secrets).await?;
         let mut data = Vec::new();
@@ -46,11 +77,51 @@ impl HttpClient {
             }
             data.extend_from_slice(&chunk);
         }
-        decode(&data, source)
+        if self.wire == WireFormat::Responses {
+            decode_window(&data, source, req.envelope_hash()).map(NativeSummary::Window)
+        } else {
+            decode(&data, source).map(NativeSummary::Signed)
+        }
     }
 }
 
-#[cfg(test)]
+fn decode_window(
+    data: &[u8],
+    source: ReplaySource,
+    envelope: [u8; 32],
+) -> Result<ResponsesWindow, WireError> {
+    #[derive(serde::Deserialize)]
+    struct Reply {
+        output: Vec<Value>,
+    }
+    let bad = || WireError::Protocol("invalid Responses compaction window".into());
+    let reply: Reply = serde_json::from_slice(data).map_err(|_| bad())?;
+    let window = ResponsesWindow {
+        source,
+        envelope,
+        output: reply.output.into(),
+    };
+    window.valid().then_some(window).ok_or_else(bad)
+}
+
+#[test]
+fn rejects_incomplete_responses_windows() {
+    let source = ReplaySource {
+        scope: Some(crate::ReplayScope::new("fixture", None)),
+        api: Some(WireFormat::Responses),
+        model: crate::codec::tests::request("openai").model,
+    };
+    for output in [
+        json!([]),
+        json!([{"role":"user","content":"retained"}]),
+        json!([{"type":"compaction","encrypted_content":" "}]),
+        json!([null, {"type":"compaction","encrypted_content":"good"}]),
+    ] {
+        let data = json!({"output":output}).to_string();
+        assert!(decode_window(data.as_bytes(), source.clone(), [0; 32]).is_err());
+    }
+}
+
 #[test]
 fn incomplete_or_mixed_responses_are_not_checkpoints() {
     let source = ReplaySource {

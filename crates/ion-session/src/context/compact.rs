@@ -37,7 +37,7 @@ pub fn prepare_compaction_prefix(
 
 /// Project the settled conversation as seen by the provider, including a prior
 /// checkpoint even when it was committed after the retained turns.
-pub fn prepare_signed_prefix(
+pub fn prepare_native_prefix(
     records: &[Record],
     cfg: &ContextConfig,
     target: &ReplaySource,

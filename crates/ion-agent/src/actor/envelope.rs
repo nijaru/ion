@@ -15,7 +15,13 @@ pub(super) struct Envelope {
 impl Envelope {
     pub fn bytes(&self) -> usize {
         debug_assert!(self.req.messages.is_empty());
-        ion_ai::json_len(&self.req).map_or(usize::MAX, |n| n - 2)
+        let bytes = ion_ai::json_len(&self.req).map_or(usize::MAX, |n| n - 2);
+        // The opaque window is deliberately not part of serialized requests.
+        // Charge it in addition to the portable view for a conservative estimate.
+        match &self.req.native_summary {
+            Some(ion_ai::NativeSummary::Window(w)) => bytes.saturating_add(w.bytes()),
+            _ => bytes,
+        }
     }
 }
 

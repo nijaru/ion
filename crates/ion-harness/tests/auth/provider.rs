@@ -36,7 +36,7 @@ fn request() -> Request {
         validated_tools: false,
         store_responses: false,
         continuation: None,
-        signed_summary: None,
+        native_summary: None,
         session_id: None,
         cache_retention: Default::default(),
     }

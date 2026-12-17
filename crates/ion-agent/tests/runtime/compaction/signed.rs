@@ -5,13 +5,18 @@ use std::sync::{Arc, Mutex};
 
 struct Provider {
     scope: ReplayScope,
+    api: WireFormat,
     chat: ScriptedProvider,
     cuts: Mutex<Vec<Request>>,
 }
 
 impl Provider {
     fn new(route: &str) -> Arc<Self> {
+        Self::with_api(route, WireFormat::Anthropic)
+    }
+    fn with_api(route: &str, api: WireFormat) -> Arc<Self> {
         Arc::new(Self {
+            api,
             scope: ReplayScope::new(route, None),
             chat: ScriptedProvider::new([say("first"), say("second"), say("third")]),
             cuts: Mutex::default(),
@@ -21,12 +26,12 @@ impl Provider {
 
 impl ModelProvider for Provider {
     fn wire_format(&self) -> Option<WireFormat> {
-        Some(WireFormat::Anthropic)
+        Some(self.api)
     }
     fn replay_scope(&self) -> Option<ReplayScope> {
         Some(self.scope)
     }
-    fn supports_signed_compaction(&self, _: &str) -> bool {
+    fn supports_native_compaction(&self, _: &str) -> bool {
         true
     }
     fn stream(&self, req: Request) -> StreamFuture<'_> {
@@ -38,18 +43,79 @@ impl ModelProvider for Provider {
             api: self.wire_format(),
             scope: self.replay_scope(),
         };
+        let envelope = req.envelope_hash();
         let mut cuts = self.cuts.lock().unwrap();
         cuts.push(req);
         let index = cuts.len();
         Box::pin(async move {
-            Ok(SignedSummary {
+            if source.api == Some(WireFormat::Responses) {
+                return Ok(NativeSummary::Window(ResponsesWindow {
+                    source, envelope, output: vec![
+                        serde_json::json!({"type":"retained","unknown":index}),
+                        serde_json::json!({"type":"compaction","encrypted_content":format!("opaque-{index}")}),
+                    ].into()
+                }));
+            }
+            Ok(NativeSummary::Signed(SignedSummary {
                 content: format!("checkpoint {index}"),
                 proof: SummarySignature {
                     source,
                     signature: format!("private-sig-{index}"),
                 },
-            })
+            }))
         })
+    }
+}
+
+#[tokio::test]
+async fn responses_window_survives_reopen_but_changed_context_uses_the_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("window.db");
+    let provider = Provider::with_api("original", WireFormat::Responses);
+    let rt = Runtime::builder(provider.clone(), model()).build().unwrap();
+    let s = rt.open_or_create(&path).await.unwrap();
+    s.prompt("Keep the public API").await.unwrap();
+    assert_eq!(s.compact(None).await.unwrap(), CompactOutcome::Compacted);
+    s.close().await.unwrap();
+    let s = rt.open_existing(&path).await.unwrap();
+    s.prompt("continue").await.unwrap();
+    let req = &provider.chat.requests()[1];
+    let wire = ion_ai::codec::responses::encode_request(req).unwrap();
+    let items = wire["input"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0]["unknown"], 1);
+    assert_eq!(items[1]["encrypted_content"], "opaque-1");
+    assert_eq!(items[2]["content"][0]["text"], "continue");
+    assert!(!wire.to_string().contains("Earlier turns"));
+    assert_eq!(s.compact(None).await.unwrap(), CompactOutcome::Compacted);
+    let public = s.page(Seq(0), 64).await.unwrap();
+    assert!(!serde_json::to_string(&public).unwrap().contains("opaque-"));
+    s.close().await.unwrap();
+    {
+        let cuts = provider.cuts.lock().unwrap();
+        assert_eq!(cuts.len(), 2);
+        let wire = ion_ai::codec::responses::encode_request(&cuts[1]).unwrap();
+        assert_eq!(wire["input"][1]["encrypted_content"], "opaque-1");
+    }
+    for (route, system) in [
+        ("different", vec![]),
+        ("original", vec!["New instructions".into()]),
+    ] {
+        let other = Provider::with_api(route, WireFormat::Responses);
+        let rt = Runtime::builder(other.clone(), model())
+            .system(system)
+            .build()
+            .unwrap();
+        let s = rt.open_existing(&path).await.unwrap();
+        s.prompt("next").await.unwrap();
+        let req = &other.chat.requests()[0];
+        assert!(req.native_summary.is_none());
+        let wire = ion_ai::codec::responses::encode_request(req)
+            .unwrap()
+            .to_string();
+        assert!(wire.contains("Keep the public API"), "{wire}");
+        assert!(!wire.contains("opaque-"));
+        s.close().await.unwrap();
     }
 }
 
@@ -79,7 +145,7 @@ async fn automatic_signed_cut_excludes_the_active_request_and_preserves_the_tail
     assert_eq!(requests[2].messages[1], input("keep this"));
     assert_eq!(requests[2].messages[2].text(), "second");
     assert_eq!(requests[2].messages[3], input(&active));
-    assert!(requests[2].signed_summary.is_some());
+    assert!(requests[2].native_summary.is_some());
     s.close().await.unwrap();
 }
 
@@ -116,7 +182,10 @@ async fn signed_cuts_survive_reopen_but_only_text_crosses_routes() {
     s.prompt("continue").await.unwrap();
     let requests = provider.chat.requests();
     assert_eq!(
-        requests[1].signed_summary.as_ref().unwrap().proof.signature,
+        match requests[1].native_summary.as_ref().unwrap() {
+            NativeSummary::Signed(s) => &s.proof.signature,
+            _ => panic!("expected signed summary"),
+        },
         "private-sig-1"
     );
     assert_eq!(s.compact(None).await.unwrap(), CompactOutcome::Compacted);
@@ -133,7 +202,7 @@ async fn signed_cuts_survive_reopen_but_only_text_crosses_routes() {
         assert_eq!(cuts[0].system, requests[0].system);
         assert_eq!(cuts[0].messages[0], input("task"));
         assert_eq!(cuts[0].messages.len(), 2);
-        assert_eq!(cuts[1].signed_summary, requests[1].signed_summary);
+        assert_eq!(cuts[1].native_summary, requests[1].native_summary);
         assert!(cuts[1].messages.starts_with(&requests[1].messages));
         assert_eq!(cuts[1].messages.len(), 3);
     }
@@ -142,7 +211,7 @@ async fn signed_cuts_survive_reopen_but_only_text_crosses_routes() {
     let s = runtime.open_existing(&path).await.unwrap();
     s.prompt("next").await.unwrap();
     let req = &other.chat.requests()[0];
-    assert!(req.signed_summary.is_none());
+    assert!(req.native_summary.is_none());
     assert_eq!(
         req.messages,
         [

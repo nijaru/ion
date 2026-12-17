@@ -204,7 +204,7 @@ pub enum Entry {
         #[serde(default, skip_serializing_if = "CheckpointFiles::is_empty")]
         files: CheckpointFiles,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        proof: Option<Box<ion_ai::SummarySignature>>,
+        proof: Option<Box<ion_ai::CheckpointProof>>,
     },
     TurnResumed {
         turn: TurnId,

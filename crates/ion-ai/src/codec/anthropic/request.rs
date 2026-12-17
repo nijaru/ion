@@ -50,7 +50,7 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
             .filter_map(|part| encode_part(part, msg.role, req, &ids, index, &mut media))
             .collect();
         if index == 0
-            && let Some(summary) = &req.signed_summary
+            && let Some(crate::NativeSummary::Signed(summary)) = &req.native_summary
         {
             // Replace only the portable summary, not the host's file evidence,
             // execution notes or pins that follow it.

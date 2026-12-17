@@ -25,7 +25,7 @@ impl<'a> Budget<'a> {
         profile: &'a RuntimeProfile,
         overflow: Option<AttemptId>,
     ) -> Result<Self, RuntimeError> {
-        let (head, mut env) = s.envelope(desired)?;
+        let (head, mut env) = s.envelope(desired, profile)?;
         let cfg = &profile.context;
         let mut limit = cfg.max_input_bytes.saturating_sub(cfg.reply_reserve_bytes);
         // A checkpoint invalidates reported usage. Its entire projection must
@@ -51,7 +51,8 @@ impl<'a> Budget<'a> {
             );
             limit = limit.min(size.saturating_sub(1));
         }
-        let checkpoint = if env.req.reset_history(env.source.api) {
+        let had_checkpoint = env.req.native_summary.take().is_some();
+        let checkpoint = if env.req.reset_history(env.source.api) || had_checkpoint {
             env.bytes()
         } else {
             current
@@ -68,6 +69,13 @@ impl<'a> Budget<'a> {
     }
 
     pub fn replacement(&self, entry: Entry) -> Option<Vec<Entry>> {
+        let extra = match &entry {
+            Entry::Compaction { proof: Some(p), .. } => match p.as_ref() {
+                ion_ai::CheckpointProof::Window(w) => w.bytes(),
+                _ => 0,
+            },
+            _ => 0,
+        };
         fit_checkpoint(
             &self.records,
             Record {
@@ -76,7 +84,9 @@ impl<'a> Budget<'a> {
             },
             &self.source,
             self.cfg,
-            self.limit.checked_sub(self.checkpoint)?,
+            self.limit
+                .checked_sub(self.checkpoint)?
+                .checked_sub(extra)?,
             self.overflow,
         )
     }

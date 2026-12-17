@@ -44,6 +44,60 @@ impl SignedSummary {
     pub const PREFIX: &'static str = "Summary of earlier conversation:\n";
 }
 
+/// A replacement window is indivisible. Preserve even item types the
+/// ordinary response decoder doesn't understand.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResponsesWindow {
+    pub source: ReplaySource,
+    pub envelope: [u8; 32],
+    pub output: std::sync::Arc<[Value]>,
+}
+
+impl ResponsesWindow {
+    pub fn bytes(&self) -> usize {
+        crate::json_len(&self.output).unwrap_or(usize::MAX)
+    }
+
+    pub fn valid(&self) -> bool {
+        self.source.api == Some(WireFormat::Responses)
+            && self.source.scope.is_some()
+            && self.output.iter().all(Value::is_object)
+            && self.output.iter().any(|item| item["type"] == "compaction")
+            && self
+                .output
+                .iter()
+                .filter(|item| item["type"] == "compaction")
+                .all(|item| {
+                    item["encrypted_content"]
+                        .as_str()
+                        .is_some_and(|s| !s.trim().is_empty())
+                })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NativeSummary {
+    Signed(SignedSummary),
+    Window(ResponsesWindow),
+}
+
+impl NativeSummary {
+    pub fn source(&self) -> &ReplaySource {
+        match self {
+            Self::Signed(s) => &s.proof.source,
+            Self::Window(w) => &w.source,
+        }
+    }
+}
+
+/// Private journal payload. Untagged to read the original signature records.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum CheckpointProof {
+    Signed(SummarySignature),
+    Window(ResponsesWindow),
+}
+
 /// The requested route that produced model-private replay material.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplaySource {
@@ -319,7 +373,7 @@ pub struct Request {
     pub continuation: Option<Continuation>,
     /// Native replacement for the summary at the start of the portable history.
     #[serde(skip)]
-    pub signed_summary: Option<SignedSummary>,
+    pub native_summary: Option<NativeSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
 }

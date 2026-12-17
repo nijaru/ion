@@ -22,9 +22,9 @@ pub use ion_ai::{
     CompactFuture, EventStream, HttpProvider, ModelProvider, ScriptedProvider, StreamFuture,
 };
 pub use ion_ai::{
-    ContentPart, Continuation, Effort, ImageData, Message, ModelId, ModelRef, OpaqueSig,
-    ProviderId, ReplaySource, Request, Response, Role, SignedSummary, StopReason, StreamEvent,
-    SummarySignature, ToolSpec, Usage, WireError,
+    ContentPart, Continuation, Effort, ImageData, Message, ModelId, ModelRef, NativeSummary,
+    OpaqueSig, ProviderId, ReplaySource, Request, Response, ResponsesWindow, Role, SignedSummary,
+    StopReason, StreamEvent, SummarySignature, ToolSpec, Usage, WireError,
 };
 pub use ion_session::{
     ArtifactId, ArtifactRef, Authority, Clock, ContextConfig, Entry, InstantMs, JournalError,

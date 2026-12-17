@@ -3,7 +3,7 @@ mod compact;
 mod usage;
 
 pub use compact::{
-    CompactionPlan, plan_compaction, prepare_compaction_prefix, prepare_signed_prefix,
+    CompactionPlan, plan_compaction, prepare_compaction_prefix, prepare_native_prefix,
     select_compaction_cut,
 };
 pub use usage::{

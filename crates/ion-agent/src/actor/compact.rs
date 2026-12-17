@@ -32,9 +32,14 @@ impl Mode {
     }
 }
 
+pub(super) enum Summary {
+    Text(Entry),
+    Window(ion_ai::ResponsesWindow),
+}
+
 pub(super) struct Compacted {
     mode: Mode,
-    summary: Result<Entry, WireError>,
+    summary: Result<Summary, WireError>,
     keep_recent_turns: usize,
 }
 
@@ -67,7 +72,7 @@ impl SessionActor {
                 if s.context().is_empty() {
                     return Ok(None);
                 }
-                let (_, env) = s.envelope(desired)?;
+                let (_, env) = s.envelope(desired, &p)?;
                 Ok(Some(
                     estimate_context_tokens(
                         s.context(),
@@ -190,7 +195,7 @@ impl SessionActor {
 
     async fn commit_compaction(
         &mut self,
-        summary: Option<Entry>,
+        summary: Option<Summary>,
         keep_recent_turns: usize,
         overflow: Option<AttemptId>,
     ) -> Result<Option<CompactOutcome>, RuntimeError> {
@@ -214,25 +219,38 @@ pub(super) async fn summarize(
     native: Option<Request>,
     id: String,
     cancel: &CancellationToken,
-) -> Result<Entry, WireError> {
+) -> Result<Summary, WireError> {
     if let Some(mut req) = native {
         req.messages = std::mem::take(&mut plan.messages_to_summarize);
         model::check_request(p, &req, cancel).await?;
-        let signed = model::cancelled(cancel, p.provider.compact(req)).await??;
-        if signed.proof.source != p.replay_source()
+        let envelope = req.envelope_hash();
+        let result = model::cancelled(cancel, p.provider.compact(req)).await??;
+        if *result.source() != p.replay_source() {
+            return Err(WireError::Protocol("compaction route changed".into()));
+        }
+        let signed = match result {
+            ion_ai::NativeSummary::Window(window) => {
+                if window.envelope != envelope || !window.valid() {
+                    return Err(WireError::Protocol("invalid compacted window".into()));
+                }
+                return Ok(Summary::Window(window));
+            }
+            ion_ai::NativeSummary::Signed(s) => s,
+        };
+        if signed.proof.source.api != Some(ion_ai::WireFormat::Anthropic)
             || signed.content.trim().is_empty()
             || signed.proof.signature.trim().is_empty()
         {
             return Err(WireError::Protocol("invalid signed summary".into()));
         }
-        return Ok(Entry::Compaction {
+        return Ok(Summary::Text(Entry::Compaction {
             covered_through: plan.covered_through,
             summary: signed.content,
-            proof: Some(Box::new(signed.proof)),
+            proof: Some(Box::new(ion_ai::CheckpointProof::Signed(signed.proof))),
             pinned: plan.pinned,
             recent: plan.recent,
             files: plan.files,
-        });
+        }));
     }
     let (provider, model) = p
         .compaction
@@ -273,7 +291,7 @@ pub(super) async fn summarize(
         validated_tools: false,
         store_responses: false,
         continuation: None,
-            signed_summary: None,
+            native_summary: None,
         session_id: Some(id),
         cache_retention: p.cache_retention,
     };
@@ -296,14 +314,14 @@ pub(super) async fn summarize(
     if summary.is_empty() {
         return Err(WireError::Protocol("summarizer returned no text".into()));
     }
-    Ok(Entry::Compaction {
+    Ok(Summary::Text(Entry::Compaction {
         covered_through: plan.covered_through,
         summary,
         pinned: plan.pinned,
         recent: plan.recent,
         files: plan.files,
         proof: None,
-    })
+    }))
 }
 
 fn message(text: String) -> Message {

@@ -12,18 +12,18 @@ pub type StreamFuture<'a> =
     Pin<Box<dyn Future<Output = Result<EventStream, WireError>> + Send + 'a>>;
 
 pub type CompactFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<crate::SignedSummary, WireError>> + Send + 'a>>;
+    Pin<Box<dyn Future<Output = Result<crate::NativeSummary, WireError>> + Send + 'a>>;
 
 pub trait ModelProvider: Send + Sync {
-    /// Only opt in for routes returning a signed, portable summary.
-    fn supports_signed_compaction(&self, _model: &str) -> bool {
+    /// Only opt in for routes supporting native checkpoint replay.
+    fn supports_native_compaction(&self, _model: &str) -> bool {
         false
     }
 
     fn compact(&self, _req: Request) -> CompactFuture<'_> {
         Box::pin(async {
             Err(WireError::InvalidRequest(
-                "signed compaction unavailable".into(),
+                "native compaction unavailable".into(),
             ))
         })
     }
@@ -67,8 +67,8 @@ pub trait ModelProvider: Send + Sync {
 }
 
 impl<P: ModelProvider + ?Sized> ModelProvider for std::sync::Arc<P> {
-    fn supports_signed_compaction(&self, model: &str) -> bool {
-        (**self).supports_signed_compaction(model)
+    fn supports_native_compaction(&self, model: &str) -> bool {
+        (**self).supports_native_compaction(model)
     }
 
     fn compact(&self, req: Request) -> CompactFuture<'_> {
@@ -175,8 +175,8 @@ impl HttpProvider {
 }
 
 impl ModelProvider for HttpProvider {
-    fn supports_signed_compaction(&self, model: &str) -> bool {
-        self.client.supports_signed_compaction(model)
+    fn supports_native_compaction(&self, model: &str) -> bool {
+        self.client.supports_native_compaction(model)
     }
 
     fn compact(&self, req: Request) -> CompactFuture<'_> {

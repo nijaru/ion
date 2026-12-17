@@ -18,6 +18,42 @@ pub(crate) fn encode_full(req: &Request) -> Result<Value, WireError> {
     encode(req, None)
 }
 
+#[cfg(feature = "http")]
+pub(crate) fn encode_compact(req: &Request) -> Result<Value, WireError> {
+    // Standalone compaction accepts the full conversation, never a delta
+    // anchored to a stored response. Configuration edits require a separate
+    // restore step; the runtime chooses portable compaction for those turns.
+    let mut body = encode_full(req)?;
+    if body["input"].as_array().is_some_and(|items| {
+        items.iter().any(|i| {
+            matches!(
+                i["type"].as_str(),
+                Some("configuration_update" | "additional_tools")
+            )
+        })
+    }) || body.get("tool_choice").is_some()
+    {
+        return Err(WireError::InvalidRequest(
+            "unsupported compact configuration".into(),
+        ));
+    }
+    if let Some(obj) = body.as_object_mut() {
+        obj.retain(|k, _| {
+            matches!(
+                k.as_str(),
+                "model"
+                    | "input"
+                    | "tools"
+                    | "instructions"
+                    | "reasoning"
+                    | "prompt_cache_key"
+                    | "prompt_cache_retention"
+            )
+        });
+    }
+    Ok(body)
+}
+
 pub fn encode_codex_request(req: &Request) -> Value {
     let mut out = body(req, &req.tools);
     let instructions = req
@@ -79,7 +115,40 @@ fn encode(req: &Request, continuation: Option<&crate::Continuation>) -> Result<V
         out["previous_response_id"] = json!(c.response_id);
         start = c.prefix_len;
     }
-    out["input"] = json!(input(req, WireFormat::Responses, start, &ids, changes));
+    if let Some(crate::NativeSummary::Window(window)) = &req.native_summary {
+        if window.source.model != req.model
+            || !window.valid()
+            || window.envelope != req.envelope_hash()
+            || !req.messages.first().is_some_and(|m| {
+                m.role == Role::User
+                    && m.parts
+                        .first()
+                        .and_then(ContentPart::text)
+                        .is_some_and(|s| s.starts_with(crate::SignedSummary::PREFIX))
+            })
+        {
+            return Err(WireError::InvalidRequest(
+                "mismatched Responses checkpoint".into(),
+            ));
+        }
+        if start == 0 {
+            // The returned window already covers the original developer
+            // instructions and the entire settled prefix. Keep host pins.
+            let mut items = window.output.to_vec();
+            for pin in req.messages[0]
+                .parts
+                .iter()
+                .skip(1)
+                .filter_map(ContentPart::text)
+            {
+                items.push(json!({"role":"user","content":pin}));
+            }
+            items.extend(input(req, WireFormat::Responses, 1, &ids, changes));
+            out["input"] = Value::Array(items);
+            return Ok(out);
+        }
+    }
+    out["input"] = Value::Array(input(req, WireFormat::Responses, start, &ids, changes));
     Ok(out)
 }
 

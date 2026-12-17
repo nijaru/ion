@@ -23,8 +23,9 @@ pub use replay::ReplayScope;
 
 pub use sse::{SseDecoder, SseEvent};
 pub use types::{
-    CacheRetention, ContentPart, Effort, ImageData, Message, ModelId, ModelRef, OpaqueSig,
-    ProviderId, ReplaySource, Request, Response, ResponsesCall, ResponsesMessage, ResponsesStatus,
-    Role, SettingsHistory, SignedSummary, StopReason, StreamEvent, SummarySignature, ToolPeriod,
-    ToolSpec, Usage, WireError, WireFormat, is_silent_overflow,
+    CacheRetention, CheckpointProof, ContentPart, Effort, ImageData, Message, ModelId, ModelRef,
+    NativeSummary, OpaqueSig, ProviderId, ReplaySource, Request, Response, ResponsesCall,
+    ResponsesMessage, ResponsesStatus, ResponsesWindow, Role, SettingsHistory, SignedSummary,
+    StopReason, StreamEvent, SummarySignature, ToolPeriod, ToolSpec, Usage, WireError, WireFormat,
+    is_silent_overflow,
 };

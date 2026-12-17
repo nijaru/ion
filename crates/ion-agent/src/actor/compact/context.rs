@@ -23,15 +23,19 @@ pub(super) struct Prepared {
     pub native: Option<Request>,
 }
 
-fn supports_signed(cfg: &RuntimeProfile, source: &ReplaySource) -> bool {
+pub(in crate::actor) fn supports_native(cfg: &RuntimeProfile, source: &ReplaySource) -> bool {
     source.scope.is_some()
         && source.api.is_some()
         && cfg
             .provider
-            .supports_signed_compaction(&source.model.model.0)
+            .supports_native_compaction(&source.model.model.0)
 }
 
-fn signed_summary(records: &[Record], source: &ReplaySource) -> Option<ion_ai::SignedSummary> {
+pub(in crate::actor) fn native_summary(
+    records: &[Record],
+    source: &ReplaySource,
+    req: &Request,
+) -> Option<ion_ai::NativeSummary> {
     let rec = records
         .iter()
         .rev()
@@ -44,10 +48,20 @@ fn signed_summary(records: &[Record], source: &ReplaySource) -> Option<ion_ai::S
     else {
         return None;
     };
-    (proof.source == *source).then(|| ion_ai::SignedSummary {
-        content: summary.clone(),
-        proof: proof.as_ref().clone(),
-    })
+    match proof.as_ref() {
+        ion_ai::CheckpointProof::Signed(s) if s.source == *source => {
+            Some(ion_ai::NativeSummary::Signed(ion_ai::SignedSummary {
+                content: summary.clone(),
+                proof: s.clone(),
+            }))
+        }
+        ion_ai::CheckpointProof::Window(w)
+            if w.source == *source && w.envelope == req.envelope_hash() && w.valid() =>
+        {
+            Some(ion_ai::NativeSummary::Window(w.clone()))
+        }
+        _ => None,
+    }
 }
 
 pub(in crate::actor) struct Projection {
@@ -72,7 +86,7 @@ impl Context<'_> {
         let desired = cfg.model_context();
         self.port
             .call(move |s| {
-                let (head, env) = s.envelope(desired)?;
+                let (head, env) = s.envelope(desired, &cfg)?;
                 let a = head.active.ok_or(MachineError::NoActiveTurn)?;
                 let envelope = env.bytes();
                 let usage_since = s.usage_since(&env);
@@ -82,9 +96,6 @@ impl Context<'_> {
                     change,
                 } = env;
                 let records = attempt_context(s.context(), a.last_attempt_input_rev);
-                if supports_signed(&cfg, &source) {
-                    req.signed_summary = signed_summary(&records, &source);
-                }
                 let (mut out, mut tokens) = if let Some(attempt) = prune {
                     let Some((entry, out)) =
                         project_pruned(&records, attempt, &source, &cfg.context, envelope)
@@ -169,22 +180,22 @@ impl Context<'_> {
                 if instructions.is_none()
                     && mode_overflow.is_none()
                     && cfg.compaction.summarizer.is_none()
-                    && supports_signed(&cfg, &budget.source)
+                    && supports_native(&cfg, &budget.source)
                 {
-                    let (_, env) = s.envelope(cfg.model_context())?;
+                    let (_, env) = s.envelope(cfg.model_context(), &cfg)?;
                     let mut req = env.req;
                     // A history delta may belong to the retained tail. Never
                     // move it into the summarized prefix or change its position.
-                    if req.tool_history.as_ref().is_none_or(Vec::is_empty)
+                    if (budget.source.api != Some(ion_ai::WireFormat::Responses)
+                        || req.inactive_tools.is_empty())
+                        && req.tool_history.as_ref().is_none_or(Vec::is_empty)
                         && req
                             .settings_history
                             .as_ref()
                             .is_none_or(|h| h.systems.is_empty() && h.efforts.is_empty())
                     {
                         req.cache_retention = cfg.cache_retention;
-                        req.max_output = req.max_output.min(4096);
-                        req.signed_summary = signed_summary(records, &budget.source);
-                        return Ok(ion_session::context::prepare_signed_prefix(
+                        return Ok(ion_session::context::prepare_native_prefix(
                             records,
                             &context,
                             &budget.source,
@@ -210,9 +221,9 @@ impl Context<'_> {
             .await
     }
 
-    pub async fn save(
+    pub(super) async fn save(
         &self,
-        summary: Option<Entry>,
+        summary: Option<super::Summary>,
         keep_recent_turns: usize,
         overflow: Option<AttemptId>,
     ) -> Result<Option<CompactOutcome>, RuntimeError> {
@@ -222,16 +233,35 @@ impl Context<'_> {
             .call(move |s| {
                 let budget = Budget::new(s, desired, &p, overflow)?;
                 let rev = budget.rev;
+                let local = || {
+                    let mut cfg = p.context.clone();
+                    cfg.keep_recent_turns = keep_recent_turns;
+                    cfg.max_input_bytes = budget.limit.saturating_add(cfg.reply_reserve_bytes);
+                    plan_compaction(&budget.records, &budget.source, &cfg, budget.checkpoint)
+                };
                 let item = summary
-                    .and_then(|e| budget.replacement(e))
-                    .map(|e| (e, CompactOutcome::Compacted))
+                    .and_then(|summary| {
+                        let entry = match summary {
+                            super::Summary::Text(entry) => entry,
+                            super::Summary::Window(window) => {
+                                // A window has no readable summary. Derive a portable
+                                // checkpoint from the same settled cut without a second call.
+                                let mut entry = local()?;
+                                let Entry::Compaction { proof, .. } = &mut entry else {
+                                    return None;
+                                };
+                                *proof = Some(Box::new(ion_ai::CheckpointProof::Window(window)));
+                                entry
+                            }
+                        };
+                        budget
+                            .replacement(entry)
+                            .map(|entries| (entries, CompactOutcome::Compacted))
+                    })
                     .or_else(|| {
-                        let mut cfg = p.context.clone();
-                        cfg.keep_recent_turns = keep_recent_turns;
-                        cfg.max_input_bytes = budget.limit.saturating_add(cfg.reply_reserve_bytes);
-                        plan_compaction(&budget.records, &budget.source, &cfg, budget.checkpoint)
-                            .and_then(|e| budget.replacement(e))
-                            .map(|e| (e, CompactOutcome::LocalFallback))
+                        local()
+                            .and_then(|entry| budget.replacement(entry))
+                            .map(|entries| (entries, CompactOutcome::LocalFallback))
                     });
                 let Some((entries, outcome)) = item else {
                     return Ok(None);

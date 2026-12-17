@@ -51,7 +51,74 @@ fn responses_tool_items_require_a_qualified_native_route() {
 }
 
 #[test]
-fn signed_summary_request_and_replay_are_scoped_and_preserve_evidence() {
+fn responses_compact_sends_full_input_and_replays_every_returned_item() {
+    use serde_json::{Value, json};
+    let Some(sock) = listener() else { return };
+    let output = json!([
+        {"role":"user","content":"task"},
+        {"type":"compaction","id":"c1","encrypted_content":"opaque"},
+        {"type":"future","payload":{"z":1,"b":2}}
+    ]);
+    let reply = json!({"output":output}).to_string();
+    let (url, join) = server(
+        sock,
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{reply}",
+            reply.len()
+        ),
+    );
+    let client = HttpClient::new(endpoint(url.as_str(), WireFormat::Responses)).unwrap();
+    let native =
+        HttpClient::new(endpoint("https://api.openai.com/v1", WireFormat::Responses)).unwrap();
+    let mut req = request("openai");
+    req.model.model.0 = "gpt-6.3-astra".into();
+    assert!(native.supports_native_compaction(&req.model.model.0));
+    assert!(!native.supports_native_compaction("gpt-6.3-astra-custom"));
+    assert!(!client.supports_native_compaction(&req.model.model.0));
+    let window = runtime().block_on(client.summarize(&req)).unwrap();
+    let (headers, body) = join.join().unwrap();
+    assert!(
+        headers.starts_with("POST /v1/responses/compact "),
+        "{headers}"
+    );
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        body["input"],
+        responses::encode_request(&req).unwrap()["input"]
+    );
+    for field in [
+        "stream",
+        "store",
+        "max_output_tokens",
+        "include",
+        "previous_response_id",
+    ] {
+        assert!(body.get(field).is_none());
+    }
+    req.native_summary = Some(window);
+    let mut checkpoint = req.messages[0].clone();
+    checkpoint.parts = vec![
+        crate::ContentPart::Text("Summary of earlier conversation:\nportable".into()),
+        crate::ContentPart::Text("verify first".into()),
+    ];
+    req.messages.insert(0, checkpoint);
+    let wire = responses::encode_request(&req).unwrap();
+    let items = wire["input"].as_array().unwrap();
+    assert_eq!(items.len(), 5);
+    assert_eq!(&items[..3], output.as_array().unwrap());
+    assert_eq!(items[3]["content"], "verify first");
+    assert_eq!(items[4]["content"][0]["text"], "hello");
+    assert_eq!(
+        responses::encode_compact(&req).unwrap()["input"],
+        wire["input"]
+    );
+    req.tools.clear();
+    req.system.push("changed instructions".into());
+    assert!(responses::encode_request(&req).is_err());
+}
+
+#[test]
+fn native_summary_request_and_replay_are_scoped_and_preserve_evidence() {
     let Some(sock) = listener() else { return };
     let reply = r#"{"content":[{"type":"compaction","content":" Keep this. ","signature":"sig"}],"stop_reason":"compaction"}"#;
     let (url, join) = server(
@@ -69,9 +136,9 @@ fn signed_summary_request_and_replay_are_scoped_and_preserve_evidence() {
     .unwrap();
     let mut req = request("anthropic");
     req.model.model.0 = "claude-opus-5-5".into();
-    assert!(native.supports_signed_compaction(&req.model.model.0));
-    assert!(!native.supports_signed_compaction("claude-opus-5-5-proxy"));
-    assert!(!client.supports_signed_compaction(&req.model.model.0));
+    assert!(native.supports_native_compaction(&req.model.model.0));
+    assert!(!native.supports_native_compaction("claude-opus-5-5-proxy"));
+    assert!(!client.supports_native_compaction(&req.model.model.0));
     let signed = runtime().block_on(client.summarize(&req)).unwrap();
     let (headers, body) = join.join().unwrap();
     assert!(headers.contains("compact-2026-09-04"));
@@ -86,7 +153,7 @@ fn signed_summary_request_and_replay_are_scoped_and_preserve_evidence() {
     req.messages[0].parts = vec![crate::ContentPart::Text(
         "Summary of earlier conversation:\n Keep this. \nrecorded edit".into(),
     )];
-    req.signed_summary = Some(signed);
+    req.native_summary = Some(signed);
     let (headers, _) = client
         .transport_headers(&req, &RequestAuth::default())
         .unwrap();
@@ -108,7 +175,7 @@ fn signed_summary_request_and_replay_are_scoped_and_preserve_evidence() {
         api: Some(WireFormat::Anthropic),
         scope: native.replay_scope(None),
     });
-    assert!(foreign.signed_summary.is_none());
+    assert!(foreign.native_summary.is_none());
     assert_eq!(foreign.messages, req.messages);
 }
 

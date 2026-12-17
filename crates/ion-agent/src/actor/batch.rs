@@ -44,7 +44,7 @@ impl Room {
     pub async fn estimate(port: &Port, p: Arc<RuntimeProfile>) -> Result<Self, RuntimeError> {
         let desired = p.model_context();
         port.call(move |s| {
-            let (_, env) = s.envelope(desired)?;
+            let (_, env) = s.envelope(desired, &p)?;
             let bytes = ion_session::context::estimate_with_recent(
                 s.context(),
                 &env.source,

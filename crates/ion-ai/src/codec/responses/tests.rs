@@ -22,6 +22,60 @@ fn empty_mask_disables_every_call_and_never_leaks_into_codex() {
 }
 
 #[test]
+fn native_window_replaces_the_developer_prefix_and_binds_continuations() {
+    let mut req = fixture::request("openai");
+    req.settings_history = Some(Default::default());
+    req.tool_history = Some(vec![]);
+    req.messages[0].parts = vec![ContentPart::Text(
+        "Summary of earlier conversation:\nportable".into(),
+    )];
+    let portable_hash = prefix_hash(&req);
+    let scope = crate::ReplayScope::new("route", None);
+    let output = vec![
+        json!({"role":"developer","content":"instructions"}),
+        json!({"type":"compaction","encrypted_content":"one"}),
+    ];
+    req.native_summary = Some(crate::NativeSummary::Window(crate::ResponsesWindow {
+        source: crate::ReplaySource {
+            model: req.model.clone(),
+            api: Some(WireFormat::Responses),
+            scope: Some(scope),
+        },
+        envelope: req.envelope_hash(),
+        output: output.clone().into(),
+    }));
+    req.store_responses = true;
+    req.continuation = Some(Continuation {
+        scope: Some(scope),
+        response_id: "old".into(),
+        prefix_len: 1,
+        prefix_hash: portable_hash,
+    });
+    let body = encode_request(&req).unwrap();
+    assert!(body.get("previous_response_id").is_none());
+    assert_eq!(body["input"], json!(output));
+    req.continuation = Some(Continuation {
+        scope: Some(scope),
+        response_id: "new".into(),
+        prefix_len: 1,
+        prefix_hash: prefix_hash(&req),
+    });
+    req.messages.push(Message {
+        role: Role::User,
+        parts: vec![ContentPart::Text("next".into())],
+    });
+    let body = encode_request(&req).unwrap();
+    assert_eq!(body["previous_response_id"], "new");
+    assert_eq!(array(&body["input"]).len(), 1);
+    req.tools.push(ToolSpec {
+        name: "added".into(),
+        description: String::new(),
+        schema: json!({}),
+    });
+    assert!(encode_request(&req).is_err());
+}
+
+#[test]
 fn encodes_controls_and_exact_suffix() {
     let mut req = fixture::request("openai");
     req.tools.push(ToolSpec {
