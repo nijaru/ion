@@ -142,6 +142,47 @@ fn phone_picker_shortcuts_wrap_without_cutting_off_actions() {
 }
 
 #[test]
+fn menus_preserve_the_inline_screen_and_caret() {
+    let run = |opens| {
+        let mut app = TuiApp::new(42, 35);
+        let mut out = ShadowDiff::new(Vec::new());
+        out.set_inline_origin(Some((0, 34)));
+        let paint = |app: &mut TuiApp, out: &mut ShadowDiff<Vec<u8>>| {
+            app.render(Instant::now(), out).unwrap();
+        };
+        paint(&mut app, &mut out);
+        for _ in 0..opens {
+            app.composer.insert("/settings");
+            app.submit_command();
+            paint(&mut app, &mut out);
+            app.step(TermEvent::Key(Key::Escape), None).unwrap();
+            paint(&mut app, &mut out);
+            app.step(TermEvent::Key(Key::Char('a')), None).unwrap();
+            paint(&mut app, &mut out);
+            app.step(TermEvent::Key(Key::Ctrl('r')), None).unwrap();
+            assert!(app.menu.is_some());
+            paint(&mut app, &mut out);
+            app.step(TermEvent::Key(Key::Escape), None).unwrap();
+            paint(&mut app, &mut out);
+            assert_eq!(app.composer().text(), "a");
+            app.step(TermEvent::Key(Key::Backspace), None).unwrap();
+        }
+        app.step(TermEvent::Key(Key::Char('x')), None).unwrap();
+        paint(&mut app, &mut out);
+        assert_eq!(app.mode(), Mode::Inline);
+        let mut term = vt100::Parser::new(35, 42, 100);
+        for i in 1..=34 {
+            term.process(format!("shell-{i}\r\n").as_bytes());
+        }
+        term.process(&out.into_inner());
+        assert!(!term.screen().alternate_screen());
+        assert!(term.screen().contents().contains("shell-34"));
+        (term.screen().cursor_position(), term.screen().contents())
+    };
+    assert_eq!(run(3), run(0));
+}
+
+#[test]
 fn settings_pages_use_the_new_height_before_a_resize_repaints() {
     for mode in [Mode::Inline, Mode::Fullscreen] {
         let mut app = TuiApp::new(48, 28);

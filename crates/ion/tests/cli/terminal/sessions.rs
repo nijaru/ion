@@ -259,7 +259,12 @@ async fn thinking_toggle_repaints_completed_replies_in_both_layouts() {
         tty.ready().await;
         if fullscreen {
             tty.send("/settings\rfullscreen\r").await;
-            tty.until("\x1b[?1049h").await;
+            tty.until_frame("fullscreen enabled", |screen| {
+                screen
+                    .lines()
+                    .any(|line| line.contains("Fullscreen default") && line.contains("[on]"))
+            })
+            .await;
             tty.send("\x03").await;
         }
         tty.send("hello\r").await;

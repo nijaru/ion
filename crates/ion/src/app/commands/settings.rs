@@ -52,10 +52,7 @@ impl Setting {
                 "Show thinking",
                 "Show model reasoning in the conversation (Ctrl+T)",
             ),
-            Self::Fullscreen => (
-                "Fullscreen default",
-                "Switch now and save. F10 is temporary.",
-            ),
+            Self::Fullscreen => ("Fullscreen default", "Save the layout. F10 is temporary."),
             Self::Tokens => (
                 "Show tokens",
                 "Show total input and output tokens in the status bar",

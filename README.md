@@ -62,11 +62,15 @@ that still fit above the composer. Rows already in scrollback or moved by
 terminal reflow stay as printed. Use `F10` to see the whole session with the
 current settings.
 
-Inline mode preserves native shell scrollback by default. During a sharp resize,
-some terminals move the visible draft into scrollback before Ion can repaint it.
-`ion --fullscreen` keeps drafts on the alternate screen. **Fullscreen** in
-`/settings` switches immediately and saves the default. Use `--inline` for one
-launch or `F10` to switch layouts without saving.
+Inline mode preserves native shell scrollback by default. Menus such as
+`/settings` and prompt history (`Ctrl+R`) use a temporary screen so they don't
+push shell output out of view. Draft completions stay inline.
+
+During a sharp resize, some terminals move the visible draft into scrollback
+before Ion can repaint it. `ion --fullscreen` keeps drafts on the alternate
+screen. **Fullscreen default** in `/settings` applies when you return to the
+conversation and saves the default. Use `--inline` for one launch or `F10` to
+switch layouts without saving.
 
 Pastes longer than 10 lines or 1,000 characters appear as a single label in a prompt. Move across the block with an arrow key, remove it with Backspace or Delete, or restore it with `Ctrl+-`. Ion sends the text, not the label. Arguments to an explicit shell or slash command stay visible.
 

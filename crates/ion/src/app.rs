@@ -345,10 +345,11 @@ impl TuiApp {
         self.scheduler.immediate();
     }
 
-    // Keep the native scrollback untouched. While expanded, paint from the
-    // transcript on a reversible surface with the same composer and bindings.
+    // Expansion and menus reproject the conversation on a temporary screen.
+    // Growing the primary dock would push shell rows into scrollback that
+    // shrinking it again cannot bring back. Draft completions stay inline.
     fn inline(&self) -> bool {
-        self.mode == Mode::Inline && !self.expanded
+        self.mode == Mode::Inline && !self.expanded && self.menu.is_none()
     }
 
     fn expanded(&self) -> bool {

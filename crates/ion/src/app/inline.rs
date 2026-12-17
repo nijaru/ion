@@ -429,7 +429,7 @@ mod tests {
         burst(&mut app, b"/settings\r");
         burst(&mut app, b"group");
         app.render(now, &mut out).unwrap();
-        burst(&mut app, b"\r\x03");
+        burst(&mut app, b"\r");
         assert_eq!(
             app.tool_display,
             ToolDisplay {
@@ -438,6 +438,9 @@ mod tests {
             }
         );
         assert_eq!(app.next_action(), Some(Action::SaveUiPrefs(app.ui_prefs())));
+        // Host actions end the input batch. Return to inline before publishing.
+        burst(&mut app, b"\x03");
+        assert!(app.inline());
         tool(&mut app, 2, 4, "read");
         tool(&mut app, 2, 5, "write");
         for _ in 0..2 {

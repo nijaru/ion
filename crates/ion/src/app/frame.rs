@@ -107,7 +107,7 @@ impl TuiApp {
                 self.viewport
                     .visit(items, self.live_rows.slices(), n, hit, paint);
             }
-            if surface != Surface::Viewer
+            if surface == Surface::Draft
                 && n != 0
                 && self.transcript.items().is_empty()
                 && y == layout.live.start
