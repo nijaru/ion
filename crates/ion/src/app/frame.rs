@@ -89,15 +89,24 @@ impl TuiApp {
             }
         } else {
             self.set_view_geometry();
-            let live = self.live_rows.slices();
             let hit = self.search.as_ref().and_then(super::history::Search::hit);
             let mut y = layout.live.start;
-            self.viewport
-                .visit(self.transcript.items(), live, n, hit, |row, marked| {
-                    frame.set_continuation(y, row.continuation, pad);
-                    frame.put_row(pad, y, &row.spans, marked);
-                    y += 1;
-                });
+            let mut paint = |row: &crate::view::Row, marked| {
+                frame.set_continuation(y, row.continuation, pad);
+                frame.put_row(pad, y, &row.spans, marked);
+                y += 1;
+            };
+            let items = self.transcript.items();
+            if surface != Surface::Viewer
+                && let Some(plan) = self.viewport.follow_window(items, &self.live_rows, n)
+            {
+                for row in self.live_rows.window_rows(&plan) {
+                    paint(row, false);
+                }
+            } else {
+                self.viewport
+                    .visit(items, self.live_rows.slices(), n, hit, paint);
+            }
             if surface != Surface::Viewer
                 && n != 0
                 && self.transcript.items().is_empty()

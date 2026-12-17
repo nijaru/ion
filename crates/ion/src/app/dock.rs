@@ -12,14 +12,14 @@ use crate::{
     display::{clip, clip_left, content_width, margin, spans, width},
     list::{SettingValue, SettingsRow, paint_settings},
     view::{
-        Row,
+        LiveWindow, Row,
         style::{BORDER, BRAND, DIM, WARN},
     },
 };
 
 pub(super) struct DockLayout {
     pub live: Range<u16>,
-    inline_group: Vec<Row>,
+    preview: LiveWindow,
     footer: Range<u16>,
     footer_rows: Vec<Row>,
     dock: Option<BottomDock>,
@@ -54,7 +54,7 @@ impl DockLayout {
         &'a self,
         live: &'a crate::view::LiveRows,
     ) -> impl Iterator<Item = &'a Row> {
-        live.inline(self.live.len(), &self.inline_group)
+        live.window_rows(&self.preview)
     }
 
     #[cfg(test)]
@@ -134,7 +134,7 @@ impl TuiApp {
         if matches!(self.surface(), Surface::Viewer | Surface::Log) {
             return DockLayout {
                 live: self.viewer_header_rows()..h,
-                inline_group: Vec::new(),
+                preview: LiveWindow::default(),
                 footer: h..h,
                 footer_rows: Vec::new(),
                 dock: None,
@@ -182,16 +182,15 @@ impl TuiApp {
         if framed && y > keep {
             y -= 1;
         }
-        let (live, inline_group) = if self.inline() {
-            let room = y.saturating_sub(1);
-            let (height, group) = self.inline_window(usize::from(room));
-            (y - height as u16..y, group)
+        let (live, preview) = if self.inline() {
+            let preview = self.inline_window(usize::from(y.saturating_sub(1)));
+            (y - preview.height as u16..y, preview)
         } else {
-            (0..y, Vec::new())
+            (0..y, LiveWindow::default())
         };
         DockLayout {
             live,
-            inline_group,
+            preview,
             footer,
             footer_rows,
             dock: Some(dock),
@@ -200,20 +199,9 @@ impl TuiApp {
         }
     }
 
-    fn inline_window(&self, cap: usize) -> (usize, Vec<Row>) {
-        let room = self.live_rows.group_room(cap);
-        let group = if room == 0 {
-            Vec::new()
-        } else {
-            self.open_group_rows(room)
-        };
-        // Limit speculative reasoning, not completed calls or running tools.
-        let live = if self.transcript.live().text.is_empty() && self.live_rows.tool_height() == 0 {
-            self.live_rows.len().min(6)
-        } else {
-            self.live_rows.len()
-        };
-        (cap.min(group.len() + live), group)
+    fn inline_window(&self, cap: usize) -> LiveWindow {
+        self.live_rows
+            .window(cap, |room| self.open_group_rows(room))
     }
 
     pub(super) fn paint_dock(&mut self, frame: &mut Frame, layout: &DockLayout) {

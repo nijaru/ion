@@ -108,6 +108,44 @@ fn tool_display_options_are_independent_and_history_is_always_expanded() {
 }
 
 #[test]
+fn a_short_open_batch_keeps_the_first_failure_before_later_successes() {
+    let declaration = item(1, assistant(vec![call(), call(), call(), call()]));
+    let open = tool::OpenBatch::declared(&declaration, 1).unwrap();
+    let items = [
+        item(2, kind("bash", ToolStatus::Error, "missing dependency")),
+        item(3, kind("bash", ToolStatus::Ok, "ok")),
+        item(4, kind("bash", ToolStatus::Ok, "ok")),
+    ];
+    for lead in [true, false] {
+        for cap in 1..=8 {
+            let rows = tool::render_group(
+                &items,
+                80,
+                lead,
+                false,
+                &Default::default(),
+                cap,
+                Some(&open),
+            )
+            .rows;
+            let text: Vec<_> = rows.iter().map(Row::text).collect();
+            assert!(rows.len() <= cap);
+            assert!(text.iter().any(|s| s == "• 4 commands · 1 failed"));
+            if cap >= 2 {
+                assert!(text.iter().any(|s| s.ends_with(" · error")), "{text:?}");
+            }
+            if cap >= 3 {
+                let at = text.iter().position(|s| s.ends_with(" · error")).unwrap();
+                assert_eq!(text[at + 1], "│ missing dependency");
+            }
+            if cap >= 6 {
+                assert_eq!(text.iter().filter(|s| s.starts_with("├ Bash")).count(), 3);
+            }
+        }
+    }
+}
+
+#[test]
 fn short_live_groups_never_show_diff_lines_without_their_branch() {
     let items = [
         item(1, kind("edit", ToolStatus::Ok, "@@ -1 +1 @@\n-old\n+new")),

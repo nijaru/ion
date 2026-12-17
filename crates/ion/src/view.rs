@@ -18,7 +18,7 @@ use ion_session::{Item, ItemId, SessionId};
 pub use project::{LiveProjection, Projector};
 pub use tool::ToolDisplay;
 pub(crate) use {
-    live::LiveRows,
+    live::{LiveRows, LiveWindow},
     project::{Compact, ItemGroup, item_group, last_group, tool_batch},
     tool::{Detail, render_group},
 };
@@ -277,6 +277,47 @@ impl Viewport {
         let mut rows = Vec::new();
         self.visit(items, live, h, None, |row, _| rows.push(row.clone()));
         rows
+    }
+
+    /// A following screen may abbreviate the active batch. Scrolling and
+    /// search always use the canonical rows, never the abbreviated offsets.
+    pub(crate) fn follow_window(
+        &mut self,
+        items: &[Item],
+        live: &LiveRows,
+        h: usize,
+    ) -> Option<LiveWindow> {
+        if h == 0 || !self.follow_tail() || live.tool_height() == 0 {
+            return None;
+        }
+        let continued = live.continued_batch();
+        if live.tool_height() <= h {
+            let seq = continued?;
+            let start = self.open_batch.as_ref().filter(|b| b.seq == seq)?.start;
+            let (i, row) = self.tail(items, live.len(), h)?;
+            if i < start || (i == start && row == 0) {
+                return None;
+            }
+        }
+        Some(live.window(h, |room| {
+            let Some(batch) = self
+                .open_batch
+                .as_ref()
+                .filter(|b| Some(b.seq) == continued)
+            else {
+                return Vec::new();
+            };
+            render_group(
+                tool_batch(items, batch.start),
+                self.geometry.0,
+                false,
+                self.tool_display.inline_diffs,
+                &self.artifacts,
+                room,
+                Some(batch),
+            )
+            .rows
+        }))
     }
 
     pub(crate) fn visit(

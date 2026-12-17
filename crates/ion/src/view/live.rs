@@ -184,6 +184,14 @@ pub(super) fn window<const N: usize>(
     })
 }
 
+/// A bounded, non-scrollable view of the live tail. Only the committed
+/// portion of an open group needs owned rows; live spans stay borrowed.
+#[derive(Default)]
+pub(crate) struct LiveWindow {
+    pub height: usize,
+    group: Vec<Row>,
+}
+
 #[derive(Default)]
 pub(crate) struct LiveRows {
     geometry: (u16, bool),
@@ -497,12 +505,31 @@ impl LiveRows {
         self.slices().iter().map(|rows| rows.len()).sum()
     }
 
-    pub fn group_room(&self, cap: usize) -> usize {
-        // Keep a shared header above ongoing work when possible. The active
-        // target has priority over both the header and the progress tail.
-        let header = cap >= 2 && matches!(self.batch, Some((_, false)));
-        cap.saturating_sub(self.tool_height())
-            .max(usize::from(header))
+    pub(super) fn continued_batch(&self) -> Option<ion_session::Seq> {
+        self.batch.filter(|(_, first)| !first).map(|(seq, _)| seq)
+    }
+
+    pub fn window(&self, cap: usize, completed: impl FnOnce(usize) -> Vec<Row>) -> LiveWindow {
+        // The target comes first, then its shared heading, then output.
+        let header = cap >= 2 && self.continued_batch().is_some();
+        let room = cap
+            .saturating_sub(self.tool_height())
+            .max(usize::from(header));
+        let group = if room == 0 {
+            Vec::new()
+        } else {
+            completed(room)
+        };
+        // Limit speculative reasoning, not completed calls or running tools.
+        let live = if self.text_len == 0 && self.tool_height() == 0 {
+            self.len().min(6)
+        } else {
+            self.len()
+        };
+        LiveWindow {
+            height: cap.min(group.len() + live),
+            group,
+        }
     }
 
     pub fn tool_height(&self) -> usize {
@@ -510,8 +537,9 @@ impl LiveRows {
     }
 
     // Keep the latest prose and reserve the tool label before its output tail.
-    // Borrow the rendered spans; the dock owns only unpublished group rows.
-    pub fn inline<'a>(&'a self, height: usize, group: &'a [Row]) -> impl Iterator<Item = &'a Row> {
+    pub fn window_rows<'a>(&'a self, plan: &'a LiveWindow) -> impl Iterator<Item = &'a Row> {
+        let height = plan.height;
+        let group = &plan.group;
         let cap = height.saturating_sub(group.len());
         let [body @ .., tools] = self.slices();
         let skip = self.len().saturating_sub(cap);

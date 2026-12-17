@@ -110,6 +110,42 @@ async fn completion_survives_a_tool_result_and_find_without_submitting_the_draft
 }
 
 #[tokio::test]
+async fn short_screen_keeps_the_live_target_and_failure_count() {
+    for mode in ["--inline", "--fullscreen"] {
+        let Some(sock) = listen().await else { return };
+        let cli = Cli::new();
+        save(&cli, vec![route("local", sock.local_addr().unwrap())]);
+        let mut tty = Pty::sized(&mut cli.cmd([mode, "--no-session"]), None, 48, 9);
+        tty.ready().await;
+        tty.send("run checks\r").await;
+        let (mut first, _) = request(&sock).await;
+        bash_batch(
+            &mut first,
+            &[
+                "false first",
+                "echo early; echo middle; echo latest; while [ ! -f release ]; do sleep 0.02; done",
+            ],
+        )
+        .await;
+        tty.until_frame("running command after failure", |s| {
+            s.contains("2 commands · 1 failed")
+                && s.contains("Bash echo early")
+                && s.contains("│ latest")
+        })
+        .await;
+        tty.send("parked").await;
+        tty.until_visible("parked").await;
+        fs::write(cli.path().join("release"), "").unwrap();
+        let (mut last, _) = request(&sock).await;
+        say(&mut last, "done").await;
+        tty.until_idle("done").await;
+        assert!(tty.parser.screen().contents().contains("parked"));
+        tty.send("\x15/quit\r").await;
+        tty.done().await;
+    }
+}
+
+#[tokio::test]
 async fn command_group_keeps_its_heading_and_positions_through_failure() {
     for mode in ["--inline", "--fullscreen"] {
         let Some(sock) = listen().await else { return };

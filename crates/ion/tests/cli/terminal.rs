@@ -264,7 +264,10 @@ impl Pty {
     }
 
     fn with_stdin(cmd: &mut Command, stdin: Option<Stdio>) -> Self {
-        let (cols, rows) = (100, 30);
+        Self::sized(cmd, stdin, 100, 30)
+    }
+
+    fn sized(cmd: &mut Command, stdin: Option<Stdio>, cols: u16, rows: u16) -> Self {
         let (master, slave) = crate::pty::pair(cols, rows).unwrap();
         fcntl_setfl(&master, fcntl_getfl(&master).unwrap() | OFlags::NONBLOCK).unwrap();
         let saved = tcgetattr(&slave).unwrap().local_modes;

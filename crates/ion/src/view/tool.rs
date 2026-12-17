@@ -649,29 +649,56 @@ pub(crate) fn render_group(
         out.append(child);
         return out;
     }
-    let lead = lead_blank && cap > 1;
+    // In an unfinished batch, newer successes must not push the first
+    // actionable failure out of the preview. Reserve its label and diagnostic
+    // before spacing; the final transcript still includes every result.
+    let failure = open.and_then(|_| {
+        items.iter().position(|item| {
+            matches!(
+                item.kind,
+                ItemKind::Tool {
+                    status: ToolStatus::Error | ToolStatus::Unknown,
+                    ..
+                }
+            )
+        })
+    });
+    let lead = lead_blank && cap > if failure.is_some() { 3 } else { 1 };
     let mut room = cap - 1 - usize::from(lead);
     let mut children = Vec::new();
-    for (i, item) in items.iter().rev().enumerate() {
+    for (i, item) in items.iter().enumerate().rev() {
         if room == 0 {
             break;
         }
+        let reserved = failure.is_some_and(|at| i > at);
+        let budget = if reserved {
+            room.saturating_sub(2)
+        } else {
+            room
+        };
+        if budget == 0 {
+            continue;
+        }
+        let newest = i + 1 == items.len();
         let mut child = group_child(
             item,
             w,
             Detail::Branch {
-                last: i == 0 && open.is_none(),
+                last: newest && open.is_none(),
                 diffs,
             },
             artifacts,
-            if i == 0 { room } else { usize::MAX },
+            budget,
         );
-        // Trim detail only for the newest child; never leave detail without its branch.
-        if i != 0 && child.rows.len() > room {
+        // Only the newest or pinned branch may lose its detail.
+        if !newest && failure != Some(i) && child.rows.len() > budget {
+            if reserved {
+                continue;
+            }
             break;
         }
-        child.rows.truncate(room);
-        child.starts.truncate(room);
+        child.rows.truncate(budget);
+        child.starts.truncate(budget);
         room -= child.rows.len();
         children.push(child);
     }

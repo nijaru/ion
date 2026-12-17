@@ -640,9 +640,8 @@ fn narrow_activity_keeps_the_queue_count_in_the_footer() {
 #[test]
 fn grouped_results_leave_room_for_the_next_tool_preview() {
     let preview = |app: &TuiApp, cap| {
-        let (height, group) = app.inline_window(cap);
         app.live_rows
-            .inline(height, &group)
+            .window_rows(&app.inline_window(cap))
             .cloned()
             .collect::<Vec<_>>()
     };
@@ -727,6 +726,26 @@ fn grouped_results_leave_room_for_the_next_tool_preview() {
         preview(&app, 2).iter().map(Row::text).collect::<Vec<_>>(),
         ["• 10 reads", "├ Read a.rs"]
     );
+    // The same batch in a following viewport must not start with an
+    // orphaned branch, even when all the completed siblings have scrolled off.
+    app.set_mode(Mode::Fullscreen);
+    for (height, expected) in [
+        (6, vec!["• Read a.rs"]),
+        (7, vec!["• 10 reads", "├ Read a.rs"]),
+        (8, vec!["• 10 reads", "├ Read a.rs", "└ Read b.rs"]),
+    ] {
+        app.resize(80, height);
+        app.update_live(Paint::Stream);
+        let layout = app.dock_layout();
+        let frame = app.frame(&layout);
+        let shown: Vec<_> = layout
+            .live
+            .clone()
+            .map(|y| row(&frame, y).trim().to_owned())
+            .collect();
+        assert_eq!(shown, expected);
+    }
+    app.resize(80, 24);
     app.set_mode(Mode::Viewer);
     app.update_live(Paint::Stream);
     assert_eq!(
@@ -763,6 +782,67 @@ fn grouped_results_leave_room_for_the_next_tool_preview() {
         preview(&app, 2).iter().map(Row::text).collect::<Vec<_>>(),
         ["• Bash echo next", "  │ latest"]
     );
+}
+
+#[test]
+fn following_a_running_tool_keeps_its_label_before_the_latest_output() {
+    use ion_session::{ActiveTool, LiveTail, Seq};
+    for mode in [Mode::Inline, Mode::Fullscreen] {
+        let mut app = TuiApp::new(48, 8);
+        app.set_mode(mode);
+        let turn = TurnId(1);
+        app.activate(turn);
+        app.live(
+            turn,
+            Seq(0),
+            LiveTail {
+                active_tools: vec![ActiveTool {
+                    output: "early\nmiddle\nlatest".into(),
+                    ..ActiveTool::new("bash: cargo test")
+                }],
+                ..Default::default()
+            },
+        );
+        for h in [8, 7, 12, 8] {
+            app.resize(48, h);
+            app.update_live(Paint::Stream);
+            let layout = app.dock_layout();
+            let frame = app.frame(&layout);
+            let rows = layout
+                .live
+                .clone()
+                .map(|y| row(&frame, y))
+                .collect::<Vec<_>>();
+            assert!(
+                rows.iter()
+                    .filter(|s| s.contains("Bash cargo test"))
+                    .count()
+                    == 1,
+                "{mode:?} {rows:?}"
+            );
+            if rows.len() > 1 {
+                assert!(
+                    rows.iter()
+                        .rfind(|s| !s.trim().is_empty())
+                        .unwrap()
+                        .contains("latest"),
+                    "{mode:?} {rows:?}"
+                );
+            }
+        }
+        if mode == Mode::Fullscreen {
+            app.scroll(-1);
+            let layout = app.dock_layout();
+            let frame = app.frame(&layout);
+            assert!(
+                layout
+                    .live
+                    .clone()
+                    .any(|y| row(&frame, y).contains("early"))
+            );
+            assert!(!app.viewport.follow_tail());
+        }
+    }
 }
 
 #[test]
