@@ -26,8 +26,10 @@ mod search;
 mod selection;
 pub mod skills;
 pub mod subagent;
+mod web;
 pub mod worktree;
 mod write;
+pub use web::WebTool;
 
 use std::{
     path::{Path, PathBuf},

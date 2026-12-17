@@ -902,6 +902,53 @@ async fn missing_child_provider_never_delegates_to_a_matching_proxy_id() {
 }
 
 #[tokio::test]
+async fn web_settings_advertise_only_the_selected_network_tools() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("first", sock.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    for (setting, search, fetch, answer) in [
+        ("Web search", true, false, "search only"),
+        ("Web fetch", true, true, "both tools"),
+        ("Web search", false, true, "direct only"),
+    ] {
+        tty.send("/settings\r").await;
+        tty.until_visible("Settings (").await;
+        let filter = if setting == "Web search" {
+            "web"
+        } else {
+            "fetch"
+        };
+        tty.send(&format!("{filter}\r")).await;
+        let state = if search { "enabled" } else { "disabled" };
+        tty.until_visible(&format!("{setting} {state}")).await;
+        tty.send("\x1b[27u\x1b[27ucheck tools\r").await;
+        let (mut conn, req) = request(&sock).await;
+        let tools = req["tools"].as_array().unwrap();
+        for (name, expected) in [("web_search", search), ("web_fetch", fetch)] {
+            let tool = tools.iter().find(|t| t["function"]["name"] == name);
+            assert_eq!(tool.is_some(), expected);
+            if name == "web_search"
+                && let Some(tool) = tool
+            {
+                assert!(
+                    tool["function"]["description"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Firecrawl")
+                );
+            }
+        }
+        say(&mut conn, answer).await;
+        tty.until_idle(answer).await;
+    }
+    assert_eq!(home.load().unwrap().default_tools, ["+web_fetch"]);
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn file_search_setting_changes_the_whole_group_and_respects_partial_overrides() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();

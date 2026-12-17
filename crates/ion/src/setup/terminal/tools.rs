@@ -25,6 +25,8 @@ impl Host<'_> {
         let mut setup = self.setup.clone();
         setup.cfg = self.scope.borrow().current().cfg.clone();
         let tools: Vec<Arc<dyn ion_agent::Tool>> = match setting {
+            ToolSetting::WebSearch => vec![Arc::new(ion_harness::WebTool::Search)],
+            ToolSetting::WebFetch => vec![Arc::new(ion_harness::WebTool::Fetch)],
             ToolSetting::Subagents => vec![setup.subagent()],
             ToolSetting::FileSearch => ion_harness::file_search_tools(),
             ToolSetting::CodeExec => {
@@ -39,6 +41,9 @@ impl Host<'_> {
             ToolSetting::Subagents => cfg.set_subagents(enabled),
             ToolSetting::CodeExec => cfg.set_code_exec(enabled),
             ToolSetting::FileSearch => cfg.set_file_search(enabled),
+            ToolSetting::WebSearch | ToolSetting::WebFetch => {
+                cfg.set_optional_tools(setting.names(), enabled)
+            }
         };
         edit(Arc::make_mut(&mut setup.cfg));
         self.scope

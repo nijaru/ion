@@ -151,6 +151,8 @@ pub struct TuiApp {
     hints_override: Option<bool>,
     subagents: bool,
     code_exec: bool,
+    web_search: bool,
+    web_fetch: bool,
     // None means an explicit subset of the group is active.
     file_search: Option<bool>,
     pending_row: Option<inline::PendingRow>,
@@ -176,6 +178,8 @@ pub struct TuiApp {
     auto_compact_locked: bool,
     subagents_locked: bool,
     code_exec_locked: bool,
+    web_search_locked: bool,
+    web_fetch_locked: bool,
     file_search_locked: bool,
     session: session::Snapshot,
     usage: usage::SessionUsage,
@@ -222,6 +226,8 @@ impl TuiApp {
             hints_override: None,
             subagents: false,
             code_exec: false,
+            web_search: false,
+            web_fetch: false,
             file_search: Some(false),
             pending_row: None,
             live_rows: LiveRows::default(),
@@ -246,6 +252,8 @@ impl TuiApp {
             auto_compact_locked: false,
             subagents_locked: true,
             code_exec_locked: true,
+            web_search_locked: true,
+            web_fetch_locked: true,
             file_search_locked: true,
             session: session::Snapshot::default(),
             usage: usage::SessionUsage::default(),
@@ -270,10 +278,14 @@ impl TuiApp {
         let mut search = 0;
         self.subagents = false;
         self.code_exec = false;
+        self.web_search = false;
+        self.web_fetch = false;
         for spec in session.catalog().iter_specs() {
             match spec.name.as_str() {
                 "subagent" => self.subagents = true,
                 "codemode" => self.code_exec = true,
+                "web_search" => self.web_search = true,
+                "web_fetch" => self.web_fetch = true,
                 name if ion_harness::FILE_SEARCH.contains(&name) => search += 1,
                 _ => {}
             }
@@ -298,6 +310,8 @@ impl TuiApp {
             hints_override: self.hints_override,
             subagents: self.subagents,
             code_exec: self.code_exec,
+            web_search: self.web_search,
+            web_fetch: self.web_fetch,
             file_search: self.file_search.unwrap_or(false),
         }
     }
@@ -324,6 +338,8 @@ impl TuiApp {
         self.hints_override = prefs.hints_override;
         self.subagents = prefs.subagents;
         self.code_exec = prefs.code_exec;
+        self.web_search = prefs.web_search;
+        self.web_fetch = prefs.web_fetch;
         self.scheduler.immediate();
     }
 

@@ -196,6 +196,8 @@ pub struct StatusOptions {
 pub enum ToolSetting {
     Subagents,
     CodeExec,
+    WebSearch,
+    WebFetch,
     FileSearch,
 }
 
@@ -204,6 +206,8 @@ impl ToolSetting {
         match self {
             Self::Subagents => &["subagent"],
             Self::CodeExec => &["codemode"],
+            Self::WebSearch => &["web_search"],
+            Self::WebFetch => &["web_fetch"],
             Self::FileSearch => ion_harness::FILE_SEARCH,
         }
     }
@@ -211,6 +215,8 @@ impl ToolSetting {
         match self {
             Self::Subagents => "Subagents",
             Self::CodeExec => "Code Mode",
+            Self::WebSearch => "Web search",
+            Self::WebFetch => "Web fetch",
             Self::FileSearch => "File search tools",
         }
     }
@@ -229,6 +235,8 @@ pub struct UiPrefs {
     pub hints_override: Option<bool>,
     pub subagents: bool,
     pub code_exec: bool,
+    pub web_search: bool,
+    pub web_fetch: bool,
     pub file_search: bool,
 }
 
@@ -246,6 +254,8 @@ impl Default for UiPrefs {
             hints_override: None,
             subagents: false,
             code_exec: false,
+            web_search: false,
+            web_fetch: false,
             file_search: false,
         }
     }

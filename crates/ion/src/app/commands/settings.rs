@@ -13,13 +13,15 @@ pub(in crate::app) enum Setting {
     AutoCompact,
     Subagents,
     CodeExec,
+    WebSearch,
+    WebFetch,
     FileSearch,
     Fullscreen,
     Hints,
 }
 
 impl Setting {
-    const ALL: [(Self, &'static str, &'static str); 11] = [
+    const ALL: [(Self, &'static str, &'static str); 13] = [
         (
             Self::GroupTools,
             "Tool grouping",
@@ -61,6 +63,16 @@ impl Setting {
             "Run bounded Python with access to enabled tools",
         ),
         (
+            Self::WebSearch,
+            "Web search",
+            "Send public queries to Firecrawl (keyless)",
+        ),
+        (
+            Self::WebFetch,
+            "Web fetch",
+            "Read public URLs directly, without credentials",
+        ),
+        (
             Self::FileSearch,
             "File search tools",
             "Add grep, find and ls. Bash can still search when enabled.",
@@ -87,6 +99,8 @@ impl Setting {
             Self::AutoCompact => &mut prefs.auto_compact,
             Self::Subagents => &mut prefs.subagents,
             Self::CodeExec => &mut prefs.code_exec,
+            Self::WebSearch => &mut prefs.web_search,
+            Self::WebFetch => &mut prefs.web_fetch,
             Self::FileSearch => &mut prefs.file_search,
             Self::Fullscreen => &mut prefs.default_fullscreen,
             Self::Hints => &mut prefs.compaction_hints,
@@ -114,6 +128,10 @@ impl Setting {
                 Some("File search tools fixed by launch options")
             }
             Self::CodeExec if app.code_exec_locked => Some("Code Mode is fixed by launch options"),
+            Self::WebSearch if app.web_search_locked => {
+                Some("Web search is fixed by launch options")
+            }
+            Self::WebFetch if app.web_fetch_locked => Some("Web fetch is fixed by launch options"),
             Self::Subagents if app.subagents_locked => Some("Subagents fixed by launch options"),
             _ => None,
         }
@@ -154,6 +172,8 @@ impl TuiApp {
         if let Some(tool) = match setting {
             Setting::Subagents => Some(ToolSetting::Subagents),
             Setting::CodeExec => Some(ToolSetting::CodeExec),
+            Setting::WebSearch => Some(ToolSetting::WebSearch),
+            Setting::WebFetch => Some(ToolSetting::WebFetch),
             Setting::FileSearch => Some(ToolSetting::FileSearch),
             _ => None,
         } {

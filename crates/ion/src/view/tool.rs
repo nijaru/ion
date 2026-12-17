@@ -527,6 +527,8 @@ fn label(tool: &str) -> &str {
         "write" => "Write",
         "edit" => "Edit",
         "bash" => "Bash",
+        "web_search" => "Search · Firecrawl",
+        "web_fetch" => "Fetch",
         "grep" => "Grep",
         "find" => "Find",
         "ls" => "LS",

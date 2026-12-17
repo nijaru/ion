@@ -68,7 +68,7 @@ impl ToolSelection<'_> {
     pub fn locks(&self, tool: &str) -> bool {
         self.access == Access::ReadOnly
             || self.no_tools
-            || (self.access == Access::WorkspaceWrite && tool == "subagent")
+            || (self.access == Access::WorkspaceWrite && restricted(tool))
             || self.tools.is_some_and(|raw| {
                 !signed(raw) || names(raw).any(|s| s.trim_start_matches(['+', '-']) == tool)
             })
@@ -76,6 +76,10 @@ impl ToolSelection<'_> {
                 .exclude_tools
                 .is_some_and(|raw| names(raw).any(|s| s == tool))
     }
+}
+
+fn restricted(tool: &str) -> bool {
+    matches!(tool, "subagent" | "web_search" | "web_fetch")
 }
 
 pub fn select_tools(
@@ -88,13 +92,15 @@ pub fn select_tools(
     }
     let read_only = opts.access == Access::ReadOnly;
     if opts.access == Access::WorkspaceWrite
-        && opts
-            .tools
-            .is_some_and(|raw| names(raw).any(|name| matches!(name, "subagent" | "+subagent")))
+        && let Some(name) = opts.tools.and_then(|raw| {
+            names(raw)
+                .map(|n| n.trim_start_matches('+'))
+                .find(|n| restricted(n))
+        })
     {
-        return Err(ToolError::InvalidArgs(
-            "subagent unavailable in workspace-write mode".into(),
-        ));
+        return Err(ToolError::InvalidArgs(format!(
+            "{name} unavailable in workspace-write mode"
+        )));
     }
     let defaults = opts
         .defaults
@@ -116,6 +122,9 @@ pub fn select_tools(
         .cloned()
         .chain(extra)
         .chain(code_exec_tool())
+        .chain(
+            [crate::WebTool::Search, crate::WebTool::Fetch].map(|t| Arc::new(t) as Arc<dyn Tool>),
+        )
         .chain([Arc::new(CompactTool) as Arc<dyn Tool>])
         .chain(optional)
         .map(|tool| (tool.spec().name, tool))
@@ -133,7 +142,7 @@ pub fn select_tools(
         }
     }
     if opts.access == Access::WorkspaceWrite {
-        selected.retain(|tool| tool.spec().name != "subagent");
+        selected.retain(|tool| !restricted(&tool.spec().name));
     }
     Ok(selected)
 }
@@ -162,7 +171,14 @@ pub(crate) fn check_defaults(tokens: &[String]) -> std::io::Result<()> {
             "use an allowlist or signed deltas, not both"
         } else if !matches!(
             name,
-            "write" | "edit" | "bash" | "codemode" | "compact" | "subagent"
+            "write"
+                | "edit"
+                | "bash"
+                | "codemode"
+                | "compact"
+                | "subagent"
+                | "web_search"
+                | "web_fetch"
         ) && !crate::READ_ONLY.contains(&name)
         {
             "unknown tool"

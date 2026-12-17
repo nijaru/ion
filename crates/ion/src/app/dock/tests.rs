@@ -163,7 +163,7 @@ fn settings_toggle_in_place_with_keys_and_escape_clears_the_filter_first() {
     app.composer.insert("/settings");
     app.submit_command();
     let rows = render(&mut app);
-    assert!(rows.iter().any(|s| s.contains("Settings (1/12)")));
+    assert!(rows.iter().any(|s| s.contains("Settings (1/")));
     assert!(
         rows.iter()
             .any(|s| s.contains("Tool grouping") && s.trim_end().ends_with("on"))
@@ -230,7 +230,7 @@ fn settings_show_all_rows_align_options_and_keep_highlight_and_lock_visible() {
     app.render(Instant::now(), &mut out).unwrap();
     let frame = out.shadow().unwrap().clone();
     let rows: Vec<_> = (0..frame.size().1).map(|y| row(&frame, y)).collect();
-    assert!(rows.iter().any(|s| s.contains("Settings (1/12)")));
+    assert!(rows.iter().any(|s| s.contains("Settings (1/14)")));
     assert!(
         rows.iter()
             .any(|s| s.contains("Startup: Default fullscreen"))

@@ -255,6 +255,21 @@ Independent file reads and searches can run together in groups of up to 16. Shel
 
 For a coordinated change, `edit` accepts up to 15 `additional_files` alongside the first file. Each entry has its own `path`, `edits` and optional `base_digest` from `read`. Ion checks and stages all replacements before publishing them in request order. Each file replacement is atomic, but the group is not. If publication stops partway through, check the reported paths and reread the files before retrying. Ion does not roll back over someone else’s edits.
 
+Web tools are off by default and require full access. Enable either separately or
+use `ion --tools +web_search,+web_fetch` for both.
+
+- `web_search` sends the query to [Firecrawl](https://docs.firecrawl.dev/rate-limits)
+  without an API key and returns up to five source URLs and snippets. Daily IP
+  limits apply. Ion never switches services or uses a paid key on failure.
+- `web_fetch` reads a public HTTP(S) URL directly on its standard port, without
+  cookies, credentials or proxy settings. It follows up to four redirects,
+  reports the final URL and converts HTML to text. Responses are limited to
+  1 MiB and requests to 20 seconds. Continuing a clipped page fetches it again,
+  so the content may change.
+
+Use only public queries and URLs. Disabling these tools does not restrict network
+access through an unsandboxed shell.
+
 `codemode` runs bounded Python (Monty). Scripts use `call_tool("read", {"path": "README.md"})` for
 workspace access, not Python's `open()`. `list_tools()` shows what the script can
 call and `api(name)` returns the argument schema.
@@ -277,7 +292,7 @@ read-only preset, use `--read-only --tools +codemode,+compact`.
 | `--tools +codemode` | Enable bounded Python alongside direct tools. |
 | `--no-tools` | Disable all model-callable tools, including code execution, delegation, MCP, and `compact`. |
 
-While idle, toggle **File search tools**, **Code Mode** or **Subagents** in `/settings`.
+While idle, toggle **File search tools**, **Code Mode**, **Subagents**, **Web search** or **Web fetch** in `/settings`.
 Each change applies to the current session and saves the choice in `default_tools`.
 A partial file search selection appears as **custom**. A launch allowlist,
 `--read-only`, or `--no-tools` locks all three controls. Naming one tool in a

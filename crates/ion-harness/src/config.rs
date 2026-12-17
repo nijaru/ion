@@ -112,7 +112,7 @@ impl Config {
         self.set_optional_tools(crate::FILE_SEARCH, enabled);
     }
 
-    fn set_optional_tools(&mut self, tools: &[&str], enabled: bool) {
+    pub fn set_optional_tools(&mut self, tools: &[&str], enabled: bool) {
         let mut names: Vec<String> = self
             .default_tools
             .iter()

@@ -54,6 +54,8 @@ fn prefs(cfg: &super::Config) -> UiPrefs {
         hints_override: None,
         subagents: false,
         code_exec: false,
+        web_search: false,
+        web_fetch: false,
         file_search: false,
     }
 }

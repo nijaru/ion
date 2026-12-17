@@ -20,6 +20,7 @@ gix-ignore = { version = "0.25.0", default-features = false }
 ion-agent.workspace = true
 ion-session.workspace = true
 ion-ai.workspace = true
+html2text = "0.17.4"
 reqwest.workspace = true
 serde = { workspace = true, features = ["rc"] }
 serde-saphyr.workspace = true
@@ -41,6 +42,7 @@ libc = "0.2"
 nix = { version = "0.31.3", default-features = false, features = ["fs", "signal", "process", "event"] }
 
 [dev-dependencies]
+http = "1"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "test-util"] }
 
 [features]
