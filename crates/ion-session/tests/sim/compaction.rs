@@ -405,7 +405,7 @@ fn compaction_plan_merges_file_lists_and_summarizes_only_the_new_prefix() {
 
 #[test]
 fn recent_window_counts_only_replayable_settled_messages() {
-    use ion_session::context::recent_turns;
+    use ion_session::context::{recent_turns, recent_turns_within};
     let mut j = MemJournal::new(sid());
     for turn in 1..=3 {
         let a = model(&run(&mut j, submit("short")));
@@ -426,6 +426,12 @@ fn recent_window_counts_only_replayable_settled_messages() {
     let records = j.all_records().unwrap();
     assert_eq!(recent_turns(&records, &route("provider"), 500), 1);
     assert_eq!(recent_turns(&records, &route("foreign"), 500), 2);
+    // The active input consumes most of the window. Only the foreign route
+    // can keep both recent turns because it omits the private reasoning.
+    let keep = |target, room| recent_turns_within(&records, &route(target), 500, 2, room);
+    assert_eq!(keep("provider", 8000), Some(0));
+    assert_eq!(keep("foreign", 8000), Some(2));
+    assert_eq!(keep("foreign", 5000), None);
 }
 
 #[test]

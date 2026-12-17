@@ -6,7 +6,7 @@ use crate::{
 use ion_ai::{ContextChange, ReplaySource, Request};
 use ion_session::{
     AttemptId, CommitPlan, CompactionPlan, Entry, MachineError, Record, Seq,
-    context::{project_with_usage, recent_turns},
+    context::{project_with_usage, recent_turns_within},
     plan_compaction, prepare_compaction_prefix, project_pruned, project_with_envelope,
 };
 use std::{borrow::Cow, sync::Arc};
@@ -105,22 +105,30 @@ impl Context<'_> {
         instructions: Option<String>,
     ) -> Result<Option<(CompactionPlan, usize)>, RuntimeError> {
         let cfg = self.profile.clone();
+        let mode_overflow = mode.overflow();
         let forced = instructions.is_some() || !matches!(mode, Mode::BeforeModel);
         self.port
             .call(move |s| {
-                // Only settled turns determine the cut. Budget the retained tail at commit.
-                let records = s.context();
+                // Plan against the same frozen input and reset envelope as commit.
+                let budget = Budget::new(s, cfg.model_context(), &cfg, mode_overflow)?;
+                let records = &budget.records;
                 let mut context = cfg.context.clone();
-                if forced {
-                    context.keep_recent_turns = 0;
-                } else if let Some(limit) = cfg.compaction.input_tokens() {
-                    let keep = cfg.compaction.keep_recent_tokens.min(limit / 2);
-                    context.keep_recent_turns = context.keep_recent_turns.max(recent_turns(
+                context.keep_recent_turns = if forced {
+                    0
+                } else {
+                    let Some(keep) = recent_turns_within(
                         records,
-                        &cfg.replay_source(),
-                        keep,
-                    ));
-                }
+                        &budget.source,
+                        cfg.compaction
+                            .context_window
+                            .map_or(0, |_| cfg.compaction.keep_recent_tokens),
+                        context.keep_recent_turns,
+                        budget.limit.saturating_sub(budget.checkpoint),
+                    ) else {
+                        return Ok(None);
+                    };
+                    keep
+                };
                 Ok(
                     prepare_compaction_prefix(records, &context, instructions.as_deref())
                         .map(|plan| (plan, context.keep_recent_turns)),
@@ -142,22 +150,22 @@ impl Context<'_> {
                 let budget = Budget::new(s, desired, &p, overflow)?;
                 let rev = budget.rev;
                 let item = summary
-                    .filter(|e| budget.fits(e))
+                    .and_then(|e| budget.replacement(e))
                     .map(|e| (e, CompactOutcome::Compacted))
                     .or_else(|| {
                         let mut cfg = p.context.clone();
                         cfg.keep_recent_turns = keep_recent_turns;
                         cfg.max_input_bytes = budget.limit.saturating_add(cfg.reply_reserve_bytes);
                         plan_compaction(&budget.records, &budget.source, &cfg, budget.checkpoint)
-                            .filter(|e| budget.fits(e))
+                            .and_then(|e| budget.replacement(e))
                             .map(|e| (e, CompactOutcome::LocalFallback))
                     });
-                let Some((entry, outcome)) = item else {
+                let Some((entries, outcome)) = item else {
                     return Ok(None);
                 };
                 s.commit(CommitPlan {
                     expected_rev: rev,
-                    entries: vec![entry],
+                    entries,
                 })?;
                 Ok(Some(outcome))
             })

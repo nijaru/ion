@@ -5,7 +5,9 @@ mod usage;
 pub use compact::{
     CompactionPlan, plan_compaction, prepare_compaction_prefix, select_compaction_cut,
 };
-pub use usage::{ContextUsage, bytes_for_tokens, estimate_context_tokens, recent_turns};
+pub use usage::{
+    ContextUsage, bytes_for_tokens, estimate_context_tokens, recent_turns, recent_turns_within,
+};
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -98,6 +100,17 @@ pub fn project_pruned(
     cfg: &ContextConfig,
     envelope: usize,
 ) -> Option<(Entry, ProjectedContext)> {
+    let (entry, view) = pruned_view(records, attempt, target, cfg, latest_compaction(records))?;
+    Some((entry, finish_projection(view, cfg, envelope)))
+}
+
+fn pruned_view<'a>(
+    records: &'a [Record],
+    attempt: AttemptId,
+    target: &ReplaySource,
+    cfg: &ContextConfig,
+    checkpoint: Option<&'a Record>,
+) -> Option<(Entry, Projection<'a>)> {
     let active = records.iter().rev().find_map(|rec| match rec.entry {
         Entry::TurnStarted { turn, .. } | Entry::OperatorStarted { turn, .. } => Some(Some(turn)),
         Entry::TurnEnded { .. } => Some(None),
@@ -136,7 +149,7 @@ pub fn project_pruned(
         records,
         Destination::Replay(target),
         cfg.keep_recent_turns,
-        latest_compaction(records),
+        checkpoint,
         Some((active, keep_from)),
     );
     req.pruned.then(|| {
@@ -147,7 +160,7 @@ pub fn project_pruned(
                 keep_from,
                 summarize: true,
             },
-            finish_projection(req, cfg, envelope),
+            req,
         )
     })
 }
@@ -178,6 +191,38 @@ fn finish_sized(
             > cfg.max_input_bytes.saturating_sub(cfg.reply_reserve_bytes),
         estimated_bytes,
     }
+}
+
+/// Return the exact entries to commit, preferring the complete active turn.
+/// An overflow may require an additional split. Size both projections against
+/// the same borrowed tail without cloning the journal or its tool results.
+pub fn fit_checkpoint(
+    records: &[Record],
+    checkpoint: Record,
+    target: &ReplaySource,
+    cfg: &ContextConfig,
+    room: usize,
+    overflow: Option<AttemptId>,
+) -> Option<Vec<Entry>> {
+    let Entry::Compaction {
+        covered_through, ..
+    } = &checkpoint.entry
+    else {
+        return None;
+    };
+    let tail = &records[records.partition_point(|r| r.seq <= *covered_through)..];
+    let view = project(
+        tail,
+        Destination::Replay(target),
+        cfg.keep_recent_turns,
+        Some(&checkpoint),
+        None,
+    );
+    if size(&view.messages) <= room {
+        return Some(vec![checkpoint.entry]);
+    }
+    let (split, view) = pruned_view(tail, overflow?, target, cfg, Some(&checkpoint))?;
+    (size(&view.messages) <= room).then(|| vec![checkpoint.entry, split])
 }
 
 /// Estimates request bytes when no recent settled turns are reserved from microcompaction.

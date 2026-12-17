@@ -654,8 +654,8 @@ async fn overflow_prunes_a_single_turn_and_retries_only_once() {
 }
 
 #[tokio::test]
-async fn overflow_prunes_active_tools_after_settled_compaction_succeeds_or_fails() {
-    for saved in [true, false] {
+async fn overflow_prunes_active_tools_only_when_settled_compaction_is_insufficient() {
+    for (saved, needs_split) in [(true, true), (false, true), (true, false)] {
         let batch = |id| {
             Ok(Box::pin(stream::iter([Ok(StreamEvent::Done(calls(vec![call(
                 id,
@@ -692,7 +692,7 @@ async fn overflow_prunes_active_tools_after_settled_compaction_succeeds_or_fails
         let rt = Runtime::builder(script.clone(), model())
             .tools(vec![Arc::new(tool)])
             .context(ContextConfig {
-                max_input_bytes: 48 * 1024,
+                max_input_bytes: if needs_split { 48 } else { 128 } * 1024,
                 reply_reserve_bytes: 0,
                 keep_recent_turns: 1,
             })
@@ -705,7 +705,12 @@ async fn overflow_prunes_active_tools_after_settled_compaction_succeeds_or_fails
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("session.db");
         let s = rt.open_or_create(&path).await.unwrap();
-        assert_eq!(s.prompt("tiny").await.unwrap().text, "ok");
+        let prior = if needs_split {
+            "tiny".into()
+        } else {
+            "old ".repeat(2000)
+        };
+        assert_eq!(s.prompt(prior).await.unwrap().text, "ok");
         assert_eq!(
             s.prompt("large active loop").await.unwrap().text,
             "recovered"
@@ -721,7 +726,7 @@ async fn overflow_prunes_active_tools_after_settled_compaction_succeeds_or_fails
             rows.iter()
                 .filter(|r| matches!(r.entry, Entry::ContextPruned { .. }))
                 .count(),
-            1
+            usize::from(needs_split)
         );
         let reqs = script.requests();
         assert_eq!(reqs.len(), 5);
@@ -738,7 +743,11 @@ async fn overflow_prunes_active_tools_after_settled_compaction_succeeds_or_fails
                 .unwrap()
         };
         assert_eq!(tool_view(&reqs[3], "a").len(), 18_000);
-        assert!(tool_view(&reqs[4], "a").starts_with("[Tool output omitted]"));
+        if needs_split {
+            assert!(tool_view(&reqs[4], "a").starts_with("[Tool output omitted]"));
+        } else {
+            assert_eq!(tool_view(&reqs[3], "a"), tool_view(&reqs[4], "a"));
+        }
         assert_eq!(tool_view(&reqs[3], "b"), tool_view(&reqs[4], "b"));
         s.close().await.unwrap();
         let s = rt.open_existing(&path).await.unwrap();

@@ -94,6 +94,43 @@ async fn model_dispatch_compacts_saved_turns_and_keeps_recent_context() {
 }
 
 #[tokio::test]
+async fn automatic_cut_yields_recent_turn_preferences_to_the_actual_window() {
+    // One large reply must not be immune to compaction just because it is recent.
+    let mut first = say(&"old log ".repeat(600));
+    first.usage = None;
+    let script = Arc::new(ScriptedProvider::new([first, say("done")]));
+    let summaries = Arc::new(ScriptedProvider::new([say("The build failed.")]));
+    let rt = Runtime::builder(script.clone(), model())
+        .compaction(CompactionPolicy {
+            context_window: Some(1000),
+            summarizer: Some((summaries.clone(), model())),
+            ..CompactionPolicy::default()
+        })
+        .build()
+        .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    s.prompt("build").await.unwrap();
+    s.prompt("fix it without changing dependencies")
+        .await
+        .unwrap();
+    let requests = script.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(summaries.requests().len(), 1);
+    let next = &requests[1];
+    assert_eq!(
+        next.messages.last(),
+        Some(&input("fix it without changing dependencies"))
+    );
+    assert!(
+        serde_json::to_string(next)
+            .unwrap()
+            .contains("The build failed.")
+    );
+    assert!(serde_json::to_vec(next).unwrap().len() <= 750 * 7 / 2);
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn oversized_active_turn_dispatches_without_compacting() {
     let script = Arc::new(ScriptedProvider::new([say("done")]));
     let rt = Runtime::builder(script.clone(), model())

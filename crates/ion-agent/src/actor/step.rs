@@ -108,8 +108,11 @@ impl SessionActor {
                         let saved = self.start_compaction(Mode::Overflow(attempt), None).await?
                             && self.join_summary(inbox).await?;
                         if !cancel.is_cancelled() {
+                            if saved {
+                                continue;
+                            }
                             projection = self.context().project(Some(attempt)).await?;
-                            if saved || projection.is_some() {
+                            if projection.is_some() {
                                 continue;
                             }
                         }

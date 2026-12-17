@@ -62,28 +62,49 @@ pub fn bytes_for_tokens(tokens: u64) -> usize {
 /// Keep whole settled turns up to the target, leaving at least one for the summary.
 /// Count the projected messages, not private reasoning or hidden operator output.
 pub fn recent_turns(records: &[Record], target: &ReplaySource, limit: u64) -> usize {
-    if limit == 0 {
-        return 0;
-    }
+    recent_turns_within(records, target, limit, 0, usize::MAX).unwrap_or_default()
+}
+
+/// Choose a contiguous tail of settled exchanges for an automatic checkpoint.
+/// The token target and preferred turn count yield to the space actually left
+/// after the fixed request and active turn. None means even removing every
+/// settled turn would leave no room for a checkpoint.
+pub fn recent_turns_within(
+    records: &[Record],
+    target: &ReplaySource,
+    tokens: u64,
+    preferred: usize,
+    available: usize,
+) -> Option<usize> {
     let records = super::compact::uncovered(records);
+    let mut turns = records.rsplit(|r| matches!(r.entry, Entry::TurnEnded { .. }));
+    let active = turns.next().unwrap_or_default();
+    let active = project(active, super::Destination::Replay(target), 0, None, None);
+    // Leave half the remaining room for the checkpoint and further work.
+    let capacity = available.checked_sub(size(&active.messages))? / 2;
+    if capacity == 0 {
+        return None;
+    }
+    if tokens == 0 && preferred == 0 {
+        return Some(0);
+    }
     let mut bytes = 1usize;
     let mut kept = 0usize;
-    // The first reverse split is the unfinished tail, not a settled turn.
-    for turn in records
-        .rsplit(|r| matches!(r.entry, Entry::TurnEnded { .. }))
-        .skip(1)
-    {
+    for turn in turns {
         let view = project(turn, super::Destination::Replay(target), 0, None, None);
         if view.messages.is_empty() {
             continue;
         }
-        if tokens_for_bytes(bytes) >= limit && kept != 0 {
-            return kept;
+        if kept >= preferred && tokens_for_bytes(bytes) >= tokens && kept != 0 {
+            return Some(kept);
         }
         bytes = bytes.saturating_add(size(&view.messages).saturating_sub(1));
+        if bytes > capacity {
+            return Some(kept);
+        }
         kept += 1;
     }
-    kept.saturating_sub(1)
+    Some(kept.saturating_sub(1))
 }
 
 fn tokens_for_bytes(bytes: usize) -> u64 {

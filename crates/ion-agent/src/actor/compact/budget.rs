@@ -1,7 +1,9 @@
 use std::borrow::Cow;
 
 use ion_ai::{ModelContext, ReplaySource};
-use ion_session::{AttemptId, ContextConfig, Entry, MachineError, Record, Seq, project_pruned};
+use ion_session::{
+    AttemptId, ContextConfig, Entry, MachineError, Record, Seq, context::fit_checkpoint,
+};
 
 use super::context::attempt_context;
 use crate::{RuntimeError, RuntimeProfile, actor::store::Owner};
@@ -65,34 +67,17 @@ impl<'a> Budget<'a> {
         })
     }
 
-    pub fn fits(&self, entry: &Entry) -> bool {
-        let Some(seq) = self.rev.0.checked_add(1) else {
-            return false;
-        };
-        let Entry::Compaction {
-            covered_through, ..
-        } = entry
-        else {
-            return false;
-        };
-        let keep = self.records.partition_point(|r| r.seq <= *covered_through);
-        let mut records = self.records[keep..].to_vec();
-        records.push(Record {
-            seq: Seq(seq),
-            entry: entry.clone(),
-        });
-        let target = &self.source;
-        ion_session::context::estimate_with_recent(
-            &records,
-            target,
-            self.cfg.keep_recent_turns,
-            self.checkpoint,
-        ) <= self.limit
-            || self
-                .overflow
-                .and_then(|attempt| {
-                    project_pruned(&records, attempt, target, self.cfg, self.checkpoint)
-                })
-                .is_some_and(|(_, out)| out.estimated_bytes <= self.limit)
+    pub fn replacement(&self, entry: Entry) -> Option<Vec<Entry>> {
+        fit_checkpoint(
+            &self.records,
+            Record {
+                seq: Seq(self.rev.0.checked_add(1)?),
+                entry,
+            },
+            &self.source,
+            self.cfg,
+            self.limit.checked_sub(self.checkpoint)?,
+            self.overflow,
+        )
     }
 }
