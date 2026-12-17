@@ -55,10 +55,9 @@ impl Snapshot {
                 .as_ref()
                 .is_some_and(|s| !s.auto_compact)
                 .then_some("no-compact"),
-            thinking.then_some("thinking"),
             queue.as_deref(),
         ];
-        let (model, right) = self.model(w);
+        let (model, right) = self.model(w, thinking);
         let ctx = self.context(usage);
         let (text, style) = ctx.map_or_else(|| (String::new(), DIM), Context::status);
         let cost = usage.cost_label();
@@ -187,7 +186,7 @@ impl Snapshot {
         }
     }
 
-    fn model(&self, w: u16) -> (String, String) {
+    fn model(&self, w: u16, show_thinking: bool) -> (String, String) {
         let Some(s) = &self.settings else {
             return (String::new(), String::new());
         };
@@ -195,9 +194,12 @@ impl Snapshot {
             return ("no model".into(), "no model".into());
         }
         let mut model = single_line(&s.model.model.0);
-        let suffix = s
-            .effort
-            .map_or_else(String::new, |e| format!(" · {}", e.label()));
+        let level = s.effort.map_or("default", ion_ai::Effort::label);
+        let suffix = if (show_thinking || s.effort.is_none()) && w >= 48 {
+            format!(" · thinking: {level}")
+        } else {
+            format!(" · {level}")
+        };
         if self.multi_provider && !is_unconfigured(&s.model) {
             let qualified = format!("{}/{model}", single_line(&s.model.provider.0));
             if width(&qualified, w) + width(&suffix, w) <= usize::from(w) {

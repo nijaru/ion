@@ -150,7 +150,7 @@ async fn dropped_stream_retries_without_committing_or_repeating_live_text() {
         tx.send(()).unwrap();
         assert!(matches!(
             observer.recv().await,
-            Some(Notice::Live { tail, .. }) if *tail == LiveTail::default()
+            Some(Notice::Live { tail, .. }) if tail.text.is_empty() && tail.reasoning.is_empty() && tail.retry.is_some_and(|r| r.number == 1 && !r.refused)
         ));
         assert_eq!(snapshot.text, "discarded");
     })
@@ -232,7 +232,7 @@ async fn interrupt_cancels_retry_after_sleep() {
     let mut observer = s.observe();
     let turn = s.submit(input("prompt")).await.unwrap().turn();
     tokio::time::timeout(Duration::from_secs(2), async {
-        while !matches!(observer.recv().await, Some(Notice::Live { tail, .. }) if *tail == LiveTail::default()) {}
+        while !matches!(observer.recv().await, Some(Notice::Live { tail, .. }) if tail.retry.is_some_and(|r| r.number == 1 && r.limit == 3 && !r.refused)) {}
         s.interrupt().await.unwrap();
     }).await.unwrap();
     assert_eq!(s.wait(turn).await.unwrap().outcome, TurnOutcome::Stopped);

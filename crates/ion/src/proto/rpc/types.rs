@@ -258,10 +258,13 @@ mod live {
         text: T,
         reasoning: T,
         active_tools: U,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        retry: Option<ion_session::transcript::RetryProgress>,
     }
 
     pub(super) fn serialize<S: Serializer>(live: &LiveTail, ser: S) -> Result<S::Ok, S::Error> {
         Tail {
+            retry: live.retry,
             text: live.text.as_str(),
             reasoning: live.reasoning.as_str(),
             active_tools: live
@@ -280,8 +283,10 @@ mod live {
             text,
             reasoning,
             active_tools,
+            retry,
         } = Tail::<String, Vec<String>>::deserialize(de)?;
         Ok(LiveTail {
+            retry,
             text,
             reasoning,
             active_tools: active_tools.into_iter().map(ActiveTool::new).collect(),

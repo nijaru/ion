@@ -223,7 +223,7 @@ fn settings_toggle_in_place_with_keys_and_escape_clears_the_filter_first() {
 }
 
 #[test]
-fn settings_show_all_rows_align_options_and_keep_highlight_and_lock_visible() {
+fn settings_scroll_between_filter_and_help_and_keep_options_aligned() {
     let mut app = TuiApp::new(80, 24);
     app.set_mode(Mode::Fullscreen);
     app.composer.insert("/settings");
@@ -233,7 +233,19 @@ fn settings_show_all_rows_align_options_and_keep_highlight_and_lock_visible() {
     let frame = out.shadow().unwrap().clone();
     let rows: Vec<_> = (0..frame.size().1).map(|y| row(&frame, y)).collect();
     assert!(rows.iter().any(|s| s.contains("Settings (1/13)")));
-    assert!(rows.iter().any(|s| s.contains("Fullscreen")));
+    assert!(!rows.iter().any(|s| s.contains("Fullscreen")));
+    let filter = rows
+        .iter()
+        .position(|s| s.contains("Type to filter"))
+        .unwrap();
+    let help = rows
+        .iter()
+        .position(|s| s.contains("Collapse consecutive"))
+        .unwrap();
+    for i in [filter - 1, filter + 1, help - 1] {
+        assert!(rows[i].trim().is_empty(), "{rows:?}");
+    }
+    assert_eq!(help - filter - 3, crate::Picker::<usize>::MAX_VISIBLE);
     let grouping = rows
         .iter()
         .position(|s| s.contains("Group tool calls"))
@@ -253,6 +265,9 @@ fn settings_show_all_rows_align_options_and_keep_highlight_and_lock_visible() {
     app.key(Key::Up);
     let picker = &app.menu.as_ref().unwrap().picker;
     assert_eq!(picker.position(), Some((picker.len(), picker.len())));
+    let layout = app.dock_layout();
+    let last = app.frame(&layout);
+    assert!((0..24).any(|y| row(&last, y).starts_with("› Compaction hints")));
     app.key(Key::Down);
     let picker = &app.menu.as_ref().unwrap().picker;
     assert_eq!(picker.position(), Some((1, picker.len())));
@@ -264,6 +279,7 @@ fn settings_show_all_rows_align_options_and_keep_highlight_and_lock_visible() {
     app.subagents_locked = true;
     app.composer.insert("/settings");
     app.submit_command();
+    app.key(Key::End);
     let mut out = ShadowDiff::new(Vec::new());
     app.render(Instant::now(), &mut out).unwrap();
     let frame = out.shadow().unwrap().clone();
@@ -496,11 +512,13 @@ async fn footer_shows_only_active_badges_and_tracks_local_followups() {
     let layout = app.dock_layout();
     let frame = app.frame(&layout);
     assert!(!row(&frame, layout.dock.unwrap().top.unwrap()).contains("queued"));
-    assert!(row(&frame, 23).contains("thinking · 2 queued"));
+    assert!(row(&frame, 23).contains("thinking: default"));
+    assert!(row(&frame, 23).contains("2 queued"));
     app.settle(TurnId(1));
-    assert!(footer(&mut app).starts_with(
-        " project · 0/262k · read-only · ephemeral · no-compact · thinking · 2 queued  "
-    ));
+    assert!(
+        footer(&mut app)
+            .starts_with(" project · 0/262k · read-only · ephemeral · no-compact · 2 queued  ")
+    );
     s.close().await.unwrap();
 }
 

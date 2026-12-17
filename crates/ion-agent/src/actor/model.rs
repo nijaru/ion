@@ -101,7 +101,17 @@ pub(super) async fn request(
             Some(_) => return Err(err),
             None => backoff(p.retry.initial_delay, retry),
         };
-        publish(sink, &LiveTail::default())?;
+        publish(
+            sink,
+            &LiveTail {
+                retry: Some(ion_session::transcript::RetryProgress {
+                    number: retry + 1,
+                    limit: p.retry.max_retries,
+                    refused: matches!(err, WireError::ConnectionRefused),
+                }),
+                ..Default::default()
+            },
+        )?;
         cancelled(cancel, sleep(delay)).await?;
     }
     stream(provider, req, sink, cancel).await

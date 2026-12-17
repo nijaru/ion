@@ -47,7 +47,12 @@ impl Retries {
             }
             match send(url.clone(), body.clone()).await {
                 Err(err)
-                    if matches!(err, WireError::RateLimit { .. } | WireError::Transport(_)) =>
+                    if matches!(
+                        err,
+                        WireError::RateLimit { .. }
+                            | WireError::Transport(_)
+                            | WireError::ConnectionRefused
+                    ) =>
                 {
                     let delay = err
                         .retry_after_ms()

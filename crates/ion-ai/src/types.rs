@@ -437,6 +437,10 @@ pub enum WireError {
     Protocol(String),
     #[error("codec error: {0}")]
     Codec(String),
+    #[error(
+        "Connection refused. Check that the model server is running and the endpoint is correct."
+    )]
+    ConnectionRefused,
     #[error("transport error: {0}")]
     Transport(String),
 }
@@ -450,7 +454,10 @@ impl WireError {
     pub fn is_retryable(&self) -> bool {
         matches!(
             self,
-            Self::RateLimit { .. } | Self::TruncatedStream(_) | Self::Transport(_)
+            Self::RateLimit { .. }
+                | Self::TruncatedStream(_)
+                | Self::Transport(_)
+                | Self::ConnectionRefused
         )
     }
 

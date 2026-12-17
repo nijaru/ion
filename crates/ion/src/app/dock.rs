@@ -137,14 +137,27 @@ impl TuiApp {
             let cap = y - u16::from(framed) - u16::from(filter);
             let detail_lines = detail_lines(menu, w.saturating_sub(2).max(1));
             let extra = detail_lines.saturating_sub(1);
-            let limit = if menu.kind == MenuKind::Settings {
-                menu.all_rows.len().max(1)
-            } else {
-                Picker::<Choice>::MAX_VISIBLE
-            };
+            let limit = Picker::<Choice>::MAX_VISIBLE;
             let n = (menu.picker.len() + extra).clamp(1, limit) as u16;
-            let list = take(&mut y, n.min(cap.saturating_sub(reserve).max(1)));
+            let available = cap.saturating_sub(reserve).max(1);
+            // The list scrolls independently of its filter and help. Keep three
+            // choices on short screens before spending rows on separators.
+            let gaps = if menu.kind == MenuKind::Settings {
+                available.saturating_sub(3).min(3)
+            } else {
+                0
+            };
+            if gaps >= 1 {
+                y -= 1;
+            }
+            let list = take(&mut y, n.min(available - gaps));
+            if gaps >= 2 {
+                y -= 1;
+            }
             let filter = filter.then(|| take(&mut y, 1).start);
+            if gaps >= 3 {
+                y -= 1;
+            }
             let top = framed.then(|| take(&mut y, 1).start);
             (
                 top,

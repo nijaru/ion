@@ -66,6 +66,25 @@ impl TuiApp {
 
     pub(super) fn activity_row(&self, w: u16) -> Option<Row> {
         let live = self.transcript.live();
+        if let Some(retry) = live.retry
+            && self.active.is_some()
+            && !self.passive
+            && !self.stopping()
+            && !self.compacting
+        {
+            let reason = if retry.refused {
+                "Connection refused · "
+            } else {
+                ""
+            };
+            return Some(
+                Row::plain(
+                    format!("{reason}Retrying {}/{}", retry.number, retry.limit),
+                    DIM,
+                )
+                .clipped(w),
+            );
+        }
         let thinking = live.active_tools.is_empty()
             && !self.thinking
             && !live.reasoning.is_empty()

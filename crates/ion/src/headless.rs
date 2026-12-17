@@ -268,6 +268,7 @@ async fn notices(
                 out.event(Event::Live {
                     text: &tail.text,
                     reasoning: &tail.reasoning,
+                    retry: tail.retry,
                     active_tools: tail.active_tools.iter().map(|t| t.label.as_str()).collect(),
                 })
                 .await?;
@@ -312,6 +313,8 @@ enum Event<'a> {
     Live {
         text: &'a str,
         reasoning: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        retry: Option<ion_session::transcript::RetryProgress>,
         active_tools: Vec<&'a str>,
     },
     TurnSettled {

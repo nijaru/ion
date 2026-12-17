@@ -50,11 +50,11 @@ pub(super) struct Updates {
 
 impl Updates {
     pub fn new(rx: watch::Receiver<LiveTail>, port: Port, turn: TurnId) -> Self {
-        // The label is already visible. Sample output on the first tick too,
-        // so fast commands don't flash a preview just before their result.
+        // Show the label immediately, but let short commands settle without
+        // expanding the transcript. Once visible, refresh at the normal rate.
         Self {
             rx,
-            next: Instant::now() + INTERVAL,
+            next: Instant::now() + Duration::from_millis(350),
             port,
             turn,
         }

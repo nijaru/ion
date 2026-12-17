@@ -162,9 +162,18 @@ pub struct Item {
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct LiveTail {
+    /// Transient only: never project a retry as assistant text or a tool call.
+    pub retry: Option<RetryProgress>,
     pub text: String,
     pub reasoning: String,
     pub active_tools: Vec<ActiveTool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RetryProgress {
+    pub number: u8,
+    pub limit: u8,
+    pub refused: bool,
 }
 
 impl LiveTail {

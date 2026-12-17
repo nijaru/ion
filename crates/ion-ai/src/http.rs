@@ -225,6 +225,18 @@ fn invalid(msg: &str) -> WireError {
 }
 
 fn transport(err: reqwest::Error) -> WireError {
+    if err.is_connect() {
+        use std::error::Error;
+        let mut cause = err.source();
+        while let Some(e) = cause {
+            if e.downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.kind() == std::io::ErrorKind::ConnectionRefused)
+            {
+                return WireError::ConnectionRefused;
+            }
+            cause = e.source();
+        }
+    }
     WireError::Transport(format_transport_error(err))
 }
 

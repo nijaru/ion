@@ -214,6 +214,7 @@ fn transcript_clears_live_tail_at_committed_boundaries() {
     let attempt = model(&run(&mut j, submit("start")));
     let step = run(&mut j, batch(attempt, 1));
     let live = LiveTail {
+        retry: None,
         text: "preview".into(),
         reasoning: "draft".into(),
         active_tools: vec![ion_session::ActiveTool::new("tool")],

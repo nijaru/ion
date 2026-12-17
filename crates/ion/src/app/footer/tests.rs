@@ -178,6 +178,27 @@ fn narrow_footer_drops_only_the_provider_before_clipping_the_model() {
 }
 
 #[test]
+fn visible_reasoning_never_implies_an_effort_setting() {
+    let mut f = footer();
+    let render = |f: &Snapshot| {
+        f.lines(
+            100,
+            24,
+            &SessionUsage::default(),
+            StatusOptions::default(),
+            true,
+            0,
+        )[0]
+        .text()
+    };
+    assert!(render(&f).ends_with("qwen · thinking: high"));
+    f.settings.as_mut().unwrap().effort = None;
+    assert!(render(&f).ends_with("qwen · thinking: default"));
+    f.settings.as_mut().unwrap().effort = Some(Effort::Off);
+    assert!(render(&f).ends_with("qwen · thinking: off"));
+}
+
+#[test]
 fn phone_footer_wraps_badges_and_keeps_effort_on_long_models() {
     let mut f = footer();
     f.dir = "猫の作業場所 (feature/very-long-branch-name)".into();
@@ -190,14 +211,7 @@ fn phone_footer_wraps_badges_and_keeps_effort_on_long_models() {
         let rows = f.lines(w, 48, &usage, StatusOptions::default(), true, 2);
         assert!(rows.len() <= 5);
         let lines: Vec<_> = rows.iter().map(Row::text).collect();
-        for field in [
-            "read-only",
-            "ephemeral",
-            "thinking",
-            "2 queued",
-            "0/262k",
-            " · high",
-        ] {
+        for field in ["read-only", "ephemeral", "2 queued", "0/262k", " · high"] {
             assert!(
                 lines.iter().any(|l| l.contains(field)),
                 "{w}: {field}: {lines:?}"
@@ -220,7 +234,7 @@ fn footer_uses_display_width_and_keeps_the_model_visible() {
     let [ws, model] = &f.lines(23, 8, &u, opts, true, 0)[..] else {
         unreachable!()
     };
-    assert_eq!(ws.text(), "project (main) · think…");
+    assert_eq!(ws.text(), "project (main)");
     assert!(model.text().ends_with("desktop/qwen · high"));
 
     f.dir = "猫猫".into();

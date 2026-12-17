@@ -903,7 +903,7 @@ fn ctrl_t_reveals_and_hides_literally_rendered_reasoning() {
                 app.session
                     .lines(80, 24, &app.usage, app.status_options, app.thinking, 0)[0]
                     .text(),
-                "thinking"
+                ""
             );
         } else {
             assert!(app.live_rows.slices()[1].is_empty());

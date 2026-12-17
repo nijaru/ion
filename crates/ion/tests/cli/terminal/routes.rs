@@ -901,6 +901,30 @@ async fn missing_child_provider_never_delegates_to_a_matching_proxy_id() {
 }
 
 #[tokio::test]
+async fn refused_connection_shows_bounded_retries_and_recovers() {
+    let Some(sock) = listen().await else { return };
+    let addr = sock.local_addr().unwrap();
+    drop(sock);
+    let cli = Cli::new();
+    save(&cli, vec![route("offline", addr)]);
+    let mut tty = Pty::open(&mut cli.cmd(["--read-only", "--no-session"]));
+    tty.ready().await;
+    tty.send("try once connected\r").await;
+    tty.until_visible("Connection refused · Retrying 1/3").await;
+    let sock = TcpListener::bind(addr).await.unwrap();
+    let (mut conn, req) = request(&sock).await;
+    assert_eq!(
+        req["messages"].as_array().unwrap().last().unwrap()["content"],
+        "try once connected"
+    );
+    say(&mut conn, "connected now").await;
+    tty.until_idle("connected now").await;
+    assert!(!tty.parser.screen().contents().contains("Retrying"));
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn web_settings_advertise_only_the_selected_network_tools() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();
