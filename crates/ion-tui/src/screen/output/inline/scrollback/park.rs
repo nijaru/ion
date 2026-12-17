@@ -24,6 +24,63 @@ impl Write for Writer {
 }
 
 #[test]
+fn blocked_stream_frame_does_not_overwrite_reflowed_shell_rows() {
+    for cut in 1.. {
+        let mut term = Terminal::new(80, 24);
+        term.feed(b"012345678901234567890123456789\r\nother-shell-row\r\n");
+        let mut out = ShadowDiff::new(Writer {
+            buf: Vec::new(),
+            allowance: usize::MAX,
+        });
+        out.set_geometry((80, 24));
+        out.set_inline_origin(Some((0, 2)));
+        out.enter_inline(4).unwrap();
+        repaint(&mut out, 4);
+        term.feed(&std::mem::take(&mut out.out.buf));
+
+        let mut frame = crate::Frame::new(80, 24);
+        frame.put_str(0, 20, "streamé", Default::default());
+        out.out.allowance = cut;
+        if out.paint(frame).unwrap() == WriteStatus::Drained {
+            break;
+        }
+        // Feed complete commands before resizing; the terminal retains any
+        // unfinished escape or scalar until the writer resumes.
+        let bytes = &mut out.out.buf;
+        let mut boundary = std::str::from_utf8(bytes).map_or_else(|e| e.valid_up_to(), str::len);
+        if let Some(esc) = bytes.iter().rposition(|&b| b == 0x1b)
+            && !bytes[esc + 1..].iter().any(u8::is_ascii_alphabetic)
+        {
+            boundary = esc;
+        }
+        term.feed(&bytes.drain(..boundary).collect::<Vec<_>>());
+        term.resize(24, 24);
+        out.set_geometry((24, 24));
+        out.out.allowance = 1;
+        assert_eq!(out.drain().unwrap(), WriteStatus::Accepted);
+        out.out.allowance = usize::MAX;
+        assert_eq!(out.drain().unwrap(), WriteStatus::Drained);
+        term.feed(&std::mem::take(&mut out.out.buf));
+        assert_eq!(term.lines().nth(2).unwrap(), "other-shell-row");
+        out.clear_resized_dock(|| Some(term.cursor())).unwrap();
+        let mut fresh = crate::Frame::new(24, 24);
+        fresh.put_str(0, 20, "new stream", Default::default());
+        fresh.put_str(0, 22, "draft", Default::default());
+        fresh.set_cursor(Some((5, 22)));
+        assert_eq!(out.paint(fresh).unwrap(), WriteStatus::Drained);
+        term.feed(&out.into_inner().buf);
+        assert_eq!(term.lines().nth(2).unwrap(), "other-shell-row", "cut {cut}");
+        let (x, y) = term.cursor();
+        assert_eq!(x, 5);
+        assert_eq!(super::line(&term.view.rows[y as usize]), "draft");
+        assert_eq!(super::line(&term.view.rows[y as usize - 2]), "new stream");
+        if cut <= BEGIN.len() {
+            assert!(!term.lines().any(|line| line == "dock"));
+        }
+    }
+}
+
+#[test]
 fn resize_during_any_unfinished_park_leaves_shell_rows_intact() {
     let shell = "shell-a".repeat(11);
     let expected: Vec<_> = shell

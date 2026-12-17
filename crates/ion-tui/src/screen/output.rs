@@ -126,6 +126,27 @@ struct Pending {
 type Probe<W> = fn(&W) -> Option<(u16, u16)>;
 
 impl Pending {
+    fn abandon_frame(&mut self, previous: Option<&Dock>) {
+        // Absolute positions can now point into reflowed shell history. Finish
+        // only a split UTF-8 scalar, cancel any open CSI and restore paint modes.
+        // Taking the frame makes this idempotent if cleanup itself blocks.
+        self.frame = None;
+        let mut end = self.off;
+        while self.buf.get(end).is_some_and(|b| b & 0xc0 == 0x80) {
+            end += 1;
+        }
+        self.buf.truncate(end);
+        if let Some(previous) = previous {
+            let dock = self.dock.insert(previous.clone());
+            if !BEGIN.starts_with(&self.buf) {
+                // A partial paint may have moved the cursor anywhere in the dock.
+                dock.position_lost = true;
+            }
+        }
+        self.buf.extend_from_slice(b"\x18\x1b[0m\x1b[?7h");
+        self.buf.extend_from_slice(END);
+    }
+
     fn check_geometry<W>(&mut self, out: &W, probe: Option<Probe<W>>) {
         if !self.clipboard
             && let Some(size) = probe
@@ -267,6 +288,12 @@ impl<W: Write> ShadowDiff<W> {
             }
             self.pending = None;
             return Ok(WriteStatus::Drained);
+        }
+        if p.min_height.is_some() && p.frame.is_some() && p.off < p.buf.len() {
+            p.abandon_frame(match self.surface {
+                Surface::Inline(_) => self.dock.as_ref(),
+                _ => None,
+            });
         }
         let advance = match p.row {
             Some(RowWrite::Scroll { lf }) => Some((lf, 1)),

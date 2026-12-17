@@ -101,6 +101,7 @@ impl Terminal {
         let mut s = std::str::from_utf8(s).unwrap().chars();
         'input: while let Some(c) = s.next() {
             match c {
+                '\x18' => continue,
                 '\r' => self.view.x = 0,
                 '\n' => self.index(),
                 '\x1b' => match s.next() {
