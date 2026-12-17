@@ -704,6 +704,53 @@ fn grouped_results_leave_room_for_the_next_tool_preview() {
 }
 
 #[test]
+fn a_tall_draft_and_steer_do_not_displace_the_running_command() {
+    let mut app = TuiApp::new(48, 17);
+    let turn = TurnId(1);
+    app.activate(turn);
+    app.queue_prompt(
+        "also check the failing test and report the exact reason".into(),
+        false,
+    );
+    app.composer.insert("draft\n2\n3\n4\n5\n6\nend");
+    app.live(
+        turn,
+        ion_session::Seq(0),
+        ion_session::LiveTail {
+            active_tools: vec![ion_session::ActiveTool::new("bash: cargo test")],
+            ..Default::default()
+        },
+    );
+    for h in [17, 12, 10, 9, 8, 7, 17] {
+        app.resize(48, h);
+        app.update_live(Paint::Stream);
+        let layout = app.dock_layout();
+        let frame = app.frame(&layout);
+        let screen = (0..h)
+            .map(|y| row(&frame, y))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(screen.contains("Bash cargo test"), "{screen}");
+        assert!(
+            row(&frame, frame.cursor().unwrap().1).contains("end"),
+            "{screen}"
+        );
+    }
+}
+
+#[test]
+fn settled_draft_scrolls_before_consuming_the_gap_above_the_composer() {
+    let mut app = TuiApp::new(48, 8);
+    app.composer.insert("draft\n2\n3\n4\n5\n6\nend");
+    let layout = app.dock_layout();
+    let frame = app.frame(&layout);
+    let top = layout.dock.unwrap().top.unwrap();
+    assert!(top >= 2);
+    assert!(row(&frame, top - 1).trim().is_empty());
+    assert!(row(&frame, frame.cursor().unwrap().1).contains("end"));
+}
+
+#[test]
 fn multiline_draft_releases_rows_after_rewrap_deletion_and_submission() {
     for mode in [Mode::Inline, Mode::Fullscreen] {
         let mut app = TuiApp::new(40, 20);

@@ -95,6 +95,11 @@ impl TuiApp {
         let framed = h >= 4;
         // Keep a publication row whenever the mandatory chrome and input leave room.
         let reserve = u16::from(inline);
+        // Don't spend the last active row on extra draft lines, suggestions,
+        // queue previews or spacing. Inline output also needs a scrollback row.
+        let active = u16::from(self.menu.is_none() && self.live_rows.tool_height() != 0);
+        let keep = reserve + active;
+        let gap = u16::from(framed && active != 0);
         let mut y = h;
         let footer_rows = match &self.menu {
             _ if h <= 1 => Vec::new(),
@@ -156,11 +161,18 @@ impl TuiApp {
             )
         } else {
             let rule = u16::from(framed);
-            let max = (h.saturating_mul(3) / 10).max(5).min(y - 2 * rule).max(1);
+            let body = y - 2 * rule;
+            // Keep two lines of editing context on tiny idle terminals before
+            // reserving a decorative gap. A running tool takes priority.
+            let draft = body.saturating_sub(keep);
+            let max = (h.saturating_mul(3) / 10)
+                .max(5)
+                .min(if draft > 2 { draft - rule } else { draft })
+                .max(1);
             let n = self.composer.visible_rows(usize::from(max)) as u16;
             let room = y - n - 2 * rule;
             let cap = if w > 2 {
-                room.saturating_sub(reserve)
+                room.saturating_sub(keep + gap)
             } else {
                 0
             };
@@ -168,14 +180,14 @@ impl TuiApp {
             let bottom = framed.then(|| take(&mut y, 1).start);
             let input = take(&mut y, n);
             let top = framed.then(|| take(&mut y, 1).start);
-            let available = y.saturating_sub(reserve);
+            let available = y.saturating_sub(keep + gap);
             let status = self.status_rows(available.min(6), framed);
             // Queue previews belong to the transcript, not the input frame.
             // Never displace a preview or the inline publication row for a gap.
             if framed
                 && self.queued() > 0
                 && !status.is_empty()
-                && status.len() < usize::from(available)
+                && status.len() < usize::from(y.saturating_sub(keep))
             {
                 y -= 1;
             }
@@ -193,7 +205,7 @@ impl TuiApp {
             )
         };
         // Keep one breathing row between transcript / live output and the framed dock.
-        if framed && y > reserve {
+        if framed && y > keep {
             y -= 1;
         }
         let (live, inline_group) = if inline {
