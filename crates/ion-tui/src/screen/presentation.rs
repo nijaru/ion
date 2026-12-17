@@ -9,6 +9,7 @@ use std::{
 pub struct Presentation<T> {
     pending: Option<(u64, T)>,
     visible: Option<T>,
+    confirmation: Option<u64>,
 }
 
 impl<T> Default for Presentation<T> {
@@ -16,6 +17,7 @@ impl<T> Default for Presentation<T> {
         Self {
             pending: None,
             visible: None,
+            confirmation: None,
         }
     }
 }
@@ -33,6 +35,14 @@ impl<T> Presentation<T> {
         if let Some((_, value)) = self.pending.take_if(|(id, _)| Some(*id) == focus) {
             self.visible = Some(value);
         }
+    }
+
+    /// Stable across repaints, revoked when the selection is invalidated.
+    pub fn confirmation_id(&mut self) -> u64 {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        *self
+            .confirmation
+            .get_or_insert_with(|| NEXT.fetch_add(1, Ordering::Relaxed))
     }
 
     pub fn visible(&self) -> Option<&T> {

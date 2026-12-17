@@ -287,6 +287,10 @@ impl Complete {
         self.choice.acknowledge(out);
     }
 
+    pub(super) fn confirmation_id(&mut self) -> u64 {
+        self.choice.confirmation_id()
+    }
+
     pub(super) fn invalidate_paint(&mut self) {
         self.choice.invalidate();
     }

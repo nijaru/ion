@@ -134,6 +134,7 @@ pub struct TuiApp {
     drag: Option<history::selection::Drag>,
     copy_notice: Option<&'static str>,
     scheduler: FrameScheduler,
+    queued_confirmation: Option<(crate::Key, u64)>,
     size: (u16, u16),
     terminal_size: (u16, u16),
     min_height: Option<u16>,
@@ -210,6 +211,7 @@ impl TuiApp {
             drag: None,
             copy_notice: None,
             scheduler: FrameScheduler::default(),
+            queued_confirmation: None,
             size: geometry(w, h),
             terminal_size: terminal_size(w, h),
             min_height: None,
@@ -466,7 +468,7 @@ impl TuiApp {
         now: Instant,
         out: &mut ShadowDiff<W>,
     ) -> Result<Option<Paint>, TuiError> {
-        self.input(input)?;
+        self.pump_input(input, out)?;
         self.render(now, out)
     }
 

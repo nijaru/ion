@@ -248,6 +248,10 @@ impl<W: Write> ShadowDiff<W> {
         self.probe = Some(probe);
     }
 
+    pub fn has_pending_output(&self) -> bool {
+        self.pending.is_some()
+    }
+
     pub fn writing_frame(&self) -> bool {
         self.pending.as_ref().is_some_and(|p| p.frame.is_some())
     }

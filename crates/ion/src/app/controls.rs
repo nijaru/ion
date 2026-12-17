@@ -167,6 +167,42 @@ impl TuiApp {
             && self.complete.selected_file().is_some()
     }
 
+    fn confirmation_id(&mut self) -> Option<u64> {
+        match self.surface() {
+            Surface::Picker => Some(self.menu.as_mut()?.picker.confirmation_id()),
+            Surface::Draft => Some(self.complete.confirmation_id()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn pump_input<W: std::io::Write>(
+        &mut self,
+        input: &mut VecDeque<TermEvent>,
+        out: &crate::ShadowDiff<W>,
+    ) -> Result<bool, TuiError> {
+        if let Some((key, id)) = self.queued_confirmation.take()
+            && input.front() == Some(&TermEvent::Key(key))
+        {
+            if self.confirmation_id() != Some(id) {
+                // A refresh can remove the popup entirely. Never reinterpret
+                // its Enter as permission to submit the underlying draft.
+                input.pop_front();
+            } else if out.has_pending_output() {
+                // The screen switch itself can block before a frame is staged.
+                self.queued_confirmation = Some((key, id));
+                return Ok(true);
+            }
+        }
+        self.input(input)?;
+        if self.confirming(input)
+            && let Some(TermEvent::Key(key)) = input.front()
+            && let Some(id) = self.confirmation_id()
+        {
+            self.queued_confirmation = Some((*key, id));
+        }
+        Ok(self.queued_confirmation.is_some())
+    }
+
     pub(super) fn input(&mut self, input: &mut VecDeque<TermEvent>) -> Result<(), TuiError> {
         for _ in 0..FrameScheduler::INPUT_BATCH {
             let Some(event) = input.pop_front() else {

@@ -209,6 +209,10 @@ impl<Id: Eq + Clone> Picker<Id> {
         self.choice.acknowledge(out);
     }
 
+    pub fn confirmation_id(&mut self) -> u64 {
+        self.choice.confirmation_id()
+    }
+
     pub fn invalidate_paint(&mut self) {
         self.choice.invalidate();
     }

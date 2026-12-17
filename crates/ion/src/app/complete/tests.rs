@@ -496,22 +496,105 @@ fn new_file_token_refreshes_the_snapshot_without_moving_selection() {
     assert_eq!(app.composer.text(), "file.txt ");
 }
 
-#[test]
-fn refresh_does_not_confirm_an_unseen_replacement() {
-    struct Output<'a>(&'a Cell<bool>);
-    impl io::Write for Output<'_> {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            if self.0.get() {
-                return Err(io::ErrorKind::WouldBlock.into());
-            }
-            Ok(buf.len())
+struct Output<'a>(&'a Cell<bool>);
+impl io::Write for Output<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.0.get() {
+            return Err(io::ErrorKind::WouldBlock.into());
         }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
+        Ok(buf.len())
     }
 
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn bundled_recall_waits_through_blocked_screen_switch_and_paint() {
+    let mut app = TuiApp::new(80, 24);
+    let blocked = Cell::new(false);
+    let mut out = ShadowDiff::new(Output(&blocked));
+    let now = Instant::now();
+    app.composer.remember("remembered".into()).unwrap();
+    app.composer.insert("parked");
+    app.pump(&mut Default::default(), now, &mut out).unwrap();
+    let mut events = Decoder::default().feed(b"\x12\r").into();
+    blocked.set(true);
+    for _ in 0..3 {
+        app.pump(&mut events, now, &mut out).unwrap();
+        assert_eq!(app.composer.text(), "parked");
+        assert_eq!(events.len(), 1);
+    }
+    blocked.set(false);
+    for _ in 0..3 {
+        app.pump(&mut events, now, &mut out).unwrap();
+    }
+    assert!(events.is_empty());
+    assert_eq!(app.composer.text(), "remembered");
+    assert_eq!(app.next_action(), None);
+}
+
+#[test]
+fn blocked_file_navigation_waits_for_paint_but_not_for_a_replacement() {
+    for replace in [false, true] {
+        let mut app = file_app();
+        let blocked = Cell::new(false);
+        let mut out = ShadowDiff::new(Output(&blocked));
+        feed(&mut app, b"@file");
+        let (id, ..) = app.file_scan().unwrap();
+        app.files_loaded(id, vec!["file-a".into(), "file-b".into()]);
+        feed(&mut app, b" \x1b[D");
+        let (id, ..) = app.file_scan().unwrap();
+        paint(&mut app, &mut out);
+        let mut events = Decoder::default().feed(b"\x1b[B\t").into();
+        let now = Instant::now();
+        blocked.set(true);
+        app.pump(&mut events, now, &mut out).unwrap();
+        assert_eq!(app.complete.selected_file(), Some("file-b"));
+        if replace {
+            app.files_loaded(id, vec!["file-other".into()]);
+        }
+        app.pump(&mut events, now, &mut out).unwrap();
+        assert_eq!(events.is_empty(), replace);
+        assert_eq!(app.composer.text(), "@file ");
+        blocked.set(false);
+        for _ in 0..3 {
+            app.pump(&mut events, now, &mut out).unwrap();
+        }
+        assert_eq!(
+            app.composer.text(),
+            if replace { "@file " } else { "file-b " }
+        );
+        assert!(events.is_empty());
+        assert_eq!(app.next_action(), None);
+    }
+}
+
+#[test]
+fn queued_file_enter_cannot_submit_the_draft_when_results_disappear() {
+    let mut app = file_app();
+    let blocked = Cell::new(false);
+    let mut out = ShadowDiff::new(Output(&blocked));
+    feed(&mut app, b"@file");
+    let (id, ..) = app.file_scan().unwrap();
+    app.files_loaded(id, vec!["file-a".into(), "file-b".into()]);
+    feed(&mut app, b" \x1b[D");
+    let (id, ..) = app.file_scan().unwrap();
+    paint(&mut app, &mut out);
+    let mut events = Decoder::default().feed(b"\x1b[B\r").into();
+    let now = Instant::now();
+    blocked.set(true);
+    app.pump(&mut events, now, &mut out).unwrap();
+    app.files_loaded(id, Vec::new());
+    app.pump(&mut events, now, &mut out).unwrap();
+    assert_eq!(app.next_action(), None);
+    assert!(events.is_empty());
+    assert_eq!(app.composer.text(), "@file ");
+}
+
+#[test]
+fn refresh_does_not_confirm_an_unseen_replacement() {
     let mut app = file_app();
     let blocked = Cell::new(false);
     let mut out = ShadowDiff::new(Output(&blocked));
