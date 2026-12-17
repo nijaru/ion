@@ -128,6 +128,7 @@ fn indexed_head_matches_full_fold_across_turns() {
             pinned: Vec::new(),
             recent: vec![],
             files: Default::default(),
+            local_fallback: false,
             proof: None,
         };
         let aborted = Entry::ModelAborted {

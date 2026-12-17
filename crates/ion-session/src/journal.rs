@@ -205,6 +205,9 @@ pub enum Entry {
         files: CheckpointFiles,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         proof: Option<Box<ion_ai::CheckpointProof>>,
+        /// A local excerpt replaced the requested summary. Never infer this from prose.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        local_fallback: bool,
     },
     TurnResumed {
         turn: TurnId,

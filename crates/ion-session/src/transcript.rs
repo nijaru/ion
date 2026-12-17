@@ -33,6 +33,7 @@ pub enum ItemKind {
         children: Vec<ChildTool>,
     },
     Compaction {
+        local_fallback: bool,
         covered_through: Seq,
         summary: String,
         pinned: Vec<String>,
@@ -359,10 +360,12 @@ impl Transcript {
                 })
             }
             Entry::Compaction {
+                local_fallback,
                 covered_through,
                 pinned,
                 ..
             } => Some(ItemKind::Compaction {
+                local_fallback: *local_fallback,
                 covered_through: *covered_through,
                 summary: rec.entry.checkpoint_text().unwrap_or_default(),
                 pinned: pinned.clone(),

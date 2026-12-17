@@ -461,6 +461,7 @@ async fn recovering_a_continuation_does_not_reenable_recursive_compaction() {
             pinned: vec![],
             recent: vec![],
             files: Default::default(),
+            local_fallback: false,
             proof: None,
         }],
     })

@@ -121,6 +121,7 @@ pub fn plan_compaction(
             summary: String::new(),
             recent: Vec::new(),
             files: CheckpointFiles::default(),
+            local_fallback: true,
             proof: None,
             pinned: pins(&records[..split], prev),
         },

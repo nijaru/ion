@@ -55,6 +55,7 @@ async fn compaction_auth_is_guarded_disabled_reloaded_and_fresh_in_new_sessions(
     tty.send("/compact\r").await;
     let (_conn, hdr, _) = crate::auth::request(&summary, "/v1/chat/completions").await;
     assert_eq!(hdr["authorization"], "Bearer old-key");
+    tty.until_visible("Esc cancels").await;
     tty.send("/logout summary-local\r").await;
     tty.until("Wait for the current turn to finish before signing out")
         .await;
@@ -96,6 +97,57 @@ async fn compaction_auth_is_guarded_disabled_reloaded_and_fresh_in_new_sessions(
         say(&mut conn, "compact result").await;
         tty.until_visible("Context compacted").await;
     }
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
+async fn overflow_fallback_is_visible_after_reopen_and_preserves_the_retry() {
+    use tokio::io::AsyncWriteExt;
+    let Some(chat) = listen().await else { return };
+    let cli = Cli::new();
+    save(&cli, vec![route("chat", chat.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd(["--read-only"]));
+    tty.ready().await;
+    tty.send("remember the interface\r").await;
+    let (mut conn, _) = request(&chat).await;
+    say(
+        &mut conn,
+        &format!("{}seed finished", "detail ".repeat(500)),
+    )
+    .await;
+    tty.until_idle("seed finished").await;
+    tty.send("continue the task\r").await;
+    let (mut conn, _) = request(&chat).await;
+    let body = r#"{"error":{"code":"context_length_exceeded","message":"too long"}}"#;
+    conn.write_all(format!("HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+    drop(conn);
+    tty.until_visible("Esc stops turn").await;
+    let (mut summary, req) = request(&chat).await;
+    assert!(req.to_string().contains("Summarize the settled transcript"));
+    assert!(!req.to_string().contains("continue the task"));
+    tty.send("keep existing names\r").await;
+    tty.until_visible("Steer: keep existing names").await;
+    say(&mut summary, "").await;
+    let (mut retry, req) = request(&chat).await;
+    let messages = req["messages"].to_string();
+    assert_eq!(messages.matches("continue the task").count(), 1);
+    assert!(messages.contains("remember the interface"));
+    assert!(!messages.contains("seed finished"));
+    assert!(!messages.contains("keep existing names"));
+    tty.until_visible("Compaction · local fallback").await;
+    say(&mut retry, "recovered answer").await;
+    let (mut next, req) = request(&chat).await;
+    let messages = req["messages"].as_array().unwrap();
+    assert_eq!(messages.last().unwrap()["content"], "keep existing names");
+    assert_eq!(req.to_string().matches("keep existing names").count(), 1);
+    say(&mut next, "names preserved").await;
+    tty.until_idle("names preserved").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+    let mut tty = Pty::open(&mut cli.cmd(["--continue"]));
+    tty.reply_cursor().await;
+    tty.until_visible("Compaction · local fallback").await;
     tty.send("/quit\r").await;
     tty.done().await;
 }

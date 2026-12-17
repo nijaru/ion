@@ -247,9 +247,15 @@ impl Context<'_> {
                                 // A window has no readable summary. Derive a portable
                                 // checkpoint from the same settled cut without a second call.
                                 let mut entry = local()?;
-                                let Entry::Compaction { proof, .. } = &mut entry else {
+                                let Entry::Compaction {
+                                    proof,
+                                    local_fallback,
+                                    ..
+                                } = &mut entry
+                                else {
                                     return None;
                                 };
+                                *local_fallback = false;
                                 *proof = Some(Box::new(ion_ai::CheckpointProof::Window(window)));
                                 entry
                             }

@@ -278,11 +278,17 @@ impl Layout {
             ItemKind::Assistant(msg) => message(&mut out, msg, w, thinking, false),
             ItemKind::Tool { .. } => out = tool::render(&item.kind, w, detail, preview),
             ItemKind::Compaction {
+                local_fallback,
                 summary,
                 pinned,
                 covered_through,
             } => {
-                let mut title = format!("Compaction · summarized through #{}", covered_through.0);
+                let label = if *local_fallback {
+                    "local fallback"
+                } else {
+                    "summarized"
+                };
+                let mut title = format!("Compaction · {label} through #{}", covered_through.0);
                 if detail != Detail::Expanded {
                     title.push_str(" (Ctrl+O for summary)");
                 }
@@ -356,6 +362,7 @@ mod tests {
                 sub: 0,
             },
             kind: ItemKind::Compaction {
+                local_fallback: false,
                 covered_through: Seq(7),
                 summary: "**Summary** of changes".into(),
                 pinned: vec!["keep".into()],

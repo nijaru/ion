@@ -246,6 +246,7 @@ pub(super) async fn summarize(
         return Ok(Summary::Text(Entry::Compaction {
             covered_through: plan.covered_through,
             summary: signed.content,
+            local_fallback: false,
             proof: Some(Box::new(ion_ai::CheckpointProof::Signed(signed.proof))),
             pinned: plan.pinned,
             recent: plan.recent,
@@ -320,6 +321,7 @@ pub(super) async fn summarize(
         pinned: plan.pinned,
         recent: plan.recent,
         files: plan.files,
+        local_fallback: false,
         proof: None,
     }))
 }

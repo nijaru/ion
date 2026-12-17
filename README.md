@@ -335,6 +335,11 @@ Checkpoints retain recent shell, edit and write outcomes separately from the gen
 
 Automatic compaction is on by default. Use `--tools +compact` to let the model request compaction too. The model calls `compact` directly, not through `codemode`. SDK callers must add `CompactTool` to their tool catalog.
 
+During `/compact`, Esc cancels compaction and restores queued input for review.
+During automatic compaction, Esc stops the turn. If Ion uses local excerpts
+instead of a model summary, History marks the checkpoint as **local fallback**.
+Press Ctrl+O to inspect it, even after reopening the session.
+
 Ion uses native compaction on these direct API routes:
 
 - **OpenAI Responses:** `gpt-6.3-astra`, `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-5.5` and `gpt-5.4`.

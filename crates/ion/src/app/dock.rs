@@ -423,7 +423,15 @@ impl TuiApp {
         } else if self.stopping() {
             rows.push(Row::plain("Stopping", DIM));
         } else if self.compacting {
-            rows.push(Row::plain("Compacting context", DIM));
+            use super::turns::ManualCompact;
+            let label = match self.manual_compact {
+                ManualCompact::Cancelling => None, // Already shown in the status line.
+                ManualCompact::Idle => Some("Compacting context · Esc stops turn"),
+                _ => Some("Compacting context · Esc cancels"),
+            };
+            if let Some(label) = label {
+                rows.push(Row::plain(label, DIM).clipped(w));
+            }
         } else if !framed && let Some(row) = self.activity_row(w) {
             rows.push(row);
         }

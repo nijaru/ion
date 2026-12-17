@@ -115,6 +115,7 @@ fn compaction_only_advances_across_settled_turns() {
                 pinned: vec![],
                 recent: vec![],
                 files: Default::default(),
+                local_fallback: false,
                 proof: None,
             }],
         })
@@ -190,6 +191,7 @@ fn compaction_keeps_tool_prefix_before_surviving_provider_signature() {
             pinned: vec![],
             recent: vec![],
             files: Default::default(),
+            local_fallback: false,
             proof: None,
         }],
     })
