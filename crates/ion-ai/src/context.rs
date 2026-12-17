@@ -123,6 +123,7 @@ impl ModelContext {
             messages: Vec::new(),
             store_responses: false,
             continuation: None,
+            signed_summary: None,
             session_id: Some(session_id),
             cache_retention: Default::default(),
         };

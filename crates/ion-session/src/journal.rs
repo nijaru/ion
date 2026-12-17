@@ -203,6 +203,8 @@ pub enum Entry {
         recent: Vec<ExecutionNote>,
         #[serde(default, skip_serializing_if = "CheckpointFiles::is_empty")]
         files: CheckpointFiles,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        proof: Option<Box<ion_ai::SummarySignature>>,
     },
     TurnResumed {
         turn: TurnId,
@@ -319,6 +321,9 @@ pub struct Record {
 impl Record {
     /// External streams keep the cursor, not private instructions and declarations.
     pub fn redact(&mut self) {
+        if let Entry::Compaction { proof, .. } = &mut self.entry {
+            *proof = None;
+        }
         if let Entry::ModelContext { change, .. } = &mut self.entry {
             *change = None;
         }

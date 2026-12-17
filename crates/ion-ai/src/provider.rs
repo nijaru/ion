@@ -11,7 +11,23 @@ pub type EventStream = Pin<Box<dyn Stream<Item = Result<StreamEvent, WireError>>
 pub type StreamFuture<'a> =
     Pin<Box<dyn Future<Output = Result<EventStream, WireError>> + Send + 'a>>;
 
+pub type CompactFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<crate::SignedSummary, WireError>> + Send + 'a>>;
+
 pub trait ModelProvider: Send + Sync {
+    /// Only opt in for routes returning a signed, portable summary.
+    fn supports_signed_compaction(&self, _model: &str) -> bool {
+        false
+    }
+
+    fn compact(&self, _req: Request) -> CompactFuture<'_> {
+        Box::pin(async {
+            Err(WireError::InvalidRequest(
+                "signed compaction unavailable".into(),
+            ))
+        })
+    }
+
     fn stream(&self, req: Request) -> StreamFuture<'_>;
 
     /// Allow remote Responses storage and continuation on a known replay scope.
@@ -51,6 +67,14 @@ pub trait ModelProvider: Send + Sync {
 }
 
 impl<P: ModelProvider + ?Sized> ModelProvider for std::sync::Arc<P> {
+    fn supports_signed_compaction(&self, model: &str) -> bool {
+        (**self).supports_signed_compaction(model)
+    }
+
+    fn compact(&self, req: Request) -> CompactFuture<'_> {
+        (**self).compact(req)
+    }
+
     fn stream(&self, req: Request) -> StreamFuture<'_> {
         (**self).stream(req)
     }
@@ -151,6 +175,14 @@ impl HttpProvider {
 }
 
 impl ModelProvider for HttpProvider {
+    fn supports_signed_compaction(&self, model: &str) -> bool {
+        self.client.supports_signed_compaction(model)
+    }
+
+    fn compact(&self, req: Request) -> CompactFuture<'_> {
+        Box::pin(async move { self.client.compact(&req).await })
+    }
+
     fn store_responses(&self) -> bool {
         self.store_responses
     }

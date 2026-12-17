@@ -118,7 +118,11 @@ impl SessionActor {
         } else {
             return Ok(false);
         };
-        let (plan, keep_recent_turns) = match plan {
+        let context::Prepared {
+            plan,
+            keep_recent_turns,
+            native,
+        } = match plan {
             Ok(Some(plan)) => plan,
             out => {
                 if let Mode::Manual { tx: Some(tx), .. } = mode {
@@ -138,7 +142,7 @@ impl SessionActor {
         let p = self.profile.clone();
         let id = self.id.0.clone();
         self.work = Work::Compact(tokio::spawn(async move {
-            let summary = summarize(&p, plan, id, &cancel).await;
+            let summary = summarize(&p, plan, native, id, &cancel).await;
             Next::Compacted(Box::new(Compacted {
                 mode,
                 summary,
@@ -207,9 +211,29 @@ impl SessionActor {
 pub(super) async fn summarize(
     p: &RuntimeProfile,
     mut plan: CompactionPlan,
+    native: Option<Request>,
     id: String,
     cancel: &CancellationToken,
 ) -> Result<Entry, WireError> {
+    if let Some(mut req) = native {
+        req.messages = std::mem::take(&mut plan.messages_to_summarize);
+        model::check_request(p, &req, cancel).await?;
+        let signed = model::cancelled(cancel, p.provider.compact(req)).await??;
+        if signed.proof.source != p.replay_source()
+            || signed.content.trim().is_empty()
+            || signed.proof.signature.trim().is_empty()
+        {
+            return Err(WireError::Protocol("invalid signed summary".into()));
+        }
+        return Ok(Entry::Compaction {
+            covered_through: plan.covered_through,
+            summary: signed.content,
+            proof: Some(Box::new(signed.proof)),
+            pinned: plan.pinned,
+            recent: plan.recent,
+            files: plan.files,
+        });
+    }
     let (provider, model) = p
         .compaction
         .summarizer
@@ -249,6 +273,7 @@ pub(super) async fn summarize(
         validated_tools: false,
         store_responses: false,
         continuation: None,
+            signed_summary: None,
         session_id: Some(id),
         cache_retention: p.cache_retention,
     };
@@ -277,6 +302,7 @@ pub(super) async fn summarize(
         pinned: plan.pinned,
         recent: plan.recent,
         files: plan.files,
+        proof: None,
     })
 }
 

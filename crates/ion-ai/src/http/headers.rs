@@ -111,6 +111,15 @@ impl HttpClient {
         req: &Request,
         auth: &RequestAuth,
     ) -> Result<(HeaderMap, Secrets), WireError> {
+        self.feature_headers(req, auth, req.signed_summary.is_some())
+    }
+
+    pub(super) fn feature_headers(
+        &self,
+        req: &Request,
+        auth: &RequestAuth,
+        compact: bool,
+    ) -> Result<(HeaderMap, Secrets), WireError> {
         let masked = self.validate_features(req)?;
         let (mut headers, secrets) = self.request_headers(auth)?;
         if self.wire == WireFormat::Anthropic {
@@ -125,6 +134,7 @@ impl HttpClient {
                 }
             }
             for (enabled, beta) in [
+                (compact, "compact-2026-09-04"),
                 (masked, "inline-tools-2026-09-15"),
                 (
                     anthropic::inline_effort(req),

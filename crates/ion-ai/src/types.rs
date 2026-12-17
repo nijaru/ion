@@ -27,6 +27,23 @@ pub enum WireFormat {
     ChatCompletions,
 }
 
+/// Provider proof for a readable checkpoint. The text remains portable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SummarySignature {
+    pub source: ReplaySource,
+    pub signature: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedSummary {
+    pub content: String,
+    pub proof: SummarySignature,
+}
+
+impl SignedSummary {
+    pub const PREFIX: &'static str = "Summary of earlier conversation:\n";
+}
+
 /// The requested route that produced model-private replay material.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplaySource {
@@ -300,6 +317,9 @@ pub struct Request {
     #[serde(skip)]
     pub store_responses: bool,
     pub continuation: Option<Continuation>,
+    /// Native replacement for the summary at the start of the portable history.
+    #[serde(skip)]
+    pub signed_summary: Option<SignedSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
 }

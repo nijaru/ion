@@ -51,6 +51,68 @@ fn responses_tool_items_require_a_qualified_native_route() {
 }
 
 #[test]
+fn signed_summary_request_and_replay_are_scoped_and_preserve_evidence() {
+    let Some(sock) = listener() else { return };
+    let reply = r#"{"content":[{"type":"compaction","content":" Keep this. ","signature":"sig"}],"stop_reason":"compaction"}"#;
+    let (url, join) = server(
+        sock,
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{reply}",
+            reply.len()
+        ),
+    );
+    let client = HttpClient::new(endpoint(url.as_str(), WireFormat::Anthropic)).unwrap();
+    let native = HttpClient::new(endpoint(
+        "https://api.anthropic.com/v1",
+        WireFormat::Anthropic,
+    ))
+    .unwrap();
+    let mut req = request("anthropic");
+    req.model.model.0 = "claude-opus-5-5".into();
+    assert!(native.supports_signed_compaction(&req.model.model.0));
+    assert!(!native.supports_signed_compaction("claude-opus-5-5-proxy"));
+    assert!(!client.supports_signed_compaction(&req.model.model.0));
+    let signed = runtime().block_on(client.summarize(&req)).unwrap();
+    let (headers, body) = join.join().unwrap();
+    assert!(headers.contains("compact-2026-09-04"));
+    assert!(headers.contains("accept: application/json"));
+    let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(body["compaction"]["type"], "summarize");
+    assert_eq!(body["stream"], false);
+    assert_eq!(
+        body["messages"],
+        anthropic::encode_request(&req).unwrap()["messages"]
+    );
+    req.messages[0].parts = vec![crate::ContentPart::Text(
+        "Summary of earlier conversation:\n Keep this. \nrecorded edit".into(),
+    )];
+    req.signed_summary = Some(signed);
+    let (headers, _) = client
+        .transport_headers(&req, &RequestAuth::default())
+        .unwrap();
+    assert!(
+        headers["anthropic-beta"]
+            .to_str()
+            .unwrap()
+            .contains("compact-2026-09-04")
+    );
+    let body = anthropic::encode_request(&req).unwrap();
+    let parts = &body["messages"][0]["content"];
+    assert_eq!(
+        parts[0],
+        serde_json::json!({"type":"compaction","content":" Keep this. ","signature":"sig"})
+    );
+    assert_eq!(parts[1]["text"], "\nrecorded edit");
+    let foreign = req.for_transport(&crate::ReplaySource {
+        model: req.model.clone(),
+        api: Some(WireFormat::Anthropic),
+        scope: native.replay_scope(None),
+    });
+    assert!(foreign.signed_summary.is_none());
+    assert_eq!(foreign.messages, req.messages);
+}
+
+#[test]
 fn anthropic_betas_follow_independent_route_capabilities() {
     let client = |url| HttpClient::new(endpoint(url, WireFormat::Anthropic)).unwrap();
     let native = client("https://api.anthropic.com/v1");

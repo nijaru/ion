@@ -113,6 +113,7 @@ fn context(j: &mut impl Journal, span: ArtifactRef) {
             summary: "prior work".into(),
             pinned: vec!["keep me".into()],
             recent: vec![],
+            proof: None,
             files: Default::default(),
         }],
     })

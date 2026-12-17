@@ -335,6 +335,11 @@ Checkpoints retain recent shell, edit and write outcomes separately from the gen
 
 Automatic compaction is on by default. Use `--tools +compact` to let the model request compaction too. The model calls `compact` directly, not through `codemode`. SDK callers must add `CompactTool` to their tool catalog.
 
+On Anthropic’s direct Messages API, Ion can use signed compaction for
+`claude-opus-5-5`. The signature stays with the original route and model;
+other models resume from the readable summary. Custom summary instructions,
+a separate compaction model, and unsupported routes use portable compaction.
+
 - `--compaction-hints` enables optional context usage reminders; `--no-compaction-hints` suppresses them.
 - `--tools -compact` keeps automatic compaction but removes the tool.
 - `--no-compaction` disables both, suppresses reminders, rejects `--tools +compact`, and skips resolving the unused `compaction.model` in `config.json`.

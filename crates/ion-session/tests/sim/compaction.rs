@@ -104,6 +104,7 @@ fn planner_advances_past_old_summary_and_keeps_pins_recent_turn_and_steering() {
             summary: "Earlier decision".into(),
             pinned: vec![pin.into()],
             recent: vec![],
+            proof: None,
             files: Default::default(),
         }],
     })
@@ -336,6 +337,7 @@ fn compaction_plan_merges_file_lists_and_summarizes_only_the_new_prefix() {
             summary: "## Modified Files\n- invented".into(),
             pinned: vec!["Exact pin".into()],
             recent: vec![],
+            proof: None,
             files: CheckpointFiles {
                 read: vec!["prior".into()],
                 modified: vec!["written".into()],
@@ -502,6 +504,7 @@ fn context_usage_anchors_to_reported_usage_and_reestimates_after_compaction() {
             summary: "summary".into(),
             pinned: vec![],
             recent: vec![],
+            proof: None,
             files: Default::default(),
         }],
     })
@@ -668,6 +671,7 @@ fn a_carried_summary_keeps_whole_lines_only() {
             summary: prior.into(),
             pinned: Vec::new(),
             recent: vec![],
+            proof: None,
             files: Default::default(),
         }],
     })

@@ -19,11 +19,13 @@ pub use error::{HookError, RuntimeError, ToolError};
 pub use hook::{Approval, Hook, HookDecision, HookFuture, HookPipeline, PostToolCall, PreToolCall};
 pub use ion_ai::http::{Endpoint, HttpClient, HttpTimeouts, WireFormat};
 pub use ion_ai::{
-    ContentPart, Continuation, Effort, ImageData, Message, ModelId, ModelRef, OpaqueSig,
-    ProviderId, ReplaySource, Request, Response, Role, StopReason, StreamEvent, ToolSpec, Usage,
-    WireError,
+    CompactFuture, EventStream, HttpProvider, ModelProvider, ScriptedProvider, StreamFuture,
 };
-pub use ion_ai::{EventStream, HttpProvider, ModelProvider, ScriptedProvider, StreamFuture};
+pub use ion_ai::{
+    ContentPart, Continuation, Effort, ImageData, Message, ModelId, ModelRef, OpaqueSig,
+    ProviderId, ReplaySource, Request, Response, Role, SignedSummary, StopReason, StreamEvent,
+    SummarySignature, ToolSpec, Usage, WireError,
+};
 pub use ion_session::{
     ArtifactId, ArtifactRef, Authority, Clock, ContextConfig, Entry, InstantMs, JournalError,
     KeyReceipt, LiveTail, MachineError, OccurrenceId, PromptOrigin, Record, RecoveryProof,

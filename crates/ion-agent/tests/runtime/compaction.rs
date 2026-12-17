@@ -4,6 +4,8 @@ use ion_agent::*;
 
 use super::{input, model, say};
 
+#[path = "compaction/signed.rs"]
+mod signed;
 #[path = "compaction/split.rs"]
 mod split;
 
@@ -459,6 +461,7 @@ async fn recovering_a_continuation_does_not_reenable_recursive_compaction() {
             pinned: vec![],
             recent: vec![],
             files: Default::default(),
+            proof: None,
         }],
     })
     .unwrap();

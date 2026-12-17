@@ -3,7 +3,8 @@ mod compact;
 mod usage;
 
 pub use compact::{
-    CompactionPlan, plan_compaction, prepare_compaction_prefix, select_compaction_cut,
+    CompactionPlan, plan_compaction, prepare_compaction_prefix, prepare_signed_prefix,
+    select_compaction_cut,
 };
 pub use usage::{
     ContextUsage, bytes_for_tokens, estimate_context_tokens, recent_turns, recent_turns_within,
@@ -301,7 +302,7 @@ fn project<'a>(
         covered = *covered_through;
         boundary = *seq;
         out.pinned = pinned;
-        let mut checkpoint = String::from("Summary of earlier conversation:\n");
+        let mut checkpoint = String::from(ion_ai::SignedSummary::PREFIX);
         entry.append_checkpoint(&mut checkpoint);
         out.messages.push(MessageView {
             // Summaries can quote tool output; they are conversation history, not host instructions.

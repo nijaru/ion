@@ -253,7 +253,7 @@ async fn prepare(
     })
 }
 
-async fn cancelled<T>(
+pub(super) async fn cancelled<T>(
     cancel: &CancellationToken,
     fut: impl Future<Output = T>,
 ) -> Result<T, WireError> {

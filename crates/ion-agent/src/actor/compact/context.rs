@@ -17,6 +17,39 @@ pub(in crate::actor) struct Context<'a> {
     pub hint: crate::actor::hints::Hint,
 }
 
+pub(super) struct Prepared {
+    pub plan: CompactionPlan,
+    pub keep_recent_turns: usize,
+    pub native: Option<Request>,
+}
+
+fn supports_signed(cfg: &RuntimeProfile, source: &ReplaySource) -> bool {
+    source.scope.is_some()
+        && source.api.is_some()
+        && cfg
+            .provider
+            .supports_signed_compaction(&source.model.model.0)
+}
+
+fn signed_summary(records: &[Record], source: &ReplaySource) -> Option<ion_ai::SignedSummary> {
+    let rec = records
+        .iter()
+        .rev()
+        .find(|r| matches!(r.entry, Entry::Compaction { .. }))?;
+    let Entry::Compaction {
+        summary,
+        proof: Some(proof),
+        ..
+    } = &rec.entry
+    else {
+        return None;
+    };
+    (proof.source == *source).then(|| ion_ai::SignedSummary {
+        content: summary.clone(),
+        proof: proof.as_ref().clone(),
+    })
+}
+
 pub(in crate::actor) struct Projection {
     pub req: Request,
     pub source: ReplaySource,
@@ -49,6 +82,9 @@ impl Context<'_> {
                     change,
                 } = env;
                 let records = attempt_context(s.context(), a.last_attempt_input_rev);
+                if supports_signed(&cfg, &source) {
+                    req.signed_summary = signed_summary(&records, &source);
+                }
                 let (mut out, mut tokens) = if let Some(attempt) = prune {
                     let Some((entry, out)) =
                         project_pruned(&records, attempt, &source, &cfg.context, envelope)
@@ -99,11 +135,11 @@ impl Context<'_> {
             .await
     }
 
-    pub async fn plan(
+    pub(super) async fn plan(
         &self,
         mode: &Mode,
         instructions: Option<String>,
-    ) -> Result<Option<(CompactionPlan, usize)>, RuntimeError> {
+    ) -> Result<Option<Prepared>, RuntimeError> {
         let cfg = self.profile.clone();
         let mode_overflow = mode.overflow();
         let forced = instructions.is_some() || !matches!(mode, Mode::BeforeModel);
@@ -129,9 +165,46 @@ impl Context<'_> {
                     };
                     keep
                 };
+                let keep_recent_turns = context.keep_recent_turns;
+                if instructions.is_none()
+                    && mode_overflow.is_none()
+                    && cfg.compaction.summarizer.is_none()
+                    && supports_signed(&cfg, &budget.source)
+                {
+                    let (_, env) = s.envelope(cfg.model_context())?;
+                    let mut req = env.req;
+                    // A history delta may belong to the retained tail. Never
+                    // move it into the summarized prefix or change its position.
+                    if req.tool_history.as_ref().is_none_or(Vec::is_empty)
+                        && req
+                            .settings_history
+                            .as_ref()
+                            .is_none_or(|h| h.systems.is_empty() && h.efforts.is_empty())
+                    {
+                        req.cache_retention = cfg.cache_retention;
+                        req.max_output = req.max_output.min(4096);
+                        req.signed_summary = signed_summary(records, &budget.source);
+                        return Ok(ion_session::context::prepare_signed_prefix(
+                            records,
+                            &context,
+                            &budget.source,
+                            cfg.context.keep_recent_turns,
+                        )
+                        .map(|plan| Prepared {
+                            plan,
+                            keep_recent_turns,
+                            native: Some(req),
+                        }));
+                    }
+                }
                 Ok(
-                    prepare_compaction_prefix(records, &context, instructions.as_deref())
-                        .map(|plan| (plan, context.keep_recent_turns)),
+                    prepare_compaction_prefix(records, &context, instructions.as_deref()).map(
+                        |plan| Prepared {
+                            plan,
+                            keep_recent_turns,
+                            native: None,
+                        },
+                    ),
                 )
             })
             .await

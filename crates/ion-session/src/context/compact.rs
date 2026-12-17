@@ -32,6 +32,26 @@ pub fn prepare_compaction_prefix(
     cfg: &ContextConfig,
     custom_instructions: Option<&str>,
 ) -> Option<CompactionPlan> {
+    prepare_prefix(records, cfg, custom_instructions, None)
+}
+
+/// Project the settled conversation as seen by the provider, including a prior
+/// checkpoint even when it was committed after the retained turns.
+pub fn prepare_signed_prefix(
+    records: &[Record],
+    cfg: &ContextConfig,
+    target: &ReplaySource,
+    replay_recent: usize,
+) -> Option<CompactionPlan> {
+    prepare_prefix(records, cfg, None, Some((target, replay_recent)))
+}
+
+fn prepare_prefix(
+    records: &[Record],
+    cfg: &ContextConfig,
+    custom_instructions: Option<&str>,
+    replay: Option<(&ReplaySource, usize)>,
+) -> Option<CompactionPlan> {
     let covered_through = select_compaction_cut(records, cfg.keep_recent_turns)?;
     let prev = previous(records);
     let covered = prev.map_or(Seq(0), |(seq, _, _)| seq);
@@ -49,7 +69,21 @@ pub fn prepare_compaction_prefix(
         ExecutionNote::append(&mut text, recent);
         Some(text)
     });
-    let messages_to_summarize = evidence::messages(&records[a..b]);
+    let messages_to_summarize = if let Some((source, recent)) = replay {
+        project(
+            &records[..b],
+            Destination::Replay(source),
+            recent,
+            latest_compaction(records),
+            None,
+        )
+        .messages
+        .into_iter()
+        .map(super::MessageView::into_owned)
+        .collect()
+    } else {
+        evidence::messages(&records[a..b])
+    };
     let files = files::collect(
         &records[a..b],
         latest_compaction(records),
@@ -87,6 +121,7 @@ pub fn plan_compaction(
             summary: String::new(),
             recent: Vec::new(),
             files: CheckpointFiles::default(),
+            proof: None,
             pinned: pins(&records[..split], prev),
         },
     };

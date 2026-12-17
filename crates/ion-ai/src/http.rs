@@ -1,4 +1,5 @@
 mod client;
+mod compact;
 mod diagnostic;
 mod endpoint;
 mod exchange;
@@ -183,6 +184,24 @@ impl HttpClient {
         headers: HeaderMap,
         secrets: Secrets,
     ) -> Result<Incoming, WireError> {
+        let resp = self.post(url, body, headers, &secrets).await?;
+        Ok(Incoming::new(
+            resp,
+            self.wire,
+            model.provider.clone(),
+            &model.model.0,
+            secrets,
+            self.timeouts.sse_idle,
+        ))
+    }
+
+    async fn post(
+        &self,
+        url: Url,
+        body: bytes::Bytes,
+        headers: HeaderMap,
+        secrets: &Secrets,
+    ) -> Result<reqwest::Response, WireError> {
         let req = self
             .client
             .post(url)
@@ -195,16 +214,9 @@ impl HttpClient {
             .map_err(|_| WireError::Transport("provider response headers timed out".into()))?
             .map_err(|err| secrets.error(transport(err)))?;
         if !resp.status().is_success() {
-            return Err(status(resp, &secrets, self.timeouts.diagnostic).await);
+            return Err(status(resp, secrets, self.timeouts.diagnostic).await);
         }
-        Ok(Incoming::new(
-            resp,
-            self.wire,
-            model.provider.clone(),
-            &model.model.0,
-            secrets,
-            self.timeouts.sse_idle,
-        ))
+        Ok(resp)
     }
 }
 

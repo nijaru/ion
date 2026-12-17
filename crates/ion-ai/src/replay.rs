@@ -85,10 +85,17 @@ impl crate::Request {
             .continuation
             .as_ref()
             .is_some_and(|c| c.scope.is_none() || c.scope != target.scope);
-        if !foreign && !stale {
+        let foreign_summary = self
+            .signed_summary
+            .as_ref()
+            .is_some_and(|s| target.scope.is_none() || s.proof.source != *target);
+        if !foreign && !stale && !foreign_summary {
             return Cow::Borrowed(self);
         }
         let mut req = self.clone();
+        if foreign_summary {
+            req.signed_summary = None;
+        }
         req.continuation = None;
         if stale {
             req.store_responses = false;

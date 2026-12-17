@@ -44,11 +44,36 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
         if msg.role != Role::Tool {
             user.append(&mut media);
         }
-        let parts: Vec<_> = msg
+        let mut parts: Vec<_> = msg
             .parts
             .iter()
             .filter_map(|part| encode_part(part, msg.role, req, &ids, index, &mut media))
             .collect();
+        if index == 0
+            && let Some(summary) = &req.signed_summary
+        {
+            // Replace only the portable summary, not the host's file evidence,
+            // execution notes or pins that follow it.
+            let suffix = parts
+                .first()
+                .and_then(|p| p["text"].as_str())
+                .and_then(|s| s.strip_prefix(crate::SignedSummary::PREFIX))
+                .and_then(|s| s.strip_prefix(&summary.content))
+                .filter(|_| {
+                    msg.role == Role::User
+                        && summary.proof.source.api == Some(WireFormat::Anthropic)
+                        && summary.proof.source.model == req.model
+                        && summary.proof.source.scope.is_some()
+                        && !summary.content.is_empty()
+                        && !summary.proof.signature.is_empty()
+                })
+                .ok_or_else(|| WireError::InvalidRequest("mismatched compaction block".into()))?;
+            let extra = (!suffix.is_empty()).then(|| text(suffix));
+            parts[0] = json!({"type":"compaction","content":summary.content,"signature":summary.proof.signature});
+            if let Some(extra) = extra {
+                parts.insert(1, extra);
+            }
+        }
         if msg.role == Role::Assistant {
             if !parts.is_empty() {
                 boundary(&mut msgs, &mut user, &mut changes, answers)?;
@@ -75,6 +100,7 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
         if let Some(block) = msg["content"]
             .as_array_mut()
             .and_then(|parts| parts.last_mut())
+            .filter(|part| part["type"] != "compaction")
         {
             cache(block, req.cache_retention);
         }

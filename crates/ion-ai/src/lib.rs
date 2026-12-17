@@ -3,7 +3,9 @@
 #[cfg(feature = "http")]
 mod provider;
 #[cfg(feature = "http")]
-pub use provider::{EventStream, HttpProvider, ModelProvider, ScriptedProvider, StreamFuture};
+pub use provider::{
+    CompactFuture, EventStream, HttpProvider, ModelProvider, ScriptedProvider, StreamFuture,
+};
 
 pub mod codec;
 mod context;
@@ -23,6 +25,6 @@ pub use sse::{SseDecoder, SseEvent};
 pub use types::{
     CacheRetention, ContentPart, Effort, ImageData, Message, ModelId, ModelRef, OpaqueSig,
     ProviderId, ReplaySource, Request, Response, ResponsesCall, ResponsesMessage, ResponsesStatus,
-    Role, SettingsHistory, StopReason, StreamEvent, ToolPeriod, ToolSpec, Usage, WireError,
-    WireFormat, is_silent_overflow,
+    Role, SettingsHistory, SignedSummary, StopReason, StreamEvent, SummarySignature, ToolPeriod,
+    ToolSpec, Usage, WireError, WireFormat, is_silent_overflow,
 };
