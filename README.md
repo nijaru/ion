@@ -49,16 +49,17 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 | `Ctrl+Z` | Suspend Ion in a Unix shell with job control. Run `fg` to resume. |
 | `Ctrl+L`, `/model` | Open the model picker. Press `Ctrl+L` again to manage providers without losing your draft. |
 | `Ctrl+P`, `Shift+Tab` | Cycle model routes or thinking levels, respectively. |
-| `Ctrl+O` | Open History with expanded tool output. |
+| `Ctrl+O` | Toggle History with expanded tool output. |
+| `Ctrl+T` | Show or hide reasoning without changing the model’s effort. History and fullscreen redraw existing replies; native scrollback stays as printed. |
 | `Ctrl+X`, `/copy` | Request a clipboard copy of the latest committed assistant text via OSC 52. |
 | `/settings` | Change display options, tools and compaction preferences. |
 | `/hotkeys`, `/help` | List shortcuts. |
 
 Inline mode preserves native shell scrollback by default. During a sharp resize,
 some terminals move the visible draft into scrollback before Ion can repaint it.
-`ion --fullscreen` keeps drafts on the alternate screen. Set `ui.fullscreen` in
-`config.json` to make that the default. `--inline` overrides it for one launch;
-`F10` switches layouts only for the running TUI.
+`ion --fullscreen` keeps drafts on the alternate screen. **Fullscreen** in
+`/settings` switches immediately and saves the default. Use `--inline` for one
+launch or `F10` to switch layouts without saving.
 
 Use `Tab` to complete slash commands and arguments such as `/model` and `/thinking`.
 Type `@` and part of a path, then press `Tab` to enter a directory or insert a file. The
@@ -422,6 +423,8 @@ and a terminal library that knows nothing about models or sessions.
 | [ion-tui](crates/ion-tui/src) | Terminal input, editor, pickers, layout, frame publication and incremental rendering. No async runtime required. |
 
 ## Checks
+
+For a manual session with a disposable project, follow the [terminal walkthrough](docs/terminal-walkthrough.md). It’s separate from the offline checks.
 
 ```sh
 cargo fmt --all -- --check
