@@ -1,6 +1,83 @@
 use super::*;
 
 #[test]
+fn pasted_blocks_survive_cursor_motion_edits_undo_and_history() {
+    let mut c = Composer::default();
+    c.set_wrap_width(48);
+    let log = "界\r\n".repeat(12);
+    c.insert("why ");
+    c.paste(&log);
+    c.paste(&log);
+    let end = c.caret();
+    assert_eq!(c.layout().text, "why [Paste · 12 lines][Paste · 12 lines]");
+    c.key(Key::Left);
+    assert_eq!(c.caret(), 4 + "界\n".len() * 12);
+    c.key(Key::Delete);
+    c.key(Key::Backspace);
+    assert_eq!(c.text(), "why ");
+    c.key(Key::Ctrl('-'));
+    c.key(Key::Ctrl('-'));
+    c.key(Key::Right);
+    assert_eq!(c.caret(), end);
+    c.key(Key::Ctrl('a'));
+    c.insert("👋 ");
+    c.remember("old".into()).unwrap();
+    c.key(Key::Up);
+    c.key(Key::Up);
+    assert_eq!(c.text(), "old");
+    c.key(Key::Down);
+    assert_eq!(c.caret(), "👋 ".len());
+    c.prepend_prompt("queued".into());
+    assert_eq!(
+        c.layout().text,
+        "queued\n\n👋 why [Paste · 12 lines][Paste · 12 lines]"
+    );
+    assert_eq!(c.take(), format!("queued\n\n👋 why {}", "界\n".repeat(24)));
+    assert_eq!(c.layout().text, "");
+}
+
+#[test]
+fn folded_text_cannot_turn_into_commands_or_forge_another_paste() {
+    let mut c = Composer::default();
+    let paste = format!("!echo {}", "x".repeat(1001));
+    c.paste(&paste);
+    assert!(c.literal());
+    c.insert(" [Paste · 1007 chars]");
+    assert_eq!(c.take(), format!("{paste} [Paste · 1007 chars]"));
+    c.insert("!echo ");
+    c.paste(&"a".repeat(1001));
+    assert!(!c.literal());
+    assert_eq!(c.layout().text.len(), 1007);
+}
+
+#[test]
+fn folded_paste_reflows_without_exposing_an_interior_caret() {
+    let mut c = Composer::default();
+    c.insert("before ");
+    let start = c.caret();
+    c.paste(&"x".repeat(1001));
+    let end = c.caret();
+    c.insert(" after");
+    for w in [48, 17, 5, 1, 80] {
+        c.set_wrap_width(w);
+        for key in [
+            Key::Home,
+            Key::Up,
+            Key::End,
+            Key::Down,
+            Key::WordLeft,
+            Key::WordRight,
+        ] {
+            c.key(key);
+            assert!(c.caret() <= start || c.caret() >= end);
+            let layout = c.layout();
+            assert!(layout.row < layout.ranges.len());
+            assert!(layout.col <= w as usize);
+        }
+    }
+}
+
+#[test]
 fn recall_survives_eviction_and_queue_restoration_keeps_the_draft() {
     let mut c = Composer::default();
     c.remember_prompt("/status".into()).unwrap();

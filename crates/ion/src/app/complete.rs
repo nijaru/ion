@@ -414,7 +414,9 @@ impl TuiApp {
             self.dismiss_complete();
             return;
         }
-        let token = Token::at(self.composer.text(), self.composer.caret());
+        let token = Token::at(self.composer.text(), self.composer.caret()).filter(|token| {
+            !matches!(token, Token::File { range, .. } if self.composer.is_folded(range.clone()))
+        });
         let c = &mut self.complete;
         if c.token == token {
             return;

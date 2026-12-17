@@ -5,7 +5,9 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::{Key, input::PASTE_LIMIT};
 
 mod layout;
+mod paste;
 use layout::{Layout, RowAffinity};
+use paste::{Fold, Projection};
 const UNDO_LIMIT: usize = 50;
 const UNDO_BYTES: usize = 2 * 1024 * 1024;
 
@@ -18,6 +20,7 @@ enum Literal {
 }
 
 struct Undo {
+    folds: Vec<Fold>,
     range: Range<usize>,
     text: Box<str>,
     caret: usize,
@@ -27,12 +30,14 @@ struct Undo {
 
 impl Undo {
     fn bytes(&self) -> usize {
-        size_of::<Self>() + self.text.len()
+        size_of::<Self>() + self.text.len() + paste::bytes(&self.folds)
     }
 }
 
 #[derive(Default)]
 pub struct Composer {
+    folds: Vec<Fold>,
+    projection: Projection,
     text: String,
     caret: usize,
     layout: Layout,
@@ -63,6 +68,7 @@ enum Edit {
 
 // Undo ranges refer to one particular draft, never to a recalled entry.
 struct Browse {
+    folds: Vec<Fold>,
     index: Option<usize>,
     preview: HistoryEntry,
     text: String,
@@ -104,6 +110,7 @@ impl Composer {
 
     pub fn literal(&self) -> bool {
         !matches!(self.literal, Literal::No)
+            || (!self.folds.is_empty() && command_prefix(&self.text).is_some())
     }
 
     pub fn hold_prompt(&mut self, text: &str) {
@@ -156,6 +163,8 @@ impl Composer {
     /// Submit the visible buffer, not the draft parked behind a history preview.
     pub fn take(&mut self) -> String {
         let text = std::mem::take(&mut self.text);
+        self.folds.clear();
+        self.projection = Projection::default();
         if self.restore_draft() {
             return text;
         }
@@ -171,14 +180,6 @@ impl Composer {
         self.replace(self.caret..self.caret, text);
     }
 
-    pub fn paste(&mut self, text: &str) {
-        if text.contains('\r') {
-            self.insert(&text.replace("\r\n", "\n").replace('\r', "\n"));
-        } else {
-            self.insert(text);
-        }
-    }
-
     pub fn clear(&mut self) {
         self.replace(0..self.text.len(), "");
     }
@@ -192,7 +193,7 @@ impl Composer {
             return;
         }
         let at = range.start + text.len();
-        let bytes = size_of::<Undo>() + range.len();
+        let bytes = size_of::<Undo>() + range.len() + paste::bytes(&self.folds);
         // A space starts the next undo unit. Never absorb a paste, motion or deletion.
         if typing
             && matches!(self.last, Edit::Typing)
@@ -210,6 +211,7 @@ impl Composer {
                 }
             }
             self.undo.push_back(Undo {
+                folds: self.folds.clone(),
                 range: range.start..at,
                 text: self.text[range.clone()].into(),
                 caret: self.caret,
@@ -223,12 +225,14 @@ impl Composer {
         if typing {
             self.last = Edit::Typing;
         }
+        self.shift_folds(range.clone(), text.len());
         self.text.replace_range(range, text);
+        self.projection.rebuild(&self.text, &self.folds);
         // Editing a recalled prompt must not silently turn it into a command.
         if !matches!(self.literal, Literal::Prefix(p) if command_prefix(&self.text) == Some(p)) {
             self.literal = Literal::No;
         }
-        self.caret = self.boundary(at);
+        self.caret = self.snap(self.boundary(at), true);
     }
 
     fn clear_undo(&mut self) {
@@ -249,8 +253,10 @@ impl Composer {
         self.clear_undo();
         self.reset_motion();
         self.rev += 1;
+        self.shift_folds(0..0, text.len());
         text.push_str(&self.text);
         self.text = text;
+        self.projection.rebuild(&self.text, &self.folds);
         self.protect_prompt();
         self.caret = self.boundary(caret);
     }
@@ -287,7 +293,7 @@ impl Composer {
                 .map(|(i, _)| self.caret + i)
         };
         if let Some(i) = found {
-            self.caret = i;
+            self.caret = self.snap(i, !backward);
             self.affinity = RowAffinity::Leading;
         }
     }
@@ -371,6 +377,8 @@ impl Composer {
                 self.undo_bytes -= edit.bytes();
                 self.reset_motion();
                 self.text.replace_range(edit.range, &edit.text);
+                self.folds = edit.folds;
+                self.projection.rebuild(&self.text, &self.folds);
                 self.caret = edit.caret;
                 self.affinity = edit.affinity;
                 self.literal = edit.literal;
@@ -389,28 +397,42 @@ impl Composer {
     }
 
     fn prev(&self) -> usize {
-        self.text[..self.caret]
-            .grapheme_indices(true)
-            .next_back()
-            .map_or(0, |(i, _)| i)
+        self.snap(
+            self.text[..self.caret]
+                .grapheme_indices(true)
+                .next_back()
+                .map_or(0, |(i, _)| i),
+            false,
+        )
     }
 
     fn next(&self) -> usize {
-        self.text[self.caret..]
-            .graphemes(true)
-            .next()
-            .map_or(self.caret, |g| self.caret + g.len())
+        self.snap(
+            self.text[self.caret..]
+                .graphemes(true)
+                .next()
+                .map_or(self.caret, |g| self.caret + g.len()),
+            true,
+        )
     }
 
     fn line_start(&self) -> usize {
-        self.text[..self.caret].rfind('\n').map_or(0, |i| i + 1)
+        let text = self.projection.visible(&self.text);
+        let at = self.projection.display(self.caret);
+        self.projection
+            .original(text[..at].rfind('\n').map_or(0, |i| i + 1), false)
     }
 
     fn line_end(&self) -> usize {
-        let tail = &self.text[self.caret..];
-        tail.find('\n').map_or(self.text.len(), |i| {
-            self.caret + tail[..i].strip_suffix('\r').map_or(i, str::len)
-        })
+        let text = self.projection.visible(&self.text);
+        let at = self.projection.display(self.caret);
+        let tail = &text[at..];
+        self.projection.original(
+            tail.find('\n').map_or(text.len(), |i| {
+                at + tail[..i].strip_suffix('\r').map_or(i, str::len)
+            }),
+            true,
+        )
     }
 
     fn boundary(&self, at: usize) -> usize {
@@ -502,6 +524,7 @@ impl Composer {
                 .take()
                 .unwrap_or((self.caret, self.affinity));
             Browse {
+                folds: std::mem::take(&mut self.folds),
                 index,
                 preview: entry.clone(),
                 text: std::mem::take(&mut self.text),
@@ -515,6 +538,8 @@ impl Composer {
         browse.preview = entry.clone();
         self.clear_undo();
         self.reset_motion();
+        self.folds.clear();
+        self.projection = Projection::default();
         self.text.clear();
         self.text.push_str(entry.text());
         self.caret = if down { self.text.len() } else { 0 };
@@ -531,6 +556,8 @@ impl Composer {
         };
         self.reset_motion();
         self.text = saved.text;
+        self.folds = saved.folds;
+        self.projection.rebuild(&self.text, &self.folds);
         self.caret = saved.caret;
         self.affinity = saved.affinity;
         self.literal = saved.literal;

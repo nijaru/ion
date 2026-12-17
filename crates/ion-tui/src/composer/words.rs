@@ -10,7 +10,7 @@ impl Composer {
         }
         let trimmed = line.trim_end();
         let n = span(trimmed.split_word_bounds().rev(), true);
-        self.caret - (line.len() - trimmed.len() + n)
+        self.snap(self.caret - (line.len() - trimmed.len() + n), false)
     }
 
     pub(super) fn word_right(&self) -> usize {
@@ -20,7 +20,10 @@ impl Composer {
         }
         let trimmed = line.trim_start();
         let n = span(trimmed.split_word_bounds(), false);
-        self.boundary(self.caret + line.len() - trimmed.len() + n)
+        self.snap(
+            self.boundary(self.caret + line.len() - trimmed.len() + n),
+            true,
+        )
     }
 }
 

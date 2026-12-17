@@ -42,6 +42,7 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 | `Esc` | Dismiss suggestions first, then stop the current turn or shell command. |
 | `Ctrl+C` | Clear the draft. Press twice quickly to quit. |
 | `Ctrl+-` | Undo a draft edit. |
+| `Ctrl+G` | Inspect or edit the full draft in an external editor. |
 | `Alt+E` | Filter shell commands by status, command or output preview. `Enter` inspects the result without rerunning it. |
 | `Alt+C` | Filter recorded edits and writes. `Enter` opens the result in History. `Ctrl+R` drafts a revision without sending it. |
 | `Ctrl+R` | Search recent prompts and shell commands. Type to filter, press `Ctrl+R` again for an older match, then `Enter` to edit without sending. |
@@ -60,6 +61,8 @@ some terminals move the visible draft into scrollback before Ion can repaint it.
 `ion --fullscreen` keeps drafts on the alternate screen. **Fullscreen** in
 `/settings` switches immediately and saves the default. Use `--inline` for one
 launch or `F10` to switch layouts without saving.
+
+Pastes longer than 10 lines or 1,000 characters appear as a single label in a prompt. Move across the block with an arrow key, remove it with Backspace or Delete, or restore it with `Ctrl+-`. Ion sends the text, not the label. Arguments to an explicit shell or slash command stay visible.
 
 With **Group tool calls** on, calls from one model response appear together.
 A single call gets one heading. A new response starts a new group, even if it

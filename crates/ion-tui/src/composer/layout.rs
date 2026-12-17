@@ -39,13 +39,15 @@ impl Composer {
     pub(super) fn edge(&mut self, home: bool) {
         let i = self.row();
         let r = &self.layout.rows[i];
-        (self.caret, self.affinity) = if home || r.is_empty() {
+        let (at, affinity) = if home || r.is_empty() {
             (r.start, RowAffinity::Leading)
         } else {
             let w = self.layout.width.max(1);
-            let hidden = width(&self.text[r.clone()], w) > usize::from(w);
+            let hidden = width(&self.projection.visible(&self.text)[r.clone()], w) > usize::from(w);
             (r.end - usize::from(hidden), RowAffinity::Trailing)
         };
+        self.caret = self.projection.original(at, !home);
+        self.affinity = affinity;
     }
 
     pub fn wrap_width(&self) -> u16 {
@@ -63,7 +65,7 @@ impl Composer {
         let row = self.row();
         let col = self.column(row);
         EditorRows {
-            text: &self.text,
+            text: self.projection.visible(&self.text),
             ranges: &self.layout.rows,
             row,
             col,
@@ -78,7 +80,7 @@ impl Composer {
         if self.layout.rows.is_empty() {
             let w = self.layout.width.max(1);
             let mut start = 0;
-            let mut lines = self.text.split('\n').peekable();
+            let mut lines = self.projection.visible(&self.text).split('\n').peekable();
             while let Some(line) = lines.next() {
                 let text = if lines.peek().is_some() {
                     line.strip_suffix('\r').unwrap_or(line)
@@ -94,14 +96,15 @@ impl Composer {
 
     fn row(&mut self) -> usize {
         self.wrap();
+        let caret = self.projection.display(self.caret);
         let i = self
             .layout
             .rows
-            .partition_point(|r| r.start <= self.caret)
+            .partition_point(|r| r.start <= caret)
             .saturating_sub(1);
         if matches!(self.affinity, RowAffinity::Trailing)
             && i != 0
-            && self.layout.rows[i - 1].end == self.caret
+            && self.layout.rows[i - 1].end == caret
         {
             i - 1
         } else {
@@ -111,7 +114,12 @@ impl Composer {
 
     fn column(&self, row: usize) -> usize {
         let w = self.layout.width.max(1);
-        width(&self.text[self.layout.rows[row].start..self.caret], w).min(usize::from(w))
+        width(
+            &self.projection.visible(&self.text)
+                [self.layout.rows[row].start..self.projection.display(self.caret)],
+            w,
+        )
+        .min(usize::from(w))
     }
 
     pub(super) fn step(&mut self, down: bool) -> bool {
@@ -141,17 +149,18 @@ impl Composer {
         let r = &self.layout.rows[to];
         let mut x = 0;
         let w = self.layout.width.max(1);
-        self.caret = r.start;
+        let mut at = r.start;
         self.affinity = RowAffinity::Leading;
-        for (j, g) in self.text[r.clone()].grapheme_indices(true) {
+        for (j, g) in self.projection.visible(&self.text)[r.clone()].grapheme_indices(true) {
             x += glyph(g, w, x).1;
             let end = r.start + j + g.len();
             if x > col {
                 break;
             }
-            self.caret = end;
+            at = end;
             self.affinity = RowAffinity::Trailing;
         }
+        self.caret = self.projection.original(at, to > from);
     }
 }
 

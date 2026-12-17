@@ -309,7 +309,10 @@ impl TuiApp {
 
     fn submit(&mut self, key: Key) {
         let at = self.composer.caret();
-        if key == Key::Enter && self.composer.text()[..at].ends_with('\\') {
+        if key == Key::Enter
+            && self.composer.text()[..at].ends_with('\\')
+            && !self.composer.is_folded(at - 1..at)
+        {
             self.composer.replace(at - 1..at, "\n");
             return;
         }

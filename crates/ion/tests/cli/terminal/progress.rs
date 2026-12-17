@@ -28,6 +28,33 @@ async fn bash_batch(conn: &mut tokio::net::TcpStream, commands: &[&str]) {
 }
 
 #[tokio::test]
+async fn folded_paste_edits_and_submits_the_original_text() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    save(&cli, vec![route("local", sock.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    let log = "run #1: 界\n".repeat(80);
+    tty.send(&format!("Explain this: \x1b[200~{log}\x1b[201~"))
+        .await;
+    tty.until_visible("Explain this: [Paste · 80 lines]").await;
+    tty.send("\x7fremoved").await;
+    tty.until_visible("Explain this: removed").await;
+    tty.send("\x1b[45;5u\x1b[45;5u").await;
+    tty.until_visible("Explain this: [Paste · 80 lines]").await;
+    tty.send("briefly\r").await;
+    let (mut conn, req) = request(&sock).await;
+    assert_eq!(
+        req["messages"].as_array().unwrap().last().unwrap()["content"],
+        format!("Explain this: {log}briefly")
+    );
+    say(&mut conn, "verified").await;
+    tty.until_idle("verified").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn batch_boundaries_survive_the_next_request_and_fullscreen_reopen() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();
