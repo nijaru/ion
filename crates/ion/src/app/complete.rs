@@ -11,11 +11,12 @@ use crate::{
 };
 
 use super::{
-    Mode, TuiApp,
+    TuiApp,
     commands::{Command, SKILL},
 };
 
 mod arguments;
+mod input;
 
 const ROWS: usize = 5;
 
@@ -374,13 +375,7 @@ impl Complete {
 
 impl TuiApp {
     pub(super) fn dismiss_complete(&mut self) {
-        let c = &mut self.complete;
-        c.token = Token::at(self.composer.text(), self.composer.caret());
-        c.scan = None;
-        c.dismissed = true;
-        c.choices.clear();
-        c.selected = 0;
-        c.invalidate_paint();
+        self.complete.dismiss(&self.composer);
         self.scheduler.immediate();
     }
 
@@ -407,7 +402,7 @@ impl TuiApp {
             }
             self.skill_submit.clear();
         }
-        if self.mode == Mode::Viewer || self.menu.is_some() {
+        if self.surface() != super::Surface::Draft {
             return;
         }
         if self.composer.previewing() || self.composer.literal() || self.shell_draft().is_some() {
@@ -494,104 +489,14 @@ impl TuiApp {
             return false;
         }
         let visible = self.dock_layout().popup_len();
-        if visible == 0 {
-            return false;
-        }
-        let c = &mut self.complete;
-        let visible = c.visible(visible);
-        match key {
-            Key::Escape => self.dismiss_complete(),
-            _ if c.choices.is_empty() => return false,
-            Key::Up | Key::Down | Key::PageUp | Key::PageDown => {
-                c.window.reveal(c.selected, c.choices.len(), visible);
-                let last = c.choices.len() - 1;
-                let i = match key {
-                    Key::PageUp => c.selected.saturating_sub(visible),
-                    Key::PageDown => (c.selected + visible).min(last),
-                    Key::Up if c.selected == 0 => last,
-                    Key::Up => c.selected - 1,
-                    _ if c.selected == last => 0,
-                    _ => c.selected + 1,
-                };
-                if i != c.selected {
-                    c.invalidate_paint();
-                    c.selected = i;
-                    c.args.moved = true;
-                }
-                c.window.reveal(c.selected, c.choices.len(), visible);
+        match self.complete.key(&mut self.composer, key, visible) {
+            input::Response::Pass => false,
+            input::Response::Handled => true,
+            input::Response::Run(cmd) => {
+                self.run_command(cmd, String::new());
+                true
             }
-            Key::Tab | Key::Enter | Key::AltEnter => match c.choices[c.selected] {
-                Choice::Argument(i) => {
-                    if key == Key::Enter && !c.args.moved {
-                        return false;
-                    }
-                    let Some(Token::Argument(command, _)) = c.token else {
-                        return false;
-                    };
-                    let mut text = c.args.matches[i].clone();
-                    if key == Key::Tab {
-                        text.push(' ');
-                    }
-                    self.composer
-                        .replace(command.len() + 1..self.composer.text().len(), &text);
-                    self.dismiss_complete();
-                }
-                Choice::Command(cmd) => {
-                    if key == Key::Enter {
-                        self.run_command(cmd, String::new());
-                    } else {
-                        let text = if key == Key::Tab || cmd.args {
-                            format!("{} ", cmd.name)
-                        } else {
-                            cmd.name.into()
-                        };
-                        self.composer.replace(0..self.composer.text().len(), &text);
-                        if !cmd.args {
-                            self.dismiss_complete();
-                        }
-                    }
-                }
-                Choice::Skill(i) => {
-                    if key != Key::Tab {
-                        // Only the typed name may submit. Tab accepts a suggestion.
-                        return false;
-                    }
-                    if let Some(skill) = c.skills().get(i) {
-                        self.composer.replace(
-                            0..self.composer.text().len(),
-                            &format!("{SKILL}{} ", skill.name),
-                        );
-                    }
-                }
-                Choice::File(i) => {
-                    if let (Some(Token::File { range, .. }), Some(path)) =
-                        (&c.token, c.files.as_ref().and_then(|files| files.get(i)))
-                        && c.choice
-                            .visible()
-                            .is_some_and(|p| p.range == *range && p.path == *path)
-                    {
-                        if path.ends_with('/') {
-                            let text = c.directory_reference(path);
-                            self.composer.replace(range.clone(), &text);
-                        } else {
-                            let mut range = range.clone();
-                            let tail = &self.composer.text()[range.end..];
-                            let mut text = c.file_reference(path);
-                            if tail.starts_with(' ') {
-                                range.end += 1;
-                                text.push(' ');
-                            } else if tail.is_empty() {
-                                text.push(' ');
-                            }
-                            self.composer.replace(range, &text);
-                            self.dismiss_complete();
-                        }
-                    }
-                }
-            },
-            _ => return false,
         }
-        true
     }
 }
 

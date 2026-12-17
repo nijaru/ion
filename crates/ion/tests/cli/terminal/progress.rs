@@ -62,6 +62,54 @@ async fn folded_paste_edits_and_submits_the_original_text() {
 }
 
 #[tokio::test]
+async fn completion_survives_a_tool_result_and_find_without_submitting_the_draft() {
+    for mode in ["--inline", "--fullscreen"] {
+        let Some(sock) = listen().await else { return };
+        let cli = Cli::new();
+        save(&cli, vec![route("local", sock.local_addr().unwrap())]);
+        fs::write(cli.path().join("unique_fixture.rs"), "").unwrap();
+        let mut tty = Pty::open(&mut cli.cmd([mode, "--no-session"]));
+        tty.ready().await;
+        tty.send("run fixture\r").await;
+        let (mut conn, _) = request(&sock).await;
+        bash_batch(
+            &mut conn,
+            &["while [ ! -f release ]; do sleep 0.02; done; echo settled"],
+        )
+        .await;
+        tty.until_visible("Bash while").await;
+        let log = "example 界\n".repeat(12);
+        tty.send(&format!("inspect \x1b[200~{log}\x1b[201~ @unique_f"))
+            .await;
+        tty.until_visible("unique_fixture.rs").await;
+        fs::write(cli.path().join("release"), "").unwrap();
+        let (mut conn, _) = request(&sock).await;
+        say(&mut conn, "tool finished").await;
+        tty.until_idle("tool finished").await;
+        tty.send("\x1b[102;6utool finished").await;
+        tty.until_visible("1/1").await;
+        tty.send("\x1b[27u").await;
+        tty.until_frame("returned to parked completion", |s| {
+            s.contains("[Paste · 12 lines] @unique_f") && s.contains("unique_fixture.rs")
+        })
+        .await;
+        tty.send("\t").await;
+        tty.until_visible("[Paste · 12 lines] unique_fixture.rs")
+            .await;
+        tty.send("please\r").await;
+        let (mut conn, req) = request(&sock).await;
+        assert_eq!(
+            req["messages"].as_array().unwrap().last().unwrap()["content"],
+            format!("inspect {log} unique_fixture.rs please")
+        );
+        say(&mut conn, "verified").await;
+        tty.until_idle("verified").await;
+        tty.send("/quit\r").await;
+        tty.done().await;
+    }
+}
+
+#[tokio::test]
 async fn command_group_keeps_its_heading_and_positions_through_failure() {
     for mode in ["--inline", "--fullscreen"] {
         let Some(sock) = listen().await else { return };

@@ -15,7 +15,48 @@ use crate::{FrameScheduler, Key, TermEvent};
 #[path = "tests/keys.rs"]
 mod tests;
 
+// Derive focus from the same cover order as the frame. A covered picker or
+// draft is parked, not destroyed; neither may accept input or confirm a row.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Surface {
+    Log,
+    Viewer,
+    Picker,
+    Draft,
+}
+
 impl TuiApp {
+    pub(super) fn surface(&self) -> Surface {
+        if self.log.is_some() {
+            Surface::Log
+        } else if self.mode == Mode::Viewer {
+            Surface::Viewer
+        } else if self.menu.is_some() {
+            Surface::Picker
+        } else {
+            Surface::Draft
+        }
+    }
+
+    pub(super) fn invalidate_selection(&mut self) {
+        self.complete.invalidate_paint();
+        if let Some(menu) = &mut self.menu {
+            menu.picker.invalidate_paint();
+        }
+    }
+
+    pub(super) fn acknowledge_selection<W: std::io::Write>(&mut self, out: &crate::ShadowDiff<W>) {
+        match self.surface() {
+            Surface::Picker => {
+                if let Some(menu) = &mut self.menu {
+                    menu.picker.acknowledge(out);
+                }
+            }
+            Surface::Draft => self.complete.acknowledge(out),
+            Surface::Log | Surface::Viewer => {}
+        }
+    }
+
     pub fn step(&mut self, event: TermEvent, notice: Option<Notice>) -> Result<(), TuiError> {
         if let Some(notice) = notice {
             self.notice(notice)?;
@@ -36,16 +77,28 @@ impl TuiApp {
         if self.copy_notice.take().is_some() {
             self.scheduler.immediate();
         }
-        let mode = self.mode;
-        let pasted =
-            self.menu.is_none() && mode != Mode::Viewer && matches!(event, TermEvent::Paste(_));
+        let surface = self.surface();
+        let pasted = surface == Surface::Draft && matches!(event, TermEvent::Paste(_));
         let changed = match event {
             TermEvent::Key(key) => self.key(key),
-            TermEvent::Paste(text) if self.log.is_some() => self.paste_log(&text),
+            TermEvent::Paste(text) => match surface {
+                Surface::Log => self.paste_log(&text),
+                Surface::Viewer => self.paste_search(&text),
+                Surface::Picker => {
+                    if let Some(menu) = &mut self.menu {
+                        menu.paste(&text);
+                    }
+                    true
+                }
+                Surface::Draft => {
+                    self.composer.paste(&text);
+                    true
+                }
+            },
             TermEvent::Pointer { kind, x, y } if let Some(log) = &mut self.log => {
                 log.pointer(kind, x, y, self.size)
             }
-            TermEvent::Pointer { kind, x, y } if !self.inline() && self.menu.is_none() => {
+            TermEvent::Pointer { kind, x, y } if !self.inline() && surface != Surface::Picker => {
                 self.transcript_pointer(kind, x, y)
             }
             TermEvent::MouseWheel(n) if let Some(log) = &mut self.log => {
@@ -55,15 +108,6 @@ impl TuiApp {
                 );
                 true
             }
-            TermEvent::Paste(text) if let Some(menu) = &mut self.menu => {
-                menu.paste(&text);
-                true
-            }
-            TermEvent::Paste(text) if self.mode != Mode::Viewer => {
-                self.composer.paste(&text);
-                true
-            }
-            TermEvent::Paste(text) => self.paste_search(&text),
             TermEvent::PasteAborted => {
                 self.status = Some("Paste discarded".into());
                 true
@@ -73,7 +117,8 @@ impl TuiApp {
                 true
             }
             TermEvent::MouseWheel(n)
-                if !self.inline()
+                if surface == Surface::Picker
+                    && !self.inline()
                     && let Some(menu) = &mut self.menu =>
             {
                 menu.picker.scroll_by(isize::from(n));
@@ -87,15 +132,14 @@ impl TuiApp {
                 if let Some(log) = &mut self.log {
                     log.cancel_drag();
                 }
-                self.complete.invalidate_paint();
                 self.resize(w, h);
                 true
             }
             _ => false,
         };
         if changed {
-            if self.menu.is_some() || self.mode != mode {
-                self.complete.invalidate_paint();
+            if self.surface() != surface {
+                self.invalidate_selection();
             }
             if pasted {
                 self.dismiss_complete();
@@ -111,12 +155,15 @@ impl TuiApp {
         let Some(TermEvent::Key(key)) = input.front() else {
             return false;
         };
-        if let Some(menu) = &self.menu {
+        if self.surface() == Surface::Picker
+            && let Some(menu) = &self.menu
+        {
             return matches!(key, Key::Enter | Key::Ctrl('s'))
                 || (menu.kind == super::commands::MenuKind::Changes && *key == Key::Ctrl('r'))
                 || menu.edits_scope(key);
         }
-        matches!(key, Key::Enter | Key::AltEnter | Key::Tab)
+        self.surface() == Surface::Draft
+            && matches!(key, Key::Enter | Key::AltEnter | Key::Tab)
             && self.complete.selected_file().is_some()
     }
 
@@ -125,8 +172,9 @@ impl TuiApp {
             let Some(event) = input.pop_front() else {
                 break;
             };
-            let menu = self.menu.is_some();
-            let moved = menu
+            let surface = self.surface();
+            let picker = surface == Surface::Picker;
+            let moved = picker
                 && (matches!(
                     event,
                     TermEvent::Key(Key::Up | Key::Down | Key::PageUp | Key::PageDown)
@@ -135,10 +183,16 @@ impl TuiApp {
             // Let the renderer acknowledge locally filtered or navigated rows
             // before consuming a bundled confirmation. Async replacements still
             // invalidate that acknowledgement.
+            let needs_arguments = self.surface() == Surface::Draft
+                && self.complete.needs_arguments()
+                && matches!(
+                    input.front(),
+                    Some(TermEvent::Key(Key::Tab | Key::Down | Key::Up))
+                );
             if self.confirming(input)
-                || matches!(input.front(), Some(TermEvent::Key(Key::Tab | Key::Down | Key::Up))) && self.complete.needs_arguments()
+                || needs_arguments
                 || moved
-                || menu != self.menu.is_some()
+                || picker != (self.surface() == Surface::Picker)
                 // Only turn controls may share an input batch. Host actions can
                 // replace the session, draft, or picker before the next key.
                 || !self.actions.is_empty()
@@ -157,25 +211,29 @@ impl TuiApp {
         if key != Key::Ctrl('c') {
             self.last_clear = None;
         }
-        if self.log_key(key) {
-            return true;
-        }
-        if key == Key::Ctrl('t')
-            && self.search.is_none()
-            && self
+        let surface = self.surface();
+        let toggle_thinking = match surface {
+            Surface::Log => false,
+            Surface::Viewer => self.search.is_none(),
+            Surface::Picker => self
                 .menu
                 .as_ref()
-                .is_none_or(|m| m.kind == super::commands::MenuKind::Settings)
-        {
+                .is_some_and(|m| m.kind == super::commands::MenuKind::Settings),
+            Surface::Draft => true,
+        };
+        if key == Key::Ctrl('t') && toggle_thinking {
             self.change_setting(Setting::ShowThinking, None);
             return true;
         }
-        if self.menu_key(key) {
-            return true;
+        match surface {
+            Surface::Picker => self.menu_key(key),
+            Surface::Viewer => self.viewer_key(key),
+            Surface::Draft => self.draft_key(key),
+            Surface::Log => self.log_key(key),
         }
-        if self.mode == Mode::Viewer {
-            return self.viewer_key(key);
-        }
+    }
+
+    fn draft_key(&mut self, key: Key) -> bool {
         if key == Key::Escape && self.cancel_skill() {
             return true;
         }

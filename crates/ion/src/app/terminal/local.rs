@@ -254,7 +254,7 @@ pub(super) async fn drive<W: Write>(
             }));
         }
         match app.render_with_cursor(now, out, || tty.recover_cursor()) {
-            Ok(_) => app.complete.acknowledge(out),
+            Ok(_) => {}
             Err(TuiError::Io(err)) if tty::disconnected(&err) => return Ok(None),
             Err(err) => return Err(err),
         }

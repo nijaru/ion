@@ -30,6 +30,8 @@ mod terminal;
 mod tests;
 mod turns;
 mod usage;
+
+use controls::Surface;
 pub use host::{
     ForkTarget, ModelCatalog, ModelFacts, ModelMeta, ModelPricing, ModelRoute, ModelSwitch,
     ProviderAccess, ProviderInfo, Reload, SessionRows, SessionSwitch, SessionTarget, SkillCommand,
@@ -373,6 +375,7 @@ impl TuiApp {
         self.drag = None;
         self.copy_notice = None;
         if mode != self.mode {
+            self.invalidate_selection();
             self.search = None;
             self.log = None;
             self.viewport.leave_hit();
@@ -443,9 +446,7 @@ impl TuiApp {
     }
 
     fn resize(&mut self, w: u16, h: u16) {
-        if let Some(menu) = &mut self.menu {
-            menu.picker.invalidate_paint();
-        }
+        self.invalidate_selection();
         let size = terminal_size(w, h);
         if self.terminal_size != size {
             self.min_height = Some(self.min_height.unwrap_or(size.1).min(size.1));
@@ -500,16 +501,14 @@ impl TuiApp {
             self.scheduler.immediate();
             return Ok(None);
         }
-        if let Some(menu) = &mut self.menu {
-            menu.picker.acknowledge(out);
-        }
+        self.acknowledge_selection(out);
         if self.activity.update(
             now,
             self.stopping() || self.compacting || (self.active.is_some() && !self.passive),
         ) {
             self.scheduler.immediate();
         }
-        let searching = self.mode == Mode::Viewer && self.log.is_none() && self.search.is_some();
+        let searching = self.surface() == Surface::Viewer && self.search.is_some();
         if searching && self.search.as_mut().is_some_and(history::Search::ready) {
             self.scheduler.immediate();
         }
@@ -536,9 +535,7 @@ impl TuiApp {
         }
         let frame = out.frame(self.size.0, self.size.1);
         let status = out.paint(self.frame_into(&layout, frame))?;
-        if let Some(menu) = &mut self.menu {
-            menu.picker.acknowledge(out);
-        }
+        self.acknowledge_selection(out);
         if status == WriteStatus::Drained && out.shadow().is_none() {
             self.scheduler.immediate();
             return Ok(None);

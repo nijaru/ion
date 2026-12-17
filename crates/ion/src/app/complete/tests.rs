@@ -17,7 +17,6 @@ fn feed(app: &mut TuiApp, bytes: &[u8]) {
 
 fn paint(app: &mut TuiApp, out: &mut ShadowDiff<impl io::Write>) {
     app.render(Instant::now(), out).unwrap();
-    app.complete.acknowledge(out);
 }
 
 #[test]
@@ -178,6 +177,65 @@ fn file_app() -> TuiApp {
         compaction_available: true,
     });
     app
+}
+
+#[test]
+fn pump_confirms_only_the_file_shown_after_returning_from_find() {
+    for mode in [Mode::Inline, Mode::Fullscreen] {
+        let mut app = file_app();
+        app.set_mode(mode);
+        let mut out = ShadowDiff::new(Vec::new());
+        let log = "line 界\n".repeat(12);
+        app.step(TermEvent::Paste(log.clone()), None).unwrap();
+        feed(&mut app, b" @ru");
+        let (id, ..) = app.file_scan().unwrap();
+        app.files_loaded(id, vec!["Run.rs".into()]);
+        app.pump(&mut Default::default(), Instant::now(), &mut out)
+            .unwrap();
+        app.step(TermEvent::Key(crate::app::history::FIND_KEY), None)
+            .unwrap();
+        let mut tab = [TermEvent::Key(Key::Tab)].into();
+        assert!(!app.confirming(&tab), "Find cannot confirm a parked file");
+        app.step(TermEvent::Resize(48, 17), None).unwrap();
+        app.step(TermEvent::Key(Key::Escape), None).unwrap();
+        assert_eq!(app.mode(), mode);
+        app.pump(&mut Default::default(), Instant::now(), &mut out)
+            .unwrap();
+        let frame = out.shadow().unwrap();
+        let screen = (0..usize::from(frame.size().1))
+            .map(|i| row(frame, i).trim_end().to_owned())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let header = if mode == Mode::Fullscreen {
+            concat!(" ion v", env!("CARGO_PKG_VERSION"))
+        } else {
+            ""
+        };
+        let rule = "─".repeat(48);
+        assert_eq!(
+            screen,
+            format!(
+                "{header}{}{rule}\n › [Paste · 12 lines] @ru\n{rule}\n › Run.rs\n no-compact                     model · default",
+                "\n".repeat(12)
+            )
+        );
+        app.pump(&mut tab, Instant::now(), &mut out).unwrap();
+        assert_eq!(app.composer.text(), format!("{log} Run.rs "));
+    }
+}
+
+#[test]
+fn viewer_never_edits_or_confirms_a_covered_picker() {
+    let mut app = file_app();
+    feed(&mut app, b"/model\r");
+    assert!(app.menu.is_some());
+    app.set_mode(Mode::Viewer);
+    app.step(TermEvent::Paste("hidden".into()), None).unwrap();
+    assert!(app.menu.as_ref().unwrap().query.is_empty());
+    assert!(!app.confirming(&[TermEvent::Key(Key::Enter)].into()));
+    app.step(TermEvent::Key(Key::Escape), None).unwrap();
+    assert_ne!(app.mode(), Mode::Viewer);
+    assert!(app.menu.is_some());
 }
 
 #[test]

@@ -1,4 +1,4 @@
-use super::{Frame, Mode, Paint, TuiApp, dock::DockLayout, footer};
+use super::{Frame, Paint, Surface, TuiApp, dock::DockLayout, footer};
 use crate::{
     display::{content_width, margin, spans},
     view::{
@@ -70,14 +70,16 @@ impl TuiApp {
 
     pub(super) fn frame_into(&mut self, layout: &DockLayout, mut frame: Frame) -> Frame {
         let w = self.size.0;
-        if let Some(log) = &mut self.log {
-            log.paint(&mut frame);
-            return frame;
-        }
-        if self.mode == Mode::Viewer {
-            self.paint_viewer_header(&mut frame, layout.live.start);
-        } else {
-            self.paint_dock(&mut frame, layout);
+        let surface = self.surface();
+        match surface {
+            Surface::Log => {
+                if let Some(log) = &mut self.log {
+                    log.paint(&mut frame);
+                }
+                return frame;
+            }
+            Surface::Viewer => self.paint_viewer_header(&mut frame, layout.live.start),
+            Surface::Draft | Surface::Picker => self.paint_dock(&mut frame, layout),
         }
         let n = layout.live.len();
         let pad = margin(w);
@@ -96,7 +98,7 @@ impl TuiApp {
                     frame.put_row(pad, y, &row.spans, marked);
                     y += 1;
                 });
-            if self.mode != Mode::Viewer
+            if surface != Surface::Viewer
                 && n != 0
                 && self.transcript.items().is_empty()
                 && y == layout.live.start
@@ -111,7 +113,7 @@ impl TuiApp {
                 }
             }
             if let Some(msg) = self.copy_notice {
-                let y = if self.mode == Mode::Viewer {
+                let y = if surface == Surface::Viewer {
                     0
                 } else {
                     self.size.1 - 1

@@ -6,7 +6,7 @@ use ion_session::TurnId;
 
 use super::*;
 use crate::view::style::{BOLD, SELECT};
-use crate::{Key, Paint, ShadowDiff, TermEvent};
+use crate::{Key, Mode, Paint, ShadowDiff, TermEvent};
 
 fn row(frame: &Frame, y: u16) -> String {
     let w = usize::from(frame.size().0);

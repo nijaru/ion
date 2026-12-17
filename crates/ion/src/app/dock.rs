@@ -3,7 +3,7 @@ mod shortcuts;
 use std::ops::Range;
 
 use super::{
-    Mode, TuiApp,
+    Surface, TuiApp,
     commands::{Choice, MenuKind},
 };
 use crate::{
@@ -81,7 +81,7 @@ impl TuiApp {
         let (w, h) = self.size;
         let w = content_width(w);
         let inline = self.inline();
-        if self.mode == Mode::Viewer {
+        if matches!(self.surface(), Surface::Viewer | Surface::Log) {
             return DockLayout {
                 live: self.viewer_header_rows()..h,
                 inline_group: Vec::new(),
