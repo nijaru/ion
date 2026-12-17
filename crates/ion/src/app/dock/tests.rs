@@ -170,7 +170,7 @@ fn settings_toggle_in_place_with_keys_and_escape_clears_the_filter_first() {
     );
     assert!(
         rows.iter()
-            .any(|s| s.contains("Collapse consecutive tool calls"))
+            .any(|s| s.contains("Group calls from the same model response"))
     );
 
     key(&mut app, Key::Char(' '));
@@ -244,7 +244,7 @@ fn settings_scroll_between_filter_and_help_and_keep_options_aligned() {
         .unwrap();
     let help = rows
         .iter()
-        .position(|s| s.contains("Collapse consecutive"))
+        .position(|s| s.contains("Group calls from"))
         .unwrap();
     for i in [filter - 1, filter + 1, help - 1] {
         assert!(rows[i].trim().is_empty(), "{rows:?}");
@@ -615,14 +615,23 @@ fn grouped_results_leave_room_for_the_next_tool_preview() {
     let mut app = TuiApp::new(80, 24);
     let turn = TurnId(1);
     app.activate(turn);
+    app.committed(
+        &crate::app::inline::batch_record(turn, &["read"; 10]),
+        false,
+        &(),
+    );
+    app.next_item = 1;
     for n in 1..=8 {
-        let seq = Seq(n);
+        let seq = Seq(n + 1);
         app.committed(
             &Record {
                 seq,
                 entry: Entry::ToolResult {
                     turn,
-                    occ: OccurrenceId { seq, idx: 0 },
+                    occ: OccurrenceId {
+                        seq: Seq(1),
+                        idx: n as u16 - 1,
+                    },
                     call_id: n.to_string(),
                     tool: "read".into(),
                     status: ToolStatus::Ok,
@@ -639,7 +648,7 @@ fn grouped_results_leave_room_for_the_next_tool_preview() {
     assert_eq!(app.open_group_rows(6).len(), 6);
     app.live(
         turn,
-        Seq(8),
+        Seq(9),
         LiveTail {
             active_tools: vec![ion_session::ActiveTool::new("bash: echo next")],
             ..LiveTail::default()
@@ -654,7 +663,7 @@ fn grouped_results_leave_room_for_the_next_tool_preview() {
 
     app.live(
         turn,
-        Seq(8),
+        Seq(9),
         LiveTail {
             active_tools: ["read: a.rs", "read: b.rs"]
                 .map(ion_session::ActiveTool::new)
@@ -666,12 +675,12 @@ fn grouped_results_leave_room_for_the_next_tool_preview() {
     let rows = preview(&app, 6);
     assert_eq!(
         rows[3..].iter().map(Row::text).collect::<Vec<_>>(),
-        ["• 2 tool calls", "├ Read a.rs", "└ Read b.rs"]
+        ["• 2 reads", "├ Read a.rs", "└ Read b.rs"]
     );
 
     app.live(
         turn,
-        Seq(8),
+        Seq(9),
         LiveTail {
             active_tools: vec![ion_session::ActiveTool {
                 occ: None,

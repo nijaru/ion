@@ -142,7 +142,6 @@ pub struct TuiApp {
     header_consumed: bool,
     publication: Option<inline::Publication>,
     prev_visible_group: ItemGroup,
-    flush_group: Option<usize>,
     tool_display: ToolDisplay,
     status_options: StatusOptions,
     auto_compact: bool,
@@ -217,7 +216,6 @@ impl TuiApp {
             header_consumed: false,
             publication: None,
             prev_visible_group: ItemGroup::Other,
-            flush_group: None,
             tool_display: ToolDisplay::default(),
             status_options: StatusOptions::default(),
             auto_compact: UiPrefs::default().auto_compact,
@@ -317,9 +315,6 @@ impl TuiApp {
     }
 
     fn apply_ui_prefs(&mut self, prefs: UiPrefs) {
-        if self.tool_display.grouped && !prefs.group_tools {
-            self.seal_open_group();
-        }
         if self.thinking != prefs.show_thinking {
             self.invalidate_search();
         }

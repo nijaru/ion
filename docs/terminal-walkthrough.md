@@ -16,7 +16,7 @@ The script creates a disposable Python cart project, config and session. It send
 
 > Inspect this cart project, reproduce the failing test, then fix the bug without changing the existing tests. Add one new boundary test. Run the full suite and summarize the change and results in two bullets.
 
-Watch the transition from running tools to grouped results. Check `/changes` for the fix and the new test. In History, toggle `Ctrl+T`: reasoning should disappear and return without hiding the answer or duplicating tool calls. Some models don't send separate reasoning.
+Watch the transition from running tools to grouped results. If the model requests several calls together, check that the next response starts a separate group even without intervening prose. Compare the visible commands and failures before and after the final answer, then again after reopening. Check `/changes` for the fix and the new test. In History, toggle `Ctrl+T`: reasoning should disappear and return without hiding the answer or duplicating tool calls. Some models don't send separate reasoning.
 
 > Use Code Mode to read cart.py and test_cart.py together. Write CHECK.md with the test command and one worked example of an oversized discount. Keep it under five lines. Reply with just the path.
 

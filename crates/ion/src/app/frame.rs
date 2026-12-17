@@ -29,14 +29,14 @@ impl TuiApp {
             }
             // The separator occupies a row in both search hits and viewport anchors.
             // The preceding group can change even without a new stream delta.
-            let lead = rows.has_content() && {
-                let prev = if self.mode == Mode::Inline {
+            let lead = rows.first_group().is_some_and(|group| {
+                let prev = if self.mode == Mode::Inline && group != ItemGroup::Tool {
                     Some(self.prev_visible_group)
                 } else {
                     last_group(self.transcript.items(), thinking)
                 };
-                ItemGroup::Message.lead_blank(prev)
-            };
+                group.lead_blank(prev)
+            });
             rows.set_lead(lead) || changed
         });
         if changed && let Some(search) = &mut self.search {

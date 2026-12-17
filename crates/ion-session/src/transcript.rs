@@ -237,6 +237,12 @@ impl Transcript {
         self.changes.get(&result).map(Vec::as_slice)
     }
 
+    /// True until every call in the latest assistant step has a result.
+    /// A live tool list can be empty between sequential calls in the same step.
+    pub fn has_pending_tools(&self) -> bool {
+        self.outstanding != 0
+    }
+
     pub fn items(&self) -> &[Item] {
         &self.items
     }

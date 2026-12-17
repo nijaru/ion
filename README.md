@@ -61,6 +61,11 @@ some terminals move the visible draft into scrollback before Ion can repaint it.
 `/settings` switches immediately and saves the default. Use `--inline` for one
 launch or `F10` to switch layouts without saving.
 
+With **Group tool calls** on, calls from one model response appear together.
+A single call gets one heading. A new response starts a new group, even if it
+contains no visible prose. Inline mode moves a completed batch into scrollback
+without waiting for the final answer. `Ctrl+O` shows individual results.
+
 Use `Tab` to complete slash commands and arguments such as `/model` and `/thinking`.
 Type `@` and part of a path, then press `Tab` to enter a directory or insert a file. The
 completion trigger isn't part of the path. If the filename itself starts with

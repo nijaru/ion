@@ -28,6 +28,60 @@ async fn bash_batch(conn: &mut tokio::net::TcpStream, commands: &[&str]) {
 }
 
 #[tokio::test]
+async fn batch_boundaries_survive_the_next_request_and_fullscreen_reopen() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("local", sock.local_addr().unwrap())]);
+    let db = home.sessions().join("batch.db");
+    let db = db.to_str().unwrap();
+    let mut tty = Pty::open(&mut cli.cmd(["--inline", "--session", db]));
+    tty.ready().await;
+    tty.send("check the commands\r").await;
+    let (mut first, _) = request(&sock).await;
+    bash_batch(&mut first, &["true alpha", "false beta"]).await;
+    let (mut second, _) = request(&sock).await;
+    tty.until_visible("2 commands · 1 failed").await;
+    bash_batch(
+        &mut second,
+        &["true gamma; while [ ! -f release ]; do sleep 0.02; done"],
+    )
+    .await;
+    tty.until_visible("• Bash true gamma").await;
+    let position = |screen: &str| {
+        screen
+            .lines()
+            .position(|line| line.contains("Bash true gamma"))
+    };
+    let running = position(&tty.parser.screen().contents()).unwrap();
+    fs::write(cli.path().join("release"), "").unwrap();
+    let (mut last, _) = request(&sock).await;
+    let check = |screen: String| {
+        for text in [
+            "2 commands · 1 failed",
+            "Bash true alpha",
+            "Bash false beta",
+            "• Bash true gamma",
+        ] {
+            assert_eq!(screen.matches(text).count(), 1, "{text}: {screen}");
+        }
+        assert!(!screen.contains("3 commands"), "{screen}");
+    };
+    check(tty.parser.screen().contents());
+    say(&mut last, "checked all steps").await;
+    tty.until_idle("checked all steps").await;
+    assert_eq!(position(&tty.parser.screen().contents()), Some(running));
+    check(tty.parser.screen().contents());
+    tty.send("/quit\r").await;
+    tty.done().await;
+
+    let mut reopened = Pty::open(&mut cli.cmd(["--fullscreen", "--session", db]));
+    reopened.until_visible("checked all steps").await;
+    check(reopened.parser.screen().contents());
+    reopened.send("/quit\r").await;
+    reopened.done().await;
+}
+
+#[tokio::test]
 async fn long_tool_runs_publish_before_the_reply_without_repeating_rows() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();

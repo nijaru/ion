@@ -1,9 +1,9 @@
 use crate::display::{content_width, margin};
 use std::io::Write;
 
-use ion_session::{Item, ItemKind};
+use ion_session::Item;
 
-use crate::view::{Compact, Detail, ItemGroup, Row, item_group, render_group, tool_run};
+use crate::view::{Compact, Detail, ItemGroup, Row, item_group, render_group, tool_batch};
 
 use super::{Mode, RowStatus, ShadowDiff, TuiApp, TuiError, WriteStatus, footer};
 
@@ -18,13 +18,6 @@ pub(super) struct Publication {
     rows: Compact,
     end: usize,
     group: ItemGroup,
-}
-
-fn tools(items: &[Item]) -> Vec<&Item> {
-    items
-        .iter()
-        .filter(|item| matches!(item.kind, ItemKind::Tool { .. }))
-        .collect()
 }
 
 impl TuiApp {
@@ -114,41 +107,25 @@ impl TuiApp {
         Ok(true)
     }
 
-    // Native scrollback cannot be rewritten. Keep only a short run mutable
-    // for grouping instead of holding an entire turn until the answer starts.
-    fn open_group(&self, end: usize) -> bool {
-        end == self.transcript.items().len()
-            && self.active.is_some()
-            && self.transcript.live().text.is_empty()
-    }
-
-    pub(super) fn seal_open_group(&mut self) {
-        if let Some(end) = self.open_group_end() {
-            self.flush_group = Some(end);
-        }
-    }
-
-    fn open_group_end(&self) -> Option<usize> {
-        let items = self.transcript.items();
-        if !self.tool_display.grouped
-            || self.flush_group.is_some()
-            || self.publication.is_some()
-            || item_group(items.get(self.next_item)?, self.thinking) != Some(ItemGroup::Tool)
-        {
-            return None;
-        }
-        let end = tool_run(items, self.next_item, self.thinking);
-        self.open_group(end).then_some(end)
+    fn pending_batch(&self, batch: &[Item]) -> bool {
+        self.active.is_some()
+            && self.next_item + batch.len() == self.transcript.items().len()
+            && self.transcript.has_pending_tools()
     }
 
     pub(super) fn open_group_rows(&self, cap: usize) -> Vec<Row> {
-        let Some(end) = self.open_group_end() else {
+        if !self.tool_display.grouped || self.publication.is_some() {
             return Vec::new();
-        };
-        let run = tools(&self.transcript.items()[self.next_item..end]);
+        }
+        let batch = tool_batch(self.transcript.items(), self.next_item);
+        // Layout is planned before publication. A completed batch belongs to
+        // scrollback in this frame and must not also appear in the live dock.
+        if batch.is_empty() || !self.pending_batch(batch) {
+            return Vec::new();
+        }
         let lead = ItemGroup::Tool.lead_blank(Some(self.prev_visible_group));
         render_group(
-            &run,
+            batch,
             content_width(self.size.0),
             lead,
             self.tool_display.inline_diffs,
@@ -163,30 +140,26 @@ impl TuiApp {
         let item = &items[self.next_item];
         let w = content_width(self.size.0);
         let lead = group.lead_blank(Some(self.prev_visible_group));
-        let grouped =
-            group == ItemGroup::Tool && (self.tool_display.grouped || self.flush_group.is_some());
         let diffs = self.tool_display.inline_diffs;
-        let (rows, end) = if grouped {
-            let end = tool_run(items, self.next_item, self.thinking);
-            let end = self.flush_group.map_or(end, |sealed| sealed.min(end));
-            let run = tools(&items[self.next_item..end]);
+        let (rows, end) = if group == ItemGroup::Tool && self.tool_display.grouped {
+            let batch = tool_batch(items, self.next_item);
+            let end = self.next_item + batch.len();
             let mut waiting = false;
-            // Bound prefetch so a long run cannot evict its own previews before sealing.
+            // A large batch must not evict its own previews while loading.
             let detail = Detail::Branch { last: false, diffs };
-            for req in run.iter().filter_map(|item| detail.request(item)).take(32) {
+            for req in batch
+                .iter()
+                .filter_map(|item| detail.request(item))
+                .take(32)
+            {
                 waiting |= self.viewport.artifacts.request(req);
             }
-            if self.flush_group.is_none() && run.len() < 4 && self.open_group(end) {
+            if self.pending_batch(batch) || waiting {
                 return false;
             }
-            self.flush_group = Some(end);
-            if waiting {
-                return false;
-            }
-            self.flush_group = None;
             (
                 Compact::from_rows(
-                    render_group(&run, w, lead, diffs, &self.viewport.artifacts, usize::MAX),
+                    render_group(batch, w, lead, diffs, &self.viewport.artifacts, usize::MAX),
                     w,
                 ),
                 end,
@@ -213,6 +186,36 @@ impl TuiApp {
 }
 
 #[cfg(test)]
+pub(super) fn batch_record(turn: ion_session::TurnId, names: &[&str]) -> ion_session::Record {
+    use ion_ai::{ContentPart, Message, Role, StopReason};
+    use ion_session::{AttemptId, Entry, Record, Seq};
+    Record {
+        seq: Seq(1),
+        entry: Entry::AssistantCommitted {
+            turn,
+            attempt: AttemptId(1),
+            input_rev: Seq(0),
+            msg: Message {
+                role: Role::Assistant,
+                parts: names
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, name)| ContentPart::ToolCall {
+                        id: (idx + 1).to_string(),
+                        name: (*name).into(),
+                        args: serde_json::json!({}),
+                        replay: None,
+                    })
+                    .collect(),
+            },
+            stop: StopReason::ToolUse,
+            usage: None,
+            response_id: None,
+        },
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use std::time::Instant;
 
@@ -235,14 +238,14 @@ mod tests {
         assert_eq!(app.tool_display, ToolDisplay::default());
         assert_eq!(app.next_action(), None);
 
-        let tool = |app: &mut TuiApp, turn, seq, name: &str| {
+        let tool = |app: &mut TuiApp, turn, seq: u64, name: &str| {
             app.notice(Notice::Committed(Record {
-                seq: Seq(seq),
+                seq: Seq(seq + 1),
                 entry: Entry::ToolResult {
                     turn: TurnId(turn),
                     occ: OccurrenceId {
-                        seq: Seq(seq),
-                        idx: 0,
+                        seq: Seq(1),
+                        idx: seq as u16 - 1,
                     },
                     call_id: seq.to_string(),
                     tool: name.into(),
@@ -255,17 +258,27 @@ mod tests {
             }))
             .unwrap();
         };
+        app.notice(Notice::Committed(batch_record(
+            TurnId(1),
+            &["read", "write"],
+        )))
+        .unwrap();
         tool(&mut app, 1, 1, "read");
         app.render(now, &mut out).unwrap();
-        tool(&mut app, 1, 2, "write");
-        app.render(now, &mut out).unwrap();
-        let frame: String = out.shadow().unwrap().cells().iter().map(|c| c.ch).collect();
-        assert!(frame.contains("• 2 tool calls"), "{frame}");
-        assert_eq!(app.next_item, 0);
+        assert_eq!(app.next_item, 1);
         assert!(app.publication.is_none());
-
+        assert!(
+            app.open_group_rows(6)
+                .iter()
+                .any(|row| row.text().contains("Read"))
+        );
+        tool(&mut app, 1, 2, "write");
+        for _ in 0..2 {
+            app.render(now, &mut out).unwrap();
+        }
+        assert_eq!(app.next_item, 3, "publish before the turn settles");
         app.notice(Notice::Committed(Record {
-            seq: Seq(3),
+            seq: Seq(4),
             entry: Entry::TurnEnded {
                 turn: TurnId(1),
                 outcome: TurnOutcome::Completed,
@@ -283,7 +296,7 @@ mod tests {
         for _ in 0..2 {
             app.render(now, &mut out).unwrap();
         }
-        assert_eq!(app.next_item, 2);
+        assert_eq!(app.next_item, 3);
         assert!(app.open_group_rows(6).is_empty());
 
         burst(&mut app, b"/settings\r");
@@ -303,7 +316,7 @@ mod tests {
             app.render(now, &mut out).unwrap();
         }
         assert_eq!(app.active, Some(TurnId(2)));
-        assert_eq!(app.next_item, 4);
+        assert_eq!(app.next_item, 5);
         let ansi = String::from_utf8(out.into_inner()).unwrap();
         let published: Vec<_> = ansi
             .split("\x1b[?25l\x1b[?7l\x1b[0m")

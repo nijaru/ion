@@ -540,12 +540,19 @@ fn label(tool: &str) -> &str {
     }
 }
 
-fn same_summary(tool: &str, n: usize) -> String {
-    match tool {
-        "read" | "write" | "edit" => format!("{n} {tool}s"),
+pub(super) fn batch_title<'a>(mut names: impl ExactSizeIterator<Item = &'a str>) -> String {
+    let n = names.len();
+    let Some(first) = names
+        .next()
+        .filter(|first| names.all(|name| name == *first))
+    else {
+        return format!("{n} tool calls");
+    };
+    match first {
+        "read" | "write" | "edit" => format!("{n} {first}s"),
         "bash" => format!("{n} commands"),
         "subagent" => format!("{n} subagents"),
-        _ => format!("{n} {} calls", label(tool)),
+        _ => format!("{n} {} calls", label(first)),
     }
 }
 
@@ -582,7 +589,7 @@ fn stats(head: &mut Row, styles: impl Iterator<Item = Style>, clipped: bool) {
 }
 
 pub(crate) fn render_group(
-    items: &[&Item],
+    items: &[Item],
     w: u16,
     lead_blank: bool,
     diffs: bool,
@@ -596,7 +603,7 @@ pub(crate) fn render_group(
     if items.len() == 1 {
         let lead = lead_blank && cap > 1;
         let room = cap - usize::from(lead);
-        let mut child = group_child(items[0], w, Detail::Single { diffs }, artifacts, room);
+        let mut child = group_child(&items[0], w, Detail::Single { diffs }, artifacts, room);
         child.rows.truncate(room);
         child.starts.truncate(room);
         if lead && !child.rows.is_empty() {
@@ -638,17 +645,12 @@ pub(crate) fn render_group(
     out
 }
 
-pub(super) fn group_head(out: &mut Rows, items: &[&Item], w: u16, lead_blank: bool) {
-    let ItemKind::Tool { tool: first, .. } = &items[0].kind else {
-        unreachable!()
-    };
+pub(super) fn group_head(out: &mut Rows, items: &[Item], w: u16, lead_blank: bool) {
     let (mut failed, mut unknown, mut skipped) = (0, 0, 0);
-    let mut same = true;
     for item in items {
-        let ItemKind::Tool { tool, status, .. } = &item.kind else {
+        let ItemKind::Tool { status, .. } = &item.kind else {
             unreachable!()
         };
-        same &= tool == first;
         match status {
             ToolStatus::Ok => {}
             ToolStatus::Error => failed += 1,
@@ -667,11 +669,10 @@ pub(super) fn group_head(out: &mut Rows, items: &[&Item], w: u16, lead_blank: bo
         DIM
     };
     let n = items.len();
-    let title = if same {
-        same_summary(first, n)
-    } else {
-        format!("{n} tool calls")
-    };
+    let title = batch_title(items.iter().map(|item| match &item.kind {
+        ItemKind::Tool { tool, .. } => tool.as_str(),
+        _ => unreachable!(),
+    }));
     let count = n.to_string();
     let make = |text: &str| {
         let mut row = Row::plain("• ", style);

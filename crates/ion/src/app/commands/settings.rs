@@ -43,7 +43,10 @@ impl Setting {
 
     fn text(self) -> (&'static str, &'static str) {
         match self {
-            Self::GroupTools => ("Group tool calls", "Collapse consecutive tool calls"),
+            Self::GroupTools => (
+                "Group tool calls",
+                "Group calls from the same model response",
+            ),
             Self::InlineDiffs => ("Show diffs", "Show added and removed lines below each edit"),
             Self::ShowThinking => (
                 "Show thinking",

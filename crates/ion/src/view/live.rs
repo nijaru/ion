@@ -216,7 +216,7 @@ impl LiveRows {
     pub fn update(&mut self, live: &LiveTail, w: u16, thinking: bool, append: bool) -> bool {
         let mut changed = false;
         if !append || !self.fits(w, thinking) {
-            changed = self.has_content();
+            changed = self.first_group().is_some();
             *self = Self {
                 geometry: (w, thinking),
                 ..Self::default()
@@ -247,7 +247,12 @@ impl LiveRows {
             let n = self.tools.len();
             if n > 1 {
                 let mut head = Row::plain("• ", super::style::ACCENT);
-                head.push(&format!("{n} tool calls"), super::style::BOLD);
+                let title = super::tool::batch_title(self.tools.iter().map(|tool| {
+                    tool.label
+                        .split_once(": ")
+                        .map_or(tool.label.as_str(), |(name, _)| name)
+                }));
+                head.push(&title, super::style::BOLD);
                 self.tool_rows.push(head.clipped(w));
                 self.tool_search.push(head);
             }
@@ -384,11 +389,12 @@ impl LiveRows {
         self.preview_from.unwrap_or(self.stable.rows.len())
     }
 
-    pub fn has_content(&self) -> bool {
-        !self.tool_rows.is_empty()
-            || !self.reasoning.rows.is_empty()
-            || self.visible() != 0
-            || !self.held.rows.is_empty()
+    pub(crate) fn first_group(&self) -> Option<super::ItemGroup> {
+        if !self.reasoning.rows.is_empty() || self.visible() != 0 || !self.held.rows.is_empty() {
+            Some(super::ItemGroup::Message)
+        } else {
+            (!self.tool_rows.is_empty()).then_some(super::ItemGroup::Tool)
+        }
     }
 
     pub fn set_lead(&mut self, lead: bool) -> bool {

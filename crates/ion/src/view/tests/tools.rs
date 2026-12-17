@@ -41,8 +41,8 @@ fn tool_display_options_are_independent_and_history_is_always_expanded() {
     for (grouped, inline_diffs, n) in [
         (false, true, 17),
         (false, false, 8),
-        (true, true, 14),
-        (true, false, 9),
+        (true, true, 15),
+        (true, false, 10),
     ] {
         let display = ToolDisplay {
             grouped,
@@ -65,11 +65,14 @@ fn tool_display_options_are_independent_and_history_is_always_expanded() {
         line(&rows, &format!("{diag}failed once"));
         line(&rows, &format!("{diag}output lost"));
         let head = if grouped {
-            "• 6 tool calls · 1 unknown · 1 failed"
+            "• 2 tool calls"
         } else {
             "• Read src/**main**.rs"
         };
         assert_eq!(rows[0].text(), head);
+        if grouped {
+            line(&rows, "• 4 tool calls · 1 unknown · 1 failed");
+        }
         if inline_diffs {
             let edit = rows
                 .iter()
@@ -79,6 +82,7 @@ fn tool_display_options_are_independent_and_history_is_always_expanded() {
                 .iter()
                 .position(|r| r.text().contains("Write src/"))
                 .unwrap();
+            let diag = if grouped { "  " } else { diag };
             assert_eq!(rows[edit + 1].text(), format!("{diag}@@ -1 +1 @@"));
             assert_eq!(rows[edit + 2].text(), format!("{diag}-old"));
             assert_eq!(rows[edit + 2].spans.last().unwrap().style, ERR);
@@ -109,13 +113,12 @@ fn short_live_groups_never_show_diff_lines_without_their_branch() {
         item(1, kind("edit", ToolStatus::Ok, "@@ -1 +1 @@\n-old\n+new")),
         item(2, kind("write", ToolStatus::Ok, "@@ -0,0 +1 @@\n+last")),
     ];
-    let refs: Vec<_> = items.iter().collect();
-    let rows = tool::render_group(&refs, 80, true, true, &Default::default(), 3).rows;
+    let rows = tool::render_group(&items, 80, true, true, &Default::default(), 3).rows;
     assert_eq!(
         rows.iter().map(Row::text).collect::<Vec<_>>(),
         ["", "• 2 tool calls", "└ Write src/**main**.rs (+1 -0)",]
     );
-    let rows = tool::render_group(&refs, 80, true, true, &Default::default(), 4).rows;
+    let rows = tool::render_group(&items, 80, true, true, &Default::default(), 4).rows;
     assert_eq!(
         rows.iter().map(Row::text).collect::<Vec<_>>(),
         [
@@ -220,9 +223,8 @@ fn single_completed_tool_is_one_row_and_becomes_a_connected_group() {
             .collect::<Vec<_>>(),
         ["• Read README.md"]
     );
-    let refs: Vec<_> = first.iter().collect();
     assert_eq!(
-        tool::render_group(&refs, 80, false, true, &Default::default(), usize::MAX)
+        tool::render_group(&first, 80, false, true, &Default::default(), usize::MAX)
             .rows
             .iter()
             .map(Row::text)
@@ -267,11 +269,10 @@ fn group_headers_are_compact_and_keep_failures_and_unknown_children() {
         item(2, kind("read", ToolStatus::Error, "failed once\nmore")),
         item(3, kind("read", ToolStatus::Unknown, "lost")),
     ];
-    let refs: Vec<_> = items.iter().collect();
-    let rows = tool::render_group(&refs, 80, false, false, &Default::default(), usize::MAX).rows;
+    let rows = tool::render_group(&items, 80, false, false, &Default::default(), usize::MAX).rows;
     let texts: Vec<_> = rows.iter().map(Row::text).collect();
     assert_eq!(texts[0], "• 3 reads · 1 unknown · 1 failed");
-    let header = tool::render_group(&refs, 80, false, false, &Default::default(), 1);
+    let header = tool::render_group(&items, 80, false, false, &Default::default(), 1);
     assert_eq!(header.rows[0].text(), texts[0]);
     assert_eq!(rows[0].spans[0].style, ERR);
     assert!(texts.iter().any(|s| s == "├ Read src/**main**.rs"));
@@ -289,13 +290,12 @@ fn group_headers_are_compact_and_keep_failures_and_unknown_children() {
         item(5, kind("edit", ToolStatus::Ok, "Edited")),
         item(6, kind("bash", ToolStatus::Ok, "ran")),
     ];
-    let refs: Vec<_> = mixed.iter().collect();
-    let rows = tool::render_group(&refs, 80, true, false, &Default::default(), 2).rows;
+    let rows = tool::render_group(&mixed, 80, true, false, &Default::default(), 2).rows;
     assert_eq!(
         rows.iter().map(Row::text).collect::<Vec<_>>(),
         ["", "• 3 tool calls"]
     );
-    let wide = tool::render_group(&refs, 80, false, false, &Default::default(), usize::MAX).rows;
+    let wide = tool::render_group(&mixed, 80, false, false, &Default::default(), usize::MAX).rows;
     assert_eq!(wide[0].text(), "• 3 tool calls");
 }
 
@@ -410,7 +410,15 @@ fn nested_code_mode_calls_stay_bounded_keep_failures_and_expand_in_history() {
     );
     let item = &transcript.items()[0];
     for cap in 1..=6 {
-        let rows = tool::render_group(&[item], 80, false, true, &Default::default(), cap).rows;
+        let rows = tool::render_group(
+            std::slice::from_ref(item),
+            80,
+            false,
+            true,
+            &Default::default(),
+            cap,
+        )
+        .rows;
         assert_eq!(rows.len(), cap);
         assert!(rows[0].text().contains("1 failed"));
         if cap > 1 {

@@ -19,7 +19,7 @@ pub use project::{LiveProjection, Projector};
 pub use tool::ToolDisplay;
 pub(crate) use {
     live::LiveRows,
-    project::{Compact, ItemGroup, item_group, last_group, tool_run},
+    project::{Compact, ItemGroup, item_group, last_group, tool_batch},
     tool::{Detail, render_group},
 };
 
@@ -294,15 +294,14 @@ impl Viewport {
         if expanded {
             Detail::Expanded
         } else if self.tool_display.grouped && self.group(&items[i]) == Some(ItemGroup::Tool) {
-            let prev = items[..i].iter().rev().find_map(|item| self.group(item));
-            let next = items[i + 1..].iter().find_map(|item| self.group(item));
-            if prev != Some(ItemGroup::Tool) && next != Some(ItemGroup::Tool) {
+            let first = !i
+                .checked_sub(1)
+                .is_some_and(|j| project::batch_member(&items[j]));
+            let last = !items.get(i + 1).is_some_and(project::batch_member);
+            if first && last {
                 Detail::Single { diffs }
             } else {
-                Detail::Branch {
-                    last: next != Some(ItemGroup::Tool),
-                    diffs,
-                }
+                Detail::Branch { last, diffs }
             }
         } else {
             Detail::Inline(diffs)
@@ -318,19 +317,16 @@ impl Viewport {
         let prev = items[..i].iter().rev().find_map(|item| self.group(item));
         let lead_blank = group.lead_blank(prev);
         let detail = self.detail(items, i);
-        // Only the first child owns a header that can change as more tools arrive.
-        let head = matches!(detail, Detail::Branch { .. }) && prev != Some(ItemGroup::Tool);
-        let tail = head.then(|| items[items.len() - 1].id);
+        let head = matches!(detail, Detail::Branch { .. })
+            && (i == 0 || !project::batch_member(&items[i - 1]));
+        let batch = head.then(|| tool_batch(items, i));
+        // Later turns cannot change the header of a completed batch.
+        let tail = batch.and_then(|run| run.last()).map(|item| item.id);
         self.cache
             .get((item.id, w, detail, thinking, lead_blank, tail), || {
-                if head {
-                    let end = tool_run(items, i, thinking);
-                    let run: Vec<_> = items[i..end]
-                        .iter()
-                        .filter(|item| matches!(item.kind, ion_session::ItemKind::Tool { .. }))
-                        .collect();
+                if let Some(batch) = batch {
                     let mut out = Rows::default();
-                    tool::group_head(&mut out, &run, w, lead_blank);
+                    tool::group_head(&mut out, batch, w, lead_blank);
                     out.append(tool::group_child(
                         item,
                         w,

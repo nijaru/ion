@@ -243,12 +243,22 @@ pub(crate) fn last_group(items: &[Item], thinking: bool) -> Option<ItemGroup> {
         .find_map(|item| item_group(item, thinking))
 }
 
-pub(crate) fn tool_run(items: &[Item], start: usize, thinking: bool) -> usize {
-    start
-        + items[start..]
-            .iter()
-            .take_while(|item| matches!(item_group(item, thinking), None | Some(ItemGroup::Tool)))
-            .count()
+// Assistant commits delimit batches even when their only visible content
+// would be hidden reasoning. Operator commands are never model calls.
+pub(crate) fn batch_member(item: &Item) -> bool {
+    matches!(
+        item.kind,
+        ItemKind::Tool {
+            operator: false,
+            ..
+        }
+    )
+}
+
+pub(crate) fn tool_batch(items: &[Item], start: usize) -> &[Item] {
+    let rest = &items[start..];
+    let len = rest.iter().take_while(|item| batch_member(item)).count();
+    &rest[..len]
 }
 
 fn assistant_part(part: &ContentPart, thinking: bool) -> bool {
@@ -453,17 +463,8 @@ mod tests {
             for item in &items {
                 assert_eq!(cached[&(item.id, thinking)], item_group(item, thinking));
             }
-            assert_eq!(
-                view.detail(&items, 0),
-                if thinking {
-                    Detail::Single { diffs: true }
-                } else {
-                    Detail::Branch {
-                        last: false,
-                        diffs: true,
-                    }
-                }
-            );
+            assert_eq!(view.detail(&items, 0), Detail::Single { diffs: true });
+            assert_eq!(view.detail(&items, 2), Detail::Single { diffs: true });
             assert_eq!(rows, view.snapshot(&items, [&[]; 5], 20));
             assert_eq!(cached, view.groups);
         }

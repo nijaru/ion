@@ -206,7 +206,7 @@ fn slash_workflow_uses_live_pickers_and_quits_during_a_turn() {
     pty.wait_for("workflow/initial");
     pty.send("/settings\r");
     pty.wait_for("Settings (1/");
-    pty.wait_for("Collapse consecutive tool calls");
+    pty.wait_for("Group calls from the same model response");
     pty.send("diffs");
     pty.wait_for("Show added and removed lines below each edit");
     pty.wait_for("\x1b[?2026l");
