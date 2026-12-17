@@ -249,13 +249,16 @@ impl<W: Write> ShadowDiff<W> {
         let mut dock = self.prepare_dock(&mut buf, n, None)?;
         let top = dock.top;
         buf.extend_from_slice(b"\x1b[?25l\x1b[?7l\x1b[0m");
+        let mut anchor = None;
         if !self.publishing && !resized {
             position(&mut buf, 0, top)?;
+            anchor = Some(buf.len());
             buf.extend_from_slice(b"\x1b[J");
         }
         let mut at = Some(pad);
         let mut style = Style::default();
         position(&mut buf, pad, top)?;
+        let anchor = anchor.unwrap_or(buf.len());
         glyphs(line, w.saturating_sub(2 * pad), |x, g, n, next| {
             let x = x + pad;
             if at != Some(x) {
@@ -280,14 +283,14 @@ impl<W: Write> ShadowDiff<W> {
             // A relative advance stays below the row even if slack disappears during resize.
             let ind = buf.len();
             buf.extend_from_slice(b"\x1bD");
-            RowWrite::Slack { ind }
+            RowWrite::Slack { ind, anchor }
         } else {
             dock.cursor = h - 1;
             position(&mut buf, 0, dock.cursor)?;
             // Only LF at the physical bottom publishes one row above the inline dock.
             let lf = buf.len();
             buf.push(b'\n');
-            RowWrite::Scroll { lf }
+            RowWrite::Scroll { lf, anchor }
         };
         buf.extend_from_slice(b"\x1b[?7h");
         if self.row_bytes != ROW_BYTES && buf.len() > self.row_bytes {

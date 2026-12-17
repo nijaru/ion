@@ -23,6 +23,77 @@ impl Write for Writer {
     }
 }
 
+fn feed_prefix(term: &mut Terminal, bytes: &mut Vec<u8>) {
+    // Feed complete commands before resizing; the terminal retains any
+    // unfinished escape or scalar until the writer resumes.
+    let mut boundary = std::str::from_utf8(bytes).map_or_else(|e| e.valid_up_to(), str::len);
+    if let Some(esc) = bytes.iter().rposition(|&b| b == 0x1b)
+        && !bytes[esc + 1..].iter().any(u8::is_ascii_alphabetic)
+    {
+        boundary = esc;
+    }
+    term.feed(&bytes.drain(..boundary).collect::<Vec<_>>());
+}
+
+#[test]
+fn blocked_transcript_row_preserves_shell_and_retries_once_after_reflow() {
+    use crate::screen::{Span, Style, output::RowStatus};
+    for height in [6, 24] {
+        for cut in 1.. {
+            let mut term = Terminal::new(80, height);
+            term.feed(b"012345678901234567890123456789\r\nother-shell-row\r\n");
+            let mut out = ShadowDiff::new(Writer {
+                buf: Vec::new(),
+                allowance: usize::MAX,
+            });
+            out.set_geometry((80, height));
+            out.set_inline_origin(Some((0, 2)));
+            out.enter_inline(4).unwrap();
+            repaint(&mut out, 4);
+            term.feed(&std::mem::take(&mut out.out.buf));
+            out.out.allowance = cut;
+            let row = [Span::new("result", Style::default())];
+            if out.commit_row(&row, 0).unwrap() == Some(WriteStatus::Drained) {
+                break;
+            }
+            feed_prefix(&mut term, &mut out.out.buf);
+            term.resize(24, 24);
+            out.set_geometry((24, 24));
+            // Cleanup can itself be interrupted. Never restart a cancelled row.
+            out.out.allowance = 1;
+            if out.drain().unwrap() == WriteStatus::Accepted {
+                out.out.allowance = usize::MAX;
+                assert_eq!(out.drain().unwrap(), WriteStatus::Drained);
+            }
+            out.out.allowance = usize::MAX;
+            term.feed(&std::mem::take(&mut out.out.buf));
+            let shell = "012345678901234567890123456789other-shell-row";
+            assert!(
+                term.lines().collect::<String>().starts_with(shell),
+                "height {height} cut {cut}"
+            );
+            let status = out.take_row().unwrap();
+            out.clear_resized_dock(|| Some(term.cursor())).unwrap();
+            if matches!(status, RowStatus::Cancelled) {
+                assert_eq!(out.commit_row(&row, 0).unwrap(), Some(WriteStatus::Drained));
+                assert!(matches!(out.take_row(), Some(RowStatus::Published)));
+            }
+            repaint(&mut out, 4);
+            term.feed(&out.into_inner().buf);
+            let lines: Vec<_> = term.lines().collect();
+            assert!(
+                lines.concat().starts_with(shell),
+                "height {height} cut {cut}: {lines:?}"
+            );
+            assert_eq!(
+                lines.iter().filter(|s| *s == "result").count(),
+                1,
+                "height {height} cut {cut}: {lines:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn blocked_stream_frame_does_not_overwrite_reflowed_shell_rows() {
     for cut in 1.. {
@@ -44,16 +115,7 @@ fn blocked_stream_frame_does_not_overwrite_reflowed_shell_rows() {
         if out.paint(frame).unwrap() == WriteStatus::Drained {
             break;
         }
-        // Feed complete commands before resizing; the terminal retains any
-        // unfinished escape or scalar until the writer resumes.
-        let bytes = &mut out.out.buf;
-        let mut boundary = std::str::from_utf8(bytes).map_or_else(|e| e.valid_up_to(), str::len);
-        if let Some(esc) = bytes.iter().rposition(|&b| b == 0x1b)
-            && !bytes[esc + 1..].iter().any(u8::is_ascii_alphabetic)
-        {
-            boundary = esc;
-        }
-        term.feed(&bytes.drain(..boundary).collect::<Vec<_>>());
+        feed_prefix(&mut term, &mut out.out.buf);
         term.resize(24, 24);
         out.set_geometry((24, 24));
         out.out.allowance = 1;

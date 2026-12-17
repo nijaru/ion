@@ -100,8 +100,9 @@ impl Dock {
 
 #[derive(Clone, Copy)]
 enum RowWrite {
-    Scroll { lf: usize },
-    Slack { ind: usize },
+    Scroll { lf: usize, anchor: usize },
+    Slack { ind: usize, anchor: usize },
+    Cancelled,
 }
 
 fn note_resize(min_height: &mut Option<u16>, h: u16) {
@@ -126,24 +127,27 @@ struct Pending {
 type Probe<W> = fn(&W) -> Option<(u16, u16)>;
 
 impl Pending {
-    fn abandon_frame(&mut self, previous: Option<&Dock>) {
+    fn abandon_paint(&mut self) {
         // Absolute positions can now point into reflowed shell history. Finish
         // only a split UTF-8 scalar, cancel any open CSI and restore paint modes.
-        // Taking the frame makes this idempotent if cleanup itself blocks.
-        self.frame = None;
         let mut end = self.off;
         while self.buf.get(end).is_some_and(|b| b & 0xc0 == 0x80) {
             end += 1;
         }
         self.buf.truncate(end);
+        self.buf.extend_from_slice(b"\x18\x1b[0m\x1b[?7h");
+    }
+
+    fn abandon_frame(&mut self, previous: Option<&Dock>) {
+        self.frame = None;
+        self.abandon_paint();
         if let Some(previous) = previous {
             let dock = self.dock.insert(previous.clone());
-            if !BEGIN.starts_with(&self.buf) {
+            if !BEGIN.starts_with(&self.buf[..self.off]) {
                 // A partial paint may have moved the cursor anywhere in the dock.
                 dock.position_lost = true;
             }
         }
-        self.buf.extend_from_slice(b"\x18\x1b[0m\x1b[?7h");
         self.buf.extend_from_slice(END);
     }
 
@@ -296,9 +300,23 @@ impl<W: Write> ShadowDiff<W> {
             });
         }
         let advance = match p.row {
-            Some(RowWrite::Scroll { lf }) => Some((lf, 1)),
-            Some(RowWrite::Slack { ind }) => Some((ind, 2)),
-            None => None,
+            Some(RowWrite::Scroll { lf: at, anchor } | RowWrite::Slack { ind: at, anchor })
+                if p.min_height.is_some() && p.off < at =>
+            {
+                // Before the first completed cursor move the old dock is still
+                // the anchor. Until the final advance, text is on its top row.
+                if p.off < anchor {
+                    p.dock.clone_from(&self.dock);
+                } else if let Some(dock) = &mut p.dock {
+                    dock.cursor = dock.top;
+                }
+                p.abandon_paint();
+                p.row = Some(RowWrite::Cancelled);
+                None
+            }
+            Some(RowWrite::Scroll { lf, .. }) => Some((lf, 1)),
+            Some(RowWrite::Slack { ind, .. }) => Some((ind, 2)),
+            Some(RowWrite::Cancelled) | None => None,
         };
         while p.off < p.buf.len() {
             if let Some((start, end)) = p.park {
