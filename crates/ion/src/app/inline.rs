@@ -123,7 +123,7 @@ impl TuiApp {
             return Ok(true);
         }
         self.refresh_inline(out);
-        for _ in 0..8 {
+        for _ in 0..out.remaining_rows() {
             let kind = if self.header_lead_blank {
                 PendingRow::LeadBlank
             } else if !self.header_consumed {
@@ -317,6 +317,61 @@ mod tests {
     use super::*;
     use crate::{Action, Decoder, ToolDisplay};
 
+    fn tool(app: &mut TuiApp, turn: u64, seq: u64, name: &str) {
+        app.notice(Notice::Committed(Record {
+            seq: Seq(seq + 1),
+            entry: Entry::ToolResult {
+                turn: TurnId(turn),
+                occ: OccurrenceId {
+                    seq: Seq(1),
+                    idx: seq as u16 - 1,
+                },
+                call_id: seq.to_string(),
+                tool: name.into(),
+                status: ToolStatus::Ok,
+                model_view: String::new(),
+                artifact: None,
+                compact: None,
+                images: vec![],
+            },
+        }))
+        .unwrap();
+    }
+
+    #[test]
+    fn regrouping_a_visible_batch_does_not_show_a_partial_transcript() {
+        let mut app = TuiApp::new(80, 36);
+        let mut out = ShadowDiff::new(Vec::new());
+        let now = Instant::now();
+        app.render(now, &mut out).unwrap();
+        let names = ["read"; 12];
+        app.notice(Notice::Committed(batch_record(TurnId(1), &names)))
+            .unwrap();
+        for (i, name) in names.iter().enumerate() {
+            tool(&mut app, 1, i as u64 + 1, name);
+        }
+        for _ in 0..4 {
+            app.render(now, &mut out).unwrap();
+        }
+        assert_eq!(app.next_item, names.len() + 1);
+        for grouped in [false, true] {
+            app.change_setting(super::super::commands::Setting::GroupTools, Some(grouped));
+            app.scheduler.immediate();
+            app.render(now, &mut out).unwrap();
+            assert_eq!(
+                app.next_item,
+                names.len() + 1,
+                "partial repaint: grouped={grouped}"
+            );
+        }
+        let ansi = String::from_utf8(out.into_inner()).unwrap();
+        let mut updates = ansi.rsplit_terminator("\x1b[?2026l");
+        for _ in 0..2 {
+            let update = updates.next().unwrap();
+            assert_eq!(update.matches("Read").count(), names.len(), "{update:?}");
+        }
+    }
+
     #[test]
     fn tools_command_holds_and_publishes_one_group_then_restores_compact_rows() {
         let mut app = TuiApp::new(80, 24);
@@ -330,26 +385,6 @@ mod tests {
         assert_eq!(app.tool_display, ToolDisplay::default());
         assert_eq!(app.next_action(), None);
 
-        let tool = |app: &mut TuiApp, turn, seq: u64, name: &str| {
-            app.notice(Notice::Committed(Record {
-                seq: Seq(seq + 1),
-                entry: Entry::ToolResult {
-                    turn: TurnId(turn),
-                    occ: OccurrenceId {
-                        seq: Seq(1),
-                        idx: seq as u16 - 1,
-                    },
-                    call_id: seq.to_string(),
-                    tool: name.into(),
-                    status: ToolStatus::Ok,
-                    model_view: String::new(),
-                    artifact: None,
-                    compact: None,
-                    images: vec![],
-                },
-            }))
-            .unwrap();
-        };
         app.notice(Notice::Committed(batch_record(
             TurnId(1),
             &["read", "write"],

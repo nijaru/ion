@@ -277,6 +277,47 @@ async fn batch_boundaries_survive_the_next_request_and_fullscreen_reopen() {
 }
 
 #[tokio::test]
+async fn regrouping_visible_tools_keeps_the_whole_batch_and_answer_in_frame() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    save(&cli, vec![route("local", sock.local_addr().unwrap())]);
+    let mut tty = Pty::sized(&mut cli.cmd(["--inline", "--no-session"]), None, 80, 48);
+    tty.ready().await;
+    tty.send("check the batch\r").await;
+    let (mut first, _) = request(&sock).await;
+    let names: Vec<_> = (0..12).map(|i| format!("true step-{i:02}")).collect();
+    bash_batch(
+        &mut first,
+        &names.iter().map(String::as_str).collect::<Vec<_>>(),
+    )
+    .await;
+    let (mut last, _) = request(&sock).await;
+    say(&mut last, "batch complete").await;
+    tty.until_idle("batch complete").await;
+    for prefix in ["•", "├"] {
+        tty.send("/settings\rgroup").await;
+        tty.until_visible("Group tool calls").await;
+        tty.send("\r").await;
+        // Inspect the first synchronized frame with the new presentation,
+        // not just the eventual result after more publication ticks.
+        tty.until_visible(&format!("{prefix} Bash true step-00"))
+            .await;
+        let frame = tty.parser.screen().contents();
+        assert!(frame.contains("batch complete"), "{frame}");
+        for name in &names {
+            assert_eq!(frame.matches(name).count(), 1, "{frame}");
+        }
+        tty.send("\x03").await;
+        tty.until_frame("close settings", |frame| {
+            !frame.contains("Group tool calls")
+        })
+        .await;
+    }
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn long_tool_runs_publish_before_the_reply_without_repeating_rows() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();

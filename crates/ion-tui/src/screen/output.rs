@@ -13,7 +13,7 @@ pub const CLIPBOARD_LIMIT: usize = 64 * 1024;
 const BEGIN: &[u8] = b"\x1b[?2026h";
 const END: &[u8] = b"\x1b[?2026l";
 const ROW_BYTES: usize = 16 * 1024;
-const ROWS: u8 = 8;
+const ROWS: u16 = 8;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WriteStatus {
@@ -154,7 +154,7 @@ pub struct ShadowDiff<W> {
     row: Option<RowStatus>,
     publishing: bool,
     row_bytes: usize,
-    rows_left: u8,
+    rows_left: u16,
     probe: Option<Probe<W>>,
 }
 
@@ -235,7 +235,19 @@ impl<W: Write> ShadowDiff<W> {
 
     pub fn begin_tick(&mut self) {
         self.row_bytes = ROW_BYTES;
-        self.rows_left = ROWS;
+        // Backpressure may split a synchronized repaint across ticks. Keep
+        // any unspent replacement allowance until the dock is painted.
+        if self.publishing || self.pending.as_ref().is_some_and(|p| p.row.is_some()) {
+            self.rows_left = self.rows_left.max(ROWS);
+        } else {
+            self.rows_left = ROWS;
+        }
+    }
+
+    /// Upper bound for source work this tick, including items that emit no row.
+    /// The byte budget or a blocked writer can still stop publication earlier.
+    pub fn remaining_rows(&self) -> u16 {
+        self.rows_left
     }
 
     pub fn take_row(&mut self) -> Option<RowStatus> {
@@ -346,6 +358,7 @@ impl<W: Write> ShadowDiff<W> {
             if p.clipboard {
                 return Ok(WriteStatus::Drained);
             }
+            let was_publishing = self.publishing;
             self.publishing = p.row.is_some();
             p.check_geometry(&self.out, self.probe);
             if p.min_height.is_some() || matches!(p.surface, Some(Surface::Screen)) {
@@ -355,7 +368,9 @@ impl<W: Write> ShadowDiff<W> {
                 let old = self.shadow.take();
                 p.frame.or(old)
             } else if p.row.is_some() {
-                if let Some(frame) = &mut self.shadow {
+                // The first row erased the dock. Later rows in this update
+                // advance scrollback without changing the blank shadow.
+                if !was_publishing && let Some(frame) = &mut self.shadow {
                     frame.clear();
                 }
                 None
@@ -389,7 +404,7 @@ impl<W: Write> ShadowDiff<W> {
                     dock.top += 1;
                     dock.cursor = dock.top;
                 }
-                self.rows_left -= u8::from(p.advanced);
+                self.rows_left -= u16::from(p.advanced);
                 self.row = Some(match (p.min_height, p.advanced) {
                     (None, true) => {
                         self.inline_mark.row += 1;

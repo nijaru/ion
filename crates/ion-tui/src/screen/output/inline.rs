@@ -34,6 +34,11 @@ impl<W: Write> ShadowDiff<W> {
             self.dock = Some(Dock::at(self.geometry, dock.rows + n, dock.top - n));
             self.shadow = None;
             self.inline_mark = mark;
+            // Replacing visible rows is not a burst of new scrollback. Restore
+            // them in the same synchronized update, leaving the usual allowance
+            // for growth. Never relax the byte limit or wait on a slow writer.
+            let (_, height) = geometry(self.geometry.0, self.geometry.1);
+            self.rows_left = self.rows_left.saturating_add(n).min(height + super::ROWS);
         }
         true
     }
