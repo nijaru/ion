@@ -198,6 +198,11 @@ impl Complete {
         }
     }
 
+    pub(super) fn reveal(&mut self, height: usize) {
+        self.window
+            .reveal(self.selected, self.choices.len(), self.visible(height));
+    }
+
     pub(super) fn paint(&mut self, frame: &mut Frame, mut area: Range<u16>) {
         if self.visible(area.len()) < area.len() {
             area.end -= 1;
@@ -209,9 +214,7 @@ impl Complete {
                 crate::view::style::DIM,
             );
         }
-        let range = self
-            .window
-            .reveal(self.selected, self.choices.len(), area.len());
+        let range = self.window.range(self.choices.len(), area.len());
         if matches!(self.token, Some(Token::Argument("/model", _))) && !range.is_empty() {
             for (y, i) in area.zip(range) {
                 self.args.models.paint(
@@ -488,7 +491,7 @@ impl TuiApp {
         {
             return false;
         }
-        let visible = self.dock_layout().popup_len();
+        let (_, visible) = self.draft_page();
         match self.complete.key(&mut self.composer, key, visible) {
             input::Response::Pass => false,
             input::Response::Handled => true,

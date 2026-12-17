@@ -78,7 +78,7 @@ impl<Id: Eq + Clone> Picker<Id> {
     }
 
     pub fn visible(&self) -> &[PickerRow<Id>] {
-        &self.rows[self.window.range(self.rows.len(), Self::MAX_VISIBLE)]
+        &self.rows[self.window.range(self.rows.len(), self.limit)]
     }
 
     pub fn scroll_by(&mut self, delta: isize) {
@@ -185,8 +185,12 @@ impl<Id: Eq + Clone> Picker<Id> {
             self.choice.invalidate();
             return paint_list(frame, area, x, &[], empty_text);
         }
-        self.limit = area.len().min(Self::MAX_VISIBLE);
-        let range = self.window.reveal(self.index, self.rows.len(), self.limit);
+        // Standalone callers can paint without measuring a page first.
+        let limit = area.len().min(Self::MAX_VISIBLE);
+        if self.limit != limit {
+            self.reveal(limit);
+        }
+        let range = self.window.range(self.rows.len(), limit);
         let selected = self.selected();
         paint(
             frame,

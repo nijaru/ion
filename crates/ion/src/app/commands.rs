@@ -505,6 +505,9 @@ impl TuiApp {
     }
 
     pub(super) fn menu_key(&mut self, key: Key) -> bool {
+        if matches!(key, Key::PageUp | Key::PageDown) {
+            self.prepare_picker_page();
+        }
         let Some(menu) = &mut self.menu else {
             return false;
         };

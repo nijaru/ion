@@ -1,0 +1,137 @@
+use super::{Body, BottomDock, Choice, MenuKind, Picker, Range};
+use crate::app::commands::Menu;
+
+// Input can arrive after a resize but before the next paint. Resolve the
+// current page from the same constraints in both paths, without projecting
+// transcript rows or formatting status messages.
+pub(super) struct Space {
+    pub width: u16,
+    pub height: u16,
+    pub end: u16,
+    pub reserve: u16,
+}
+
+impl Space {
+    pub fn picker(self, menu: &Menu, has_status: bool) -> BottomDock {
+        let Self {
+            width: w,
+            height: h,
+            end: mut y,
+            reserve,
+        } = self;
+        let framed = h >= 4;
+        let room = y.saturating_sub(reserve + 1 + u16::from(framed));
+        let filter = menu.filterable() && room >= 1;
+        let room = room.saturating_sub(u16::from(filter));
+        let describe = (matches!(
+            menu.kind,
+            MenuKind::Settings | MenuKind::Sessions | MenuKind::Manage
+        ) || (matches!(menu.kind, MenuKind::Model | MenuKind::Scoped)
+            && !menu.models.facts.is_empty()
+            && room >= 4)
+            || menu.warning.is_some()
+            || (menu.kind == MenuKind::Scoped && has_status))
+            && room > 0;
+        let bottom = (framed && room > u16::from(describe)).then(|| take(&mut y, 1).start);
+        let description = describe.then(|| take(&mut y, 1).start);
+        let cap = y - u16::from(framed) - u16::from(filter);
+        let detail_lines = detail_lines(menu, w.saturating_sub(2).max(1));
+        let extra = detail_lines.saturating_sub(1);
+        let limit = Picker::<Choice>::MAX_VISIBLE;
+        let n = (menu.picker.len() + extra).clamp(1, limit) as u16;
+        let available = cap.saturating_sub(reserve).max(1);
+        // The list scrolls independently of its filter and help. Keep three
+        // choices on short screens before spending rows on separators.
+        let gaps = if menu.kind == MenuKind::Settings {
+            available.saturating_sub(3).min(3)
+        } else {
+            0
+        };
+        if gaps >= 1 {
+            y -= 1;
+        }
+        let list = take(&mut y, n.min(available - gaps));
+        if gaps >= 2 {
+            y -= 1;
+        }
+        let filter = filter.then(|| take(&mut y, 1).start);
+        if gaps >= 3 {
+            y -= 1;
+        }
+        let top = framed.then(|| take(&mut y, 1).start);
+
+        BottomDock {
+            top,
+            bottom,
+            body: Body::Picker {
+                filter,
+                list,
+                description,
+                detail_lines,
+            },
+            remaining: y,
+            keep: reserve,
+        }
+    }
+
+    pub fn draft(self, rows: usize, suggestions: usize, active: bool) -> BottomDock {
+        let Self {
+            width: w,
+            height: h,
+            end: mut y,
+            reserve,
+        } = self;
+        let framed = h >= 4;
+        // Protect the active tool and an inline publication row before
+        // allocating more editing context, suggestions or queue previews.
+        let keep = reserve + u16::from(active);
+        let gap = u16::from(framed && active);
+        let rule = u16::from(framed);
+        let body = y - 2 * rule;
+        // Keep two lines of editing context on tiny idle terminals before
+        // reserving a decorative gap. A running tool takes priority.
+        let draft = body.saturating_sub(keep);
+        let max = (h.saturating_mul(3) / 10)
+            .max(5)
+            .min(if draft > 2 { draft - rule } else { draft })
+            .max(1);
+        let n = rows.min(usize::from(max)) as u16;
+        let room = y - n - 2 * rule;
+        let cap = if w > 2 {
+            room.saturating_sub(keep + gap)
+        } else {
+            0
+        };
+        let popup = take(&mut y, (suggestions as u16).min(cap));
+        let bottom = framed.then(|| take(&mut y, 1).start);
+        let input = take(&mut y, n);
+        let top = framed.then(|| take(&mut y, 1).start);
+
+        BottomDock {
+            top,
+            bottom,
+            body: Body::Composer {
+                input,
+                popup,
+                status_cap: y.saturating_sub(keep + gap).min(6),
+            },
+            remaining: y,
+            keep,
+        }
+    }
+}
+
+fn take(y: &mut u16, n: u16) -> Range<u16> {
+    let end = *y;
+    *y -= n;
+    *y..end
+}
+
+fn detail_lines(menu: &Menu, w: u16) -> usize {
+    if matches!(menu.kind, MenuKind::Help | MenuKind::SessionInfo)
+        && let Some(row) = menu.picker.selected()
+    {
+        return crate::view::flow(&row.label, w).take(4).count();
+    }
+    1
+}

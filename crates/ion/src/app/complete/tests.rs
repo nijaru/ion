@@ -239,6 +239,65 @@ fn viewer_never_edits_or_confirms_a_covered_picker() {
 }
 
 #[test]
+fn draft_and_file_choices_share_space_with_a_running_tool_across_resize() {
+    for mode in [Mode::Inline, Mode::Fullscreen] {
+        let mut app = file_app();
+        app.set_mode(mode);
+        let turn = TurnId(1);
+        app.activate(turn);
+        app.queue_prompt("check the result".into(), false);
+        app.live(
+            turn,
+            ion_session::Seq(0),
+            ion_session::LiveTail {
+                active_tools: vec![ion_session::ActiveTool::new("bash: cargo test")],
+                ..Default::default()
+            },
+        );
+        let log = "line 界\n".repeat(12);
+        app.step(TermEvent::Paste(log.clone()), None).unwrap();
+        feed(&mut app, b" inspect this file");
+        feed(&mut app, b" before changing it @src");
+        let (id, ..) = app.file_scan().unwrap();
+        app.files_loaded(id, (0..12).map(|i| format!("src/{i:02}.rs")).collect());
+        for (w, h) in [(88, 28), (48, 17), (48, 8), (88, 28)] {
+            app.step(TermEvent::Resize(w, h), None).unwrap();
+            app.update_live(crate::Paint::Stream);
+            let layout = app.dock_layout();
+            let frame = app.frame(&layout);
+            let screen = (0..usize::from(h))
+                .map(|i| row(&frame, i))
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(screen.contains("Bash cargo test"), "{screen}");
+            assert!(
+                row(&frame, usize::from(frame.cursor().unwrap().1)).contains("@src"),
+                "{screen}"
+            );
+            assert_eq!(
+                screen.contains("src/00.rs"),
+                h > 8 || mode == Mode::Fullscreen,
+                "{screen}"
+            );
+            assert!(screen.contains("[Paste · 12 lines]"), "{screen}");
+        }
+        feed(&mut app, b"\x1b");
+        assert_eq!(app.complete.len(), 0);
+        assert_eq!(
+            app.next_action(),
+            Some(Action::Submit {
+                intent: Intent::Steer(turn),
+                text: "check the result".into(),
+            })
+        );
+        assert_eq!(
+            app.composer.text(),
+            format!("{log} inspect this file before changing it @src")
+        );
+    }
+}
+
+#[test]
 fn completion_owns_page_keys_and_wraps_single_steps() {
     for mode in [Mode::Inline, Mode::Fullscreen] {
         let mut app = file_app();

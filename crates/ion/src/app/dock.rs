@@ -1,3 +1,4 @@
+mod plan;
 mod shortcuts;
 
 use std::ops::Range;
@@ -22,20 +23,23 @@ pub(super) struct DockLayout {
     footer: Range<u16>,
     footer_rows: Vec<Row>,
     dock: Option<BottomDock>,
+    status: Vec<Row>,
+    status_top: u16,
 }
 
 struct BottomDock {
     top: Option<u16>,
     bottom: Option<u16>,
     body: Body,
+    remaining: u16,
+    keep: u16,
 }
 
 enum Body {
     Composer {
         input: Range<u16>,
         popup: Range<u16>,
-        status_top: u16,
-        status: Vec<Row>,
+        status_cap: u16,
     },
     Picker {
         filter: Option<u16>,
@@ -53,52 +57,42 @@ impl DockLayout {
         live.inline(self.live.len(), &self.inline_group)
     }
 
+    #[cfg(test)]
     pub(super) fn input_len(&self) -> usize {
-        match &self.dock {
-            Some(BottomDock {
-                body: Body::Composer { input, .. },
-                ..
-            }) => input.len(),
-            _ => 0,
+        self.dock.as_ref().map_or(0, |dock| dock.draft_page().0)
+    }
+
+    #[cfg(test)]
+    pub(super) fn popup_len(&self) -> usize {
+        self.dock.as_ref().map_or(0, |dock| dock.draft_page().1)
+    }
+}
+
+impl BottomDock {
+    fn draft_page(&self) -> (usize, usize) {
+        match &self.body {
+            Body::Composer { input, popup, .. } => (input.len(), popup.len()),
+            Body::Picker { .. } => (0, 0),
         }
     }
 
-    pub(super) fn popup_len(&self) -> usize {
-        if let Some(BottomDock {
-            body: Body::Composer { popup, .. },
-            ..
-        }) = &self.dock
-        {
-            popup.len()
-        } else {
-            0
+    fn choices(&self) -> usize {
+        match &self.body {
+            Body::Picker {
+                list, detail_lines, ..
+            } => list
+                .len()
+                .saturating_sub(detail_lines.saturating_sub(1))
+                .max(1),
+            Body::Composer { .. } => 0,
         }
     }
 }
 
 impl TuiApp {
-    pub(super) fn dock_layout(&mut self) -> DockLayout {
+    fn measure_dock(&mut self) -> (BottomDock, Vec<Row>) {
         let (w, h) = self.size;
         let w = content_width(w);
-        let inline = self.inline();
-        if matches!(self.surface(), Surface::Viewer | Surface::Log) {
-            return DockLayout {
-                live: self.viewer_header_rows()..h,
-                inline_group: Vec::new(),
-                footer: h..h,
-                footer_rows: Vec::new(),
-                dock: None,
-            };
-        }
-        let framed = h >= 4;
-        // Keep a publication row whenever the mandatory chrome and input leave room.
-        let reserve = u16::from(inline);
-        // Don't spend the last active row on extra draft lines, suggestions,
-        // queue previews or spacing. Inline output also needs a scrollback row.
-        let active = u16::from(self.menu.is_none() && self.live_rows.tool_height() != 0);
-        let keep = reserve + active;
-        let gap = u16::from(framed && active != 0);
-        let mut y = h;
         let footer_rows = match &self.menu {
             _ if h <= 1 => Vec::new(),
             Some(menu) => shortcuts::rows(menu, w, h),
@@ -106,108 +100,90 @@ impl TuiApp {
                 .session
                 .lines(w, h, &self.usage, self.status_options, self.queued()),
         };
-        let footer = take(&mut y, footer_rows.len() as u16);
-        let (top, bottom, body) = if let Some(menu) = &self.menu {
-            let room = y.saturating_sub(reserve + 1 + u16::from(framed));
-            let filter = menu.filterable() && room >= 1;
-            let room = room.saturating_sub(u16::from(filter));
-            let describe = (matches!(
-                menu.kind,
-                MenuKind::Settings | MenuKind::Sessions | MenuKind::Manage
-            ) || (matches!(menu.kind, MenuKind::Model | MenuKind::Scoped)
-                && !menu.models.facts.is_empty()
-                && room >= 4)
-                || menu.warning.is_some()
-                || (menu.kind == MenuKind::Scoped && self.status.is_some()))
-                && room > 0;
-            let bottom = (framed && room > u16::from(describe)).then(|| take(&mut y, 1).start);
-            let description = describe.then(|| take(&mut y, 1).start);
-            let cap = y - u16::from(framed) - u16::from(filter);
-            let detail_lines = detail_lines(menu, w.saturating_sub(2).max(1));
-            let extra = detail_lines.saturating_sub(1);
-            let limit = Picker::<Choice>::MAX_VISIBLE;
-            let n = (menu.picker.len() + extra).clamp(1, limit) as u16;
-            let available = cap.saturating_sub(reserve).max(1);
-            // The list scrolls independently of its filter and help. Keep three
-            // choices on short screens before spending rows on separators.
-            let gaps = if menu.kind == MenuKind::Settings {
-                available.saturating_sub(3).min(3)
-            } else {
-                0
-            };
-            if gaps >= 1 {
-                y -= 1;
-            }
-            let list = take(&mut y, n.min(available - gaps));
-            if gaps >= 2 {
-                y -= 1;
-            }
-            let filter = filter.then(|| take(&mut y, 1).start);
-            if gaps >= 3 {
-                y -= 1;
-            }
-            let top = framed.then(|| take(&mut y, 1).start);
-            (
-                top,
-                bottom,
-                Body::Picker {
-                    filter,
-                    list,
-                    description,
-                    detail_lines,
-                },
-            )
-        } else {
-            let rule = u16::from(framed);
-            let body = y - 2 * rule;
-            // Keep two lines of editing context on tiny idle terminals before
-            // reserving a decorative gap. A running tool takes priority.
-            let draft = body.saturating_sub(keep);
-            let max = (h.saturating_mul(3) / 10)
-                .max(5)
-                .min(if draft > 2 { draft - rule } else { draft })
-                .max(1);
-            let n = self.composer.visible_rows(usize::from(max)) as u16;
-            let room = y - n - 2 * rule;
-            let cap = if w > 2 {
-                room.saturating_sub(keep + gap)
-            } else {
-                0
-            };
-            let popup = take(&mut y, (self.complete.len() as u16).min(cap));
-            let bottom = framed.then(|| take(&mut y, 1).start);
-            let input = take(&mut y, n);
-            let top = framed.then(|| take(&mut y, 1).start);
-            let available = y.saturating_sub(keep + gap);
-            let status = self.status_rows(available.min(6), framed);
-            // Queue previews belong to the transcript, not the input frame.
-            // Never displace a preview or the inline publication row for a gap.
-            if framed
-                && self.queued() > 0
-                && !status.is_empty()
-                && status.len() < usize::from(y.saturating_sub(keep))
-            {
-                y -= 1;
-            }
-            y -= status.len() as u16;
-            let status_top = y;
-            (
-                top,
-                bottom,
-                Body::Composer {
-                    input,
-                    popup,
-                    status_top,
-                    status,
-                },
-            )
+
+        let space = plan::Space {
+            width: w,
+            height: h,
+            end: h - footer_rows.len() as u16,
+            reserve: u16::from(self.inline()),
         };
+        let dock = match &self.menu {
+            Some(menu) => space.picker(menu, self.status.is_some()),
+            None => space.draft(
+                self.composer.visible_rows(usize::from(h)),
+                self.complete.len(),
+                self.live_rows.tool_height() != 0,
+            ),
+        };
+        (dock, footer_rows)
+    }
+
+    pub(super) fn draft_page(&mut self) -> (usize, usize) {
+        self.measure_dock().0.draft_page()
+    }
+
+    pub(super) fn prepare_picker_page(&mut self) {
+        let page = self.measure_dock().0.choices();
+        if let Some(menu) = &mut self.menu {
+            menu.picker.reveal(page);
+        }
+    }
+
+    pub(super) fn dock_layout(&mut self) -> DockLayout {
+        let h = self.size.1;
+        if matches!(self.surface(), Surface::Viewer | Surface::Log) {
+            return DockLayout {
+                live: self.viewer_header_rows()..h,
+                inline_group: Vec::new(),
+                footer: h..h,
+                footer_rows: Vec::new(),
+                dock: None,
+                status: Vec::new(),
+                status_top: h,
+            };
+        }
+        let (dock, footer_rows) = self.measure_dock();
+        let footer = h - footer_rows.len() as u16..h;
+        let mut y = dock.remaining;
+        let keep = dock.keep;
+        let framed = h >= 4;
+        let status = match &dock.body {
+            Body::Composer {
+                input,
+                popup,
+                status_cap,
+            } => {
+                let rows = self.composer.layout();
+                self.draft_window
+                    .reveal(rows.row, rows.ranges.len(), input.len());
+                self.complete.reveal(popup.len());
+                self.status_rows(*status_cap, framed)
+            }
+            Body::Picker { .. } => {
+                if let Some(menu) = &mut self.menu {
+                    menu.picker.reveal(dock.choices());
+                }
+                Vec::new()
+            }
+        };
+        // Queue previews belong to the transcript, not the input frame.
+        // Never displace a preview or the inline publication row for a gap.
+        if framed
+            && self.queued() > 0
+            && !status.is_empty()
+            && status.len() < usize::from(y.saturating_sub(keep))
+        {
+            y -= 1;
+        }
+        y -= status.len() as u16;
+        let status_top = y;
+
         // Keep one breathing row between transcript / live output and the framed dock.
         if framed && y > keep {
             y -= 1;
         }
-        let (live, inline_group) = if inline {
-            let room = y.saturating_sub(reserve);
+        let (live, inline_group) = if self.inline() {
+            let room = y.saturating_sub(1);
             let (height, group) = self.inline_window(usize::from(room));
             (y - height as u16..y, group)
         } else {
@@ -218,7 +194,9 @@ impl TuiApp {
             inline_group,
             footer,
             footer_rows,
-            dock: Some(BottomDock { top, bottom, body }),
+            dock: Some(dock),
+            status,
+            status_top,
         }
     }
 
@@ -243,13 +221,8 @@ impl TuiApp {
         let w = frame.size().0;
         let pad = margin(w);
         match &dock.body {
-            Body::Composer {
-                input,
-                popup,
-                status_top,
-                status,
-            } => {
-                for (y, row) in (*status_top..).zip(status) {
+            Body::Composer { input, popup, .. } => {
+                for (y, row) in (layout.status_top..).zip(&layout.status) {
                     frame.put_spans(pad, y, &row.spans, content_width(w));
                 }
                 self.paint_input(frame, input);
@@ -287,7 +260,7 @@ impl TuiApp {
                     let selected = menu.picker.selected().map(|row| row.id.clone());
                     let rows: Vec<_> = menu
                         .picker
-                        .reveal(list.len())
+                        .visible()
                         .iter()
                         .filter_map(|row| {
                             let value = match row.id {
@@ -398,10 +371,7 @@ impl TuiApp {
             frame.put_str(margin - 2, input.start, "›", style);
         }
         let rows = self.composer.layout();
-        let start = self
-            .draft_window
-            .reveal(rows.row, rows.ranges.len(), n)
-            .start;
+        let start = self.draft_window.range(rows.ranges.len(), n).start;
         if margin > 2 {
             if start > 0 {
                 frame.put_str(0, input.start, "↑", DIM);
@@ -521,12 +491,6 @@ pub(super) fn input_margin(w: u16) -> u16 {
     if w >= 4 { 2 + margin(w) } else { 0 }
 }
 
-fn take(y: &mut u16, n: u16) -> Range<u16> {
-    let end = *y;
-    *y -= n;
-    *y..end
-}
-
 fn paint_rule(frame: &mut Frame, y: u16, row: Option<Row>) {
     let w = frame.size().0;
     if let Some(row) = row {
@@ -550,28 +514,14 @@ fn paint_rule(frame: &mut Frame, y: u16, row: Option<Row>) {
     }
 }
 
-fn detail_lines(menu: &super::commands::Menu, w: u16) -> usize {
-    if matches!(menu.kind, MenuKind::Help | MenuKind::SessionInfo)
-        && let Some(row) = menu.picker.selected()
-    {
-        return crate::view::flow(&row.label, w).take(4).count();
-    }
-    1
-}
-
-fn paint_details(
-    frame: &mut Frame,
-    menu: &mut super::commands::Menu,
-    area: Range<u16>,
-    lines: usize,
-) {
+fn paint_details(frame: &mut Frame, menu: &super::commands::Menu, area: Range<u16>, lines: usize) {
     let w = frame.size().0;
     let pad = margin(w);
     let room = content_width(w).saturating_sub(2).max(1);
     let lines = lines.min(area.len());
     let selected = menu.picker.selected().map(|row| row.id.clone());
     let mut y = area.start;
-    for row in menu.picker.reveal(area.len() + 1 - lines) {
+    for row in menu.picker.visible() {
         if Some(&row.id) == selected.as_ref() {
             frame.put_str(pad, y, "›", BRAND);
             for (i, range) in crate::view::flow(&row.label, room).take(lines).enumerate() {

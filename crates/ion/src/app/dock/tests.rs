@@ -141,6 +141,40 @@ fn phone_picker_shortcuts_wrap_without_cutting_off_actions() {
 }
 
 #[test]
+fn settings_pages_use_the_new_height_before_a_resize_repaints() {
+    for mode in [Mode::Inline, Mode::Fullscreen] {
+        let mut app = TuiApp::new(48, 28);
+        app.set_mode(mode);
+        app.composer.insert("/settings");
+        app.submit_command();
+        let layout = app.dock_layout();
+        app.frame(&layout);
+        for (height, key) in [(8, Key::PageDown), (28, Key::PageUp)] {
+            if height == 28 {
+                app.step(TermEvent::Key(Key::End), None).unwrap();
+            }
+            app.step(TermEvent::Resize(48, height), None).unwrap();
+            app.step(TermEvent::Key(key), None).unwrap();
+            let layout = app.dock_layout();
+            let frame = app.frame(&layout);
+            let Body::Picker { list, .. } = &layout.dock.as_ref().unwrap().body else {
+                panic!()
+            };
+            let picker = &app.menu.as_ref().unwrap().picker;
+            let expected = if height == 8 {
+                list.len() + 1
+            } else {
+                picker.len().saturating_sub(list.len()).max(1)
+            };
+            assert_eq!(picker.visible().len(), list.len());
+            assert_eq!(picker.position().unwrap().0, expected);
+            let label = &picker.selected().unwrap().label;
+            assert!(list.clone().any(|y| row(&frame, y).contains(label)));
+        }
+    }
+}
+
+#[test]
 fn settings_toggle_in_place_with_keys_and_escape_clears_the_filter_first() {
     let mut app = TuiApp::new(90, 24);
     app.set_mode(Mode::Fullscreen);
