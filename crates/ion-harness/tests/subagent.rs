@@ -361,7 +361,7 @@ async fn explicit_subset_rejects_absent_tools_and_invalid_overrides() {
     for want in [
         "unlisted",
         "no model route resolver",
-        "minimum",
+        "/max_steps: must be at least 1",
         "requires a persisted parent",
     ] {
         assert!(

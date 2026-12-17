@@ -96,6 +96,7 @@ fn input() -> Fetch {
     Fetch {
         url: "https://docs.example.org/start".into(),
         offset: 0,
+        limit: None,
     }
 }
 fn redirect(to: &str) -> Response {
@@ -150,10 +151,42 @@ async fn redirects_are_checked_before_connect_and_html_is_readable() {
 }
 
 #[test]
+fn fetch_accepts_a_character_limit_and_reports_unknown_arguments() {
+    let tools = ion_agent::ToolCatalog::new([
+        std::sync::Arc::new(WebTool::Fetch) as std::sync::Arc<dyn Tool>
+    ])
+    .unwrap();
+    let args = json!({"url":"https://example.com","limit":2});
+    tools.validate("web_fetch", &args).unwrap();
+    let request: Fetch = serde_json::from_value(args).unwrap();
+    let url = public_url(&request.url).unwrap();
+    let first = page(&url, &url, "a🦀b", 0, request.limit, 1024).unwrap();
+    assert!(first.truncated && first.model_view.ends_with("a🦀"));
+    assert!(first.model_view.contains("next_offset=5"));
+    let last = page(&url, &url, "a🦀b", 5, request.limit, 1024).unwrap();
+    assert!(!last.truncated && last.model_view.ends_with('b'));
+    let err = tools
+        .validate(
+            "web_fetch",
+            &json!({"url":"https://example.com","size":"private-value"}),
+        )
+        .unwrap_err();
+    let ToolError::InvalidArgs(msg) = err else {
+        panic!("{err}")
+    };
+    assert!(
+        msg.starts_with("Unknown argument \"size\". Accepted: "),
+        "{msg}"
+    );
+    assert!(msg.contains("url") && msg.contains("limit") && msg.contains("offset"));
+    assert!(!msg.contains("private-value"));
+}
+
+#[test]
 fn continuation_never_splits_a_character() {
     let url = public_url(&input().url).unwrap();
     let content = "🦀".repeat(100);
-    let first = page(&url, &url, &content, 0, 201).unwrap();
+    let first = page(&url, &url, &content, 0, None, 201).unwrap();
     assert!(first.truncated && first.model_view.len() <= 201);
     let offset = first
         .model_view
@@ -165,7 +198,7 @@ fn continuation_never_splits_a_character() {
         .0
         .parse()
         .unwrap();
-    let last = page(&url, &url, &content, offset, 1024).unwrap();
+    let last = page(&url, &url, &content, offset, None, 1024).unwrap();
     assert!(!last.truncated);
     assert_eq!(
         first.model_view.matches('🦀').count() + last.model_view.matches('🦀').count(),

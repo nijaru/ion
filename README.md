@@ -264,8 +264,9 @@ Web tools require full access. Turn either off in `/settings` or use
 - `web_fetch` reads a public HTTP(S) URL directly on its standard port, without
   cookies, credentials or proxy settings. It follows up to four redirects,
   reports the final URL and converts HTML to text. Responses are limited to
-  1 MiB and requests to 20 seconds. Continuing a clipped page fetches it again,
-  so the content may change.
+  1 MiB and requests to 20 seconds. Set `limit` to cap the number of text
+  characters returned. To continue, pass `next_offset` as `offset` (in bytes).
+  This fetches the page again, so the content may change.
 
 Use only public queries and URLs. Disabling these tools does not restrict network
 access through an unsandboxed shell.
