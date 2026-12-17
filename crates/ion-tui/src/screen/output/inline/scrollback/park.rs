@@ -95,51 +95,79 @@ fn blocked_transcript_row_preserves_shell_and_retries_once_after_reflow() {
 }
 
 #[test]
-fn blocked_stream_frame_does_not_overwrite_reflowed_shell_rows() {
-    for cut in 1.. {
-        let mut term = Terminal::new(80, 24);
-        term.feed(b"012345678901234567890123456789\r\nother-shell-row\r\n");
-        let mut out = ShadowDiff::new(Writer {
-            buf: Vec::new(),
-            allowance: usize::MAX,
-        });
-        out.set_geometry((80, 24));
-        out.set_inline_origin(Some((0, 2)));
-        out.enter_inline(4).unwrap();
-        repaint(&mut out, 4);
-        term.feed(&std::mem::take(&mut out.out.buf));
-
-        let mut frame = crate::Frame::new(80, 24);
-        frame.put_str(0, 20, "streamé", Default::default());
-        out.out.allowance = cut;
-        if out.paint(frame).unwrap() == WriteStatus::Drained {
-            break;
-        }
-        feed_prefix(&mut term, &mut out.out.buf);
-        term.resize(24, 24);
-        out.set_geometry((24, 24));
-        out.out.allowance = 1;
-        assert_eq!(out.drain().unwrap(), WriteStatus::Accepted);
-        out.out.allowance = usize::MAX;
-        assert_eq!(out.drain().unwrap(), WriteStatus::Drained);
-        term.feed(&std::mem::take(&mut out.out.buf));
-        assert_eq!(term.lines().nth(2).unwrap(), "other-shell-row");
-        out.clear_resized_dock(|| Some(term.cursor())).unwrap();
-        let mut fresh = crate::Frame::new(24, 24);
-        fresh.put_str(0, 20, "new stream", Default::default());
-        fresh.put_str(0, 22, "draft", Default::default());
-        fresh.set_cursor(Some((5, 22)));
-        assert_eq!(out.paint(fresh).unwrap(), WriteStatus::Drained);
-        term.feed(&out.into_inner().buf);
-        assert_eq!(term.lines().nth(2).unwrap(), "other-shell-row", "cut {cut}");
-        let (x, y) = term.cursor();
-        assert_eq!(x, 5);
-        assert_eq!(super::line(&term.view.rows[y as usize]), "draft");
-        assert_eq!(super::line(&term.view.rows[y as usize - 2]), "new stream");
-        if cut <= BEGIN.len() {
-            assert!(!term.lines().any(|line| line == "dock"));
+fn blocked_stream_frame_replaces_the_old_dock_without_overwriting_shell_rows() {
+    for (w, h) in [(24, 24), (80, 5), (24, 5)] {
+        for probe in [false, true] {
+            for cut in 1.. {
+                if !interrupt_stream(w, h, probe, cut) {
+                    break;
+                }
+            }
         }
     }
+}
+
+// Returns false once the entire frame fits before the cut.
+fn interrupt_stream(w: u16, h: u16, probe: bool, cut: usize) -> bool {
+    let mut term = Terminal::new(80, 24);
+    term.feed(b"012345678901234567890123456789\r\nother-shell-row\r\n");
+    let mut out = ShadowDiff::new(Writer {
+        buf: Vec::new(),
+        allowance: usize::MAX,
+    });
+    out.set_geometry((80, 24));
+    out.set_inline_origin(Some((0, 2)));
+    out.enter_inline(4).unwrap();
+    repaint(&mut out, 4);
+    term.feed(&std::mem::take(&mut out.out.buf));
+
+    let mut frame = crate::Frame::new(80, 24);
+    frame.put_str(0, 20, "streamé", Default::default());
+    out.out.allowance = cut;
+    if out.paint(frame).unwrap() == WriteStatus::Drained {
+        return false;
+    }
+    feed_prefix(&mut term, &mut out.out.buf);
+    term.resize(w, h);
+    out.set_geometry((w, h));
+    out.out.allowance = 1;
+    assert_eq!(out.drain().unwrap(), WriteStatus::Accepted);
+    out.out.allowance = usize::MAX;
+    assert_eq!(out.drain().unwrap(), WriteStatus::Drained);
+    term.feed(&std::mem::take(&mut out.out.buf));
+    let shell_end = if w == 80 { 1 } else { 2 };
+    assert_eq!(term.lines().nth(shell_end).unwrap(), "other-shell-row");
+    out.clear_resized_dock(|| probe.then(|| term.cursor()))
+        .unwrap();
+    let mut fresh = crate::Frame::new(w, h);
+    fresh.put_str(0, h - 4, "new stream", Default::default());
+    fresh.put_str(0, h - 2, "draft", Default::default());
+    fresh.set_cursor(Some((5, h - 2)));
+    assert_eq!(out.paint(fresh).unwrap(), WriteStatus::Drained);
+    term.feed(&out.into_inner().buf);
+    assert_eq!(
+        term.lines().nth(shell_end).unwrap(),
+        "other-shell-row",
+        "cut {cut}"
+    );
+    let (x, y) = term.cursor();
+    assert_eq!(x, 5);
+    assert_eq!(super::line(&term.view.rows[y as usize]), "draft");
+    assert_eq!(super::line(&term.view.rows[y as usize - 2]), "new stream");
+    if probe || w == 80 {
+        assert_eq!(
+            term.lines().nth(shell_end + 1).unwrap(),
+            "new stream",
+            "{w}x{h} probe {probe} cut {cut}"
+        );
+    }
+    let lines: Vec<_> = term.lines().filter(|s| !s.is_empty()).collect();
+    assert_eq!(
+        &lines[shell_end + 1..],
+        ["new stream", "draft"],
+        "{w}x{h} probe {probe} cut {cut}"
+    );
+    true
 }
 
 #[test]

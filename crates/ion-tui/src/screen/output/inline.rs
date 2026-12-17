@@ -166,8 +166,8 @@ impl<W: Write> ShadowDiff<W> {
         let n = dock.cursor.saturating_sub(dock.top);
         let mut offset = n;
         if w != 0 && w < dock.size.0 {
-            for &cols in dock.widths.iter().take(usize::from(n)) {
-                offset = offset.saturating_add(cols.saturating_sub(1) / w);
+            for row in dock.lines.iter().take(usize::from(n)) {
+                offset = offset.saturating_add(row.width.saturating_sub(1) / w);
             }
             offset = offset.saturating_add(dock.x / w);
         }
@@ -275,7 +275,7 @@ impl<W: Write> ShadowDiff<W> {
         if style != Style::default() {
             buf.extend_from_slice(b"\x1b[0m");
         }
-        dock.widths.clear();
+        dock.lines.clear();
         dock.x = 0;
         let row = if top < h.saturating_sub(dock.rows) {
             dock.cursor = top;

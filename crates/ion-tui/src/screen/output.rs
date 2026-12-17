@@ -57,6 +57,13 @@ impl InlineMark {
     }
 }
 
+#[derive(Clone, Copy)]
+struct DockRow {
+    width: u16,
+    // End of the first cursor move into this row, or zero for unchanged rows.
+    entered: usize,
+}
+
 #[derive(Clone)]
 struct Dock {
     size: (u16, u16),
@@ -64,7 +71,8 @@ struct Dock {
     top: u16,
     cursor: u16,
     x: u16,
-    widths: Vec<u16>,
+    lines: Vec<DockRow>,
+    cursor_at: usize,
     parked: bool,
     position_lost: bool,
 }
@@ -77,7 +85,8 @@ impl Dock {
             top,
             cursor: top,
             x: 0,
-            widths: Vec::new(),
+            lines: Vec::new(),
+            cursor_at: 0,
             parked: false,
             position_lost: false,
         }
@@ -89,9 +98,9 @@ impl Dock {
 
     fn surviving_top(&self, h: u16) -> u16 {
         let n = self
-            .widths
+            .lines
             .iter()
-            .rposition(|&w| w != 0)
+            .rposition(|row| row.width != 0)
             .map_or(0, |i| i as u16 + 1);
         let end = (self.top + n).max(self.cursor + 1);
         self.top.saturating_sub(end.saturating_sub(h))
@@ -141,11 +150,35 @@ impl Pending {
     fn abandon_frame(&mut self, previous: Option<&Dock>) {
         self.frame = None;
         self.abandon_paint();
-        if let Some(previous) = previous {
-            let dock = self.dock.insert(previous.clone());
-            if !BEGIN.starts_with(&self.buf[..self.off]) {
-                // A partial paint may have moved the cursor anywhere in the dock.
-                dock.position_lost = true;
+        if let (Some(previous), Some(next)) = (previous, &mut self.dock)
+            && self.off < next.cursor_at
+        {
+            let stable = next.size == previous.size
+                && next.top == previous.top
+                && next.rows == previous.rows;
+            if let Some(row) = next
+                .lines
+                .iter()
+                .rposition(|line| line.entered != 0 && line.entered <= self.off)
+            {
+                // Paint runs top to bottom with autowrap disabled. All preceding
+                // widths are final. Don't count any wraps in the unfinished row.
+                next.cursor = next.top + row as u16;
+                next.x = 0;
+                // A height shrink scrolls according to the last occupied row.
+                // Unwritten rows still contain the old dock, not the new frame.
+                for (i, line) in next.lines.iter_mut().enumerate().skip(row + 1) {
+                    line.width = if stable {
+                        previous.lines.get(i).map_or(0, |old| old.width)
+                    } else {
+                        0 // A placement change clears the old dock before painting.
+                    };
+                }
+            } else {
+                // Until the first completed move, a stable dock still has its
+                // previous caret. A placement change may already have scrolled.
+                next.clone_from(previous);
+                next.position_lost |= !stable && !BEGIN.starts_with(&self.buf[..self.off]);
             }
         }
         self.buf.extend_from_slice(END);
@@ -487,7 +520,7 @@ impl<W: Write> ShadowDiff<W> {
             .as_ref()
             .map_or((0, 0), |d| (h.saturating_sub(d.rows), d.top));
         if let Some(dock) = &mut dock {
-            dock.widths.clear();
+            dock.lines.clear();
         }
         let old = self.shadow.as_ref().filter(|_| !resized);
         buf.extend_from_slice(b"\x1b[?25l\x1b[?7l");
@@ -495,6 +528,7 @@ impl<W: Write> ShadowDiff<W> {
         for y in top..h {
             let row = usize::from(y) * usize::from(w);
             let mut painted = 0;
+            let mut entered = 0;
             let mut x = 0;
             let mut at = None;
             while x < w {
@@ -519,6 +553,9 @@ impl<W: Write> ShadowDiff<W> {
                 }) {
                     if at != Some(x) {
                         position(&mut buf, x, physical + (y - top))?;
+                        if entered == 0 {
+                            entered = buf.len();
+                        }
                     }
                     if style != cell.style {
                         style = cell.style;
@@ -535,7 +572,10 @@ impl<W: Write> ShadowDiff<W> {
                 x += n;
             }
             if let Some(dock) = &mut dock {
-                dock.widths.push(painted);
+                dock.lines.push(DockRow {
+                    width: painted,
+                    entered,
+                });
             }
         }
         if style != Style::default() {
@@ -547,12 +587,14 @@ impl<W: Write> ShadowDiff<W> {
             if let Some(dock) = &mut dock {
                 dock.cursor = y;
                 dock.x = x;
+                dock.cursor_at = buf.len();
             }
             buf.extend_from_slice(b"\x1b[?25h");
         } else if let Some(dock) = &mut dock {
             dock.cursor = physical + dock.rows.saturating_sub(1);
             dock.x = 0;
             position(&mut buf, 0, dock.cursor)?;
+            dock.cursor_at = buf.len();
         }
         buf.extend_from_slice(b"\x1b[?7h");
         let dock = dock.or_else(|| self.dock.clone());
