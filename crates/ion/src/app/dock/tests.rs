@@ -183,6 +183,8 @@ fn settings_toggle_in_place_with_keys_and_escape_clears_the_filter_first() {
     render(&mut app);
     key(&mut app, Key::Left);
     assert!(!app.tool_display.inline_diffs);
+    key(&mut app, Key::Left);
+    assert!(!app.tool_display.inline_diffs);
     key(&mut app, Key::Down);
     render(&mut app);
     key(&mut app, Key::Right);
@@ -195,7 +197,7 @@ fn settings_toggle_in_place_with_keys_and_escape_clears_the_filter_first() {
     assert_eq!(app.menu.as_ref().unwrap().query, "cache");
     assert!(
         rows.iter()
-            .any(|s| s.contains("Show the cached share of the last input"))
+            .any(|s| s.contains("Show the last request’s cache hit rate"))
     );
     key(&mut app, Key::Char(' '));
     assert!(app.status_options.show_cache_hit);
@@ -230,13 +232,13 @@ fn settings_show_all_rows_align_options_and_keep_highlight_and_lock_visible() {
     app.render(Instant::now(), &mut out).unwrap();
     let frame = out.shadow().unwrap().clone();
     let rows: Vec<_> = (0..frame.size().1).map(|y| row(&frame, y)).collect();
-    assert!(rows.iter().any(|s| s.contains("Settings (1/14)")));
+    assert!(rows.iter().any(|s| s.contains("Settings (1/13)")));
     assert!(rows.iter().any(|s| s.contains("Fullscreen")));
     let grouping = rows
         .iter()
         .position(|s| s.contains("Group tool calls"))
         .unwrap();
-    let tokens = rows.iter().position(|s| s.contains("Tokens")).unwrap();
+    let tokens = rows.iter().position(|s| s.contains("Show tokens")).unwrap();
     let col = |s: &str| s[..s.find("off  on").unwrap()].chars().count();
     assert_eq!(col(&rows[grouping]), col(&rows[tokens]));
     let w = usize::from(frame.size().0);
@@ -645,6 +647,40 @@ fn grouped_results_leave_room_for_the_next_tool_preview() {
         preview(&app, 2).iter().map(Row::text).collect::<Vec<_>>(),
         ["• Bash echo next", "  │ latest"]
     );
+}
+
+#[test]
+fn multiline_draft_releases_rows_after_rewrap_deletion_and_submission() {
+    for mode in [Mode::Inline, Mode::Fullscreen] {
+        let mut app = TuiApp::new(40, 20);
+        app.set_mode(mode);
+        let initial = app.dock_layout();
+        let initial_cursor = app.frame(&initial).cursor().unwrap();
+        app.composer.insert(&"x".repeat(120));
+        let wrapped = app.dock_layout();
+        assert_eq!(wrapped.input_len(), 4);
+        app.resize(160, 20);
+        assert_eq!(app.dock_layout().input_len(), 1);
+        app.resize(40, 20);
+        app.composer.insert("\n2\n3\n4\n5\n6\n7\n8");
+        let tall = app.dock_layout();
+        assert_eq!(tall.input_len(), 6);
+        let frame = app.frame(&tall);
+        assert_eq!(frame.cursor().unwrap().1, initial_cursor.1);
+        assert!(row(&frame, initial_cursor.1 - 5).starts_with("↑› "));
+        app.composer.replace(1..app.composer.text().len(), "");
+        let short = app.dock_layout();
+        assert_eq!(short.input_len(), 1);
+        assert_eq!(short.live, initial.live);
+        let frame = app.frame(&short);
+        assert!(row(&frame, initial_cursor.1).starts_with(" › x"));
+        app.composer.insert("\nnext");
+        assert_eq!(app.dock_layout().input_len(), 2);
+        assert_eq!(app.composer.take(), "x\nnext");
+        let reset = app.dock_layout();
+        assert_eq!(reset.live, initial.live);
+        assert_eq!(app.frame(&reset).cursor(), Some(initial_cursor));
+    }
 }
 
 #[test]

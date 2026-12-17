@@ -138,8 +138,10 @@ async fn scoped_models_edit_cli_order_without_restricting_the_picker() {
     tty.send("/settings\r").await;
     tty.until_visible("Settings (").await;
     tty.send("models").await;
-    tty.until_visible("Enter edit").await;
-    tty.send("\r").await;
+    tty.until_visible("No matches").await;
+    tty.send("\x1b[27u\x1b[27u/model\r").await;
+    tty.until_visible("Ctrl+E").await;
+    tty.send("\x05").await;
     tty.until_visible("2. b").await;
     home.update_config::<_, ConfigError>(|cfg| {
         cfg.ui.show_tokens = true;
@@ -149,9 +151,7 @@ async fn scoped_models_edit_cli_order_without_restricting_the_picker() {
     tty.send("\x13").await;
     tty.until_visible("saved to config.json").await;
     tty.send("\x1b[27u").await;
-    tty.until_visible("Settings (1/1)").await;
-    tty.send("\x1b[27u").await;
-    tty.until_visible("› Selected models").await;
+    tty.until_visible("Ctrl+E").await;
     tty.send("\x1b[27u/quit\r").await;
     tty.done().await;
     let cfg = home.load().unwrap();
@@ -610,7 +610,7 @@ async fn selected_models_refresh_preserves_edits_and_a_cleared_list() {
     tty.ready().await;
     for (open, edit, count, discovered) in [
         ("/selected-models\r", "beta\r", "1 enabled", "new-one"),
-        ("/settings\rmodels\r", "\x18", "0 enabled", "new-two"),
+        ("/selected-models\r", "\x18", "0 enabled", "new-two"),
     ] {
         tty.send(open).await;
         tty.until_visible("Selected models (loading)").await;
@@ -638,7 +638,6 @@ async fn selected_models_refresh_preserves_edits_and_a_cleared_list() {
                 ["local/alpha", "local/new-one"]
             );
         } else {
-            tty.until_visible("Settings (1/1)").await;
             assert_eq!(home.load().unwrap().enabled_models, ["local/new-two"]);
         }
     }
@@ -910,7 +909,7 @@ async fn web_settings_advertise_only_the_selected_network_tools() {
     tty.ready().await;
     for (setting, search, fetch, answer) in [
         ("Web search", false, true, "direct only"),
-        ("Read URLs", false, false, "offline tools"),
+        ("Web fetch", false, false, "offline tools"),
         ("Web search", true, false, "search only"),
     ] {
         tty.send("/settings\r").await;
@@ -918,7 +917,7 @@ async fn web_settings_advertise_only_the_selected_network_tools() {
         let filter = if setting == "Web search" {
             "web"
         } else {
-            "urls"
+            "fetch"
         };
         tty.send(&format!("{filter}\r")).await;
         let state = if search { "enabled" } else { "disabled" };
@@ -960,9 +959,9 @@ async fn file_search_setting_changes_the_whole_group_and_respects_partial_overri
         tty.until_visible("Settings (").await;
         tty.send("file\r").await;
         tty.until_visible(if enabled {
-            "File search enabled"
+            "File search tools enabled"
         } else {
-            "File search disabled"
+            "File search tools disabled"
         })
         .await;
         tty.send("\x1b[27u\x1b[27ucheck\r").await;
@@ -1008,7 +1007,7 @@ async fn file_search_setting_changes_the_whole_group_and_respects_partial_overri
     tty.until_visible("Settings (").await;
     tty.send("file").await;
     tty.until_frame("partial file search", |frame| {
-        frame.contains("custom") && frame.contains("File search fixed")
+        frame.contains("custom") && frame.contains("File search tools fixed")
     })
     .await;
     tty.send("\x1b[27u\x1b[27u/quit\r").await;

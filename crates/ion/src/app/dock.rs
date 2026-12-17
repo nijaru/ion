@@ -283,7 +283,6 @@ impl TuiApp {
                                     on: setting.enabled(prefs),
                                     locked: !row.available,
                                 },
-                                Choice::SelectedModels => SettingValue::Submenu,
                                 _ => return None,
                             };
                             Some(SettingsRow {

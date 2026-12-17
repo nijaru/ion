@@ -216,8 +216,8 @@ impl ToolSetting {
             Self::Subagents => "Subagents",
             Self::CodeExec => "Code Mode",
             Self::WebSearch => "Web search",
-            Self::WebFetch => "Read URLs",
-            Self::FileSearch => "File search",
+            Self::WebFetch => "Web fetch",
+            Self::FileSearch => "File search tools",
         }
     }
 }

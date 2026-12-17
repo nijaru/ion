@@ -84,7 +84,6 @@ impl Menu {
         let row = self.picker.selected()?;
         match row.id {
             Choice::Setting(setting) => Some(setting.description()),
-            Choice::SelectedModels => Some("Ctrl+L list and Ctrl+P cycle order"),
             _ => None,
         }
     }
@@ -232,11 +231,7 @@ impl Menu {
         if self.kind == MenuKind::Settings
             && (matches!(key, Key::Enter | Key::Left | Key::Right) || key == Key::Char(' '))
         {
-            let choice = &self.picker.selected()?.id;
-            if key == Key::Left && *choice == Choice::SelectedModels {
-                return None;
-            }
-            return Some(choice.clone());
+            return Some(self.picker.selected()?.id.clone());
         }
         if self.filterable() {
             let before = self.query.len();

@@ -173,7 +173,6 @@ pub(super) enum Choice {
     Command(ion_session::ItemId),
     Recall(ion_tui::composer::HistoryEntry),
     Setting(Setting),
-    SelectedModels,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -472,7 +471,7 @@ impl TuiApp {
             .filter(|menu| {
                 matches!(
                     (menu.kind, kind),
-                    (MenuKind::Settings | MenuKind::Model, MenuKind::Scoped)
+                    (MenuKind::Model, MenuKind::Scoped)
                         | (MenuKind::Model, MenuKind::Providers)
                         | (MenuKind::Providers, MenuKind::Manage)
                         | (MenuKind::Manage, MenuKind::Model)
@@ -636,12 +635,13 @@ impl TuiApp {
                     return true;
                 }
                 Choice::Shortcut(_) => return true,
-                Choice::SelectedModels => {
-                    self.actions.push_back(Action::ScopedModels);
-                    return true;
-                }
                 Choice::Setting(setting) => {
-                    self.toggle_setting(setting);
+                    let requested = match key {
+                        Key::Left => Some(false),
+                        Key::Right => Some(true),
+                        _ => None,
+                    };
+                    self.change_setting(setting, requested);
                     return true;
                 }
             };

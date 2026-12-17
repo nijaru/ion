@@ -168,7 +168,7 @@ impl TuiApp {
             return true;
         }
         if key == Key::Ctrl('t') && self.search.is_none() {
-            self.toggle_setting(Setting::ShowThinking);
+            self.change_setting(Setting::ShowThinking, None);
             return true;
         }
         if self.mode == Mode::Viewer {

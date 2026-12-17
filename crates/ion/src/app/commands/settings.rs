@@ -29,18 +29,18 @@ impl Setting {
         ),
         (
             Self::InlineDiffs,
-            "Inline diffs",
-            "Show changes below each edit",
+            "Show diffs",
+            "Show added and removed lines below each edit",
         ),
         (
             Self::Tokens,
-            "Tokens",
+            "Show tokens",
             "Show total input and output tokens in the status bar",
         ),
         (
             Self::CacheHit,
             "Cache hit rate",
-            "Show the cached share of the last input in the status bar",
+            "Show the last request’s cache hit rate in the status bar",
         ),
         (
             Self::ShowThinking,
@@ -65,10 +65,14 @@ impl Setting {
         ),
         (
             Self::WebFetch,
-            "Read URLs",
+            "Web fetch",
             "Read pages directly from public websites",
         ),
-        (Self::FileSearch, "File search", "Add grep, find and ls"),
+        (
+            Self::FileSearch,
+            "File search tools",
+            "Add grep, find and ls to search files without a shell",
+        ),
         (
             Self::Fullscreen,
             "Fullscreen",
@@ -117,13 +121,13 @@ impl Setting {
                 Some("Compaction hints locked by command-line flags")
             }
             Self::FileSearch if app.file_search_locked => {
-                Some("File search fixed by launch options")
+                Some("File search tools fixed by launch options")
             }
             Self::CodeExec if app.code_exec_locked => Some("Code Mode is fixed by launch options"),
             Self::WebSearch if app.web_search_locked => {
                 Some("Web search is fixed by launch options")
             }
-            Self::WebFetch if app.web_fetch_locked => Some("Read URLs is fixed by launch options"),
+            Self::WebFetch if app.web_fetch_locked => Some("Web fetch is fixed by launch options"),
             Self::Subagents if app.subagents_locked => Some("Subagents fixed by launch options"),
             _ => None,
         }
@@ -136,7 +140,7 @@ impl Setting {
 
 impl TuiApp {
     pub(super) fn settings_menu(&mut self) {
-        let mut rows: Vec<_> = Setting::ALL
+        let rows: Vec<_> = Setting::ALL
             .into_iter()
             .map(|(setting, label, _)| PickerRow {
                 id: Choice::Setting(setting),
@@ -144,21 +148,23 @@ impl TuiApp {
                 available: setting.lock_reason(self).is_none(),
             })
             .collect();
-        rows.insert(
-            Setting::AutoCompact as usize,
-            PickerRow {
-                id: Choice::SelectedModels,
-                label: "Selected models".into(),
-                available: true,
-            },
-        );
         self.status = None;
         self.open_menu(MenuKind::Settings, rows, None);
     }
 
-    pub(in crate::app) fn toggle_setting(&mut self, setting: Setting) {
+    pub(in crate::app) fn change_setting(&mut self, setting: Setting, requested: Option<bool>) {
         if let Some(reason) = setting.lock_reason(self) {
             self.status = Some(reason.into());
+            return;
+        }
+        let mut prefs = self.ui_prefs();
+        let current = if setting == Setting::FileSearch {
+            self.file_search
+        } else {
+            Some(setting.enabled(prefs))
+        };
+        let enabled = requested.unwrap_or(current != Some(true));
+        if current == Some(enabled) {
             return;
         }
         if let Some(tool) = match setting {
@@ -172,14 +178,11 @@ impl TuiApp {
             if self.busy() {
                 self.status = Some("Change tools when the session is idle".into());
             } else {
-                self.actions
-                    .push_back(Action::SetTool(tool, !setting.enabled(self.ui_prefs())));
+                self.actions.push_back(Action::SetTool(tool, enabled));
             }
             return;
         }
-        let mut prefs = self.ui_prefs();
-        let flag = setting.flag(&mut prefs);
-        *flag = !*flag;
+        *setting.flag(&mut prefs) = enabled;
         self.apply_ui_prefs(prefs);
         self.status = None;
         self.actions

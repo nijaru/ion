@@ -307,20 +307,6 @@ pub fn hints(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
         MenuKind::Scoped => {
             "Enter toggle · Ctrl+A all · Ctrl+X clear · Ctrl+P provider · Alt+↑↓ reorder · Ctrl+S save · Esc close"
         }
-        MenuKind::Settings
-            if menu
-                .picker
-                .selected()
-                .is_some_and(|r| r.id == Choice::SelectedModels) =>
-        {
-            if w < 23 {
-                "Enter · Esc"
-            } else if filtered {
-                "Enter edit · Esc clear"
-            } else {
-                "Enter edit · Esc close"
-            }
-        }
         MenuKind::Settings if menu.picker.selected().is_none() => "Esc clear",
         MenuKind::Settings if menu.picker.selected().is_some_and(|row| !row.available) => {
             if filtered {

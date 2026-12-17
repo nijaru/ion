@@ -49,7 +49,6 @@ pub struct SettingsRow<'a> {
 pub enum SettingValue {
     Custom { locked: bool },
     Toggle { on: bool, locked: bool },
-    Submenu,
 }
 
 pub fn paint_settings(
@@ -109,10 +108,6 @@ pub fn paint_settings(
             SettingValue::Custom { locked } => {
                 frame.put_str(start, y, if both { "custom" } else { "mix" }, BOLD);
                 locked
-            }
-            SettingValue::Submenu => {
-                frame.put_str(start, y, if both { "Edit ›" } else { "›" }, DIM);
-                false
             }
         };
         if locked {
