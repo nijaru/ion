@@ -245,7 +245,7 @@ impl Drop for Pty {
 }
 
 #[test]
-fn markdown_checklist_appears_inline_and_in_history() {
+fn markdown_checklist_survives_expanding_tool_output() {
     let mut pty = Pty::open("markdown", 80, 24);
     pty.until("\x1b[22;4H\x1b[?25h");
     pty.send("show plan\r");
@@ -259,7 +259,7 @@ fn markdown_checklist_appears_inline_and_in_history() {
         assert!(out.contains('☐') && out.contains('✓'), "{out:?}");
         assert!(!out.contains("[x]") && !out.contains("[ ]"), "{out:?}");
     }
-    pty.send("\x03");
+    pty.send("\x0f");
     pty.until("\x1b[?1049l");
     pty.send("/quit\r");
     pty.done();

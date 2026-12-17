@@ -59,32 +59,16 @@ async fn shell_context_and_local_output_survive_reopen_without_a_model_call() {
     tty.until("No user messages to fork from").await;
     tty.send("\x1b[A").await;
     tty.until("!!printf").await;
-    tty.send("\x03\x0fo").await;
+    tty.send("\x03\x1be").await;
+    tty.until_visible("Command history").await;
+    tty.send("\r").await;
     tty.until_frame("local command capture", |frame| {
         frame.contains("Output 1/1")
             && frame.contains("!!printf")
             && frame.contains("PRIVATE_FIXTURE")
     })
     .await;
-    tty.send("[").await;
-    tty.until_frame("earlier command capture", |frame| {
-        frame.contains("!printf")
-            && frame.contains("MODEL_VISIBLE")
-            && !frame.contains("PRIVATE_FIXTURE")
-    })
-    .await;
-    tty.send("[").await;
-    tty.until_visible("No earlier output").await;
-    tty.send("]").await;
-    tty.until_visible("PRIVATE_FIXTURE").await;
-    tty.send("\x1b[27u").await;
-    tty.until_frame("return to the original History position", |frame| {
-        frame.contains("History ·")
-            && frame.contains("MODEL_VISIBLE")
-            && frame.contains("PRIVATE_FIXTURE")
-    })
-    .await;
-    tty.send("\x1b[27u").await;
+    tty.send("\x1b[27u\x1b[27u").await;
     tty.until("\x1b[?1049l").await;
     assert_eq!(h.rev().unwrap(), rev);
     tty.send("Review the completed check\r").await;

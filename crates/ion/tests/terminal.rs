@@ -457,7 +457,7 @@ fn native_pty_preserves_draft_across_disclosure_and_resize_and_restores_on_sigte
 }
 
 #[test]
-fn escape_in_fullscreen_history_keeps_working_then_stop_restores_followup() {
+fn escape_in_fullscreen_find_keeps_working_then_stop_restores_followup() {
     let mut pty = Pty::open("followup");
     pty.wait_for("\x1b[?25h");
     pty.send("BLOCKPROMPT\r");
@@ -468,7 +468,7 @@ fn escape_in_fullscreen_history_keeps_working_then_stop_restores_followup() {
     pty.send("existing draft\x1bb");
     pty.wait_for("\x1b[22;13H\x1b[?25h");
 
-    pty.send("\x0f");
+    pty.send("\x1b[102;6u");
     pty.wait_for("\x1b[?25l");
     pty.wait_for("\x1b[?2026l");
     pty.send("\x1b");

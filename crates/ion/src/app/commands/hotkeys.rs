@@ -1,7 +1,7 @@
 use super::{Choice, Command, PickerRow};
 
 const KEYS: &[&str] = &[
-    "Ctrl+O · Toggle History with expanded tool output",
+    "Ctrl+O · Expand/collapse tools",
     "F10 · Toggle Fullscreen",
     "Ctrl+L · Choose a model; Ctrl+L again for providers, Ctrl+E to edit the list",
     "Ctrl+P · Next model",
@@ -40,11 +40,10 @@ const KEYS: &[&str] = &[
     "Ctrl+U / Ctrl+K · Cut to start or end of line",
     "Ctrl+W / Alt+D · Cut previous or next word",
     "Ctrl+Y / Alt+Y · Restore cut text or cycle earlier cuts",
-    "History / Fullscreen: Ctrl+Shift+F · Find",
+    "Ctrl+Shift+F · Find in the transcript",
     "Find: Enter / Ctrl+G · Next match",
     "Find: Shift+Enter / Ctrl+Shift+G · Previous match",
     "History: o · Open captured output",
-    "History: [ / ] · Earlier / later change (in output: earlier / later capture)",
     "History / Fullscreen / Captured output: Drag over text · Copy selection (terminal clipboard)",
     "History / Fullscreen: Ctrl+Up / Ctrl+Down · Previous / next message (also with Shift)",
     "History / Fullscreen: Ctrl+Home / Ctrl+End · Top / follow latest output",

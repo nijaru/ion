@@ -5,7 +5,7 @@ use ion_session::Item;
 
 use crate::view::{Compact, Detail, ItemGroup, Row, item_group, render_group, tool_batch};
 
-use super::{Mode, RowStatus, ShadowDiff, TuiApp, TuiError, WriteStatus, footer};
+use super::{RowStatus, ShadowDiff, TuiApp, TuiError, WriteStatus, footer};
 
 #[derive(Clone, Copy)]
 pub(super) enum PendingRow {
@@ -43,7 +43,7 @@ impl TuiApp {
     }
 
     pub(super) fn publish<W: Write>(&mut self, out: &mut ShadowDiff<W>) -> Result<bool, TuiError> {
-        if self.mode != Mode::Inline {
+        if !self.inline() {
             return Ok(true);
         }
         for _ in 0..8 {

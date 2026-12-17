@@ -40,7 +40,7 @@ fn resize_matrix_keeps_native_scrollback_draft_and_live_tail() {
     untouched(&pty.wait_for("\x1b[J"));
     untouched(&pty.wait_for("KEEPDRAFT"));
 
-    // History open (Ctrl-O): the committed transcript renders on the alt
+    // Expanded tools (Ctrl-O): the committed transcript renders on the alt
     // screen only; resize while open; closing restores the dock with the
     // draft and re-emits nothing onto the primary screen.
     pty.send("\x0f");
@@ -54,7 +54,7 @@ fn resize_matrix_keeps_native_scrollback_draft_and_live_tail() {
     assert!(!out.contains(SEED) && !out.contains(SEED_TAIL));
     assert!(!out.contains("\x1b[2J") && !out.contains("\x1b[3J"));
 
-    // Streaming with history closed: resize mid-turn, then release the gate.
+    // Streaming with compact tools: resize mid-turn, then release the gate.
     // Ctrl-U drops the parked draft so the prompt itself carries the gate.
     pty.send("\x15GATE\r");
     pty.wait_for("HEAD-LIVE");
@@ -71,7 +71,7 @@ fn resize_matrix_keeps_native_scrollback_draft_and_live_tail() {
     let out = pty.wait_for("STREAMFULL");
     untouched(&out);
 
-    // Streaming with history open: resize while the viewer is up, close,
+    // Streaming with expanded tools: resize while expanded, collapse,
     // then release the gate; the turn still settles.
     pty.send("\x15GATE2\r");
     pty.wait_for("HEAD-LIVE");

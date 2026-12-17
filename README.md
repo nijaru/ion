@@ -50,7 +50,7 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 | `Ctrl+Z` | Suspend Ion in a Unix shell with job control. Run `fg` to resume. |
 | `Ctrl+L`, `/model` | Open the model picker. Press `Ctrl+L` again to manage providers without losing your draft. |
 | `Ctrl+P`, `Shift+Tab` | Cycle model routes or thinking levels, respectively. |
-| `Ctrl+O` | Toggle History with expanded tool output. |
+| `Ctrl+O` | Expand or collapse tool output without leaving the composer. |
 | `Ctrl+T` | Show or hide reasoning without changing the model’s effort. History and fullscreen redraw existing replies; native scrollback stays as printed. |
 | `Ctrl+X`, `/copy` | Request a clipboard copy of the latest committed assistant text via OSC 52. |
 | `/settings` | Change display options, tools and compaction preferences. |
@@ -68,10 +68,11 @@ With **Group tool calls** on, the heading counts all calls requested in one
 model response. Rows appear as the calls run, and the heading updates with
 any failures. A single call gets one heading. A new response starts a new group, even if it
 contains no visible prose. Inline mode moves a completed batch into scrollback
-without waiting for the final answer. `Ctrl+O` shows individual results.
-In History, `Ctrl+End` follows new output. Close History with `Esc` or
-`Ctrl+O` to return to your draft and original fullscreen position. If you
-were following new output before opening History, you’ll see the latest reply.
+without waiting for the final answer. `Ctrl+O` temporarily shows individual
+results and larger previews. Keep typing or sending prompts as usual. Press
+`Ctrl+O` again to use your current grouping and diff settings. In inline mode,
+Ion redraws the conversation on a temporary screen so earlier shell output
+stays intact.
 
 Use `Tab` to complete slash commands and arguments such as `/model` and `/thinking`.
 Type `@` and part of a path, then press `Tab` to enter a directory or insert a file. The
@@ -126,13 +127,12 @@ and joins them. Reopening restores recorded results, not live processes.
 Use `↑` at the start of the draft or `Ctrl+R` to recall an earlier prompt. Ion keeps the draft and its cursor position while you edit the recalled prompt. Sending it brings the draft back. To return without sending, press `Ctrl+-` until you’ve undone the recall.
 
 Ion highlights fenced Markdown code blocks as replies stream and in History.
-In History or fullscreen, `Ctrl+Up` and `Ctrl+Down` jump between messages without
+With tools expanded, in History or in fullscreen, `Ctrl+Up` and `Ctrl+Down` jump between messages without
 recalling or changing your draft. `Ctrl+Home` goes to the top; `Ctrl+End` follows new output.
 
 - **Copy:** In History, `y` copies the first visible item. Drag to copy in History, fullscreen, or the output viewer (requires OSC 52).
-- **Review changes:** In History, `[` and `]` jump to the previous and next successful edit or write. From the live end, `[` opens the latest change. Press `r` to draft a revision.
-- **Inspect output:** Press `o` on a tool in History, or while following to open the latest capture. In the output viewer, `[` and `]` switch captures, `←` and `→` switch pages, and `Esc` returns to History.
-- **Find:** In all three views, `Ctrl+Shift+F` opens Find. `Enter` or `Ctrl+G` finds the next match; `Shift+Enter` or `Ctrl+Shift+G` finds the previous one. `Esc` closes Find.
+- **Inspect output:** Use `Alt+E` to choose a command. In the output viewer, `←` and `→` switch pages and `Esc` returns to History. Press `Esc` again to return to your draft.
+- **Find:** From the composer, History or captured output, `Ctrl+Shift+F` opens Find. `Enter` or `Ctrl+G` finds the next match; `Shift+Enter` or `Ctrl+Shift+G` finds the previous one. `Esc` closes Find.
 - The output viewer searches beyond the History preview and ignores ASCII case. Narrow the query if the count reaches `4096+`.
 
 ## Models and configuration

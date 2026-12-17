@@ -11,12 +11,12 @@ The script creates a disposable Python cart project, config and session. It send
 
 ## One coding loop
 
-1. Run `!python3 -m unittest -v`. Expect two tests and one failure. Open History with `Ctrl+O` and find `-3 != 0`. Return with `Esc`.
+1. Run `!python3 -m unittest -v`. Expect two tests and one failure. Press `Ctrl+O` to expand the output. Type a draft, find `-3 != 0` with `Ctrl+Shift+F`, then press `Esc` to close Find. Collapse with `Ctrl+O` and check that the draft survived. Clear it with `Ctrl+U`.
 2. Open `/settings`. Filter for `thinking`, press `Ctrl+T` and check the highlighted value. `Esc` clears the filter; a second `Esc` closes Settings. Try the following prompts one at a time.
 
 > Inspect this cart project, reproduce the failing test, then fix the bug without changing the existing tests. Add one new boundary test. Run the full suite and summarize the change and results in two bullets.
 
-Watch the transition from running tools to grouped results. If the model requests several calls together, check that the next response starts a separate group even without intervening prose. Compare the visible commands and failures before and after the final answer, then again after reopening. Check `/changes` for the fix and the new test. In History, toggle `Ctrl+T`: reasoning should disappear and return without hiding the answer or duplicating tool calls. Some models don't send separate reasoning.
+Watch the transition from running tools to grouped results. If the model requests several calls together, check that the next response starts a separate group even without intervening prose. Compare the visible commands and failures before and after the final answer, then again after reopening. Check `/changes` for the fix and the new test. With tools expanded, toggle `Ctrl+T`: reasoning should disappear and return without hiding the answer or duplicating tool calls. Some models don't send separate reasoning.
 
 > Use Code Mode to read cart.py and test_cart.py together. Write CHECK.md with the test command and one worked example of an oversized discount. Keep it under five lines. Reply with just the path.
 

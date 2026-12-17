@@ -80,7 +80,7 @@ impl TuiApp {
     pub(super) fn dock_layout(&mut self) -> DockLayout {
         let (w, h) = self.size;
         let w = content_width(w);
-        let inline = self.mode == Mode::Inline;
+        let inline = self.inline();
         if self.mode == Mode::Viewer {
             return DockLayout {
                 live: self.viewer_header_rows()..h,

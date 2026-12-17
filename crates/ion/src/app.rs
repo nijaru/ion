@@ -137,6 +137,7 @@ pub struct TuiApp {
     min_height: Option<u16>,
     mode: Mode,
     previous: Mode,
+    expanded: bool,
     next_item: usize,
     header_lead_blank: bool,
     header_consumed: bool,
@@ -211,6 +212,7 @@ impl TuiApp {
             min_height: None,
             mode: Mode::Inline,
             previous: Mode::Inline,
+            expanded: false,
             next_item: 0,
             header_lead_blank: false,
             header_consumed: false,
@@ -337,6 +339,16 @@ impl TuiApp {
         self.web_search = prefs.web_search;
         self.web_fetch = prefs.web_fetch;
         self.scheduler.immediate();
+    }
+
+    // Keep the native scrollback untouched. While expanded, paint from the
+    // transcript on a reversible surface with the same composer and bindings.
+    fn inline(&self) -> bool {
+        self.mode == Mode::Inline && !self.expanded
+    }
+
+    fn expanded(&self) -> bool {
+        self.expanded || self.mode == Mode::Viewer
     }
 
     pub fn mode(&self) -> Mode {
@@ -507,7 +519,7 @@ impl TuiApp {
             self.update_search();
         }
         let layout = self.dock_layout();
-        let surface = if self.mode == Mode::Inline {
+        let surface = if self.inline() {
             let rows = self.size.1 - layout.live.start;
             match out.enter_inline(rows)? {
                 WriteStatus::Drained => out.clear_resized_dock(cursor)?,

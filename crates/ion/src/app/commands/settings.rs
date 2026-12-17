@@ -184,8 +184,8 @@ impl TuiApp {
         self.apply_ui_prefs(prefs);
         self.status = if setting == Setting::ShowThinking && self.menu.is_none() {
             let state = if enabled { "shown" } else { "hidden" };
-            Some(if self.mode == crate::Mode::Inline {
-                format!("Thinking {state} · Ctrl+O to review history")
+            Some(if self.inline() {
+                format!("Thinking {state} · Ctrl+O to expand")
             } else {
                 format!("Thinking {state}")
             })

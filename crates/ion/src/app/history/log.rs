@@ -33,7 +33,6 @@ pub(crate) struct FindRequest {
 }
 
 pub(crate) struct Log {
-    item: ion_session::ItemId,
     req: Request,
     label: String,
     page: Page,
@@ -58,10 +57,6 @@ enum Page {
 }
 
 impl Log {
-    fn captured(item: &Item) -> bool {
-        matches!(&item.kind, ItemKind::Tool { artifact: Some(a), .. } if a.bytes > 0)
-    }
-
     fn from_item(item: &Item, transcript: &ion_session::Transcript) -> Option<Self> {
         let ItemKind::Tool {
             tool,
@@ -87,7 +82,6 @@ impl Log {
             label.extend(line.chars().take(180));
         }
         Some(Self {
-            item: item.id,
             req: Request {
                 artifact: a.clone(),
                 start: 0,
@@ -256,7 +250,7 @@ impl Log {
             } else if let Some(find) = &self.find {
                 find.footer(w)
             } else {
-                clip("Ctrl+Shift+F find · [] outputs · Esc back", w)
+                clip("Ctrl+Shift+F find · Drag to copy · Esc back", w)
             };
             frame.put_str(0, h - 1, &footer, DIM);
         }
@@ -362,24 +356,6 @@ impl TuiApp {
             return false;
         };
         match key {
-            Key::Char('[' | ']') if log.find.is_none() => {
-                let older = key == Key::Char('[');
-                if let Some(item) = super::adjacent(
-                    self.transcript.items(),
-                    Some(log.item),
-                    older,
-                    Log::captured,
-                ) {
-                    // Browsing captures must not move the History return point.
-                    self.open_selected_log(item.id);
-                } else {
-                    log.feedback = Some(if older {
-                        "No earlier output"
-                    } else {
-                        "No later output"
-                    });
-                }
-            }
             FIND_KEY if log.find.is_none() => {
                 log.find = Some(Find::default());
                 log.feedback = None;

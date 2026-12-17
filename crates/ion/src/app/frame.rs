@@ -11,6 +11,8 @@ impl TuiApp {
     pub(super) fn update_live(&mut self, paint: Paint) {
         let w = content_width(self.size.0);
         let thinking = self.thinking;
+        let grouped = self.tool_display.grouped && !self.expanded();
+        let inline = self.inline();
         // Both live notices and committed results can replace tool rows.
         // A tracked search hit is repositioned by update_search instead.
         if self.live_dirty
@@ -26,7 +28,7 @@ impl TuiApp {
                 let mut changed = false;
                 if paint == Paint::Stream || self.live_dirty || !rows.fits(w, thinking) {
                     let batch = open
-                        .filter(|_| self.tool_display.grouped && self.mode != Mode::Viewer)
+                        .filter(|_| grouped)
                         .map(|b| (b, b.start == self.transcript.items().len()));
                     changed = rows.update_batch(
                         self.transcript.live(),
@@ -41,7 +43,7 @@ impl TuiApp {
                 // The separator occupies a row in both search hits and viewport anchors.
                 // The preceding group can change even without a new stream delta.
                 let lead = rows.first_group().is_some_and(|group| {
-                    let prev = if self.mode == Mode::Inline && group != ItemGroup::Tool {
+                    let prev = if inline && group != ItemGroup::Tool {
                         Some(self.prev_visible_group)
                     } else {
                         last_group(self.transcript.items(), thinking)
@@ -75,7 +77,7 @@ impl TuiApp {
         }
         let n = layout.live.len();
         let pad = margin(w);
-        if self.mode == Mode::Inline {
+        if self.inline() {
             for (y, row) in layout.live.clone().zip(layout.inline_rows(&self.live_rows)) {
                 frame.put_spans(pad, y, &row.spans, content_width(w));
             }
@@ -90,7 +92,7 @@ impl TuiApp {
                     frame.put_row(pad, y, &row.spans, marked);
                     y += 1;
                 });
-            if self.mode == Mode::Fullscreen
+            if self.mode != Mode::Viewer
                 && n != 0
                 && self.transcript.items().is_empty()
                 && y == layout.live.start
@@ -120,20 +122,16 @@ impl TuiApp {
     pub(super) fn set_view_geometry(&mut self) {
         self.viewport.set_geometry(
             content_width(self.size.0),
-            self.mode == Mode::Viewer,
+            self.expanded(),
             self.thinking,
             self.tool_display,
         );
     }
 
     fn viewer_header(&self) -> &str {
-        self.workspace_notice
-            .as_deref()
-            .unwrap_or(if self.size.0 < 73 {
-                "History · [] changes · o output · Esc back"
-            } else {
-                "History · Ctrl+Shift+F find · o output · [] changes · r revise · Esc back"
-            })
+        self.workspace_notice.as_deref().unwrap_or(
+            "History · Ctrl+Shift+F find · o output · r revise · Esc back · Ctrl+End follows",
+        )
     }
 
     pub(super) fn viewer_header_rows(&self) -> u16 {

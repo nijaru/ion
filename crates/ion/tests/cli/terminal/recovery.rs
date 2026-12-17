@@ -105,11 +105,12 @@ async fn picker_recovers_an_interrupted_operator_offline_without_rerunning_it() 
     tty.reply_cursor().await;
     tty.until_visible("outcome unknown").await;
     tty.send("\x0f").await;
-    tty.until_visible("History ·").await;
+    tty.until("\x1b[?1049h").await;
+    tty.until_visible("outcome unknown").await;
     let frame = tty.parser.screen().contents();
     assert_eq!(frame.matches("printf x >> effects").count(), 1, "{frame}");
     assert!(frame.contains("outcome unknown"), "{frame}");
-    tty.send("\x1b[27u/quit\r").await;
+    tty.send("\x0f/quit\r").await;
     tty.done().await;
     assert_eq!(history.rev().unwrap(), after);
     assert_eq!(fs::read_to_string(cli.path().join("effects")).unwrap(), "x");
@@ -214,10 +215,10 @@ async fn paused_mcp_catalog_is_restored_only_on_explicit_recovery() {
     tty.reply_cursor().await;
     tty.until("/recover").await;
     tty.send("\x0f").await;
-    tty.until("History").await;
+    tty.until("\x1b[?1049h").await;
     assert_eq!(h.rev().unwrap(), rev);
     assert_eq!(starts(), "x");
-    tty.send("\x1b[27u").await;
+    tty.send("\x0f").await;
     tty.until("\x1b[?1049l").await;
     tty.send("/recover\r").await;
     tty.until("disconnected before replying").await;

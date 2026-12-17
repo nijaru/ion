@@ -202,7 +202,7 @@ fn live_scroll_anchor_survives_commit_and_ctrl_end_resumes_following() {
         };
         let at = first(&mut app);
         if mode == Mode::Fullscreen {
-            key(&mut app, Key::Ctrl('o'));
+            app.set_mode(Mode::Viewer);
             key(&mut app, Key::CtrlEnd);
             app.resize(18, 9);
             app.update_live(Paint::Stream);
@@ -578,7 +578,7 @@ fn escape_in_history_restores_the_previous_mode_without_interrupting() {
         let mut app = TuiApp::new(80, 24);
         app.set_mode(mode);
         app.activate(TurnId(1));
-        key(&mut app, Key::Ctrl('o'));
+        app.set_mode(crate::Mode::Viewer);
         assert_eq!(app.mode(), crate::Mode::Viewer);
         key(&mut app, Key::Escape);
         assert_eq!(app.mode(), mode);
@@ -599,7 +599,7 @@ fn ctrl_c_closes_history_without_touching_draft_or_turn() {
         app.composer.insert("unsent draft");
         key(&mut app, Key::Left);
         let caret = app.composer.caret();
-        key(&mut app, Key::Ctrl('o'));
+        app.set_mode(crate::Mode::Viewer);
         key(&mut app, Key::Ctrl('c'));
         assert_eq!(app.mode(), crate::Mode::Inline);
         assert_eq!(app.composer.text(), "unsent draft");

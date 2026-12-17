@@ -222,7 +222,9 @@ fn inline_scrolls_sealed_items_once_and_disclosure_preserves_the_editor() {
 
     events.push_back(key(Key::Ctrl('o')));
     app.pump(&mut events, now, &mut out).unwrap();
-    assert_eq!(app.mode(), Mode::Viewer);
+    assert_eq!(app.mode(), Mode::Inline);
+    assert!(out.shadow().unwrap().cursor().is_some());
+    assert!(screen(out.shadow().unwrap()).contains("last line"));
     assert_eq!(app.composer().text(), text);
     assert_eq!(app.composer().caret(), caret);
     assert!(screen(out.shadow().unwrap()).contains("sealed-inline"));

@@ -33,8 +33,12 @@ async fn history_copies_top_prompt_as_osc52() {
     let h = SqliteHistory::open(&db).unwrap();
     tty.send("!echo copy\r").await;
     ended(&h, 1).await;
-    tty.send("\x0f").await;
-    tty.until("Ctrl+Shift+F find").await;
+    tty.send("\x1be").await;
+    tty.until_visible("Command history").await;
+    tty.send("\r").await;
+    tty.until_visible("Output 1/1").await;
+    tty.send("\x1b[27u\x1b[1;5H").await;
+    tty.until_visible("!echo copy").await;
     tty.send("y").await;
     tty.until("\x1b]52;c;IWVjaG8gY29weQ==\x07").await;
     tty.until("Clipboard copy requested").await;
@@ -67,14 +71,11 @@ async fn transcript_find_scans_the_journal_and_jumps_to_a_match() {
     ended(&h, 1).await;
     // Wait until the artifact capture is clipped so the viewer is fully live.
     tty.until("Ctrl+O: ≥").await;
-    tty.send("\x0f").await;
     tty.send("\x1b[102;6udeep_marker").await;
     tty.until("1/1").await;
     // Enter jumps to the hit; the matching row becomes visible.
     tty.send("\r").await;
     tty.until("FINDME_DEEP_MARKER").await;
-    tty.send("\x1b").await;
-    tty.until("Ctrl+Shift+F find").await;
     tty.send("\x1b").await;
     tty.until("\x1b[?1049l").await;
     tty.send("/quit\r").await;

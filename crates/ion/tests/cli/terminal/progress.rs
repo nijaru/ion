@@ -578,15 +578,6 @@ async fn interrupted_repair_reopens_on_responses_with_paired_results() {
         frame.contains("History ·") && frame.contains("${1:-world}")
     })
     .await;
-    tty.send("[").await;
-    tty.until_visible("greet.sh NAME").await;
-    tty.send("[").await;
-    tty.until_visible("No earlier change").await;
-    tty.send("]").await;
-    tty.until_frame("back at newest edit", |frame| {
-        frame.contains("${1:-world}") && !frame.contains("greet.sh NAME")
-    })
-    .await;
     tty.send("\x1b[27u\x1bc").await;
     tty.until_visible("Recorded edits and writes").await;
     tty.send("\x12").await;
@@ -746,7 +737,7 @@ async fn running_command_keeps_its_place_until_the_queued_steer_is_delivered() {
     tty.until_visible("check_file_suffix_marker").await;
     tty.send("\x1b[102;6usuffix_marker").await;
     tty.until_visible("1/1").await;
-    tty.send("\x1b[27u\x1b[27u").await;
+    tty.send("\x1b[27u\x0f").await;
     tty.until("\x1b[?1049l").await;
     tty.send("/quit\r").await;
     tty.done().await;

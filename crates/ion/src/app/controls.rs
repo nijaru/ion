@@ -45,9 +45,7 @@ impl TuiApp {
             TermEvent::Pointer { kind, x, y } if let Some(log) = &mut self.log => {
                 log.pointer(kind, x, y, self.size)
             }
-            TermEvent::Pointer { kind, x, y }
-                if self.mode != Mode::Inline && self.menu.is_none() =>
-            {
+            TermEvent::Pointer { kind, x, y } if !self.inline() && self.menu.is_none() => {
                 self.transcript_pointer(kind, x, y)
             }
             TermEvent::MouseWheel(n) if let Some(log) = &mut self.log => {
@@ -75,13 +73,13 @@ impl TuiApp {
                 true
             }
             TermEvent::MouseWheel(n)
-                if self.mode != Mode::Inline
+                if !self.inline()
                     && let Some(menu) = &mut self.menu =>
             {
                 menu.picker.scroll_by(isize::from(n));
                 true
             }
-            TermEvent::MouseWheel(n) if self.mode != Mode::Inline => {
+            TermEvent::MouseWheel(n) if !self.inline() => {
                 self.scroll(isize::from(n) * 3);
                 true
             }
@@ -132,7 +130,7 @@ impl TuiApp {
                 && (matches!(
                     event,
                     TermEvent::Key(Key::Up | Key::Down | Key::PageUp | Key::PageDown)
-                ) || self.mode != Mode::Inline && matches!(event, TermEvent::MouseWheel(_)));
+                ) || !self.inline() && matches!(event, TermEvent::MouseWheel(_)));
             self.step(event, None)?;
             // Let the renderer acknowledge locally filtered or navigated rows
             // before consuming a bundled confirmation. Async replacements still
@@ -217,10 +215,15 @@ impl TuiApp {
                     self.actions.push_front(Action::Exit);
                 }
             }
-            super::history::FIND_KEY if self.mode == Mode::Fullscreen => {
-                self.search_from_fullscreen()
+            super::history::FIND_KEY => self.open_find(),
+            Key::Ctrl('o') => {
+                self.expanded = !self.expanded;
+                self.live_dirty = true;
+                self.drag = None;
+                if self.mode == Mode::Inline {
+                    self.viewport.follow();
+                }
             }
-            Key::Ctrl('o') => self.set_mode(Mode::Viewer),
             Key::ToggleFullscreen => {
                 let mode = if self.mode == Mode::Fullscreen {
                     Mode::Inline
@@ -230,7 +233,7 @@ impl TuiApp {
                 self.set_mode(mode);
             }
             Key::Enter | Key::AltEnter => self.submit(key),
-            key if self.mode == Mode::Fullscreen && self.viewport_key(key) => {}
+            key if !self.inline() && self.viewport_key(key) => {}
             Key::PageUp | Key::PageDown => {
                 let rows = self.dock_layout().input_len();
                 self.composer.page(key == Key::PageDown, rows);
@@ -248,7 +251,6 @@ impl TuiApp {
             Key::Escape | Key::Ctrl('c' | 'o') => self.set_mode(self.previous),
             Key::ToggleFullscreen => self.set_mode(Mode::Fullscreen),
             Key::Char('o') => self.open_log(),
-            Key::Char('[' | ']') => self.step_change(key == Key::Char('[')),
             Key::Char('y') => self.copy_item(),
             Key::Char('r') => self.revise_visible(),
             Key::Up | Key::Down => self.scroll(if key == Key::Up { -1 } else { 1 }),

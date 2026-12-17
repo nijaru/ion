@@ -17,25 +17,6 @@ pub(super) use reader::Reader;
 
 pub(super) const FIND_KEY: Key = Key::CtrlShift('f');
 
-// Follow mode sits past the newest result. Never wrap into an unrelated
-// result when an inspection key is repeated at either end.
-fn adjacent(
-    items: &[Item],
-    at: Option<ion_session::ItemId>,
-    older: bool,
-    matches: impl Fn(&Item) -> bool,
-) -> Option<&Item> {
-    if older {
-        let end = at.map_or(items.len(), |id| items.partition_point(|i| i.id < id));
-        items[..end].iter().rev().find(|i| matches(i))
-    } else {
-        let id = at?;
-        items[items.partition_point(|i| i.id <= id)..]
-            .iter()
-            .find(|i| matches(i))
-    }
-}
-
 fn direction(key: Key) -> Option<isize> {
     match key {
         Key::Enter | Key::Ctrl('g') => Some(1),
@@ -60,7 +41,7 @@ pub(super) struct Search {
     steps: isize,
     preview_pending: bool,
     next: usize,
-    from_fullscreen: bool,
+    from_composer: bool,
     committed: Vec<Hit>,
     /// Item-level hits from the paged full-content scan, in journal order.
     full: Option<Full>,
@@ -240,24 +221,6 @@ impl TuiApp {
         if self.search.as_ref().is_some_and(|s| s.feedback.is_some()) {
             self.search = None;
             self.scheduler.immediate();
-        }
-    }
-
-    pub(super) fn step_change(&mut self, older: bool) {
-        let at = match self.viewport.anchor() {
-            Some(crate::Anchor::Item { id, .. }) => Some(id),
-            _ => None,
-        };
-        if let Some(item) = adjacent(self.transcript.items(), at, older, |item| {
-            self.transcript.change_paths(item.id.seq).is_some()
-        }) {
-            self.viewport.focus_item(item.id);
-        } else {
-            self.feedback(if older {
-                "No earlier change"
-            } else {
-                "No later change"
-            });
         }
     }
 
@@ -482,10 +445,10 @@ impl TuiApp {
         }
     }
 
-    pub(super) fn search_from_fullscreen(&mut self) {
+    pub(super) fn open_find(&mut self) {
         self.set_mode(super::Mode::Viewer);
         self.search = Some(Search {
-            from_fullscreen: true,
+            from_composer: true,
             ..Search::default()
         });
     }
@@ -493,8 +456,8 @@ impl TuiApp {
     fn close_search(&mut self) {
         if let Some(search) = self.search.take() {
             self.viewport.leave_hit();
-            if search.from_fullscreen {
-                self.set_mode(super::Mode::Fullscreen);
+            if search.from_composer {
+                self.set_mode(self.previous);
             }
         }
     }

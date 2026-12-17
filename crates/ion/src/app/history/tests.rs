@@ -195,7 +195,8 @@ fn history_copy_follows_visible_prompt_and_reply() {
     for rec in records {
         app.notice(Notice::Committed(rec)).unwrap();
     }
-    keys(&mut app, b"\x0fy");
+    app.set_mode(Mode::Viewer);
+    keys(&mut app, b"y");
     assert_eq!(app.copy.take().as_deref(), Some("**prompt**"));
     assert!(
         app.search
@@ -214,7 +215,8 @@ fn history_copy_follows_visible_prompt_and_reply() {
 #[test]
 fn history_copy_declines_empty_and_oversized_items() {
     let mut app = TuiApp::new(80, 6);
-    keys(&mut app, b"\x0fy");
+    app.set_mode(Mode::Viewer);
+    keys(&mut app, b"y");
     assert!(app.copy.is_none());
     assert!(app.search.as_ref().unwrap().header(80).contains("No text"));
     let (_dir, _, records) = text_session(&["x".repeat(crate::screen::CLIPBOARD_LIMIT + 1)]);
@@ -231,7 +233,8 @@ fn history_copy_uses_tool_preview_and_y_still_types_in_find() {
     let mut app = TuiApp::new(80, 6);
     tool(&mut app, 1, "bash", "one\ntwo".into());
     app.replay_through = Seq(2);
-    keys(&mut app, b"\x0fy");
+    app.set_mode(Mode::Viewer);
+    keys(&mut app, b"y");
     assert!(app.copy.is_none());
     app.replay_through = Seq(1);
     keys(&mut app, b"y");
@@ -272,7 +275,8 @@ fn history_search_jumps_between_expanded_diff_and_tool_rows() {
     );
     assert_eq!(app.active, Some(TurnId(1)));
 
-    keys(&mut app, b"\x0f\x1b[102;6uneedle\x14");
+    app.set_mode(Mode::Viewer);
+    keys(&mut app, b"\x1b[102;6uneedle\x14");
     assert!(!app.thinking);
     assert!(app.actions.is_empty());
     assert_eq!(app.mode(), Mode::Viewer);
@@ -314,7 +318,8 @@ fn history_find_starts_at_viewport_and_preserves_batched_navigation() {
             format!("needle {seq}\n{}", "tail\n".repeat(8)),
         );
     }
-    keys(&mut app, b"\x0f\x1b[1;5H\x1b[102;6uneedle\r");
+    app.set_mode(Mode::Viewer);
+    keys(&mut app, b"\x1b[1;5H\x1b[102;6uneedle\r");
     assert!(highlighted(&mut app).contains("needle 2"));
     keys(&mut app, b"\x1b[27u\x1b[102;6uneedle\x04");
     assert!(highlighted(&mut app).contains("needle 2"));
@@ -335,7 +340,9 @@ fn inspecting_a_diff_does_not_move_the_fullscreen_transcript() {
     for i in 2..40 {
         tool(&mut app, i, "bash", format!("result {i}"));
     }
-    keys(&mut app, b"keep this draft\x0f\x1b[102;6uchanged line 42");
+    keys(&mut app, b"keep this draft");
+    app.set_mode(Mode::Viewer);
+    keys(&mut app, b"\x1b[102;6uchanged line 42");
     finish_previews(&mut app);
     assert!(highlighted(&mut app).contains("changed line 42"));
     app.resize(48, 17);
@@ -346,11 +353,46 @@ fn inspecting_a_diff_does_not_move_the_fullscreen_transcript() {
     assert!(app.viewport.follow_tail());
     keys(&mut app, b"\x1b[5~");
     let parked = app.viewport.anchor().unwrap();
-    keys(&mut app, b"\x0f\x1b[1;5F");
+    app.set_mode(Mode::Viewer);
+    keys(&mut app, b"\x1b[1;5F");
     assert!(app.viewport.follow_tail());
-    keys(&mut app, b"\x0f");
+    keys(&mut app, b"\x1b");
     assert_eq!(app.viewport.anchor(), Some(parked));
     assert_eq!(app.composer.text(), "keep this draft");
+}
+
+#[test]
+fn expansion_keeps_the_composer_and_live_preferences_in_both_layouts() {
+    for mode in [Mode::Inline, Mode::Fullscreen] {
+        let mut app = TuiApp::new(80, 24);
+        app.set_mode(mode);
+        tool(
+            &mut app,
+            1,
+            "bash",
+            "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine".into(),
+        );
+        keys(&mut app, b"draft\x0f [ok] yro");
+        assert_eq!(app.mode(), mode);
+        assert_eq!(app.composer.text(), "draft [ok] yro");
+        assert!(app.expanded());
+        let layout = app.dock_layout();
+        let frame = app.frame(&layout);
+        let text: String = frame.cells().iter().map(|c| c.ch).collect();
+        assert!(text.contains("eight") && text.contains("draft [ok] yro"));
+        assert!(!text.contains("History ·"));
+        keys(&mut app, b"\x14");
+        assert!(app.thinking && app.expanded());
+        assert!(matches!(
+            app.next_action(),
+            Some(crate::Action::SaveUiPrefs(_))
+        ));
+        keys(&mut app, b"\x0f!");
+        assert!(!app.expanded());
+        assert_eq!(app.mode(), mode);
+        assert_eq!(app.composer.text(), "draft [ok] yro!");
+        assert!(app.thinking);
+    }
 }
 
 #[test]
@@ -376,7 +418,8 @@ fn wrapped_phrase_jumps_to_its_starting_row() {
         "bash",
         "before\n0123456789 Alpha BETA gamma\nafter".into(),
     );
-    keys(&mut app, b"\x0f\x1b[102;6ualpha beta");
+    app.set_mode(Mode::Viewer);
+    keys(&mut app, b"\x1b[102;6ualpha beta");
     app.update_search();
     let search = app.search.as_ref().unwrap();
     assert_eq!(search.len(), 1);
@@ -393,10 +436,8 @@ fn narrow_search_header_keeps_query_before_count_and_hints() {
     let mut app = TuiApp::new(24, 8);
     tool(&mut app, 1, "bash", query.into());
     tool(&mut app, 2, "bash", query.into());
-    keys(
-        &mut app,
-        b"\x0f\x1b[1;5H\x1b[102;6ua very long search phrase",
-    );
+    app.set_mode(Mode::Viewer);
+    keys(&mut app, b"\x1b[1;5H\x1b[102;6ua very long search phrase");
     finish_previews(&mut app);
     for (w, tail, escape) in [(10, "…rase", false), (16, "…phrase", true)] {
         app.resize(w, 8);
@@ -416,7 +457,8 @@ fn narrow_search_header_keeps_query_before_count_and_hints() {
 fn first_stream_frame_highlights_the_match_after_the_separator() {
     let mut app = TuiApp::new(80, 8);
     tool(&mut app, 1, "bash", "previous output".into());
-    keys(&mut app, b"\x0f\x1b[102;6uneedle");
+    app.set_mode(Mode::Viewer);
+    keys(&mut app, b"\x1b[102;6uneedle");
     let mut out = crate::ShadowDiff::new(Vec::new());
     let now = Instant::now();
     app.render(now, &mut out).unwrap();
@@ -453,7 +495,8 @@ fn live_search_deltas_keep_committed_matches_and_update_live_highlights() {
     for seq in 2..=520 {
         tool(&mut app, seq, "bash", "ordinary output".into());
     }
-    keys(&mut app, b"\x0f\x1b[102;6uneedle\r");
+    app.set_mode(Mode::Viewer);
+    keys(&mut app, b"\x1b[102;6uneedle\r");
     finish_previews(&mut app);
     assert_eq!(app.search.as_ref().unwrap().len(), 1);
     for (text, n) in [("partial nee", 0), ("partial needle", 1), ("replaced", 0)] {
@@ -504,7 +547,8 @@ fn a_committed_result_releases_a_vanished_tool_search_anchor() {
             ..Default::default()
         },
     );
-    keys(&mut app, b"\x0f\x1b[102;6utransient");
+    app.set_mode(Mode::Viewer);
+    keys(&mut app, b"\x1b[102;6utransient");
     let mut out = crate::ShadowDiff::new(Vec::new());
     let now = Instant::now();
     app.render(now, &mut out).unwrap();
@@ -546,7 +590,8 @@ fn stopping_a_stream_keeps_the_remaining_search_hit_in_view() {
     })
     .unwrap();
     app.update_live(crate::Paint::Stream);
-    keys(&mut app, b"\x0f\x1b[102;6uneedle");
+    app.set_mode(Mode::Viewer);
+    keys(&mut app, b"\x1b[102;6uneedle");
     assert_eq!(highlighted(&mut app), "partial needle");
 
     app.notice(Notice::Committed(Record {
@@ -591,7 +636,8 @@ fn history_search_refreshes_when_an_artifact_arrives() {
         },
     }))
     .unwrap();
-    keys(&mut app, b"\x0f\x1b[102;6uneedle\r");
+    app.set_mode(Mode::Viewer);
+    keys(&mut app, b"\x1b[102;6uneedle\r");
     assert_eq!(app.search.as_ref().unwrap().len(), 0);
 
     app.viewport.artifact_loaded(
@@ -645,7 +691,8 @@ fn search_does_not_cross_paragraphs_hard_breaks_or_live_parts() {
     })
     .unwrap();
     app.update_live(crate::Paint::Stream);
-    keys(&mut app, b"\x0f\x1b[102;6u");
+    app.set_mode(Mode::Viewer);
+    keys(&mut app, b"\x1b[102;6u");
     for (keys_with_query, hits) in [
         (b"\x15alpha beta\r".as_slice(), 0),
         (b"\x15beta gamma\r", 0),
@@ -702,7 +749,8 @@ fn full_content_search_needs_a_snapshot_and_dedupes_preview_hits() {
 
     // Without a detached snapshot, full-content search stays disabled.
     let mut app = TuiApp::new(80, 8);
-    keys(&mut app, b"\x0f\x1b[102;6uneedle\r");
+    app.set_mode(Mode::Viewer);
+    keys(&mut app, b"\x1b[102;6uneedle\r");
     app.update_search();
     assert_eq!(app.search.as_ref().unwrap().len(), 0);
 
@@ -712,7 +760,8 @@ fn full_content_search_needs_a_snapshot_and_dedupes_preview_hits() {
     for rec in &records {
         app.notice(Notice::Committed(rec.clone())).unwrap();
     }
-    keys(&mut app, b"\x0f\x1b[102;6uneedle");
+    app.set_mode(Mode::Viewer);
+    keys(&mut app, b"\x1b[102;6uneedle");
     finish_previews(&mut app);
     wait_page(&mut app);
     app.update_search();
@@ -832,7 +881,8 @@ fn idle_scheduler_finishes_pages_and_resumes_after_append() {
     for rec in records {
         tool(&mut app, rec.seq.0, "bash", "preview".into());
     }
-    keys(&mut app, b"\x0f\x1b[102;6uneedle");
+    app.set_mode(Mode::Viewer);
+    keys(&mut app, b"\x1b[102;6uneedle");
     for expected in 1..=2 {
         let before = app.transcript.rev();
         if expected == 2 {
@@ -891,7 +941,8 @@ fn filler(marker: &str) -> String {
 fn live_hit_counts_once_and_stays_selected_when_its_item_commits() {
     let mut app = TuiApp::new(80, 8);
     tool(&mut app, 1, "bash", "needle in history".into());
-    keys(&mut app, b"\x0f\x1b[102;6uneedle");
+    app.set_mode(Mode::Viewer);
+    keys(&mut app, b"\x1b[102;6uneedle");
     app.update_search();
     assert_eq!(app.search.as_ref().unwrap().len(), 1);
 
@@ -961,7 +1012,8 @@ fn resize_preserves_the_selected_match_within_one_tool_result() {
         )
         .into(),
     );
-    keys(&mut app, b"\x0f\x1b[1;5H\x1b[102;6uneedle\r");
+    app.set_mode(Mode::Viewer);
+    keys(&mut app, b"\x1b[1;5H\x1b[102;6uneedle\r");
     // The third match changes row start. The fourth changes ordinal because
     // the two matches on the preceding line split into separate rows.
     for expected in ["needle two", "needle three", "needle four"] {
@@ -986,7 +1038,8 @@ fn resize_preserves_a_match_beyond_the_first_scan_batch() {
             if i == 40 { "late needle" } else { "other" }.into(),
         );
     }
-    keys(&mut app, b"\x0f\x1b[102;6uneedle");
+    app.set_mode(Mode::Viewer);
+    keys(&mut app, b"\x1b[102;6uneedle");
     finish_previews(&mut app);
     assert!(highlighted(&mut app).contains("needle"));
     app.resize(62, 8);
@@ -1014,7 +1067,8 @@ fn query_edit_mid_scan_reflects_only_the_new_query() {
     }
 
     // The old query's only match is a record the transcript has not applied.
-    keys(&mut app, b"\x0f\x1b[102;6ualpha marker");
+    app.set_mode(Mode::Viewer);
+    keys(&mut app, b"\x1b[102;6ualpha marker");
     finish_previews(&mut app);
     let search = app.search.as_ref().unwrap();
     assert!(
@@ -1044,7 +1098,8 @@ fn streaming_matches_append_without_moving_the_selection() {
     let mut app = TuiApp::new(80, 8);
     tool(&mut app, 1, "bash", "needle one".into());
     tool(&mut app, 2, "bash", "needle two".into());
-    keys(&mut app, b"\x0f\x1b[102;6uneedle\r");
+    app.set_mode(Mode::Viewer);
+    keys(&mut app, b"\x1b[102;6uneedle\r");
     app.update_search();
     let search = app.search.as_ref().unwrap();
     assert_eq!(search.len(), 2);
@@ -1107,7 +1162,8 @@ fn full_scan_dedupes_a_preview_hit_whose_item_commits_mid_scan() {
     for rec in &records[..needle_at] {
         app.notice(Notice::Committed(rec.clone())).unwrap();
     }
-    keys(&mut app, b"\x0f\x1b[102;6uneedle");
+    app.set_mode(Mode::Viewer);
+    keys(&mut app, b"\x1b[102;6uneedle");
     finish_previews(&mut app);
     let search = app.search.as_ref().unwrap();
     assert!(

@@ -23,7 +23,7 @@ fn compact_pickers_keep_the_escape_hint_and_both_ends_of_long_routes() {
     help.submit_command();
     let layout = help.dock_layout();
     let frame = help.frame(&layout);
-    assert!((0..12).any(|y| row(&frame, y).contains("expanded tool output")));
+    assert!((0..12).any(|y| row(&frame, y).contains("Expand/collapse tools")));
     for w in [16, 24, 38] {
         let mut app = TuiApp::new(w, 8);
         for kind in [
