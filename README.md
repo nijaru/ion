@@ -69,6 +69,9 @@ model response. Rows appear as the calls run, and the heading updates with
 any failures. A single call gets one heading. A new response starts a new group, even if it
 contains no visible prose. Inline mode moves a completed batch into scrollback
 without waiting for the final answer. `Ctrl+O` shows individual results.
+In History, `Ctrl+End` follows new output. Close History with `Esc` or
+`Ctrl+O` to return to your draft and original fullscreen position. If you
+were following new output before opening History, you’ll see the latest reply.
 
 Use `Tab` to complete slash commands and arguments such as `/model` and `/thinking`.
 Type `@` and part of a path, then press `Tab` to enter a directory or insert a file. The

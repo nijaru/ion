@@ -434,7 +434,12 @@ impl TuiApp {
             if let Some(hit) = search.hit() {
                 self.viewport.jump(hit);
             } else if self.viewport.is_at_hit() {
-                self.viewport.clear_live();
+                if matches!(
+                    self.viewport.anchor(),
+                    Some(crate::view::Anchor::LiveTail { .. })
+                ) {
+                    self.viewport.follow();
+                }
                 self.viewport.leave_hit();
             }
         }

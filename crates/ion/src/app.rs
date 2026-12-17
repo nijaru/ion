@@ -362,8 +362,14 @@ impl TuiApp {
             self.search = None;
             self.log = None;
             self.viewport.leave_hit();
-            self.previous = self.mode;
-            self.live_dirty |= self.mode == Mode::Viewer || mode == Mode::Viewer;
+            if mode == Mode::Viewer {
+                self.previous = self.mode;
+                self.viewport.enter_history();
+                self.live_dirty = true;
+            } else if self.mode == Mode::Viewer {
+                self.viewport.leave_history();
+                self.live_dirty = true;
+            }
             self.mode = mode;
             self.scheduler.immediate();
         }

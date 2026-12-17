@@ -37,6 +37,7 @@ fn tool(app: &mut TuiApp, seq: u64, name: &str, output: String) {
 #[test]
 fn command_picker_anchors_the_painted_result_without_replacing_the_draft() {
     let mut app = TuiApp::new(80, 24);
+    app.set_mode(Mode::Fullscreen);
     tool(&mut app, 1, "bash", "earlier log".into());
     tool(&mut app, 2, "bash", "latest log".into());
     keys(&mut app, b"my draft\x1be");
@@ -63,6 +64,8 @@ fn command_picker_anchors_the_painted_result_without_replacing_the_draft() {
     );
     assert!(app.log.is_none());
     keys(&mut app, b"\x1b");
+    assert_eq!(app.mode(), Mode::Fullscreen);
+    assert!(app.viewport.follow_tail());
     assert_eq!(app.composer.text(), "my draft");
     assert_eq!(app.next_action(), None);
 }
@@ -317,6 +320,37 @@ fn history_find_starts_at_viewport_and_preserves_batched_navigation() {
     assert!(highlighted(&mut app).contains("needle 2"));
     assert_eq!(app.mode(), Mode::Viewer);
     assert!(app.next_action().is_none());
+}
+
+#[test]
+fn inspecting_a_diff_does_not_move_the_fullscreen_transcript() {
+    let mut app = TuiApp::new(88, 28);
+    app.set_mode(Mode::Fullscreen);
+    tool(
+        &mut app,
+        1,
+        "edit",
+        (0..100).map(|i| format!("+changed line {i}\n")).collect(),
+    );
+    for i in 2..40 {
+        tool(&mut app, i, "bash", format!("result {i}"));
+    }
+    keys(&mut app, b"keep this draft\x0f\x1b[102;6uchanged line 42");
+    finish_previews(&mut app);
+    assert!(highlighted(&mut app).contains("changed line 42"));
+    app.resize(48, 17);
+    tool(&mut app, 40, "bash", "new output".into());
+    keys(&mut app, b"\x1b");
+    assert_eq!(app.mode(), Mode::Viewer);
+    keys(&mut app, b"\x1b");
+    assert!(app.viewport.follow_tail());
+    keys(&mut app, b"\x1b[5~");
+    let parked = app.viewport.anchor().unwrap();
+    keys(&mut app, b"\x0f\x1b[1;5F");
+    assert!(app.viewport.follow_tail());
+    keys(&mut app, b"\x0f");
+    assert_eq!(app.viewport.anchor(), Some(parked));
+    assert_eq!(app.composer.text(), "keep this draft");
 }
 
 #[test]

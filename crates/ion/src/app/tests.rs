@@ -201,6 +201,12 @@ fn live_scroll_anchor_survives_commit_and_ctrl_end_resumes_following() {
                 .snapshot(app.transcript.items(), app.live_rows.slices(), 1)
         };
         let at = first(&mut app);
+        if mode == Mode::Fullscreen {
+            key(&mut app, Key::Ctrl('o'));
+            key(&mut app, Key::CtrlEnd);
+            app.resize(18, 9);
+            app.update_live(Paint::Stream);
+        }
         app.notice(Notice::Committed(Record {
             seq: Seq(2),
             entry: Entry::AssistantCommitted {
@@ -224,6 +230,9 @@ fn live_scroll_anchor_survives_commit_and_ctrl_end_resumes_following() {
             },
         }))
         .unwrap();
+        if mode == Mode::Fullscreen {
+            key(&mut app, Key::Escape);
+        }
         assert!(matches!(app.viewport.anchor(), Some(Anchor::Item { id, .. }) if id.seq == Seq(2)));
         assert_eq!(first(&mut app), at);
         if mode == Mode::Fullscreen {

@@ -97,14 +97,56 @@ impl Cache {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct Position {
+    anchor: Option<Anchor>,
+    live_origin: Option<(live::LiveOffset, usize)>,
+}
+
+impl Position {
+    // Repeatedly sampling wrapped rows would drift backwards on each resize.
+    fn remember(&mut self, live: &LiveRows) {
+        if let Some(Anchor::LiveTail { row }) = self.anchor {
+            self.live_origin = self.live_origin.or_else(|| live.offset(row));
+        }
+    }
+
+    fn reflow(&mut self, live: &LiveRows) {
+        if let Some((source, sub)) = self.live_origin
+            && let Some(row) = live.row_at(source, sub)
+        {
+            self.anchor = Some(Anchor::LiveTail { row });
+        }
+    }
+
+    fn commit_live(&mut self, item: Option<&Item>, live: &LiveRows) {
+        if let Some(Anchor::LiveTail { row }) = self.anchor {
+            // Keep search tracking active: the next scan replaces the provisional
+            // hit with its committed match or the nearest surviving result.
+            let origin = self.live_origin.take().or_else(|| live.offset(row));
+            self.anchor = item.map(|item| {
+                let (source, sub_row) = origin
+                    .and_then(|(at, sub)| project::assistant_source(item, at).map(|s| (s, sub)))
+                    .unwrap_or_default();
+                Anchor::Item {
+                    id: item.id,
+                    source,
+                    // The separator and the first content row can both start at byte zero.
+                    sub_row: sub_row + usize::from(source == 0 && row > 0 && live.has_lead()),
+                }
+            });
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Viewport {
     session: Option<SessionId>,
     cache: Cache,
     groups: HashMap<(ItemId, bool), Option<ItemGroup>>,
     artifact_version: u64,
-    anchor: Option<Anchor>,
-    live_origin: Option<(live::LiveOffset, usize)>,
+    position: Position,
+    parked: Position,
     at_hit: bool,
     geometry: (u16, bool, bool),
     tool_display: ToolDisplay,
@@ -128,11 +170,11 @@ impl Viewport {
     }
 
     pub fn anchor(&self) -> Option<Anchor> {
-        self.anchor
+        self.position.anchor
     }
 
     pub fn follow_tail(&self) -> bool {
-        self.anchor.is_none()
+        self.anchor().is_none()
     }
 
     pub fn follow(&mut self) {
@@ -140,55 +182,51 @@ impl Viewport {
     }
 
     fn set_anchor(&mut self, anchor: Option<Anchor>) {
-        self.live_origin = None;
-        self.anchor = anchor;
+        self.position = Position {
+            anchor,
+            live_origin: None,
+        };
         self.leave_hit();
     }
 
-    // Resolve the original source position on every reflow. Sampling the new
-    // top row again would drift backwards by a partial line on each resize.
+    // History shares the layout and artifact caches, not navigation. Keep the
+    // return position tracking the same source even if it commits offscreen.
+    pub(crate) fn enter_history(&mut self) {
+        self.parked = self.position;
+    }
+
+    pub(crate) fn leave_history(&mut self) {
+        self.position = std::mem::take(&mut self.parked);
+    }
+
     pub(crate) fn reflow_live(
         &mut self,
         live: &mut LiveRows,
         update: impl FnOnce(&mut LiveRows, Option<&tool::OpenBatch>) -> bool,
     ) -> bool {
-        if !self.at_hit
-            && let Some(Anchor::LiveTail { row }) = self.anchor
-        {
-            self.live_origin = self.live_origin.or_else(|| live.offset(row));
+        if !self.at_hit {
+            self.position.remember(live);
         }
+        self.parked.remember(live);
         let changed = update(live, self.open_batch.as_ref());
-        if changed
-            && let Some((source, sub)) = self.live_origin
-            && let Some(row) = live.row_at(source, sub)
-        {
-            self.anchor = Some(Anchor::LiveTail { row });
+        if changed {
+            self.position.reflow(live);
+            self.parked.reflow(live);
         }
         changed
     }
 
     pub(crate) fn commit_live(&mut self, item: Option<&Item>, live: &LiveRows) {
-        if let Some(Anchor::LiveTail { row }) = self.anchor {
-            // Keep search tracking active: the next scan replaces the provisional
-            // hit with its committed match or the nearest surviving result.
-            let origin = self.live_origin.take().or_else(|| live.offset(row));
-            self.anchor = item.map(|item| {
-                let (source, sub_row) = origin
-                    .and_then(|(at, sub)| project::assistant_source(item, at).map(|s| (s, sub)))
-                    .unwrap_or_default();
-                Anchor::Item {
-                    id: item.id,
-                    source,
-                    // The separator and the first content row can both start at byte zero.
-                    sub_row: sub_row + usize::from(source == 0 && row > 0 && live.has_lead()),
-                }
-            });
-        }
+        self.position.commit_live(item, live);
+        self.parked.commit_live(item, live);
     }
 
     pub(crate) fn clear_live(&mut self) {
-        if matches!(self.anchor, Some(Anchor::LiveTail { .. })) {
+        if matches!(self.anchor(), Some(Anchor::LiveTail { .. })) {
             self.follow();
+        }
+        if matches!(self.parked.anchor, Some(Anchor::LiveTail { .. })) {
+            self.parked = Position::default();
         }
     }
 
@@ -207,6 +245,7 @@ impl Viewport {
             self.groups.clear();
             self.artifacts = Artifacts::default();
             self.artifact_version += 1;
+            self.parked = Position::default();
             self.follow();
         }
     }
@@ -416,7 +455,7 @@ impl Viewport {
     }
 
     fn start(&mut self, items: &[Item], live: usize) -> Option<(usize, usize)> {
-        let anchor = self.anchor?;
+        let anchor = self.anchor()?;
         match anchor {
             Anchor::Item {
                 id,
