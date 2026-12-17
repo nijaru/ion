@@ -610,14 +610,32 @@ fn long_tool_targets_leave_room_for_plain_text_status() {
         }
         items.push(item(i as u64, kind));
     }
-    let rows = tool::render_group(&items, 30, false, false, &Default::default(), usize::MAX).rows;
-    let wide = tool::render_group(&items, 80, false, false, &Default::default(), 1);
+    let rows = tool::render_group(
+        &items,
+        30,
+        false,
+        false,
+        &Default::default(),
+        usize::MAX,
+        None,
+    )
+    .rows;
+    let wide = tool::render_group(&items, 80, false, false, &Default::default(), 1, None);
     assert_eq!(
         wide.rows[0].text(),
         "• 3 commands · 1 unknown · 1 failed · 1 skipped"
     );
     assert_eq!(rows[0].text(), "• 3 commands 1? 1! 1–");
-    let narrow = tool::render_group(&items, 10, false, false, &Default::default(), usize::MAX).rows;
+    let narrow = tool::render_group(
+        &items,
+        10,
+        false,
+        false,
+        &Default::default(),
+        usize::MAX,
+        None,
+    )
+    .rows;
     assert_eq!(narrow[0].text(), "3 1? 1! 1–");
     for (rows, labels) in [
         (&rows, ["outcome unknown", "skipped", "error"]),

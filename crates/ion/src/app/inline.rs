@@ -131,6 +131,7 @@ impl TuiApp {
             self.tool_display.inline_diffs,
             &self.viewport.artifacts,
             cap,
+            self.viewport.open_batch.as_ref(),
         )
         .rows
     }
@@ -159,7 +160,15 @@ impl TuiApp {
             }
             (
                 Compact::from_rows(
-                    render_group(batch, w, lead, diffs, &self.viewport.artifacts, usize::MAX),
+                    render_group(
+                        batch,
+                        w,
+                        lead,
+                        diffs,
+                        &self.viewport.artifacts,
+                        usize::MAX,
+                        None,
+                    ),
                     w,
                 ),
                 end,

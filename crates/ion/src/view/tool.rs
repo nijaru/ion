@@ -540,7 +540,7 @@ fn label(tool: &str) -> &str {
     }
 }
 
-pub(super) fn batch_title<'a>(mut names: impl ExactSizeIterator<Item = &'a str>) -> String {
+fn batch_title<'a>(mut names: impl ExactSizeIterator<Item = &'a str>) -> String {
     let n = names.len();
     let Some(first) = names
         .next()
@@ -588,6 +588,38 @@ fn stats(head: &mut Row, styles: impl Iterator<Item = Style>, clipped: bool) {
     }
 }
 
+/// A recorded assistant response fixes the heading before any result arrives.
+/// Only observed results contribute outcomes; undeclared progress stands alone.
+#[derive(Debug)]
+pub(crate) struct OpenBatch {
+    pub start: usize,
+    pub seq: ion_session::Seq,
+    pub count: usize,
+    title: String,
+}
+
+impl OpenBatch {
+    pub fn declared(item: &Item, start: usize) -> Option<Self> {
+        let ItemKind::Assistant(msg) = &item.kind else {
+            return None;
+        };
+        let names: Vec<_> = msg
+            .parts
+            .iter()
+            .filter_map(|part| match part {
+                ion_ai::ContentPart::ToolCall { name, .. } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        (names.len() > 1).then(|| Self {
+            start,
+            seq: item.id.seq,
+            count: names.len(),
+            title: batch_title(names.into_iter()),
+        })
+    }
+}
+
 pub(crate) fn render_group(
     items: &[Item],
     w: u16,
@@ -595,12 +627,13 @@ pub(crate) fn render_group(
     diffs: bool,
     artifacts: &Artifacts,
     cap: usize,
+    open: Option<&OpenBatch>,
 ) -> Rows {
     let mut out = Rows::default();
     if cap == 0 || items.is_empty() {
         return out;
     }
-    if items.len() == 1 {
+    if items.len() == 1 && open.is_none() {
         let lead = lead_blank && cap > 1;
         let room = cap - usize::from(lead);
         let mut child = group_child(&items[0], w, Detail::Single { diffs }, artifacts, room);
@@ -623,7 +656,7 @@ pub(crate) fn render_group(
             item,
             w,
             Detail::Branch {
-                last: i == 0,
+                last: i == 0 && open.is_none(),
                 diffs,
             },
             artifacts,
@@ -638,14 +671,17 @@ pub(crate) fn render_group(
         room -= child.rows.len();
         children.push(child);
     }
-    group_head(&mut out, items, w, lead);
+    if lead {
+        out.push(Row::default(), 0);
+    }
+    out.push(group_head(items, w, open), 0);
     for child in children.into_iter().rev() {
         out.append(child);
     }
     out
 }
 
-pub(super) fn group_head(out: &mut Rows, items: &[Item], w: u16, lead_blank: bool) {
+pub(super) fn group_head(items: &[Item], w: u16, open: Option<&OpenBatch>) -> Row {
     let (mut failed, mut unknown, mut skipped) = (0, 0, 0);
     for item in items {
         let ItemKind::Tool { status, .. } = &item.kind else {
@@ -658,9 +694,6 @@ pub(super) fn group_head(out: &mut Rows, items: &[Item], w: u16, lead_blank: boo
             ToolStatus::Skipped => skipped += 1,
         }
     }
-    if lead_blank {
-        out.push(Row::default(), 0);
-    }
     let style = if failed > 0 {
         ERR
     } else if unknown > 0 {
@@ -668,11 +701,16 @@ pub(super) fn group_head(out: &mut Rows, items: &[Item], w: u16, lead_blank: boo
     } else {
         DIM
     };
-    let n = items.len();
-    let title = batch_title(items.iter().map(|item| match &item.kind {
-        ItemKind::Tool { tool, .. } => tool.as_str(),
-        _ => unreachable!(),
-    }));
+    let n = open.map_or(items.len(), |batch| batch.count);
+    let title = open.map_or_else(
+        || {
+            batch_title(items.iter().map(|item| match &item.kind {
+                ItemKind::Tool { tool, .. } => tool.as_str(),
+                _ => unreachable!(),
+            }))
+        },
+        |batch| batch.title.clone(),
+    );
     let count = n.to_string();
     let make = |text: &str| {
         let mut row = Row::plain("• ", style);
@@ -695,8 +733,7 @@ pub(super) fn group_head(out: &mut Rows, items: &[Item], w: u16, lead_blank: boo
         (skipped, "skipped", "–"),
     ];
     let Some((_, _, mark)) = outcomes.iter().find(|(n, ..)| *n != 0) else {
-        out.push(fit_head(w), 0);
-        return;
+        return fit_head(w);
     };
     let mut label = String::new();
     for compact in [false, true] {
@@ -716,11 +753,10 @@ pub(super) fn group_head(out: &mut Rows, items: &[Item], w: u16, lead_blank: boo
         if count.len() + len <= usize::from(w) {
             let mut head = fit_head(w - len as u16);
             head.push(&label, style);
-            out.push(head, 0);
-            return;
+            return head;
         }
     }
-    out.push(Row::plain(*mark, style).clipped(w), 0);
+    Row::plain(*mark, style).clipped(w)
 }
 
 pub(super) fn group_child(

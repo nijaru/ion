@@ -606,9 +606,11 @@ fn narrow_activity_keeps_the_queue_count_in_the_footer() {
 #[test]
 fn grouped_results_leave_room_for_the_next_tool_preview() {
     let preview = |app: &TuiApp, cap| {
-        let (height, mut group) = app.inline_window(cap);
-        group.extend(app.live_rows.inline(height - group.len()).cloned());
-        group
+        let (height, group) = app.inline_window(cap);
+        app.live_rows
+            .inline(height, &group)
+            .cloned()
+            .collect::<Vec<_>>()
     };
     use ion_session::{Entry, LiveTail, OccurrenceId, Record, Seq, ToolStatus};
 
@@ -658,7 +660,8 @@ fn grouped_results_leave_room_for_the_next_tool_preview() {
     let rows = preview(&app, 6);
     assert_eq!(rows.len(), 6);
     assert!(rows[0].text().is_empty());
-    assert!(rows[1].text().contains("8 reads"));
+    assert!(rows[1].text().contains("10 reads"));
+    // A speculative label with no occurrence must not join the recorded batch.
     assert_eq!(rows[5].text(), "• Bash echo next");
 
     app.live(
@@ -666,8 +669,16 @@ fn grouped_results_leave_room_for_the_next_tool_preview() {
         Seq(9),
         LiveTail {
             active_tools: ["read: a.rs", "read: b.rs"]
-                .map(ion_session::ActiveTool::new)
-                .into(),
+                .into_iter()
+                .enumerate()
+                .map(|(i, label)| ion_session::ActiveTool {
+                    occ: Some(OccurrenceId {
+                        seq: Seq(1),
+                        idx: 8 + i as u16,
+                    }),
+                    ..ion_session::ActiveTool::new(label)
+                })
+                .collect(),
             ..LiveTail::default()
         },
     );
@@ -675,8 +686,25 @@ fn grouped_results_leave_room_for_the_next_tool_preview() {
     let rows = preview(&app, 6);
     assert_eq!(
         rows[3..].iter().map(Row::text).collect::<Vec<_>>(),
-        ["• 2 reads", "├ Read a.rs", "└ Read b.rs"]
+        ["├ Read", "├ Read a.rs", "└ Read b.rs"]
     );
+    assert_eq!(preview(&app, 1)[0].text(), "• Read a.rs");
+    assert_eq!(
+        preview(&app, 2).iter().map(Row::text).collect::<Vec<_>>(),
+        ["• 10 reads", "├ Read a.rs"]
+    );
+    app.set_mode(Mode::Viewer);
+    app.update_live(Paint::Stream);
+    assert_eq!(
+        app.live_rows.slices()[4]
+            .iter()
+            .map(Row::text)
+            .collect::<Vec<_>>(),
+        ["• Read a.rs", "• Read b.rs"]
+    );
+    app.set_mode(Mode::Inline);
+    app.update_live(Paint::Stream);
+    assert_eq!(preview(&app, 6)[1].text(), "• 10 reads");
 
     app.live(
         turn,
@@ -694,7 +722,7 @@ fn grouped_results_leave_room_for_the_next_tool_preview() {
     let rows = preview(&app, 6);
     assert_eq!(rows.len(), 6);
     assert!(rows[0].text().is_empty());
-    assert!(rows[1].text().contains("8 reads"));
+    assert!(rows[1].text().contains("10 reads"));
     assert_eq!(rows[5].text(), "  │ latest");
     assert!(!rows.iter().any(|row| row.text().contains("oldest")));
     assert_eq!(

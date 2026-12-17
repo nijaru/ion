@@ -50,9 +50,7 @@ impl DockLayout {
         &'a self,
         live: &'a crate::view::LiveRows,
     ) -> impl Iterator<Item = &'a Row> {
-        self.inline_group
-            .iter()
-            .chain(live.inline(self.live.len().saturating_sub(self.inline_group.len())))
+        live.inline(self.live.len(), &self.inline_group)
     }
 
     pub(super) fn input_len(&self) -> usize {
@@ -225,7 +223,7 @@ impl TuiApp {
     }
 
     fn inline_window(&self, cap: usize) -> (usize, Vec<Row>) {
-        let room = cap.saturating_sub(self.live_rows.tool_height());
+        let room = self.live_rows.group_room(cap);
         let group = if room == 0 {
             Vec::new()
         } else {

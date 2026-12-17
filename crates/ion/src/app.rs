@@ -318,6 +318,7 @@ impl TuiApp {
         if self.thinking != prefs.show_thinking {
             self.invalidate_search();
         }
+        self.live_dirty |= self.tool_display.grouped != prefs.group_tools;
         self.tool_display = ToolDisplay {
             grouped: prefs.group_tools,
             inline_diffs: prefs.inline_diffs,
@@ -362,6 +363,7 @@ impl TuiApp {
             self.log = None;
             self.viewport.leave_hit();
             self.previous = self.mode;
+            self.live_dirty |= self.mode == Mode::Viewer || mode == Mode::Viewer;
             self.mode = mode;
             self.scheduler.immediate();
         }
@@ -533,6 +535,7 @@ impl TuiApp {
         if !self.transcript.apply_in(rec, cwd) {
             return;
         }
+        self.viewport.observe_batch(&self.transcript);
         if matches!(
             rec.entry,
             Entry::AssistantCommitted { .. }

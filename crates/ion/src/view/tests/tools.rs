@@ -113,12 +113,12 @@ fn short_live_groups_never_show_diff_lines_without_their_branch() {
         item(1, kind("edit", ToolStatus::Ok, "@@ -1 +1 @@\n-old\n+new")),
         item(2, kind("write", ToolStatus::Ok, "@@ -0,0 +1 @@\n+last")),
     ];
-    let rows = tool::render_group(&items, 80, true, true, &Default::default(), 3).rows;
+    let rows = tool::render_group(&items, 80, true, true, &Default::default(), 3, None).rows;
     assert_eq!(
         rows.iter().map(Row::text).collect::<Vec<_>>(),
         ["", "• 2 tool calls", "└ Write src/**main**.rs (+1 -0)",]
     );
-    let rows = tool::render_group(&items, 80, true, true, &Default::default(), 4).rows;
+    let rows = tool::render_group(&items, 80, true, true, &Default::default(), 4, None).rows;
     assert_eq!(
         rows.iter().map(Row::text).collect::<Vec<_>>(),
         [
@@ -224,11 +224,19 @@ fn single_completed_tool_is_one_row_and_becomes_a_connected_group() {
         ["• Read README.md"]
     );
     assert_eq!(
-        tool::render_group(&first, 80, false, true, &Default::default(), usize::MAX)
-            .rows
-            .iter()
-            .map(Row::text)
-            .collect::<Vec<_>>(),
+        tool::render_group(
+            &first,
+            80,
+            false,
+            true,
+            &Default::default(),
+            usize::MAX,
+            None
+        )
+        .rows
+        .iter()
+        .map(Row::text)
+        .collect::<Vec<_>>(),
         ["• Read README.md"]
     );
 
@@ -269,10 +277,19 @@ fn group_headers_are_compact_and_keep_failures_and_unknown_children() {
         item(2, kind("read", ToolStatus::Error, "failed once\nmore")),
         item(3, kind("read", ToolStatus::Unknown, "lost")),
     ];
-    let rows = tool::render_group(&items, 80, false, false, &Default::default(), usize::MAX).rows;
+    let rows = tool::render_group(
+        &items,
+        80,
+        false,
+        false,
+        &Default::default(),
+        usize::MAX,
+        None,
+    )
+    .rows;
     let texts: Vec<_> = rows.iter().map(Row::text).collect();
     assert_eq!(texts[0], "• 3 reads · 1 unknown · 1 failed");
-    let header = tool::render_group(&items, 80, false, false, &Default::default(), 1);
+    let header = tool::render_group(&items, 80, false, false, &Default::default(), 1, None);
     assert_eq!(header.rows[0].text(), texts[0]);
     assert_eq!(rows[0].spans[0].style, ERR);
     assert!(texts.iter().any(|s| s == "├ Read src/**main**.rs"));
@@ -290,12 +307,21 @@ fn group_headers_are_compact_and_keep_failures_and_unknown_children() {
         item(5, kind("edit", ToolStatus::Ok, "Edited")),
         item(6, kind("bash", ToolStatus::Ok, "ran")),
     ];
-    let rows = tool::render_group(&mixed, 80, true, false, &Default::default(), 2).rows;
+    let rows = tool::render_group(&mixed, 80, true, false, &Default::default(), 2, None).rows;
     assert_eq!(
         rows.iter().map(Row::text).collect::<Vec<_>>(),
         ["", "• 3 tool calls"]
     );
-    let wide = tool::render_group(&mixed, 80, false, false, &Default::default(), usize::MAX).rows;
+    let wide = tool::render_group(
+        &mixed,
+        80,
+        false,
+        false,
+        &Default::default(),
+        usize::MAX,
+        None,
+    )
+    .rows;
     assert_eq!(wide[0].text(), "• 3 tool calls");
 }
 
@@ -417,6 +443,7 @@ fn nested_code_mode_calls_stay_bounded_keep_failures_and_expand_in_history() {
             true,
             &Default::default(),
             cap,
+            None,
         )
         .rows;
         assert_eq!(rows.len(), cap);

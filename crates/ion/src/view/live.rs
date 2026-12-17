@@ -203,7 +203,9 @@ pub(crate) struct LiveRows {
     fence: FencePrefix,
     reasoning: Rows,
     tools: Vec<ActiveTool>,
+    batch: Option<(ion_session::Seq, bool)>,
     tool_rows: Vec<Row>,
+    compact_tool: Option<Row>,
     tool_search: Vec<Row>,
     lead: Option<Row>,
 }
@@ -213,7 +215,19 @@ impl LiveRows {
         self.geometry == (w, thinking)
     }
 
+    #[cfg(test)]
     pub fn update(&mut self, live: &LiveTail, w: u16, thinking: bool, append: bool) -> bool {
+        self.update_batch(live, w, thinking, append, None)
+    }
+
+    pub(crate) fn update_batch(
+        &mut self,
+        live: &LiveTail,
+        w: u16,
+        thinking: bool,
+        append: bool,
+        batch: Option<(&super::tool::OpenBatch, bool)>,
+    ) -> bool {
         let mut changed = false;
         if !append || !self.fits(w, thinking) {
             changed = self.first_group().is_some();
@@ -239,21 +253,27 @@ impl LiveRows {
             self.reasoning_len = live.reasoning.len();
             changed = true;
         }
-        if self.tools != live.active_tools {
+        // A streaming label is not an execution identity. Join only progress
+        // that belongs to this exact recorded assistant response.
+        let batch = batch.filter(|(b, _)| {
+            !live.active_tools.is_empty()
+                && live.active_tools.iter().all(|t| {
+                    t.occ
+                        .is_some_and(|occ| occ.seq == b.seq && usize::from(occ.idx) < b.count)
+                })
+        });
+        let key = batch.map(|(b, first)| (b.seq, first));
+        if self.tools != live.active_tools || self.batch != key {
+            self.batch = key;
             self.tools.clone_from(&live.active_tools);
             self.tool_rows.clear();
+            self.compact_tool = None;
             self.tool_search.clear();
             const LIMIT: usize = 32;
             let n = self.tools.len();
-            if n > 1 {
-                let mut head = Row::plain("• ", super::style::ACCENT);
-                let title = super::tool::batch_title(self.tools.iter().map(|tool| {
-                    tool.label
-                        .split_once(": ")
-                        .map_or(tool.label.as_str(), |(name, _)| name)
-                }));
-                head.push(&title, super::style::BOLD);
-                self.tool_rows.push(head.clipped(w));
+            if let Some((group, true)) = batch {
+                let head = super::tool::group_head(&[], w, Some(group));
+                self.tool_rows.push(head.clone());
                 self.tool_search.push(head);
             }
             for (i, tool) in self.tools.iter().take(LIMIT).enumerate() {
@@ -262,13 +282,23 @@ impl LiveRows {
                 let suffix = if end == tool.label.len() { "" } else { "…" };
                 let text = &tool.label[..end];
                 let (name, target) = text.split_once(": ").unwrap_or((text, ""));
-                let mut label = if n == 1 {
-                    Row::plain("• ", super::style::ACCENT)
-                } else {
-                    Row::plain(if i + 1 == n { "└ " } else { "├ " }, BORDER)
+                let branch = batch.map(|(group, _)| {
+                    tool.occ
+                        .is_some_and(|occ| usize::from(occ.idx) + 1 == group.count)
+                });
+                let label = |branch| {
+                    let mut row = match branch {
+                        Some(last) => Row::plain(if last { "└ " } else { "├ " }, BORDER),
+                        None => Row::plain("• ", super::style::ACCENT),
+                    };
+                    super::tool::name(&mut row, name, (!target.is_empty()).then_some(target));
+                    row.push(suffix, DIM);
+                    row
                 };
-                super::tool::name(&mut label, name, (!target.is_empty()).then_some(target));
-                label.push(suffix, DIM);
+                if i == 0 && branch.is_some() {
+                    self.compact_tool = Some(label(None).clipped(w));
+                }
+                let label = label(branch);
                 self.tool_rows.push(label.clipped(w));
                 self.tool_search.push(label);
                 if n == 1 {
@@ -281,14 +311,20 @@ impl LiveRows {
                         .collect();
                     recent.reverse();
                     for line in recent {
-                        let row = Row::plain(format!("  │ {line}"), DIM).clipped(w);
+                        let prefix = if branch == Some(false) {
+                            "│ "
+                        } else {
+                            "  │ "
+                        };
+                        let row = Row::plain(format!("{prefix}{line}"), DIM).clipped(w);
                         self.tool_rows.push(row.clone());
                         self.tool_search.push(row);
                     }
                 }
             }
             if n > LIMIT {
-                let more = Row::plain(format!("└ … +{} more", n - LIMIT), DIM).clipped(w);
+                let prefix = if batch.is_some() { "└ " } else { "• " };
+                let more = Row::plain(format!("{prefix}… +{} more", n - LIMIT), DIM).clipped(w);
                 self.tool_search.push(more.clone());
                 self.tool_rows.push(more);
             }
@@ -450,21 +486,40 @@ impl LiveRows {
         self.slices().iter().map(|rows| rows.len()).sum()
     }
 
+    pub fn group_room(&self, cap: usize) -> usize {
+        // Keep a shared header above ongoing work when possible. The active
+        // target has priority over both the header and the progress tail.
+        let header = cap >= 2 && matches!(self.batch, Some((_, false)));
+        cap.saturating_sub(self.tool_height())
+            .max(usize::from(header))
+    }
+
     pub fn tool_height(&self) -> usize {
         self.tool_rows.len()
     }
 
     // Keep the latest prose and reserve the tool label before its output tail.
     // Borrow the rendered spans; the dock owns only unpublished group rows.
-    pub fn inline(&self, cap: usize) -> impl Iterator<Item = &Row> {
+    pub fn inline<'a>(&'a self, height: usize, group: &'a [Row]) -> impl Iterator<Item = &'a Row> {
+        let cap = height.saturating_sub(group.len());
         let [body @ .., tools] = self.slices();
         let skip = self.len().saturating_sub(cap);
-        let (head, tail) = if cap != 0 && self.has_single_tool_output() && tools.len() > cap {
-            (&tools[..1], &tools[tools.len() + 1 - cap..])
+        let first = usize::from(matches!(self.batch, Some((_, true))));
+        let (head, tail) = if height == 1
+            && let Some(label) = &self.compact_tool
+        {
+            (std::slice::from_ref(label), &tools[..0])
+        } else if cap > first && self.has_single_tool_output() && tools.len() > cap {
+            let labels = first + 1;
+            (&tools[..labels], &tools[tools.len() + labels - cap..])
         } else {
             (&tools[..tools.len().min(cap)], &tools[..0])
         };
-        window(body, skip).chain(head).chain(tail)
+        group
+            .iter()
+            .chain(window(body, skip))
+            .chain(head)
+            .chain(tail)
     }
 
     fn has_single_tool_output(&self) -> bool {

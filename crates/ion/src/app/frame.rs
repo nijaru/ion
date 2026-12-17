@@ -20,25 +20,36 @@ impl TuiApp {
         {
             self.viewport.follow();
         }
-        let changed = self.viewport.reflow_live(&mut self.live_rows, |rows| {
-            let mut changed = false;
-            if paint == Paint::Stream || self.live_dirty || !rows.fits(w, thinking) {
-                changed = rows.update(self.transcript.live(), w, thinking, self.live_append);
-                self.live_append = true;
-                self.live_dirty = false;
-            }
-            // The separator occupies a row in both search hits and viewport anchors.
-            // The preceding group can change even without a new stream delta.
-            let lead = rows.first_group().is_some_and(|group| {
-                let prev = if self.mode == Mode::Inline && group != ItemGroup::Tool {
-                    Some(self.prev_visible_group)
-                } else {
-                    last_group(self.transcript.items(), thinking)
-                };
-                group.lead_blank(prev)
+        let changed = self
+            .viewport
+            .reflow_live(&mut self.live_rows, |rows, open| {
+                let mut changed = false;
+                if paint == Paint::Stream || self.live_dirty || !rows.fits(w, thinking) {
+                    let batch = open
+                        .filter(|_| self.tool_display.grouped && self.mode != Mode::Viewer)
+                        .map(|b| (b, b.start == self.transcript.items().len()));
+                    changed = rows.update_batch(
+                        self.transcript.live(),
+                        w,
+                        thinking,
+                        self.live_append,
+                        batch,
+                    );
+                    self.live_append = true;
+                    self.live_dirty = false;
+                }
+                // The separator occupies a row in both search hits and viewport anchors.
+                // The preceding group can change even without a new stream delta.
+                let lead = rows.first_group().is_some_and(|group| {
+                    let prev = if self.mode == Mode::Inline && group != ItemGroup::Tool {
+                        Some(self.prev_visible_group)
+                    } else {
+                        last_group(self.transcript.items(), thinking)
+                    };
+                    group.lead_blank(prev)
+                });
+                rows.set_lead(lead) || changed
             });
-            rows.set_lead(lead) || changed
-        });
         if changed && let Some(search) = &mut self.search {
             search.live_changed();
         }

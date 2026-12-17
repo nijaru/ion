@@ -109,9 +109,24 @@ pub struct Viewport {
     geometry: (u16, bool, bool),
     tool_display: ToolDisplay,
     pub(crate) artifacts: Artifacts,
+    pub(crate) open_batch: Option<tool::OpenBatch>,
 }
 
 impl Viewport {
+    pub(crate) fn observe_batch(&mut self, transcript: &ion_session::Transcript) {
+        if !transcript.has_pending_tools() {
+            self.open_batch = None;
+        } else if let Some(item) = transcript.items().last()
+            && matches!(item.kind, ion_session::ItemKind::Assistant(_))
+            && self
+                .open_batch
+                .as_ref()
+                .is_none_or(|batch| batch.seq != item.id.seq)
+        {
+            self.open_batch = tool::OpenBatch::declared(item, transcript.items().len());
+        }
+    }
+
     pub fn anchor(&self) -> Option<Anchor> {
         self.anchor
     }
@@ -135,14 +150,14 @@ impl Viewport {
     pub(crate) fn reflow_live(
         &mut self,
         live: &mut LiveRows,
-        update: impl FnOnce(&mut LiveRows) -> bool,
+        update: impl FnOnce(&mut LiveRows, Option<&tool::OpenBatch>) -> bool,
     ) -> bool {
         if !self.at_hit
             && let Some(Anchor::LiveTail { row }) = self.anchor
         {
             self.live_origin = self.live_origin.or_else(|| live.offset(row));
         }
-        let changed = update(live);
+        let changed = update(live, self.open_batch.as_ref());
         if changed
             && let Some((source, sub)) = self.live_origin
             && let Some(row) = live.row_at(source, sub)
@@ -297,7 +312,11 @@ impl Viewport {
             let first = !i
                 .checked_sub(1)
                 .is_some_and(|j| project::batch_member(&items[j]));
-            let last = !items.get(i + 1).is_some_and(project::batch_member);
+            let last = !items.get(i + 1).is_some_and(project::batch_member)
+                && !self
+                    .open_batch
+                    .as_ref()
+                    .is_some_and(|batch| i >= batch.start);
             if first && last {
                 Detail::Single { diffs }
             } else {
@@ -326,7 +345,11 @@ impl Viewport {
             .get((item.id, w, detail, thinking, lead_blank, tail), || {
                 if let Some(batch) = batch {
                     let mut out = Rows::default();
-                    tool::group_head(&mut out, batch, w, lead_blank);
+                    let open = self.open_batch.as_ref().filter(|b| b.start == i);
+                    if lead_blank {
+                        out.push(Row::default(), 0);
+                    }
+                    out.push(tool::group_head(batch, w, open), 0);
                     out.append(tool::group_child(
                         item,
                         w,

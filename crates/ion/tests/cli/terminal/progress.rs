@@ -55,6 +55,57 @@ async fn folded_paste_edits_and_submits_the_original_text() {
 }
 
 #[tokio::test]
+async fn command_group_keeps_its_heading_and_positions_through_failure() {
+    for mode in ["--inline", "--fullscreen"] {
+        let Some(sock) = listen().await else { return };
+        let cli = Cli::new();
+        save(&cli, vec![route("local", sock.local_addr().unwrap())]);
+        let mut tty = Pty::open(&mut cli.cmd([mode, "--no-session"]));
+        tty.ready().await;
+        tty.send("test commands\r").await;
+        let (mut first, _) = request(&sock).await;
+        bash_batch(
+            &mut first,
+            &[
+                "echo alpha; while [ ! -f go ]; do sleep 0.02; done",
+                "echo beta; while [ ! -f finish ]; do sleep 0.02; done; false",
+                "true gamma",
+            ],
+        )
+        .await;
+        tty.until_visible("│ alpha").await;
+        let position = |screen: &str, needle: &str| {
+            assert_eq!(
+                screen.matches(needle).count(),
+                1,
+                "{mode} {needle}: {screen}"
+            );
+            screen.lines().position(|l| l.contains(needle)).unwrap()
+        };
+        let screen = tty.parser.screen().contents();
+        let head = position(&screen, "• 3 commands");
+        assert_eq!(position(&screen, "├ Bash echo alpha"), head + 1);
+        assert!(!screen.contains("gamma"));
+        fs::write(cli.path().join("go"), "").unwrap();
+        tty.until_visible("│ beta").await;
+        let screen = tty.parser.screen().contents();
+        assert_eq!(position(&screen, "• 3 commands"), head);
+        assert_eq!(position(&screen, "├ Bash echo alpha"), head + 1);
+        let beta = position(&screen, "├ Bash echo beta");
+        fs::write(cli.path().join("finish"), "").unwrap();
+        let (mut last, _) = request(&sock).await;
+        tty.until_visible("└ Bash true gamma").await;
+        let screen = tty.parser.screen().contents();
+        assert_eq!(position(&screen, "• 3 commands · 1 failed"), head);
+        assert_eq!(position(&screen, "├ Bash echo beta"), beta);
+        say(&mut last, "verified").await;
+        tty.until_idle("verified").await;
+        tty.send("/quit\r").await;
+        tty.done().await;
+    }
+}
+
+#[tokio::test]
 async fn batch_boundaries_survive_the_next_request_and_fullscreen_reopen() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();

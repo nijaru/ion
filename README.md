@@ -64,8 +64,9 @@ launch or `F10` to switch layouts without saving.
 
 Pastes longer than 10 lines or 1,000 characters appear as a single label in a prompt. Move across the block with an arrow key, remove it with Backspace or Delete, or restore it with `Ctrl+-`. Ion sends the text, not the label. Arguments to an explicit shell or slash command stay visible.
 
-With **Group tool calls** on, calls from one model response appear together.
-A single call gets one heading. A new response starts a new group, even if it
+With **Group tool calls** on, the heading counts all calls requested in one
+model response. Rows appear as the calls run, and the heading updates with
+any failures. A single call gets one heading. A new response starts a new group, even if it
 contains no visible prose. Inline mode moves a completed batch into scrollback
 without waiting for the final answer. `Ctrl+O` shows individual results.
 
