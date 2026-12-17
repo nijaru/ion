@@ -6,7 +6,7 @@ mod modes;
 mod output;
 mod presentation;
 pub use modes::Modes;
-pub use output::{CLIPBOARD_LIMIT, RowStatus};
+pub use output::{CLIPBOARD_LIMIT, InlineMark, RowStatus};
 pub use output::{ShadowDiff, WriteStatus};
 pub use presentation::Presentation;
 

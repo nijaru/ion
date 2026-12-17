@@ -6,6 +6,38 @@ use super::{
 };
 
 impl<W: Write> ShadowDiff<W> {
+    pub fn inline_mark(&self) -> super::InlineMark {
+        self.inline_mark
+    }
+
+    /// Return a still-visible suffix to the dock. The next dock paint or
+    /// publication erases it with the same positioning rules as a growing
+    /// draft. Never move above our own rows or guess after terminal reflow.
+    pub fn reclaim_inline(&mut self, mark: super::InlineMark) -> bool {
+        let (Surface::Inline(_), Some(dock)) = (self.surface, self.dock.as_ref()) else {
+            return false;
+        };
+        if self.pending.is_some()
+            || self.dock_moved(dock)
+            || mark.generation != self.inline_mark.generation
+        {
+            return false;
+        }
+        let Some(n) = self.inline_mark.row.checked_sub(mark.row) else {
+            return false;
+        };
+        if n > u64::from(dock.top) {
+            return false;
+        }
+        if n != 0 {
+            let n = n as u16;
+            self.dock = Some(Dock::at(self.geometry, dock.rows + n, dock.top - n));
+            self.shadow = None;
+            self.inline_mark = mark;
+        }
+        true
+    }
+
     pub fn clear_resized_dock(
         &mut self,
         cursor: impl FnOnce() -> Option<(u16, u16)>,

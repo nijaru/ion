@@ -149,6 +149,28 @@ async fn batch_boundaries_survive_the_next_request_and_fullscreen_reopen() {
     tty.until_idle("checked all steps").await;
     assert_eq!(position(&tty.parser.screen().contents()), Some(running));
     check(tty.parser.screen().contents());
+    for grouped in [false, true] {
+        tty.send("/settings\rgroup").await;
+        tty.until_visible("Group tool calls").await;
+        tty.send("\r\x03").await;
+        tty.until_frame("redraw the two completed batches", |frame| {
+            !frame.contains("Group tool calls")
+                && frame.contains("checked all steps")
+                && frame.contains("2 commands · 1 failed") == grouped
+                && frame.contains("• Bash true alpha") != grouped
+        })
+        .await;
+        let frame = tty.parser.screen().contents();
+        for text in [
+            "check the commands",
+            "Bash true alpha",
+            "Bash false beta",
+            "Bash true gamma",
+            "checked all steps",
+        ] {
+            assert_eq!(frame.matches(text).count(), 1, "{frame}");
+        }
+    }
     tty.send("/quit\r").await;
     tty.done().await;
 

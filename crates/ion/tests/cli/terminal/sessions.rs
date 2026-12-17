@@ -250,36 +250,57 @@ async fn failed_settings_save_does_not_invert_the_next_toggle() {
 }
 
 #[tokio::test]
-async fn thinking_toggle_repaints_completed_replies_in_fullscreen() {
+async fn thinking_toggle_repaints_completed_replies_in_both_layouts() {
     let Some(sock) = listen().await else { return };
-    let cli = Cli::new();
-    save(&cli, vec![route("local", sock.local_addr().unwrap())]);
-    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--inline"]));
-    tty.ready().await;
-    tty.send("/settings\rfullscreen\r").await;
-    tty.until("\x1b[?1049h").await;
-    tty.send("\x03hello\r").await;
-    let (mut conn, _) = request(&sock).await;
-    respond(
-        &mut conn,
-        &[
-            json!({"choices":[{"index":0,"delta":{"reasoning_content":"sample thought"}}]}),
-            json!({"choices":[{"index":0,"delta":{"content":"sample reply"}}]}),
-            json!({"choices":[{"index":0,"finish_reason":"stop"}]}),
-        ],
-    )
-    .await;
-    tty.until_idle("sample reply").await;
-    assert!(!tty.parser.screen().contents().contains("sample thought"));
-    tty.send("\x14").await;
-    tty.until_visible("│ sample thought").await;
-    tty.send("\x14").await;
-    tty.until_frame("hidden", |frame| {
-        frame.contains("sample reply") && !frame.contains("sample thought")
-    })
-    .await;
-    tty.send("/quit\r").await;
-    tty.done().await;
+    for fullscreen in [false, true] {
+        let cli = Cli::new();
+        save(&cli, vec![route("local", sock.local_addr().unwrap())]);
+        let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--inline"]));
+        tty.ready().await;
+        if fullscreen {
+            tty.send("/settings\rfullscreen\r").await;
+            tty.until("\x1b[?1049h").await;
+            tty.send("\x03").await;
+        }
+        tty.send("hello\r").await;
+        let (mut conn, _) = request(&sock).await;
+        respond(
+            &mut conn,
+            &[
+                json!({"choices":[{"index":0,"delta":{"reasoning_content":"sample thought"}}]}),
+                json!({"choices":[{"index":0,"delta":{"content":"sample reply"}}]}),
+                json!({"choices":[{"index":0,"finish_reason":"stop"}]}),
+            ],
+        )
+        .await;
+        tty.until_idle("sample reply").await;
+        assert!(!tty.parser.screen().contents().contains("sample thought"));
+        tty.send("\x14").await;
+        tty.until_visible("│ sample thought").await;
+        // The primary dock is parked while expansion owns the screen.
+        // A preference changed there must also apply after collapsing.
+        tty.send("\x0f").await;
+        if !fullscreen {
+            tty.until("\x1b[?1049h").await;
+        }
+        tty.send("\x14").await;
+        tty.until_frame("hidden while expanded", |frame| {
+            frame.contains("sample reply") && !frame.contains("sample thought")
+        })
+        .await;
+        tty.send("\x0fkept draft").await;
+        if !fullscreen {
+            tty.until("\x1b[?1049l").await;
+        }
+        tty.until_frame("hidden", |frame| {
+            frame.contains("kept draft")
+                && frame.matches("sample reply").count() == 1
+                && !frame.contains("sample thought")
+        })
+        .await;
+        tty.send("\x15/quit\r").await;
+        tty.done().await;
+    }
 }
 
 #[tokio::test]

@@ -25,6 +25,31 @@ fn publish(out: &mut ShadowDiff<impl Write>, rows: &[&str]) {
 }
 
 #[test]
+fn only_complete_visible_suffixes_can_return_to_the_dock() {
+    let mut term = Terminal::new(32, 9);
+    term.feed(b"shell\r\n");
+    let mut out = start(&term, Some((0, 1)));
+    let old = out.inline_mark();
+    publish(&mut out, &["first", "second", "third", "fourth"]);
+    let visible = out.inline_mark();
+    publish(&mut out, &["old result", "old detail"]);
+    repaint(&mut out, 4);
+    term.drain(&mut out);
+    assert!(!out.reclaim_inline(old));
+    assert!(out.reclaim_inline(visible));
+    publish(&mut out, &["new result"]);
+    repaint(&mut out, 4);
+    term.drain(&mut out);
+    assert_eq!(
+        term.lines().take(6).collect::<Vec<_>>(),
+        ["shell", "first", "second", "third", "fourth", "new result"]
+    );
+    assert!(!term.lines().any(|s| s.contains("old")));
+    out.invalidate_geometry(9);
+    assert!(!out.reclaim_inline(visible));
+}
+
+#[test]
 fn dock_growth_and_shrink_keep_multiline_history_contiguous() {
     let mut term = Terminal::new(24, 16);
     let mut expected = (0..16).map(|i| format!("shell-{i:02}")).collect::<Vec<_>>();

@@ -1,7 +1,8 @@
 use crate::display::{content_width, margin};
-use std::io::Write;
+use std::{collections::VecDeque, io::Write};
 
-use ion_session::Item;
+use ion_session::{Item, ItemKind};
+use ion_tui::screen::InlineMark;
 
 use crate::view::{Compact, Detail, ItemGroup, Row, item_group, render_group, tool_batch};
 
@@ -20,7 +21,82 @@ pub(super) struct Publication {
     group: ItemGroup,
 }
 
+// Only complete assistant items and tool batches may be redrawn. The
+// terminal owns physical visibility; these marks only identify source cuts.
+struct Cut {
+    mark: InlineMark,
+    start: usize,
+    previous: ItemGroup,
+}
+
+#[derive(Default)]
+pub(super) struct Recent {
+    cuts: VecDeque<Cut>,
+    thinking: bool,
+    tools: crate::ToolDisplay,
+}
+
 impl TuiApp {
+    fn remember_cut(&mut self, mark: InlineMark) {
+        let items = self.transcript.items();
+        let start = self.next_item;
+        let relevant = match &items[start].kind {
+            ItemKind::Assistant(msg) => msg
+                .parts
+                .iter()
+                .any(|p| matches!(p, ion_ai::ContentPart::Reasoning { .. })),
+            ItemKind::Tool {
+                operator: false, ..
+            } => start == 0 || item_group(&items[start - 1], false) != Some(ItemGroup::Tool),
+            _ => false,
+        };
+        if !relevant
+            || self
+                .recent
+                .cuts
+                .back()
+                .is_some_and(|cut| cut.start == start)
+        {
+            return;
+        }
+        while self.recent.cuts.len() >= usize::from(self.size.1.max(1)) {
+            self.recent.cuts.pop_front();
+        }
+        self.recent.cuts.push_back(Cut {
+            mark,
+            start,
+            previous: self.prev_visible_group,
+        });
+    }
+
+    fn refresh_inline<W: Write>(&mut self, out: &mut ShadowDiff<W>) {
+        let thinking = self.thinking != self.recent.thinking;
+        let grouping = self.tool_display.grouped != self.recent.tools.grouped;
+        let diffs = self.tool_display.inline_diffs != self.recent.tools.inline_diffs;
+        if !thinking && !grouping && !diffs {
+            return;
+        }
+        self.recent.thinking = self.thinking;
+        self.recent.tools = self.tool_display;
+        for (index, cut) in self.recent.cuts.iter().enumerate() {
+            let affected = match self.transcript.items()[cut.start].kind {
+                ItemKind::Assistant(_) => thinking,
+                ItemKind::Tool { .. } => grouping || (diffs && tool_batch(self.transcript.items(), cut.start).iter().any(|item| {
+                    matches!(&item.kind, ItemKind::Tool { tool, .. } if matches!(tool.as_str(), "edit" | "write"))
+                })),
+                _ => false,
+            };
+            if affected && out.reclaim_inline(cut.mark) {
+                self.next_item = cut.start;
+                self.prev_visible_group = cut.previous;
+                self.publication = None;
+                self.recent.cuts.truncate(index);
+                self.scheduler.immediate();
+                break;
+            }
+        }
+    }
+
     pub(super) fn finish_row<W: Write>(&mut self, out: &mut ShadowDiff<W>) -> bool {
         let Some(status) = out.take_row() else {
             return true;
@@ -46,6 +122,7 @@ impl TuiApp {
         if !self.inline() {
             return Ok(true);
         }
+        self.refresh_inline(out);
         for _ in 0..8 {
             let kind = if self.header_lead_blank {
                 PendingRow::LeadBlank
@@ -62,6 +139,9 @@ impl TuiApp {
                     self.prev_visible_group = p.group;
                 }
                 if self.publication.is_none() {
+                    if self.next_item < self.transcript.items().len() {
+                        self.remember_cut(out.inline_mark());
+                    }
                     let Some(item) = self.transcript.items().get(self.next_item) else {
                         break;
                     };
@@ -332,11 +412,17 @@ mod tests {
             .skip(1)
             .map(|s| s.split_once("\x1b[?7h").unwrap().0)
             .collect();
-        assert_eq!(published.len(), 7, "{published:?}");
+        assert_eq!(published.len(), 10, "{published:?}");
         assert!(published[0].contains("ion"));
         assert!(published[1].is_ascii());
         assert_eq!(published[2].matches("2 tool calls").count(), 1);
-        for (row, text) in published[3..].iter().zip(["├", "└", "•", "•"]) {
+        // The first batch is redrawn without its heading, before the new calls.
+        assert!(published[5].is_ascii());
+        for (row, text) in published[3..5]
+            .iter()
+            .chain(&published[6..])
+            .zip(["├", "└", "•", "•", "•", "•"])
+        {
             assert!(row.contains(text), "{row:?}");
         }
     }

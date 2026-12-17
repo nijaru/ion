@@ -51,10 +51,16 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 | `Ctrl+L`, `/model` | Open the model picker. Press `Ctrl+L` again to manage providers without losing your draft. |
 | `Ctrl+P`, `Shift+Tab` | Cycle model routes or thinking levels, respectively. |
 | `Ctrl+O` | Expand or collapse tool output without leaving the composer. |
-| `Ctrl+T` | Show or hide reasoning without changing the model’s effort. History and fullscreen redraw existing replies; native scrollback stays as printed. |
+| `Ctrl+T` | Show or hide reasoning without changing the model’s effort. |
 | `Ctrl+X`, `/copy` | Request a clipboard copy of the latest committed assistant text via OSC 52. |
 | `/settings` | Change display options, tools and compaction preferences. |
 | `/hotkeys`, `/help` | List shortcuts. |
+
+Changing reasoning visibility, grouping or diffs updates the conversation
+immediately. In inline mode, Ion redraws complete replies and tool batches
+that still fit above the composer. Rows already in scrollback or moved by
+terminal reflow stay as printed. Use `F10` to see the whole session with the
+current settings.
 
 Inline mode preserves native shell scrollback by default. During a sharp resize,
 some terminals move the visible draft into scrollback before Ion can repaint it.

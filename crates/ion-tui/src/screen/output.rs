@@ -38,6 +38,25 @@ enum Surface {
     },
 }
 
+/// A boundary between primary-screen rows acknowledged by this renderer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct InlineMark {
+    generation: usize,
+    row: u64,
+}
+
+impl InlineMark {
+    fn fresh() -> Self {
+        // A different writer can have the same geometry and row count.
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        Self {
+            generation: NEXT.fetch_add(1, Ordering::Relaxed),
+            row: 0,
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Dock {
     size: (u16, u16),
@@ -119,6 +138,7 @@ impl Pending {
 }
 
 pub struct ShadowDiff<W> {
+    inline_mark: InlineMark,
     out: W,
     shadow: Option<Frame>,
     retired: Option<Frame>,
@@ -149,6 +169,7 @@ impl<W: Write> ShadowDiff<W> {
             modes,
             dock: None,
             inline_origin: None,
+            inline_mark: InlineMark::fresh(),
             shadow: None,
             retired: None,
             reuse_frames: false,
@@ -204,6 +225,7 @@ impl<W: Write> ShadowDiff<W> {
     }
 
     pub fn invalidate_geometry(&mut self, h: u16) {
+        self.inline_mark = InlineMark::fresh();
         self.shadow = None;
         note_resize(&mut self.min_height, h);
         if let Some(p) = self.pending.as_mut().filter(|p| !p.clipboard) {
@@ -326,6 +348,9 @@ impl<W: Write> ShadowDiff<W> {
             }
             self.publishing = p.row.is_some();
             p.check_geometry(&self.out, self.probe);
+            if p.min_height.is_some() || matches!(p.surface, Some(Surface::Screen)) {
+                self.inline_mark = InlineMark::fresh();
+            }
             let retired = if p.min_height.is_some() {
                 let old = self.shadow.take();
                 p.frame.or(old)
@@ -366,7 +391,10 @@ impl<W: Write> ShadowDiff<W> {
                 }
                 self.rows_left -= u8::from(p.advanced);
                 self.row = Some(match (p.min_height, p.advanced) {
-                    (None, true) => RowStatus::Published,
+                    (None, true) => {
+                        self.inline_mark.row += 1;
+                        RowStatus::Published
+                    }
                     (_, false) => RowStatus::Cancelled,
                     (Some(_), true) => RowStatus::Uncertain,
                 });
