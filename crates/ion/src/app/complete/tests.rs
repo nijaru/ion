@@ -511,6 +511,98 @@ impl io::Write for Output<'_> {
 }
 
 #[test]
+fn blocked_stream_allows_typing_picker_cancellation_and_stop() {
+    for mode in [Mode::Inline, Mode::Fullscreen] {
+        for cancel in [Key::Escape, Key::Ctrl('c')] {
+            let mut app = TuiApp::new(80, 24);
+            app.set_mode(mode);
+            let turn = TurnId(1);
+            app.activate(turn);
+            app.composer.remember("old prompt".into()).unwrap();
+            let blocked = Cell::new(false);
+            let mut out = ShadowDiff::new(Output(&blocked));
+            let now = Instant::now();
+            app.pump(&mut Default::default(), now, &mut out).unwrap();
+            blocked.set(true);
+            let mut tick = |app: &mut TuiApp, events: &mut _, i| {
+                app.live(
+                    turn,
+                    ion_session::Seq(0),
+                    ion_session::LiveTail {
+                        text: "progress ".repeat(i),
+                        ..Default::default()
+                    },
+                );
+                app.pump(
+                    events,
+                    now + std::time::Duration::from_millis(20 * i as u64),
+                    &mut out,
+                )
+                .unwrap();
+            };
+            let mut events = Decoder::default().feed(b"draft").into();
+            tick(&mut app, &mut events, 1);
+            assert_eq!(app.composer.text(), "draft");
+            events.extend(Decoder::default().feed(b"\x12\r"));
+            tick(&mut app, &mut events, 2);
+            assert!(app.menu.is_some());
+            events.push_back(TermEvent::Key(cancel));
+            tick(&mut app, &mut events, 3);
+            assert!(events.is_empty(), "{mode:?} {cancel:?}: {events:?}");
+            assert!(app.menu.is_none());
+            assert_eq!(app.composer.text(), "draft");
+            assert_eq!(app.next_action(), None);
+            events.push_back(TermEvent::Key(Key::Escape));
+            tick(&mut app, &mut events, 4);
+            assert_eq!(app.next_action(), Some(Action::Interrupt));
+            assert_eq!(app.active, Some(turn));
+            blocked.set(false);
+            tick(&mut app, &mut events, 5);
+            assert_eq!(app.next_action(), None);
+            assert_eq!(app.composer.text(), "draft");
+        }
+    }
+}
+
+#[test]
+fn visible_recall_is_not_held_by_a_blocked_stream_repaint() {
+    let mut app = TuiApp::new(80, 24);
+    let turn = TurnId(1);
+    app.activate(turn);
+    app.composer.remember("old prompt".into()).unwrap();
+    let blocked = Cell::new(false);
+    let mut out = ShadowDiff::new(Output(&blocked));
+    let now = Instant::now();
+    let mut events = Decoder::default().feed(b"\x12").into();
+    app.pump(&mut events, now, &mut out).unwrap();
+    assert!(
+        app.menu
+            .as_ref()
+            .unwrap()
+            .picker
+            .painted_selection()
+            .is_some()
+    );
+    blocked.set(true);
+    app.live(
+        turn,
+        ion_session::Seq(0),
+        ion_session::LiveTail {
+            text: "stream in progress".into(),
+            ..Default::default()
+        },
+    );
+    // There is only one row, so Down does not change the visible choice.
+    events.extend(Decoder::default().feed(b"\x1b[B\r"));
+    app.pump(&mut events, now, &mut out).unwrap();
+    assert!(out.has_pending_output());
+    app.pump(&mut events, now, &mut out).unwrap();
+    assert_eq!(app.composer.text(), "old prompt");
+    assert!(events.is_empty());
+    assert_eq!(app.next_action(), None);
+}
+
+#[test]
 fn bundled_recall_waits_through_blocked_screen_switch_and_paint() {
     let mut app = TuiApp::new(80, 24);
     let blocked = Cell::new(false);

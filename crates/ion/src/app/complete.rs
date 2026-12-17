@@ -287,6 +287,10 @@ impl Complete {
         self.choice.acknowledge(out);
     }
 
+    pub(super) fn file_visible(&self) -> bool {
+        self.choice.visible().is_some()
+    }
+
     pub(super) fn confirmation_id(&mut self) -> u64 {
         self.choice.confirmation_id()
     }

@@ -175,6 +175,17 @@ impl TuiApp {
         }
     }
 
+    fn selection_visible(&self) -> bool {
+        match self.surface() {
+            Surface::Picker => self
+                .menu
+                .as_ref()
+                .is_some_and(|m| m.picker.painted_selection().is_some()),
+            Surface::Draft => self.complete.file_visible(),
+            _ => false,
+        }
+    }
+
     pub(super) fn pump_input<W: std::io::Write>(
         &mut self,
         input: &mut VecDeque<TermEvent>,
@@ -187,10 +198,19 @@ impl TuiApp {
                 // A refresh can remove the popup entirely. Never reinterpret
                 // its Enter as permission to submit the underlying draft.
                 input.pop_front();
-            } else if out.has_pending_output() {
-                // The screen switch itself can block before a frame is staged.
-                self.queued_confirmation = Some((key, id));
-                return Ok(true);
+            } else if out.has_pending_output() && !self.selection_visible() {
+                // A screen switch can block before the first selection frame.
+                // Let an adjacent cancellation withdraw the unseen confirmation,
+                // then dispatch it normally without reordering other input.
+                if matches!(
+                    input.get(1),
+                    Some(TermEvent::Key(Key::Escape | Key::Ctrl('c')))
+                ) {
+                    input.pop_front();
+                } else {
+                    self.queued_confirmation = Some((key, id));
+                    return Ok(true);
+                }
             }
         }
         self.input(input)?;

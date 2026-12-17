@@ -52,6 +52,18 @@ fn fixture() {
     eprintln!("FIXTURE_OK");
 }
 
+struct Stalled;
+
+impl ion_agent::ModelProvider for Stalled {
+    fn stream(&self, _: ion_ai::Request) -> ion_agent::StreamFuture<'_> {
+        use futures_util::{StreamExt, stream};
+        let head = ion_ai::StreamEvent::TextDelta("LIVE_HEAD".into());
+        let events: ion_agent::EventStream =
+            Box::pin(stream::iter([Ok(head)]).chain(stream::pending()));
+        Box::pin(async move { Ok(events) })
+    }
+}
+
 async fn run(case: &str) {
     let reply = if case == "markdown" {
         "# PLAN_HEAD\n\n~~OLD_STEP~~\n\n- [ ] VERIFY_CHECK\n- [x] CHECK_DONE"
@@ -64,13 +76,15 @@ async fn run(case: &str) {
         response_id: None,
         usage: None,
     }]));
-    let rt = Runtime::builder(
-        provider.clone(),
-        ModelRef {
-            provider: ProviderId("test".into()),
-            model: ModelId("test".into()),
-        },
-    )
+    let model = ModelRef {
+        provider: ProviderId("test".into()),
+        model: ModelId("test".into()),
+    };
+    let rt = if case == "stop-full" {
+        Runtime::builder(Stalled, model)
+    } else {
+        Runtime::builder(provider.clone(), model)
+    }
     .build()
     .unwrap();
     let session = rt.open_memory().await.unwrap();
@@ -102,6 +116,12 @@ async fn run(case: &str) {
                 }
             }
             eprintln!("OUTPUT_FULL");
+            if case == "stop-full" {
+                let turn = session.status().await.unwrap().1.unwrap();
+                let summary = session.wait(turn).await.unwrap();
+                assert_eq!(summary.outcome, ion_session::TurnOutcome::Stopped);
+                eprintln!("TURN_STOPPED");
+            }
             std::future::pending::<()>().await;
         } => {}
     }
@@ -402,6 +422,23 @@ fn paste_survives_idle_pause() {
     pty.send("\r");
     pty.until("REPLIED");
     pty.send("/quit\r");
+    pty.done();
+}
+
+#[test]
+fn escape_stops_a_stream_before_the_full_pty_is_drained() {
+    let mut pty = Pty::open("stop-full", 80, 24);
+    pty.until("\x1b[22;2H\x1b[?25h");
+    pty.send("start\r");
+    pty.until("LIVE_HEAD");
+    pty.signal("-USR1");
+    pty.check("OUTPUT_FULL");
+    // Cancel the unseen recall, then stop the stream. Only stderr is
+    // drained until the session itself reports the stopped outcome.
+    pty.send("draft\x12\r\x1b[27u\x1b[27u");
+    pty.check("TURN_STOPPED");
+    pty.until("draft");
+    pty.send("\x15/quit\r");
     pty.done();
 }
 
