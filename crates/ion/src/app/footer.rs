@@ -304,7 +304,7 @@ fn stack(
         {
             *last = split(std::mem::take(last), right, w);
         } else {
-            rows.push(split(Row::default(), &clip_model(model, right, w), w));
+            rows.push(Row::plain(clip_model(model, right, w), DIM));
         }
     }
     rows
@@ -373,6 +373,9 @@ fn fits(left: &Row, right: &str, w: u16) -> bool {
 
 fn split(mut left: Row, right: &str, w: u16) -> Row {
     if !right.is_empty() {
+        if left.spans.is_empty() {
+            return Row::plain(right, DIM);
+        }
         let pad = usize::from(w) - width(right, w) - cols(&left, w);
         left.push(&" ".repeat(pad), DIM);
         left.push(right, DIM);

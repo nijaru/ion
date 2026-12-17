@@ -456,7 +456,7 @@ impl TuiApp {
         let w = self.size.0;
         // Leave one cell for the caret even after a full row or wide glyph.
         self.composer
-            .set_wrap_width(w.saturating_sub(dock::input_margin(w) + 1).max(1));
+            .set_wrap_width(w.saturating_sub(crate::display::margin(w) + 1).max(1));
     }
 
     pub fn pump<W: Write>(

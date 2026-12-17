@@ -203,7 +203,10 @@ impl TuiApp {
         if batch.is_empty() || !self.pending_batch(batch) {
             return Vec::new();
         }
-        let lead = ItemGroup::Tool.lead_blank(Some(self.prev_visible_group));
+        let lead = ItemGroup::Tool.lead_blank(
+            Some(self.prev_visible_group),
+            &self.transcript.items()[..self.next_item],
+        );
         render_group(
             batch,
             content_width(self.size.0),
@@ -220,7 +223,7 @@ impl TuiApp {
         let items = self.transcript.items();
         let item = &items[self.next_item];
         let w = content_width(self.size.0);
-        let lead = group.lead_blank(Some(self.prev_visible_group));
+        let lead = group.lead_blank(Some(self.prev_visible_group), &items[..self.next_item]);
         let diffs = self.tool_display.inline_diffs;
         let (rows, end) = if group == ItemGroup::Tool && self.tool_display.grouped {
             let batch = tool_batch(items, self.next_item);
@@ -389,8 +392,9 @@ mod tests {
         assert!(app.open_group_rows(6).is_empty());
 
         burst(&mut app, b"/settings\r");
+        burst(&mut app, b"group");
         app.render(now, &mut out).unwrap();
-        burst(&mut app, b"\r\x1b");
+        burst(&mut app, b"\r\x03");
         assert_eq!(
             app.tool_display,
             ToolDisplay {

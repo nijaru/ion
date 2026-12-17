@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use ion_tui::composer::HistoryEntry;
 
 use super::{Choice, MenuKind, PickerRow, TuiApp};
@@ -8,13 +6,7 @@ impl TuiApp {
     pub(in crate::app) fn search_prompts(&mut self) {
         // Snapshot identities, not ring offsets: commits and queue restoration
         // can append or evict entries while the picker is on screen.
-        let mut seen = HashSet::new();
-        let rows = self
-            .composer
-            .history()
-            .filter(|entry| seen.insert(*entry))
-            .map(|entry| row(entry, 0))
-            .collect();
+        let rows = self.composer.history().map(|entry| row(entry, 0)).collect();
         self.open_menu(MenuKind::Prompts, rows, None);
     }
 }

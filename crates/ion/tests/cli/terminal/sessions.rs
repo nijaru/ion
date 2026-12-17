@@ -316,7 +316,8 @@ async fn tty_continuity_and_settings_use_the_saved_config() {
         .await;
     tty.send("/settings\r").await;
     tty.until("Settings (1/").await;
-    tty.send(" \x1b[B\x1b[Dcache").await;
+    tty.send("\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B \x1b[B\x1b[Dcache")
+        .await;
     tty.until("Show the last request’s cache hit rate").await;
     tty.send("\r\x14\x03/quit\r").await;
     tty.done().await;

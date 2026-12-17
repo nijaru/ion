@@ -144,19 +144,27 @@ impl Composer {
             text: text.into(),
             literal,
         };
-        if self.history.back() == Some(&entry) {
-            return Ok(());
+        if let Some(old) = self.history.iter().rposition(|item| item == &entry) {
+            self.history.remove(old);
+            self.history_bytes -= entry.text.len();
         }
         while self.history.len() == ENTRIES || self.history_bytes + entry.text.len() > PASTE_LIMIT {
             if let Some(old) = self.history.pop_front() {
                 self.history_bytes -= old.text.len();
             }
-            if let Some(browse) = &mut self.browsing {
-                browse.index = browse.index.and_then(|i| i.checked_sub(1));
-            }
         }
         self.history_bytes += entry.text.len();
         self.history.push_back(entry);
+        // A commit can move or evict the entry being browsed. Suggestions
+        // outside the ring must stay detached even if their text matches.
+        if let Some(browse) = &mut self.browsing
+            && browse.index.is_some()
+        {
+            browse.index = self
+                .history
+                .iter()
+                .rposition(|item| item == &browse.preview);
+        }
         Ok(())
     }
 

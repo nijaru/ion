@@ -39,10 +39,10 @@ fn tool_display_options_are_independent_and_history_is_always_expanded() {
     ];
     let mut view = Viewport::default();
     for (grouped, inline_diffs, n) in [
-        (false, true, 17),
-        (false, false, 8),
-        (true, true, 15),
-        (true, false, 10),
+        (false, true, 18),
+        (false, false, 9),
+        (true, true, 16),
+        (true, false, 11),
     ] {
         let display = ToolDisplay {
             grouped,
@@ -60,7 +60,10 @@ fn tool_display_options_are_independent_and_history_is_always_expanded() {
         }
         let rows = view.snapshot(&items, [&[]; 5], 30);
         assert_eq!(rows.len(), n, "{display:?}");
-        assert!(!rows.iter().any(|r| r.text().trim().is_empty()));
+        assert_eq!(
+            rows.iter().filter(|r| r.text().trim().is_empty()).count(),
+            1
+        );
         let diag = if grouped { "│ " } else { "  │ " };
         line(&rows, &format!("{diag}failed once"));
         line(&rows, &format!("{diag}output lost"));

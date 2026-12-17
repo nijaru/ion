@@ -235,7 +235,7 @@ fn sgr_mouse_routes_selection_and_vertical_wheel_only() {
 
 #[test]
 fn a_space_after_a_full_row_moves_the_caret_before_the_next_word() {
-    let mut app = TuiApp::new(10, 8);
+    let mut app = TuiApp::new(8, 8);
     let mut out = ShadowDiff::new(Vec::new());
     let mut send = |event| {
         app.pump(&mut VecDeque::from([event]), Instant::now(), &mut out)
@@ -259,8 +259,8 @@ fn tabs_render_as_spaces_not_replacement() {
     app.pump(&mut events, Instant::now(), &mut out).unwrap();
     let frame = out.shadow().unwrap();
     let text: String = frame.cells()[40..60].iter().map(|c| c.ch).collect();
-    assert_eq!(text, " › a   b     z      ");
-    assert_eq!(frame.cursor(), Some((4, 5)));
+    assert_eq!(text, " a   b     z        ");
+    assert_eq!(frame.cursor(), Some((2, 5)));
     assert_eq!(app.composer().text(), "a\tb\tz");
 }
 

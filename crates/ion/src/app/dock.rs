@@ -347,20 +347,12 @@ impl TuiApp {
 
     fn paint_input(&mut self, frame: &mut Frame, input: &Range<u16>) {
         let w = frame.size().0;
-        let margin = input_margin(w);
+        let margin = margin(w);
         let width = self.composer.wrap_width();
         let n = input.len();
-        if margin != 0 {
-            let style = match self.shell_draft() {
-                Some((_, true)) => WARN,
-                Some((_, false)) => DIM,
-                None => BRAND,
-            };
-            frame.put_str(margin - 2, input.start, "›", style);
-        }
         let rows = self.composer.layout();
         let start = self.draft_window.range(rows.ranges.len(), n).start;
-        if margin > 2 {
+        if margin > 0 {
             if start > 0 {
                 frame.put_str(0, input.start, "↑", DIM);
             }
@@ -473,10 +465,6 @@ impl TuiApp {
         }
         rows
     }
-}
-
-pub(super) fn input_margin(w: u16) -> u16 {
-    if w >= 4 { 2 + margin(w) } else { 0 }
 }
 
 fn paint_rule(frame: &mut Frame, y: u16, row: Option<Row>) {

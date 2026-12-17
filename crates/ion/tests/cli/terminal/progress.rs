@@ -234,6 +234,10 @@ async fn batch_boundaries_survive_the_next_request_and_fullscreen_reopen() {
             assert_eq!(screen.matches(text).count(), 1, "{text}: {screen}");
         }
         assert!(!screen.contains("3 commands"), "{screen}");
+        let gamma = position(&screen).unwrap();
+        let lines: Vec<_> = screen.lines().collect();
+        assert!(lines[gamma - 1].trim().is_empty(), "{screen}");
+        assert!(!lines[gamma - 2].trim().is_empty(), "{screen}");
     };
     check(tty.parser.screen().contents());
     say(&mut last, "checked all steps").await;

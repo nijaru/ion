@@ -57,7 +57,7 @@ async fn shell_context_and_local_output_survive_reopen_without_a_model_call() {
     tty.until("PRIVATE_FIXTURE").await;
     tty.send("/fork\r").await;
     tty.until("No user messages to fork from").await;
-    tty.send("\x1b[A").await;
+    tty.send("\x1b[A\x1b[A").await;
     tty.until("!!printf").await;
     tty.send("\x03\x1be").await;
     tty.until_visible("Command history").await;

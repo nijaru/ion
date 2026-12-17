@@ -198,10 +198,10 @@ fn full_draft_rows_leave_a_cursor_cell_before_wrapping() {
         app.pump(&mut events, Instant::now(), &mut out).unwrap();
         out.shadow().unwrap().cursor().unwrap()
     };
-    let (_, y) = cursor(TermEvent::Paste("123456".into()));
+    let (_, y) = cursor(TermEvent::Paste("12345678".into()));
     assert_eq!(cursor(key(Key::Char('界'))), (11, y));
-    assert_eq!(cursor(key(Key::Char('a'))), (4, y));
-    assert_eq!(cursor(key(Key::Up)), (4, y - 1));
+    assert_eq!(cursor(key(Key::Char('a'))), (2, y));
+    assert_eq!(cursor(key(Key::Up)), (2, y - 1));
     assert_eq!(cursor(key(Key::End)), (11, y - 1));
 }
 
@@ -218,7 +218,7 @@ fn inline_scrolls_sealed_items_once_and_disclosure_preserves_the_editor() {
     app.pump(&mut events, now, &mut out).unwrap();
     let text = app.composer().text().to_owned();
     let caret = app.composer().caret();
-    assert_eq!(app.composer().wrap_width(), 96);
+    assert_eq!(app.composer().wrap_width(), 98);
 
     events.push_back(key(Key::Ctrl('o')));
     app.pump(&mut events, now, &mut out).unwrap();
@@ -243,8 +243,8 @@ fn inline_scrolls_sealed_items_once_and_disclosure_preserves_the_editor() {
         Some(Paint::Immediate)
     );
     assert_eq!(app.composer().text(), text);
-    assert_eq!(app.composer().caret(), 60);
-    assert_eq!(app.composer().wrap_width(), 52);
+    assert_eq!(app.composer().caret(), 62);
+    assert_eq!(app.composer().wrap_width(), 54);
     assert_eq!(out.shadow().unwrap().size(), (56, 24));
     app.notice(user(2, "sealed-while-viewing")).unwrap();
     app.pump(&mut events, now, &mut out).unwrap();

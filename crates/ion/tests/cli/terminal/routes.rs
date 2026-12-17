@@ -563,7 +563,7 @@ async fn fast_completions_and_model_search_preserve_intent() {
     tty.until_visible("src/two.rs").await;
     tty.send("\x1b[B\t").await;
     tty.until_frame("completed second file", |s| {
-        s.contains("› src/two.rs") && !s.contains("@src/")
+        s.lines().any(|line| line.trim_end() == " src/two.rs") && !s.contains("@src/")
     })
     .await;
     tty.send("\x15/quit\r").await;

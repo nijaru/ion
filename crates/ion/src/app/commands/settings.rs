@@ -22,6 +22,12 @@ pub(in crate::app) enum Setting {
 
 impl Setting {
     const ALL: [Self; 13] = [
+        // Tools
+        Self::CodeExec,
+        Self::Subagents,
+        Self::FileSearch,
+        Self::WebSearch,
+        Self::WebFetch,
         // Conversation
         Self::GroupTools,
         Self::InlineDiffs,
@@ -33,12 +39,6 @@ impl Setting {
         // Context
         Self::AutoCompact,
         Self::Hints,
-        // Tools
-        Self::FileSearch,
-        Self::WebSearch,
-        Self::WebFetch,
-        Self::CodeExec,
-        Self::Subagents,
     ];
 
     fn text(self) -> (&'static str, &'static str) {

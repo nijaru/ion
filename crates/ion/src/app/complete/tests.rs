@@ -96,9 +96,9 @@ fn hidden_popup_keys_fall_through_even_before_resize_paints() {
         assert_eq!(app.composer.caret(), 2);
         app.render(Instant::now(), &mut out).unwrap();
         let frame = out.shadow().unwrap();
-        assert_eq!(frame.cursor(), Some((5, 1)));
+        assert_eq!(frame.cursor(), Some((3, 1)));
         assert!(row(frame, 0).starts_with('─'));
-        assert!(row(frame, 1).starts_with(" › /m "));
+        assert!(row(frame, 1).starts_with(" /m "));
         assert!(row(frame, 3).trim().is_empty());
 
         feed(&mut app, b"\r");
@@ -121,7 +121,7 @@ fn partial_popup_scrolls_selection_without_filling_inline_dock() {
     app.render(Instant::now(), &mut out).unwrap();
     assert_eq!(app.size.1 - app.dock_layout().live.start, 6);
     let frame = out.shadow().unwrap();
-    assert!(row(frame, 2).starts_with(" › /"));
+    assert!(row(frame, 2).starts_with(" /"));
     assert!(row(frame, 3).starts_with('─'));
     assert!(row(frame, 4).starts_with(" › /model"));
     assert!(row(frame, 5).starts_with("   /thinking"));
@@ -215,7 +215,7 @@ fn pump_confirms_only_the_file_shown_after_returning_from_find() {
         assert_eq!(
             screen,
             format!(
-                "{header}{}{rule}\n › [Paste · 12 lines] @ru\n{rule}\n › Run.rs\n no-compact                     model · default",
+                "{header}{}{rule}\n [Paste · 12 lines] @ru\n{rule}\n › Run.rs\n no-compact                     model · default",
                 "\n".repeat(12)
             )
         );

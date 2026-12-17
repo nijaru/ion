@@ -12,6 +12,43 @@ fn feed(app: &mut TuiApp, bytes: &[u8]) {
 }
 
 #[test]
+fn slash_commands_move_to_the_front_of_recall_without_duplicates() {
+    let mut app = TuiApp::new(80, 24);
+    feed(&mut app, b"/settings\r\x03/help\r\x03/sett\r\x03");
+    assert_eq!(
+        app.composer
+            .history()
+            .map(|entry| entry.text())
+            .collect::<Vec<_>>(),
+        ["/settings", "/help"]
+    );
+    feed(&mut app, b"draft\x1b[A\x1b[A");
+    assert_eq!(app.composer.text(), "/settings");
+    feed(&mut app, b"\x1b[A");
+    assert_eq!(app.composer.text(), "/help");
+    feed(&mut app, b"\x1b[B\x1b[B");
+    assert_eq!(app.composer.text(), "draft");
+}
+
+#[test]
+fn reordering_recall_keeps_the_preview_and_literal_intent() {
+    let mut app = TuiApp::new(80, 24);
+    let c = &mut app.composer;
+    c.remember("/settings".into()).unwrap();
+    c.remember_prompt("/settings".into()).unwrap();
+    c.remember("newer".into()).unwrap();
+    c.key(Key::Up);
+    c.key(Key::Up);
+    assert!(c.literal());
+    c.remember("/settings".into()).unwrap();
+    c.key(Key::Down);
+    assert_eq!(c.text(), "newer");
+    c.key(Key::Down);
+    assert_eq!(c.text(), "/settings");
+    assert!(!c.literal());
+}
+
+#[test]
 fn history_search_previews_without_dispatch_and_restores_the_parked_draft() {
     let mut app = TuiApp::new(80, 24);
     let mut out = crate::ShadowDiff::new(Vec::new());

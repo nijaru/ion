@@ -103,6 +103,7 @@ fn phone_picker_shortcuts_wrap_without_cutting_off_actions() {
             Vec::new()
         };
         if kind == MenuKind::Settings {
+            app.code_exec_locked = false;
             app.composer.insert("/settings");
             app.submit_command();
         } else {
@@ -196,8 +197,11 @@ fn settings_toggle_in_place_with_keys_and_escape_clears_the_filter_first() {
     let key = |app: &mut TuiApp, k| app.step(TermEvent::Key(k), None).unwrap();
     app.composer.insert("/settings");
     app.submit_command();
+    for _ in 0..5 {
+        key(&mut app, Key::Down);
+    }
     let rows = render(&mut app);
-    assert!(rows.iter().any(|s| s.contains("Settings (1/")));
+    assert!(rows.iter().any(|s| s.contains("Settings (6/")));
     assert!(
         rows.iter()
             .any(|s| s.contains("Group tool calls") && s.trim_end().ends_with("on"))
@@ -263,6 +267,7 @@ fn settings_toggle_in_place_with_keys_and_escape_clears_the_filter_first() {
 #[test]
 fn settings_scroll_between_filter_and_help_and_keep_options_aligned() {
     let mut app = TuiApp::new(80, 24);
+    app.code_exec_locked = false;
     app.set_mode(Mode::Fullscreen);
     app.composer.insert("/settings");
     app.submit_command();
@@ -271,14 +276,14 @@ fn settings_scroll_between_filter_and_help_and_keep_options_aligned() {
     let frame = out.shadow().unwrap().clone();
     let rows: Vec<_> = (0..frame.size().1).map(|y| row(&frame, y)).collect();
     assert!(rows.iter().any(|s| s.contains("Settings (1/13)")));
-    assert!(!rows.iter().any(|s| s.contains("Subagents")));
+    assert!(rows.iter().any(|s| s.contains("Subagents")));
     let filter = rows
         .iter()
         .position(|s| s.contains("Type to filter"))
         .unwrap();
     let help = rows
         .iter()
-        .position(|s| s.contains("Group calls from"))
+        .position(|s| s.contains("Use Python to combine"))
         .unwrap();
     for i in [filter - 1, filter + 1, help - 1] {
         assert!(rows[i].trim().is_empty(), "{rows:?}");
@@ -297,15 +302,15 @@ fn settings_scroll_between_filter_and_help_and_keep_options_aligned() {
     assert_eq!(frame.cells()[grouping * w + x + 5].style, BOLD);
     assert_eq!(frame.cells()[tokens * w + x].style, BOLD);
     assert_eq!(frame.cells()[tokens * w + x + 5].style, DIM);
-    assert_eq!(frame.cells()[grouping * w + 2].style, SELECT);
-    assert!(rows[grouping].starts_with("› Group tool calls"));
+    assert_eq!(frame.cells()[(filter + 2) * w + 2].style, SELECT);
+    assert!(rows[filter + 2].starts_with("› Code Mode"));
     assert!(rows.iter().any(|s| s.starts_with("  Type to filter")));
     app.key(Key::Up);
     let picker = &app.menu.as_ref().unwrap().picker;
     assert_eq!(picker.position(), Some((picker.len(), picker.len())));
     let layout = app.dock_layout();
     let last = app.frame(&layout);
-    assert!((0..24).any(|y| row(&last, y).starts_with("› Subagents")));
+    assert!((0..24).any(|y| row(&last, y).starts_with("› Compaction hints")));
     app.key(Key::Down);
     let picker = &app.menu.as_ref().unwrap().picker;
     assert_eq!(picker.position(), Some((1, picker.len())));
@@ -317,12 +322,18 @@ fn settings_scroll_between_filter_and_help_and_keep_options_aligned() {
     app.subagents_locked = true;
     app.composer.insert("/settings");
     app.submit_command();
+    let layout = app.dock_layout();
+    let frame = app.frame(&layout);
+    assert!((0..24).any(|y| {
+        let line = row(&frame, y);
+        line.contains("Subagents") && line.contains("locked") && line.contains("off  on")
+    }));
     app.key(Key::End);
     let mut out = ShadowDiff::new(Vec::new());
     app.render(Instant::now(), &mut out).unwrap();
     let frame = out.shadow().unwrap().clone();
     let rows: Vec<_> = (0..frame.size().1).map(|y| row(&frame, y)).collect();
-    for needle in ["Auto", "Compaction", "Subagents"] {
+    for needle in ["Auto", "Compaction"] {
         let line = rows
             .iter()
             .find(|s| s.contains(needle) && s.contains("locked"))
@@ -362,10 +373,10 @@ fn both_composer_surfaces_use_the_same_dock_and_put_the_popup_below_the_draft() 
         let mut out = ShadowDiff::new(Vec::new());
         app.render(Instant::now(), &mut out).unwrap();
         let frame = out.shadow().unwrap();
-        assert_eq!(frame.cursor(), Some((4, 9)));
+        assert_eq!(frame.cursor(), Some((2, 9)));
         assert!(row(frame, 7).trim().is_empty());
         assert!(row(frame, 8).starts_with('─'));
-        assert!(row(frame, 9).starts_with(" › /"));
+        assert!(row(frame, 9).starts_with(" /"));
         assert!(row(frame, 10).starts_with('─'));
         assert!(row(frame, 11).starts_with(" › /model"));
         assert!(row(frame, 17).trim().is_empty());
@@ -430,7 +441,7 @@ async fn footer_reserves_split_wrapped_and_cramped_rows_on_both_surfaces() {
             assert_eq!(layout.live.end, h - n - 4);
             let frame = app.frame(&layout);
             assert!(row(&frame, h - n - 4).trim().is_empty());
-            assert_eq!(frame.cursor(), Some((3, h - n - 2)));
+            assert_eq!(frame.cursor(), Some((1, h - n - 2)));
             assert_eq!(row(&frame, h - n - 1), "─".repeat(w.into()));
             match (w, n) {
                 (80, _) => {
@@ -468,7 +479,7 @@ async fn footer_reserves_split_wrapped_and_cramped_rows_on_both_surfaces() {
                     "{w}: {field}: {rows:?}"
                 );
             }
-            assert_eq!(frame.cursor(), Some((3, layout.footer.start - 2)));
+            assert_eq!(frame.cursor(), Some((1, layout.footer.start - 2)));
             let y = layout.footer.start as usize
                 + rows
                     .iter()
@@ -910,13 +921,13 @@ fn multiline_draft_releases_rows_after_rewrap_deletion_and_submission() {
         assert_eq!(tall.input_len(), 6);
         let frame = app.frame(&tall);
         assert_eq!(frame.cursor().unwrap().1, initial_cursor.1);
-        assert!(row(&frame, initial_cursor.1 - 5).starts_with("↑› "));
+        assert!(row(&frame, initial_cursor.1 - 5).starts_with("↑"));
         app.composer.replace(1..app.composer.text().len(), "");
         let short = app.dock_layout();
         assert_eq!(short.input_len(), 1);
         assert_eq!(short.live, initial.live);
         let frame = app.frame(&short);
-        assert!(row(&frame, initial_cursor.1).starts_with(" › x"));
+        assert!(row(&frame, initial_cursor.1).starts_with(" x"));
         app.composer.insert("\nnext");
         assert_eq!(app.dock_layout().input_len(), 2);
         assert_eq!(app.composer.take(), "x\nnext");
@@ -933,8 +944,8 @@ fn composer_slice_marks_overflow_and_keeps_the_cursor_visible() {
         .insert("one\ntwo\nthree\nfour\nfive\nsix\nseven");
     let layout = app.dock_layout();
     let frame = app.frame(&layout);
-    assert_eq!(frame.cursor(), Some((8, 9)));
-    assert!(row(&frame, 5).starts_with("↑› three"));
+    assert_eq!(frame.cursor(), Some((6, 9)));
+    assert!(row(&frame, 5).starts_with("↑three"));
     assert!(row(&frame, 10).ends_with('─'));
     app.composer.key(Key::Up);
     let layout = app.dock_layout();
@@ -947,7 +958,7 @@ fn composer_slice_marks_overflow_and_keeps_the_cursor_visible() {
     let layout = app.dock_layout();
     let frame = app.frame(&layout);
     assert!(row(&frame, 4).ends_with('─'));
-    assert!(row(&frame, 5).starts_with(" › one"));
+    assert!(row(&frame, 5).starts_with(" one"));
     assert!(row(&frame, 9).starts_with('↓'));
 }
 

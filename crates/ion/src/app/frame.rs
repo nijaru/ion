@@ -52,7 +52,7 @@ impl TuiApp {
                     } else {
                         last_group(self.transcript.items(), thinking)
                     };
-                    group.lead_blank(prev)
+                    group.lead_blank(prev, self.transcript.items())
                 });
                 rows.set_lead(lead) || changed
             });

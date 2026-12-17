@@ -260,6 +260,12 @@ impl TuiApp {
             return;
         }
         self.composer.take();
+        let command = if args.is_empty() {
+            cmd.name.to_owned()
+        } else {
+            format!("{} {args}", cmd.name)
+        };
+        let _ = self.composer.remember(command);
         self.status = None;
         let action = match cmd.kind {
             Kind::Commands => {

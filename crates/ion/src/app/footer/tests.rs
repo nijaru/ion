@@ -233,7 +233,7 @@ fn footer_uses_display_width_and_keeps_the_model_visible() {
         unreachable!()
     };
     assert_eq!(ws.text(), "project (main)");
-    assert!(model.text().ends_with("desktop/qwen · high"));
+    assert_eq!(model.text(), "desktop/qwen · high");
 
     f.dir = "猫猫".into();
     f.multi_provider = false;

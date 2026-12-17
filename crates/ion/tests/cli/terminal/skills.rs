@@ -232,7 +232,7 @@ async fn rejected_skill_prompt_stays_literal_when_recalled_and_retried() {
     tty.send("\x15").await;
     super::auth::login_key(&mut tty, "local").await;
     tty.until("Saved API key for local").await;
-    tty.send("\x1b[A\r").await;
+    tty.send("\x1b[A\x1b[A\r").await;
     let (mut conn, headers, req) = crate::auth::request(&sock, "/v1/chat/completions").await;
     assert_eq!(
         headers["authorization"],
