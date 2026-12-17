@@ -22,6 +22,13 @@ pub(super) async fn save_prefs(
         }
         return Err(err);
     }
+    if prefs.default_fullscreen != before.default_fullscreen {
+        app.set_mode(if prefs.default_fullscreen {
+            crate::Mode::Fullscreen
+        } else {
+            crate::Mode::Inline
+        });
+    }
     app.auto_compact = enabled;
     if let Some(s) = &mut app.session.settings {
         s.auto_compact = enabled;

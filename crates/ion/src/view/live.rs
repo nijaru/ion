@@ -6,7 +6,7 @@ use super::{
         cut::{Block, Line, MarkdownCut, fence, independent, inside, opening},
     },
     row::{Row, Rows, Wrap},
-    style::{BORDER, CODE, DIM, THINK},
+    style::{BORDER, CODE, DIM},
 };
 
 #[derive(Default)]
@@ -156,8 +156,7 @@ fn reflow(out: &mut Rows, src: &str, w: u16, preview: Preview) {
             );
         }
         Preview::Reasoning => {
-            let rail = Row::plain("  │ ", BORDER);
-            out.literal(&src[start..], THINK, &rail, &rail, w, start);
+            super::project::reasoning(out, &src[start..], w, start);
         }
     }
     if let Some((wrap, continuation)) = incoming {
@@ -493,6 +492,7 @@ impl LiveRows {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::view::style::THINK;
 
     #[test]
     fn assistant_text_uses_the_full_content_width() {
@@ -609,7 +609,7 @@ mod tests {
     #[test]
     fn streaming_reasoning_matches_fresh_wrap_after_each_scalar() {
         let src = "word  👩🏽‍💻\tαβ e\u{301}  next\r\n\n🇺🇸終\rmore text ".repeat(3);
-        let rail = Row::plain("  │ ", BORDER);
+        let rail = Row::plain("│ ", BORDER);
         for w in [1, 4, 5, 6, 9, 20] {
             let mut rows = LiveRows::default();
             let mut live = LiveTail::default();
@@ -660,7 +660,7 @@ mod tests {
             assert_eq!(rows.slices(), want.slices());
             assert_eq!(rows.stable.starts, want.stable.starts);
             assert_eq!(rows.held.starts, want.held.starts);
-            let rail = Row::plain("  │ ", BORDER);
+            let rail = Row::plain("│ ", BORDER);
             let mut reason = Rows::default();
             if !live.reasoning.is_empty() {
                 reason.literal(&live.reasoning, THINK, &rail, &rail, w, 0);

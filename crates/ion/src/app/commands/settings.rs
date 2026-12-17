@@ -76,7 +76,7 @@ impl Setting {
         (
             Self::Fullscreen,
             "Fullscreen",
-            "Start in fullscreen next time. F10 switches now.",
+            "Switch now and save the default. F10 switches temporarily.",
         ),
         (
             Self::Hints,
@@ -184,7 +184,16 @@ impl TuiApp {
         }
         *setting.flag(&mut prefs) = enabled;
         self.apply_ui_prefs(prefs);
-        self.status = None;
+        self.status = if setting == Setting::ShowThinking && self.menu.is_none() {
+            let state = if enabled { "shown" } else { "hidden" };
+            Some(if self.mode == crate::Mode::Inline {
+                format!("Thinking {state} · Ctrl+O to review history")
+            } else {
+                format!("Thinking {state}")
+            })
+        } else {
+            None
+        };
         self.actions
             .retain(|a| !matches!(a, Action::SaveUiPrefs(_)));
         self.actions.push_back(Action::SaveUiPrefs(prefs));

@@ -250,6 +250,39 @@ async fn failed_settings_save_does_not_invert_the_next_toggle() {
 }
 
 #[tokio::test]
+async fn thinking_toggle_repaints_completed_replies_in_fullscreen() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    save(&cli, vec![route("local", sock.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--inline"]));
+    tty.ready().await;
+    tty.send("/settings\rfullscreen\r").await;
+    tty.until("\x1b[?1049h").await;
+    tty.send("\x03hello\r").await;
+    let (mut conn, _) = request(&sock).await;
+    respond(
+        &mut conn,
+        &[
+            json!({"choices":[{"index":0,"delta":{"reasoning_content":"sample thought"}}]}),
+            json!({"choices":[{"index":0,"delta":{"content":"sample reply"}}]}),
+            json!({"choices":[{"index":0,"finish_reason":"stop"}]}),
+        ],
+    )
+    .await;
+    tty.until_idle("sample reply").await;
+    assert!(!tty.parser.screen().contents().contains("sample thought"));
+    tty.send("\x14").await;
+    tty.until_visible("│ sample thought").await;
+    tty.send("\x14").await;
+    tty.until_frame("hidden", |frame| {
+        frame.contains("sample reply") && !frame.contains("sample thought")
+    })
+    .await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn tty_continuity_and_settings_use_the_saved_config() {
     use ion_agent::ScriptedProvider;
     use ion_ai::{Response, StopReason};
@@ -267,7 +300,7 @@ async fn tty_continuity_and_settings_use_the_saved_config() {
     tty.send("\r\x14\x03/quit\r").await;
     tty.done().await;
     let cfg = decode(&fs::read_to_string(cli.home().join("config.json")).unwrap());
-    assert_eq!(cfg["ui"]["show_thinking"], false);
+    assert_eq!(cfg["ui"]["show_thinking"], true);
     assert_eq!(cfg["ui"]["show_cache_hit"], true);
     assert_eq!(cfg["ui"]["group_tools"], false);
     assert_eq!(cfg["ui"]["inline_diffs"], false);

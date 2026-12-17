@@ -152,6 +152,12 @@ fn prompt(out: &mut Rows, text: &str, w: u16, at: usize, first: bool) {
     );
 }
 
+pub(super) fn reasoning(out: &mut Rows, text: &str, w: u16, at: usize) {
+    // Reasoning belongs to the assistant, not the preceding tool's output.
+    let rail = Row::plain("│ ", BORDER);
+    out.literal(text, THINK, &rail, &rail, w, at);
+}
+
 fn message(out: &mut Rows, msg: &Message, w: u16, thinking: bool, user: bool) {
     let mut at = usize::from(user);
     let mut first = true;
@@ -167,8 +173,7 @@ fn message(out: &mut Rows, msg: &Message, w: u16, thinking: bool, user: bool) {
                     markdown::append(out, &text, at, w, false);
                 }
                 ContentPart::Reasoning { .. } if thinking => {
-                    let rail = Row::plain("  │ ", BORDER);
-                    out.literal(&text, THINK, &rail, &rail, w, at);
+                    reasoning(out, &text, w, at);
                 }
                 ContentPart::Image(_) => plain(out, &text, DIM, w, at),
                 _ => {}
@@ -443,6 +448,7 @@ mod tests {
         for thinking in [false, true, false, true] {
             view.set_geometry(80, false, thinking, tools);
             let rows = view.snapshot(&items, [&[]; 5], 20);
+            assert_eq!(rows.iter().any(|row| row.text() == "│ reasoning"), thinking);
             let cached = view.groups.clone();
             for item in &items {
                 assert_eq!(cached[&(item.id, thinking)], item_group(item, thinking));
