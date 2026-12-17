@@ -106,7 +106,7 @@ pub(crate) fn call_paths<'a>(tool: &str, args: &'a Value) -> impl Iterator<Item 
 pub fn tool_target(tool: &str, args: &Value, cwd: Option<&std::path::Path>) -> Option<String> {
     let keys: &[&str] = match tool {
         "bash" => &["command", "command_id"],
-        "read" | "edit" | "write" => &["path"],
+        "read" | "edit" | "write" | "ls" => &["path"],
         "subagent" => &["prompt", "child_id"],
         _ => &["path", "file_path", "command", "query", "url", "name"],
     };
@@ -114,10 +114,10 @@ pub fn tool_target(tool: &str, args: &Value, cwd: Option<&std::path::Path>) -> O
         .filter_map(|key| args.get(*key)?.as_str())
         .find_map(|s| {
             let line = s.trim().lines().next()?;
-            let line = if matches!(tool, "read" | "edit" | "write") {
+            let line = if matches!(tool, "read" | "edit" | "write" | "ls") {
                 cwd.and_then(|dir| std::path::Path::new(line).strip_prefix(dir).ok())
                     .and_then(std::path::Path::to_str)
-                    .filter(|path| !path.is_empty())
+                    .map(|path| if path.is_empty() { "." } else { path })
                     .unwrap_or(line)
             } else {
                 line

@@ -354,15 +354,12 @@ fn prompts_wrap_literally_and_visible_assistant_replies_follow_a_separator() {
         .chain(&layout.rows)
         .map(Row::text)
         .collect::<Vec<_>>();
-    assert_eq!(
-        &rows[rows.len() - 3..],
-        ["  │ diff-ok", "", "  Looks good."]
-    );
+    assert_eq!(&rows[rows.len() - 3..], ["  │ diff-ok", "", "Looks good."]);
     assert_eq!(layout.starts, [0, 0]);
     let first = Layout::new(&reply, 80, Detail::Inline(true), false, false, None);
     assert_eq!(
         first.rows.iter().map(Row::text).collect::<Vec<_>>(),
-        ["  Looks good."]
+        ["Looks good."]
     );
 }
 
@@ -504,7 +501,7 @@ fn spacing_skips_invisible_tool_call_items() {
             "• Read src/**main**.rs",
             "• Write src/**main**.rs",
             "",
-            "  Done"
+            "Done"
         ]
     );
 }
@@ -535,8 +532,8 @@ fn live_markdown_keeps_open_blocks_literal_and_offsets_in_source_bytes() {
     };
     rows.update(&live, 80, true, false);
     let body = live.text.find("**literal**").unwrap();
-    assert_eq!(rows.slices()[2][0].text(), "  é intro");
-    line(rows.slices()[3], "  │ **literal**");
+    assert_eq!(rows.slices()[2][0].text(), "é intro");
+    line(rows.slices()[3], "│ **literal**");
     assert_eq!(rows.offset(0), Some((Reasoning(0), 0)));
     assert_eq!(rows.offset(4), Some((Text(body), 0)));
     live.text += "\n``";
@@ -547,12 +544,12 @@ fn live_markdown_keeps_open_blocks_literal_and_offsets_in_source_bytes() {
     rows.update(&live, 80, true, true);
     assert_eq!(rows.offset(4), Some((Text(body), 0)));
     let header = live.text.find("| A").unwrap();
-    line(rows.slices()[3], "  | A | B |");
+    line(rows.slices()[3], "| A | B |");
     assert_eq!(rows.offset(6), Some((Text(header), 0)));
     live.text += "\nend";
     rows.update(&live, 80, true, true);
-    line(rows.slices()[2], "  A │ B");
-    line(rows.slices()[2], "  x │ y");
+    line(rows.slices()[2], "A │ B");
+    line(rows.slices()[2], "x │ y");
     assert_eq!(rows.offset(6), Some((Text(header), 0)));
     assert_eq!(rows.offset(7), Some((Text(header), 1)));
     assert_eq!(rows.offset(10), Some((Text(live.text.len() - 3), 0)));
@@ -696,7 +693,7 @@ fn live_container_fences_hold_partial_closers_without_rendering_them_as_code() {
         rows.update(&live, 80, false, true);
         assert_eq!(Projector::live(&live).complete, "Intro\n\n");
         let held = rows.slices()[3];
-        line(held, "  │ **literal**");
+        line(held, "│ **literal**");
         assert!(!held.iter().any(|row| row.text().contains('`')));
         live.text += "`\n";
         rows.update(&live, 80, false, true);

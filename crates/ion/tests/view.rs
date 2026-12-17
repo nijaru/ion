@@ -118,7 +118,7 @@ fn manual_scroll_steps_through_table_header_divider_and_wrapped_cells() {
     );
     assert!(rows.iter().position(|s| s.contains('┼')).unwrap() > 1);
     assert!(rows.iter().position(|s| s.contains("words")).unwrap() > 3);
-    assert_eq!(view.rows(&session(), &items, &[], 12, 1, true), ["  End"]);
+    assert_eq!(view.rows(&session(), &items, &[], 12, 1, true), ["End"]);
     for row in rows[..rows.len() - 1].iter().rev() {
         view.scroll(&session(), &items, 0, 1, -1);
         assert_eq!(
@@ -177,7 +177,10 @@ fn compact_tool_projection_leads_with_diagnostic_and_preserves_status() {
     }
     assert_eq!(
         Projector::compact(&code, 80),
-        ["× Code · error", "  │ NameError: name 'x' is not defined"]
+        [
+            "× Code Mode · error",
+            "  │ NameError: name 'x' is not defined"
+        ]
     );
     assert_eq!(
         Projector::compact(&tool(ToolStatus::Ok, "routine\nstdout"), 80),
@@ -242,12 +245,12 @@ fn disclosure_preserves_source_position_after_reasoning_is_hidden() {
     view.scroll(&session(), &items, 0, 1, -2);
     assert_eq!(
         view.rows(&session(), &items, &[], 20, 1, true),
-        ["  keep this line"]
+        ["keep this line"]
     );
     let anchor = view.anchor();
     assert_eq!(
         view.rows(&session(), &items, &[], 18, 1, false),
-        ["  keep this line"]
+        ["keep this line"]
     );
     assert_eq!(view.anchor(), anchor);
 }

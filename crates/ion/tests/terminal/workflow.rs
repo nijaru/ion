@@ -206,9 +206,9 @@ fn slash_workflow_uses_live_pickers_and_quits_during_a_turn() {
     pty.wait_for("workflow/initial");
     pty.send("/settings\r");
     pty.wait_for("Settings (1/");
-    pty.wait_for("Fold consecutive tool calls");
+    pty.wait_for("Collapse consecutive tool calls");
     pty.send("inline");
-    pty.wait_for("Show colored diff hunks");
+    pty.wait_for("Show changes below each edit");
     pty.wait_for("\x1b[?2026l");
     pty.send("\r");
     pty.wait_for("\x1b[?2026l");
@@ -263,7 +263,7 @@ fn slash_workflow_uses_live_pickers_and_quits_during_a_turn() {
     pty.send("/settings\r");
     pty.wait_for("Settings (1/");
     pty.send("tokens");
-    pty.wait_for("Show cumulative");
+    pty.wait_for("Show total input and output tokens");
     pty.wait_for("\x1b[?2026l");
     pty.send("\x1b[C");
     pty.wait_for("\x1b[?2026l");

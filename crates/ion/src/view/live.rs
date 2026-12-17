@@ -38,8 +38,8 @@ impl FencePrefix {
             reflow(out, src, w, Preview::Prose { at, has_stable });
             return;
         };
-        let mut rail = Row::plain("  ", Default::default());
-        if w > 4 {
+        let mut rail = Row::default();
+        if w > 2 {
             rail.push("│ ", BORDER);
         }
         let bytes = src.len() - at;
@@ -146,7 +146,7 @@ fn reflow(out: &mut Rows, src: &str, w: u16, preview: Preview) {
             {
                 out.push(Row::default(), at.saturating_sub(1));
             }
-            let indent = Row::plain("  ", Default::default());
+            let indent = Row::default();
             out.wrap(
                 &[crate::Span::new(&src[start..], Default::default())],
                 |_, off| start + off,
@@ -310,7 +310,7 @@ impl LiveRows {
                 self.preview_from = Some(rows);
                 self.held.rows.clear();
                 self.held.starts.clear();
-                markdown::assistant(
+                markdown::append(
                     &mut self.held,
                     &text[base..],
                     base,
@@ -363,7 +363,7 @@ impl LiveRows {
         let (base, rows, continuation) = self.checkpoint(text, reparse, usize::MAX);
         self.stable.rows.truncate(rows);
         self.stable.starts.truncate(rows);
-        let last = markdown::assistant(
+        let last = markdown::append(
             &mut self.stable,
             &text[base..],
             base,
@@ -495,7 +495,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn assistant_text_lines_up_with_tool_names() {
+    fn assistant_text_uses_the_full_content_width() {
         let live = LiveTail {
             text: "alpha beta gamma".into(),
             active_tools: vec![ActiveTool::new("bash: pwd")],
@@ -504,14 +504,14 @@ mod tests {
         let mut rows = LiveRows::default();
         rows.update(&live, 12, false, false);
         assert_eq!(rows.tool_rows[0].text(), "• Bash pwd");
-        assert_eq!(rows.held.rows[0].text(), "  alpha beta");
-        assert_eq!(rows.held.rows[1].text(), "  gamma");
+        assert_eq!(rows.held.rows[0].text(), "alpha beta");
+        assert_eq!(rows.held.rows[1].text(), "gamma");
         assert_eq!(rows.held.rows[1].content(), "gamma");
     }
 
     fn assistant_rows(text: &str, w: u16) -> Rows {
         let mut out = Rows::default();
-        markdown::assistant(&mut out, text, 0, w, false);
+        markdown::append(&mut out, text, 0, w, false);
         out
     }
 

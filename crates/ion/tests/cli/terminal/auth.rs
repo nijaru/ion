@@ -231,7 +231,10 @@ async fn model_picker_returns_from_providers_and_list_edits_with_its_filter_and_
     tty.send("\x0c").await;
     tty.until_visible("Providers (1/1)").await;
     tty.send("\x1b[27u").await;
-    tty.until_visible("/ beta").await;
+    tty.until_frame("restored filter", |frame| {
+        frame.lines().any(|line| line.trim() == "beta")
+    })
+    .await;
     tty.send("\x05").await;
     tty.until_visible("› ✓ 3. beta").await;
     tty.send("\r\x1b[27u").await;

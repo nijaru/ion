@@ -141,11 +141,24 @@ impl Menu {
             models::rank_in(&self.all_rows, &self.all_rows, &self.query)
         } else {
             let query = self.query.to_lowercase();
-            self.all_rows
+            let mut matches: Vec<_> = self
+                .all_rows
                 .iter()
                 .filter(|row| query.is_empty() || row.label.to_lowercase().contains(&query))
                 .cloned()
-                .collect()
+                .collect();
+            if matches.is_empty() && self.kind == MenuKind::Settings {
+                matches.extend(
+                    self.all_rows
+                        .iter()
+                        .filter(|row| match row.id {
+                            Choice::Setting(s) => s.description().to_lowercase().contains(&query),
+                            _ => false,
+                        })
+                        .cloned(),
+                );
+            }
+            matches
         };
         if matches!(self.kind, MenuKind::Model | MenuKind::Scoped) {
             self.models.measure_rows(&rows);

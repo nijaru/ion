@@ -164,7 +164,7 @@ fn message(out: &mut Rows, msg: &Message, w: u16, thinking: bool, user: bool) {
         } else {
             match part {
                 ContentPart::Text(_) | ContentPart::ResponsesText { .. } => {
-                    markdown::assistant(out, &text, at, w, false);
+                    markdown::append(out, &text, at, w, false);
                 }
                 ContentPart::Reasoning { .. } if thinking => {
                     let rail = Row::plain("  │ ", BORDER);

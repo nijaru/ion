@@ -302,10 +302,10 @@ pub fn config(json: bool) -> Result<()> {
         writeln!(out, "UI:")?;
         let ui = report.ui;
         for (label, on) in [
-            ("Tool grouping", ui.group_tools),
-            ("Inline edit diffs", ui.inline_diffs),
-            ("Status: tokens", ui.show_tokens),
-            ("Status: cache hit %", ui.show_cache_hit),
+            ("Group tool calls", ui.group_tools),
+            ("Inline diffs", ui.inline_diffs),
+            ("Tokens", ui.show_tokens),
+            ("Cache hit rate", ui.show_cache_hit),
             ("Show thinking", ui.show_thinking),
             ("Fullscreen", ui.fullscreen),
         ] {

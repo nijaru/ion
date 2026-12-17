@@ -176,7 +176,7 @@ async fn settings_change_live_auto_compaction_but_not_cli_overrides() {
         tty.until_visible(if locked {
             "Auto-compaction disabled by --no-compaction"
         } else {
-            "Automatically compact near context limit"
+            "Summarize older turns when context runs low"
         })
         .await;
         tty.send("\r\x1b[27u\x1b[27u/session\r").await;

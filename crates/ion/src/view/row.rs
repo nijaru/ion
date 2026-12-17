@@ -49,14 +49,6 @@ impl Row {
         }
     }
 
-    pub(super) fn indent_assistant(&mut self) {
-        if !self.spans.is_empty() {
-            self.spans.insert(0, Span::new("  ", Style::default()));
-            self.prefix += 2;
-            self.continuation.indent += 2;
-        }
-    }
-
     #[cfg(test)]
     pub fn content(&self) -> String {
         let text = self.text();

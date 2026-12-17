@@ -400,16 +400,16 @@ fn first_stream_frame_highlights_the_match_after_the_separator() {
         app.render(now, &mut out).unwrap(),
         Some(crate::Paint::Stream)
     );
-    assert_eq!(highlighted_text(out.shadow().unwrap()), "  needle here");
+    assert_eq!(highlighted_text(out.shadow().unwrap()), "needle here");
 
     keys(&mut app, b"\r");
     assert!(app.render(now, &mut out).unwrap().is_some());
-    assert_eq!(highlighted_text(out.shadow().unwrap()), "  needle next");
+    assert_eq!(highlighted_text(out.shadow().unwrap()), "needle next");
 
     // After reflow the first match occupies the second match's old row.
     app.step(crate::TermEvent::Resize(26, 8), None).unwrap();
     assert!(app.render(now, &mut out).unwrap().is_some());
-    assert_eq!(highlighted_text(out.shadow().unwrap()), "  needle next");
+    assert_eq!(highlighted_text(out.shadow().unwrap()), "needle next");
 }
 
 #[test]
@@ -438,7 +438,7 @@ fn live_search_deltas_keep_committed_matches_and_update_live_highlights() {
         assert_eq!(app.search.as_ref().unwrap().len(), 1 + n);
         if n != 0 {
             keys(&mut app, b"\r");
-            assert_eq!(highlighted(&mut app), "  partial needle");
+            assert_eq!(highlighted(&mut app), "partial needle");
         } else {
             assert!(highlighted(&mut app).contains("needle in history"));
         }
@@ -513,7 +513,7 @@ fn stopping_a_stream_keeps_the_remaining_search_hit_in_view() {
     .unwrap();
     app.update_live(crate::Paint::Stream);
     keys(&mut app, b"\x0f\x1b[102;6uneedle");
-    assert_eq!(highlighted(&mut app), "  partial needle");
+    assert_eq!(highlighted(&mut app), "partial needle");
 
     app.notice(Notice::Committed(Record {
         seq: Seq(3),

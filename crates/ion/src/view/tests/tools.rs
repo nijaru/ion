@@ -2,6 +2,25 @@ use super::{ERR, OK, Row, ToolDisplay, ToolStatus, assistant, call, item, kind, 
 use crate::Viewport;
 
 #[test]
+fn list_labels_use_workspace_relative_paths() {
+    let root = std::path::Path::new("/project");
+    for (path, label) in [
+        ("/project", "List ."),
+        ("/project/crates", "List crates"),
+        ("/other", "List /other"),
+    ] {
+        let target = ion_session::transcript::tool_target(
+            "ls",
+            &serde_json::json!({"path":path}),
+            Some(root),
+        );
+        let mut row = Row::default();
+        tool::name(&mut row, "ls", target.as_deref());
+        assert_eq!(row.text(), label);
+    }
+}
+
+#[test]
 fn tool_display_options_are_independent_and_history_is_always_expanded() {
     let items = [
         item(1, kind("read", ToolStatus::Ok, "read detail")),
@@ -381,7 +400,7 @@ fn nested_code_mode_calls_stay_bounded_keep_failures_and_expand_in_history() {
     assert_eq!(
         compact_text,
         [
-            "• Code · 7 calls · 1 failed",
+            "• Code Mode · 7 calls · 1 failed",
             "  ├ Read src/file0.rs",
             "  ├ Read src/file1.rs",
             "  ├ Read src/file2.rs",

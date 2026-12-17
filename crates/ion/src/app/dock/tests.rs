@@ -166,11 +166,11 @@ fn settings_toggle_in_place_with_keys_and_escape_clears_the_filter_first() {
     assert!(rows.iter().any(|s| s.contains("Settings (1/")));
     assert!(
         rows.iter()
-            .any(|s| s.contains("Tool grouping") && s.trim_end().ends_with("on"))
+            .any(|s| s.contains("Group tool calls") && s.trim_end().ends_with("on"))
     );
     assert!(
         rows.iter()
-            .any(|s| s.contains("Fold consecutive tool calls"))
+            .any(|s| s.contains("Collapse consecutive tool calls"))
     );
 
     key(&mut app, Key::Char(' '));
@@ -195,7 +195,7 @@ fn settings_toggle_in_place_with_keys_and_escape_clears_the_filter_first() {
     assert_eq!(app.menu.as_ref().unwrap().query, "cache");
     assert!(
         rows.iter()
-            .any(|s| s.contains("Show latest prompt cache hit rate"))
+            .any(|s| s.contains("Show the cached share of the last input"))
     );
     key(&mut app, Key::Char(' '));
     assert!(app.status_options.show_cache_hit);
@@ -231,18 +231,12 @@ fn settings_show_all_rows_align_options_and_keep_highlight_and_lock_visible() {
     let frame = out.shadow().unwrap().clone();
     let rows: Vec<_> = (0..frame.size().1).map(|y| row(&frame, y)).collect();
     assert!(rows.iter().any(|s| s.contains("Settings (1/14)")));
-    assert!(
-        rows.iter()
-            .any(|s| s.contains("Startup: Default fullscreen"))
-    );
+    assert!(rows.iter().any(|s| s.contains("Fullscreen")));
     let grouping = rows
         .iter()
-        .position(|s| s.contains("Tool grouping"))
+        .position(|s| s.contains("Group tool calls"))
         .unwrap();
-    let tokens = rows
-        .iter()
-        .position(|s| s.contains("Status: tokens"))
-        .unwrap();
+    let tokens = rows.iter().position(|s| s.contains("Tokens")).unwrap();
     let col = |s: &str| s[..s.find("off  on").unwrap()].chars().count();
     assert_eq!(col(&rows[grouping]), col(&rows[tokens]));
     let w = usize::from(frame.size().0);
@@ -251,7 +245,15 @@ fn settings_show_all_rows_align_options_and_keep_highlight_and_lock_visible() {
     assert_eq!(frame.cells()[grouping * w + x + 5].style, BOLD);
     assert_eq!(frame.cells()[tokens * w + x].style, BOLD);
     assert_eq!(frame.cells()[tokens * w + x + 5].style, DIM);
-    assert_eq!(frame.cells()[grouping * w + 3].style, SELECT);
+    assert_eq!(frame.cells()[grouping * w + 2].style, SELECT);
+    assert!(rows[grouping].starts_with("› Group tool calls"));
+    assert!(rows.iter().any(|s| s.starts_with("  Type to filter")));
+    app.key(Key::Up);
+    let picker = &app.menu.as_ref().unwrap().picker;
+    assert_eq!(picker.position(), Some((picker.len(), picker.len())));
+    app.key(Key::Down);
+    let picker = &app.menu.as_ref().unwrap().picker;
+    assert_eq!(picker.position(), Some((1, picker.len())));
 
     // Narrow layouts elide labels but retain both options and the lock state.
     app.resize(32, 24);
@@ -756,7 +758,7 @@ fn streaming_reply_keeps_its_separator_when_committed() {
                     .inline_rows(&app.live_rows)
                     .map(Row::text)
                     .collect::<Vec<_>>(),
-                ["", "  Reply"]
+                ["", "Reply"]
             );
         }
         let streamed = app.frame(&layout);

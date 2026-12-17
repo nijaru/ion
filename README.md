@@ -249,7 +249,7 @@ without `--worktree` to use that checkout again.
 
 ### Tool selection
 
-Full-access sessions start with `read`, `bash`, `edit`, `write`, `web_search` and `web_fetch`. The model can search with shell commands. Enable **File search tools** for dedicated `grep`, `find` and `ls` calls.
+Full-access sessions start with `read`, `bash`, `edit`, `write`, `web_search` and `web_fetch`. The model can search with shell commands. Enable **File search** for dedicated `grep`, `find` and `ls` calls.
 
 Independent file reads and searches can run together in groups of up to 16. Shell commands, edits and writes run separately. `find` matches paths by glob. `grep` returns matching lines by default, paths with `mode: "files"`, or matching-line counts per file with `mode: "count"`. To continue either search, pass `next_offset` as `offset` with the same query. Each page searches the current files again.
 
@@ -292,7 +292,7 @@ read-only preset, use `--read-only --tools +codemode,+compact`.
 | `--tools +codemode` | Enable bounded Python alongside direct tools. |
 | `--no-tools` | Disable all model-callable tools, including code execution, delegation, MCP, and `compact`. |
 
-While idle, toggle **File search tools**, **Code Mode**, **Subagents**, **Web search** or **Web fetch** in `/settings`.
+While idle, toggle **File search**, **Code Mode**, **Subagents**, **Web search** or **Read URLs** in `/settings`.
 Each change applies to the current session and saves the choice in `default_tools`.
 A partial file search selection appears as **custom**. A launch allowlist,
 `--read-only`, or `--no-tools` locks all three controls. Naming one tool in a

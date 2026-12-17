@@ -24,68 +24,60 @@ impl Setting {
     const ALL: [(Self, &'static str, &'static str); 13] = [
         (
             Self::GroupTools,
-            "Tool grouping",
-            "Fold consecutive tool calls into a compact tree",
+            "Group tool calls",
+            "Collapse consecutive tool calls",
         ),
         (
             Self::InlineDiffs,
-            "Inline edit diffs",
-            "Show colored diff hunks inline under edits",
+            "Inline diffs",
+            "Show changes below each edit",
         ),
         (
             Self::Tokens,
-            "Status: tokens",
-            "Show cumulative ↑in ↓out tokens in status bar",
+            "Tokens",
+            "Show total input and output tokens in the status bar",
         ),
         (
             Self::CacheHit,
-            "Status: cache hit %",
-            "Show latest prompt cache hit rate in status bar",
+            "Cache hit rate",
+            "Show the cached share of the last input in the status bar",
         ),
         (
             Self::ShowThinking,
             "Show thinking",
-            "Show model reasoning blocks inline (also Ctrl+T)",
+            "Show model reasoning in the conversation (Ctrl+T)",
         ),
         (
             Self::AutoCompact,
             "Auto-compaction",
-            "Automatically compact near context limit",
+            "Summarize older turns when context runs low",
         ),
-        (
-            Self::Subagents,
-            "Subagents",
-            "Allow delegation to child sessions",
-        ),
+        (Self::Subagents, "Subagents", "Let the agent delegate tasks"),
         (
             Self::CodeExec,
             "Code Mode",
-            "Run bounded Python with access to enabled tools",
+            "Use Python to combine tool calls",
         ),
         (
             Self::WebSearch,
             "Web search",
-            "Send public queries to Firecrawl (keyless)",
+            "Search the web with Firecrawl",
         ),
         (
             Self::WebFetch,
-            "Web fetch",
-            "Read public URLs directly, without credentials",
+            "Read URLs",
+            "Read pages directly from public websites",
         ),
-        (
-            Self::FileSearch,
-            "File search tools",
-            "Add grep, find and ls. Bash can still search when enabled.",
-        ),
+        (Self::FileSearch, "File search", "Add grep, find and ls"),
         (
             Self::Fullscreen,
-            "Startup: Default fullscreen",
-            "Next launch unless --inline or --fullscreen; F10 is temporary",
+            "Fullscreen",
+            "Start in fullscreen next time. F10 switches now.",
         ),
         (
             Self::Hints,
-            "Startup: Compaction hints",
-            "Send context usage hints to the model on future launches",
+            "Compaction hints",
+            "Tell the model how much context remains. Applies next launch.",
         ),
     ];
 
@@ -125,13 +117,13 @@ impl Setting {
                 Some("Compaction hints locked by command-line flags")
             }
             Self::FileSearch if app.file_search_locked => {
-                Some("File search tools fixed by launch options")
+                Some("File search fixed by launch options")
             }
             Self::CodeExec if app.code_exec_locked => Some("Code Mode is fixed by launch options"),
             Self::WebSearch if app.web_search_locked => {
                 Some("Web search is fixed by launch options")
             }
-            Self::WebFetch if app.web_fetch_locked => Some("Web fetch is fixed by launch options"),
+            Self::WebFetch if app.web_fetch_locked => Some("Read URLs is fixed by launch options"),
             Self::Subagents if app.subagents_locked => Some("Subagents fixed by launch options"),
             _ => None,
         }

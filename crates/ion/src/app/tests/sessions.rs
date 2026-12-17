@@ -203,7 +203,7 @@ fn session_filter_selects_the_top_match_and_requires_its_paint() {
     assert_eq!(app.next_action(), None);
     assert_eq!(app.menu.as_ref().unwrap().picker.position(), Some((1, 2)));
     app.render(std::time::Instant::now(), &mut out).unwrap();
-    key(&mut app, Key::Up);
+    key(&mut app, Key::Home);
     app.menu.as_mut().unwrap().paste("\x07");
     key(&mut app, Key::Enter);
     assert_eq!(app.next_action(), Some(Action::Switch(expected)));

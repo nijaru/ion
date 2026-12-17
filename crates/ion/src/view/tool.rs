@@ -531,11 +531,11 @@ fn label(tool: &str) -> &str {
         "web_fetch" => "Fetch",
         "grep" => "Grep",
         "find" => "Find",
-        "ls" => "LS",
+        "ls" => "List",
         "subagent" => "Subagent",
         "compact" => "Compact",
         "toolbox" => "Toolbox",
-        "codemode" | "code_exec" => "Code",
+        "codemode" | "code_exec" => "Code Mode",
         _ => tool,
     }
 }

@@ -69,7 +69,7 @@ async fn startup_settings_preserve_other_edits_and_rollback_failed_saves() {
     })
     .unwrap();
     tty.send("/settings\rfullscreen").await;
-    tty.until("Default fullscreen").await;
+    tty.until("Fullscreen").await;
     let path = home.path().join("config.json");
     let saved = fs::read(&path).unwrap();
     fs::write(&path, "{").unwrap();
@@ -910,7 +910,7 @@ async fn web_settings_advertise_only_the_selected_network_tools() {
     tty.ready().await;
     for (setting, search, fetch, answer) in [
         ("Web search", false, true, "direct only"),
-        ("Web fetch", false, false, "offline tools"),
+        ("Read URLs", false, false, "offline tools"),
         ("Web search", true, false, "search only"),
     ] {
         tty.send("/settings\r").await;
@@ -918,7 +918,7 @@ async fn web_settings_advertise_only_the_selected_network_tools() {
         let filter = if setting == "Web search" {
             "web"
         } else {
-            "fetch"
+            "urls"
         };
         tty.send(&format!("{filter}\r")).await;
         let state = if search { "enabled" } else { "disabled" };
@@ -960,9 +960,9 @@ async fn file_search_setting_changes_the_whole_group_and_respects_partial_overri
         tty.until_visible("Settings (").await;
         tty.send("file\r").await;
         tty.until_visible(if enabled {
-            "File search tools enabled"
+            "File search enabled"
         } else {
-            "File search tools disabled"
+            "File search disabled"
         })
         .await;
         tty.send("\x1b[27u\x1b[27ucheck\r").await;
@@ -1008,7 +1008,7 @@ async fn file_search_setting_changes_the_whole_group_and_respects_partial_overri
     tty.until_visible("Settings (").await;
     tty.send("file").await;
     tty.until_frame("partial file search", |frame| {
-        frame.contains("custom") && frame.contains("File search tools fixed")
+        frame.contains("custom") && frame.contains("File search fixed")
     })
     .await;
     tty.send("\x1b[27u\x1b[27u/quit\r").await;
@@ -1104,7 +1104,7 @@ async fn enabling_subagents_does_not_reload_routes_from_disk() {
     tty.send("/settings\r").await;
     tty.until("Settings (").await;
     tty.send("Subagents").await;
-    tty.until("Allow delegation to child sessions").await;
+    tty.until("Let the agent delegate tasks").await;
     tty.send("\r\x1b[27u\x1b[27udelegate fixture\r").await;
     timeout(
         WAIT,
