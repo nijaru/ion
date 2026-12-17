@@ -158,7 +158,24 @@ fn editing_legacy_code_mode_presets_preserves_other_choices() {
         ..Config::default()
     };
     cfg.set_code_exec(true);
+    assert_eq!(cfg.default_tools, ["+subagent", "+codemode"]);
+}
+
+#[test]
+fn file_search_preserves_other_tools_in_both_preset_forms() {
+    let mut cfg = Config {
+        default_tools: vec!["-grep,+subagent".into()],
+        ..Default::default()
+    };
+    cfg.set_file_search(true);
+    assert_eq!(cfg.default_tools, ["+subagent", "+grep", "+find", "+ls"]);
+    cfg.set_file_search(false);
     assert_eq!(cfg.default_tools, ["+subagent"]);
+    cfg.default_tools = vec!["read,ls".into()];
+    cfg.set_file_search(true);
+    assert_eq!(cfg.default_tools, ["read", "grep", "find", "ls"]);
+    cfg.set_file_search(false);
+    assert_eq!(cfg.default_tools, ["read"]);
 }
 
 #[test]
@@ -183,10 +200,7 @@ fn codemode_is_selectable_and_an_explicit_empty_preset_stays_empty() {
         ..Config::default()
     };
     cfg.set_subagents(false);
-    assert_eq!(
-        cfg.default_tools.iter().any(|name| name == "-codemode"),
-        cfg!(feature = "code-mode")
-    );
+    assert_eq!(cfg.default_tools, ["-read", "-write", "-edit", "-bash"]);
     let defaults = cfg.default_tools.join(",");
     let selected = select_tools(
         ChildEnv::default(),

@@ -902,13 +902,80 @@ async fn missing_child_provider_never_delegates_to_a_matching_proxy_id() {
 }
 
 #[tokio::test]
+async fn file_search_setting_changes_the_whole_group_and_respects_partial_overrides() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("first", sock.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    for enabled in [true, false] {
+        tty.send("/settings\r").await;
+        tty.until_visible("Settings (").await;
+        tty.send("file\r").await;
+        tty.until_visible(if enabled {
+            "File search tools enabled"
+        } else {
+            "File search tools disabled"
+        })
+        .await;
+        tty.send("\x1b[27u\x1b[27ucheck\r").await;
+        let (mut conn, req) = request(&sock).await;
+        for name in ["grep", "find", "ls"] {
+            assert_eq!(
+                req["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|t| t["function"]["name"] == name),
+                enabled
+            );
+            assert_eq!(
+                req["messages"][0]["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("- {name}:")),
+                enabled
+            );
+        }
+        let reply = if enabled {
+            "search ready"
+        } else {
+            "shell only"
+        };
+        say(&mut conn, reply).await;
+        tty.until_idle(reply).await;
+        tty.send("/reload\r").await;
+        tty.until_visible("Reloaded configuration").await;
+        let saved = home.load().unwrap().default_tools;
+        if enabled {
+            assert_eq!(saved, ["+grep", "+find", "+ls"]);
+        } else {
+            assert!(saved.is_empty());
+        }
+    }
+    tty.send("/quit\r").await;
+    tty.done().await;
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--tools", "+grep"]));
+    tty.ready().await;
+    tty.send("/settings\r").await;
+    tty.until_visible("Settings (").await;
+    tty.send("file").await;
+    tty.until_frame("partial file search", |frame| {
+        frame.contains("custom") && frame.contains("File search tools fixed")
+    })
+    .await;
+    tty.send("\x1b[27u\x1b[27u/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn code_mode_setting_updates_requests_and_respects_launch_policy() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();
     let home = save(&cli, vec![route("first", sock.local_addr().unwrap())]);
     for (flags, enabled) in [
-        (vec!["--no-session"], false),
-        (vec!["--no-session", "--tools", "+grep"], true),
+        (vec!["--no-session"], true),
+        (vec!["--no-session", "--tools", "+grep"], false),
         (vec!["--no-session", "--exclude-tools", "codemode"], false),
         (vec!["--no-session", "--tools", "read"], false),
     ] {
@@ -961,10 +1028,10 @@ async fn code_mode_setting_updates_requests_and_respects_launch_policy() {
             tty.until_idle("rechecked").await;
         }
         let saved = home.load().unwrap().default_tools;
-        if enabled || locked {
-            assert!(saved.is_empty())
+        if enabled {
+            assert_eq!(saved, ["+codemode"])
         } else {
-            assert_eq!(saved, ["-codemode"])
+            assert!(saved.is_empty())
         }
         tty.send("/quit\r").await;
         tty.done().await;

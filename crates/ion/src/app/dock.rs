@@ -272,6 +272,13 @@ impl TuiApp {
                         .iter()
                         .filter_map(|row| {
                             let value = match row.id {
+                                Choice::Setting(super::commands::Setting::FileSearch)
+                                    if self.file_search.is_none() =>
+                                {
+                                    SettingValue::Custom {
+                                        locked: !row.available,
+                                    }
+                                }
                                 Choice::Setting(setting) => SettingValue::Toggle {
                                     on: setting.enabled(prefs),
                                     locked: !row.available,

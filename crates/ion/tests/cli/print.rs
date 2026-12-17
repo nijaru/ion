@@ -368,32 +368,19 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
     let cli = Cli::new();
     cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
         .await;
+    let core = &["bash", "edit", "read", "write"][..];
+    let read_only = &["find", "grep", "ls", "read"][..];
     for (extra, names) in [
-        (
-            &[][..],
-            &[
-                "bash", "codemode", "compact", "edit", "find", "grep", "read", "write",
-            ][..],
-        ),
-        (
-            &["--read-only"][..],
-            &["codemode", "compact", "find", "grep", "ls", "read"][..],
-        ),
-        (
-            &["-t", "+grep,-bash"],
-            &[
-                "codemode", "compact", "edit", "find", "grep", "read", "write",
-            ],
-        ),
+        (&[][..], core),
+        (&["--read-only"], read_only),
+        (&["-t", "+grep,-bash"], &["edit", "grep", "read", "write"]),
         (
             &["--tools", "grep,read,ls", "--exclude-tools", "grep"],
             &["ls", "read"],
         ),
         (
             &["--tools", "+subagent"],
-            &[
-                "bash", "codemode", "compact", "edit", "find", "grep", "read", "subagent", "write",
-            ],
+            &["bash", "edit", "read", "subagent", "write"],
         ),
         (
             &["--tools", "read,subagent", "--exclude-tools", "subagent"],
@@ -401,36 +388,22 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
         ),
         (
             &["--tools", "+compact"],
-            &[
-                "bash", "codemode", "compact", "edit", "find", "grep", "read", "write",
-            ],
+            &["bash", "compact", "edit", "read", "write"],
         ),
         (
             &["--read-only", "--tools", "+compact"],
-            &["codemode", "compact", "find", "grep", "ls", "read"],
+            &["compact", "find", "grep", "ls", "read"],
         ),
         (&["--no-tools"], &[]),
-        (
-            &["--no-compaction"],
-            &["bash", "codemode", "edit", "find", "grep", "read", "write"],
-        ),
-        (
-            &["--tools", "-compact"],
-            &["bash", "codemode", "edit", "find", "grep", "read", "write"],
-        ),
-        (
-            &["--tools", "-codemode"],
-            &["bash", "compact", "edit", "find", "grep", "read", "write"],
-        ),
+        (&["--no-compaction"], core),
+        (&["--tools", "-compact"], core),
+        (&["--tools", "-codemode"], core),
         (&["--tools", "read,codemode"], &["codemode", "read"]),
         (
             &["--read-only", "--tools", "read,codemode"],
             &["codemode", "read"],
         ),
-        (
-            &["--exclude-tools", "codemode"],
-            &["bash", "compact", "edit", "find", "grep", "read", "write"],
-        ),
+        (&["--exclude-tools", "codemode"], core),
         (&["--compaction-hints", "--tools", "read"], &["read"]),
     ] {
         let mut args = vec![
@@ -469,6 +442,15 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
             assert!(system.contains(&format!("- {name}:")));
         }
         assert!(!system.contains("- subagent:"));
+        for name in ["codemode", "compact", "grep", "find", "ls"] {
+            assert_eq!(
+                system.contains(&format!("- {name}:")),
+                names.contains(&name)
+            );
+        }
+        if names == core {
+            assert!(system.contains("Use bash for file operations"));
+        }
         if names.is_empty() {
             assert!(!system.contains("<tools>"));
         }
@@ -481,23 +463,10 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
     let report = decode(&success(cli.run(&["config", "--json"]).await));
     assert_eq!(report["subagents"], true);
     for (extra, names) in [
-        (
-            &[][..],
-            &[
-                "bash", "codemode", "compact", "edit", "find", "grep", "read", "subagent", "write",
-            ][..],
-        ),
-        (
-            &["--tools", "-subagent"],
-            &[
-                "bash", "codemode", "compact", "edit", "find", "grep", "read", "write",
-            ],
-        ),
+        (&[][..], &["bash", "edit", "read", "subagent", "write"][..]),
+        (&["--tools", "-subagent"], core),
         (&["--tools", "read"], &["read"]),
-        (
-            &["--read-only"],
-            &["codemode", "compact", "find", "grep", "ls", "read"],
-        ),
+        (&["--read-only"], read_only),
     ] {
         let mut args = vec!["-p", "test", "--no-session"];
         args.extend_from_slice(extra);
@@ -788,7 +757,7 @@ async fn compaction_uses_the_cli_context_window_and_summary_route() {
                 }
                 let req = request(&sock, &reply).await;
                 assert_eq!(req["model"], "test");
-                assert_eq!(tools(&req).contains(&"compact"), !disabled);
+                assert!(!tools(&req).contains(&"compact"));
             }
             if !disabled {
                 let req = request(&sock, &answer("retained alpha", "stop")).await;

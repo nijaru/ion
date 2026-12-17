@@ -137,7 +137,7 @@ async fn version_models_and_use() {
     let report = decode(&success(cli.run(&["config", "--json"]).await));
     assert_eq!(report["active"], "local/test");
     assert_eq!(report["subagents"], false);
-    assert_eq!(report["agent_compaction"], true);
+    assert_eq!(report["agent_compaction"], false);
     assert_eq!(report["compaction"]["enabled"], true);
     let models = decode(&success(cli.run(&["--json", "models"]).await));
     assert_eq!(models["routes"][0]["model"], "test");

@@ -13,12 +13,13 @@ pub(in crate::app) enum Setting {
     AutoCompact,
     Subagents,
     CodeExec,
+    FileSearch,
     Fullscreen,
     Hints,
 }
 
 impl Setting {
-    const ALL: [(Self, &'static str, &'static str); 10] = [
+    const ALL: [(Self, &'static str, &'static str); 11] = [
         (
             Self::GroupTools,
             "Tool grouping",
@@ -60,6 +61,11 @@ impl Setting {
             "Run bounded Python with access to enabled tools",
         ),
         (
+            Self::FileSearch,
+            "File search tools",
+            "Add grep, find and ls. Bash can still search when enabled.",
+        ),
+        (
             Self::Fullscreen,
             "Startup: Default fullscreen",
             "Next launch unless --inline or --fullscreen; F10 is temporary",
@@ -81,6 +87,7 @@ impl Setting {
             Self::AutoCompact => &mut prefs.auto_compact,
             Self::Subagents => &mut prefs.subagents,
             Self::CodeExec => &mut prefs.code_exec,
+            Self::FileSearch => &mut prefs.file_search,
             Self::Fullscreen => &mut prefs.default_fullscreen,
             Self::Hints => &mut prefs.compaction_hints,
         }
@@ -102,6 +109,9 @@ impl Setting {
             }
             Self::Hints if app.hints_override.is_some() => {
                 Some("Compaction hints locked by command-line flags")
+            }
+            Self::FileSearch if app.file_search_locked => {
+                Some("File search tools fixed by launch options")
             }
             Self::CodeExec if app.code_exec_locked => Some("Code Mode is fixed by launch options"),
             Self::Subagents if app.subagents_locked => Some("Subagents fixed by launch options"),
@@ -144,6 +154,7 @@ impl TuiApp {
         if let Some(tool) = match setting {
             Setting::Subagents => Some(ToolSetting::Subagents),
             Setting::CodeExec => Some(ToolSetting::CodeExec),
+            Setting::FileSearch => Some(ToolSetting::FileSearch),
             _ => None,
         } {
             if self.busy() {

@@ -144,6 +144,8 @@ async fn killed_during_summary_leaves_one_recoverable_continuation() {
             "-p",
             "--session",
             "cut.db",
+            "--tools",
+            "+compact",
             "--max-steps",
             "1",
             "finish task",
@@ -166,7 +168,14 @@ async fn killed_during_summary_leaves_one_recoverable_continuation() {
     }).await.unwrap();
     assert!(child.wait_with_output().await.unwrap().stdout.is_empty());
 
-    let run = cli.run(&["-p", "--session", "cut.db", "--recover-turn"]);
+    let run = cli.run(&[
+        "-p",
+        "--session",
+        "cut.db",
+        "--tools",
+        "+compact",
+        "--recover-turn",
+    ]);
     let events = [
         json!({"choices":[{"index":0,"delta":{"content":"finished"}}]}),
         json!({"choices":[{"index":0,"finish_reason":"stop"}]}),
@@ -178,8 +187,15 @@ async fn killed_during_summary_leaves_one_recoverable_continuation() {
     assert!(req["messages"].to_string().contains("finish task"));
     assert!(
         success(
-            cli.run(&["-p", "--session", "cut.db", "--recover-turn"])
-                .await
+            cli.run(&[
+                "-p",
+                "--session",
+                "cut.db",
+                "--tools",
+                "+compact",
+                "--recover-turn"
+            ])
+            .await
         )
         .is_empty()
     );
@@ -315,6 +331,8 @@ async fn workspace_write_scopes_the_stock_catalog_and_real_effects() {
     success(
         cli.run(&[
             "--workspace-write",
+            "--tools",
+            "+grep,+find,+compact,+codemode",
             "--cwd",
             "workspace",
             "--model",
@@ -402,6 +420,8 @@ async fn headless_sse_executes_coding_tools_and_inspects_saved_results() {
             db,
             "--cwd",
             "workspace/src",
+            "--tools",
+            "+grep,+find,+compact,+codemode",
             "--model",
             "local/test",
             "-p",

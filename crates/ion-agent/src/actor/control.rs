@@ -371,7 +371,7 @@ impl SessionActor {
                 };
                 reply(tx, out.await)?;
             }
-            Command::SetToolEnabled { tool, enabled, tx } => {
+            Command::SetToolsEnabled { tools, enabled, tx } => {
                 let out = async {
                     self.idle().await?;
                     if self.depth != 0 || self.stop_hook.is_some() {
@@ -380,11 +380,13 @@ impl SessionActor {
                         ));
                     }
                     let mut next = self.prepare_tools();
-                    next.tools = if enabled {
-                        next.tools.with_tool(tool, &self.profile.policy)?
-                    } else {
-                        next.tools.without_tool(&tool.spec().name)
-                    };
+                    for tool in tools {
+                        next.tools = if enabled {
+                            next.tools.with_tool(tool, &self.profile.policy)?
+                        } else {
+                            next.tools.without_tool(&tool.spec().name)
+                        };
+                    }
                     self.install(next);
                     Ok(())
                 };

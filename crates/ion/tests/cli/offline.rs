@@ -569,7 +569,17 @@ async fn interrupted_saved_turn_requires_explicit_resume() {
         },
     )
     .cwd(cli.path())
-    .tools(ion_harness::read_only_tools())
+    .tools(
+        ion_harness::select_tools(
+            Default::default(),
+            ion_harness::ToolSelection {
+                access: ion_harness::Access::ReadOnly,
+                ..Default::default()
+            },
+            vec![],
+        )
+        .unwrap(),
+    )
     .build()
     .unwrap();
     let path = home.sessions().join("passive.db");

@@ -51,7 +51,7 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 | `Ctrl+P`, `Shift+Tab` | Cycle model routes or thinking levels, respectively. |
 | `Ctrl+O` | Open History with expanded tool output. |
 | `Ctrl+X`, `/copy` | Request a clipboard copy of the latest committed assistant text via OSC 52. |
-| `/settings` | Change display options or save fullscreen and compaction hints for future launches. |
+| `/settings` | Change display options, tools and compaction preferences. |
 | `/hotkeys`, `/help` | List shortcuts. |
 
 Inline mode preserves native shell scrollback by default. During a sharp resize,
@@ -249,7 +249,9 @@ without `--worktree` to use that checkout again.
 
 ### Tool selection
 
-Ion starts with `read,grep,find,write,edit,bash,codemode,compact`. `find` matches paths by glob. `grep` returns matching lines by default, paths with `mode: "files"`, or matching-line counts per file with `mode: "count"`. To continue either search, pass `next_offset` as `offset` with the same query. Each page searches the current files again.
+Ion starts with `read`, `bash`, `edit` and `write`. The model can search with shell commands. Enable **File search tools** for dedicated `grep`, `find` and `ls` calls.
+
+Independent file reads and searches can run together in groups of up to 16. Shell commands, edits and writes run separately. `find` matches paths by glob. `grep` returns matching lines by default, paths with `mode: "files"`, or matching-line counts per file with `mode: "count"`. To continue either search, pass `next_offset` as `offset` with the same query. Each page searches the current files again.
 
 For a coordinated change, `edit` accepts up to 15 `additional_files` alongside the first file. Each entry has its own `path`, `edits` and optional `base_digest` from `read`. Ion checks and stages all replacements before publishing them in request order. Each file replacement is atomic, but the group is not. If publication stops partway through, check the reported paths and reread the files before retrying. Ion does not roll back over someone else’s edits.
 
@@ -262,19 +264,25 @@ signed changes (`+ls,-bash`). An allowlist replaces the previous selection; sign
 changes modify it. Ion applies saved settings first, then CLI options.
 `--exclude-tools` removes built-ins by name. Existing presets and flags using `code_exec` still select `codemode`.
 
+If an interrupted turn started with the previous stock tools, restore that selection
+with `--tools +grep,+find,+codemode,+compact` when recovering it. For the previous
+read-only preset, use `--read-only --tools +codemode,+compact`.
+
 | Option | Effect |
 | --- | --- |
 | `--tools +subagent` | Enable delegation for this launch. |
 | `--full-access` | Run enabled tools with host permissions for one launch. |
 | `--workspace-write` | Limit native edits and writes to the session working directory. Sandbox shell commands, including commands that yield. Disable MCP and delegation. |
-| `--read-only` | Ignore saved defaults, start with `read,grep,find,ls,codemode,compact`, omit MCP, and reject delegation and write or shell tools. `codemode` can call only the active read-only tools. |
-| `--tools -codemode` | Keep direct tools but remove bounded code execution. |
+| `--read-only` | Ignore saved defaults, start with `read,grep,find,ls`, omit MCP, and reject delegation and write or shell tools. `codemode` can call only the active read-only tools. |
+| `--tools +codemode` | Enable bounded Python alongside direct tools. |
 | `--no-tools` | Disable all model-callable tools, including code execution, delegation, MCP, and `compact`. |
 
-While idle, toggle **Code Mode** or **Subagents** in `/settings` to change the
-current session and save the choice in `default_tools`. An explicit allowlist,
-`--read-only`, or `--no-tools` locks both controls. A signed change or exclusion
-locks only the named tool. Use `/reload` to apply external edits to the preset.
+While idle, toggle **File search tools**, **Code Mode** or **Subagents** in `/settings`.
+Each change applies to the current session and saves the choice in `default_tools`.
+A partial file search selection appears as **custom**. A launch allowlist,
+`--read-only`, or `--no-tools` locks all three controls. Naming one tool in a
+signed change or exclusion locks its control, including the whole file search
+group for `grep`, `find` or `ls`. Use `/reload` after editing the preset externally.
 
 Enabled built-ins are called directly, including `subagent`. Ion uses native
 tool controls where supported. On other routes, changing the tool list can
@@ -325,7 +333,7 @@ sends the skill body and task. Unknown names stay in the draft. `//skill:design`
 
 Checkpoints retain recent shell, edit and write outcomes separately from the generated summary. They show results in execution order so you can tell whether a check ran before or after an edit. Local-only `!!` commands stay out of model context.
 
-Automatic compaction and the `compact` tool are on by default. The model calls `compact` directly, not through `codemode`. SDK callers must add `CompactTool` to their tool catalog.
+Automatic compaction is on by default. Use `--tools +compact` to let the model request compaction too. The model calls `compact` directly, not through `codemode`. SDK callers must add `CompactTool` to their tool catalog.
 
 - `--compaction-hints` enables optional context usage reminders; `--no-compaction-hints` suppresses them.
 - `--tools -compact` keeps automatic compaction but removes the tool.

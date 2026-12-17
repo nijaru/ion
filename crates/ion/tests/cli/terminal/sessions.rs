@@ -261,7 +261,7 @@ async fn tty_continuity_and_settings_use_the_saved_config() {
     tty.until("No previous session in this folder; started a new session")
         .await;
     tty.send("/settings\r").await;
-    tty.until("Settings (1/11)").await;
+    tty.until("Settings (1/12)").await;
     tty.send(" \x1b[B\x1b[Dcache").await;
     tty.until("Show latest prompt cache hit rate").await;
     tty.send("\r\x14\x03/quit\r").await;
@@ -394,11 +394,17 @@ async fn paused(home: &IonHome, route: &Route, cwd: &Path, saved_cwd: &Path) -> 
         },
     )
     .cwd(cwd)
-    .tools({
-        let mut tools = ion_harness::read_only_tools();
-        tools.push(std::sync::Arc::new(ion_agent::CompactTool));
-        tools
-    })
+    .tools(
+        ion_harness::select_tools(
+            Default::default(),
+            ion_harness::ToolSelection {
+                access: ion_harness::Access::ReadOnly,
+                ..Default::default()
+            },
+            vec![],
+        )
+        .unwrap(),
+    )
     .build()
     .unwrap();
     let path = home.sessions().join("paused.db");

@@ -24,17 +24,21 @@ impl Host<'_> {
         // A toggle must not load routes or tools from an unaccepted disk profile.
         let mut setup = self.setup.clone();
         setup.cfg = self.scope.borrow().current().cfg.clone();
-        let tool = match setting {
-            ToolSetting::Subagents => setup.subagent(),
-            ToolSetting::CodeExec => Arc::new(ion_harness::code_mode::CodeExecTool::default()),
+        let tools: Vec<Arc<dyn ion_agent::Tool>> = match setting {
+            ToolSetting::Subagents => vec![setup.subagent()],
+            ToolSetting::FileSearch => ion_harness::file_search_tools(),
+            ToolSetting::CodeExec => {
+                vec![Arc::new(ion_harness::code_mode::CodeExecTool::default())]
+            }
         };
         session
-            .set_tool_enabled(tool, enabled)
+            .set_tools_enabled(tools, enabled)
             .await
             .map_err(|e| e.to_string())?;
         let edit = |cfg: &mut Config| match setting {
             ToolSetting::Subagents => cfg.set_subagents(enabled),
             ToolSetting::CodeExec => cfg.set_code_exec(enabled),
+            ToolSetting::FileSearch => cfg.set_file_search(enabled),
         };
         edit(Arc::make_mut(&mut setup.cfg));
         self.scope

@@ -100,15 +100,19 @@ pub struct Config {
 impl Config {
     /// Edit the saved preset without losing unrelated selections.
     pub fn set_subagents(&mut self, enabled: bool) {
-        self.set_default_tool("subagent", false, enabled);
+        self.set_optional_tools(&["subagent"], enabled);
     }
 
     #[cfg(feature = "code-mode")]
     pub fn set_code_exec(&mut self, enabled: bool) {
-        self.set_default_tool("codemode", true, enabled);
+        self.set_optional_tools(&["codemode"], enabled);
     }
 
-    fn set_default_tool(&mut self, tool: &str, stock: bool, enabled: bool) {
+    pub fn set_file_search(&mut self, enabled: bool) {
+        self.set_optional_tools(crate::FILE_SEARCH, enabled);
+    }
+
+    fn set_optional_tools(&mut self, tools: &[&str], enabled: bool) {
         let mut names: Vec<String> = self
             .default_tools
             .iter()
@@ -120,22 +124,17 @@ impl Config {
             .collect();
         let delta =
             self.default_tools.is_empty() || names.iter().any(|name| name.starts_with(['+', '-']));
-        names.retain(|name| name.trim_start_matches(['+', '-']) != tool);
-        if delta {
-            if enabled != stock {
-                let sign = if enabled { '+' } else { '-' };
-                names.push(format!("{sign}{tool}"));
-            }
-        } else if enabled {
-            names.push(tool.into());
-        } else if names.is_empty() {
+        names.retain(|name| !tools.contains(&name.trim_start_matches(['+', '-'])));
+        if enabled {
+            let prefix = if delta { "+" } else { "" };
+            names.extend(tools.iter().map(|name| format!("{prefix}{name}")));
+        } else if !delta && names.is_empty() {
             // An empty stored list means the stock preset. Preserve an explicitly empty
             // allowlist when removing its only tool.
-            names = crate::tools()
+            names = crate::core_tools(crate::ChildEnv::default())
                 .into_iter()
                 .map(|tool| format!("-{}", tool.spec().name))
                 .collect();
-            names.push("-compact".into());
         }
         self.default_tools = names;
     }

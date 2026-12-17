@@ -90,7 +90,10 @@ call_tool("read", {"path": "tree.txt"})["output"]
         finish(&sock).await
     };
     let (out, req) = timeout(WAIT, async {
-        tokio::join!(cli.run(&["-p", "check"]), server)
+        tokio::join!(
+            cli.run(&["--tools", "+codemode,+grep,+find", "-p", "check"]),
+            server
+        )
     })
     .await
     .unwrap();
@@ -158,6 +161,8 @@ out["output"]
             "--session",
             "code.db",
             "--read-only",
+            "--tools",
+            "+codemode,+compact",
             "-p",
             "read the answer",
         ])
@@ -300,7 +305,7 @@ out["output"]
             "use the MCP tool",
             "--no-session",
             "--tools",
-            "+subagent",
+            "+subagent,+codemode",
         ])
         .env("ION_FIXTURE_CREDENTIAL", "fixture-secret"))
     .await;

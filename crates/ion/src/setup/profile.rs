@@ -327,7 +327,7 @@ mod tests {
             "ion",
             "--read-only",
             "--tools",
-            "-ls",
+            "-ls,+codemode,+compact",
             "--skill",
             "guide.md",
             "--compaction-hints",

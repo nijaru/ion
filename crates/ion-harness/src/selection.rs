@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use ion_agent::{CompactTool, Tool, ToolError};
 
-use crate::{ChildEnv, base_tools_with_env, read_only_base_tools, read_only_tools, tools_with_env};
+use crate::{ChildEnv, code_exec_tool, core_tools, file_search_tools, read_only_base_tools};
 
 /// Launch-time authority for the stock coding harness, independent of the
 /// provider. Approvals, if configured, cannot grant more than this access.
@@ -101,14 +101,10 @@ pub fn select_tools(
         .filter(|_| !read_only && opts.tools.is_none_or(signed));
     let custom = defaults.is_some() || opts.tools.is_some() || opts.exclude_tools.is_some();
     let (mut selected, extra) = if read_only {
-        (read_only_tools(), custom.then(|| base_tools_with_env(env)))
+        (read_only_base_tools(), custom.then(|| core_tools(env)))
     } else {
-        (tools_with_env(env), custom.then(read_only_base_tools))
+        (core_tools(env), custom.then(file_search_tools))
     };
-    let compact: Arc<dyn Tool> = Arc::new(CompactTool);
-    if opts.compact {
-        selected.push(compact.clone());
-    }
     let Some(extra) = extra else {
         return Ok(selected);
     };
@@ -119,7 +115,8 @@ pub fn select_tools(
         .iter()
         .cloned()
         .chain(extra)
-        .chain([compact])
+        .chain(code_exec_tool())
+        .chain([Arc::new(CompactTool) as Arc<dyn Tool>])
         .chain(optional)
         .map(|tool| (tool.spec().name, tool))
         .collect();

@@ -35,6 +35,30 @@ pub(super) async fn started(signal: &Semaphore) {
 }
 
 #[tokio::test]
+async fn rejected_tool_group_never_installs_a_prefix() {
+    let rt = Runtime::builder(ScriptedProvider::new([]), model())
+        .tools(vec![unit("existing")])
+        .build()
+        .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    let mut conflict = spec("existing");
+    conflict.description = "different".into();
+    let other = Arc::new(fn_tool(conflict, |_: Value, _| async {
+        Ok(ToolOutput::default())
+    }));
+    assert!(
+        s.set_tools_enabled(vec![unit("first"), other], true)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        s.catalog().iter_specs().map(|t| t.name).collect::<Vec<_>>(),
+        ["existing"]
+    );
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn rejected_commands_leave_tools_staged_until_admission() {
     let script = Arc::new(ScriptedProvider::new([say("ok")]));
     let rt = Runtime::builder(script.clone(), model())

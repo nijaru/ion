@@ -45,6 +45,7 @@ pub(super) async fn drive<W: Write>(
     app.auto_compact_locked = host.auto_compact_locked();
     app.subagents_locked = host.tool_locked(crate::ToolSetting::Subagents);
     app.code_exec_locked = host.tool_locked(crate::ToolSetting::CodeExec);
+    app.file_search_locked = host.tool_locked(crate::ToolSetting::FileSearch);
     app.sync_tools(session);
     if let Some(s) = &app.session.settings {
         app.auto_compact = s.auto_compact;

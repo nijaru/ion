@@ -455,11 +455,9 @@ fn selection_preserves_default_and_read_only_authority() {
         read_only_names.push("codemode");
     }
     assert_eq!(names(read_only_tools()), read_only_names);
+    let read_only_names = ["read", "grep", "find", "ls"];
     let select = |opts| select_tools(ChildEnv::default(), opts, Vec::new()).map(names);
-    let mut default = vec!["read", "grep", "find", "write", "edit", "bash"];
-    if code {
-        default.push("codemode");
-    }
+    let default = vec!["read", "write", "edit", "bash"];
     assert_eq!(select(ToolSelection::default()).unwrap(), default);
     assert_eq!(
         select(ToolSelection {
@@ -500,10 +498,7 @@ fn selection_preserves_default_and_read_only_authority() {
         .unwrap()
         .is_empty()
     );
-    let mut delta = vec!["read", "grep", "find", "write"];
-    if code {
-        delta.push("codemode");
-    }
+    let delta = vec!["read", "write", "grep"];
     assert_eq!(
         select(ToolSelection {
             tools: Some("+grep,-bash"),
@@ -513,10 +508,7 @@ fn selection_preserves_default_and_read_only_authority() {
         .unwrap(),
         delta
     );
-    let mut excluded = vec!["read", "grep", "ls"];
-    if code {
-        excluded.push("codemode");
-    }
+    let excluded = vec!["read", "grep", "ls"];
     assert_eq!(
         select(ToolSelection {
             access: ion_harness::Access::ReadOnly,
@@ -559,7 +551,7 @@ fn selection_preserves_default_and_read_only_authority() {
                 ..ToolSelection::default()
             })
             .unwrap(),
-            ["read", "grep", "find", "write", "edit", "bash"]
+            default
         );
         assert_eq!(
             select(ToolSelection {

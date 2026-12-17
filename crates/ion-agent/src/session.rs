@@ -371,7 +371,16 @@ impl Session {
         tool: Arc<dyn Tool>,
         enabled: bool,
     ) -> Result<(), RuntimeError> {
-        self.ask(|tx| Command::SetToolEnabled { tool, enabled, tx })
+        self.set_tools_enabled(vec![tool], enabled).await
+    }
+
+    /// Install the entire group at one idle boundary, or leave the catalog unchanged.
+    pub async fn set_tools_enabled(
+        &self,
+        tools: Vec<Arc<dyn Tool>>,
+        enabled: bool,
+    ) -> Result<(), RuntimeError> {
+        self.ask(|tx| Command::SetToolsEnabled { tools, enabled, tx })
             .await
     }
 

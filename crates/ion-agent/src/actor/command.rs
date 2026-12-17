@@ -77,8 +77,8 @@ pub(crate) enum Command {
         profile: Arc<RuntimeProfile>,
         tx: Reply<()>,
     },
-    SetToolEnabled {
-        tool: Arc<dyn crate::Tool>,
+    SetToolsEnabled {
+        tools: Vec<Arc<dyn crate::Tool>>,
         enabled: bool,
         tx: Reply<()>,
     },

@@ -54,6 +54,7 @@ fn prefs(cfg: &super::Config) -> UiPrefs {
         hints_override: None,
         subagents: false,
         code_exec: false,
+        file_search: false,
     }
 }
 
@@ -230,14 +231,14 @@ impl TuiHost for Host<'_> {
 
     fn tool_locked(&self, tool: ion::ToolSetting) -> bool {
         let t = &self.cli.tuning;
-        ion_harness::ToolSelection {
+        let selection = ion_harness::ToolSelection {
             access: self.setup.opts.access,
             tools: t.tools.as_deref(),
             exclude_tools: t.exclude_tools.as_deref(),
             no_tools: t.no_tools,
             ..Default::default()
-        }
-        .locks(tool.name())
+        };
+        tool.names().iter().any(|name| selection.locks(name))
     }
 
     async fn set_tool(

@@ -196,19 +196,22 @@ pub struct StatusOptions {
 pub enum ToolSetting {
     Subagents,
     CodeExec,
+    FileSearch,
 }
 
 impl ToolSetting {
-    pub fn name(self) -> &'static str {
+    pub fn names(self) -> &'static [&'static str] {
         match self {
-            Self::Subagents => "subagent",
-            Self::CodeExec => "codemode",
+            Self::Subagents => &["subagent"],
+            Self::CodeExec => &["codemode"],
+            Self::FileSearch => ion_harness::FILE_SEARCH,
         }
     }
     pub fn label(self) -> &'static str {
         match self {
             Self::Subagents => "Subagents",
             Self::CodeExec => "Code Mode",
+            Self::FileSearch => "File search tools",
         }
     }
 }
@@ -226,6 +229,7 @@ pub struct UiPrefs {
     pub hints_override: Option<bool>,
     pub subagents: bool,
     pub code_exec: bool,
+    pub file_search: bool,
 }
 
 impl Default for UiPrefs {
@@ -242,6 +246,7 @@ impl Default for UiPrefs {
             hints_override: None,
             subagents: false,
             code_exec: false,
+            file_search: false,
         }
     }
 }

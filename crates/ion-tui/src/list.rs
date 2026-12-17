@@ -47,6 +47,7 @@ pub struct SettingsRow<'a> {
 }
 
 pub enum SettingValue {
+    Custom { locked: bool },
     Toggle { on: bool, locked: bool },
     Submenu,
 }
@@ -95,16 +96,25 @@ pub fn paint_settings(
             continue;
         }
         let start = x + 2 + col;
-        let SettingValue::Toggle { on, locked } = row.value else {
-            frame.put_str(start, y, if both { "Edit ›" } else { "›" }, DIM);
-            continue;
+        let locked = match row.value {
+            SettingValue::Toggle { on, locked } => {
+                if both {
+                    frame.put_str(start, y, "off", if on { DIM } else { BOLD });
+                    frame.put_str(start + 5, y, "on", if on { BOLD } else { DIM });
+                } else {
+                    frame.put_str(start, y, if on { "on" } else { "off" }, BOLD);
+                }
+                locked
+            }
+            SettingValue::Custom { locked } => {
+                frame.put_str(start, y, if both { "custom" } else { "mix" }, BOLD);
+                locked
+            }
+            SettingValue::Submenu => {
+                frame.put_str(start, y, if both { "Edit ›" } else { "›" }, DIM);
+                false
+            }
         };
-        if both {
-            frame.put_str(start, y, "off", if on { DIM } else { BOLD });
-            frame.put_str(start + 5, y, "on", if on { BOLD } else { DIM });
-        } else {
-            frame.put_str(start, y, if on { "on" } else { "off" }, BOLD);
-        }
         if locked {
             frame.put_str(start + if both { 7 } else { 3 }, y, lock, DIM);
         }

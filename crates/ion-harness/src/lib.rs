@@ -88,23 +88,35 @@ pub fn tools_with_env(env: ChildEnv) -> Vec<Arc<dyn Tool>> {
 }
 
 pub fn base_tools_with_env(env: ChildEnv) -> Vec<Arc<dyn Tool>> {
+    let mut tools = core_tools(env);
+    let search: [Arc<dyn Tool>; 2] = [Arc::new(GrepTool::default()), Arc::new(FindTool::default())];
+    tools.splice(1..1, search);
+    tools
+}
+
+fn core_tools(env: ChildEnv) -> Vec<Arc<dyn Tool>> {
     vec![
         Arc::new(ReadTool::default()),
-        Arc::new(GrepTool::default()),
-        Arc::new(FindTool::default()),
         Arc::new(WriteTool::default()),
         Arc::new(EditTool::default()),
         Arc::new(BashTool::with_env(PathBuf::new(), env)),
     ]
 }
 
-fn read_only_base_tools() -> Vec<Arc<dyn Tool>> {
+pub const FILE_SEARCH: &[&str] = &["grep", "find", "ls"];
+
+pub fn file_search_tools() -> Vec<Arc<dyn Tool>> {
     vec![
-        Arc::new(ReadTool::default()),
         Arc::new(GrepTool::default()),
         Arc::new(FindTool::default()),
         Arc::new(LsTool::default()),
     ]
+}
+
+fn read_only_base_tools() -> Vec<Arc<dyn Tool>> {
+    let mut tools: Vec<Arc<dyn Tool>> = vec![Arc::new(ReadTool::default())];
+    tools.extend(file_search_tools());
+    tools
 }
 
 pub fn read_only_tools() -> Vec<Arc<dyn Tool>> {

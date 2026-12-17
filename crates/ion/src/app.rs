@@ -151,6 +151,8 @@ pub struct TuiApp {
     hints_override: Option<bool>,
     subagents: bool,
     code_exec: bool,
+    // None means an explicit subset of the group is active.
+    file_search: Option<bool>,
     pending_row: Option<inline::PendingRow>,
     live_rows: LiveRows,
     observed: Cursor,
@@ -174,6 +176,7 @@ pub struct TuiApp {
     auto_compact_locked: bool,
     subagents_locked: bool,
     code_exec_locked: bool,
+    file_search_locked: bool,
     session: session::Snapshot,
     usage: usage::SessionUsage,
     menu: Option<commands::Menu>,
@@ -219,6 +222,7 @@ impl TuiApp {
             hints_override: None,
             subagents: false,
             code_exec: false,
+            file_search: Some(false),
             pending_row: None,
             live_rows: LiveRows::default(),
             observed: Cursor::default(),
@@ -242,6 +246,7 @@ impl TuiApp {
             auto_compact_locked: false,
             subagents_locked: true,
             code_exec_locked: true,
+            file_search_locked: true,
             session: session::Snapshot::default(),
             usage: usage::SessionUsage::default(),
             menu: None,
@@ -261,9 +266,23 @@ impl TuiApp {
     }
 
     fn sync_tools(&mut self, session: &ion_agent::Session) {
-        let catalog = session.catalog();
-        self.subagents = catalog.iter_specs().any(|s| s.name == "subagent");
-        self.code_exec = catalog.iter_specs().any(|s| s.name == "codemode");
+        // Read one catalog snapshot so every toggle describes the same loadout.
+        let mut search = 0;
+        self.subagents = false;
+        self.code_exec = false;
+        for spec in session.catalog().iter_specs() {
+            match spec.name.as_str() {
+                "subagent" => self.subagents = true,
+                "codemode" => self.code_exec = true,
+                name if ion_harness::FILE_SEARCH.contains(&name) => search += 1,
+                _ => {}
+            }
+        }
+        self.file_search = match search {
+            0 => Some(false),
+            n if n == ion_harness::FILE_SEARCH.len() => Some(true),
+            _ => None,
+        };
     }
 
     fn ui_prefs(&self) -> UiPrefs {
@@ -279,6 +298,7 @@ impl TuiApp {
             hints_override: self.hints_override,
             subagents: self.subagents,
             code_exec: self.code_exec,
+            file_search: self.file_search.unwrap_or(false),
         }
     }
 
