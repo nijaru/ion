@@ -72,7 +72,7 @@ async fn code_mode_uses_the_same_workspace_tools_as_direct_calls() {
         .await;
     let server = async {
         let code = r#"
-assert [t["name"] for t in list_tools()] == ["bash", "edit", "find", "grep", "read", "write"]
+assert [t["name"] for t in list_tools()] == ["bash", "edit", "find", "grep", "read", "web_fetch", "web_search", "write"]
 r = call_tool("bash", {"command": "printf 'Maple' > tree.txt", "timeout": 5})
 assert r["ok"]
 paths = call_tool("grep", {"glob": "*.txt", "pattern": "maple", "ignoreCase": True, "mode": "files"})

@@ -96,6 +96,13 @@ pub fn base_tools_with_env(env: ChildEnv) -> Vec<Arc<dyn Tool>> {
     tools
 }
 
+fn stock_tools(env: ChildEnv) -> Vec<Arc<dyn Tool>> {
+    let mut tools = core_tools(env);
+    tools.push(Arc::new(WebTool::Search));
+    tools.push(Arc::new(WebTool::Fetch));
+    tools
+}
+
 fn core_tools(env: ChildEnv) -> Vec<Arc<dyn Tool>> {
     vec![
         Arc::new(ReadTool::default()),

@@ -909,9 +909,9 @@ async fn web_settings_advertise_only_the_selected_network_tools() {
     let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
     tty.ready().await;
     for (setting, search, fetch, answer) in [
-        ("Web search", true, false, "search only"),
-        ("Web fetch", true, true, "both tools"),
         ("Web search", false, true, "direct only"),
+        ("Web fetch", false, false, "offline tools"),
+        ("Web search", true, false, "search only"),
     ] {
         tty.send("/settings\r").await;
         tty.until_visible("Settings (").await;
@@ -943,7 +943,7 @@ async fn web_settings_advertise_only_the_selected_network_tools() {
         say(&mut conn, answer).await;
         tty.until_idle(answer).await;
     }
-    assert_eq!(home.load().unwrap().default_tools, ["+web_fetch"]);
+    assert_eq!(home.load().unwrap().default_tools, ["-web_fetch"]);
     tty.send("/quit\r").await;
     tty.done().await;
 }

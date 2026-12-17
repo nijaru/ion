@@ -249,14 +249,14 @@ without `--worktree` to use that checkout again.
 
 ### Tool selection
 
-Ion starts with `read`, `bash`, `edit` and `write`. The model can search with shell commands. Enable **File search tools** for dedicated `grep`, `find` and `ls` calls.
+Full-access sessions start with `read`, `bash`, `edit`, `write`, `web_search` and `web_fetch`. The model can search with shell commands. Enable **File search tools** for dedicated `grep`, `find` and `ls` calls.
 
 Independent file reads and searches can run together in groups of up to 16. Shell commands, edits and writes run separately. `find` matches paths by glob. `grep` returns matching lines by default, paths with `mode: "files"`, or matching-line counts per file with `mode: "count"`. To continue either search, pass `next_offset` as `offset` with the same query. Each page searches the current files again.
 
 For a coordinated change, `edit` accepts up to 15 `additional_files` alongside the first file. Each entry has its own `path`, `edits` and optional `base_digest` from `read`. Ion checks and stages all replacements before publishing them in request order. Each file replacement is atomic, but the group is not. If publication stops partway through, check the reported paths and reread the files before retrying. Ion does not roll back over someone else’s edits.
 
-Web tools are off by default and require full access. Enable either separately or
-use `ion --tools +web_search,+web_fetch` for both.
+Web tools require full access. Turn either off in `/settings` or use
+`ion --exclude-tools web_search,web_fetch` to disable both for one launch.
 
 - `web_search` sends the query to [Firecrawl](https://docs.firecrawl.dev/rate-limits)
   without an API key and returns up to five source URLs and snippets. Daily IP

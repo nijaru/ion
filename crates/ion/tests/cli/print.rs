@@ -368,19 +368,34 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
     let cli = Cli::new();
     cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
         .await;
-    let core = &["bash", "edit", "read", "write"][..];
+    let core = &["bash", "edit", "read", "web_fetch", "web_search", "write"][..];
     let read_only = &["find", "grep", "ls", "read"][..];
     for (extra, names) in [
         (&[][..], core),
         (&["--read-only"], read_only),
-        (&["-t", "+grep,-bash"], &["edit", "grep", "read", "write"]),
+        (
+            &["--exclude-tools", "web_search,web_fetch"],
+            &["bash", "edit", "read", "write"],
+        ),
+        (
+            &["-t", "+grep,-bash"],
+            &["edit", "grep", "read", "web_fetch", "web_search", "write"],
+        ),
         (
             &["--tools", "grep,read,ls", "--exclude-tools", "grep"],
             &["ls", "read"],
         ),
         (
             &["--tools", "+subagent"],
-            &["bash", "edit", "read", "subagent", "write"],
+            &[
+                "bash",
+                "edit",
+                "read",
+                "subagent",
+                "web_fetch",
+                "web_search",
+                "write",
+            ],
         ),
         (
             &["--tools", "read,subagent", "--exclude-tools", "subagent"],
@@ -388,7 +403,15 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
         ),
         (
             &["--tools", "+compact"],
-            &["bash", "compact", "edit", "read", "write"],
+            &[
+                "bash",
+                "compact",
+                "edit",
+                "read",
+                "web_fetch",
+                "web_search",
+                "write",
+            ],
         ),
         (
             &["--read-only", "--tools", "+compact"],
@@ -463,7 +486,18 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
     let report = decode(&success(cli.run(&["config", "--json"]).await));
     assert_eq!(report["subagents"], true);
     for (extra, names) in [
-        (&[][..], &["bash", "edit", "read", "subagent", "write"][..]),
+        (
+            &[][..],
+            &[
+                "bash",
+                "edit",
+                "read",
+                "subagent",
+                "web_fetch",
+                "web_search",
+                "write",
+            ][..],
+        ),
         (&["--tools", "-subagent"], core),
         (&["--tools", "read"], &["read"]),
         (&["--read-only"], read_only),

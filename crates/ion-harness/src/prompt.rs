@@ -206,6 +206,8 @@ fn section(name: &str, body: &str) -> String {
 pub fn tool_snippet(name: &str) -> Option<&'static str> {
     Some(match name {
         "read" => "Read text files or attach supported images.",
+        "web_search" => "Find public sources for current information.",
+        "web_fetch" => "Read a public URL.",
         "write" => "Create a file or atomically replace its contents.",
         "edit" => "Replace unique text blocks in a file.",
         "bash" => "Run shell commands.",

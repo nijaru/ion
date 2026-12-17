@@ -444,7 +444,7 @@ async fn headless_sse_executes_coding_tools_and_inspects_saved_results() {
         assert!(!system.contains("shadowed"));
         assert_eq!(first["messages"][1]["content"], "fix");
         let tools = first["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), if json { 6 } else { 8 });
+        assert_eq!(tools.len(), if json { 6 } else { 10 });
         for name in ["find", "grep"] {
             let spec = tools
                 .iter()

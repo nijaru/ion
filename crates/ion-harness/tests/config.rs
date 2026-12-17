@@ -200,7 +200,17 @@ fn codemode_is_selectable_and_an_explicit_empty_preset_stays_empty() {
         ..Config::default()
     };
     cfg.set_subagents(false);
-    assert_eq!(cfg.default_tools, ["-read", "-write", "-edit", "-bash"]);
+    assert_eq!(
+        cfg.default_tools,
+        [
+            "-read",
+            "-write",
+            "-edit",
+            "-bash",
+            "-web_search",
+            "-web_fetch"
+        ]
+    );
     let defaults = cfg.default_tools.join(",");
     let selected = select_tools(
         ChildEnv::default(),

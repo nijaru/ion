@@ -125,13 +125,20 @@ impl Config {
         let delta =
             self.default_tools.is_empty() || names.iter().any(|name| name.starts_with(['+', '-']));
         names.retain(|name| !tools.contains(&name.trim_start_matches(['+', '-'])));
-        if enabled {
-            let prefix = if delta { "+" } else { "" };
-            names.extend(tools.iter().map(|name| format!("{prefix}{name}")));
-        } else if !delta && names.is_empty() {
+        if delta {
+            let stock = crate::stock_tools(crate::ChildEnv::default());
+            for name in tools {
+                if stock.iter().any(|t| t.spec().name == *name) != enabled {
+                    let prefix = if enabled { "+" } else { "-" };
+                    names.push(format!("{prefix}{name}"));
+                }
+            }
+        } else if enabled {
+            names.extend(tools.iter().map(|name| (*name).to_owned()));
+        } else if names.is_empty() {
             // An empty stored list means the stock preset. Preserve an explicitly empty
             // allowlist when removing its only tool.
-            names = crate::core_tools(crate::ChildEnv::default())
+            names = crate::stock_tools(crate::ChildEnv::default())
                 .into_iter()
                 .map(|tool| format!("-{}", tool.spec().name))
                 .collect();

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use ion_agent::{CompactTool, Tool, ToolError};
 
-use crate::{ChildEnv, code_exec_tool, core_tools, file_search_tools, read_only_base_tools};
+use crate::{ChildEnv, code_exec_tool, file_search_tools, read_only_base_tools, stock_tools};
 
 /// Launch-time authority for the stock coding harness, independent of the
 /// provider. Approvals, if configured, cannot grant more than this access.
@@ -106,13 +106,17 @@ pub fn select_tools(
         .defaults
         .filter(|_| !read_only && opts.tools.is_none_or(signed));
     let custom = defaults.is_some() || opts.tools.is_some() || opts.exclude_tools.is_some();
+    if !custom {
+        return Ok(match opts.access {
+            Access::ReadOnly => read_only_base_tools(),
+            Access::WorkspaceWrite => crate::core_tools(env),
+            Access::FullAccess => stock_tools(env),
+        });
+    }
     let (mut selected, extra) = if read_only {
-        (read_only_base_tools(), custom.then(|| core_tools(env)))
+        (read_only_base_tools(), stock_tools(env))
     } else {
-        (core_tools(env), custom.then(file_search_tools))
-    };
-    let Some(extra) = extra else {
-        return Ok(selected);
+        (stock_tools(env), file_search_tools())
     };
 
     // Resolve names once: spec() constructs a full JSON schema. The selected
@@ -122,9 +126,6 @@ pub fn select_tools(
         .cloned()
         .chain(extra)
         .chain(code_exec_tool())
-        .chain(
-            [crate::WebTool::Search, crate::WebTool::Fetch].map(|t| Arc::new(t) as Arc<dyn Tool>),
-        )
         .chain([Arc::new(CompactTool) as Arc<dyn Tool>])
         .chain(optional)
         .map(|tool| (tool.spec().name, tool))
