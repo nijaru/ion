@@ -107,7 +107,7 @@ pub(super) async fn request(
                 retry: Some(ion_session::transcript::RetryProgress {
                     number: retry + 1,
                     limit: p.retry.max_retries,
-                    refused: matches!(err, WireError::ConnectionRefused),
+                    refused: matches!(err, WireError::ConnectionRefused(_)),
                 }),
                 ..Default::default()
             },

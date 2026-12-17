@@ -232,7 +232,19 @@ fn transport(err: reqwest::Error) -> WireError {
             if e.downcast_ref::<std::io::Error>()
                 .is_some_and(|io| io.kind() == std::io::ErrorKind::ConnectionRefused)
             {
-                return WireError::ConnectionRefused;
+                // Only identify the socket target. Request paths, query strings
+                // and userinfo may contain credentials.
+                let server = err
+                    .url()
+                    .and_then(|url| {
+                        Some(format!(
+                            "{}:{}",
+                            url.host_str()?,
+                            url.port_or_known_default()?
+                        ))
+                    })
+                    .unwrap_or_else(|| "The model server".into());
+                return WireError::ConnectionRefused(server);
             }
             cause = e.source();
         }

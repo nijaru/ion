@@ -136,8 +136,8 @@ impl Secrets {
 
     pub(super) fn stream_error(&self, mut err: WireError, id: &str) -> WireError {
         let msg = match &mut err {
-            WireError::ConnectionRefused => return err,
-            WireError::Auth(msg)
+            WireError::ConnectionRefused(msg)
+            | WireError::Auth(msg)
             | WireError::Unauthorized(msg)
             | WireError::RateLimit { msg, .. }
             | WireError::ContextOverflow(msg)

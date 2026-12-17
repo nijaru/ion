@@ -901,6 +901,27 @@ async fn missing_child_provider_never_delegates_to_a_matching_proxy_id() {
 }
 
 #[tokio::test]
+async fn exhausted_retries_identify_the_server_without_the_request_path() {
+    let Some(sock) = listen().await else { return };
+    let addr = sock.local_addr().unwrap();
+    drop(sock);
+    let cli = Cli::new();
+    let mut offline = route("offline", addr);
+    offline.endpoint = format!("http://{addr}/private-route/v1/");
+    save(&cli, vec![offline]);
+    let mut tty = Pty::open(&mut cli.cmd(["--read-only", "--no-session"]));
+    tty.ready().await;
+    tty.send("offline check\r").await;
+    tty.until_visible("Retrying 3/3").await;
+    tty.until_visible(&format!("{addr} refused the connection."))
+        .await;
+    let screen = tty.parser.screen().contents();
+    assert!(!screen.contains("private-route") && !screen.contains("transport error"));
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn refused_connection_shows_bounded_retries_and_recovers() {
     let Some(sock) = listen().await else { return };
     let addr = sock.local_addr().unwrap();

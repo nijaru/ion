@@ -437,10 +437,8 @@ pub enum WireError {
     Protocol(String),
     #[error("codec error: {0}")]
     Codec(String),
-    #[error(
-        "Connection refused. Check that the model server is running and the endpoint is correct."
-    )]
-    ConnectionRefused,
+    #[error("{0} refused the connection.")]
+    ConnectionRefused(String),
     #[error("transport error: {0}")]
     Transport(String),
 }
@@ -457,7 +455,7 @@ impl WireError {
             Self::RateLimit { .. }
                 | Self::TruncatedStream(_)
                 | Self::Transport(_)
-                | Self::ConnectionRefused
+                | Self::ConnectionRefused(_)
         )
     }
 

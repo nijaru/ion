@@ -51,7 +51,7 @@ impl Retries {
                         err,
                         WireError::RateLimit { .. }
                             | WireError::Transport(_)
-                            | WireError::ConnectionRefused
+                            | WireError::ConnectionRefused(_)
                     ) =>
                 {
                     let delay = err
