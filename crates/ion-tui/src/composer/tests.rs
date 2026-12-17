@@ -219,6 +219,75 @@ fn kills_accumulate_in_document_order_and_yanks_rotate_until_motion() {
 }
 
 #[test]
+fn word_kills_treat_each_paste_as_one_word_even_without_spaces() {
+    let mut c = Composer::default();
+    let block = "x".repeat(1001);
+    c.insert("left");
+    c.paste(&block);
+    c.insert("right");
+    c.key(Key::Ctrl('w'));
+    assert_eq!(c.layout().text, "left[Paste · 1001 chars]");
+    c.key(Key::Ctrl('w'));
+    assert_eq!(c.text(), "left");
+    c.key(Key::Ctrl('y'));
+    assert_eq!(c.layout().text, "left[Paste · 1001 chars]right");
+    c.key(Key::Ctrl('a'));
+    c.key(Key::AltChar('d'));
+    assert_eq!(c.layout().text, "[Paste · 1001 chars]right");
+    c.key(Key::AltChar('d'));
+    assert_eq!(c.text(), "right");
+    c.key(Key::Ctrl('y'));
+    assert_eq!(c.layout().text, "left[Paste · 1001 chars]right");
+    assert_eq!(c.text(), format!("left{block}right"));
+}
+
+#[test]
+fn yanks_preserve_structured_cuts_rotation_and_undo() {
+    let mut c = Composer::default();
+    let block = "界\n".repeat(12);
+    c.insert("older");
+    c.key(Key::Ctrl('u'));
+    c.insert("prefix ");
+    c.paste(&block);
+    c.insert(" and ");
+    c.paste(&block);
+    c.key(Key::Ctrl('a'));
+    c.key(Key::Ctrl('k'));
+    assert_eq!(c.text(), "");
+    c.insert("👋 ");
+    c.key(Key::Ctrl('y'));
+    let shown = "👋 prefix [Paste · 12 lines] and [Paste · 12 lines]";
+    assert_eq!(c.layout().text, shown);
+    c.key(Key::AltChar('y'));
+    assert_eq!(c.layout().text, "👋 older");
+    c.key(Key::AltChar('y'));
+    assert_eq!(c.layout().text, shown);
+    c.key(Key::Ctrl('-'));
+    assert_eq!(c.layout().text, "👋 older");
+    c.key(Key::Ctrl('-'));
+    assert_eq!(c.layout().text, shown);
+    assert_eq!(c.take(), format!("👋 prefix {block} and {block}"));
+}
+
+#[test]
+fn yanks_keep_literal_commands_safe_and_explicit_arguments_visible() {
+    let mut c = Composer::default();
+    let block = format!("!echo {}", "x".repeat(1001));
+    c.paste(&block);
+    c.key(Key::Ctrl('u'));
+    c.key(Key::Ctrl('y'));
+    assert!(c.literal());
+    assert_eq!(c.layout().text, "[Paste · 1007 chars]");
+    c.take();
+    c.paste(&"a".repeat(1001));
+    c.key(Key::Ctrl('u'));
+    c.insert("!echo ");
+    c.key(Key::Ctrl('y'));
+    assert_eq!(c.layout().text, format!("!echo {}", "a".repeat(1001)));
+    assert!(!c.literal());
+}
+
+#[test]
 fn oversized_kill_sequences_never_yank_a_partial_or_stale_entry() {
     let mut c = Composer::default();
     c.insert("older");

@@ -77,7 +77,7 @@ impl Composer {
         };
         let start = self.caret;
         // Explicit shell and slash command arguments must remain inspectable.
-        let command = super::command_prefix(&self.text[..start]).is_some() && !self.literal();
+        let command = self.command_at(start);
         self.insert(text);
         let lines = text.lines().count();
         if command || (lines <= 10 && text.chars().nth(1000).is_none()) {
@@ -89,8 +89,16 @@ impl Composer {
         } else {
             format!("[Paste · {} chars]", text.chars().count())
         };
+        self.insert_folds(start, [Fold { raw, label }]);
+    }
+
+    pub(super) fn command_at(&self, at: usize) -> bool {
+        super::command_prefix(&self.text[..at]).is_some() && !self.literal()
+    }
+
+    pub(super) fn insert_folds(&mut self, start: usize, folds: impl IntoIterator<Item = Fold>) {
         let i = self.folds.partition_point(|f| f.raw.start < start);
-        self.folds.insert(i, Fold { raw, label });
+        self.folds.splice(i..i, folds);
         self.projection.rebuild(&self.text, &self.folds);
     }
 

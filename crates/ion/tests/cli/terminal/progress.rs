@@ -42,6 +42,13 @@ async fn folded_paste_edits_and_submits_the_original_text() {
     tty.until_visible("Explain this: removed").await;
     tty.send("\x1b[45;5u\x1b[45;5u").await;
     tty.until_visible("Explain this: [Paste · 80 lines]").await;
+    tty.send("\x17").await;
+    tty.until_frame("cut only the folded paste", |frame| {
+        frame.contains("Explain this:") && !frame.contains("[Paste")
+    })
+    .await;
+    tty.send("\x19").await;
+    tty.until_visible("Explain this: [Paste · 80 lines]").await;
     tty.send("briefly\r").await;
     let (mut conn, req) = request(&sock).await;
     assert_eq!(

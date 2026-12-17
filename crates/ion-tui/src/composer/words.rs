@@ -4,7 +4,19 @@ use super::Composer;
 
 impl Composer {
     pub(super) fn word_left(&self) -> usize {
-        let line = &self.text[self.line_start()..self.caret];
+        // A folded block is a word boundary regardless of its hidden bytes.
+        let start = self.line_start();
+        let fold = self
+            .folds
+            .iter()
+            .rev()
+            .find(|f| f.raw.end <= self.caret && f.raw.end >= start);
+        let line = &self.text[fold.map_or(start, |f| f.raw.end)..self.caret];
+        if let Some(fold) = fold
+            && line.trim_end().is_empty()
+        {
+            return fold.raw.start;
+        }
         if line.is_empty() {
             return self.prev();
         }
@@ -14,7 +26,17 @@ impl Composer {
     }
 
     pub(super) fn word_right(&self) -> usize {
-        let line = &self.text[self.caret..self.line_end()];
+        let end = self.line_end();
+        let fold = self
+            .folds
+            .iter()
+            .find(|f| f.raw.start >= self.caret && f.raw.start <= end);
+        let line = &self.text[self.caret..fold.map_or(end, |f| f.raw.start)];
+        if let Some(fold) = fold
+            && line.trim_start().is_empty()
+        {
+            return fold.raw.end;
+        }
         if line.is_empty() {
             return self.next();
         }

@@ -1,8 +1,25 @@
-use super::{Composer, Edit, PASTE_LIMIT, Range, VecDeque};
+use super::{Composer, Edit, Fold, PASTE_LIMIT, Range, VecDeque, paste};
 
 struct Cut {
     text: String,
+    folds: Vec<Fold>,
     literal: bool,
+}
+
+impl Cut {
+    fn bytes(&self) -> usize {
+        self.text.len() + paste::bytes(&self.folds)
+    }
+
+    fn append(&mut self, mut other: Cut) {
+        for fold in &mut other.folds {
+            fold.raw.start += self.text.len();
+            fold.raw.end += self.text.len();
+        }
+        self.folds.extend(other.folds);
+        self.text.push_str(&other.text);
+        self.literal |= other.literal;
+    }
 }
 
 #[derive(Default)]
@@ -12,38 +29,31 @@ pub(super) struct Ring {
 }
 
 impl Ring {
-    fn push(&mut self, text: &str, literal: bool, merge: bool, backward: bool) {
+    fn push(&mut self, mut cut: Cut, merge: bool, backward: bool) {
         const ENTRIES: usize = 50;
-        // Never offer a fragment of an oversized cut as if it were the whole thing.
-        if text.len() > PASTE_LIMIT
-            || merge
-                && self
-                    .entries
-                    .back()
-                    .is_none_or(|last| last.text.len() + text.len() > PASTE_LIMIT)
-        {
+        if merge {
+            // An oversized cut invalidates the entire consecutive kill sequence.
+            let Some(mut last) = self.entries.pop_back() else {
+                return;
+            };
+            self.bytes -= last.bytes();
+            if !backward {
+                std::mem::swap(&mut last, &mut cut);
+            }
+            cut.append(last);
+        }
+        let size = cut.bytes();
+        if size > PASTE_LIMIT {
             *self = Self::default();
             return;
         }
-        while self.bytes + text.len() > PASTE_LIMIT || (!merge && self.entries.len() == ENTRIES) {
+        while self.bytes + size > PASTE_LIMIT || self.entries.len() == ENTRIES {
             if let Some(old) = self.entries.pop_front() {
-                self.bytes -= old.text.len();
+                self.bytes -= old.bytes();
             }
         }
-        self.bytes += text.len();
-        if merge && let Some(last) = self.entries.back_mut() {
-            if backward {
-                last.text.insert_str(0, text);
-            } else {
-                last.text.push_str(text);
-            }
-            last.literal |= literal;
-        } else {
-            self.entries.push_back(Cut {
-                text: text.into(),
-                literal,
-            });
-        }
+        self.bytes += size;
+        self.entries.push_back(cut);
     }
 }
 
@@ -53,12 +63,23 @@ impl Composer {
         if range.is_empty() {
             return;
         }
-        self.kills.push(
-            &self.text[range.clone()],
-            self.literal(),
-            matches!(previous, Edit::Kill),
-            to < self.caret,
-        );
+        let folds = self
+            .folds
+            .iter()
+            .filter(|f| range.start <= f.raw.start && f.raw.end <= range.end)
+            .cloned()
+            .map(|mut f| {
+                f.raw = f.raw.start - range.start..f.raw.end - range.start;
+                f
+            })
+            .collect();
+        let cut = Cut {
+            text: self.text[range.clone()].to_owned(),
+            folds,
+            literal: self.literal(),
+        };
+        self.kills
+            .push(cut, matches!(previous, Edit::Kill), to < self.caret);
         self.replace(range, "");
         self.last = Edit::Kill;
     }
@@ -69,7 +90,18 @@ impl Composer {
         };
         // The caret can snap beyond the inserted bytes when adjacent graphemes join.
         let inserted = range.start..range.start + entry.text.len();
+        let command = self.command_at(range.start);
         self.replace(range, &entry.text);
+        if !command && !entry.folds.is_empty() {
+            self.insert_folds(
+                inserted.start,
+                entry.folds.iter().cloned().map(|mut f| {
+                    f.raw.start += inserted.start;
+                    f.raw.end += inserted.start;
+                    f
+                }),
+            );
+        }
         if entry.literal {
             self.protect_prompt();
         }
