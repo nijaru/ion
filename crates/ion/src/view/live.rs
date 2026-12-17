@@ -204,6 +204,7 @@ pub(crate) struct LiveRows {
     reasoning: Rows,
     tools: Vec<ActiveTool>,
     batch: Option<(ion_session::Seq, bool)>,
+    operator: bool,
     tool_rows: Vec<Row>,
     compact_tool: Option<Row>,
     tool_search: Vec<Row>,
@@ -217,7 +218,7 @@ impl LiveRows {
 
     #[cfg(test)]
     pub fn update(&mut self, live: &LiveTail, w: u16, thinking: bool, append: bool) -> bool {
-        self.update_batch(live, w, thinking, append, None)
+        self.update_batch(live, w, thinking, append, None, None)
     }
 
     pub(crate) fn update_batch(
@@ -227,6 +228,7 @@ impl LiveRows {
         thinking: bool,
         append: bool,
         batch: Option<(&super::tool::OpenBatch, bool)>,
+        operator: Option<ion_session::Seq>,
     ) -> bool {
         let mut changed = false;
         if !append || !self.fits(w, thinking) {
@@ -263,7 +265,10 @@ impl LiveRows {
                 })
         });
         let key = batch.map(|(b, first)| (b.seq, first));
-        if self.tools != live.active_tools || self.batch != key {
+        let operator = matches!(live.active_tools.as_slice(), [tool]
+            if tool.occ.is_some_and(|occ| Some(occ.seq) == operator));
+        if self.tools != live.active_tools || self.batch != key || self.operator != operator {
+            self.operator = operator;
             self.batch = key;
             self.tools.clone_from(&live.active_tools);
             self.tool_rows.clear();
@@ -298,9 +303,11 @@ impl LiveRows {
                 if i == 0 && branch.is_some() {
                     self.compact_tool = Some(label(None).clipped(w));
                 }
-                let label = label(branch);
-                self.tool_rows.push(label.clipped(w));
-                self.tool_search.push(label);
+                if !operator {
+                    let label = label(branch);
+                    self.tool_rows.push(label.clipped(w));
+                    self.tool_search.push(label);
+                }
                 if n == 1 {
                     let mut recent: Vec<_> = tool
                         .output
@@ -429,7 +436,11 @@ impl LiveRows {
         if !self.reasoning.rows.is_empty() || self.visible() != 0 || !self.held.rows.is_empty() {
             Some(super::ItemGroup::Message)
         } else {
-            (!self.tool_rows.is_empty()).then_some(super::ItemGroup::Tool)
+            (!self.tool_rows.is_empty()).then_some(if self.operator {
+                super::ItemGroup::OperatorOutput
+            } else {
+                super::ItemGroup::Tool
+            })
         }
     }
 
@@ -510,7 +521,7 @@ impl LiveRows {
         {
             (std::slice::from_ref(label), &tools[..0])
         } else if cap > first && self.has_single_tool_output() && tools.len() > cap {
-            let labels = first + 1;
+            let labels = first + usize::from(!self.operator);
             (&tools[..labels], &tools[tools.len() + labels - cap..])
         } else {
             (&tools[..tools.len().min(cap)], &tools[..0])

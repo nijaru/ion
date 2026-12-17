@@ -197,13 +197,16 @@ fn plain(out: &mut Rows, text: &str, style: Style, w: u16, at: usize) {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ItemGroup {
     Message,
+    OperatorOutput,
     Tool,
     Other,
 }
 
 impl ItemGroup {
     pub(crate) fn lead_blank(self, prev: Option<Self>) -> bool {
-        prev.is_some() && !(self == Self::Tool && prev == Some(Self::Tool))
+        prev.is_some()
+            && self != Self::OperatorOutput
+            && !(self == Self::Tool && prev == Some(Self::Tool))
     }
 }
 
@@ -231,6 +234,11 @@ pub(crate) fn item_group(item: &Item, thinking: bool) -> Option<ItemGroup> {
         ItemKind::Tool {
             operator: false, ..
         } => ItemGroup::Tool,
+        ItemKind::Tool {
+            operator: true,
+            tool,
+            ..
+        } if tool == "bash" => ItemGroup::OperatorOutput,
         ItemKind::Tool { operator: true, .. } => ItemGroup::Other,
         ItemKind::Compaction { .. } | ItemKind::Notice(_) => ItemGroup::Other,
     })

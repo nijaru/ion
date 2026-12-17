@@ -36,6 +36,10 @@ impl TuiApp {
                         thinking,
                         self.live_append,
                         batch,
+                        self.transcript.items().last().and_then(|item| {
+                            matches!(item.kind, ion_session::ItemKind::Operator(_))
+                                .then_some(item.id.seq)
+                        }),
                     );
                     self.live_append = true;
                     self.live_dirty = false;

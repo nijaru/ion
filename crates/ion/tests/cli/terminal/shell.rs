@@ -68,6 +68,16 @@ async fn shell_context_and_local_output_survive_reopen_without_a_model_call() {
             && frame.contains("PRIVATE_FIXTURE")
     })
     .await;
+    tty.send("\x1b[27u").await;
+    tty.until_frame("command heads its own output", |frame| {
+        frame.contains("History ·")
+            && frame.contains("!!printf")
+            && frame.contains("PRIVATE_FIXTURE")
+            && !frame.contains("• Bash")
+    })
+    .await;
+    tty.send("o").await;
+    tty.until_visible("Output 1/1").await;
     tty.send("\x1b[27u\x1b[27u").await;
     tty.until("\x1b[?1049l").await;
     assert_eq!(h.rev().unwrap(), rev);
@@ -142,7 +152,10 @@ async fn shell_works_without_a_model_and_stop_joins_before_settling() {
     tty.until("Providers").await;
     tty.send("\x1b[27u!!echo $$ > owner; printf '%s%s\\n' SHELL_ RUNNING; exec sleep 30\r")
         .await;
-    tty.until("SHELL_RUNNING").await;
+    tty.until_visible("SHELL_RUNNING").await;
+    let frame = tty.parser.screen().contents();
+    assert_eq!(frame.matches("exec sleep 30").count(), 1, "{frame}");
+    assert!(!frame.contains("• Bash"), "{frame}");
     let pid = fs::read_to_string(cli.path().join("owner")).unwrap();
     let pid = pid.trim().parse::<u32>().unwrap();
     assert_ne!(pid, 0);

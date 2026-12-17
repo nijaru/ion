@@ -233,13 +233,17 @@ impl Transcript {
         Self::default()
     }
 
+    /// The command that owns this result, even if both are separated by notices.
+    pub fn operator_source(&self, result: Seq) -> Option<ItemId> {
+        self.operator_sources
+            .get(&result)
+            .map(|&seq| ItemId { seq, sub: 0 })
+    }
+
     /// Original operator input, including the ! or !! marker, for a recorded result.
     pub fn operator_input(&self, result: Seq) -> Option<&str> {
-        let seq = *self.operator_sources.get(&result)?;
-        let i = self
-            .items
-            .binary_search_by_key(&ItemId { seq, sub: 0 }, |item| item.id)
-            .ok()?;
+        let id = self.operator_source(result)?;
+        let i = self.items.binary_search_by_key(&id, |item| item.id).ok()?;
         match &self.items[i].kind {
             ItemKind::Operator(input) => Some(input),
             _ => None,

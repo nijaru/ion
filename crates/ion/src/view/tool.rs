@@ -174,7 +174,11 @@ fn render_bounded(
         changes.iter().map(|&(_, style)| style),
         partial || clipped,
     );
-    out.push(suffix(head, w, labels, status_style(*status)), 0);
+    // The recorded !/!! input already heads an operator command. Only
+    // add a result heading when it carries a warning or other new detail.
+    if !*operator || tool != "bash" || !labels.is_empty() || !children.is_empty() {
+        out.push(suffix(head, w, labels, status_style(*status)), 0);
+    }
     if let Some(target) = separate {
         target_rows(&mut out, target, w, &Row::plain("  ", DIM));
     }

@@ -332,7 +332,16 @@ impl TuiApp {
         self.log = items
             .binary_search_by_key(&id, |item| item.id)
             .ok()
-            .and_then(|i| Log::from_item(&items[i], &self.transcript));
+            .and_then(|i| {
+                let item = if matches!(items[i].kind, ItemKind::Operator(_)) {
+                    items[i + 1..]
+                        .iter()
+                        .find(|item| self.transcript.operator_source(item.id.seq) == Some(id))?
+                } else {
+                    &items[i]
+                };
+                Log::from_item(item, &self.transcript)
+            });
     }
 
     pub(in crate::app) fn open_log(&mut self) {
