@@ -182,9 +182,8 @@ impl TuiApp {
                 },
             )
         };
-        // The composer already reserves a quiet row for activity. Only menus
-        // need a separate gap above their heading.
-        if framed && self.menu.is_some() && y > reserve {
+        // Keep one breathing row between transcript / live output and the framed dock.
+        if framed && y > reserve {
             y -= 1;
         }
         let (live, inline_group) = if inline {
@@ -233,10 +232,8 @@ impl TuiApp {
                     frame.put_spans(pad, y, &row.spans, content_width(w));
                 }
                 self.paint_input(frame, input);
-                if let Some(y) = dock.top
-                    && let Some(activity) = self.activity_row(w)
-                {
-                    paint_rule(frame, y, Some(activity));
+                if let Some(y) = dock.top {
+                    paint_rule(frame, y, self.activity_row(w));
                 }
                 if let Some(y) = dock.bottom {
                     paint_rule(frame, y, None);

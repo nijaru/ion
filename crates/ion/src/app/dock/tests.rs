@@ -321,22 +321,22 @@ fn both_composer_surfaces_use_the_same_dock_and_put_the_popup_below_the_draft() 
         let layout = app.dock_layout();
         assert_eq!(layout.popup_len(), 6);
         if mode == Mode::Fullscreen {
-            assert_eq!(app.history_height(), 8);
+            assert_eq!(app.history_height(), 7);
         } else {
-            assert_eq!(layout.live.start, 8);
+            assert_eq!(layout.live.start, 7);
         }
         let mut out = ShadowDiff::new(Vec::new());
         app.render(Instant::now(), &mut out).unwrap();
         let frame = out.shadow().unwrap();
         assert_eq!(frame.cursor(), Some((4, 9)));
         assert!(row(frame, 7).trim().is_empty());
-        assert!(row(frame, 8).trim().is_empty());
+        assert!(row(frame, 8).starts_with('─'));
         assert!(row(frame, 9).starts_with(" › /"));
         assert!(row(frame, 10).starts_with('─'));
         assert!(row(frame, 11).starts_with(" › /model"));
         assert!(row(frame, 17).trim().is_empty());
         if mode == Mode::Inline {
-            assert_eq!(app.size.1 - app.dock_layout().live.start, 10);
+            assert_eq!(app.size.1 - app.dock_layout().live.start, 11);
         }
     }
 }
@@ -393,7 +393,7 @@ async fn footer_reserves_split_wrapped_and_cramped_rows_on_both_surfaces() {
             app.resize(w, h);
             let layout = app.dock_layout();
             assert_eq!(layout.footer, h - n..h);
-            assert_eq!(layout.live.end, h - n - 3);
+            assert_eq!(layout.live.end, h - n - 4);
             let frame = app.frame(&layout);
             assert!(row(&frame, h - n - 4).trim().is_empty());
             assert_eq!(frame.cursor(), Some((3, h - n - 2)));
@@ -516,7 +516,7 @@ async fn footer_shows_only_active_badges_and_tracks_local_followups() {
     let layout = app.dock_layout();
     let frame = app.frame(&layout);
     assert!(!row(&frame, layout.dock.unwrap().top.unwrap()).contains("queued"));
-    assert!(row(&frame, 23).contains("thinking: default"));
+    assert!(row(&frame, 23).trim_end().ends_with("model · default"));
     assert!(row(&frame, 23).contains("2 queued"));
     app.settle(TurnId(1));
     assert!(
@@ -725,7 +725,7 @@ fn composer_slice_marks_overflow_and_keeps_the_cursor_visible() {
     }
     let layout = app.dock_layout();
     let frame = app.frame(&layout);
-    assert!(row(&frame, 4).trim().is_empty());
+    assert!(row(&frame, 4).ends_with('─'));
     assert!(row(&frame, 5).starts_with(" › one"));
     assert!(row(&frame, 9).starts_with('↓'));
 }
@@ -750,13 +750,14 @@ fn live_tail_and_notices_take_only_the_room_above_the_chrome() {
     app.status = Some("notice".into());
     app.update_live(Paint::Stream);
     let layout = app.dock_layout();
-    assert_eq!(layout.live, 1..10);
+    assert_eq!(layout.live, 1..9);
     let frame = app.frame(&layout);
-    assert!(row(&frame, 9).contains("line 19"));
+    assert!(row(&frame, 8).contains("line 19"));
+    assert!(row(&frame, 9).trim().is_empty());
     assert!(row(&frame, 10).starts_with(" notice"));
     app.set_mode(Mode::Fullscreen);
     let layout = app.dock_layout();
-    assert_eq!(layout.live, 0..10);
+    assert_eq!(layout.live, 0..9);
 
     for mode in [Mode::Inline, Mode::Fullscreen] {
         app.set_mode(mode);

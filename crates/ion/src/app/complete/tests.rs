@@ -91,7 +91,7 @@ fn hidden_popup_keys_fall_through_even_before_resize_paints() {
         app.render(Instant::now(), &mut out).unwrap();
         let frame = out.shadow().unwrap();
         assert_eq!(frame.cursor(), Some((5, 1)));
-        assert!(row(frame, 0).trim().is_empty());
+        assert!(row(frame, 0).starts_with('─'));
         assert!(row(frame, 1).starts_with(" › /m "));
         assert!(row(frame, 3).trim().is_empty());
 

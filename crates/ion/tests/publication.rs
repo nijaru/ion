@@ -180,7 +180,7 @@ fn history_return_publishes_queued_items_once_after_coalesced_resize() {
     assert!(erase < primary.find("HISTORYROW").unwrap());
     assert_eq!(primary.matches("HISTORYROW").count(), 1);
     // Without CPR after reflow, reserve a fresh dock, then publish two transcript rows.
-    assert_eq!(primary.matches('\n').count(), 4 + 2, "{primary:?}");
+    assert_eq!(primary.matches('\n').count(), 5 + 2, "{primary:?}");
 }
 
 #[test]

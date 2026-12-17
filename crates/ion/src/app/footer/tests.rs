@@ -191,7 +191,7 @@ fn visible_reasoning_never_implies_an_effort_setting() {
     };
     assert!(render(&f).ends_with("qwen · high"));
     f.settings.as_mut().unwrap().effort = None;
-    assert!(render(&f).ends_with("qwen · thinking: default"));
+    assert!(render(&f).ends_with("qwen · default"));
     f.settings.as_mut().unwrap().effort = Some(Effort::Off);
     assert!(render(&f).ends_with("qwen · off"));
 }

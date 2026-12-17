@@ -193,11 +193,7 @@ impl Snapshot {
         }
         let mut model = single_line(&s.model.model.0);
         let level = s.effort.map_or("default", ion_ai::Effort::label);
-        let suffix = if s.effort.is_none() && w >= 48 {
-            format!(" · thinking: {level}")
-        } else {
-            format!(" · {level}")
-        };
+        let suffix = format!(" · {level}");
         if self.multi_provider && !is_unconfigured(&s.model) {
             let qualified = format!("{}/{model}", single_line(&s.model.provider.0));
             if width(&qualified, w) + width(&suffix, w) <= usize::from(w) {
