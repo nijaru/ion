@@ -207,13 +207,11 @@ fn slash_workflow_uses_live_pickers_and_quits_during_a_turn() {
     pty.send("/settings\r");
     pty.wait_for("Settings (1/");
     pty.send("diffs");
-    pty.wait_for("Show added and removed lines below each edit");
-    pty.wait_for("\x1b[?2026l");
+    pty.wait_visible("Show added and removed lines below each edit");
     pty.send("\r");
     pty.wait_for("\x1b[?2026l");
     pty.send("\x1b");
-    pty.wait_for("Type to filter");
-    pty.wait_for("\x1b[?2026l");
+    pty.wait_visible("Type to filter");
     pty.send("\x1b[27u");
     pty.wait_for("\x1b[?2026l");
     pty.send("@old");
@@ -262,8 +260,7 @@ fn slash_workflow_uses_live_pickers_and_quits_during_a_turn() {
     pty.send("/settings\r");
     pty.wait_for("Settings (1/");
     pty.send("tokens");
-    pty.wait_for("Show total input and output tokens");
-    pty.wait_for("\x1b[?2026l");
+    pty.wait_visible("Show total input and output tokens");
     pty.send("\x1b[C");
     pty.wait_for("\x1b[?2026l");
     pty.send("\x03");

@@ -91,7 +91,7 @@ fn phone_picker_shortcuts_wrap_without_cutting_off_actions() {
                 "Esc close",
             ],
         ),
-        (MenuKind::Settings, &["Space toggle", "Esc"]),
+        (MenuKind::Settings, &["Enter toggle", "Esc"]),
     ] {
         let rows = if kind == MenuKind::Model {
             vec![crate::PickerRow {
@@ -176,6 +176,38 @@ fn settings_pages_use_the_new_height_before_a_resize_repaints() {
 }
 
 #[test]
+fn settings_filter_and_help_stay_put_as_results_narrow() {
+    for (mode, width) in [Mode::Inline, Mode::Fullscreen]
+        .into_iter()
+        .flat_map(|mode| [24, 48].map(|width| (mode, width)))
+    {
+        let mut app = TuiApp::new(width, 17);
+        app.set_mode(mode);
+        app.composer.insert("/settings");
+        app.submit_command();
+        let position = |app: &mut TuiApp| {
+            let layout = app.dock_layout();
+            let frame = app.frame(&layout);
+            let Body::Picker {
+                list, description, ..
+            } = &layout.dock.unwrap().body
+            else {
+                panic!()
+            };
+            (frame.cursor().unwrap().1, list.clone(), *description)
+        };
+        let initial = position(&mut app);
+        for c in "groupz".chars() {
+            app.key(Key::Char(c));
+            assert_eq!(position(&mut app), initial);
+        }
+        assert!(app.menu.as_ref().unwrap().picker.selected().is_none());
+        app.key(Key::Escape);
+        assert_eq!(position(&mut app), initial);
+    }
+}
+
+#[test]
 fn settings_toggle_in_place_with_keys_and_escape_clears_the_filter_first() {
     let mut app = TuiApp::new(90, 24);
     app.set_mode(Mode::Fullscreen);
@@ -204,7 +236,7 @@ fn settings_toggle_in_place_with_keys_and_escape_clears_the_filter_first() {
     assert!(rows.iter().any(|s| s.contains("Settings (6/")));
     assert!(
         rows.iter()
-            .any(|s| s.contains("Group tool calls") && s.trim_end().ends_with("on"))
+            .any(|s| s.contains("Group tool calls") && s.trim_end().ends_with("[on]"))
     );
     assert!(
         rows.iter()
@@ -239,7 +271,7 @@ fn settings_toggle_in_place_with_keys_and_escape_clears_the_filter_first() {
         rows.iter()
             .any(|s| s.contains("Show the last request’s cache hit rate"))
     );
-    key(&mut app, Key::Char(' '));
+    key(&mut app, Key::Enter);
     assert!(app.status_options.show_cache_hit);
     assert_eq!(app.menu.as_ref().unwrap().query, "cache");
     assert!(!render(&mut app).last().unwrap().contains("cached"));
@@ -294,67 +326,51 @@ fn settings_scroll_between_filter_and_help_and_keep_options_aligned() {
         .position(|s| s.contains("Group tool calls"))
         .unwrap();
     let tokens = rows.iter().position(|s| s.contains("Show tokens")).unwrap();
-    let col = |s: &str| s[..s.find("off  on").unwrap()].chars().count();
-    assert_eq!(col(&rows[grouping]), col(&rows[tokens]));
     let w = usize::from(frame.size().0);
-    let x = col(&rows[grouping]);
-    assert_eq!(frame.cells()[grouping * w + x].style, DIM);
-    assert_eq!(frame.cells()[grouping * w + x + 5].style, BOLD);
-    assert_eq!(frame.cells()[tokens * w + x].style, BOLD);
-    assert_eq!(frame.cells()[tokens * w + x + 5].style, DIM);
-    assert_eq!(frame.cells()[(filter + 2) * w + 2].style, SELECT);
-    assert!(rows[filter + 2].starts_with("› Code Mode"));
-    assert!(rows.iter().any(|s| s.starts_with("  Type to filter")));
+    let x = rows[tokens].find("[off]  on").unwrap();
+    assert_eq!(rows[grouping].find(" off  [on]"), Some(x));
+    assert_eq!(frame.cells()[grouping * w + x + 1].style, DIM);
+    assert_eq!(frame.cells()[grouping * w + x + 7].style, BOLD);
+    assert_eq!(frame.cells()[tokens * w + x + 1].style, BOLD);
+    assert_eq!(frame.cells()[tokens * w + x + 7].style, DIM);
+    assert_eq!(frame.cells()[(filter + 2) * w + 3].style, SELECT);
+    assert!(rows[filter + 2].starts_with(" › Code Mode"));
+    assert!(rows[filter].starts_with(" Type to filter"));
     app.key(Key::Up);
     let picker = &app.menu.as_ref().unwrap().picker;
     assert_eq!(picker.position(), Some((picker.len(), picker.len())));
     let layout = app.dock_layout();
     let last = app.frame(&layout);
-    assert!((0..24).any(|y| row(&last, y).starts_with("› Compaction hints")));
+    assert!((0..24).any(|y| row(&last, y).starts_with(" › Compaction hints")));
     app.key(Key::Down);
     let picker = &app.menu.as_ref().unwrap().picker;
     assert_eq!(picker.position(), Some((1, picker.len())));
 
-    // Narrow layouts elide labels but retain both options and the lock state.
+    // Narrow layouts retain the current value and the lock state.
     app.resize(32, 24);
     app.auto_compact_locked = true;
     app.hints_override = Some(true);
     app.subagents_locked = true;
     app.composer.insert("/settings");
     app.submit_command();
+    app.key(Key::Down);
     let layout = app.dock_layout();
     let frame = app.frame(&layout);
     assert!((0..24).any(|y| {
         let line = row(&frame, y);
-        line.contains("Subagents") && line.contains("locked") && line.contains("off  on")
+        line.contains("› Subagents") && line.contains("[off]  on") && line.trim_end().ends_with('*')
     }));
     app.key(Key::End);
     let mut out = ShadowDiff::new(Vec::new());
     app.render(Instant::now(), &mut out).unwrap();
     let frame = out.shadow().unwrap().clone();
     let rows: Vec<_> = (0..frame.size().1).map(|y| row(&frame, y)).collect();
-    for needle in ["Auto", "Compaction"] {
-        let line = rows
-            .iter()
-            .find(|s| s.contains(needle) && s.contains("locked"))
-            .unwrap();
-        assert!(line.contains("off  on"), "{needle}: {line}");
-    }
-    let compaction = rows
-        .iter()
-        .find(|s| s.contains("Auto") && s.contains("locked"))
-        .unwrap();
-    let hint = rows
-        .iter()
-        .find(|s| s.contains("Compaction") && s.contains("locked"))
-        .unwrap();
-    assert_eq!(
-        compaction[..compaction.find("off  on").unwrap()]
-            .chars()
-            .count(),
-        hint[..hint.find("off  on").unwrap()].chars().count(),
-        "{compaction:?} {hint:?}"
-    );
+    let lock_col = |label: &str| {
+        let line = rows.iter().find(|s| s.contains(label)).unwrap();
+        assert!(line.contains("[on]") || line.contains("[off]"), "{line}");
+        line[..line.find('*').unwrap()].chars().count()
+    };
+    assert_eq!(lock_col("Auto-compaction"), lock_col("Compaction"));
 }
 
 #[test]

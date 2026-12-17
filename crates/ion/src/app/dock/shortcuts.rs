@@ -23,8 +23,10 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
     };
     let actions: &[&str] = match menu.kind {
         MenuKind::Settings if selected.is_none() => &[exit],
-        MenuKind::Settings if selected.is_some_and(|r| !r.available) => &["Locked", exit],
-        MenuKind::Settings => &["↑↓ navigate", "←→ change", "Space toggle", exit],
+        MenuKind::Settings if selected.is_some_and(|r| !r.available) => {
+            &["↑↓ move", "Locked", exit]
+        }
+        MenuKind::Settings => &["↑↓ move", "← off", "→ on", "Enter toggle", exit],
         MenuKind::Model => match selected.map(|r| r.available) {
             Some(true) => &[
                 scope,
@@ -76,7 +78,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
     };
     let compact: &[&str] = match menu.kind {
         MenuKind::Settings if selected.is_some_and(|r| r.available) => {
-            &["↑↓ move", "←→ change", exit]
+            &["↑↓ move", "Enter toggle", exit]
         }
         MenuKind::Model if selected.is_some_and(|r| r.available) => &[
             scope,
@@ -95,18 +97,24 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
         MenuKind::Model if w >= 22 => &["Ctrl+L providers", "Esc"],
         MenuKind::Model => &["Ctrl+L", "Esc"],
         MenuKind::Scoped | MenuKind::Thinking => &["Ctrl+S", "Esc"],
-        MenuKind::Settings if selected.is_some_and(|r| r.available) => &["Space toggle", "Esc"],
+        MenuKind::Settings if selected.is_some_and(|r| r.available) => &["Enter toggle", "Esc"],
         MenuKind::Sessions => &["Tab scope", "Esc"],
         _ => &["Esc"],
+    };
+    // A changing hint must not move the Settings filter or the focused row.
+    let lines = if menu.kind == MenuKind::Settings {
+        1
+    } else {
+        (h / 5).max(1)
     };
     for (fields, limit) in [
         (actions, 1),
         (compact, 1),
-        (actions, h / 5),
-        (compact, h / 5),
+        (actions, lines),
+        (compact, lines),
         (minimal, 1),
     ] {
-        if let Some(rows) = layout(fields, w, limit.max(1)) {
+        if let Some(rows) = layout(fields, w, limit) {
             return rows;
         }
     }

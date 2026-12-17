@@ -238,6 +238,7 @@ struct Pty {
     saved: LocalModes,
     rx: mpsc::Receiver<Vec<u8>>,
     buf: Vec<u8>,
+    parser: vt100::Parser,
 }
 
 impl Pty {
@@ -269,6 +270,7 @@ impl Pty {
             saved,
             rx,
             buf: Vec::new(),
+            parser: vt100::Parser::new(24, 100, 0),
         }
     }
 
@@ -300,12 +302,25 @@ impl Pty {
         );
     }
 
+    fn wait_visible(&mut self, text: &str) {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            self.wait_for("\x1b[?2026l");
+            let screen = self.parser.screen().contents();
+            if screen.contains(text) {
+                return;
+            }
+            assert!(Instant::now() < end, "waiting for {text:?}: {screen}");
+        }
+    }
+
     fn wait_for(&mut self, s: &str) -> String {
         let end = Instant::now() + Duration::from_secs(10);
         loop {
             if let Some(i) = self.buf.windows(s.len()).position(|v| v == s.as_bytes()) {
-                return String::from_utf8_lossy(&self.buf.drain(..i + s.len()).collect::<Vec<_>>())
-                    .into_owned();
+                let bytes = self.buf.drain(..i + s.len()).collect::<Vec<_>>();
+                self.parser.process(&bytes);
+                return String::from_utf8_lossy(&bytes).into_owned();
             }
             match self
                 .rx

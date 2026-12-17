@@ -38,7 +38,14 @@ impl Space {
         let detail_lines = detail_lines(menu, w.saturating_sub(2).max(1));
         let extra = detail_lines.saturating_sub(1);
         let limit = Picker::<Choice>::MAX_VISIBLE;
-        let n = (menu.picker.len() + extra).clamp(1, limit) as u16;
+        // Keep the filter, list origin and help stationary while typing.
+        // Settings has a fixed catalog, even when the filter matches nothing.
+        let count = if menu.kind == MenuKind::Settings {
+            menu.all_rows.len()
+        } else {
+            menu.picker.len()
+        };
+        let n = (count + extra).clamp(1, limit) as u16;
         let available = cap.saturating_sub(reserve).max(1);
         // The list scrolls independently of its filter and help. Keep three
         // choices on short screens before spending rows on separators.

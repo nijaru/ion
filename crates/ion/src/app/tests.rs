@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
+mod frames;
+
 use ion_session::{LiveTail, Seq, TurnId};
 
 use super::TuiApp;

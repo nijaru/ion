@@ -1148,7 +1148,7 @@ async fn enabling_subagents_does_not_reload_routes_from_disk() {
     tty.send("/settings\r").await;
     tty.until("Settings (").await;
     tty.send("Subagents").await;
-    tty.until("Let the agent delegate tasks").await;
+    tty.until_visible("Let the agent delegate tasks").await;
     tty.send("\r\x1b[27u\x1b[27udelegate fixture\r").await;
     timeout(
         WAIT,

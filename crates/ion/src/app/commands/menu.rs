@@ -227,9 +227,11 @@ impl Menu {
                 .scroll_by(if key == Key::Ctrl('r') { 1 } else { -1 });
             return None;
         }
-        // Settings are local and their rows never change asynchronously.
+        // Never interpret the space in a filter like "web search" as
+        // permission to change a tool. Enter toggles with or without a filter.
         if self.kind == MenuKind::Settings
-            && (matches!(key, Key::Enter | Key::Left | Key::Right) || key == Key::Char(' '))
+            && (matches!(key, Key::Enter | Key::Left | Key::Right)
+                || (self.query.is_empty() && key == Key::Char(' ')))
         {
             return Some(self.picker.selected()?.id.clone());
         }

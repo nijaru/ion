@@ -514,7 +514,7 @@ async fn copy_replays_the_committed_answer_after_stopping_a_tool_batch() {
     assert_eq!(fs::read(cli.path().join("effects")).unwrap(), b"x");
     tty.send("/copy\r").await;
     tty.until("\x1b]52;c;aGVsbG8Kd29ybGQ=\x07").await;
-    tty.until("Clipboard copy requested").await;
+    tty.until_visible("Clipboard copy requested").await;
     tty.send("retained draft\x18").await;
     tty.until("\x1b]52;c;aGVsbG8Kd29ybGQ=\x07").await;
     tty.send("\r").await;

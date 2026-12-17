@@ -41,7 +41,7 @@ async fn history_copies_top_prompt_as_osc52() {
     tty.until_visible("!echo copy").await;
     tty.send("y").await;
     tty.until("\x1b]52;c;IWVjaG8gY29weQ==\x07").await;
-    tty.until("Clipboard copy requested").await;
+    tty.until_visible("Clipboard copy requested").await;
     tty.send("\x1b").await;
     tty.until("\x1b[?1049l").await;
     tty.send("/quit\r").await;

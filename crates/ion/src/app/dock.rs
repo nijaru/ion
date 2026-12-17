@@ -276,7 +276,7 @@ impl TuiApp {
                     let columns = menu.all_rows.iter().fold((0, false), |(n, locked), row| {
                         (n.max(width(&row.label, w) as u16), locked || !row.available)
                     });
-                    paint_settings(frame, list.clone(), 0, &rows, columns, Some(empty));
+                    paint_settings(frame, list.clone(), pad, &rows, columns, Some(empty));
                 } else if menu.kind == MenuKind::Providers {
                     menu.paint_providers(frame, list.clone());
                 } else if matches!(menu.kind, MenuKind::Model | MenuKind::Scoped) {
@@ -328,12 +328,7 @@ impl TuiApp {
                     } else {
                         clip(text, room)
                     };
-                    let x = if menu.kind == MenuKind::Settings {
-                        2
-                    } else {
-                        pad + 2
-                    };
-                    frame.put_str(x, *y, &text, style);
+                    frame.put_str(pad + 2, *y, &text, style);
                 }
                 if let Some(y) = dock.bottom {
                     paint_rule(frame, y, None);
@@ -519,11 +514,7 @@ fn paint_details(frame: &mut Frame, menu: &super::commands::Menu, area: Range<u1
 fn paint_filter(frame: &mut Frame, y: u16, menu: &super::commands::Menu) {
     let query = &menu.query;
     let w = frame.size().0;
-    let x = if menu.kind == MenuKind::Settings {
-        2
-    } else {
-        margin(w)
-    };
+    let x = margin(w);
     let room = w.saturating_sub(x + 1);
     let text = clip_left(query, room);
     if query.is_empty() {

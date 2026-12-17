@@ -130,20 +130,17 @@ fn startup_preferences_are_independent_of_live_layout_and_auto_compaction() {
 }
 
 #[test]
-fn settings_tab_keeps_the_filter_and_space_toggles_filtered_rows() {
+fn settings_filter_accepts_spaces_without_changing_the_selected_tool() {
     let mut app = TuiApp::new(80, 24);
-    app.composer.insert("/settings");
-    app.submit_command();
-    feed(&mut app, b"status");
-    assert_eq!(app.menu.as_ref().unwrap().query, "status");
-    feed(&mut app, b"\t");
-    assert_eq!(app.menu.as_ref().unwrap().query, "status");
-    assert_eq!(app.menu.as_ref().unwrap().picker.len(), 2);
-    feed(&mut app, b" ");
-    assert!(app.status_options.show_tokens);
-    assert_eq!(app.menu.as_ref().unwrap().query, "status");
-    feed(&mut app, b" ");
-    assert!(!app.status_options.show_tokens);
+    app.web_search_locked = false;
+    feed(&mut app, b"/settings\rweb search\t");
+    let menu = app.menu.as_ref().unwrap();
+    assert_eq!(menu.query, "web search");
+    assert_eq!(menu.picker.selected().unwrap().label, "Web search");
+    assert_eq!(app.next_action(), None);
+    feed(&mut app, b"\r");
+    assert!(matches!(app.next_action(), Some(Action::SetTool(_, _))));
+    assert_eq!(app.menu.as_ref().unwrap().query, "web search");
 }
 
 #[test]

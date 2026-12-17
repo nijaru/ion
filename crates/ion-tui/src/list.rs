@@ -65,9 +65,18 @@ pub fn paint_settings(
     let w = frame.size().0;
     let room = w.saturating_sub(2 * x + 2);
     let (label, locked) = columns;
-    let both = room >= if locked { 24 } else { 15 };
-    let lock = if room >= 20 { "  locked" } else { " *" };
-    let state = if both { 7 } else { 3 } + if locked { lock.len() as u16 } else { 0 };
+    // Reserve the brackets in both columns, so neither label moves when
+    // the value changes. Keep the current value even on very narrow panes.
+    let both = room >= if locked { 24 } else { 22 };
+    let value_width = if both { 10 } else { 5 };
+    let lock = if !locked {
+        ""
+    } else if room >= label + 1 + value_width + 8 {
+        "  locked"
+    } else {
+        " *"
+    };
+    let state = value_width + lock.len() as u16;
     let show_state = room >= state + 5;
     let col = if show_state {
         (label + 3).min(room - state)
@@ -83,14 +92,7 @@ pub fn paint_settings(
         } else {
             Style::default()
         };
-        let label = if label >= col {
-            row.label
-                .split_once(": ")
-                .map_or(row.label, |(_, name)| name)
-        } else {
-            row.label
-        };
-        frame.put_str(x + 2, y, &clip(label, col.saturating_sub(1)), style);
+        frame.put_str(x + 2, y, &clip(row.label, col.saturating_sub(1)), style);
         if !show_state {
             continue;
         }
@@ -98,20 +100,30 @@ pub fn paint_settings(
         let locked = match row.value {
             SettingValue::Toggle { on, locked } => {
                 if both {
-                    frame.put_str(start, y, "off", if on { DIM } else { BOLD });
-                    frame.put_str(start + 5, y, "on", if on { BOLD } else { DIM });
+                    frame.put_str(
+                        start,
+                        y,
+                        if on { " off" } else { "[off]" },
+                        if on { DIM } else { BOLD },
+                    );
+                    frame.put_str(
+                        start + 6,
+                        y,
+                        if on { "[on]" } else { " on" },
+                        if on { BOLD } else { DIM },
+                    );
                 } else {
-                    frame.put_str(start, y, if on { "on" } else { "off" }, BOLD);
+                    frame.put_str(start, y, if on { "[on]" } else { "[off]" }, BOLD);
                 }
                 locked
             }
             SettingValue::Custom { locked } => {
-                frame.put_str(start, y, if both { "custom" } else { "mix" }, BOLD);
+                frame.put_str(start, y, if both { "[custom]" } else { "[mix]" }, BOLD);
                 locked
             }
         };
         if locked {
-            frame.put_str(start + if both { 7 } else { 3 }, y, lock, DIM);
+            frame.put_str(start + value_width, y, lock, DIM);
         }
     }
 }
