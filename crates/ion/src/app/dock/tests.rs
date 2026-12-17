@@ -185,7 +185,9 @@ fn settings_toggle_in_place_with_keys_and_escape_clears_the_filter_first() {
     assert!(!app.tool_display.inline_diffs);
     key(&mut app, Key::Left);
     assert!(!app.tool_display.inline_diffs);
-    key(&mut app, Key::Down);
+    for _ in 0..3 {
+        key(&mut app, Key::Down);
+    }
     render(&mut app);
     key(&mut app, Key::Right);
     assert!(app.status_options.show_tokens);
@@ -202,12 +204,7 @@ fn settings_toggle_in_place_with_keys_and_escape_clears_the_filter_first() {
     key(&mut app, Key::Char(' '));
     assert!(app.status_options.show_cache_hit);
     assert_eq!(app.menu.as_ref().unwrap().query, "cache");
-    assert!(
-        render(&mut app)
-            .last()
-            .unwrap()
-            .contains("↑12 ↓5 · 50% cached")
-    );
+    assert!(!render(&mut app).last().unwrap().contains("cached"));
     key(&mut app, Key::Ctrl('t'));
     assert!(app.thinking);
     assert_eq!(app.menu.as_ref().unwrap().query, "cache");
@@ -215,6 +212,12 @@ fn settings_toggle_in_place_with_keys_and_escape_clears_the_filter_first() {
     assert!(app.menu.as_ref().unwrap().query.is_empty());
     key(&mut app, Key::Escape);
     assert!(app.menu.is_none());
+    assert!(
+        render(&mut app)
+            .last()
+            .unwrap()
+            .contains("↑12 ↓5 · 50% cached")
+    );
     key(&mut app, Key::Ctrl('t'));
     assert!(!app.thinking);
     assert_eq!(
@@ -234,7 +237,7 @@ fn settings_scroll_between_filter_and_help_and_keep_options_aligned() {
     let frame = out.shadow().unwrap().clone();
     let rows: Vec<_> = (0..frame.size().1).map(|y| row(&frame, y)).collect();
     assert!(rows.iter().any(|s| s.contains("Settings (1/13)")));
-    assert!(!rows.iter().any(|s| s.contains("Fullscreen")));
+    assert!(!rows.iter().any(|s| s.contains("Subagents")));
     let filter = rows
         .iter()
         .position(|s| s.contains("Type to filter"))
@@ -268,7 +271,7 @@ fn settings_scroll_between_filter_and_help_and_keep_options_aligned() {
     assert_eq!(picker.position(), Some((picker.len(), picker.len())));
     let layout = app.dock_layout();
     let last = app.frame(&layout);
-    assert!((0..24).any(|y| row(&last, y).starts_with("› Compaction hints")));
+    assert!((0..24).any(|y| row(&last, y).starts_with("› Subagents")));
     app.key(Key::Down);
     let picker = &app.menu.as_ref().unwrap().picker;
     assert_eq!(picker.position(), Some((1, picker.len())));
@@ -318,22 +321,22 @@ fn both_composer_surfaces_use_the_same_dock_and_put_the_popup_below_the_draft() 
         let layout = app.dock_layout();
         assert_eq!(layout.popup_len(), 6);
         if mode == Mode::Fullscreen {
-            assert_eq!(app.history_height(), 7);
+            assert_eq!(app.history_height(), 8);
         } else {
-            assert_eq!(layout.live.start, 7);
+            assert_eq!(layout.live.start, 8);
         }
         let mut out = ShadowDiff::new(Vec::new());
         app.render(Instant::now(), &mut out).unwrap();
         let frame = out.shadow().unwrap();
         assert_eq!(frame.cursor(), Some((4, 9)));
         assert!(row(frame, 7).trim().is_empty());
-        assert!(row(frame, 8).starts_with('─'));
+        assert!(row(frame, 8).trim().is_empty());
         assert!(row(frame, 9).starts_with(" › /"));
         assert!(row(frame, 10).starts_with('─'));
         assert!(row(frame, 11).starts_with(" › /model"));
         assert!(row(frame, 17).trim().is_empty());
         if mode == Mode::Inline {
-            assert_eq!(app.size.1 - app.dock_layout().live.start, 11);
+            assert_eq!(app.size.1 - app.dock_layout().live.start, 10);
         }
     }
 }
@@ -390,7 +393,7 @@ async fn footer_reserves_split_wrapped_and_cramped_rows_on_both_surfaces() {
             app.resize(w, h);
             let layout = app.dock_layout();
             assert_eq!(layout.footer, h - n..h);
-            assert_eq!(layout.live.end, h - n - 4);
+            assert_eq!(layout.live.end, h - n - 3);
             let frame = app.frame(&layout);
             assert!(row(&frame, h - n - 4).trim().is_empty());
             assert_eq!(frame.cursor(), Some((3, h - n - 2)));
@@ -722,7 +725,7 @@ fn composer_slice_marks_overflow_and_keeps_the_cursor_visible() {
     }
     let layout = app.dock_layout();
     let frame = app.frame(&layout);
-    assert!(row(&frame, 4).ends_with('─'));
+    assert!(row(&frame, 4).trim().is_empty());
     assert!(row(&frame, 5).starts_with(" › one"));
     assert!(row(&frame, 9).starts_with('↓'));
 }
@@ -747,14 +750,13 @@ fn live_tail_and_notices_take_only_the_room_above_the_chrome() {
     app.status = Some("notice".into());
     app.update_live(Paint::Stream);
     let layout = app.dock_layout();
-    assert_eq!(layout.live, 1..9);
+    assert_eq!(layout.live, 1..10);
     let frame = app.frame(&layout);
-    assert!(row(&frame, 8).contains("line 19"));
-    assert!(row(&frame, 9).trim().is_empty());
+    assert!(row(&frame, 9).contains("line 19"));
     assert!(row(&frame, 10).starts_with(" notice"));
     app.set_mode(Mode::Fullscreen);
     let layout = app.dock_layout();
-    assert_eq!(layout.live, 0..9);
+    assert_eq!(layout.live, 0..10);
 
     for mode in [Mode::Inline, Mode::Fullscreen] {
         app.set_mode(mode);

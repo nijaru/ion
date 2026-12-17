@@ -50,7 +50,6 @@ fn workspace_and_session_name_fit_the_available_width() {
         24,
         &SessionUsage::default(),
         StatusOptions::default(),
-        false,
         0,
     );
     assert!(
@@ -69,7 +68,7 @@ fn context_is_visible_at_startup_and_styles_strict_thresholds() {
     f.meta.context_window = Some(262_144);
     let mut u = SessionUsage::default();
     let opts = StatusOptions::default();
-    let line = |f: &Snapshot, u: &SessionUsage| f.lines(80, 24, u, opts, false, 0)[0].text();
+    let line = |f: &Snapshot, u: &SessionUsage| f.lines(80, 24, u, opts, 0)[0].text();
     f.meta.pricing = Some(Default::default());
     assert!(line(&f, &u).starts_with("project (main) · 0/262k  "));
     u.totals = ion_ai::Usage {
@@ -95,7 +94,7 @@ fn context_is_visible_at_startup_and_styles_strict_thresholds() {
             input,
             ..Default::default()
         });
-        let [row] = &f.lines(80, 24, &u, opts, false, 0)[..] else {
+        let [row] = &f.lines(80, 24, &u, opts, 0)[..] else {
             unreachable!()
         };
         assert!(
@@ -145,7 +144,7 @@ fn cost_precision_and_telemetry_are_independent() {
             (1.25, " · $1.25"),
         ] {
             u.cost_usd = cost;
-            let [row] = &f.lines(100, 24, &u, opts, false, 0)[..] else {
+            let [row] = &f.lines(100, 24, &u, opts, 0)[..] else {
                 unreachable!()
             };
             let left = row.text();
@@ -169,7 +168,7 @@ fn narrow_footer_drops_only_the_provider_before_clipping_the_model() {
         (20, "vendor/astra · high"),
         (60, "long-provider-name/vendor/astra · high"),
     ] {
-        let lines = f.lines(w, 40, &usage, StatusOptions::default(), false, 0);
+        let lines = f.lines(w, 40, &usage, StatusOptions::default(), 0);
         assert!(
             lines.last().unwrap().text().ends_with(expected),
             "{lines:?}"
@@ -186,16 +185,15 @@ fn visible_reasoning_never_implies_an_effort_setting() {
             24,
             &SessionUsage::default(),
             StatusOptions::default(),
-            true,
             0,
         )[0]
         .text()
     };
-    assert!(render(&f).ends_with("qwen · thinking: high"));
+    assert!(render(&f).ends_with("qwen · high"));
     f.settings.as_mut().unwrap().effort = None;
     assert!(render(&f).ends_with("qwen · thinking: default"));
     f.settings.as_mut().unwrap().effort = Some(Effort::Off);
-    assert!(render(&f).ends_with("qwen · thinking: off"));
+    assert!(render(&f).ends_with("qwen · off"));
 }
 
 #[test]
@@ -208,7 +206,7 @@ fn phone_footer_wraps_badges_and_keeps_effort_on_long_models() {
     f.ephemeral = true;
     let usage = SessionUsage::default();
     for w in 20..=44 {
-        let rows = f.lines(w, 48, &usage, StatusOptions::default(), true, 2);
+        let rows = f.lines(w, 48, &usage, StatusOptions::default(), 2);
         assert!(rows.len() <= 5);
         let lines: Vec<_> = rows.iter().map(Row::text).collect();
         for field in ["read-only", "ephemeral", "2 queued", "0/262k", " · high"] {
@@ -227,11 +225,11 @@ fn footer_uses_display_width_and_keeps_the_model_visible() {
     let u = SessionUsage::default();
     let opts = StatusOptions::default();
     assert_eq!(
-        f.lines(40, 24, &u, opts, false, 0)[0].text(),
+        f.lines(40, 24, &u, opts, 0)[0].text(),
         "project (main)               qwen · high"
     );
     f.multi_provider = true;
-    let [ws, model] = &f.lines(23, 8, &u, opts, true, 0)[..] else {
+    let [ws, model] = &f.lines(23, 8, &u, opts, 0)[..] else {
         unreachable!()
     };
     assert_eq!(ws.text(), "project (main)");
@@ -242,7 +240,7 @@ fn footer_uses_display_width_and_keeps_the_model_visible() {
     f.settings.as_mut().unwrap().model.model.0 = "猫a".into();
     for w in 1..30 {
         for h in [7, 8, 12, 24, 48] {
-            for row in f.lines(w, h, &u, opts, false, 0) {
+            for row in f.lines(w, h, &u, opts, 0) {
                 assert!(width(&row.text(), w) <= usize::from(w), "{row:?}");
             }
         }

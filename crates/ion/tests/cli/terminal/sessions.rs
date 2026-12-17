@@ -519,7 +519,7 @@ async fn reopen_recovers_with_the_saved_route_and_workspace() {
             None
         };
         if flag != "-c" {
-            tty.until("Tab scope").await;
+            tty.until_visible("Tab scope").await;
             tty.until("\x1b[?2026l").await;
             tty.send("\t").await;
             tty.until("unfinished fixture").await;

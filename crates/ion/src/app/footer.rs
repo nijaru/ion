@@ -1,6 +1,5 @@
 use super::{
     StatusOptions,
-    commands::{Choice, Menu, MenuKind},
     host::is_unconfigured,
     session::Snapshot,
     usage::{self, SessionUsage, count},
@@ -44,7 +43,6 @@ impl Snapshot {
         h: u16,
         usage: &SessionUsage,
         opts: StatusOptions,
-        thinking: bool,
         queued: usize,
     ) -> Vec<Row> {
         let queue = (queued > 0).then(|| format!("{queued} queued"));
@@ -57,7 +55,7 @@ impl Snapshot {
                 .then_some("no-compact"),
             queue.as_deref(),
         ];
-        let (model, right) = self.model(w, thinking);
+        let (model, right) = self.model(w);
         let ctx = self.context(usage);
         let (text, style) = ctx.map_or_else(|| (String::new(), DIM), Context::status);
         let cost = usage.cost_label();
@@ -186,7 +184,7 @@ impl Snapshot {
         }
     }
 
-    fn model(&self, w: u16, show_thinking: bool) -> (String, String) {
+    fn model(&self, w: u16) -> (String, String) {
         let Some(s) = &self.settings else {
             return (String::new(), String::new());
         };
@@ -195,7 +193,7 @@ impl Snapshot {
         }
         let mut model = single_line(&s.model.model.0);
         let level = s.effort.map_or("default", ion_ai::Effort::label);
-        let suffix = if (show_thinking || s.effort.is_none()) && w >= 48 {
+        let suffix = if s.effort.is_none() && w >= 48 {
             format!(" · thinking: {level}")
         } else {
             format!(" · {level}")
@@ -214,211 +212,6 @@ pub fn header() -> Row {
     let mut row = Row::plain("ion", BRAND);
     row.push(concat!(" v", env!("CARGO_PKG_VERSION")), DIM);
     row
-}
-
-fn model_hints(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
-    let scope = match (menu.scoped_rows.is_some(), menu.show_all_models) {
-        (false, _) => "",
-        (true, true) => "Tab selected",
-        (true, false) => "Tab all",
-    };
-    let selected = menu.picker.selected().map(|row| row.available);
-    let exit = if menu.parent.is_some() {
-        "Esc back"
-    } else {
-        "Esc close"
-    };
-    let providers = "Ctrl+L providers";
-    let edit = if selected == Some(false) {
-        ""
-    } else {
-        "Ctrl+E edit list"
-    };
-    let (action, save) = match selected {
-        Some(true) => ("Enter select", "Ctrl+S save as default"),
-        Some(false) if w >= 48 => ("Unavailable: check /login or route configuration", ""),
-        Some(false) => ("Unavailable", ""),
-        None => ("", ""),
-    };
-    let hints = |fields: [&str; 6]| wrap(w, fields.into_iter().map(|s| (s, DIM)));
-    let full = hints([scope, action, save, edit, providers, exit]);
-    if full.len() == 1 {
-        return full;
-    }
-    let short_save = if save.is_empty() {
-        ""
-    } else {
-        "Ctrl+S set default"
-    };
-    let brief = hints([
-        scope,
-        if selected == Some(true) {
-            "Enter"
-        } else {
-            action
-        },
-        short_save,
-        edit,
-        providers,
-        exit,
-    ]);
-    if brief.len() == 1 {
-        return brief;
-    }
-    if h >= 16 && w >= 22 {
-        return full;
-    }
-    let (action, save) = match selected {
-        Some(true) => ("Enter", "Ctrl+S save"),
-        Some(false) => ("Unavailable", ""),
-        None => ("", ""),
-    };
-    let edit = if edit.is_empty() { "" } else { "Ctrl+E edit" };
-    let compact = hints([scope, action, save, edit, providers, "Esc"]);
-    if h >= 10 && compact.len() <= 2 {
-        return compact;
-    }
-    let short = if scope.is_empty() {
-        "Ctrl+L providers · Esc"
-    } else {
-        "Tab · Ctrl+L providers · Esc"
-    };
-    let text = [short, "Ctrl+L · Esc", "Esc"]
-        .into_iter()
-        .find(|s| width(s, w) <= usize::from(w))
-        .unwrap_or("Esc");
-    vec![Row::plain(clip(text, w), DIM)]
-}
-
-pub fn hints(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
-    let filtered = !menu.query.is_empty();
-    let tall = h >= 16 && w >= 16;
-    let medium = "↑↓ · Enter · Esc close";
-    let text = match menu.kind {
-        MenuKind::Scoped if !tall => [
-            "Enter toggle · Alt+↑↓ reorder · Ctrl+S save · Esc",
-            "Enter toggle · Ctrl+S save · Esc",
-            "Enter · Ctrl+S · Esc",
-        ]
-        .into_iter()
-        .find(|s| width(s, w) <= usize::from(w))
-        .unwrap_or("Enter · Esc"),
-        MenuKind::Scoped if menu.parent.is_some() => {
-            "Enter toggle · Ctrl+A all · Ctrl+X clear · Ctrl+P provider · Alt+↑↓ reorder · Ctrl+S save · Esc back"
-        }
-        MenuKind::Scoped => {
-            "Enter toggle · Ctrl+A all · Ctrl+X clear · Ctrl+P provider · Alt+↑↓ reorder · Ctrl+S save · Esc close"
-        }
-        MenuKind::Settings if menu.picker.selected().is_none() => "Esc clear",
-        MenuKind::Settings if menu.picker.selected().is_some_and(|row| !row.available) => {
-            if filtered {
-                "Locked · Esc clear"
-            } else {
-                "Locked · Esc close"
-            }
-        }
-        MenuKind::Settings => {
-            let variants: &[&str] = if filtered {
-                &[
-                    "↑↓ · Space/Enter toggle · Esc clear",
-                    "Space/Enter toggle · Esc clear",
-                    "Space toggle · Esc clear",
-                    "Space toggle · Esc",
-                    "Space · Esc",
-                ]
-            } else {
-                &[
-                    "Type to filter · ↑↓ · Space/Enter toggle · Esc close",
-                    "Type filter · Space/Enter toggle · Esc close",
-                    "Space/Enter toggle · Esc close",
-                    "Space toggle · Esc close",
-                    "Space toggle · Esc",
-                    "Space · Esc",
-                ]
-            };
-            variants
-                .iter()
-                .copied()
-                .find(|s| width(s, w) <= usize::from(w))
-                .unwrap_or("Esc")
-        }
-        MenuKind::Model => return model_hints(menu, w, h),
-        MenuKind::Thinking if !tall => [
-            "Enter select · Ctrl+S save as default · Esc close",
-            "Enter · Ctrl+S save · Esc close",
-            "Ctrl+S save · Esc close",
-            "Ctrl+S · Esc",
-            "Esc",
-        ]
-        .into_iter()
-        .find(|s| width(s, w) <= usize::from(w))
-        .unwrap_or("Esc"),
-        MenuKind::Thinking if w < 22 => "Enter select · Ctrl+S save · Esc close",
-        MenuKind::Thinking => "Enter select · Ctrl+S save as default · Esc close",
-        MenuKind::Manage => "Enter choose · Esc back",
-        MenuKind::Providers if menu.picker.selected().is_none() => "Esc",
-        MenuKind::Providers
-            if menu
-                .picker
-                .selected()
-                .is_some_and(|r| r.id == Choice::AddProvider) =>
-        {
-            if menu.parent.is_some() {
-                "Enter add · Esc back"
-            } else {
-                "Enter add · Esc close"
-            }
-        }
-        MenuKind::Providers if menu.parent.is_some() => "Enter manage · Esc back",
-        MenuKind::Providers => "Enter manage · Esc close",
-        MenuKind::Sessions if !tall => "Tab scope · Ctrl+S sort · Esc",
-        MenuKind::Sessions if w < 20 => {
-            "Ctrl+S sort · Tab scope · Ctrl+N named · Ctrl+P path · Enter · Esc"
-        }
-        MenuKind::Sessions => {
-            "Ctrl+S sort · Tab scope · Ctrl+N named · Ctrl+P path · ↑↓ · Enter · Esc close"
-        }
-        MenuKind::Commands => "Enter inspect · Esc back",
-        MenuKind::Changes => "Enter inspect · Ctrl+R revise · Esc back",
-        MenuKind::Prompts if w < 45 => "Enter recall · Esc cancel",
-        MenuKind::Prompts => "Ctrl+R older · ↑↓ · Enter recall · Esc cancel",
-        MenuKind::Help | MenuKind::SessionInfo if !tall && w < 42 => "↑↓/PgUp/PgDn · Esc close",
-        MenuKind::Help | MenuKind::SessionInfo => "Type to filter · ↑↓/PgUp/PgDn · Esc close",
-        _ if menu.picker.selected().is_none() => "Esc close",
-        _ => {
-            let full = if filtered {
-                medium
-            } else {
-                "Type to filter · ↑↓ · Enter · Esc close"
-            };
-            if tall {
-                full
-            } else {
-                [full, medium, "Enter · Esc close", "Esc close", "Esc"]
-                    .into_iter()
-                    .find(|s| width(s, w) <= usize::from(w))
-                    .unwrap_or("Esc")
-            }
-        }
-    };
-    if !tall && width(text, w) > usize::from(w) {
-        let short = match menu.kind {
-            MenuKind::Sessions => "Tab scope · Esc",
-            MenuKind::Help | MenuKind::SessionInfo => "↑↓ · Esc",
-            MenuKind::Scoped => "Enter · Esc",
-            _ => "Esc",
-        };
-        let hint = if width(short, w) <= usize::from(w) {
-            short
-        } else {
-            "Esc"
-        };
-        vec![Row::plain(clip(hint, w), DIM)]
-    } else if tall && width(text, w) > usize::from(w) {
-        wrap(w, text.split(" · ").map(|s| (s, DIM)))
-    } else {
-        vec![Row::plain(clip(text, w), DIM)]
-    }
 }
 
 #[derive(Clone, Copy)]

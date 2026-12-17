@@ -1,9 +1,10 @@
+mod shortcuts;
+
 use std::ops::Range;
 
 use super::{
     Mode, TuiApp,
     commands::{Choice, MenuKind},
-    footer,
 };
 use crate::{
     Frame, Picker, Style,
@@ -95,29 +96,13 @@ impl TuiApp {
         // Keep a publication row whenever the mandatory chrome and input leave room.
         let reserve = u16::from(inline);
         let mut y = h;
-        let mut footer_rows = self
-            .menu
-            .as_ref()
-            .filter(|_| h > 1)
-            .map(|menu| footer::hints(menu, w, h))
-            .unwrap_or_default();
-        if h > 1
-            && (self.menu.is_none()
-                || h >= 16
-                    && self
-                        .menu
-                        .as_ref()
-                        .is_some_and(|menu| menu.kind == MenuKind::Settings))
-        {
-            footer_rows.extend(self.session.lines(
-                w,
-                h,
-                &self.usage,
-                self.status_options,
-                self.thinking,
-                self.queued(),
-            ));
-        }
+        let footer_rows = match &self.menu {
+            _ if h <= 1 => Vec::new(),
+            Some(menu) => shortcuts::rows(menu, w, h),
+            None => self
+                .session
+                .lines(w, h, &self.usage, self.status_options, self.queued()),
+        };
         let footer = take(&mut y, footer_rows.len() as u16);
         let (top, bottom, body) = if let Some(menu) = &self.menu {
             let room = y.saturating_sub(reserve + 1 + u16::from(framed));
@@ -197,8 +182,9 @@ impl TuiApp {
                 },
             )
         };
-        // Keep one breathing row between transcript / live output and the framed dock.
-        if framed && y > reserve {
+        // The composer already reserves a quiet row for activity. Only menus
+        // need a separate gap above their heading.
+        if framed && self.menu.is_some() && y > reserve {
             y -= 1;
         }
         let (live, inline_group) = if inline {
@@ -247,8 +233,10 @@ impl TuiApp {
                     frame.put_spans(pad, y, &row.spans, content_width(w));
                 }
                 self.paint_input(frame, input);
-                if let Some(y) = dock.top {
-                    paint_rule(frame, y, self.activity_row(w));
+                if let Some(y) = dock.top
+                    && let Some(activity) = self.activity_row(w)
+                {
+                    paint_rule(frame, y, Some(activity));
                 }
                 if let Some(y) = dock.bottom {
                     paint_rule(frame, y, None);

@@ -452,7 +452,7 @@ async fn explicit_model_login_preserves_the_literal_draft_and_global_default() {
     tty.until("Active route fixture/second unavailable").await;
     tty.until(FRAME_END).await;
     tty.send("\x0c").await;
-    tty.until("Ctrl+L providers").await;
+    tty.until_visible("Ctrl+L providers").await;
     tty.send("\x0c").await;
     tty.until_visible("Providers").await;
     tty.send("\r").await;

@@ -515,8 +515,7 @@ async fn busy_model_switch_leaves_config_unchanged_then_cycles_and_saves_effort(
         Some(Effort::High)
     );
     tty.send("/thinking\r").await;
-    tty.until("Ctrl+S save as default").await;
-    tty.until("\x1b[?2026l").await;
+    tty.until_visible("Ctrl+S save as default").await;
     tty.send("\x13").await;
     tty.until("Default thinking level: xhigh").await;
     assert_eq!(
@@ -743,7 +742,8 @@ async fn model_search_explains_offline_routes_and_reflects_login() {
     tty.ready().await;
     tty.send("/model explicit-codex\r").await;
     tty.until("explicit-codex").await;
-    tty.until("check /login or route configuration").await;
+    tty.until_visible("check /login or route configuration")
+        .await;
     tty.until("\x1b[?2026l").await;
     tty.send("\x1b[27u/model gpt-6.2-sol\r").await;
     tty.until_model_row("gpt-6.2-sol", "openai-codex").await;

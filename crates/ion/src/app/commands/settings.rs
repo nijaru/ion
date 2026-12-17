@@ -21,69 +21,64 @@ pub(in crate::app) enum Setting {
 }
 
 impl Setting {
-    const ALL: [(Self, &'static str, &'static str); 13] = [
-        (
-            Self::GroupTools,
-            "Group tool calls",
-            "Collapse consecutive tool calls",
-        ),
-        (
-            Self::InlineDiffs,
-            "Show diffs",
-            "Show added and removed lines below each edit",
-        ),
-        (
-            Self::Tokens,
-            "Show tokens",
-            "Show total input and output tokens in the status bar",
-        ),
-        (
-            Self::CacheHit,
-            "Cache hit rate",
-            "Show the last request’s cache hit rate in the status bar",
-        ),
-        (
-            Self::ShowThinking,
-            "Show thinking",
-            "Show model reasoning in the conversation (Ctrl+T)",
-        ),
-        (
-            Self::AutoCompact,
-            "Auto-compaction",
-            "Summarize older turns when context runs low",
-        ),
-        (Self::Subagents, "Subagents", "Let the agent delegate tasks"),
-        (
-            Self::CodeExec,
-            "Code Mode",
-            "Use Python to combine tool calls",
-        ),
-        (
-            Self::WebSearch,
-            "Web search",
-            "Search the web with Firecrawl",
-        ),
-        (
-            Self::WebFetch,
-            "Web fetch",
-            "Read pages directly from public websites",
-        ),
-        (
-            Self::FileSearch,
-            "File search tools",
-            "Add grep, find and ls to search files without a shell",
-        ),
-        (
-            Self::Fullscreen,
-            "Fullscreen",
-            "Switch now and save the default. F10 switches temporarily.",
-        ),
-        (
-            Self::Hints,
-            "Compaction hints",
-            "Tell the model how much context remains. Applies next launch.",
-        ),
+    const ALL: [Self; 13] = [
+        // Conversation
+        Self::GroupTools,
+        Self::InlineDiffs,
+        Self::ShowThinking,
+        Self::Fullscreen,
+        // Status line
+        Self::Tokens,
+        Self::CacheHit,
+        // Context
+        Self::AutoCompact,
+        Self::Hints,
+        // Tools
+        Self::FileSearch,
+        Self::WebSearch,
+        Self::WebFetch,
+        Self::CodeExec,
+        Self::Subagents,
     ];
+
+    fn text(self) -> (&'static str, &'static str) {
+        match self {
+            Self::GroupTools => ("Group tool calls", "Collapse consecutive tool calls"),
+            Self::InlineDiffs => ("Show diffs", "Show added and removed lines below each edit"),
+            Self::ShowThinking => (
+                "Show thinking",
+                "Show model reasoning in the conversation (Ctrl+T)",
+            ),
+            Self::Fullscreen => (
+                "Fullscreen",
+                "Switch now and save the default. F10 switches temporarily.",
+            ),
+            Self::Tokens => (
+                "Show tokens",
+                "Show total input and output tokens in the status bar",
+            ),
+            Self::CacheHit => (
+                "Cache hit rate",
+                "Show the last request’s cache hit rate in the status bar",
+            ),
+            Self::AutoCompact => (
+                "Auto-compaction",
+                "Summarize older turns when context runs low",
+            ),
+            Self::Hints => (
+                "Compaction hints",
+                "Tell the model how much context remains. Applies next launch.",
+            ),
+            Self::FileSearch => (
+                "File search tools",
+                "Add grep, find and ls to search files without a shell",
+            ),
+            Self::WebSearch => ("Web search", "Search the web with Firecrawl"),
+            Self::WebFetch => ("Web fetch", "Read pages directly from public websites"),
+            Self::CodeExec => ("Code Mode", "Use Python to combine tool calls"),
+            Self::Subagents => ("Subagents", "Let the agent delegate tasks"),
+        }
+    }
 
     fn flag(self, prefs: &mut UiPrefs) -> &mut bool {
         match self {
@@ -134,7 +129,7 @@ impl Setting {
     }
 
     pub(super) fn description(self) -> &'static str {
-        Self::ALL[self as usize].2
+        self.text().1
     }
 }
 
@@ -142,9 +137,9 @@ impl TuiApp {
     pub(super) fn settings_menu(&mut self) {
         let rows: Vec<_> = Setting::ALL
             .into_iter()
-            .map(|(setting, label, _)| PickerRow {
+            .map(|setting| PickerRow {
                 id: Choice::Setting(setting),
-                label: label.into(),
+                label: setting.text().0.into(),
                 available: setting.lock_reason(self).is_none(),
             })
             .collect();

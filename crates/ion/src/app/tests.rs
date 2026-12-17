@@ -667,7 +667,7 @@ async fn startup_identity_is_published_once_and_footer_shows_model_and_workspace
     let now = std::time::Instant::now();
     let mut out = crate::ShadowDiff::new(Vec::new());
     app.render(now, &mut out).unwrap();
-    assert_eq!(24 - app.dock_layout().live.start, 5);
+    assert_eq!(24 - app.dock_layout().live.start, 4);
     let frame = out.shadow().unwrap();
     assert_eq!(frame.cursor(), Some((3, 21)));
     let row: String = frame.cells().iter().skip(23 * 80).map(|c| c.ch).collect();
@@ -823,13 +823,12 @@ fn composer_rules_and_activity_only_animate_during_work() {
         let mut out = ShadowDiff::new(Vec::new());
         app.render(now, &mut out).unwrap();
         let frame = out.shadow().unwrap();
-        for y in [8, 10] {
-            assert!(
-                frame.cells()[y * 72..(y + 1) * 72]
-                    .iter()
-                    .all(|c| c.ch == '─' && c.style == DIM)
-            );
-        }
+        assert!(frame.cells()[8 * 72..9 * 72].iter().all(|c| c.ch == ' '));
+        assert!(
+            frame.cells()[10 * 72..11 * 72]
+                .iter()
+                .all(|c| c.ch == '─' && c.style == DIM)
+        );
         assert_eq!(frame.cells()[9 * 72 + 1].ch, '›');
         app.render(now, &mut out).unwrap();
         assert!(
@@ -900,9 +899,7 @@ fn ctrl_t_reveals_and_hides_literally_rendered_reasoning() {
             assert_eq!(row.text(), "│ **thought**");
             assert_eq!(row.spans[1].style, THINK);
             assert_eq!(
-                app.session
-                    .lines(80, 24, &app.usage, app.status_options, app.thinking, 0)[0]
-                    .text(),
+                app.session.lines(80, 24, &app.usage, app.status_options, 0)[0].text(),
                 ""
             );
         } else {

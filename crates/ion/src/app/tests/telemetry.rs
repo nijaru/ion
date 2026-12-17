@@ -59,7 +59,7 @@ async fn committed_usage_survives_compaction_and_uses_the_new_context_estimate()
     assert_eq!(stats(&app), "Context 0/262k (0%) · Auto-compaction on");
     let line = |app: &TuiApp| {
         app.session
-            .lines(120, 24, &app.usage, app.status_options, false, 0)[0]
+            .lines(120, 24, &app.usage, app.status_options, 0)[0]
             .text()
     };
     for (prompt, footer, summary) in [

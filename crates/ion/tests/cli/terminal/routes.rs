@@ -1056,7 +1056,7 @@ async fn code_mode_setting_updates_requests_and_respects_launch_policy() {
         tty.ready().await;
         fs::write(&instructions, "new instructions require reload").unwrap();
         tty.send("/settings\r").await;
-        tty.until_visible("Code Mode").await;
+        tty.until_visible("Settings (").await;
         tty.send(if locked { "code" } else { "code\r" }).await;
         tty.until_visible(if locked {
             "Code Mode is fixed"

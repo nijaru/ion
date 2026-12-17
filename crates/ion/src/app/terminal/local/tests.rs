@@ -108,7 +108,7 @@ async fn model_action_refreshes_limits_and_prices_without_resetting_totals() {
     app.status_options.show_tokens = true;
     let line = |app: &TuiApp| {
         app.session
-            .lines(100, 24, &app.usage, app.status_options, false, 0)[0]
+            .lines(100, 24, &app.usage, app.status_options, 0)[0]
             .text()
     };
     let row = line(&app);
