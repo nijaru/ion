@@ -8,12 +8,8 @@ impl TuiApp {
             return;
         }
         let mut rows = Vec::new();
-        let mut shell = None;
         for item in self.transcript.items() {
             match &item.kind {
-                // Operator input is a separate transcript item. Keep the !/!!
-                // marker visible; even a local-only command is inspectable here.
-                ItemKind::Operator(command) => shell = Some(command.as_str()),
                 ItemKind::Tool {
                     tool,
                     operator,
@@ -24,7 +20,7 @@ impl TuiApp {
                     ..
                 } if tool == "bash" => {
                     let command = if *operator {
-                        shell.take()
+                        self.transcript.operator_input(item.id.seq)
                     } else {
                         target.as_deref()
                     };

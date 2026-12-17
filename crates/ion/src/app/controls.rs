@@ -248,6 +248,7 @@ impl TuiApp {
             Key::Escape | Key::Ctrl('c' | 'o') => self.set_mode(self.previous),
             Key::ToggleFullscreen => self.set_mode(Mode::Fullscreen),
             Key::Char('o') => self.open_log(),
+            Key::Char('[' | ']') => self.step_change(key == Key::Char('[')),
             Key::Char('y') => self.copy_item(),
             Key::Char('r') => self.revise_visible(),
             Key::Up | Key::Down => self.scroll(if key == Key::Up { -1 } else { 1 }),

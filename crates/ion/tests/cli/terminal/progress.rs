@@ -573,6 +573,22 @@ async fn interrupted_repair_reopens_on_responses_with_paired_results() {
             && frame.contains("greet.sh")
     })
     .await;
+    tty.send("\r").await;
+    tty.until_frame("newest edit", |frame| {
+        frame.contains("History ·") && frame.contains("${1:-world}")
+    })
+    .await;
+    tty.send("[").await;
+    tty.until_visible("greet.sh NAME").await;
+    tty.send("[").await;
+    tty.until_visible("No earlier change").await;
+    tty.send("]").await;
+    tty.until_frame("back at newest edit", |frame| {
+        frame.contains("${1:-world}") && !frame.contains("greet.sh NAME")
+    })
+    .await;
+    tty.send("\x1b[27u\x1bc").await;
+    tty.until_visible("Recorded edits and writes").await;
     tty.send("\x12").await;
     tty.until_visible("Requested revision:").await;
     tty.send("\x1b[27u/quit\r").await;

@@ -127,9 +127,13 @@ impl TuiApp {
     }
 
     fn viewer_header(&self) -> &str {
-        self.workspace_notice.as_deref().unwrap_or(
-            "History · Ctrl+Shift+F find · o output · r revise · Esc back · Ctrl+End follows",
-        )
+        self.workspace_notice
+            .as_deref()
+            .unwrap_or(if self.size.0 < 73 {
+                "History · [] changes · o output · Esc back"
+            } else {
+                "History · Ctrl+Shift+F find · o output · [] changes · r revise · Esc back"
+            })
     }
 
     pub(super) fn viewer_header_rows(&self) -> u16 {

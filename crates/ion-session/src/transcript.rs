@@ -224,12 +224,26 @@ pub struct Transcript {
     // Full arguments, not the shortened display target. Only observed successes
     // belong here; a proposed call is not evidence of a filesystem change.
     changes: BTreeMap<Seq, Vec<String>>,
+    operator_sources: BTreeMap<Seq, Seq>,
     pending_children: BTreeMap<OccurrenceId, Vec<ChildTool>>,
 }
 
 impl Transcript {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Original operator input, including the ! or !! marker, for a recorded result.
+    pub fn operator_input(&self, result: Seq) -> Option<&str> {
+        let seq = *self.operator_sources.get(&result)?;
+        let i = self
+            .items
+            .binary_search_by_key(&ItemId { seq, sub: 0 }, |item| item.id)
+            .ok()?;
+        match &self.items[i].kind {
+            ItemKind::Operator(input) => Some(input),
+            _ => None,
+        }
     }
 
     /// Original paths supplied to a successful direct edit or write, by result sequence.
@@ -361,6 +375,9 @@ impl Transcript {
                     _ => None,
                 };
                 let operator = matches!(source, Some(ItemKind::Operator(_)));
+                if operator {
+                    self.operator_sources.insert(rec.seq, occ.seq);
+                }
                 let children = self.pending_children.remove(occ).unwrap_or_default();
                 Some(ItemKind::Tool {
                     call_id: call_id.clone(),

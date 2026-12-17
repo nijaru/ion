@@ -130,7 +130,8 @@ In History or fullscreen, `Ctrl+Up` and `Ctrl+Down` jump between messages withou
 recalling or changing your draft. `Ctrl+Home` goes to the top; `Ctrl+End` follows new output.
 
 - **Copy:** In History, `y` copies the first visible item. Drag to copy in History, fullscreen, or the output viewer (requires OSC 52).
-- **Page:** After a command finishes, `o` opens output for the tool at the top of History, or the latest capture if no tool is there. Use `←` and `→` to change pages and `Esc` to return to History.
+- **Review changes:** In History, `[` and `]` jump to the previous and next successful edit or write. From the live end, `[` opens the latest change. Press `r` to draft a revision.
+- **Inspect output:** Press `o` on a tool in History, or while following to open the latest capture. In the output viewer, `[` and `]` switch captures, `←` and `→` switch pages, and `Esc` returns to History.
 - **Find:** In all three views, `Ctrl+Shift+F` opens Find. `Enter` or `Ctrl+G` finds the next match; `Shift+Enter` or `Ctrl+Shift+G` finds the previous one. `Esc` closes Find.
 - The output viewer searches beyond the History preview and ignores ASCII case. Narrow the query if the count reaches `4096+`.
 

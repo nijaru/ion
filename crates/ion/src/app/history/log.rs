@@ -33,6 +33,7 @@ pub(crate) struct FindRequest {
 }
 
 pub(crate) struct Log {
+    item: ion_session::ItemId,
     req: Request,
     label: String,
     page: Page,
@@ -57,7 +58,11 @@ enum Page {
 }
 
 impl Log {
-    fn from_item(item: &Item) -> Option<Self> {
+    fn captured(item: &Item) -> bool {
+        matches!(&item.kind, ItemKind::Tool { artifact: Some(a), .. } if a.bytes > 0)
+    }
+
+    fn from_item(item: &Item, transcript: &ion_session::Transcript) -> Option<Self> {
         let ItemKind::Tool {
             tool,
             target,
@@ -70,15 +75,24 @@ impl Log {
         if a.bytes == 0 {
             return None;
         }
+        let mut label = format!("#{} ", item.id.seq.0);
+        let command = transcript.operator_input(item.id.seq);
+        if command.is_none() {
+            label.push_str(tool);
+            if target.is_some() {
+                label.push(' ');
+            }
+        }
+        if let Some(line) = command.or(target.as_deref()).and_then(|s| s.lines().next()) {
+            label.extend(line.chars().take(180));
+        }
         Some(Self {
+            item: item.id,
             req: Request {
                 artifact: a.clone(),
                 start: 0,
             },
-            label: target.as_ref().map_or_else(
-                || tool.clone(),
-                |s| format!("{tool} {}", s.lines().next().unwrap_or_default()),
-            ),
+            label,
             page: Page::Loading,
             top: 0,
             jump: None,
@@ -242,7 +256,7 @@ impl Log {
             } else if let Some(find) = &self.find {
                 find.footer(w)
             } else {
-                clip("Ctrl+Shift+F find · Drag to copy · Esc back", w)
+                clip("Ctrl+Shift+F find · [] outputs · Esc back", w)
             };
             frame.put_str(0, h - 1, &footer, DIM);
         }
@@ -324,20 +338,23 @@ impl TuiApp {
         self.log = items
             .binary_search_by_key(&id, |item| item.id)
             .ok()
-            .and_then(|i| Log::from_item(&items[i]));
+            .and_then(|i| Log::from_item(&items[i], &self.transcript));
     }
 
     pub(in crate::app) fn open_log(&mut self) {
         if let Some(Anchor::Item { id, .. }) = self.viewport.anchor() {
             self.open_selected_log(id);
-            return;
+        } else {
+            self.log = self
+                .transcript
+                .items()
+                .iter()
+                .rev()
+                .find_map(|item| Log::from_item(item, &self.transcript));
         }
-        self.log = self
-            .transcript
-            .items()
-            .iter()
-            .rev()
-            .find_map(Log::from_item);
+        if self.log.is_none() {
+            self.feedback("No captured output here · Esc then Alt+E for commands");
+        }
     }
 
     pub(crate) fn log_key(&mut self, key: Key) -> bool {
@@ -345,6 +362,24 @@ impl TuiApp {
             return false;
         };
         match key {
+            Key::Char('[' | ']') if log.find.is_none() => {
+                let older = key == Key::Char('[');
+                if let Some(item) = super::adjacent(
+                    self.transcript.items(),
+                    Some(log.item),
+                    older,
+                    Log::captured,
+                ) {
+                    // Browsing captures must not move the History return point.
+                    self.open_selected_log(item.id);
+                } else {
+                    log.feedback = Some(if older {
+                        "No earlier output"
+                    } else {
+                        "No later output"
+                    });
+                }
+            }
             FIND_KEY if log.find.is_none() => {
                 log.find = Some(Find::default());
                 log.feedback = None;

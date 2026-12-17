@@ -44,6 +44,7 @@ const KEYS: &[&str] = &[
     "Find: Enter / Ctrl+G · Next match",
     "Find: Shift+Enter / Ctrl+Shift+G · Previous match",
     "History: o · Open captured output",
+    "History: [ / ] · Earlier / later change (in output: earlier / later capture)",
     "History / Fullscreen / Captured output: Drag over text · Copy selection (terminal clipboard)",
     "History / Fullscreen: Ctrl+Up / Ctrl+Down · Previous / next message (also with Shift)",
     "History / Fullscreen: Ctrl+Home / Ctrl+End · Top / follow latest output",
