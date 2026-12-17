@@ -60,6 +60,15 @@ async fn managed_input_and_collection_are_scoped_to_the_open_session() {
     let id = start(&s, "printf ready; cat; printf done; exit 7").await;
     let poll = json!({"command_id":id, "yield_ms":0});
     assert_eq!(execute(&other, poll.clone()).await.0, ToolStatus::Error);
+    for command in ["poll", "status"] {
+        let (status, view) = execute(&s, json!({"command_id": id, "command": command})).await;
+        assert_eq!(status, ToolStatus::Error);
+        assert!(
+            view.contains(r#"send only {"command_id":"<id>"}"#),
+            "{view}"
+        );
+    }
+    assert_eq!(execute(&s, poll.clone()).await.0, ToolStatus::Ok);
     let (_, view) = execute(
         &s,
         json!({"command_id":id, "stdin":"hello\n", "yield_ms":50}),

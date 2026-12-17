@@ -65,7 +65,7 @@ impl Tool for BashTool {
     fn spec(&self) -> ToolSpec {
         spec(
             "bash",
-            "Run command to completion, or set yield_ms (0–60000) to return a session command_id if still running. Pass command_id instead of command to poll (yield_ms: 0), wait (default 1000ms), send stdin (include newline; empty closes input), or request stop:true. Running/Stopping are not exit verdicts. Collect the final result. At most eight outstanding; session close stops them.",
+            "Run command to completion, or set yield_ms (0–60000) to return a session command_id if still running. To wait, send only {\"command_id\":\"<id>\"} (default 1000ms). Add yield_ms:0 to poll, stdin to send input (include newline; empty closes input), or stop:true to request cancellation. Omit command and timeout_secs on all follow-ups. Running/Stopping are not exit verdicts. Collect the final result. At most eight outstanding; session close stops them.",
             json!({
                 "command": {"type": ["string","null"]},
                 "command_id": {"type": ["string","null"]},
@@ -95,9 +95,14 @@ impl Tool for BashTool {
             let wait = a.yield_ms.map(Duration::from_millis);
             if let Some(id) = a.command_id {
                 let stop = a.stop.unwrap_or(false);
-                if a.command.is_some() || a.timeout_secs.is_some() || (stop && a.stdin.is_some()) {
+                if a.command.is_some() || a.timeout_secs.is_some() {
                     return Err(ToolError::InvalidArgs(
-                        "command_id accepts only yield_ms and either stdin or stop".into(),
+                        r#"Omit command and timeout_secs. To wait, send only {"command_id":"<id>"}."#.into(),
+                    ));
+                }
+                if stop && a.stdin.is_some() {
+                    return Err(ToolError::InvalidArgs(
+                        "Cannot send stdin and stop a command together".into(),
                     ));
                 }
                 return ctx
