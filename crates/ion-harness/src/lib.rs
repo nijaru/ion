@@ -52,6 +52,10 @@ pub use selection::{Access, ToolSelection, select_tools};
 pub use subagent::{RouteResolver, SubagentTool};
 pub use write::WriteTool;
 
+// A delegated child may write files. Keep exploration separate from the
+// shared parallel group used by subagents and third-party tools.
+const FILE_READS: &str = "ion-coding:file-reads";
+
 const CAP: usize = 50 * 1024;
 const READ_ONLY: &[&str] = &[
     "read",

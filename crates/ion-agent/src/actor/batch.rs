@@ -19,6 +19,9 @@ use ion_session::{
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
+// Bound worker fan-out even when a provider emits a long run of tool calls.
+const MAX_PARALLEL: usize = 16;
+
 pub(super) struct Batch {
     calls: VecDeque<DispatchedCall>,
     admission: Admission,
@@ -142,14 +145,19 @@ impl SessionActor {
             let done = call.not_started(crate::ToolError::Cancelled);
             return self.complete_tool(call, done).await;
         }
-        let parallel = |call: &DispatchedCall| {
+        let group = |call: &DispatchedCall| {
             self.profile
                 .tools
                 .get(&call.tool)
-                .is_some_and(crate::Tool::parallel)
+                .and_then(crate::Tool::parallel_group)
         };
-        let n = if parallel(&first) {
-            batch.calls.iter().take_while(|c| parallel(c)).count()
+        let n = if let Some(key) = group(&first) {
+            batch
+                .calls
+                .iter()
+                .take(MAX_PARALLEL - 1)
+                .take_while(|c| group(c) == Some(key))
+                .count()
         } else {
             0
         };

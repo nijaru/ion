@@ -214,10 +214,17 @@ pub trait Tool: Send + Sync {
         policy.permissions == crate::HostPermissions::Unsandboxed
     }
 
-    /// Allows this call to run alongside other opted-in calls in the same batch.
+    /// Opt into the shared parallel group. Override `parallel_group` instead
+    /// for operations that may overlap only with a specific family of tools.
     /// Concurrency safety is independent of replay safety.
     fn parallel(&self) -> bool {
         false
+    }
+
+    /// Only consecutive calls with the same group key may overlap.
+    /// None is a barrier, including between two calls to the same tool.
+    fn parallel_group(&self) -> Option<&'static str> {
+        self.parallel().then_some("default")
     }
 
     fn execute(&self, args: Value, ctx: ToolContext) -> ToolFuture<'_>;

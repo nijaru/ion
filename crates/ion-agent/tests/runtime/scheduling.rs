@@ -28,8 +28,12 @@ impl Tool for Record {
         spec(self.name)
     }
 
-    fn parallel(&self) -> bool {
-        self.name != "serial"
+    fn parallel_group(&self) -> Option<&'static str> {
+        match self.name {
+            "serial" => None,
+            "scan" => Some("reads"),
+            _ => Some("default"),
+        }
     }
 
     fn execute(&self, _: Value, _: ToolContext) -> ToolFuture<'_> {
@@ -177,6 +181,45 @@ async fn task_commits_parallel_results_before_the_barrier_and_joins_on_stop() {
         assert_eq!(script.requests().len(), if stop { 1 } else { 2 });
         agent.close().await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn parallel_groups_bound_fanout_and_drain_before_another_group() {
+    let (entered, mut rx) = mpsc::unbounded_channel();
+    let release = Arc::new(Semaphore::new(0));
+    let tools = ["scan", "child"].map(|name| {
+        Arc::new(Record {
+            name,
+            entered: entered.clone(),
+            release: release.clone(),
+        }) as Arc<dyn Tool>
+    });
+    let mut batch: Vec<_> = (0..17)
+        .map(|i| call(&format!("c{i}"), "scan", json!({})))
+        .collect();
+    batch.push(call("last", "child", json!({})));
+    let rt = Runtime::builder(ScriptedProvider::new([calls(batch), say("done")]), model())
+        .tools(tools.to_vec())
+        .build()
+        .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    let run = s.submit(super::input("batch")).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        for _ in 0..16 {
+            assert_eq!(rx.recv().await, Some("scan"));
+        }
+        assert!(rx.try_recv().is_err());
+        release.add_permits(16);
+        assert_eq!(rx.recv().await, Some("scan"));
+        assert!(rx.try_recv().is_err());
+        release.add_permits(1);
+        assert_eq!(rx.recv().await, Some("child"));
+        release.add_permits(1);
+        run.wait().await.unwrap();
+    })
+    .await
+    .unwrap();
+    s.close().await.unwrap();
 }
 
 #[tokio::test]

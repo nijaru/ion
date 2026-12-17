@@ -46,6 +46,10 @@ impl Tool for LsTool {
         )
     }
 
+    fn parallel_group(&self) -> Option<&'static str> {
+        Some(crate::FILE_READS)
+    }
+
     fn replay(&self) -> ReplayPolicy {
         ReplayPolicy::Idempotent
     }

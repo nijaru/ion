@@ -420,6 +420,24 @@ async fn ls_sorts_names_before_adding_directory_markers() {
 }
 
 #[test]
+fn only_file_exploration_shares_the_read_group() {
+    let group = GrepTool::default().parallel_group().unwrap();
+    assert_ne!(
+        ion_harness::SubagentTool::new().parallel_group(),
+        Some(group)
+    );
+    let tools = ion_harness::tools().into_iter().chain(read_only_tools());
+    for tool in tools {
+        let name = tool.spec().name;
+        assert_eq!(
+            tool.parallel_group() == Some(group),
+            matches!(name.as_str(), "read" | "grep" | "find" | "ls"),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn selection_preserves_default_and_read_only_authority() {
     let names = |tools: Vec<std::sync::Arc<dyn Tool>>| {
         tools

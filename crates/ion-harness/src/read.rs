@@ -66,6 +66,10 @@ impl Tool for ReadTool {
         )
     }
 
+    fn parallel_group(&self) -> Option<&'static str> {
+        Some(crate::FILE_READS)
+    }
+
     fn replay(&self) -> ReplayPolicy {
         ReplayPolicy::Idempotent
     }
