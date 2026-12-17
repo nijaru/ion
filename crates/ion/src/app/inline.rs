@@ -114,6 +114,8 @@ impl TuiApp {
         Ok(true)
     }
 
+    // Native scrollback cannot be rewritten. Keep only a short run mutable
+    // for grouping instead of holding an entire turn until the answer starts.
     fn open_group(&self, end: usize) -> bool {
         end == self.transcript.items().len()
             && self.active.is_some()
@@ -174,7 +176,7 @@ impl TuiApp {
             for req in run.iter().filter_map(|item| detail.request(item)).take(32) {
                 waiting |= self.viewport.artifacts.request(req);
             }
-            if self.flush_group.is_none() && self.open_group(end) {
+            if self.flush_group.is_none() && run.len() < 4 && self.open_group(end) {
                 return false;
             }
             self.flush_group = Some(end);

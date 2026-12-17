@@ -559,6 +559,15 @@ fn queue_previews_are_bounded_and_do_not_edit_recalled_drafts() {
     assert!(rows[1].text().starts_with("Follow-up: 猫"));
     assert!(rows[1].text().ends_with('…'));
     assert_eq!(rows[3].text(), "+3 more");
+    for mode in [Mode::Inline, Mode::Fullscreen] {
+        app.set_mode(mode);
+        let layout = app.dock_layout();
+        let frame = app.frame(&layout);
+        let rule = layout.dock.unwrap().top.unwrap();
+        assert!(row(&frame, rule - 2).contains("+3 more"));
+        assert!(row(&frame, rule - 1).trim().is_empty());
+        assert!(row(&frame, rule).contains("Working"));
+    }
     app.resize(16, 24);
     assert!(app.status_rows(6, true).is_empty());
     app.dequeue();
@@ -566,6 +575,20 @@ fn queue_previews_are_bounded_and_do_not_edit_recalled_drafts() {
         app.composer.text(),
         format!("one\ntwo\n\n{long}\n\n1\n\n2\n\n3\n\n4")
     );
+}
+
+#[test]
+fn pending_message_wraps_once_and_leaves_the_composer_separate() {
+    let mut app = TuiApp::new(48, 16);
+    app.activate(TurnId(1));
+    app.queue_prompt("First line\r\nSecond line\nThird".into(), false);
+    let layout = app.dock_layout();
+    let frame = app.frame(&layout);
+    let top = layout.dock.unwrap().top.unwrap();
+    assert_eq!(row(&frame, top - 3).trim_end(), " Steer: First line");
+    assert_eq!(row(&frame, top - 2).trim_end(), "        Second line…");
+    assert!(row(&frame, top - 1).trim().is_empty());
+    assert!(row(&frame, top).contains("Working"));
 }
 
 #[test]

@@ -54,7 +54,7 @@ impl Updates {
         // expanding the transcript. Once visible, refresh at the normal rate.
         Self {
             rx,
-            next: Instant::now() + Duration::from_millis(350),
+            next: Instant::now() + INTERVAL,
             port,
             turn,
         }

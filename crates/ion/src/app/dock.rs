@@ -168,7 +168,17 @@ impl TuiApp {
             let bottom = framed.then(|| take(&mut y, 1).start);
             let input = take(&mut y, n);
             let top = framed.then(|| take(&mut y, 1).start);
-            let status = self.status_rows(y.saturating_sub(reserve).min(6), framed);
+            let available = y.saturating_sub(reserve);
+            let status = self.status_rows(available.min(6), framed);
+            // Queue previews belong to the transcript, not the input frame.
+            // Never displace a preview or the inline publication row for a gap.
+            if framed
+                && self.queued() > 0
+                && !status.is_empty()
+                && status.len() < usize::from(available)
+            {
+                y -= 1;
+            }
             y -= status.len() as u16;
             let status_top = y;
             (
@@ -188,12 +198,7 @@ impl TuiApp {
         }
         let (live, inline_group) = if inline {
             let room = y.saturating_sub(reserve);
-            let cap = usize::from(if self.transcript.live().text.is_empty() {
-                room.min(6)
-            } else {
-                room
-            });
-            let (height, group) = self.inline_window(cap);
+            let (height, group) = self.inline_window(usize::from(room));
             (y - height as u16..y, group)
         } else {
             (0..y, Vec::new())
@@ -214,7 +219,13 @@ impl TuiApp {
         } else {
             self.open_group_rows(room)
         };
-        (cap.min(group.len() + self.live_rows.len()), group)
+        // Limit speculative reasoning, not completed calls or running tools.
+        let live = if self.transcript.live().text.is_empty() && self.live_rows.tool_height() == 0 {
+            self.live_rows.len().min(6)
+        } else {
+            self.live_rows.len()
+        };
+        (cap.min(group.len() + live), group)
     }
 
     pub(super) fn paint_dock(&mut self, frame: &mut Frame, layout: &DockLayout) {
@@ -451,14 +462,43 @@ impl TuiApp {
         } else {
             queued.min(slots)
         };
+        // Give a single pending message two lines. With multiple messages
+        // prioritize seeing each one over wrapping the first.
+        let lines = if queued == 1 { slots.min(2) } else { 1 };
         for (mode, text) in self.previews().take(n) {
-            let mut s = format!("{mode}: ");
-            s.extend(
-                text.chars()
-                    .take(usize::from(w) + 1)
-                    .map(|c| if c.is_control() { ' ' } else { c }),
-            );
-            rows.push(Row::plain(clip(&s, w), DIM));
+            let label = format!("{mode}: ");
+            let cols = w.saturating_sub(label.len() as u16);
+            let preview: String = text
+                .chars()
+                .take(usize::from(w) * lines + 1)
+                .filter(|&c| c != '\r')
+                .map(|c| {
+                    if c.is_control() && !(c == '\n' && lines > 1) {
+                        ' '
+                    } else {
+                        c
+                    }
+                })
+                .collect();
+            for (i, part) in spans(&preview, cols).take(lines).enumerate() {
+                let mut row = Row::plain(
+                    if i == 0 {
+                        label.clone()
+                    } else {
+                        " ".repeat(label.len())
+                    },
+                    DIM,
+                );
+                if i + 1 == lines && part.end < preview.len() {
+                    row.push(
+                        &clip(&format!("{}…", &preview[part]), cols),
+                        Style::default(),
+                    );
+                } else {
+                    row.push(&preview[part], Style::default());
+                }
+                rows.push(row);
+            }
         }
         if queued > n && n < slots {
             rows.push(Row::plain(format!("+{} more", queued - n), DIM));

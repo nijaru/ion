@@ -28,6 +28,37 @@ async fn bash_batch(conn: &mut tokio::net::TcpStream, commands: &[&str]) {
 }
 
 #[tokio::test]
+async fn long_tool_runs_publish_before_the_reply_without_repeating_rows() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    save(&cli, vec![route("local", sock.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd(["--inline", "--no-session"]));
+    tty.ready().await;
+    tty.send("check the steps\r").await;
+    for n in 1..=8 {
+        let (mut conn, _) = request(&sock).await;
+        bash_batch(&mut conn, &[&format!("true step-{n}")]).await;
+    }
+    let (mut conn, _) = request(&sock).await;
+    tty.until_frame("all eight steps before the reply", |screen| {
+        (1..=8).all(|n| screen.contains(&format!("Bash true step-{n}")))
+    })
+    .await;
+    say(&mut conn, "steps complete").await;
+    tty.until_idle("steps complete").await;
+    let screen = tty.parser.screen().contents();
+    for n in 1..=8 {
+        assert_eq!(
+            screen.matches(&format!("Bash true step-{n}")).count(),
+            1,
+            "{screen}"
+        );
+    }
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn model_can_yield_and_finish_a_command_on_the_next_turn() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();
@@ -140,7 +171,7 @@ async fn queue_recall_and_branch_refresh_follow_the_turn() {
     let (mut conn, _) = request(&sock).await;
     tty.until_visible("Working").await;
     tty.send("next task\x1b[13;3u").await;
-    tty.until("Follow-up: next task").await;
+    tty.until_visible("Follow-up: next task").await;
     tty.send("\x1b[1;3A").await;
     tty.until("Queued prompt restored").await;
     std::fs::write(head, "ref: refs/heads/topic2\n").unwrap();
