@@ -27,6 +27,14 @@ pub(super) fn repo(dir: &Path) -> PathBuf {
 
 fn git(dir: &Path, args: impl IntoIterator<Item = impl AsRef<OsStr>>) {
     let out = std::process::Command::new("git")
+        // Fixture commits must never invoke a contributor's signer or hooks.
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            dir.join(".git/ion-empty-global-config"),
+        )
+        .env_remove("GIT_CONFIG_COUNT")
+        .env_remove("GIT_CONFIG_PARAMETERS")
         .arg("-C")
         .arg(dir)
         .args(args)
