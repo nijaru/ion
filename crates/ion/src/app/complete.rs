@@ -37,8 +37,13 @@ enum Token {
 }
 
 impl Token {
-    fn at(text: &str, caret: usize) -> Option<Self> {
-        if caret == text.len()
+    fn at(editor: &crate::Composer) -> Option<Self> {
+        let text = editor.text();
+        let caret = editor.caret();
+        let visible = editor.unfolded_range();
+        let command = visible == (0..text.len()) && text.starts_with('/');
+        if command
+            && caret == text.len()
             && let Some((name, query)) = text.split_once(' ')
             && !query.contains(['\n', '\r'])
             && let Some(cmd) = Command::ALL.iter().find(|cmd| cmd.name == name)
@@ -46,18 +51,25 @@ impl Token {
         {
             return Some(Self::Argument(cmd.name, query.trim_start().into()));
         }
-        if text.starts_with('/') && !text.starts_with("//") && !text.contains(char::is_whitespace) {
+        if command && !text.starts_with("//") && !text.contains(char::is_whitespace) {
             return Some(match text.strip_prefix(SKILL) {
                 Some(name) => Self::Skill(name.into()),
                 None => Self::Slash(text.into()),
             });
         }
-        let line = text[..caret].rfind('\n').map_or(0, |i| i + 1);
-        let mut chars = text[line..]
+        // Quoting cannot cross a folded paste. Keep raw offsets so accepting
+        // a suggestion only replaces the visible reference, never the paste.
+        let line = text[visible.start..caret]
+            .rfind('\n')
+            .map_or(visible.start, |i| visible.start + i + 1);
+        let mut chars = text[line..visible.end]
             .char_indices()
             .map(|(i, c)| (line + i, c))
             .peekable();
-        let mut boundary = true;
+        let mut boundary = text[..line]
+            .chars()
+            .next_back()
+            .is_none_or(|c| terminates(c) || c == '=');
         while let Some((i, c)) = chars.next() {
             if i >= caret {
                 break;
@@ -420,9 +432,7 @@ impl TuiApp {
             self.dismiss_complete();
             return;
         }
-        let token = Token::at(self.composer.text(), self.composer.caret()).filter(|token| {
-            !matches!(token, Token::File { range, .. } if self.composer.is_folded(range.clone()))
-        });
+        let token = Token::at(&self.composer);
         let c = &mut self.complete;
         if c.token == token {
             return;

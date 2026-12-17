@@ -868,6 +868,37 @@ fn only_a_visible_scan_owns_the_first_escape() {
 }
 
 #[test]
+fn file_completion_never_consumes_the_leading_space_of_a_fold() {
+    let mut app = file_app();
+    let paste = " text".repeat(250);
+    app.step(TermEvent::Paste(paste.clone()), None).unwrap();
+    app.step(TermEvent::Key(Key::Left), None).unwrap();
+    feed(&mut app, b"@sr");
+    let (id, _, _) = app.file_scan().unwrap();
+    app.files_loaded(id, vec!["src/lib.rs".into()]);
+    paint(&mut app, &mut ShadowDiff::new(Vec::new()));
+    feed(&mut app, b"\t");
+    let path = "src/lib.rs";
+    assert_eq!(app.composer.text(), format!("{path}{paste}"));
+    assert_eq!(app.composer.caret(), path.len());
+    assert!(app.composer.is_folded(path.len()..path.len() + 1));
+}
+
+#[test]
+fn folded_quotes_cannot_capture_a_visible_file_reference() {
+    let mut app = file_app();
+    let paste = format!("@\"{}", "界".repeat(1100));
+    app.step(TermEvent::Paste(paste.clone()), None).unwrap();
+    feed(&mut app, b" @sr");
+    let (id, _, query) = app.file_scan().expect("visible reference");
+    assert_eq!(query, "sr");
+    app.files_loaded(id, vec!["src/lib.rs".into()]);
+    paint(&mut app, &mut ShadowDiff::new(Vec::new()));
+    feed(&mut app, b"\t");
+    assert_eq!(app.composer.text(), format!("{paste} src/lib.rs "));
+}
+
+#[test]
 fn pasted_at_reference_submits_on_enter_without_autocomplete_hijack() {
     let mut app = file_app();
     app.step(TermEvent::Paste("inspect @src/Run.rs".into()), None)

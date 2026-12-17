@@ -102,6 +102,20 @@ impl Composer {
         self.projection.rebuild(&self.text, &self.folds);
     }
 
+    /// Raw byte range around the caret, excluding the neighboring pastes.
+    /// A caret at a fold edge belongs to the editable side of that edge.
+    pub fn unfolded_range(&self) -> Range<usize> {
+        let i = self
+            .folds
+            .partition_point(|fold| fold.raw.end <= self.caret);
+        let start = i.checked_sub(1).map_or(0, |j| self.folds[j].raw.end);
+        let end = self
+            .folds
+            .get(i)
+            .map_or(self.text.len(), |fold| fold.raw.start);
+        start..end
+    }
+
     /// Only visible text may participate in completion or line continuation.
     pub fn is_folded(&self, range: Range<usize>) -> bool {
         self.folds

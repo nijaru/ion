@@ -9,7 +9,7 @@ pub(super) enum Response {
 
 impl Complete {
     pub(super) fn dismiss(&mut self, editor: &Composer) {
-        self.token = Token::at(editor.text(), editor.caret());
+        self.token = Token::at(editor);
         self.scan = None;
         self.dismissed = true;
         self.choices.clear();
@@ -102,7 +102,7 @@ impl Complete {
                             let mut range = range.clone();
                             let tail = &editor.text()[range.end..];
                             let mut text = self.file_reference(path);
-                            if tail.starts_with(' ') {
+                            if tail.starts_with(' ') && range.end < editor.unfolded_range().end {
                                 range.end += 1;
                                 text.push(' ');
                             } else if tail.is_empty() {
