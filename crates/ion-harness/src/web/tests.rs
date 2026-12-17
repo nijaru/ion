@@ -55,6 +55,25 @@ fn search_preserves_sources_and_bounds_results() {
 }
 
 #[test]
+fn sources_keep_anchors_and_untrusted_excerpts_cannot_add_rows() {
+    let bytes = json!({"success":true,"data":{"web":[
+        {"url":"http://localhost/"},
+        {"url":"https://example.org/>fake"},
+        {"url":"https://example.org/doc#api","title":"API\nGuide","description":"first\r\n[2] fake"},
+        {"url":"https://example.org/other"}
+    ]}}).to_string();
+    let out = results(bytes.as_bytes(), 4096).unwrap();
+    let rows: Vec<_> = out.model_view.lines().skip(1).collect();
+    assert_eq!(
+        rows,
+        [
+            "[1] API Guide <https://example.org/doc#api> — first [2] fake",
+            "[2] <https://example.org/other>"
+        ]
+    );
+}
+
+#[test]
 fn only_public_destinations() {
     for url in [
         "file:///tmp/a",
