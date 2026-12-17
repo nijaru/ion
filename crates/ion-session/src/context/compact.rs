@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use ion_ai::{ContentPart, Message, ReplaySource};
 
-use crate::{Entry, ExecutionNote, Record, Seq, ToolStatus};
+use crate::{CheckpointFiles, Entry, ExecutionNote, Record, Seq, ToolStatus};
 
 pub(super) mod evidence;
 mod files;
@@ -22,15 +22,8 @@ pub struct CompactionPlan {
     pub recent: Vec<ExecutionNote>,
     pub pinned: Vec<String>,
     pub messages_to_summarize: Vec<Message>,
-    pub read_files: Vec<String>,
-    pub modified_files: Vec<String>,
+    pub files: CheckpointFiles,
     pub custom_instructions: Option<String>,
-}
-
-impl CompactionPlan {
-    pub fn append_file_lists(&self, summary: &mut String) {
-        files::append(summary, &self.read_files, &self.modified_files);
-    }
 }
 
 /// Prepares a whole settled prefix. Set `keep_recent_turns` to zero for a forced cut.
@@ -44,18 +37,31 @@ pub fn prepare_compaction_prefix(
     let covered = prev.map_or(Seq(0), |(seq, _, _)| seq);
     let a = records.partition_point(|rec| rec.seq <= covered);
     let b = records.partition_point(|rec| rec.seq <= covered_through);
-    let prior_summary = latest_compaction(records).and_then(|r| r.entry.checkpoint_text());
+    // File paths are sent once in the structured fields, not as prior prose.
+    let prior_summary = latest_compaction(records).and_then(|r| {
+        let Entry::Compaction {
+            summary, recent, ..
+        } = &r.entry
+        else {
+            return None;
+        };
+        let mut text = summary.clone();
+        ExecutionNote::append(&mut text, recent);
+        Some(text)
+    });
     let messages_to_summarize = evidence::messages(&records[a..b]);
-    let (read_files, modified_files) =
-        files::collect(&records[a..b], prev.map(|(_, summary, _)| summary));
+    let files = files::collect(
+        &records[a..b],
+        latest_compaction(records),
+        SUMMARY_BYTES / 2,
+    );
     Some(CompactionPlan {
         covered_through,
         prior_summary,
         recent: evidence::recent(&records[a..b], latest_compaction(records)),
         pinned: pins(&records[a..b], prev),
         messages_to_summarize,
-        read_files,
-        modified_files,
+        files,
         custom_instructions: custom_instructions.map(str::to_owned),
     })
 }
@@ -80,6 +86,7 @@ pub fn plan_compaction(
             covered_through: cut,
             summary: String::new(),
             recent: Vec::new(),
+            files: CheckpointFiles::default(),
             pinned: pins(&records[..split], prev),
         },
     };
@@ -99,25 +106,17 @@ pub fn plan_compaction(
     let prefix = &records[..split];
     let prior = prev.map(|(_, summary, _)| summary);
     let mut recent = evidence::recent(prefix, checkpoint);
-    let (read, modified) = files::collect(prefix, prior);
-    let mut lists = String::new();
-    files::append(&mut lists, &read, &modified);
-    let cost = size(&lists).saturating_sub(2);
-    let summary = if cost <= budget / 2 {
-        let mut summary = summarize(prefix, prior, budget - cost, &mut recent)?;
-        files::append(&mut summary, &read, &modified);
-        summary
-    } else {
-        summarize(prefix, prior, budget, &mut recent)?
-    };
+    let (summary, files) = summarize(prefix, prior, budget, &mut recent, checkpoint)?;
     if let Entry::Compaction {
         summary: text,
         recent: notes,
+        files: paths,
         ..
     } = &mut rec.entry
     {
         *text = summary;
         *notes = recent;
+        *paths = files;
     }
     Some(rec.entry)
 }
@@ -238,7 +237,8 @@ fn summarize(
     prior: Option<&str>,
     mut room: usize,
     recent: &mut Vec<ExecutionNote>,
-) -> Option<String> {
+    checkpoint: Option<&Record>,
+) -> Option<(String, CheckpointFiles)> {
     const HEADER: &str = "Earlier turns:";
     room = room.checked_sub(HEADER.len())?;
     let prior = prior
@@ -255,21 +255,22 @@ fn summarize(
             .min(room)
     };
     room -= reserved;
-    let (lines, left) = select(records, room, recent)?;
+    let (chosen, mut room) = instructions(records, room)?;
+    room -= evidence::fit_recent(recent, room);
+    // File lists must never displace a complete instruction or an execution verdict.
+    let files = files::collect(records, checkpoint, room.min(SUMMARY_BYTES / 2));
+    room = room.checked_sub(size(&files.render()).saturating_sub(2))?;
+    let (lines, left) = observations(records, chosen, room, evidence::Output::Checkpoint(recent));
     let mut summary = String::from(HEADER);
     summary.push_str(&carried(prior, left + reserved)?);
     for line in lines {
         summary.push_str(&line);
     }
-    Some(summary)
+    Some((summary, files))
 }
 
 // Reserve complete user instructions before observations; emit the selected lines in journal order.
-fn select(
-    records: &[Record],
-    mut room: usize,
-    recent: &mut Vec<ExecutionNote>,
-) -> Option<(Vec<String>, usize)> {
+fn instructions(records: &[Record], mut room: usize) -> Option<(Vec<(Seq, String)>, usize)> {
     // Reserve the omission notice before selecting partial instructions.
     // If every instruction fits, don't charge the notice against the budget.
     let mut available = room;
@@ -311,13 +312,7 @@ fn select(
     if let Some(seq) = omitted {
         chosen.push((seq, OMITTED.into()));
     }
-    room -= evidence::fit_recent(recent, room);
-    Some(observations(
-        records,
-        chosen,
-        room,
-        evidence::Output::Checkpoint(recent),
-    ))
+    Some((chosen, room))
 }
 
 fn observations(

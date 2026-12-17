@@ -114,6 +114,7 @@ fn compaction_only_advances_across_settled_turns() {
                 summary: "previous".into(),
                 pinned: vec![],
                 recent: vec![],
+                files: Default::default(),
             }],
         })
     };
@@ -187,6 +188,7 @@ fn compaction_keeps_tool_prefix_before_surviving_provider_signature() {
             summary: "summary".into(),
             pinned: vec![],
             recent: vec![],
+            files: Default::default(),
         }],
     })
     .unwrap();

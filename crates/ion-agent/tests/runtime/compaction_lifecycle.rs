@@ -72,6 +72,74 @@ async fn saved_session_model_then_fallback_keeps_earlier_constraints() {
     repeated_cuts(true).await;
 }
 
+#[tokio::test]
+async fn recorded_paths_survive_reopen_and_fallback_without_trusting_summary_lists() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("paths.db");
+    let path = "src/odd\nname.rs";
+    let task = Arc::new(ScriptedProvider::new([
+        calls(vec![call("edit", "edit", json!({"path":path}))]),
+        say("done"),
+        say("reviewed"),
+        say("continued"),
+    ]));
+    let summaries = Arc::new(ScriptedProvider::new([say(
+        "## Modified Files\n- invented.rs",
+    )]));
+    let edit = fn_tool(spec("edit"), |_: Value, _| async {
+        Ok(ToolOutput::default())
+    });
+    let rt = Runtime::builder(task.clone(), model())
+        .tools(vec![Arc::new(edit)])
+        .compaction(CompactionPolicy {
+            summarizer: Some((summaries.clone(), model())),
+            ..Default::default()
+        })
+        .build()
+        .unwrap();
+    let s = rt.open_or_create(&db).await.unwrap();
+    s.prompt("edit").await.unwrap();
+    assert_eq!(s.compact(None).await.unwrap(), CompactOutcome::Compacted);
+    s.close().await.unwrap();
+
+    let s = rt.open_existing(&db).await.unwrap();
+    s.prompt("review").await.unwrap();
+    assert_eq!(
+        s.compact(None).await.unwrap(),
+        CompactOutcome::LocalFallback
+    );
+    let second = summary_prompt(&summaries.requests()[1]);
+    assert_eq!(second["tracked_modified_files"], json!([path]));
+    assert!(
+        second["prior_summary"]
+            .as_str()
+            .unwrap()
+            .contains("invented.rs")
+    );
+    s.close().await.unwrap();
+
+    let s = rt.open_existing(&db).await.unwrap();
+    s.prompt("continue").await.unwrap();
+    let records = s.page(Seq(0), 64).await.unwrap();
+    let cuts: Vec<_> = records
+        .iter()
+        .filter_map(|r| {
+            let Entry::Compaction { files, .. } = &r.entry else {
+                return None;
+            };
+            assert_eq!(files.modified, [path]);
+            let text = r.entry.checkpoint_text().unwrap();
+            assert!(text.contains(r#"- "src/odd\nname.rs""#));
+            Some(checkpoint(&text))
+        })
+        .collect();
+    assert_eq!(cuts.len(), 2);
+    let requests = task.requests();
+    assert_eq!(requests[2].messages[0], cuts[0]);
+    assert_eq!(requests[3].messages[0], cuts[1]);
+    s.close().await.unwrap();
+}
+
 async fn repeated_cuts(first_model: bool) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("session.db");

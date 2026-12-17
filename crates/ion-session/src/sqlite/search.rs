@@ -106,14 +106,8 @@ fn texts(entry: &Entry, out: &mut String) {
         Entry::ToolResult { model_view, .. } | Entry::ChildToolObserved { model_view, .. } => {
             out.push_str(model_view)
         }
-        Entry::Compaction {
-            summary,
-            pinned,
-            recent,
-            ..
-        } => {
-            out.push_str(summary);
-            crate::ExecutionNote::append(out, recent);
+        Entry::Compaction { pinned, .. } => {
+            entry.append_checkpoint(out);
             for text in pinned {
                 out.push('\n');
                 out.push_str(text);

@@ -458,6 +458,7 @@ async fn recovering_a_continuation_does_not_reenable_recursive_compaction() {
             summary: "summary".into(),
             pinned: vec![],
             recent: vec![],
+            files: Default::default(),
         }],
     })
     .unwrap();

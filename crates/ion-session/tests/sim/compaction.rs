@@ -104,6 +104,7 @@ fn planner_advances_past_old_summary_and_keeps_pins_recent_turn_and_steering() {
             summary: "Earlier decision".into(),
             pinned: vec![pin.into()],
             recent: vec![],
+            files: Default::default(),
         }],
     })
     .unwrap();
@@ -332,9 +333,13 @@ fn compaction_plan_merges_file_lists_and_summarizes_only_the_new_prefix() {
         expected_rev: j.head().unwrap().rev,
         entries: vec![Entry::Compaction {
             covered_through: prior,
-            summary: "## Read Files\n- prior\n\n## Modified Files\n- written".into(),
+            summary: "## Modified Files\n- invented".into(),
             pinned: vec!["Exact pin".into()],
             recent: vec![],
+            files: CheckpointFiles {
+                read: vec!["prior".into()],
+                modified: vec!["written".into()],
+            },
         }],
     })
     .unwrap();
@@ -371,21 +376,22 @@ fn compaction_plan_merges_file_lists_and_summarizes_only_the_new_prefix() {
     assert_eq!(plan.covered_through, cut);
     assert_eq!(plan.pinned, ["Exact pin"]);
     assert_eq!(plan.custom_instructions.as_deref(), Some("Keep paths"));
-    assert_eq!(plan.read_files, ["prior", "shared"]);
+    assert_eq!(plan.files.read, ["shared", "prior"]);
+    assert!(plan.prior_summary.as_ref().unwrap().contains("invented"));
     assert_eq!(
-        plan.modified_files,
-        ["created", "main", "related", "written"]
+        plan.files.modified,
+        ["main", "related", "created", "written"]
     );
     let Some(Entry::Compaction {
         summary: fallback,
+        files,
         recent,
         ..
     }) = plan_compaction(&records, &route("provider"), &cfg, 0)
     else {
         panic!("expected local fallback")
     };
-    assert!(fallback.contains("\"created\"") && fallback.contains("\"shared\""));
-    assert!(!fallback.contains("\"unchanged\"") && !fallback.contains("\"unread\""));
+    assert_eq!(files, plan.files);
     assert_eq!(recent, plan.recent);
     assert_eq!(recent.len(), 3);
     assert_eq!(recent[0].status, ToolStatus::Error);
@@ -395,12 +401,30 @@ fn compaction_plan_merges_file_lists_and_summarizes_only_the_new_prefix() {
     assert!(fallback.contains("Tool (Error) read (unread)"));
     assert_eq!(plan.messages_to_summarize.first(), Some(&msg("new turn")));
     assert!(!plan.messages_to_summarize.contains(&msg("active")));
-    let mut summary = "## Read Files\n- prior\n\n## Modified Files\n- `written`".to_owned();
-    plan.append_file_lists(&mut summary);
-    assert_eq!(summary.matches("written").count(), 1);
-    assert_eq!(summary.matches("prior").count(), 1);
-    assert_eq!(summary.matches("Read Files").count(), 1);
-    assert!(summary.contains("\"shared\""));
+    // A long session must not let old reads crowd out a new edit or force
+    // paths to be truncated into different names. Charge escaped bytes.
+    let mut crowded = records.clone();
+    for rec in &mut crowded {
+        if let Entry::Compaction { files, .. } = &mut rec.entry {
+            files.read = (0..500).map(|i| format!("read-{i}\\\n\"")).collect();
+            files.modified.push("x".repeat(4000));
+        }
+    }
+    let bounded = prepare_compaction_prefix(&crowded, &cfg, None).unwrap();
+    assert_eq!(bounded.files.modified, plan.files.modified);
+    assert_eq!(bounded.files.read[0], "shared");
+    assert!(bounded.files.read.len() < 500);
+    let local = plan_compaction(&crowded, &route("provider"), &cfg, 0).unwrap();
+    assert!(local.checkpoint_text().unwrap().contains("User: new turn"));
+    let mut legacy = records.clone();
+    for rec in &mut legacy {
+        if let Entry::Compaction { files, .. } = &mut rec.entry {
+            *files = Default::default();
+        }
+    }
+    let old = prepare_compaction_prefix(&legacy, &cfg, None).unwrap();
+    assert_eq!(old.files.modified, ["main", "related", "created"]);
+    assert!(old.prior_summary.unwrap().contains("invented"));
 }
 
 #[test]
@@ -478,6 +502,7 @@ fn context_usage_anchors_to_reported_usage_and_reestimates_after_compaction() {
             summary: "summary".into(),
             pinned: vec![],
             recent: vec![],
+            files: Default::default(),
         }],
     })
     .unwrap();
@@ -643,6 +668,7 @@ fn a_carried_summary_keeps_whole_lines_only() {
             summary: prior.into(),
             pinned: Vec::new(),
             recent: vec![],
+            files: Default::default(),
         }],
     })
     .unwrap();

@@ -469,6 +469,7 @@ async fn compacted_context_retains_uncovered_turns_before_the_summary_record() {
             summary: "current summary".into(),
             pinned: Vec::new(),
             recent: vec![],
+            files: Default::default(),
         }],
     })
     .unwrap();

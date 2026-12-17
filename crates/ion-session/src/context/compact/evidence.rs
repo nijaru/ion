@@ -18,15 +18,25 @@ impl Entry {
     /// The checkpoint as presented to the next model and History, excluding
     /// pins (which are projected separately). Old records return the original prose.
     pub fn checkpoint_text(&self) -> Option<String> {
+        let mut text = String::new();
+        self.append_checkpoint(&mut text)?;
+        Some(text)
+    }
+
+    pub(crate) fn append_checkpoint(&self, text: &mut String) -> Option<()> {
         let Self::Compaction {
-            summary, recent, ..
+            summary,
+            recent,
+            files,
+            ..
         } = self
         else {
             return None;
         };
-        let mut text = summary.clone();
-        ExecutionNote::append(&mut text, recent);
-        Some(text)
+        text.push_str(summary);
+        text.push_str(&files.render());
+        ExecutionNote::append(text, recent);
+        Some(())
     }
 }
 

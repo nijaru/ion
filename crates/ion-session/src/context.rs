@@ -291,19 +291,18 @@ fn project<'a>(
     if let Some(Record {
         seq,
         entry:
-            Entry::Compaction {
+            entry @ Entry::Compaction {
                 covered_through,
-                summary,
                 pinned,
-                recent,
+                ..
             },
     }) = compaction
     {
         covered = *covered_through;
         boundary = *seq;
         out.pinned = pinned;
-        let mut checkpoint = format!("Summary of earlier conversation:\n{summary}");
-        crate::ExecutionNote::append(&mut checkpoint, recent);
+        let mut checkpoint = String::from("Summary of earlier conversation:\n");
+        entry.append_checkpoint(&mut checkpoint);
         out.messages.push(MessageView {
             // Summaries can quote tool output; they are conversation history, not host instructions.
             role: Role::User,

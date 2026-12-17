@@ -33,6 +33,20 @@ pub enum ToolStatus {
     Unknown,
 }
 
+/// Successful file operations, newest first within each group. Legacy
+/// checkpoints have only prose; never infer successful edits from that text.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckpointFiles {
+    pub modified: Vec<String>,
+    pub read: Vec<String>,
+}
+
+impl CheckpointFiles {
+    pub fn is_empty(&self) -> bool {
+        self.modified.is_empty() && self.read.is_empty()
+    }
+}
+
 /// A bounded observation from a settled tool call, independent of summary prose.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecutionNote {
@@ -187,6 +201,8 @@ pub enum Entry {
         pinned: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         recent: Vec<ExecutionNote>,
+        #[serde(default, skip_serializing_if = "CheckpointFiles::is_empty")]
+        files: CheckpointFiles,
     },
     TurnResumed {
         turn: TurnId,
