@@ -60,10 +60,11 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 Collapsed reasoning appears as `Thinking…`.
 
 In inline mode, scroll with your terminal to see earlier messages and shell
-output. Ion redraws recent rows above the composer. Anything already in
-scrollback, including previously shown reasoning, stays as printed. After a
-resize, Ion leaves rows it can no longer locate alone. Press `F10` for a
-fullscreen view of the entire session with your current display settings.
+output. Ion shows recent reasoning above the composer and folds it to
+`Thinking…` before publishing older replies to scrollback. For reasoning
+longer than the available space, inline shows the end of the block. Press
+`F10` to scroll through the entire session with your current display settings.
+Ion doesn't rewrite existing scrollback or rows it can't locate after a resize.
 
 Menus such as `/settings` and prompt history (`Ctrl+R`) use a temporary screen
 so they don't push shell output out of view. Draft completions stay inline.

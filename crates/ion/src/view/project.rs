@@ -48,13 +48,12 @@ impl Compact {
     pub(crate) fn new(
         item: &Item,
         w: u16,
-        thinking: bool,
         lead_blank: bool,
         detail: Detail,
         preview: Option<&Preview>,
     ) -> Self {
         Self {
-            rows: Layout::new(item, w, detail, thinking, lead_blank, preview)
+            rows: Layout::new(item, w, detail, false, lead_blank, preview)
                 .rows
                 .into(),
             w,
@@ -241,6 +240,12 @@ impl ItemGroup {
             && self != Self::OperatorOutput
             && !(self == Self::Tool && prev == Some(Self::Tool))
     }
+}
+
+pub(crate) fn has_reasoning(item: &Item) -> bool {
+    matches!(&item.kind, ItemKind::Assistant(msg) if msg.parts.iter().any(|part|
+        matches!(part, ContentPart::Reasoning { text, .. } if !text.is_empty())
+    ))
 }
 
 pub(crate) fn item_group(item: &Item) -> Option<ItemGroup> {

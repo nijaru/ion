@@ -19,7 +19,7 @@ use crate::{
 
 pub(super) struct DockLayout {
     pub live: Range<u16>,
-    preview: LiveWindow,
+    pub(super) preview: LiveWindow,
     footer: Range<u16>,
     footer_rows: Vec<Row>,
     dock: Option<BottomDock>,
@@ -183,7 +183,14 @@ impl TuiApp {
             y -= 1;
         }
         let (live, preview) = if self.inline() {
-            let preview = self.inline_window(usize::from(y.saturating_sub(1)));
+            let cap = usize::from(y.saturating_sub(1));
+            let mut preview = self.inline_window(cap);
+            if self.thinking && self.next_item < self.transcript.items().len() {
+                self.set_view_geometry();
+                let floor = self.publication.as_ref().map_or(self.next_item, |p| p.end);
+                self.viewport
+                    .hold_reasoning(self.transcript.items(), floor, cap, &mut preview);
+            }
             (y - preview.height as u16..y, preview)
         } else {
             (0..y, LiveWindow::default())

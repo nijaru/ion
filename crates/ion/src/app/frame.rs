@@ -47,7 +47,7 @@ impl TuiApp {
                 // The separator occupies a row in both search hits and viewport anchors.
                 // The preceding group can change even without a new stream delta.
                 let lead = rows.first_group().is_some_and(|group| {
-                    let prev = if inline && group != ItemGroup::Tool {
+                    let prev = if inline && !thinking && group != ItemGroup::Tool {
                         Some(self.prev_visible_group)
                     } else {
                         last_group(self.transcript.items())

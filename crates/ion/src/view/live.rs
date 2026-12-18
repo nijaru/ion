@@ -184,12 +184,14 @@ pub(super) fn window<const N: usize>(
     })
 }
 
-/// A bounded, non-scrollable view of the live tail. Only the committed
-/// portion of an open group needs owned rows; live spans stay borrowed.
+/// A bounded, non-scrollable view of the live tail. Held transcript rows
+/// share cached layouts; only the open group needs owned rows.
 #[derive(Default)]
 pub(crate) struct LiveWindow {
     pub height: usize,
     group: Vec<Row>,
+    pub(super) held: Vec<(std::sync::Arc<super::project::Layout>, usize)>,
+    pub(crate) hold: Option<usize>,
 }
 
 #[derive(Default)]
@@ -537,6 +539,8 @@ impl LiveRows {
         LiveWindow {
             height: cap.min(group.len() + live),
             group,
+            hold: None,
+            held: Vec::new(),
         }
     }
 
@@ -546,7 +550,12 @@ impl LiveRows {
 
     // Keep the latest prose and reserve the tool label before its output tail.
     pub fn window_rows<'a>(&'a self, plan: &'a LiveWindow) -> impl Iterator<Item = &'a Row> {
-        let height = plan.height;
+        let held = plan
+            .held
+            .iter()
+            .map(|(layout, skip)| layout.rows.len() - skip)
+            .sum::<usize>();
+        let height = plan.height - held;
         let group = &plan.group;
         let cap = height.saturating_sub(group.len());
         let [body @ .., tools] = self.slices();
@@ -562,8 +571,10 @@ impl LiveRows {
         } else {
             (&tools[..tools.len().min(cap)], &tools[..0])
         };
-        group
+        plan.held
             .iter()
+            .flat_map(|(layout, skip)| &layout.rows[*skip..])
+            .chain(group)
             .chain(window(body, skip))
             .chain(head)
             .chain(tail)

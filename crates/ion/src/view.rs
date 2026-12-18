@@ -19,7 +19,7 @@ pub use project::{LiveProjection, Projector};
 pub use tool::ToolDisplay;
 pub(crate) use {
     live::{LiveRows, LiveWindow},
-    project::{Compact, ItemGroup, item_group, last_group, tool_batch},
+    project::{Compact, ItemGroup, has_reasoning, item_group, last_group, tool_batch},
     tool::{Detail, render_group},
 };
 
@@ -288,6 +288,52 @@ impl Viewport {
         let mut rows = Vec::new();
         self.visit(items, live, h, None, |row, _| rows.push(row.clone()));
         rows
+    }
+
+    // Native scrollback cannot be edited. Keep the suffix starting at a
+    // visible thought in the redrawable dock, including any replies or tools
+    // that follow it. Older items are published with collapsed markers.
+    pub(crate) fn hold_reasoning(
+        &mut self,
+        items: &[Item],
+        floor: usize,
+        cap: usize,
+        window: &mut LiveWindow,
+    ) {
+        let mut room = cap.saturating_sub(window.height);
+        let mut held = Vec::new();
+        for i in (floor..items.len()).rev() {
+            if room == 0 {
+                break;
+            }
+            let layout = self.layout(items, i);
+            let len = layout.rows.len();
+            if has_reasoning(&items[i]) {
+                // Never clip a permanent answer to make room for reasoning.
+                if len > room {
+                    let w = self.geometry.0;
+                    let detail = self.detail(items, i);
+                    let key = (items[i].id, w, detail, false, true, None);
+                    let compact = self
+                        .cache
+                        .get(key, || Layout::new(&items[i], w, detail, false, true, None));
+                    if compact.rows.len() > room {
+                        break;
+                    }
+                }
+                window.hold = Some(i);
+            }
+            held.push((i, layout, len.saturating_sub(room)));
+            room = room.saturating_sub(len);
+        }
+        let Some(start) = window.hold else { return };
+        for (i, layout, skip) in held.into_iter().rev().filter(|(i, _, _)| *i >= start) {
+            if let Some(req) = self.detail(items, i).request(&items[i]) {
+                self.artifacts.request(req);
+            }
+            window.height += layout.rows.len() - skip;
+            window.held.push((layout, skip));
+        }
     }
 
     /// A following screen may abbreviate the active batch. Scrolling and

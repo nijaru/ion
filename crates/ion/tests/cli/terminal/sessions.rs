@@ -256,6 +256,8 @@ async fn thinking_toggle_repaints_completed_replies_in_both_layouts() {
         let cli = Cli::new();
         save(&cli, vec![route("local", sock.local_addr().unwrap())]);
         let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--inline"]));
+        let (rows, cols) = tty.parser.screen().size();
+        tty.parser = vt100::Parser::new(rows, cols, 1000);
         tty.ready().await;
         if fullscreen {
             tty.send("/settings\rfullscreen\r").await;
@@ -327,9 +329,75 @@ async fn thinking_toggle_repaints_completed_replies_in_both_layouts() {
                 && !frame.contains("sample thought")
         })
         .await;
+        if !fullscreen {
+            for offset in (0..1000).step_by(usize::from(rows)) {
+                tty.parser.screen_mut().set_scrollback(offset);
+                let screen = tty.parser.screen();
+                assert!(
+                    !screen.contents().contains("thought"),
+                    "stale reasoning at {offset}: {}",
+                    screen.contents()
+                );
+                if screen.scrollback() < offset {
+                    break;
+                }
+            }
+            tty.parser.screen_mut().set_scrollback(0);
+        }
         tty.send("\x15/quit\r").await;
         tty.done().await;
     }
+}
+
+#[tokio::test]
+async fn older_thoughts_fold_before_they_reach_native_scrollback() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    save(&cli, vec![route("local", sock.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--inline"]));
+    let (rows, cols) = tty.parser.screen().size();
+    tty.parser = vt100::Parser::new(rows, cols, 1000);
+    tty.ready().await;
+    tty.send("\x14").await;
+    tty.until_visible("Thinking shown").await;
+    for n in 1..=6 {
+        tty.send(&format!("turn-{n}\r")).await;
+        let (mut conn, _) = request(&sock).await;
+        respond(&mut conn, &[
+            json!({"choices":[{"index":0,"delta":{"reasoning_content":format!("{}hidden-detail-{n}", "hidden-detail reasoning\n".repeat(12))}}]}),
+            json!({"choices":[{"index":0,"delta":{"content":format!("reply-{n}")}}]}),
+            json!({"choices":[{"index":0,"finish_reason":"stop"}]}),
+        ]).await;
+        tty.until_idle(&format!("reply-{n}")).await;
+        let frame = tty.parser.screen().contents();
+        assert!(frame.contains(&format!("hidden-detail-{n}")), "{frame}");
+    }
+    tty.send("\x14").await;
+    tty.until_frame("last thought collapsed", |s| {
+        s.contains("Thinking hidden") && s.contains("reply-6") && !s.contains("hidden-detail")
+    })
+    .await;
+    assert!(!tty.parser.screen().alternate_screen());
+    let mut seen = [false; 6];
+    for offset in (0..1000).step_by(usize::from(rows)) {
+        tty.parser.screen_mut().set_scrollback(offset);
+        let screen = tty.parser.screen();
+        let page = screen.contents();
+        assert!(
+            !page.contains("hidden-detail"),
+            "scrollback at {offset}: {page}"
+        );
+        for (i, found) in seen.iter_mut().enumerate() {
+            *found |= page.contains(&format!("reply-{}", i + 1));
+        }
+        if screen.scrollback() < offset {
+            break;
+        }
+    }
+    assert_eq!(seen, [true; 6]);
+    tty.parser.screen_mut().set_scrollback(0);
+    tty.send("/quit\r").await;
+    tty.done().await;
 }
 
 #[tokio::test]
@@ -374,6 +442,14 @@ async fn inline_thinking_repaints_multiple_turns_without_a_surface_switch() {
     say(&mut conn, "last-answer").await;
     tty.until_idle("last-answer").await;
     tty.send("/quit\r").await;
+    let exit = tty.take_until("\x1b[?2004l").await;
+    let exit = String::from_utf8_lossy(&exit);
+    assert!(
+        !exit.contains("private-") && !exit.contains("\x1b[?1049"),
+        "{exit:?}"
+    );
+    assert!(exit.contains("last-answer"), "{exit:?}");
+    assert_eq!(exit.matches("Thinking…").count(), 2, "{exit:?}");
     tty.done().await;
     assert!(home.load().unwrap().ui.show_thinking);
 }

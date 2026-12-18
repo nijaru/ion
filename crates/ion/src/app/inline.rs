@@ -17,7 +17,7 @@ pub(super) enum PendingRow {
 
 pub(super) struct Publication {
     rows: Compact,
-    end: usize,
+    pub(super) end: usize,
     group: ItemGroup,
 }
 
@@ -45,9 +45,7 @@ impl TuiApp {
         let items = self.transcript.items();
         let start = self.next_item;
         let relevant = match &items[start].kind {
-            ItemKind::Assistant(msg) => msg.parts.iter().any(|part| {
-                matches!(part, ion_ai::ContentPart::Reasoning { text, .. } if !text.is_empty())
-            }),
+            ItemKind::Assistant(_) => crate::view::has_reasoning(&items[start]),
             ItemKind::Tool { .. } | ItemKind::Compaction { .. } => true,
             _ => false,
         };
@@ -85,20 +83,20 @@ impl TuiApp {
         })
     }
 
-    fn refresh_inline<W: Write>(&mut self, out: &mut ShadowDiff<W>) {
+    pub(super) fn refresh_inline<W: Write>(&mut self, out: &mut ShadowDiff<W>) -> bool {
         let grouping = self.tool_display.grouped != self.recent.tools.grouped;
         let diffs = self.tool_display.inline_diffs != self.recent.tools.inline_diffs;
         let disclosure = self.expanded != self.recent.expanded;
         let reasoning = self.thinking != self.recent.thinking;
         if !grouping && !diffs && !disclosure && !reasoning {
-            return;
+            return false;
         }
         self.recent.tools = self.tool_display;
         self.recent.thinking = self.thinking;
         self.recent.expanded = self.expanded;
         for (index, cut) in self.recent.cuts.iter().enumerate() {
             let affected = match &self.transcript.items()[cut.start].kind {
-                ItemKind::Assistant(_) => reasoning,
+                ItemKind::Assistant(_) => reasoning && self.thinking,
                 ItemKind::Compaction { .. } => disclosure,
                 ItemKind::Tool { .. } if disclosure => true,
                 ItemKind::Tool { .. } if !self.expanded => {
@@ -106,16 +104,27 @@ impl TuiApp {
                 }
                 _ => false,
             };
-            if affected && let Some(skipped) = out.reclaim_visible(cut.mark, cut.height) {
+            // Once a collapsed marker is offscreen, never replay a partial
+            // answer just to reveal the thought that preceded it.
+            let height = if matches!(
+                self.transcript.items()[cut.start].kind,
+                ItemKind::Assistant(_)
+            ) {
+                0
+            } else {
+                cut.height
+            };
+            if affected && let Some(skipped) = out.reclaim_visible(cut.mark, height) {
                 self.recent.partial = (skipped != 0).then(|| cut.height - skipped);
                 self.next_item = cut.start;
                 self.prev_visible_group = cut.previous;
                 self.publication = None;
                 self.recent.cuts.truncate(index);
                 self.scheduler.immediate();
-                break;
+                return true;
             }
         }
+        false
     }
 
     pub(super) fn finish_row<W: Write>(&mut self, out: &mut ShadowDiff<W>) -> bool {
@@ -139,11 +148,14 @@ impl TuiApp {
         matches!(status, RowStatus::Published)
     }
 
-    pub(super) fn publish<W: Write>(&mut self, out: &mut ShadowDiff<W>) -> Result<bool, TuiError> {
+    pub(super) fn publish<W: Write>(
+        &mut self,
+        out: &mut ShadowDiff<W>,
+        hold: Option<usize>,
+    ) -> Result<bool, TuiError> {
         if !self.inline() {
             return Ok(true);
         }
-        self.refresh_inline(out);
         for _ in 0..out.remaining_rows() {
             let kind = if self.header_lead_blank {
                 PendingRow::LeadBlank
@@ -160,6 +172,9 @@ impl TuiApp {
                     self.prev_visible_group = p.group;
                 }
                 if self.publication.is_none() {
+                    if hold == Some(self.next_item) {
+                        break;
+                    }
                     if self.next_item < self.transcript.items().len() {
                         self.remember_cut(out.inline_mark());
                     }
@@ -291,7 +306,7 @@ impl TuiApp {
                     .as_ref()
                     .and_then(|req| self.viewport.artifacts.get(&req.artifact.id));
                 (
-                    Compact::new(item, w, self.thinking, lead, detail, preview),
+                    Compact::new(item, w, lead, detail, preview),
                     self.next_item + 1,
                 )
             };

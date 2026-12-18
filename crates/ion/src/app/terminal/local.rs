@@ -155,6 +155,22 @@ pub(super) async fn drive<W: Write>(
         }
         if exiting {
             stop(session).await?;
+            // Release the mutable tail before removing the composer. This is a
+            // final presentation only: don't persist a visibility change.
+            if app.inline() && app.thinking {
+                app.thinking = false;
+                let deadline = Instant::now() + Duration::from_millis(50);
+                while app.next_item < app.transcript.items().len() && Instant::now() < deadline {
+                    let before = app.next_item;
+                    app.scheduler.immediate();
+                    app.render_with_cursor(Instant::now(), out, || tty.recover_cursor())?;
+                    if app.next_item == before && out.remaining_rows() != 0 {
+                        tokio::time::sleep(Duration::from_millis(2)).await;
+                    } else {
+                        tokio::task::yield_now().await;
+                    }
+                }
+            }
             clear_dock(app, out, false).await?;
             return Ok(None);
         }

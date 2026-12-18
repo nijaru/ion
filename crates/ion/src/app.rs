@@ -524,7 +524,7 @@ impl TuiApp {
         if searching {
             self.update_search();
         }
-        let layout = self.dock_layout();
+        let mut layout = self.dock_layout();
         let surface = if self.inline() {
             let rows = self.size.1 - layout.live.start;
             match out.enter_inline(rows)? {
@@ -534,7 +534,11 @@ impl TuiApp {
         } else {
             out.enter_alt(cursor)?
         };
-        if surface != WriteStatus::Drained || !self.publish(out)? {
+        if surface == WriteStatus::Drained && self.inline() && self.refresh_inline(out) {
+            layout = self.dock_layout();
+            out.enter_inline(self.size.1 - layout.live.start)?;
+        }
+        if surface != WriteStatus::Drained || !self.publish(out, layout.preview.hold)? {
             self.scheduler.immediate();
             return Ok(None);
         }
