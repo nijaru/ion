@@ -471,7 +471,7 @@ fn history_uses_semantic_tools_and_prints_the_diagnostic_once() {
 }
 
 #[test]
-fn spacing_separates_batches_across_invisible_assistant_commits() {
+fn sequential_tool_calls_share_spacing_but_not_a_batch() {
     let items = [
         item(
             1,
@@ -503,7 +503,6 @@ fn spacing_separates_batches_across_invisible_assistant_commits() {
             "› Start",
             "",
             "• Read src/**main**.rs",
-            "",
             "• Write src/**main**.rs",
             "",
             "Done"

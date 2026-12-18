@@ -414,7 +414,7 @@ impl Viewport {
             return Arc::new(Layout::from_rows(Default::default()));
         };
         let prev = items[..i].iter().rev().find_map(|item| self.group(item));
-        let lead_blank = group.lead_blank(prev, &items[..i]);
+        let lead_blank = group.lead_blank(prev);
         let detail = self.detail(items, i);
         let head = matches!(detail, Detail::Branch { .. })
             && (i == 0 || !project::batch_member(&items[i - 1]));

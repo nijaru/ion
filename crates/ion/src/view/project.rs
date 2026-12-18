@@ -203,12 +203,11 @@ pub(crate) enum ItemGroup {
 }
 
 impl ItemGroup {
-    pub(crate) fn lead_blank(self, prev: Option<Self>, preceding: &[Item]) -> bool {
-        // An invisible assistant commit still starts a new batch. Only siblings
-        // in the same response share a block without a separator.
+    pub(crate) fn lead_blank(self, prev: Option<Self>) -> bool {
+        // An invisible assistant commit ends a batch, not the visual run of tools.
         prev.is_some()
             && self != Self::OperatorOutput
-            && !(self == Self::Tool && preceding.last().is_some_and(batch_member))
+            && !(self == Self::Tool && prev == Some(Self::Tool))
     }
 }
 
