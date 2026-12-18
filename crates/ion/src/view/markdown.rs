@@ -14,6 +14,7 @@ use super::{
 #[path = "syntax.rs"]
 mod syntax;
 pub(super) use syntax::Syntax;
+mod references;
 mod table;
 use table::Table;
 
@@ -123,7 +124,7 @@ impl Markdown {
             link.text.push_str(text);
         }
         if let Some(table) = &mut self.table {
-            table.add(text);
+            table.add(text, style);
         } else if !text.is_empty() {
             self.line.push(Span::new(text, style));
             self.offsets.push(at);
@@ -131,6 +132,7 @@ impl Markdown {
     }
 
     fn event(&mut self, event: Event<'_>, at: Range<usize>) {
+        let plain = matches!(event, Event::Text(_));
         match event {
             Event::Start(tag) => self.start(tag, at),
             Event::End(tag) => self.end(tag, at),
@@ -150,6 +152,8 @@ impl Markdown {
                     let line = line.strip_suffix('\r').unwrap_or(line);
                     if let Some(syntax) = &mut self.syntax {
                         syntax.line(line, pos..end, &mut self.line, &mut self.offsets);
+                    } else if !self.code && !self.html && self.links.is_empty() && plain {
+                        self.prose(line, pos..end);
                     } else {
                         self.add(line, self.style(), pos..end);
                     }
@@ -176,7 +180,7 @@ impl Markdown {
                     link.text.push(' ');
                 }
                 if let Some(table) = &mut self.table {
-                    table.add(" ");
+                    table.add(" ", Style::default());
                 } else {
                     self.flush();
                 }
@@ -296,6 +300,7 @@ impl Markdown {
                 self.styles.push(if safe {
                     Style {
                         fg: LINK.fg,
+                        underline: LINK.underline,
                         ..style
                     }
                 } else {

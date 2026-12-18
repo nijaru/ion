@@ -2,13 +2,13 @@ use pulldown_cmark::Alignment;
 
 use crate::display::width;
 
-use super::{Row, Rows};
-use crate::view::style::{BOLD, BORDER, DIM};
+use super::{Row, Rows, Style};
+use crate::view::style::BORDER;
 
 pub(super) struct Table {
     pub at: usize,
     align: Vec<Alignment>,
-    rows: Vec<(usize, Vec<String>)>,
+    rows: Vec<(usize, Vec<Row>)>,
 }
 
 impl Table {
@@ -26,15 +26,16 @@ impl Table {
 
     pub fn cell(&mut self) {
         if let Some((_, cells)) = self.rows.last_mut() {
-            cells.push(String::new());
+            cells.push(Row::default());
         }
     }
 
-    pub fn add(&mut self, text: &str) {
+    pub fn add(&mut self, text: &str, mut style: Style) {
+        style.bold |= self.rows.len() == 1;
         if let Some((_, cells)) = self.rows.last_mut()
             && let Some(cell) = cells.last_mut()
         {
-            cell.push_str(text);
+            cell.push(text, style);
         }
     }
 
@@ -50,23 +51,22 @@ impl Table {
         let room = usize::from(w).saturating_sub(n.saturating_sub(1) * gap);
         let empty = Row::default();
         if room < n {
-            for (i, (at, cells)) in self.rows.into_iter().enumerate() {
-                let style = if i == 0 { BOLD } else { Default::default() };
-                let text = cells.join(" │ ");
-                out.wrap(
-                    &[crate::Span::new(text, style)],
-                    |_, _| at,
-                    (&empty, &empty),
-                    w,
-                    true,
-                );
+            for (at, cells) in self.rows {
+                let mut line = Row::default();
+                for (i, cell) in cells.into_iter().enumerate() {
+                    if i != 0 {
+                        line.push(" │ ", BORDER);
+                    }
+                    line.spans.extend(cell.spans);
+                }
+                out.wrap(&line.spans, |_, _| at, (&empty, &empty), w, true);
             }
             return;
         }
         let mut cols = vec![1; n];
         for (_, cells) in &self.rows {
             for (col, cell) in cols.iter_mut().zip(cells) {
-                for line in cell.split('\n') {
+                for line in cell.text().split('\n') {
                     *col = (*col).max(width(line, w).min(room));
                 }
             }
@@ -91,19 +91,21 @@ impl Table {
             }
         }
         for (i, (at, cells)) in self.rows.into_iter().enumerate() {
-            let style = if i == 0 { BOLD } else { Default::default() };
             let wrapped: Vec<_> = cells
-                .iter()
+                .into_iter()
                 .zip(&cols)
-                .map(|(cell, &col)| {
+                .map(|(mut cell, &col)| {
+                    if let Some(first) = cell.spans.first_mut() {
+                        let start =
+                            first.text.len() - first.text.trim_start_matches([' ', '\t']).len();
+                        first.text.drain(..start);
+                    }
+                    if let Some(last) = cell.spans.last_mut() {
+                        last.text
+                            .truncate(last.text.trim_end_matches([' ', '\t']).len());
+                    }
                     let mut cell_rows = Rows::default();
-                    cell_rows.wrap(
-                        &[crate::Span::new(cell.trim_matches([' ', '\t']), style)],
-                        |_, _| at,
-                        (&empty, &empty),
-                        col as u16,
-                        true,
-                    );
+                    cell_rows.wrap(&cell.spans, |_, _| at, (&empty, &empty), col as u16, true);
                     cell_rows.rows
                 })
                 .collect();
@@ -114,21 +116,22 @@ impl Table {
                     if j != 0 {
                         row.push(sep, BORDER);
                     }
-                    let text = wrapped
+                    let cell = wrapped
                         .get(j)
                         .and_then(|rows| rows.get(y))
-                        .map(Row::text)
-                        .unwrap_or_default();
-                    let pad = col.saturating_sub(width(&text, col as u16));
+                        .unwrap_or(&empty);
+                    let pad = col.saturating_sub(width(&cell.text(), col as u16));
                     let left = match self.align[j] {
                         Alignment::Right => pad,
                         Alignment::Center => pad / 2,
                         _ => 0,
                     };
-                    row.push(&" ".repeat(left), style);
-                    row.push(&text, style);
+                    row.push(&" ".repeat(left), Style::default());
+                    for span in &cell.spans {
+                        row.push(&span.text, span.style);
+                    }
                     if j + 1 < n {
-                        row.push(&" ".repeat(pad - left), style);
+                        row.push(&" ".repeat(pad - left), Style::default());
                     }
                 }
                 out.push(row, at);
@@ -139,7 +142,7 @@ impl Table {
                     .map(|&col| "─".repeat(col))
                     .collect::<Vec<_>>()
                     .join(if gap == 3 { "─┼─" } else { "┼" });
-                out.push(Row::plain(bar, DIM), at);
+                out.push(Row::plain(bar, BORDER), at);
             }
         }
     }

@@ -561,6 +561,59 @@ fn live_markdown_keeps_open_blocks_literal_and_offsets_in_source_bytes() {
 }
 
 #[test]
+fn bare_references_have_the_same_boundaries_in_prose_and_cells() {
+    let body =
+        "Visit (https://example.com/a), README.md and /tmp/ion-tool-check.txt. 15/15 read/write";
+    for source in [body.to_owned(), format!("| Result |\n| --- |\n| {body} |")] {
+        let rows = markdown::render(&source, 120).rows;
+        let row = line(&rows, body);
+        let spans = |style| {
+            row.spans
+                .iter()
+                .filter(|s| s.style == style)
+                .map(|s| s.text.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(spans(LINK), ["https://example.com/a"]);
+        assert_eq!(spans(WARN), ["README.md", "/tmp/ion-tool-check.txt"]);
+    }
+    let literal = markdown::render("    https://example.com README.md", 80);
+    assert!(literal.rows[0].spans.iter().all(|s| s.style.fg.is_none()));
+}
+
+#[test]
+fn markdown_tables_retain_inline_styles_across_wraps_and_narrow_fallback() {
+    let source = "| `File` | Note |\n| --- | ---: |\n| **ok** | `src/main.rs`<br>*see* [docs](https://example.com) |";
+    for w in [80, 19, 2] {
+        let rendered = markdown::render(source, w);
+        let styled = |style| {
+            rendered
+                .rows
+                .iter()
+                .flat_map(|row| &row.spans)
+                .filter(|s| s.style == style)
+                .map(|s| s.text.trim())
+                .collect::<String>()
+        };
+        assert_eq!(styled(Style { bold: true, ..WARN }), "File", "{w}");
+        assert_eq!(styled(WARN), "src/main.rs", "{w}");
+        assert_eq!(
+            styled(LINK).replace(' ', ""),
+            "docs(https://example.com)",
+            "{w}"
+        );
+        assert!(styled(BOLD).ends_with("ok"));
+        assert_eq!(
+            styled(Style {
+                italic: true,
+                ..Default::default()
+            }),
+            "see"
+        );
+    }
+}
+
+#[test]
 fn table_breaks_wrap_only_html_tags_inside_cells() {
     let src = "| A | B |\n|---|---|\n| a<br>b<BR/>c<br />d | x |\n\n| A | B |\n|---|---|\n| `<br>` | \\<br> |\n\nplain<br>text";
     let rows = markdown::render(src, 40).rows;

@@ -59,7 +59,10 @@ pub const REMOVE: Style = Style {
     surface: Surface::Removal,
     ..ERR
 };
-pub const LINK: Style = ACCENT;
+pub const LINK: Style = Style {
+    underline: true,
+    ..ACCENT
+};
 pub const CODE: Style = WARN;
 pub const SELECT: Style = Style {
     fg: Some(Color::Blue),

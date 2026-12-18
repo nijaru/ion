@@ -1258,6 +1258,7 @@ dependencies = [
  "ion-harness",
  "ion-session",
  "ion-tui",
+ "linkify",
  "monty-alloc",
  "nix",
  "pulldown-cmark",
@@ -1632,6 +1633,15 @@ dependencies = [
  "cc",
  "pkg-config",
  "vcpkg",
+]
+
+[[package]]
+name = "linkify"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "19ddb16a872aaef460efdefe77da5f20e12226d220580952710c4a9d60e1aa7c"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]
