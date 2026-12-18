@@ -133,6 +133,11 @@ fn shutdown(timeout: Option<u64>) -> io::Result<impl Future<Output = Stop>> {
     })
 }
 
+fn session_in_use() -> Box<dyn Error + Send + Sync> {
+    io::Error::new(io::ErrorKind::WouldBlock,
+        "Session already open. Quit the other Ion process or wait for the closed terminal to release it, then retry.").into()
+}
+
 async fn run_session(mut cli: Cli, headless: bool) -> Result<u8> {
     let stop = shutdown(cli.timeout)?;
     tokio::pin!(stop);
@@ -170,7 +175,26 @@ async fn run_session(mut cli: Cli, headless: bool) -> Result<u8> {
         .close_with(async |scope| {
             let stdout = headless.then(stdio::stdout).transpose()?;
             let initial = scope.borrow().current().mcp();
-            let (mut session, skills) = setup.open(open, initial.as_ref()).await?;
+            let wait = !headless && cli.continue_session && prompts.is_empty() && !cli.recover_turn;
+            let mut deadline = None;
+            let mut interrupted = None;
+            let opened = setup.open_with_retry(open, initial.as_ref(), async || {
+                if !wait { return false; }
+                let until = *deadline.get_or_insert_with(|| {
+                    diagnostic("Session still open in another process. Waiting up to 60s for it to close (Ctrl+C to cancel).");
+                    tokio::time::Instant::now() + Duration::from_secs(60)
+                });
+                tokio::select! {
+                    biased;
+                    reason = &mut stop => { interrupted = Some(reason); false }
+                    _ = tokio::time::sleep_until(until) => false,
+                    _ = tokio::time::sleep(Duration::from_millis(500)) => true,
+                }
+            }).await;
+            if let Some(reason) = interrupted {
+                return reason.exit("terminal mode", Ok(()));
+            }
+            let (mut session, skills) = opened?;
             if let Some(out) = stdout {
                 return headless::run_to(
                     session,

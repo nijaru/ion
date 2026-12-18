@@ -256,6 +256,8 @@ An explicit `/model provider/model` still selects a route outside the scope.
 suffix of at least eight characters. Use `id:ID` to force ID lookup or `./filename`
 to create a path that resembles an ID. Duplicate IDs require a journal path.
 
+If another process still has the latest session open, interactive `ion -c` without a prompt waits up to 60 seconds for it to close. Press Ctrl+C to cancel. If the session changes while you wait, run `ion -c` again to review the latest state.
+
 The picker shows the 50 most recent sessions first. Choose **Load more sessions…** or search all sessions by name, first prompt preview, ID, or journal path.
 `Tab` switches between this folder and all folders. `Ctrl+N` filters to named sessions.
 `Ctrl+S` sorts by recent activity or newest creation time. `Ctrl+P` shows the selected journal path.

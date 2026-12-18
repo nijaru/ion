@@ -918,6 +918,71 @@ async fn seeded(
 }
 
 #[tokio::test]
+async fn continue_waits_for_a_closing_terminal_without_stealing_its_session() {
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("test", "127.0.0.1:1")]);
+    let dir = home.sessions();
+    fs::create_dir_all(&dir).unwrap();
+    let path = seeded(
+        cli.path(),
+        &dir,
+        "busy",
+        "first prompt",
+        "original reply",
+        SystemClock::default(),
+    )
+    .await;
+    let writer = SqliteJournal::open_existing(&path).unwrap();
+    let out = cli.run(&["--continue", "-p", "do not run"]).await;
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Session already open"));
+
+    let mut cancelled = waiting_continue(&cli).await;
+    use nix::{
+        sys::signal::{Signal, kill},
+        unistd::Pid,
+    };
+    kill(
+        Pid::from_raw(cancelled.child.id().unwrap() as i32),
+        Signal::SIGINT,
+    )
+    .unwrap();
+    let status = timeout(WAIT, cancelled.child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(status.code(), Some(130));
+
+    let mut tty = waiting_continue(&cli).await;
+    drop(writer);
+    tty.ready().await;
+    tty.until_visible("original reply").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+async fn waiting_continue(cli: &Cli) -> Pty {
+    let mut cmd = cli.cmd(["--continue"]);
+    cmd.stderr(Stdio::piped());
+    let mut tty = Pty::open(&mut cmd);
+    let mut stderr = tokio::io::BufReader::new(tty.child.stderr.take().unwrap());
+    let mut line = String::new();
+    timeout(
+        WAIT,
+        tokio::io::AsyncBufReadExt::read_line(&mut stderr, &mut line),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(
+        line.contains("Waiting") && line.contains("Ctrl+C"),
+        "{line}"
+    );
+    assert!(tty.child.try_wait().unwrap().is_none());
+    tty
+}
+
+#[tokio::test]
 async fn folder_resume_rejects_a_session_advanced_from_another_workspace() {
     let cli = Cli::new();
     let home = save(&cli, vec![route("test", "127.0.0.1:1")]);
