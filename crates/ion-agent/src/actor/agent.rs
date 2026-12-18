@@ -44,15 +44,15 @@ pub struct Agent {
     session: Session,
 }
 
-/// A disposable cursor. Catch-up and broadcast overlap; only the journal
-/// advances the cursor. A slow reader never stalls dispatch or owns a lease.
+/// A disposable cursor. On attach or lag, replay commits, then replace the
+/// active turn's provisional state with a Live snapshot. Only commits advance
+/// the cursor. A slow reader never stalls dispatch or owns a lease.
 pub struct Feed {
     port: Port,
-    observer: Observer,
+    observer: Option<Observer>,
     error: watch::Receiver<Option<RuntimeError>>,
     after: Seq,
-    replay: bool,
-    page: std::collections::VecDeque<Record>,
+    page: std::collections::VecDeque<Notice>,
 }
 
 fn closed(error: &watch::Receiver<Option<RuntimeError>>) -> RuntimeError {
@@ -66,40 +66,31 @@ impl Feed {
 
     pub async fn next(&mut self) -> Result<Notice, RuntimeError> {
         loop {
-            if let Some(rec) = self.page.pop_front() {
-                self.after = rec.seq;
-                return Ok(Notice::Committed(rec));
+            if let Some(note) = self.page.pop_front() {
+                if let Notice::Committed(rec) = &note {
+                    self.after = rec.seq;
+                }
+                return Ok(note);
             }
-            if self.replay {
-                const PAGE: usize = 32;
+            let Some(observer) = &mut self.observer else {
                 let after = self.after;
-                self.page = self
+                (self.page, self.observer) = self
                     .port
-                    .call(move |s| Ok(s.journal().public_page(after, PAGE)?.into()))
+                    .call(move |s| s.feed_page(after))
                     .await
                     .map_err(|err| match err {
                         RuntimeError::Closed => closed(&self.error),
                         other => other,
                     })?;
-                // We subscribed before reading, so commits after a short page are on the observer.
-                self.replay = self.page.len() == PAGE;
-                if !self.page.is_empty() {
-                    continue;
-                }
-            }
-            match self
-                .observer
-                .recv()
-                .await
-                .ok_or_else(|| closed(&self.error))?
-            {
-                Notice::Lagged { .. } => self.replay = true,
+                continue;
+            };
+            match observer.recv().await.ok_or_else(|| closed(&self.error))? {
                 Notice::Committed(rec) if rec.seq <= self.after => {}
                 Notice::Committed(rec) if rec.seq.0 == self.after.0.saturating_add(1) => {
                     self.after = rec.seq;
                     return Ok(Notice::Committed(rec));
                 }
-                Notice::Committed(_) => self.replay = true,
+                Notice::Lagged { .. } | Notice::Committed(_) => self.observer = None,
                 Notice::Live { rev, .. } if rev != self.after => {}
                 note => return Ok(note),
             }
@@ -318,10 +309,9 @@ impl Session {
     pub fn follow(&self, after: Seq) -> Feed {
         Feed {
             port: self.port.clone(),
-            observer: self.observe(),
+            observer: None,
             error: self.error.clone(),
             after,
-            replay: true,
             page: Default::default(),
         }
     }

@@ -362,12 +362,35 @@ impl Owner {
 
     fn publish_live(&self) {
         if self.notices.receiver_count() != 0 {
-            let _ = self.notices.send(Notice::Live {
-                rev: self.rev,
-                turn: self.turn,
-                tail: self.live.clone(),
-            });
+            let _ = self.notices.send(self.live_notice());
         }
+    }
+
+    fn live_notice(&self) -> Notice {
+        Notice::Live {
+            rev: self.rev,
+            turn: self.turn,
+            tail: self.live.clone(),
+        }
+    }
+
+    // Take the final page, tail and fresh subscription in one store job.
+    // Revision alone cannot distinguish older previews queued at the same head.
+    pub(super) fn feed_page(
+        &self,
+        after: Seq,
+    ) -> Result<(std::collections::VecDeque<Notice>, Option<Observer>), RuntimeError> {
+        let rows = self.journal().public_page(after, 32)?;
+        let end = rows.last().map_or(after, |row| row.seq);
+        let mut page: std::collections::VecDeque<_> =
+            rows.into_iter().map(Notice::Committed).collect();
+        if end < self.rev {
+            return Ok((page, None));
+        }
+        if end == self.rev && self.turn.is_some() {
+            page.push_back(self.live_notice());
+        }
+        Ok((page, Some(self.observe())))
     }
 
     pub(super) fn observe(&self) -> Observer {

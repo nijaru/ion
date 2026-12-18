@@ -131,6 +131,66 @@ async fn steering_receipts_are_idempotent_and_late_delivery_cannot_change_the_ne
 }
 
 #[tokio::test]
+async fn attached_and_lagged_feeds_recover_the_paused_tail_after_replay() {
+    use futures_util::stream;
+    let (tx, rx) = tokio::sync::mpsc::channel(1);
+    let paused: EventStream = Box::pin(stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|event| (Ok(event), rx))
+    }));
+    let prior = (0..72).map(|_| {
+        let events: EventStream = Box::pin(stream::iter([Ok(StreamEvent::Done(say("ok")))]));
+        Ok(events)
+    });
+    let script = ScriptedProvider::from_streams(prior.chain([Ok(paused)]));
+    let rt = Runtime::builder(script, model()).build().unwrap();
+    let mut agent = Agent::memory(&rt).await.unwrap();
+    timeout(Duration::from_secs(5), async {
+        agent.prompt("first").await.unwrap();
+        let mut slow = agent.follow(Seq(0));
+        let first = agent.revision().await.unwrap();
+        while slow.revision() < first {
+            slow.next().await.unwrap();
+        }
+        // Overflow the live subscription, then leave two different snapshots
+        // at the same revision in the retained broadcast window.
+        for _ in 1..72 {
+            agent.prompt("more").await.unwrap();
+        }
+        let old = agent.revision().await.unwrap();
+        let mut witness = agent.follow(old);
+        agent.start(Input::text("last")).unwrap();
+        for (delta, expected) in [("one", "one"), (" two", "one two")] {
+            tx.send(StreamEvent::TextDelta(delta.into())).await.unwrap();
+            while !matches!(witness.next().await.unwrap(), Notice::Live { tail, .. } if tail.text == expected) {}
+        }
+        let rev = agent.revision().await.unwrap();
+        let mut feeds = [agent.follow(rev), agent.follow(old), slow];
+        for feed in &mut feeds {
+            while feed.revision() < rev {
+                for row in agent.page(feed.revision(), 64).await.unwrap() {
+                    assert_eq!(feed.next().await.unwrap(), Notice::Committed(row));
+                }
+            }
+            let note = feed.next().await.unwrap();
+            assert!(matches!(&note, Notice::Live { rev: at, turn, tail }
+                if *at == rev && *turn == agent.active_turn() && tail.text == "one two"), "{note:?}");
+        }
+        tx.send(StreamEvent::TextDelta(" three".into())).await.unwrap();
+        for feed in &mut feeds {
+            assert!(matches!(feed.next().await.unwrap(), Notice::Live { tail, .. } if tail.text == "one two three"));
+        }
+        tx.send(StreamEvent::Done(say("done"))).await.unwrap();
+        agent.join().await.unwrap();
+        for row in agent.page(rev, 32).await.unwrap() {
+            for feed in &mut feeds {
+                assert_eq!(feed.next().await.unwrap(), Notice::Committed(row.clone()));
+            }
+        }
+        agent.close().await.unwrap();
+    }).await.unwrap();
+}
+
+#[tokio::test]
 async fn lagged_feed_catches_up_once_without_retaining_writer_or_stopping_work() {
     let rt = Runtime::builder(ScriptedProvider::new((0..72).map(|_| say("ok"))), model())
         .build()
