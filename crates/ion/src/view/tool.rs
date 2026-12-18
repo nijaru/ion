@@ -39,22 +39,18 @@ pub(crate) enum Detail {
 
 impl Detail {
     pub(crate) fn request(self, item: &Item) -> Option<Request> {
-        let ItemKind::Tool {
-            tool,
-            status,
-            operator,
-            ..
-        } = &item.kind
-        else {
+        let ItemKind::Tool { tool, status, .. } = &item.kind else {
             return None;
         };
         let needed = match (self, status) {
             (Self::Expanded, _) | (_, ToolStatus::Error | ToolStatus::Unknown) => true,
-            (Self::Inline(_), ToolStatus::Ok) if *operator => true,
-            (Self::Inline(true), ToolStatus::Ok) => {
-                matches!(tool.as_str(), "edit" | "write" | "bash")
-            }
-            (Self::Single { diffs: true } | Self::Branch { diffs: true, .. }, ToolStatus::Ok) => {
+            (Self::Inline(_), ToolStatus::Ok) if tool == "bash" => true,
+            (
+                Self::Inline(true)
+                | Self::Single { diffs: true }
+                | Self::Branch { diffs: true, .. },
+                ToolStatus::Ok,
+            ) => {
                 matches!(tool.as_str(), "edit" | "write")
             }
             _ => false,
@@ -184,19 +180,7 @@ fn render_bounded(
     }
 
     let error = *status == ToolStatus::Error;
-    let rail = match branch {
-        Some(last) if w > 16 => Row::plain(if last { "    " } else { "│   " }, BORDER),
-        Some(last) if w > 2 => Row::plain(if last { "  " } else { "│ " }, BORDER),
-        Some(_) => Row::default(),
-        None => rail(
-            w,
-            if error {
-                Style { dim: true, ..ERR }
-            } else {
-                BORDER
-            },
-        ),
-    };
+    let rail = output_rail(w, branch, error);
     if detail == Detail::Expanded {
         let mut hunk = false;
         let header_rows = out.rows.len();
@@ -220,6 +204,12 @@ fn render_bounded(
             text
         };
         for line in text.lines() {
+            // This is unified-diff metadata, not a line of file content.
+            // Keep the original byte positions for History and the raw capture.
+            if diff && hunk && line == r"\ No newline at end of file" {
+                at += line.len() + 1;
+                continue;
+            }
             let style = if error {
                 ERR
             } else if diff {
@@ -304,7 +294,7 @@ fn render_bounded(
         } else if partial || clipped {
             line_row(&mut out, "… more lines clipped (Ctrl+O)", DIM, &rail, w);
         }
-    } else if (detail == Detail::Inline(true) || (matches!(detail, Detail::Inline(_)) && *operator))
+    } else if matches!(detail, Detail::Inline(_))
         && tool == "bash"
         && *status == ToolStatus::Ok
         && (captured.is_some() || preview != "[output omitted]")
@@ -811,6 +801,22 @@ pub(super) fn group_child(
     let req = detail.request(item);
     let captured = req.as_ref().and_then(|r| artifacts.get(&r.artifact.id));
     render_bounded(&item.kind, w, detail, captured, cap)
+}
+
+pub(super) fn output_rail(w: u16, branch: Option<bool>, error: bool) -> Row {
+    match branch {
+        Some(last) if w > 16 => Row::plain(if last { "    " } else { "│   " }, BORDER),
+        Some(last) if w > 2 => Row::plain(if last { "  " } else { "│ " }, BORDER),
+        Some(_) => Row::default(),
+        None => rail(
+            w,
+            if error {
+                Style { dim: true, ..ERR }
+            } else {
+                BORDER
+            },
+        ),
+    }
 }
 
 fn rail(w: u16, style: Style) -> Row {

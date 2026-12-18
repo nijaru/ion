@@ -40,7 +40,7 @@ fn tool_display_options_are_independent_and_history_is_always_expanded() {
     let mut view = Viewport::default();
     for (grouped, inline_diffs, n) in [
         (false, true, 17),
-        (false, false, 8),
+        (false, false, 12),
         (true, true, 15),
         (true, false, 10),
     ] {
@@ -98,10 +98,7 @@ fn tool_display_options_are_independent_and_history_is_always_expanded() {
             assert_eq!(rows[write + 1].text(), format!("{rail}@@ -0,0 +1 @@"));
             assert_eq!(rows[write + 2].text(), format!("{rail}+last"));
         }
-        assert_eq!(
-            rows.iter().any(|r| r.text() == "  │ tail"),
-            inline_diffs && !grouped
-        );
+        assert_eq!(rows.iter().any(|r| r.text() == "  │ tail"), !grouped);
         assert!(!rows.iter().any(|r| r.text().contains("read detail")));
 
         view.set_geometry(80, true, false, display);
@@ -110,6 +107,26 @@ fn tool_display_options_are_independent_and_history_is_always_expanded() {
             line(&rows, &format!("  │ {text}"));
         }
         assert!(rows[0].text().starts_with('•'));
+    }
+}
+
+#[test]
+fn expanded_diffs_hide_missing_newline_metadata_but_not_literal_output() {
+    let marker = r"\ No newline at end of file";
+    let text = format!("@@ -1 +1 @@\n-old\n{marker}\n+new\n{marker}");
+    for name in ["edit", "write", "bash"] {
+        let rows = tool::render(
+            &kind(name, ToolStatus::Ok, &text),
+            80,
+            tool::Detail::Expanded,
+            None,
+        )
+        .rows;
+        assert_eq!(
+            rows.iter().filter(|r| r.text().contains(marker)).count(),
+            if name == "bash" { 2 } else { 0 }
+        );
+        assert!(rows.iter().any(|r| r.text().ends_with("+new")));
     }
 }
 

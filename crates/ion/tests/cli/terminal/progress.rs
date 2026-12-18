@@ -130,7 +130,7 @@ async fn short_screen_keeps_the_live_target_and_failure_count() {
         tty.until_frame("running command after failure", |s| {
             s.contains("2 commands · 1 failed")
                 && s.contains("Bash echo early")
-                && s.contains("│ latest")
+                && s.lines().any(|line| line.trim() == "latest")
         })
         .await;
         tty.send("parked").await;
@@ -164,7 +164,7 @@ async fn command_group_keeps_its_heading_and_positions_through_failure() {
             ],
         )
         .await;
-        tty.until_visible("│ alpha").await;
+        tty.until_visible("│   alpha").await;
         let position = |screen: &str, needle: &str| {
             assert_eq!(
                 screen.matches(needle).count(),
@@ -178,11 +178,32 @@ async fn command_group_keeps_its_heading_and_positions_through_failure() {
         assert_eq!(position(&screen, "├ Bash echo alpha"), head + 1);
         assert!(!screen.contains("gamma"));
         fs::write(cli.path().join("go"), "").unwrap();
-        tty.until_visible("│ beta").await;
+        tty.until_visible("│   beta").await;
         let screen = tty.parser.screen().contents();
         assert_eq!(position(&screen, "• 3 commands"), head);
         assert_eq!(position(&screen, "├ Bash echo alpha"), head + 1);
         let beta = position(&screen, "├ Bash echo beta");
+        assert!(!screen.contains("│   alpha"), "{screen}");
+        // Expanding while the second call runs should reveal the first
+        // result, not duplicate the live label or leave a stale group.
+        tty.send("\x0f").await;
+        tty.until_frame("individual commands and their output", |frame| {
+            !frame.contains("3 commands")
+                && frame.matches("Bash echo alpha").count() == 1
+                && frame.matches("Bash echo beta").count() == 1
+                && frame.contains("│ alpha")
+                && frame.contains("│ beta")
+        })
+        .await;
+        tty.send("\x0f").await;
+        tty.until_frame("group restored with only active output", |frame| {
+            frame.matches("• 3 commands").count() == 1
+                && frame.matches("├ Bash echo alpha").count() == 1
+                && frame.matches("├ Bash echo beta").count() == 1
+                && !frame.contains("│   alpha")
+                && frame.contains("│   beta")
+        })
+        .await;
         fs::write(cli.path().join("finish"), "").unwrap();
         let (mut last, _) = request(&sock).await;
         tty.until_visible("└ Bash true gamma").await;
