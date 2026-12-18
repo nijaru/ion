@@ -4,13 +4,13 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
     Key, ToolDisplay, Viewport,
-    display::{clip_left, width},
     view::{Hit, live_hits, normalize},
 };
 
 use super::TuiApp;
 
 pub(crate) mod log;
+mod query;
 mod reader;
 pub(super) mod selection;
 pub(super) use reader::Reader;
@@ -111,54 +111,16 @@ impl Search {
         }
         let at = self.hit().map_or(0, |_| self.selected + 1);
         let n = self.len();
-        let caret = "_";
-        let full = " · Enter/Shift+Enter · Esc close";
-        let short = " · Esc";
-        // A "+" marks matches still arriving from the paged full-content scan.
         let more = self.preview_pending || self.full.as_ref().is_some_and(|f| !f.done);
-        let count = format!(" · {at}/{n}{}", if more { "+" } else { "" });
-        let query = &self.query;
-        let cols = width(query, w);
-        let full = format!("{caret}{count}{full}");
-        let short = format!("{caret}{count}{short}");
-        let escape = format!("{caret}{count} · Esc");
-        for keys in [&full, &short, &escape] {
-            if "Search: ".len() + cols + width(keys, w) <= usize::from(w) {
-                return format!("Search: {query}{keys}");
-            }
-        }
-        let count = format!(" {at}/{n}");
-        let escape = format!("{count} Esc");
-        let min_query = if cols <= 3 {
-            cols
-        } else {
-            1 + query
-                .graphemes(true)
-                .next_back()
-                .map_or(0, |g| width(g, w))
-                .max(2)
-        };
-        for keys in [escape.as_str(), &count] {
-            let used = 1 + width(keys, w);
-            if used + min_query <= usize::from(w) {
-                return format!("?{}{keys}", clip_left(query, w - used as u16));
-            }
-        }
-        if w == 0 {
-            return String::new();
-        }
-        format!("?{}", clip_left(query, w - 1))
+        let flag = if more { "+" } else { "" };
+        let count = format!("{at}/{n}{flag}");
+        query::bar(&self.query, &count, &count, w)
     }
 
     fn insert(&mut self, text: &str) {
-        const LIMIT: usize = 1024;
-        for c in text.chars().take_while(|&c| !c.is_control()) {
-            if self.query.len() + c.len_utf8() > LIMIT {
-                break;
-            }
-            self.query.push(c);
+        if query::insert(&mut self.query, text) {
+            self.query_changed();
         }
-        self.query_changed();
     }
 
     fn query_changed(&mut self) {

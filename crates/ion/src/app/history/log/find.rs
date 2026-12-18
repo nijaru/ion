@@ -2,12 +2,9 @@ use std::time::{Duration, Instant};
 
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::{
-    Key,
-    display::{clip, clip_left},
-};
+use super::super::query;
+use crate::Key;
 
-const QUERY_LIMIT: usize = 1024;
 const MAX_HITS: usize = 4096;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -64,9 +61,7 @@ impl Find {
     }
 
     pub fn paste(&mut self, text: &str) -> bool {
-        let n = self.query.len();
-        insert(&mut self.query, text);
-        if n != self.query.len() {
+        if query::insert(&mut self.query, text) {
             self.edited();
         }
         true
@@ -123,41 +118,22 @@ impl Find {
     }
 
     pub fn footer(&self, w: u16) -> String {
-        let status = match &self.state {
-            State::Empty => "Find".into(),
-            State::Scan { .. } => "Searching…".into(),
-            State::Error(e) => format!("Search failed: {e}"),
+        match &self.state {
+            State::Empty => crate::display::clip("Search: _ · Esc close", w),
+            State::Scan { .. } => query::bar(&self.query, "Searching…", "…", w),
+            State::Error(e) => crate::display::clip(&format!("Search failed: {e}"), w),
             State::Done { found, i } if !found.hits.is_empty() => {
                 let flag = if found.capped { "+" } else { "" };
-                format!("{}/{}{flag}", i + 1, found.hits.len())
+                let count = format!("{}/{}{flag}", i + 1, found.hits.len());
+                query::bar(&self.query, &count, &count, w)
             }
-            State::Done { .. } => "No matches".into(),
-        };
-        let keys = if w >= 64 {
-            " · Enter/Shift+Enter · Esc close"
-        } else {
-            ""
-        };
-        let room =
-            w.saturating_sub(crate::display::width(&status, w) as u16 + keys.len() as u16 + 4);
-        clip(
-            &format!("{status} · {}_{keys}", clip_left(&self.query, room)),
-            w,
-        )
+            State::Done { .. } => query::bar(&self.query, "No matches", "0/0", w),
+        }
     }
 }
 
 fn advance(i: usize, by: isize, n: usize) -> usize {
     (i + by.rem_euclid(n as isize) as usize) % n
-}
-
-fn insert(s: &mut String, text: &str) {
-    for c in text.chars().take_while(|c| !c.is_control()) {
-        if s.len() + c.len_utf8() > QUERY_LIMIT {
-            break;
-        }
-        s.push(c);
-    }
 }
 
 pub(crate) struct Scan {
@@ -223,6 +199,35 @@ impl Scan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn narrow_footer_keeps_the_query_visible_through_scan_and_result() {
+        let mut find = Find::default();
+        find.paste("long query 界");
+        assert!(find.footer(10).contains('界'));
+        find.found(Ok(Matches::default()), (0, 0));
+        assert!(find.footer(10).contains('界'));
+        assert!(find.footer(80).contains("No matches"));
+        assert!(find.footer(10).contains("0/0"));
+        find.found(
+            Ok(Matches {
+                hits: vec![Hit { page: 0, at: 0 }],
+                capped: true,
+            }),
+            (0, 0),
+        );
+        for w in 0..100 {
+            let bar = find.footer(w);
+            assert!(
+                crate::display::width(&bar, w) <= usize::from(w),
+                "{w}: {bar}"
+            );
+            if w >= 4 {
+                assert!(bar.contains('界'), "{w}: {bar}");
+            }
+        }
+        assert!(find.footer(10).contains("1/1+"));
+    }
 
     #[test]
     fn finds_across_pages_including_empty_pages_without_losing_byte_positions() {
