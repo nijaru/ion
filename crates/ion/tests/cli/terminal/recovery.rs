@@ -105,8 +105,10 @@ async fn picker_recovers_an_interrupted_operator_offline_without_rerunning_it() 
     tty.reply_cursor().await;
     tty.until_visible("outcome unknown").await;
     tty.send("\x0f").await;
-    tty.until("\x1b[?1049h").await;
-    tty.until_visible("outcome unknown").await;
+    tty.until_frame("expanded recovery", |frame| {
+        frame.contains("Tool output expanded") && frame.contains("outcome unknown")
+    })
+    .await;
     let frame = tty.parser.screen().contents();
     assert_eq!(frame.matches("printf x >> effects").count(), 1, "{frame}");
     assert!(frame.contains("outcome unknown"), "{frame}");
@@ -215,11 +217,11 @@ async fn paused_mcp_catalog_is_restored_only_on_explicit_recovery() {
     tty.reply_cursor().await;
     tty.until("/recover").await;
     tty.send("\x0f").await;
-    tty.until("\x1b[?1049h").await;
+    tty.until("Tool output expanded").await;
     assert_eq!(h.rev().unwrap(), rev);
     assert_eq!(starts(), "x");
     tty.send("\x0f").await;
-    tty.until("\x1b[?1049l").await;
+    tty.until("Tool output collapsed").await;
     tty.send("/recover\r").await;
     tty.until("disconnected before replying").await;
     assert_eq!(starts(), "xx");

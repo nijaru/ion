@@ -141,7 +141,6 @@ impl TuiApp {
             self.thinking,
             self.tool_display,
         );
-        self.viewport.inline_header = self.mode == crate::Mode::Inline && !self.inline();
     }
 
     fn viewer_header(&self) -> &str {

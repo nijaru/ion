@@ -48,14 +48,13 @@ impl Compact {
     pub(crate) fn new(
         item: &Item,
         w: u16,
+        thinking: bool,
         lead_blank: bool,
         detail: Detail,
         preview: Option<&Preview>,
     ) -> Self {
-        // Published scrollback is permanent. Only the redrawable viewport
-        // may expand reasoning.
         Self {
-            rows: Layout::new(item, w, detail, false, lead_blank, preview)
+            rows: Layout::new(item, w, detail, thinking, lead_blank, preview)
                 .rows
                 .into(),
             w,
@@ -93,6 +92,14 @@ impl Compact {
 
     pub(crate) fn row(&self) -> Option<&Row> {
         self.rows.front()
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub(crate) fn keep_tail(&mut self, limit: usize) {
+        self.rows.drain(..self.rows.len().saturating_sub(limit));
     }
 
     pub(crate) fn advance(&mut self) {

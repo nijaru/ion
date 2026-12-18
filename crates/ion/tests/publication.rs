@@ -150,7 +150,7 @@ fn resize_retries_a_slack_row_before_consuming_the_next_row() {
 }
 
 #[test]
-fn history_return_publishes_queued_items_once_after_coalesced_resize() {
+fn fullscreen_return_publishes_queued_items_once_after_coalesced_resize() {
     let mut app = TuiApp::new(40, 16);
     let writer = Rc::new(RefCell::new(Out::default()));
     let mut out = ShadowDiff::new(Writer(writer.clone()));
@@ -158,7 +158,7 @@ fn history_return_publishes_queued_items_once_after_coalesced_resize() {
     let now = Instant::now();
     let mut events = VecDeque::new();
     app.pump(&mut events, now, &mut out).unwrap();
-    events.push_back(TermEvent::Key(Key::Ctrl('o')));
+    events.push_back(TermEvent::Key(Key::ToggleFullscreen));
     app.pump(&mut events, now, &mut out).unwrap();
     add(&mut app, "HISTORYROW");
     app.pump(&mut events, now, &mut out).unwrap();
@@ -167,7 +167,7 @@ fn history_return_publishes_queued_items_once_after_coalesced_resize() {
     events.extend([
         TermEvent::Resize(30, 12),
         TermEvent::Resize(40, 16),
-        TermEvent::Key(Key::Ctrl('o')),
+        TermEvent::Key(Key::ToggleFullscreen),
     ]);
     app.pump(&mut events, now, &mut out).unwrap();
     app.pump(&mut events, now, &mut out).unwrap();
@@ -195,12 +195,12 @@ fn a_resize_can_cancel_the_untouched_park_without_switching_buffers() {
         app.pump(&mut events, now, &mut out).unwrap();
         let at = writer.borrow().buf.len();
         writer.borrow_mut().blocked = true;
-        events.push_back(TermEvent::Key(Key::Ctrl('o')));
+        events.push_back(TermEvent::Key(Key::ToggleFullscreen));
         assert_eq!(app.pump(&mut events, now, &mut out).unwrap(), None);
         assert_eq!(writer.borrow().buf.len(), at);
         events.push_back(TermEvent::Resize(30, 12));
         if reverse {
-            events.push_back(TermEvent::Key(Key::Ctrl('o')));
+            events.push_back(TermEvent::Key(Key::ToggleFullscreen));
         }
         writer.borrow_mut().blocked = false;
         app.pump(&mut events, now, &mut out).unwrap();

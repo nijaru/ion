@@ -56,18 +56,17 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 | `/settings` | Change display options, tools and compaction preferences. |
 | `/hotkeys`, `/help` | List shortcuts. |
 
-Collapsed reasoning appears as `Thinking…`. In inline mode, `Ctrl+T` shows
-full reasoning on a temporary screen so it stays out of shell scrollback.
-Press `Ctrl+T` again to collapse it without changing tool output.
+`Ctrl+T` and `Ctrl+O` change what you see without switching terminal modes.
+Collapsed reasoning appears as `Thinking…`.
 
-Changing grouping or diffs redraws complete tool batches that still fit
-above the inline composer. Rows already in scrollback or moved by terminal
-reflow stay as printed. Use `F10` to see the whole session with the current
-settings.
+In inline mode, scroll with your terminal to see earlier messages and shell
+output. Ion redraws recent rows above the composer. Anything already in
+scrollback, including previously shown reasoning, stays as printed. After a
+resize, Ion leaves rows it can no longer locate alone. Press `F10` for a
+fullscreen view of the entire session with your current display settings.
 
-Inline mode preserves native shell scrollback by default. Menus such as
-`/settings` and prompt history (`Ctrl+R`) use a temporary screen so they don't
-push shell output out of view. Draft completions stay inline.
+Menus such as `/settings` and prompt history (`Ctrl+R`) use a temporary screen
+so they don't push shell output out of view. Draft completions stay inline.
 
 During a sharp resize, some terminals move the visible draft into scrollback
 before Ion can repaint it. `ion --fullscreen` keeps drafts on the alternate
@@ -83,9 +82,7 @@ any failures. A single call gets one heading. A new response starts a new group,
 contains no visible prose. Inline mode moves a completed batch into scrollback
 without waiting for the final answer. `Ctrl+O` temporarily shows individual
 results and larger previews. Keep typing or sending prompts as usual. Press
-`Ctrl+O` again to use your current grouping and diff settings. In inline mode,
-Ion redraws the conversation on a temporary screen so earlier shell output
-stays intact.
+`Ctrl+O` again to use your current grouping and diff settings.
 
 Use `Tab` to complete slash commands and arguments such as `/model` and `/thinking`.
 Type `@` and part of a path, then press `Tab` to enter a directory or insert a file. The

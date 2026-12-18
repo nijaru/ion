@@ -175,7 +175,6 @@ pub struct TuiApp {
     compacting: bool,
     manual_compact: turns::ManualCompact,
     thinking: bool,
-    has_reasoning: bool,
     activity: activity::Activity,
     passive: bool,
     status: Option<String>,
@@ -253,7 +252,6 @@ impl TuiApp {
             compacting: false,
             manual_compact: turns::ManualCompact::Idle,
             thinking: false,
-            has_reasoning: false,
             activity: activity::Activity::default(),
             passive: false,
             status: None,
@@ -330,9 +328,6 @@ impl TuiApp {
     fn apply_ui_prefs(&mut self, prefs: UiPrefs) {
         if self.thinking != prefs.show_thinking {
             self.invalidate_search();
-            if self.mode == Mode::Inline && !self.expanded {
-                self.viewport.follow();
-            }
         }
         self.live_dirty |= self.tool_display.grouped != prefs.group_tools;
         self.tool_display = ToolDisplay {
@@ -355,16 +350,10 @@ impl TuiApp {
         self.scheduler.immediate();
     }
 
-    // Committed reasoning, tool expansion and menus need a redrawable
-    // transcript. Never send expanded thoughts into permanent scrollback.
-    // Growing the primary dock would push shell rows into scrollback that
-    // shrinking it again cannot bring back. Draft completions stay inline.
+    // Disclosure changes the transcript, never who owns scrolling. Only
+    // explicit menus and viewers park a primary-screen conversation.
     fn inline(&self) -> bool {
-        self.mode == Mode::Inline
-            && !self.expanded
-            && !(self.thinking
-                && (self.has_reasoning || !self.transcript.live().reasoning.is_empty()))
-            && self.menu.is_none()
+        self.mode == Mode::Inline && self.menu.is_none()
     }
 
     fn expanded(&self) -> bool {
@@ -568,11 +557,6 @@ impl TuiApp {
         if !self.transcript.apply_in(rec, cwd) {
             return;
         }
-        self.has_reasoning |= self.transcript.items()[n..].iter().any(|item| {
-            matches!(&item.kind, ion_session::ItemKind::Assistant(msg) if msg.parts.iter().any(|part| {
-                matches!(part, ion_ai::ContentPart::Reasoning { text, .. } if !text.is_empty())
-            }))
-        });
         self.viewport.observe_batch(&self.transcript);
         if matches!(
             rec.entry,

@@ -379,7 +379,17 @@ fn expansion_keeps_the_composer_and_live_preferences_in_both_layouts() {
         let layout = app.dock_layout();
         let frame = app.frame(&layout);
         let text: String = frame.cells().iter().map(|c| c.ch).collect();
-        assert!(text.contains("eight") && text.contains("draft [ok] yro"));
+        assert!(text.contains("draft [ok] yro"));
+        if mode == Mode::Inline {
+            let mut out = crate::ShadowDiff::new(Vec::new());
+            for _ in 0..4 {
+                app.render(std::time::Instant::now(), &mut out).unwrap();
+            }
+            let bytes = String::from_utf8(out.into_inner()).unwrap();
+            assert!(bytes.contains("eight") && !bytes.contains("\x1b[?1049"));
+        } else {
+            assert!(text.contains("eight"));
+        }
         assert!(!text.contains("History ·"));
         keys(&mut app, b"\x14");
         assert!(app.thinking && app.expanded());

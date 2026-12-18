@@ -48,14 +48,7 @@ pub(crate) fn header() -> Row {
     row
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-enum Lead {
-    None,
-    Blank,
-    Header,
-}
-
-type LayoutKey = (ItemId, u16, Detail, bool, Lead, Option<ItemId>);
+type LayoutKey = (ItemId, u16, Detail, bool, bool, Option<ItemId>);
 
 #[derive(Default)]
 struct Cache {
@@ -162,7 +155,6 @@ pub struct Viewport {
     parked: Position,
     at_hit: bool,
     geometry: (u16, bool, bool),
-    pub(crate) inline_header: bool,
     tool_display: ToolDisplay,
     pub(crate) artifacts: Artifacts,
     pub(crate) open_batch: Option<tool::OpenBatch>,
@@ -383,7 +375,6 @@ impl Viewport {
         tools: ToolDisplay,
     ) {
         self.geometry = (w, detail, thinking);
-        self.inline_header = false;
         self.tool_display = tools;
     }
 
@@ -433,14 +424,7 @@ impl Viewport {
             return Arc::new(Layout::from_rows(Default::default()));
         };
         let prev = items[..i].iter().rev().find_map(|item| self.group(item));
-        let lead = if self.inline_header && prev.is_none() {
-            Lead::Header
-        } else if group.lead_blank(prev) {
-            Lead::Blank
-        } else {
-            Lead::None
-        };
-        let lead_blank = lead != Lead::None;
+        let lead_blank = group.lead_blank(prev);
         let detail = self.detail(items, i);
         let head = matches!(detail, Detail::Branch { .. })
             && (i == 0 || !project::batch_member(&items[i - 1]));
@@ -448,8 +432,8 @@ impl Viewport {
         // Later turns cannot change the header of a completed batch.
         let tail = batch.and_then(|run| run.last()).map(|item| item.id);
         self.cache
-            .get((item.id, w, detail, thinking, lead, tail), || {
-                let mut layout = if let Some(batch) = batch {
+            .get((item.id, w, detail, thinking, lead_blank, tail), || {
+                if let Some(batch) = batch {
                     let mut out = Rows::default();
                     let open = self.open_batch.as_ref().filter(|b| b.start == i);
                     if lead_blank {
@@ -470,14 +454,7 @@ impl Viewport {
                         .as_ref()
                         .and_then(|r| self.artifacts.get(&r.artifact.id));
                     Layout::new(item, w, detail, thinking, lead_blank, artifact)
-                };
-                // Treat the header as a scrollable row, not a fixed banner:
-                // paging and anchors must count the same rows that we paint.
-                if lead == Lead::Header {
-                    layout.rows.insert(0, header().clipped(w));
-                    layout.starts.insert(0, 0);
                 }
-                layout
             })
     }
 

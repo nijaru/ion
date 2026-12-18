@@ -334,9 +334,14 @@ impl TuiApp {
                 self.expanded = !self.expanded;
                 self.live_dirty = true;
                 self.drag = None;
-                if self.mode == Mode::Inline {
-                    self.viewport.follow();
-                }
+                self.status = Some(
+                    if self.expanded {
+                        "Tool output expanded"
+                    } else {
+                        "Tool output collapsed"
+                    }
+                    .into(),
+                );
             }
             Key::ToggleFullscreen => {
                 let mode = if self.mode == Mode::Fullscreen {

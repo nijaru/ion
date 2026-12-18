@@ -283,13 +283,11 @@ async fn thinking_toggle_repaints_completed_replies_in_both_layouts() {
         assert!(!collapsed.contains("sample thought"));
         assert_eq!(collapsed.matches("Thinking…").count(), 1, "{collapsed}");
         tty.send("\x14").await;
-        if !fullscreen {
-            tty.until("\x1b[?1049h").await;
-        }
         tty.until_frame("visible reasoning and reply", |frame| {
             frame.contains("sample thought") && frame.contains("sample reply")
         })
         .await;
+        assert_eq!(tty.parser.screen().alternate_screen(), fullscreen);
         let frame = tty.parser.screen().contents();
         let lines: Vec<_> = frame.lines().map(str::trim).collect();
         assert!(
@@ -298,17 +296,6 @@ async fn thinking_toggle_repaints_completed_replies_in_both_layouts() {
                 .any(|w| w == ["sample thought", "", "sample reply"]),
             "{frame}"
         );
-        if !fullscreen {
-            tty.send("\x1b[1;5H").await;
-            tty.until_frame("inline header above expanded reasoning", |frame| {
-                frame.starts_with(" ion v")
-                    && frame.contains("┃ hello")
-                    && frame.contains("earlier thought")
-            })
-            .await;
-            tty.send("\x1b[1;5F").await;
-            tty.until_visible("sample reply").await;
-        }
         for _ in 0..2 {
             tty.send("\x14").await;
             tty.until_frame("hidden long reasoning", |frame| {
@@ -323,8 +310,7 @@ async fn thinking_toggle_repaints_completed_replies_in_both_layouts() {
             })
             .await;
         }
-        // The primary dock is parked while expansion owns the screen.
-        // A preference changed there must also apply after collapsing.
+        // Output disclosure must not own reasoning visibility.
         tty.send("\x0f").await;
         tty.send("\x14").await;
         tty.until_frame("hidden while expanded", |frame| {
@@ -333,10 +319,8 @@ async fn thinking_toggle_repaints_completed_replies_in_both_layouts() {
                 && !frame.contains("thought")
         })
         .await;
+        assert_eq!(tty.parser.screen().alternate_screen(), fullscreen);
         tty.send("\x0fkept draft").await;
-        if !fullscreen {
-            tty.until("\x1b[?1049l").await;
-        }
         tty.until_frame("hidden", |frame| {
             frame.contains("kept draft")
                 && frame.matches("sample reply").count() == 1
@@ -349,7 +333,7 @@ async fn thinking_toggle_repaints_completed_replies_in_both_layouts() {
 }
 
 #[tokio::test]
-async fn inline_thinking_stays_out_of_scrollback_across_turns_and_exit() {
+async fn inline_thinking_repaints_multiple_turns_without_a_surface_switch() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();
     let home = save(&cli, vec![route("local", sock.local_addr().unwrap())]);
@@ -370,13 +354,13 @@ async fn inline_thinking_stays_out_of_scrollback_across_turns_and_exit() {
         ]).await;
         tty.until_idle(&format!("answer-{n}")).await;
     }
+    assert!(!tty.parser.screen().alternate_screen());
     let frame = tty.parser.screen().contents();
     assert!(
         frame.contains("private-1") && frame.contains("private-2"),
         "{frame}"
     );
     tty.send("\x14").await;
-    tty.until("\x1b[?1049l").await;
     tty.until_frame("two collapsed thoughts", |s| {
         s.matches("Thinking…").count() == 2
             && !s.contains("private-")
@@ -390,9 +374,6 @@ async fn inline_thinking_stays_out_of_scrollback_across_turns_and_exit() {
     say(&mut conn, "last-answer").await;
     tty.until_idle("last-answer").await;
     tty.send("/quit\r").await;
-    tty.until("\x1b[?1049l").await;
-    let tail = tty.take_until("last-answer").await;
-    assert!(!String::from_utf8_lossy(&tail).contains("private-"));
     tty.done().await;
     assert!(home.load().unwrap().ui.show_thinking);
 }

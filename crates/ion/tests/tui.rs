@@ -227,7 +227,7 @@ fn inline_scrolls_sealed_items_once_and_disclosure_preserves_the_editor() {
     assert!(screen(out.shadow().unwrap()).contains("last line"));
     assert_eq!(app.composer().text(), text);
     assert_eq!(app.composer().caret(), caret);
-    assert!(screen(out.shadow().unwrap()).contains("sealed-inline"));
+    assert!(!screen(out.shadow().unwrap()).contains("sealed-inline"));
     app.notice(user(2, "sealed-while-viewing")).unwrap();
     app.pump(&mut events, now, &mut out).unwrap();
 
@@ -249,12 +249,12 @@ fn inline_scrolls_sealed_items_once_and_disclosure_preserves_the_editor() {
     app.notice(user(2, "sealed-while-viewing")).unwrap();
     app.pump(&mut events, now, &mut out).unwrap();
     let bytes = String::from_utf8(out.into_inner()).unwrap();
-    let (before, rest) = bytes.split_once("\x1b[?1049h").unwrap();
-    let (_, after) = rest.split_once("\x1b[?1049l").unwrap();
-    assert_eq!(before.matches("sealed-inline").count(), 1);
-    assert!(!after.contains("sealed-inline"));
-    assert_eq!(after.matches("sealed-while-viewing").count(), 1);
-    assert_eq!(before.matches("ion\x1b[0m").count(), 1);
+    for escape in ["\x1b[?1049", "\x1b[3J", "\x1b[?1002h"] {
+        assert!(!bytes.contains(escape), "{escape:?}: {bytes:?}");
+    }
+    assert_eq!(bytes.matches("sealed-inline").count(), 1);
+    assert_eq!(bytes.matches("sealed-while-viewing").count(), 1);
+    assert_eq!(bytes.matches("ion\x1b[0m").count(), 1);
 }
 
 #[test]

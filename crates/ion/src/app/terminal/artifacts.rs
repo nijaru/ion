@@ -251,7 +251,7 @@ mod tests {
     use ion_ai::{ContentPart, Response, StopReason, ToolSpec};
 
     use super::*;
-    use crate::{Key, ShadowDiff, TermEvent};
+    use crate::ShadowDiff;
 
     #[tokio::test]
     async fn committed_artifacts_feed_inline_and_history_on_both_backends() {
@@ -345,7 +345,7 @@ mod tests {
             assert!(history.contains("+new 5"));
             assert!(!history.contains("+new 9"));
 
-            app.step(TermEvent::Key(Key::Ctrl('o')), None).unwrap();
+            app.set_mode(crate::Mode::Viewer);
             let layout = app.dock_layout();
             let frame = app.frame(&layout);
             let cells: String = frame.cells().iter().map(|c| c.ch).collect();

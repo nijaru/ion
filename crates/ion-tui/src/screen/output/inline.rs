@@ -14,21 +14,34 @@ impl<W: Write> ShadowDiff<W> {
     /// publication erases it with the same positioning rules as a growing
     /// draft. Never move above our own rows or guess after terminal reflow.
     pub fn reclaim_inline(&mut self, mark: super::InlineMark) -> bool {
+        self.reclaim_visible(mark, 0).is_some()
+    }
+
+    /// Reclaim a suffix starting in a block of `block_rows` staged lines.
+    /// The caller may replace the block's visible and unpublished rows,
+    /// never the part in scrollback.
+    /// Return the number of rows already past the top of the primary screen.
+    pub fn reclaim_visible(
+        &mut self,
+        mut mark: super::InlineMark,
+        block_rows: usize,
+    ) -> Option<usize> {
         let (Surface::Inline(_), Some(dock)) = (self.surface, self.dock.as_ref()) else {
-            return false;
+            return None;
         };
         if self.pending.is_some()
             || self.dock_moved(dock)
             || mark.generation != self.inline_mark.generation
         {
-            return false;
+            return None;
         }
-        let Some(n) = self.inline_mark.row.checked_sub(mark.row) else {
-            return false;
-        };
-        if n > u64::from(dock.top) {
-            return false;
+        let n = self.inline_mark.row.checked_sub(mark.row)?;
+        let skipped = n.saturating_sub(u64::from(dock.top));
+        if skipped != 0 && (skipped >= block_rows as u64 || skipped == n) {
+            return None;
         }
+        mark.row += skipped;
+        let n = n - skipped;
         if n != 0 {
             let n = n as u16;
             self.dock = Some(Dock::at(self.geometry, dock.rows + n, dock.top - n));
@@ -40,7 +53,7 @@ impl<W: Write> ShadowDiff<W> {
             let (_, height) = geometry(self.geometry.0, self.geometry.1);
             self.rows_left = self.rows_left.saturating_add(n).min(height + super::ROWS);
         }
-        true
+        Some(skipped as usize)
     }
 
     pub fn clear_resized_dock(

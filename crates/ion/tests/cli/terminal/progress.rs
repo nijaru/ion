@@ -204,6 +204,10 @@ async fn command_group_keeps_its_heading_and_positions_through_failure() {
                 && frame.contains("│ beta")
         })
         .await;
+        assert_eq!(
+            tty.parser.screen().alternate_screen(),
+            mode == "--fullscreen"
+        );
         for shown in [true, false] {
             tty.send("\x14").await;
             tty.until_frame(
@@ -216,6 +220,10 @@ async fn command_group_keeps_its_heading_and_positions_through_failure() {
                 },
             )
             .await;
+            assert_eq!(
+                tty.parser.screen().alternate_screen(),
+                mode == "--fullscreen"
+            );
         }
         tty.send("\x0f").await;
         tty.until_frame("group restored with only active output", |frame| {
@@ -993,13 +1001,15 @@ async fn running_bash_output_previews_then_commits_once() {
         assert!(!cli.path().join("release").exists());
 
         tty.send("\x0f").await;
-        tty.until("\x1b[?1049h").await;
-        tty.until("ION_BUILD_LIVE").await;
+        tty.until_frame("live expanded preview", |frame| {
+            frame.contains("Tool output expanded") && frame.contains("ION_BUILD_LIVE")
+        })
+        .await;
         assert_eq!(history.head().unwrap().rev, rev);
 
         if stop {
             tty.send("\x0f").await;
-            tty.until("\x1b[?1049l").await;
+            tty.until_visible("Tool output collapsed").await;
             tty.send("\x1b[27u").await;
             tty.until("stopped").await;
         } else {
@@ -1022,7 +1032,7 @@ async fn running_bash_output_previews_then_commits_once() {
             say(&mut conn, "FIXTURE_SETTLED").await;
             tty.until("FIXTURE_SETTLED").await;
             tty.send("\x0f").await;
-            tty.until("\x1b[?1049l").await;
+            tty.until_visible("Tool output collapsed").await;
         }
         tty.send("/quit\r").await;
         tty.done().await;
@@ -1068,7 +1078,6 @@ async fn running_bash_output_previews_then_commits_once() {
         let mut reopened = Pty::open(&mut cli.cmd(["-c"]));
         reopened.ready().await;
         reopened.send("\x0f").await;
-        reopened.until("\x1b[?1049h").await;
         reopened
             .until_frame("reopened command and captured output", |frame| {
                 frame.contains("ION_BUILD_LIVE")
@@ -1080,7 +1089,7 @@ async fn running_bash_output_previews_then_commits_once() {
             })
             .await;
         reopened.send("\x0f").await;
-        reopened.until("\x1b[?1049l").await;
+        reopened.until_visible("Tool output collapsed").await;
         reopened.send("/quit\r").await;
         reopened.done().await;
         assert_eq!(history.head().unwrap().rev, settled);

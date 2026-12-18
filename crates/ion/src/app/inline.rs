@@ -21,18 +21,23 @@ pub(super) struct Publication {
     group: ItemGroup,
 }
 
-// Only replay an item if all rows we will reproduce are visible. The
-// terminal owns physical visibility; these marks only identify source cuts.
+// One cut per mutable publication, not per row. The writer knows which
+// prefix has left the screen. Keep the staged height (including rows still
+// in flight) so a mid-write toggle never discards the unpublished answer.
 struct Cut {
     mark: InlineMark,
     start: usize,
     previous: ItemGroup,
+    height: usize,
 }
 
 #[derive(Default)]
 pub(super) struct Recent {
     cuts: VecDeque<Cut>,
     tools: crate::ToolDisplay,
+    expanded: bool,
+    thinking: bool,
+    partial: Option<usize>,
 }
 
 impl TuiApp {
@@ -40,9 +45,10 @@ impl TuiApp {
         let items = self.transcript.items();
         let start = self.next_item;
         let relevant = match &items[start].kind {
-            ItemKind::Tool {
-                operator: false, ..
-            } => start == 0 || item_group(&items[start - 1]) != Some(ItemGroup::Tool),
+            ItemKind::Assistant(msg) => msg.parts.iter().any(|part| {
+                matches!(part, ion_ai::ContentPart::Reasoning { text, .. } if !text.is_empty())
+            }),
+            ItemKind::Tool { .. } | ItemKind::Compaction { .. } => true,
             _ => false,
         };
         if !relevant
@@ -61,21 +67,47 @@ impl TuiApp {
             mark,
             start,
             previous: self.prev_visible_group,
+            height: 0,
         });
+    }
+
+    fn batch_has_diff(&self, start: usize) -> bool {
+        let items = self.transcript.items();
+        let batch = if self.tool_display.grouped {
+            tool_batch(items, start)
+        } else {
+            &items[start..=start]
+        };
+        batch.iter().any(|item| {
+            matches!(
+                &item.kind, ItemKind::Tool { tool, .. } if matches!(tool.as_str(), "edit" | "write")
+            )
+        })
     }
 
     fn refresh_inline<W: Write>(&mut self, out: &mut ShadowDiff<W>) {
         let grouping = self.tool_display.grouped != self.recent.tools.grouped;
         let diffs = self.tool_display.inline_diffs != self.recent.tools.inline_diffs;
-        if !grouping && !diffs {
+        let disclosure = self.expanded != self.recent.expanded;
+        let reasoning = self.thinking != self.recent.thinking;
+        if !grouping && !diffs && !disclosure && !reasoning {
             return;
         }
         self.recent.tools = self.tool_display;
+        self.recent.thinking = self.thinking;
+        self.recent.expanded = self.expanded;
         for (index, cut) in self.recent.cuts.iter().enumerate() {
-            let affected = grouping || (diffs && tool_batch(self.transcript.items(), cut.start).iter().any(|item| {
-                matches!(&item.kind, ItemKind::Tool { tool, .. } if matches!(tool.as_str(), "edit" | "write"))
-            }));
-            if affected && out.reclaim_inline(cut.mark) {
+            let affected = match &self.transcript.items()[cut.start].kind {
+                ItemKind::Assistant(_) => reasoning,
+                ItemKind::Compaction { .. } => disclosure,
+                ItemKind::Tool { .. } if disclosure => true,
+                ItemKind::Tool { .. } if !self.expanded => {
+                    grouping || diffs && self.batch_has_diff(cut.start)
+                }
+                _ => false,
+            };
+            if affected && let Some(skipped) = out.reclaim_visible(cut.mark, cut.height) {
+                self.recent.partial = (skipped != 0).then(|| cut.height - skipped);
                 self.next_item = cut.start;
                 self.prev_visible_group = cut.previous;
                 self.publication = None;
@@ -183,7 +215,7 @@ impl TuiApp {
     }
 
     pub(super) fn open_group_rows(&self, cap: usize) -> Vec<Row> {
-        if !self.tool_display.grouped || self.publication.is_some() {
+        if self.expanded || !self.tool_display.grouped || self.publication.is_some() {
             return Vec::new();
         }
         let batch = tool_batch(self.transcript.items(), self.next_item);
@@ -211,53 +243,66 @@ impl TuiApp {
         let w = content_width(self.size.0);
         let lead = group.lead_blank(Some(self.prev_visible_group));
         let diffs = self.tool_display.inline_diffs;
-        let (rows, end) = if group == ItemGroup::Tool && self.tool_display.grouped {
-            let batch = tool_batch(items, self.next_item);
-            let end = self.next_item + batch.len();
-            let mut waiting = false;
-            // A large batch must not evict its own previews while loading.
-            let detail = Detail::Branch { last: false, diffs };
-            for req in batch
-                .iter()
-                .filter_map(|item| detail.request(item))
-                .take(32)
-            {
-                waiting |= self.viewport.artifacts.request(req);
-            }
-            if self.pending_batch(batch) || waiting {
-                return false;
-            }
-            (
-                Compact::from_rows(
-                    render_group(
-                        batch,
+        let (mut rows, end) =
+            if group == ItemGroup::Tool && self.tool_display.grouped && !self.expanded {
+                let batch = tool_batch(items, self.next_item);
+                let end = self.next_item + batch.len();
+                let mut waiting = false;
+                // A large batch must not evict its own previews while loading.
+                let detail = Detail::Branch { last: false, diffs };
+                for req in batch
+                    .iter()
+                    .filter_map(|item| detail.request(item))
+                    .take(32)
+                {
+                    waiting |= self.viewport.artifacts.request(req);
+                }
+                if self.pending_batch(batch) || waiting {
+                    return false;
+                }
+                (
+                    Compact::from_rows(
+                        render_group(
+                            batch,
+                            w,
+                            lead,
+                            diffs,
+                            &self.viewport.artifacts,
+                            usize::MAX,
+                            None,
+                        ),
                         w,
-                        lead,
-                        diffs,
-                        &self.viewport.artifacts,
-                        usize::MAX,
-                        None,
                     ),
-                    w,
-                ),
-                end,
-            )
-        } else {
-            let detail = Detail::Inline(diffs);
-            let req = detail.request(item);
-            if let Some(req) = &req
-                && self.viewport.artifacts.request(req.clone())
-            {
-                return false;
-            }
-            let preview = req
-                .as_ref()
-                .and_then(|req| self.viewport.artifacts.get(&req.artifact.id));
-            (
-                Compact::new(item, w, lead, detail, preview),
-                self.next_item + 1,
-            )
-        };
+                    end,
+                )
+            } else {
+                let detail = if self.expanded {
+                    Detail::Expanded
+                } else {
+                    Detail::Inline(diffs)
+                };
+                let req = detail.request(item);
+                if let Some(req) = &req
+                    && self.viewport.artifacts.request(req.clone())
+                {
+                    return false;
+                }
+                let preview = req
+                    .as_ref()
+                    .and_then(|req| self.viewport.artifacts.get(&req.artifact.id));
+                (
+                    Compact::new(item, w, self.thinking, lead, detail, preview),
+                    self.next_item + 1,
+                )
+            };
+        if let Some(limit) = self.recent.partial.take() {
+            rows.keep_tail(limit);
+        }
+        if let Some(cut) = self.recent.cuts.back_mut()
+            && cut.start == self.next_item
+        {
+            cut.height = rows.len();
+        }
         self.publication = Some(Publication { rows, end, group });
         true
     }

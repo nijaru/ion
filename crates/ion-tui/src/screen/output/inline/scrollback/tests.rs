@@ -50,6 +50,32 @@ fn only_complete_visible_suffixes_can_return_to_the_dock() {
 }
 
 #[test]
+fn reclaiming_a_partial_block_preserves_shell_and_frozen_rows() {
+    let mut term = Terminal::new(32, 9);
+    term.feed(b"shell\r\n");
+    let mut out = start(&term, Some((0, 1)));
+    let mark = out.inline_mark();
+    publish(
+        &mut out,
+        &["frozen", "old 1", "old 2", "old 3", "old 4", "reply"],
+    );
+    repaint(&mut out, 4);
+    term.drain(&mut out);
+    assert_eq!(out.reclaim_visible(mark, 1), None);
+    assert_eq!(out.reclaim_visible(mark, 6), Some(1));
+    publish(&mut out, &["Thinking…", "reply"]);
+    repaint(&mut out, 4);
+    term.drain(&mut out);
+    assert_eq!(
+        term.lines().take(4).collect::<Vec<_>>(),
+        ["shell", "frozen", "Thinking…", "reply"]
+    );
+    assert!(!term.lines().any(|s| s.contains("old")));
+    out.invalidate_geometry(9);
+    assert_eq!(out.reclaim_visible(mark, 6), None);
+}
+
+#[test]
 fn dock_growth_and_shrink_keep_multiline_history_contiguous() {
     let mut term = Terminal::new(24, 16);
     let mut expected = (0..16).map(|i| format!("shell-{i:02}")).collect::<Vec<_>>();

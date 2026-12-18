@@ -2,17 +2,13 @@ use super::*;
 
 // Scrollback-preservation matrix across terminal resize.
 //
-// Sync points are observable, not timed: the resize dock-clear emits `\x1b[J`
-// (nothing else does while gated/idle), the alt-screen viewer re-emits its
-// committed transcript on repaint, and the gated stream resumes only on
-// SIGUSR2. Negative assertions prove committed rows are never rewritten:
-// no scrollback clear (`\x1b[2J`/`\x1b[3J`) and no re-emission of the seed
-// transcript outside the alt-screen viewer.
+// Synchronize on draft and status changes without switching buffers.
 
 const SEED: &str = "WRAPHEAD";
 const SEED_TAIL: &str = "WRAPTAIL";
 
 fn untouched(out: &str) {
+    assert!(!out.contains("\x1b[?1049"));
     assert!(!out.contains(SEED) && !out.contains(SEED_TAIL) && !out.contains("SEEDWRAP"));
     assert!(!out.contains("\x1b[2J") && !out.contains("\x1b[3J"));
 }
@@ -40,19 +36,13 @@ fn resize_matrix_keeps_native_scrollback_draft_and_live_tail() {
     untouched(&pty.wait_for("\x1b[J"));
     untouched(&pty.wait_for("KEEPDRAFT"));
 
-    // Expanded tools (Ctrl-O): the committed transcript renders on the alt
-    // screen only; resize while open; closing restores the dock with the
-    // draft and re-emits nothing onto the primary screen.
+    // Disclosure never switches buffers or reprints unrelated prompts.
     pty.send("\x0f");
-    pty.wait_for("\x1b[?1049h");
-    pty.wait_for(SEED_TAIL);
+    untouched(&pty.wait_for("Tool output expanded"));
     pty.resize(64, 20);
-    pty.wait_for(SEED_TAIL);
+    untouched(&pty.wait_for("KEEPDRAFT"));
     pty.send("\x0f");
-    pty.wait_for("\x1b[?1049l");
-    let out = pty.wait_for("KEEPDRAFT");
-    assert!(!out.contains(SEED) && !out.contains(SEED_TAIL));
-    assert!(!out.contains("\x1b[2J") && !out.contains("\x1b[3J"));
+    pty.wait_visible("Tool output collapsed");
 
     // Streaming with compact tools: resize mid-turn, then release the gate.
     // Ctrl-U drops the parked draft so the prompt itself carries the gate.
@@ -76,12 +66,11 @@ fn resize_matrix_keeps_native_scrollback_draft_and_live_tail() {
     pty.send("\x15GATE2\r");
     pty.wait_for("HEAD-LIVE");
     pty.send("\x0f");
-    pty.wait_for("\x1b[?1049h");
-    pty.wait_for(SEED_TAIL);
+    untouched(&pty.wait_for("Tool output expanded"));
     pty.resize(48, 22);
-    pty.wait_for(SEED_TAIL);
+    untouched(&pty.wait_for("HEAD-LIVE"));
     pty.send("\x0f");
-    pty.wait_for("\x1b[?1049l");
+    pty.wait_visible("Tool output collapsed");
     pty.send("KEPT2");
     let out = pty.wait_for("KEPT2");
     assert!(!out.contains(SEED) && !out.contains(SEED_TAIL));

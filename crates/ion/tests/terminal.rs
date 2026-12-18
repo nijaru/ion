@@ -455,9 +455,9 @@ fn native_pty_preserves_draft_across_disclosure_and_resize_and_restores_on_sigte
     pty.send("\x1b[27u");
     pty.wait_for("Turn stopped");
     pty.send("\x0f");
-    pty.wait_for("\x1b[?1049h\x1b[>5u");
+    assert!(!pty.wait_for("Tool output expanded").contains("\x1b[?1049"));
     pty.send("\x0f");
-    pty.wait_for("\x1b[<u\x1b[?1049l");
+    assert!(!pty.wait_for("Tool output collapsed").contains("\x1b[?1049"));
     pty.send("\x1b[21~");
     pty.wait_for("\x1b[?1049h\x1b[>5u");
     pty.send("\x1b[13;2u\x7f\x1b[13;\x1b[21~");

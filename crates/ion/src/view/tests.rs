@@ -314,7 +314,7 @@ fn user_turn_spacing_and_prompt_preserve_literal_markdown() {
     assert!(layout.rows[0].spans.is_empty());
     let row = line(&layout.rows, "┃ **literal**");
     assert_eq!(row.spans[0].style, PROMPT);
-    let mut pending = super::Compact::new(&prompt, 80, true, Detail::Inline(true), None);
+    let mut pending = super::Compact::new(&prompt, 80, false, true, Detail::Inline(true), None);
     pending.resize(8);
     assert!(pending.row().unwrap().spans.is_empty());
     pending.advance();
