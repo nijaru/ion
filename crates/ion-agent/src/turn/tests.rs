@@ -28,10 +28,6 @@ fn apply(journal: &mut MemJournal, event: Event) -> Result<AppliedStep, JournalE
 struct Local {
     journal: MemJournal,
     desired: ModelContext,
-    requests: Requests,
-    ready: Option<Ready>,
-    batch: Option<Batch>,
-    lose_edit_ack: bool,
     authority: Authority,
     file: String,
     executed: Vec<String>,
@@ -73,7 +69,7 @@ fn local(writable: bool) -> Local {
             .collect(),
         [0; 32],
     );
-    let mut host = Local {
+    Local {
         journal: MemJournal::new(SessionId("local".into())),
         desired: ModelContext {
             source: ReplaySource {
@@ -91,35 +87,65 @@ fn local(writable: bool) -> Local {
             effort: None,
             max_output: 256,
         },
-        requests: Requests::default(),
-        ready: None,
-        batch: None,
-        lose_edit_ack: false,
-        authority: authority.clone(),
+        authority,
         file: "broken".into(),
         executed: vec![],
         trace: vec![],
         pending: Rc::new(Cell::new(true)),
-    };
-    host.commit(
-        Event::Submit {
-            key: None,
-            input: Message {
-                role: Role::User,
-                parts: vec![ContentPart::Text("fix".into())],
-            },
-            authority,
-            wall_ms: WallMs(1),
-        },
-        None,
-    )
-    .unwrap();
-    host
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Cut {
+    BeforeIntent,
+    LostIntentAck,
+    AfterIntent,
+    AfterEdit,
+    AfterResult,
+}
+
+struct Activation<'a> {
+    local: &'a mut Local,
+    requests: Requests,
+    ready: Option<Ready>,
+    batch: Option<Batch>,
+    cut: Option<Cut>,
 }
 
 impl Local {
+    fn activate(&mut self) -> Activation<'_> {
+        Activation {
+            local: self,
+            requests: Requests::default(),
+            ready: None,
+            batch: None,
+            cut: None,
+        }
+    }
+
+    fn start(&mut self) -> Activation<'_> {
+        let mut activation = self.activate();
+        activation
+            .commit(
+                Event::Submit {
+                    key: None,
+                    input: Message {
+                        role: Role::User,
+                        parts: vec![ContentPart::Text("fix".into())],
+                    },
+                    authority: activation.local.authority.clone(),
+                    wall_ms: WallMs(1),
+                },
+                None,
+            )
+            .unwrap();
+        activation
+    }
+}
+
+impl Activation<'_> {
     fn commit(&mut self, event: Event, room: Option<Room>) -> Result<(), JournalError> {
-        let applied = apply(&mut self.journal, event)?;
+        let applied = apply(&mut self.local.journal, event)?;
         for rec in applied.records {
             self.requests.committed(&rec.entry);
         }
@@ -150,7 +176,7 @@ impl Local {
     }
 }
 
-impl Host for Local {
+impl Host for Activation<'_> {
     type Error = JournalError;
     async fn next(&mut self) -> Result<Option<Ready>, JournalError> {
         Ok(self.ready.take())
@@ -165,10 +191,10 @@ impl Host for Local {
         WallMs(2)
     }
     async fn project(&mut self) -> Result<Projection, JournalError> {
-        let head = self.journal.head().unwrap();
-        let records = self.journal.all_records().unwrap();
+        let head = self.local.journal.head().unwrap();
+        let records = self.local.journal.all_records().unwrap();
         let env = Timeline::default()
-            .project(&head, &records, self.desired.clone())
+            .project(&head, &records, self.local.desired.clone())
             .unwrap();
         let policy = ContextPolicy {
             context: &context(),
@@ -201,8 +227,8 @@ impl Host for Local {
         attempt: &Attempt,
         change: ion_ai::ContextChange,
     ) -> Result<(), JournalError> {
-        self.journal.commit(CommitPlan {
-            expected_rev: self.journal.head().unwrap().rev,
+        self.local.journal.commit(CommitPlan {
+            expected_rev: self.local.journal.head().unwrap().rev,
             entries: vec![Entry::ModelContext {
                 turn: attempt.turn,
                 attempt: attempt.id,
@@ -216,9 +242,9 @@ impl Host for Local {
         req: Request,
         sent: SentRequest,
     ) -> Result<Result<Model, WireError>, JournalError> {
-        let head = self.journal.head().unwrap();
+        let head = self.local.journal.head().unwrap();
         assert!(head.model_context.is_some());
-        assert_eq!(req.tools, self.desired.tools);
+        assert_eq!(req.tools, self.local.desired.tools);
         let results: Vec<_> = req
             .messages
             .iter()
@@ -262,8 +288,8 @@ impl Host for Local {
             usage: None,
             response_id: Some("raw".into()),
         };
-        let pending = &self.pending;
-        self.trace.push((req, resp.clone()));
+        let pending = &self.local.pending;
+        self.local.trace.push((req, resp.clone()));
         let model = sent
             .prepare(
                 resp,
@@ -289,16 +315,25 @@ impl Host for Local {
                 },
             )
             .await;
-        assert_eq!(self.journal.head().unwrap(), head);
+        assert_eq!(self.local.journal.head().unwrap(), head);
         Ok(model)
     }
     async fn advance(&mut self, event: Event, room: Option<Room>) -> Result<(), JournalError> {
-        if self.lose_edit_ack
-            && matches!(&event, Event::ModelDone {resp,..} if resp.parts.iter().any(|p|matches!(p,ContentPart::ToolCall{name,..} if name=="edit")))
-        {
-            self.journal.fail_next_uncertain();
+        let intent = matches!(&event, Event::ModelDone {resp,..} if resp.parts.iter().any(|p|matches!(p,ContentPart::ToolCall{name,..} if name=="edit")));
+        if intent && self.cut == Some(Cut::BeforeIntent) {
+            std::future::pending::<()>().await;
         }
-        self.commit(event, room)
+        if intent && self.cut == Some(Cut::LostIntentAck) {
+            self.local.journal.fail_next_uncertain();
+        }
+        self.commit(event, room)?;
+        if (intent && self.cut == Some(Cut::AfterIntent))
+            || (self.cut == Some(Cut::AfterResult)
+                && self.local.executed.last().is_some_and(|t| t == "edit"))
+        {
+            std::future::pending::<()>().await;
+        }
+        Ok(())
     }
     async fn dispatch(&mut self) -> Result<Option<Event>, JournalError> {
         let mut batch = self.batch.take().unwrap();
@@ -308,16 +343,19 @@ impl Host for Local {
         assert!(!batch.has_calls());
         let [(call, args)] = <[_; 1]>::try_from(group.calls).ok().unwrap();
         assert_eq!(args["path"], "a");
-        self.executed.push(call.tool.clone());
+        self.local.executed.push(call.tool.clone());
         let model_view = match call.tool.as_str() {
-            "read" => self.file.clone(),
+            "read" => self.local.file.clone(),
             "edit" => {
-                assert_eq!(self.file, args["old"]);
-                self.file = args["new"].as_str().unwrap().into();
+                assert_eq!(self.local.file, args["old"]);
+                self.local.file = args["new"].as_str().unwrap().into();
+                if self.cut == Some(Cut::AfterEdit) {
+                    std::future::pending::<()>().await;
+                }
                 "edited".into()
             }
             "check" => {
-                assert_eq!(self.file, "fixed");
+                assert_eq!(self.local.file, "fixed");
                 "passed".into()
             }
             _ => panic!(),
@@ -341,10 +379,11 @@ impl Host for Local {
 #[test]
 fn uncertain_context_commit_stops_before_delivery() {
     let mut host = local(true);
-    host.journal.fail_next_uncertain();
+    let activation = host.start();
+    activation.local.journal.fail_next_uncertain();
     let mut cx = Context::from_waker(Waker::noop());
     assert!(matches!(
-        pin!(driver::run(&mut host)).poll(&mut cx),
+        pin!(driver::run(activation)).poll(&mut cx),
         Poll::Ready(Err(JournalError::CommitUncertain(_)))
     ));
     let records = host.journal.reopen().all_records().unwrap();
@@ -357,47 +396,78 @@ fn uncertain_context_commit_stops_before_delivery() {
 }
 
 #[test]
-fn lost_edit_intent_ack_never_dispatches_or_replays() {
-    let mut host = local(true);
-    host.lose_edit_ack = true;
-    {
-        let mut future = pin!(driver::run(&mut host));
+fn dropped_activation_recovers_only_committed_work() {
+    use ion_session::{MachineError, RecoveryProof};
+    for cut in [
+        Cut::BeforeIntent,
+        Cut::LostIntentAck,
+        Cut::AfterIntent,
+        Cut::AfterEdit,
+        Cut::AfterResult,
+    ] {
+        let mut local = local(true);
         let mut cx = Context::from_waker(Waker::noop());
-        assert!(future.as_mut().poll(&mut cx).is_pending());
+        {
+            let mut activation = local.start();
+            activation.cut = Some(cut);
+            let mut driver = pin!(driver::run(activation));
+            assert!(driver.as_mut().poll(&mut cx).is_pending()); // authorization
+            let result = driver.as_mut().poll(&mut cx);
+            if cut == Cut::LostIntentAck {
+                assert!(matches!(
+                    result,
+                    Poll::Ready(Err(JournalError::CommitUncertain(_)))
+                ));
+            } else {
+                assert!(result.is_pending());
+            }
+        }
+        local.journal = local.journal.reopen();
+        let edited = matches!(cut, Cut::AfterEdit | Cut::AfterResult);
+        assert_eq!(local.file, if edited { "fixed" } else { "broken" });
+        let proof = RecoveryProof::custody_lost(&local.journal.head().unwrap()).unwrap();
+        let resume = Event::Resume {
+            proof: proof.clone(),
+            authority: local.authority.clone(),
+            wall_ms: WallMs(2),
+        };
+        let mut next = local.activate();
+        next.commit(resume, None).unwrap();
+        let head = next.local.journal.head().unwrap();
+        assert_eq!(proof.check(&head), Err(MachineError::StaleGeneration));
         assert!(matches!(
-            future.as_mut().poll(&mut cx),
-            Poll::Ready(Err(JournalError::CommitUncertain(_)))
+            pin!(driver::run(next)).poll(&mut cx),
+            Poll::Ready(Ok(()))
         ));
+        let unknown = matches!(cut, Cut::LostIntentAck | Cut::AfterIntent | Cut::AfterEdit);
+        let records = local.journal.all_records().unwrap();
+        let statuses: Vec<_> = records
+            .iter()
+            .filter_map(|r| match &r.entry {
+                Entry::ToolResult { tool, status, .. } if tool == "edit" => Some(status),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            statuses,
+            [if unknown {
+                &ToolStatus::Unknown
+            } else {
+                &ToolStatus::Ok
+            }]
+        );
+        assert_eq!(
+            local.executed.iter().filter(|t| *t == "edit").count(),
+            usize::from(!matches!(cut, Cut::AfterIntent | Cut::LostIntentAck))
+        );
+        assert!(local.journal.head().unwrap().active.is_none());
     }
-    assert_eq!(host.executed, ["read"]);
-    assert_eq!(host.file, "broken");
-    let mut journal = host.journal.reopen();
-    let resumed = apply(
-        &mut journal,
-        Event::Resume {
-            proof: ion_session::RecoveryProof::CustodyLost {
-                session_id: SessionId("local".into()),
-                turn: TurnId(1),
-                generation: 1,
-            },
-            authority: host.authority,
-            wall_ms: WallMs(3),
-        },
-    )
-    .unwrap();
-    assert!(matches!(
-        resumed.effects.as_slice(),
-        [Effect::CallModel { .. }]
-    ));
-    assert!(resumed.records.iter().any(
-        |r| matches!(&r.entry,Entry::ToolResult{tool,status:ToolStatus::Unknown,..} if tool=="edit")
-    ));
 }
 
 fn run_local(writable: bool) -> Local {
     let mut host = local(writable);
     {
-        let mut future = pin!(driver::run(&mut host));
+        let mut future = pin!(driver::run(host.start()));
         let mut cx = Context::from_waker(Waker::noop());
         assert!(future.as_mut().poll(&mut cx).is_pending());
         assert!(matches!(future.as_mut().poll(&mut cx), Poll::Ready(Ok(()))));

@@ -254,6 +254,100 @@ async fn interrupt_joins_active_tool_and_skips_remaining_calls() {
 }
 
 #[tokio::test]
+async fn process_loss_during_unsafe_tool_preserves_receipt_and_evidence() {
+    const CHILD: &str = "ION_TEST_CRASH_WORKSPACE";
+    let child = std::env::var_os(CHILD);
+    let dir;
+    let root = match &child {
+        Some(path) => std::path::Path::new(path),
+        None => {
+            dir = tempdir().unwrap();
+            dir.path()
+        }
+    };
+    let db = root.join("session.db");
+    let workspace = root.join("workspace");
+    let key = RequestKey("once".into());
+    let crashing = child.is_some();
+    let effect = root.join("effect");
+    let tool = fn_tool(spec("once"), move |_: Value, _| {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&effect)
+            .unwrap();
+        file.write_all(b"x").unwrap();
+        if crashing {
+            // No destructors, journal close, or opportunity to publish the result.
+            std::process::exit(73);
+        }
+        async { Ok(ToolOutput::default()) }
+    });
+    let runtime = |script| {
+        Runtime::builder(script, model())
+            .cwd(&workspace)
+            .tools(vec![Arc::new(tool)])
+            .build()
+            .unwrap()
+    };
+    if crashing {
+        let rt = runtime(Arc::new(ScriptedProvider::new([calls(vec![call(
+            "a",
+            "once",
+            json!({}),
+        )])])));
+        let session = rt.open_new(&db).await.unwrap();
+        let turn = session
+            .submit_keyed(key, input("run"))
+            .await
+            .unwrap()
+            .turn();
+        panic!(
+            "expected process loss, got {:?}",
+            tokio::time::timeout(Duration::from_secs(5), session.wait(turn)).await
+        );
+    }
+
+    std::fs::create_dir(&workspace).unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "custody::process_loss_during_unsafe_tool_preserves_receipt_and_evidence",
+        ])
+        .env(CHILD, root)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(73));
+    std::fs::remove_dir(&workspace).unwrap();
+    let history = ion_session::SqliteHistory::open(&db).unwrap();
+    let active = history.unfinished_turn().unwrap().unwrap();
+    assert_eq!(active.pending_intents.len(), 1);
+    let rev = history.rev().unwrap();
+    std::fs::create_dir(&workspace).unwrap();
+    let script = Arc::new(ScriptedProvider::new([say("inspect before retrying")]));
+    let session = runtime(script.clone()).open_existing(&db).await.unwrap();
+    let duplicate = session.submit_keyed(key, input("run")).await.unwrap();
+    assert!(
+        matches!(duplicate,Admission::Existing {receipt,status:ReceiptStatus::PassiveNeedsRecovery} if receipt.turn==active.turn)
+    );
+    assert_eq!(history.rev().unwrap(), rev);
+    assert!(script.requests().is_empty());
+    let proof = session.recovery().await.unwrap().unwrap();
+    let run = session
+        .resume(proof, Default::default())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(run.wait().await.unwrap().outcome, TurnOutcome::Completed);
+    session.close().await.unwrap();
+    assert_eq!(std::fs::read(root.join("effect")).unwrap(), b"x");
+    assert_eq!(script.requests().len(), 1);
+    assert!(history.page(rev,32).unwrap().iter().any(|r|matches!(&r.entry,
+        Entry::ToolResult{occ,status:ToolStatus::Unknown,..} if active.pending_intents.contains_key(occ))));
+}
+
+#[tokio::test]
 async fn passive_reopen_requires_explicit_recovery_and_never_replays_unsafe_intent() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("session.db");

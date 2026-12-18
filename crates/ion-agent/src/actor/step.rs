@@ -26,7 +26,7 @@ impl SessionActor {
         rx: &mut tokio::sync::mpsc::Receiver<super::Command>,
         urgent: &mut tokio::sync::mpsc::Receiver<super::Control>,
     ) -> Result<(), RuntimeError> {
-        driver::run(&mut Native {
+        driver::run(Native {
             actor: self,
             inbox: &mut Inbox::new(rx, urgent),
         })

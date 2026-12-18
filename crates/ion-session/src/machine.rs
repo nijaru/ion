@@ -30,6 +30,17 @@ pub enum RecoveryProof {
 }
 
 impl RecoveryProof {
+    /// Bind the owner's attestation to this exact snapshot. The caller must
+    /// establish loss of custody independently; a journal read cannot prove it.
+    pub fn custody_lost(head: &JournalHead) -> Option<Self> {
+        let active = head.active.as_ref()?;
+        Some(Self::CustodyLost {
+            session_id: head.session.clone(),
+            turn: active.turn,
+            generation: active.generation,
+        })
+    }
+
     pub fn check(&self, head: &JournalHead) -> Result<(), MachineError> {
         let (Self::CustodyLost {
             session_id,

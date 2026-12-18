@@ -1,5 +1,5 @@
 use ion_ai::{Effort, ModelRef, Usage};
-use ion_session::{KeyReceipt, LiveTail, RecoveryProof, Seq, SessionId, TurnId, TurnOutcome};
+use ion_session::{KeyReceipt, LiveTail, RecoveryProof, Seq, TurnId, TurnOutcome};
 use std::{path::PathBuf, sync::Arc};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionStatus {
@@ -17,7 +17,7 @@ struct Active {
     turn: TurnId,
     generation: u64,
     operator: bool,
-    lost_custody: Option<SessionId>,
+    recovery: Option<RecoveryProof>,
 }
 
 impl SessionStatus {
@@ -34,11 +34,15 @@ impl SessionStatus {
             model: None,
             effort: None,
             name: None,
-            active: head.active.map(|a| Active {
+            active: head.active.as_ref().map(|a| Active {
                 turn: a.turn,
                 generation: a.generation,
                 operator: a.is_operator(),
-                lost_custody: (!working).then_some(head.session),
+                recovery: if working {
+                    None
+                } else {
+                    RecoveryProof::custody_lost(&head)
+                },
             }),
         }
     }
@@ -60,19 +64,12 @@ impl SessionStatus {
     }
 
     pub fn passive(&self) -> bool {
-        self.active
-            .as_ref()
-            .is_some_and(|a| a.lost_custody.is_some())
+        self.active.as_ref().is_some_and(|a| a.recovery.is_some())
     }
 
     /// Bound to this snapshot. Resume rechecks the session, turn and generation.
     pub fn recovery(&self) -> Option<RecoveryProof> {
-        let a = self.active.as_ref()?;
-        Some(RecoveryProof::CustodyLost {
-            session_id: a.lost_custody.clone()?,
-            turn: a.turn,
-            generation: a.generation,
-        })
+        self.active.as_ref()?.recovery.clone()
     }
 }
 

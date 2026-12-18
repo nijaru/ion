@@ -88,11 +88,16 @@ pub trait Host {
 
 /// A completed observation is committed before polling for another group or
 /// model step. Only a successful preflight can carry a fresh tool allowance.
-pub async fn run<H: Host>(host: &mut H) -> Result<(), H::Error> {
+///
+/// Consumes one activation. Keep queued effects and approvals in the host,
+/// not in a caller's wait handle. Dropping this future discards that activation;
+/// it does not prove external work has stopped. Fence or join such work before
+/// recovering from the journal with a new host.
+pub async fn run<H: Host>(mut host: H) -> Result<(), H::Error> {
     while let Some(next) = host.next().await? {
         let (event, approved) = match next {
             Ready::Request(attempt, instructions) => {
-                let (out, room) = infer(host, &attempt, instructions).await?;
+                let (out, room) = infer(&mut host, &attempt, instructions).await?;
                 (model_event(host.now(), attempt.turn, attempt.id, out), room)
             }
             Ready::Dispatch => match host.dispatch().await? {
