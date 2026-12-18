@@ -7,24 +7,23 @@ use super::{
 };
 use crate::{
     Notice, RuntimeError,
-    turn::{self, Attempt, Projection, Retry, Room},
+    turn::{
+        self, Projection, Room,
+        driver::{self, Host, Settings, Summary, SummaryResult},
+    },
 };
 use ion_ai::{Request, WireError};
 use ion_session::{AttemptId, CommitPlan, Entry, LiveTail, MachineError, TurnId};
 
-struct Dispatch {
+struct Native<'a, 'b> {
+    actor: &'a mut SessionActor,
+    inbox: &'a mut Inbox<'b>,
     turn: TurnId,
     attempt: AttemptId,
-    req: Request,
-    change: Option<ion_ai::ContextChange>,
-    sent_images: bool,
-    room: Room,
-    hint: Option<turn::HintReceipt>,
+    cancel: tokio_util::sync::CancellationToken,
 }
 
 impl SessionActor {
-    // One committed attempt owns its preparation, authorization and provider retries.
-    // Only the final result advances the journal machine and releases tool execution.
     pub(super) async fn run_step(
         &mut self,
         inbox: &mut Inbox<'_>,
@@ -32,186 +31,15 @@ impl SessionActor {
         attempt: AttemptId,
         instructions: Option<String>,
     ) -> Result<(), RuntimeError> {
-        let (out, approved) = self.infer(inbox, turn, attempt, instructions).await?;
-        let event = turn::model_event(self.profile.clock.now_wall(), turn, attempt, out);
-        self.advance(event, approved).await
-    }
-
-    async fn infer(
-        &mut self,
-        inbox: &mut Inbox<'_>,
-        turn: TurnId,
-        attempt: AttemptId,
-        instructions: Option<String>,
-    ) -> Result<(Result<turn::Model, WireError>, Option<Approved>), RuntimeError> {
         let cancel = self.token()?;
-        let cancelled = || {
-            (
-                Err(WireError::Transport("model work cancelled".into())),
-                None,
-            )
-        };
-        if cancel.is_cancelled() {
-            return Ok(cancelled());
-        }
-        if attempt.0 > self.profile.max_steps {
-            let err = WireError::InvalidRequest("turn step limit reached".into());
-            return Ok((Err(err), None));
-        }
-        self.activate_for_request(turn, attempt).await?;
-        let mut projection = self
-            .prepare_context(inbox, turn, attempt, instructions)
-            .await?;
-
-        let mut state = Attempt::default();
-        loop {
-            if cancel.is_cancelled() {
-                return Ok(cancelled());
-            }
-            let ctx = match projection.take() {
-                Some(ctx) => ctx,
-                None => self.project().await?,
-            };
-            let pruned = ctx.pruned;
-            let mut job = self.prepare_request(turn, attempt, ctx);
-            if !self.profile.hooks.is_empty() {
-                let p = self.profile.clone();
-                let token = cancel.clone();
-                let check = tokio::spawn(async move {
-                    let result = model::check_request(&p, &job.req, &token).await;
-                    (job, result)
-                });
-                let (checked, result) = self.join_step(inbox, check).await?;
-                if let Err(err) = result {
-                    return Ok((Err(err), None));
-                }
-                // A hook may re-enter the session and steer. Its approval does not
-                // cover the revised request. A retry, however, keeps the original input.
-                if state.can_steer() && self.absorb_steering(turn, attempt).await? {
-                    self.requests.invalidate();
-                    continue;
-                }
-                job = checked;
-            }
-            state.sending(pruned);
-            let (sent_images, room, out) = self.dispatch_model(inbox, job).await?;
-            if !cancel.is_cancelled()
-                && let Err(error) = &out
-            {
-                match state.retry(
-                    &mut self.requests,
-                    &self.profile.model,
-                    error,
-                    sent_images,
-                    self.profile.compaction.enabled,
-                ) {
-                    Some(Retry::WithoutImages) => {
-                        self.store.port().live(turn, LiveTail::default()).await?;
-                        continue;
-                    }
-                    Some(Retry::Compact) => {
-                        self.store.port().live(turn, LiveTail::default()).await?;
-                        let saved = self.start_compaction(Mode::Overflow(attempt), None).await?
-                            && self.join_summary(inbox).await?;
-                        if !cancel.is_cancelled() {
-                            if saved {
-                                continue;
-                            }
-                            projection = self.context().project(Some(attempt)).await?;
-                            if projection.is_some() {
-                                continue;
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            let approved = (out.is_ok() && !cancel.is_cancelled()).then_some(Approved(room));
-            return Ok((out, approved));
-        }
-    }
-
-    async fn prepare_context(
-        &mut self,
-        inbox: &mut Inbox<'_>,
-        turn: TurnId,
-        attempt: AttemptId,
-        instructions: Option<String>,
-    ) -> Result<Option<Projection>, RuntimeError> {
-        if instructions.is_none() {
-            let ctx = self.project().await?;
-            if !ctx.compact {
-                return Ok(Some(ctx));
-            }
-            if !self.start_compaction(Mode::BeforeModel, None).await? {
-                if ctx.split
-                    && let Some(pruned) = self.context().project(Some(attempt)).await?
-                {
-                    return Ok(Some(pruned));
-                }
-                return Ok(Some(ctx));
-            }
-        } else if !self
-            .start_compaction(Mode::BeforeModel, instructions)
-            .await?
-        {
-            return Ok(None);
-        }
-        self.join_summary(inbox).await?;
-        self.absorb_steering(turn, attempt).await?;
-        Ok(None)
-    }
-
-    async fn join_summary(&mut self, inbox: &mut Inbox<'_>) -> Result<bool, RuntimeError> {
-        let Some(Next::Compacted(out)) = self.next_work(inbox).await? else {
-            return Err(MachineError::InvalidEvent("missing summary".into()).into());
-        };
-        self.finish_compaction(*out).await
-    }
-
-    async fn project(&self) -> Result<Projection, RuntimeError> {
-        self.context()
-            .project(None)
-            .await?
-            .ok_or_else(|| MachineError::InvalidEvent("missing model projection".into()).into())
-    }
-
-    fn prepare_request(
-        &mut self,
-        turn: TurnId,
-        attempt: AttemptId,
-        projection: Projection,
-    ) -> Dispatch {
-        let Projection {
-            mut req,
-            source,
-            change,
-            estimated_bytes,
-            tokens,
-            hint,
-            ..
-        } = projection;
-        let p = self.profile.clone();
-        let window = p.compaction.context_window;
-        if let Some(n) = tokens.filter(|_| window.is_some()) {
-            self.publish(Notice::ContextTokens(n));
-        }
-        let room = Room::remaining(&p.context, estimated_bytes);
-        let sent_images = self.requests.prepare(
-            &mut req,
-            source,
-            p.cache_retention,
-            p.provider.store_responses(),
-        );
-        Dispatch {
+        let mut host = Native {
+            actor: self,
+            inbox,
             turn,
             attempt,
-            req,
-            change,
-            sent_images,
-            room,
-            hint,
-        }
+            cancel,
+        };
+        driver::run(&mut host, instructions).await
     }
 
     async fn absorb_steering(
@@ -237,53 +65,122 @@ impl SessionActor {
             })
             .await
     }
+}
 
-    async fn dispatch_model(
-        &mut self,
-        inbox: &mut Inbox<'_>,
-        job: Dispatch,
-    ) -> Result<(bool, Room, Result<turn::Model, WireError>), RuntimeError> {
-        let Dispatch {
-            turn,
-            attempt,
-            req,
-            change,
-            sent_images,
-            room,
-            hint,
-        } = job;
-        let cancel = self.token()?;
-        // A stop may win the actor's select after the hook returned. The stream
-        // polls cancellation before touching the provider, including on retry.
-        if !cancel.is_cancelled()
-            && let Some(change) = change
-        {
-            self.store
-                .call(move |s| {
-                    s.commit(CommitPlan {
-                        expected_rev: s.journal().head()?.rev,
-                        entries: vec![Entry::ModelContext {
-                            turn,
-                            attempt,
-                            change: Some(Box::new(change)),
-                        }],
-                    })?;
-                    Ok(())
-                })
-                .await?;
+impl Host for Native<'_, '_> {
+    type Error = RuntimeError;
+    fn identity(&self) -> (TurnId, AttemptId) {
+        (self.turn, self.attempt)
+    }
+    fn settings(&self) -> Settings<'_> {
+        let p = &self.actor.profile;
+        Settings {
+            context: &p.context,
+            cache: p.cache_retention,
+            store: p.provider.store_responses(),
+            compact: p.compaction.enabled,
+            hooks: !p.hooks.is_empty(),
+            max_steps: p.max_steps,
         }
-        let p = self.profile.clone();
-        let port = self.store.port();
-        let worker = tokio::spawn(async move {
-            let result = model::attempt(&p, req, &port, turn, &cancel).await;
-            if result.is_ok()
-                && !cancel.is_cancelled()
-                && let Some(hint) = hint
-            {
-                hint.sent();
-            }
-            result
-        });
-        Ok((sent_images, room, self.join_step(inbox, worker).await?))
+    }
+    fn requests(&mut self) -> &mut turn::Requests {
+        &mut self.actor.requests
+    }
+    fn now(&self) -> ion_session::WallMs {
+        self.actor.profile.clock.now_wall()
+    }
+    fn cancelled(&self) -> bool {
+        self.cancel.is_cancelled()
+    }
+    async fn activate(&mut self) -> Result<(), RuntimeError> {
+        self.actor
+            .activate_for_request(self.turn, self.attempt)
+            .await
+    }
+    async fn project(&mut self) -> Result<Projection, RuntimeError> {
+        self.actor
+            .context()
+            .project(None)
+            .await?
+            .ok_or_else(|| MachineError::InvalidEvent("missing model projection".into()).into())
+    }
+    async fn prune(&mut self) -> Result<Option<Projection>, RuntimeError> {
+        self.actor.context().project(Some(self.attempt)).await
+    }
+    async fn summarize(&mut self, mode: Summary) -> Result<SummaryResult, RuntimeError> {
+        let (mode, instructions) = match mode {
+            Summary::BeforeModel(i) => (Mode::BeforeModel, i),
+            Summary::Overflow(id) => (Mode::Overflow(id), None),
+        };
+        if !self.actor.start_compaction(mode, instructions).await? {
+            return Ok(SummaryResult::Unavailable);
+        }
+        let Some(Next::Compacted(out)) = self.actor.next_work(self.inbox).await? else {
+            return Err(MachineError::InvalidEvent("missing summary".into()).into());
+        };
+        Ok(if self.actor.finish_compaction(*out).await? {
+            SummaryResult::Saved
+        } else {
+            SummaryResult::Unchanged
+        })
+    }
+    async fn steer(&mut self) -> Result<bool, RuntimeError> {
+        self.actor.absorb_steering(self.turn, self.attempt).await
+    }
+    async fn check(&mut self, req: Request) -> Result<Result<Request, WireError>, RuntimeError> {
+        let p = self.actor.profile.clone();
+        let token = self.cancel.clone();
+        let job =
+            tokio::spawn(async move { model::check_request(&p, &req, &token).await.map(|()| req) });
+        self.actor.join_step(self.inbox, job).await
+    }
+    async fn commit_context(&mut self, change: ion_ai::ContextChange) -> Result<(), RuntimeError> {
+        let (turn, attempt) = (self.turn, self.attempt);
+        self.actor
+            .store
+            .call(move |s| {
+                s.commit(CommitPlan {
+                    expected_rev: s.journal().head()?.rev,
+                    entries: vec![Entry::ModelContext {
+                        turn,
+                        attempt,
+                        change: Some(Box::new(change)),
+                    }],
+                })?;
+                Ok(())
+            })
+            .await
+    }
+    async fn send(&mut self, req: Request) -> Result<Result<turn::Model, WireError>, RuntimeError> {
+        let p = self.actor.profile.clone();
+        let port = self.actor.store.port();
+        let cancel = self.cancel.clone();
+        let turn = self.turn;
+        let worker =
+            tokio::spawn(async move { model::attempt(&p, req, &port, turn, &cancel).await });
+        self.actor.join_step(self.inbox, worker).await
+    }
+    async fn clear_live(&mut self) -> Result<(), RuntimeError> {
+        self.actor
+            .store
+            .port()
+            .live(self.turn, LiveTail::default())
+            .await?;
+        Ok(())
+    }
+    async fn advance(
+        &mut self,
+        event: ion_session::Event,
+        approved: Option<Room>,
+    ) -> Result<(), RuntimeError> {
+        self.actor.advance(event, approved.map(Approved)).await
+    }
+    fn projected(&self, ctx: &Projection) {
+        if let Some(n) = ctx
+            .tokens
+            .filter(|_| self.actor.profile.compaction.context_window.is_some())
+        {
+            self.actor.publish(Notice::ContextTokens(n));
+        }
     }
 }

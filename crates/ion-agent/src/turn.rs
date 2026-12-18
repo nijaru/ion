@@ -1,6 +1,7 @@
 //! Executor-independent request, response and tool-batch decisions.
 mod batch;
 mod context;
+pub mod driver;
 mod envelope;
 mod hints;
 mod images;
@@ -89,13 +90,13 @@ impl Requests {
 
 /// One attempt can rebuild before first delivery, then only retry its frozen input.
 #[derive(Default)]
-pub struct Attempt {
+struct Attempt {
     frozen: bool,
     overflow_retried: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum Retry {
+enum Retry {
     WithoutImages,
     Compact,
 }

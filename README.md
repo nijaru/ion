@@ -462,8 +462,9 @@ uncertain commit. This is not a storage plug-in for the Tokio runtime.
 ## Workspace
 
 The CLI, TUI, RPC, ACP and Rust SDK share a turn engine. Without its default
-`native` feature, `ion-agent` builds request projection, retries, tool preflight
-and batch scheduling for Wasm. The session driver and workspace tools still
+`native` feature, `ion-agent` runs the same model-attempt loop on Wasm, including
+request projection, hook checks, context commits and retries. Tool preflight and
+batch scheduling are also portable. Session supervision and workspace tools still
 require a native host. See the [architecture proposal](docs/architecture.md).
 
 | Crate | Responsibility |
