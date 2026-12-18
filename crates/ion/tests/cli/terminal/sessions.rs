@@ -408,9 +408,9 @@ async fn resume_picker_checks_cli_thinking_against_the_saved_model() {
     let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--thinking", "minimal"]));
     tty.ready().await;
     tty.send("/resume\r").await;
-    tty.until("saved on astra").await;
+    tty.until_visible("saved on astra").await;
     tty.send("\r").await;
-    tty.until("minimal is unsupported").await;
+    tty.until_visible("minimal is unsupported").await;
     tty.send("/session\r").await;
     tty.until("local/first").await;
     tty.send("\x1b[27u/quit\r").await;
