@@ -298,6 +298,17 @@ async fn thinking_toggle_repaints_completed_replies_in_both_layouts() {
                 .any(|w| w == ["sample thought", "", "sample reply"]),
             "{frame}"
         );
+        if !fullscreen {
+            tty.send("\x1b[1;5H").await;
+            tty.until_frame("inline header above expanded reasoning", |frame| {
+                frame.starts_with(" ion v")
+                    && frame.contains("┃ hello")
+                    && frame.contains("earlier thought")
+            })
+            .await;
+            tty.send("\x1b[1;5F").await;
+            tty.until_visible("sample reply").await;
+        }
         for _ in 0..2 {
             tty.send("\x14").await;
             tty.until_frame("hidden long reasoning", |frame| {

@@ -9,7 +9,7 @@ use crate::{
     display::{clip, width},
     view::{
         Row,
-        style::{BRAND, DIM, ERR, WARN},
+        style::{DIM, ERR, WARN},
     },
 };
 use std::{env, path::Path};
@@ -207,11 +207,7 @@ impl Snapshot {
         (model, right)
     }
 }
-pub fn header() -> Row {
-    let mut row = Row::plain("ion", BRAND);
-    row.push(concat!(" v", env!("CARGO_PKG_VERSION")), DIM);
-    row
-}
+pub(super) use crate::view::header;
 
 #[derive(Clone, Copy)]
 enum Context {

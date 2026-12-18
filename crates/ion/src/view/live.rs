@@ -314,11 +314,11 @@ impl LiveRows {
                     row
                 };
                 if i == 0 && branch.is_some() {
-                    self.compact_tool = Some(label(None).clipped(w));
+                    self.compact_tool = Some(super::tool::compact_title(&label(None), w));
                 }
                 if !operator {
                     let label = label(branch);
-                    self.tool_rows.push(label.clipped(w));
+                    self.tool_rows.push(super::tool::compact_title(&label, w));
                     self.tool_search.push(label);
                 }
                 if n == 1 {
@@ -716,6 +716,25 @@ mod tests {
     }
 
     #[test]
+    fn thinking_wraps_words_without_parsing_markdown() {
+        let live = LiveTail {
+            reasoning: "verify independent **calls**".into(),
+            ..Default::default()
+        };
+        let mut rows = LiveRows::default();
+        rows.update(&live, 14, true, false);
+        assert_eq!(
+            rows.reasoning
+                .rows
+                .iter()
+                .map(Row::text)
+                .collect::<Vec<_>>(),
+            ["verify", "independent", "**calls**"]
+        );
+        assert_eq!(rows.reasoning.starts, [0, 7, 19]);
+    }
+
+    #[test]
     fn streaming_reasoning_matches_fresh_wrap_after_each_scalar() {
         let src = "word  👩🏽‍💻\tαβ e\u{301}  next\r\n\n🇺🇸終\rmore text ".repeat(3);
         let rail = Row::default();
@@ -726,7 +745,13 @@ mod tests {
                 live.reasoning.push(ch);
                 rows.update(&live, w, true, true);
                 let mut want = Rows::default();
-                want.literal(&live.reasoning, THINK, &rail, &rail, w, 0);
+                want.wrap(
+                    &[crate::Span::new(&live.reasoning, THINK)],
+                    |_, off| off,
+                    (&rail, &rail),
+                    w,
+                    true,
+                );
                 assert_eq!(
                     rows.reasoning.starts, want.starts,
                     "{w}: {:?}",
@@ -772,7 +797,13 @@ mod tests {
             let rail = Row::default();
             let mut reason = Rows::default();
             if !live.reasoning.is_empty() {
-                reason.literal(&live.reasoning, THINK, &rail, &rail, w, 0);
+                reason.wrap(
+                    &[crate::Span::new(&live.reasoning, THINK)],
+                    |_, off| off,
+                    (&rail, &rail),
+                    w,
+                    true,
+                );
             }
             assert_eq!(rows.reasoning.rows, reason.rows);
             assert_eq!(rows.reasoning.starts, reason.starts);

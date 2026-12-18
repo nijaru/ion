@@ -192,6 +192,22 @@ fn short_live_groups_never_show_diff_lines_without_their_branch() {
 }
 
 #[test]
+fn expanded_command_and_every_output_line_share_a_text_column() {
+    use crate::view::Detail;
+    use ion_session::ItemKind;
+    let mut call = kind("bash", ToolStatus::Ok, "first\nsecond");
+    let ItemKind::Tool { target, .. } = &mut call else {
+        unreachable!()
+    };
+    *target = Some("printf 'first\\nsecond\\n'".into());
+    let rows = tool::render(&call, 20, Detail::Expanded, None).rows;
+    assert_eq!(rows[0].text(), "• Bash");
+    assert!(rows[1].text().starts_with("    printf"));
+    assert_eq!(rows[rows.len() - 2].text(), "  │ first");
+    assert_eq!(rows.last().unwrap().text(), "  │ second");
+}
+
+#[test]
 fn live_search_keeps_the_filename_after_a_long_unicode_directory() {
     use crate::view::{LiveRows, search::live_hits};
     use ion_session::{ActiveTool, LiveTail, transcript::tool_target};
@@ -211,6 +227,13 @@ fn live_search_keeps_the_filename_after_a_long_unicode_directory() {
         false,
     );
     assert_eq!(live_hits(live.search_slices(), "needle.rs").len(), 1);
+    for w in [28, 112, 208] {
+        let mut head = Row::plain("• ", super::DIM);
+        tool::name(&mut head, "read", Some(&target));
+        let label = tool::compact_title(&head, w).text();
+        assert!(label.ends_with("needle.rs"), "{label}");
+        assert_eq!(label.matches('…').count(), 1, "{label}");
+    }
 }
 
 #[test]

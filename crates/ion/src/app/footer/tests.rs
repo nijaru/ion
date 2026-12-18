@@ -10,7 +10,7 @@ fn header_is_just_brand_and_dim_version() {
     assert_eq!(row.text(), concat!("ion v", env!("CARGO_PKG_VERSION")));
     assert_eq!(
         row.spans.iter().map(|s| s.style).collect::<Vec<_>>(),
-        [BRAND, DIM]
+        [crate::view::style::BRAND, DIM]
     );
 }
 

@@ -5,7 +5,7 @@ use ion_session::{
 
 use crate::{
     Style,
-    display::{spans, width},
+    display::{clip, clip_left, spans, width},
 };
 
 use super::{
@@ -175,12 +175,14 @@ fn render_bounded(
     if !*operator || tool != "bash" || !labels.is_empty() || !children.is_empty() {
         out.push(suffix(head, w, labels, status_style(*status)), 0);
     }
-    if let Some(target) = separate {
-        target_rows(&mut out, target, w, &Row::plain("  ", DIM));
-    }
-
     let error = *status == ToolStatus::Error;
     let rail = output_rail(w, branch, error);
+    if let Some(target) = separate {
+        // Keep a wrapped command distinct from its output, but start both
+        // at the same column even when a narrow terminal shortens the rail.
+        let indent = " ".repeat(width(&rail.text(), w));
+        target_rows(&mut out, target, w, &Row::plain(indent, DIM));
+    }
     if detail == Detail::Expanded {
         let mut hunk = false;
         let header_rows = out.rows.len();
@@ -481,9 +483,30 @@ fn target_rows(out: &mut Rows, target: &str, w: u16, rail: &Row) {
     );
 }
 
+// Stored target previews already elide the middle. Shrink around that
+// omission instead of clipping the last operand a second time.
+pub(super) fn compact_title(head: &Row, w: u16) -> Row {
+    if let Some((target, prefix)) = head.spans.split_last()
+        && let Some((start, end)) = target.text.split_once('…')
+        && !end.is_empty()
+    {
+        let used: usize = prefix.iter().map(|s| width(&s.text, w)).sum();
+        let room = usize::from(w).saturating_sub(used) as u16;
+        if room >= 5 && width(&target.text, w) > usize::from(room) {
+            let left = clip(start, room / 2 + 1);
+            let left = left.trim_end_matches('…');
+            let right = clip_left(&target.text[start.len()..], room - width(left, room) as u16);
+            let mut row = head.clone();
+            row.spans[prefix.len()].text = format!("{left}{right}");
+            return row.clipped(w);
+        }
+    }
+    head.clipped(w)
+}
+
 fn suffix(head: Row, w: u16, labels: &[&str], style: Style) -> Row {
     if labels.is_empty() {
-        return head.clipped(w);
+        return compact_title(&head, w);
     }
     for &label in labels {
         let n = width(label, w);
@@ -492,7 +515,7 @@ fn suffix(head: Row, w: u16, labels: &[&str], style: Style) -> Row {
                 continue;
             }
             let mut row = if label.starts_with(' ') {
-                head.clipped(room as u16)
+                compact_title(&head, room as u16)
             } else {
                 Row::default()
             };

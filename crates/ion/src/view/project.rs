@@ -157,7 +157,14 @@ fn prompt(out: &mut Rows, text: &str, w: u16, at: usize) {
 }
 
 pub(super) fn reasoning(out: &mut Rows, text: &str, w: u16, at: usize) {
-    plain(out, text, THINK, w, at);
+    let empty = Row::default();
+    out.wrap(
+        &[crate::Span::new(text, THINK)],
+        |_, off| at + off,
+        (&empty, &empty),
+        w,
+        true,
+    );
 }
 
 pub(super) fn collapsed_thought(w: u16) -> Row {
