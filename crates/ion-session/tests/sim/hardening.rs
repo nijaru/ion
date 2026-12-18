@@ -79,7 +79,7 @@ fn recovery_checks_session_and_execution_scope_and_marks_nested_custody_unknown(
         Err(MachineError::AuthorityMismatch)
     );
     let resumed = run(&mut j, resume(sid(), 1));
-    assert!(matches!(&resumed.effects[..], [Effect::CallModel { .. }]));
+    assert!(matches!(&resumed.effect, Some(Effect::CallModel { .. })));
     let records = j.all_records().unwrap();
     assert!(
         records

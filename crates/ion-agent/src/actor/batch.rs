@@ -13,8 +13,7 @@ use ion_session::{ActiveTool, LiveTail, MachineError, PromptOrigin, ToolStatus, 
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
-pub(super) use crate::turn::{Batch, Room};
-use crate::turn::{Group, Observation};
+use crate::turn::{Group, Observation, Room};
 
 impl Room {
     pub(super) async fn estimate(

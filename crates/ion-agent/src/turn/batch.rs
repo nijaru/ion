@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 // Bound worker fan-out even when a provider emits a long run of tool calls.
 const MAX_PARALLEL: usize = 16;
 
-pub struct Batch {
+pub(super) struct Batch {
     calls: VecDeque<(DispatchedCall, Option<&'static str>)>,
     admission: Admission,
     pub(super) room: Room,
@@ -126,7 +126,7 @@ pub(super) enum Dispatch {
 }
 
 impl Batch {
-    pub(crate) fn new(
+    pub(super) fn new(
         calls: impl IntoIterator<Item = DispatchedCall>,
         admission: Admission,
         room: Room,
@@ -138,12 +138,12 @@ impl Batch {
         }
     }
 
-    pub fn recorded(calls: Vec<DispatchedCall>, estimate: Room) -> Self {
+    pub(super) fn recorded(calls: Vec<DispatchedCall>, estimate: Room) -> Self {
         Self::new(calls, Admission::Recorded, estimate)
     }
 
     /// Without a host concurrency key each call is a barrier.
-    pub fn group_by(&mut self, key: impl Fn(&str) -> Option<&'static str>) {
+    pub(super) fn group_by(&mut self, key: impl Fn(&str) -> Option<&'static str>) {
         for (call, group) in &mut self.calls {
             *group = key(&call.tool);
         }

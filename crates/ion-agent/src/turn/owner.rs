@@ -60,6 +60,7 @@ pub fn resume<E: From<MachineError>>(
 
 #[derive(Default)]
 pub struct Owner {
+    pending: Option<Pending>,
     pub requests: Requests,
     pub lifecycle: Lifecycle,
 }
@@ -150,10 +151,13 @@ pub enum Installation {
     Noop,
 }
 
-pub enum Work {
+pub(super) enum Pending {
     Request(TurnId, ion_session::AttemptId, Option<String>),
     Batch(Batch),
-    Estimate(Vec<ion_session::DispatchedCall>),
+    Recorded(Vec<ion_session::DispatchedCall>),
+}
+
+pub enum Signal {
     Cancel(TurnId),
     Compact(Option<String>),
 }
@@ -162,11 +166,24 @@ pub struct Installed {
     pub records: Vec<(Record, Change)>,
     pub continuation: Option<TurnId>,
     pub stop: bool,
-    pub work: Vec<Work>,
+    pub signal: Option<Signal>,
 }
 
 impl Owner {
-    /// Publish records in order before servicing the guard and work.
+    pub fn ready(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub(super) fn take(&mut self) -> Option<Pending> {
+        self.pending.take()
+    }
+
+    fn schedule(&mut self, work: Pending) {
+        assert!(self.pending.is_none(), "undispatched work");
+        self.pending = Some(work);
+    }
+
+    /// Publish records in order before servicing the guard and host signal.
     /// A duplicate or no-op returns its receipt without activating a profile.
     pub fn install(&mut self, commit: Update<Committed>, cancelled: bool) -> Installation {
         let applied = match commit.value {
@@ -183,52 +200,54 @@ impl Owner {
                 (record, change)
             })
             .collect();
-        let mut continuation = None;
-        let mut approved = commit.room;
-        let work = applied
-            .effects
-            .into_iter()
-            .map(|effect| match effect {
-                Effect::CallModel { turn, attempt } => Work::Request(turn, attempt, None),
-                Effect::CancelActive { turn } => Work::Cancel(turn),
-                Effect::Compact {
-                    instructions,
-                    continuation: Some(turn),
-                } => {
-                    continuation = Some(turn);
-                    Work::Request(
-                        turn,
-                        ion_session::AttemptId(1),
-                        Some(continuation_instructions(instructions)),
-                    )
-                }
-                Effect::Compact {
-                    instructions,
-                    continuation: None,
-                } => Work::Compact(instructions),
-                Effect::RunTools {
-                    calls, operator, ..
-                } => {
-                    if operator {
-                        Work::Batch(Batch::new(
-                            calls,
-                            Admission::Operator,
-                            Room::new(VIEW_LIMIT),
-                        ))
-                    } else if let Some(room) = approved.take() {
-                        Work::Batch(Batch::new(calls, Admission::Approved, room))
-                    } else {
-                        Work::Estimate(calls)
-                    }
-                }
-            })
-            .collect();
-        Installation::Applied(Installed {
+        let mut installed = Installed {
             records,
-            continuation,
+            continuation: None,
             // Recovery can settle a lost turn without starting another worker.
             stop: cancelled && self.lifecycle.active(),
-            work,
-        })
+            signal: None,
+        };
+        // Stop and steering can commit while work is waiting for dispatch.
+        // Neither consumes the pending attempt or its tool allowance.
+        match applied.effect {
+            None => {}
+            Some(Effect::CancelActive { turn }) => installed.signal = Some(Signal::Cancel(turn)),
+            Some(Effect::Compact {
+                instructions,
+                continuation: None,
+            }) => {
+                installed.signal = Some(Signal::Compact(instructions));
+            }
+            Some(Effect::Compact {
+                instructions,
+                continuation: Some(turn),
+            }) => {
+                installed.continuation = Some(turn);
+                self.schedule(Pending::Request(
+                    turn,
+                    ion_session::AttemptId(1),
+                    Some(continuation_instructions(instructions)),
+                ));
+            }
+            Some(Effect::CallModel { turn, attempt }) => {
+                self.schedule(Pending::Request(turn, attempt, None));
+            }
+            Some(Effect::RunTools {
+                calls, operator, ..
+            }) => {
+                self.schedule(if operator {
+                    Pending::Batch(Batch::new(
+                        calls,
+                        Admission::Operator,
+                        Room::new(VIEW_LIMIT),
+                    ))
+                } else if let Some(room) = commit.room {
+                    Pending::Batch(Batch::new(calls, Admission::Approved, room))
+                } else {
+                    Pending::Recorded(calls)
+                });
+            }
+        }
+        Installation::Applied(installed)
     }
 }

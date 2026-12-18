@@ -48,7 +48,7 @@ impl SessionActor {
         }
     }
 
-    pub(super) async fn between_groups(
+    pub(super) async fn service_controls(
         &mut self,
         inbox: &mut Inbox<'_>,
     ) -> Result<(), RuntimeError> {
@@ -159,6 +159,9 @@ impl SessionActor {
                     }
                 }
                 out = &mut job, if !hook_running => return Ok(Wake::Step(out)),
+                () = std::future::ready(()), if !hook_running && self.owner.ready() => {
+                    return Ok(Wake::Work(super::drive::Next::Ready));
+                }
                 out = self.work.next(hook_running) => return out.map(Wake::Work),
                 Some(cmd) = rx.recv(), if closing.is_none() => self.handle(cmd).await?,
             }

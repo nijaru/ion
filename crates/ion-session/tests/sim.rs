@@ -99,15 +99,15 @@ fn run(j: &mut impl Journal, ev: Event) -> AppliedStep {
 }
 
 fn model(step: &AppliedStep) -> AttemptId {
-    let [Effect::CallModel { attempt, .. }] = step.effects.as_slice() else {
-        panic!("expected one model dispatch: {:?}", step.effects);
+    let Some(Effect::CallModel { attempt, .. }) = step.effect.as_ref() else {
+        panic!("expected one model dispatch: {:?}", step.effect);
     };
     *attempt
 }
 
 fn calls(step: &AppliedStep) -> &[DispatchedCall] {
-    let [Effect::RunTools { calls, .. }] = step.effects.as_slice() else {
-        panic!("expected one tool dispatch: {:?}", step.effects);
+    let Some(Effect::RunTools { calls, .. }) = step.effect.as_ref() else {
+        panic!("expected one tool dispatch: {:?}", step.effect);
     };
     calls
 }
@@ -206,7 +206,7 @@ fn finish(j: &mut impl Journal, attempt: AttemptId) {
         ),
     );
     assert_eq!(step.settled, Some(TurnOutcome::Completed));
-    assert!(step.effects.is_empty());
+    assert!(step.effect.is_none());
     assert!(j.head().unwrap().active.is_none());
 }
 
@@ -231,10 +231,8 @@ fn unsafe_intent<J: Journal>(mut j: J, reopen: impl Fn(J) -> J) {
     let mut side_effects = calls(&step).len();
     let mut j = reopen(j);
     let resumed = run(&mut j, resume("model"));
-    for effect in &resumed.effects {
-        if let Effect::RunTools { calls, .. } = effect {
-            side_effects += calls.len();
-        }
+    if let Some(Effect::RunTools { calls, .. }) = &resumed.effect {
+        side_effects += calls.len();
     }
     assert_eq!(side_effects, 1);
     assert!(j.all_records().unwrap().iter().any(|rec| matches!(rec.entry,
@@ -327,7 +325,7 @@ fn max_tokens(mut j: impl Journal) {
         ),
     );
     assert_eq!(step.settled, Some(TurnOutcome::MaxTokens));
-    assert!(step.effects.is_empty());
+    assert!(step.effect.is_none());
     let records = j.all_records().unwrap();
     let parts = records
         .iter()
@@ -398,7 +396,7 @@ fn stop_mid_tool<J: Journal>(mut j: J, reopen: impl Fn(J) -> J) {
             wall_ms: WallMs(110),
         },
     );
-    assert_eq!(stop.effects, [Effect::CancelActive { turn: TurnId(1) }]);
+    assert_eq!(stop.effect, Some(Effect::CancelActive { turn: TurnId(1) }));
     assert_eq!(stop.settled, None);
     assert!(j.head().unwrap().active.unwrap().stopping);
     assert_eq!(
@@ -423,10 +421,10 @@ fn stop_mid_tool<J: Journal>(mut j: J, reopen: impl Fn(J) -> J) {
     );
     let mut j = reopen(j);
     let first = run(&mut j, observe(&full[1], "cancelled", None));
-    assert!(first.effects.is_empty());
+    assert!(first.effect.is_none());
     assert_eq!(first.settled, None);
     let last = run(&mut j, observe(&full[0], "done", None));
-    assert!(last.effects.is_empty());
+    assert!(last.effect.is_none());
     assert_eq!(last.settled, Some(TurnOutcome::Stopped));
     assert!(j.head().unwrap().active.is_none());
 }

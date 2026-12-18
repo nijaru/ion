@@ -3,7 +3,7 @@ use crate::{
     Notice, RuntimeError,
     turn::{
         self, Projection, SentRequest,
-        driver::{self, Attempt, Host, Ready, Review, Summary, SummaryResult},
+        driver::{self, Attempt, Host, Review, Summary, SummaryResult},
     },
 };
 use ion_ai::{Request, WireError};
@@ -54,10 +54,10 @@ impl SessionActor {
 
 impl Host for Native<'_, '_> {
     type Error = RuntimeError;
-    async fn next(&mut self) -> Result<Option<Ready>, RuntimeError> {
+    async fn wait(&mut self) -> Result<(), RuntimeError> {
         while let Some(next) = self.actor.next_work(self.inbox).await? {
             match next {
-                Next::Batch(batch) => return Ok(Some(Ready::Batch(batch))),
+                Next::Ready => break,
                 Next::Tool(_) => {
                     return Err(MachineError::InvalidEvent("unexpected completion".into()).into());
                 }
@@ -65,30 +65,37 @@ impl Host for Native<'_, '_> {
                     self.actor.finish_compaction(*out).await?;
                 }
                 Next::Restored(job, out) => self.actor.finish_recovery(job, out).await?,
-                Next::Request(turn, id, instructions) => {
-                    self.actor.require_worker(turn)?;
-                    let p = &self.actor.profile;
-                    return Ok(Some(Ready::Request(
-                        Attempt {
-                            turn,
-                            id,
-                            context: p.context.clone(),
-                            window: p.compaction.context_window,
-                            cache: p.cache_retention,
-                            store: p.provider.store_responses(),
-                            compact: p.compaction.enabled,
-                            hooks: !p.hooks.is_empty(),
-                            max_steps: p.max_steps,
-                        },
-                        instructions,
-                    )));
-                }
             }
         }
-        Ok(None)
+        Ok(())
     }
-    async fn between_groups(&mut self) -> Result<(), RuntimeError> {
-        self.actor.between_groups(self.inbox).await
+    fn attempt(&self, turn: TurnId, id: AttemptId) -> Result<Attempt, RuntimeError> {
+        self.actor.require_worker(turn)?;
+        let p = &self.actor.profile;
+        Ok(Attempt {
+            turn,
+            id,
+            context: p.context.clone(),
+            window: p.compaction.context_window,
+            cache: p.cache_retention,
+            store: p.provider.store_responses(),
+            compact: p.compaction.enabled,
+            hooks: !p.hooks.is_empty(),
+            max_steps: p.max_steps,
+        })
+    }
+    async fn estimate(&mut self) -> Result<turn::Room, RuntimeError> {
+        turn::Room::estimate(&self.actor.store.port(), self.actor.profile.clone()).await
+    }
+    fn parallel_group(&self, tool: &str) -> Option<&'static str> {
+        self.actor
+            .profile
+            .tools
+            .get(tool)
+            .and_then(crate::Tool::parallel_group)
+    }
+    async fn service_controls(&mut self) -> Result<(), RuntimeError> {
+        self.actor.service_controls(self.inbox).await
     }
 
     async fn launch(&mut self, group: turn::Group) -> Result<(), RuntimeError> {
@@ -110,8 +117,8 @@ impl Host for Native<'_, '_> {
             .await?;
         Ok((call, observed))
     }
-    fn requests(&mut self) -> &mut turn::Requests {
-        &mut self.actor.owner.requests
+    fn owner(&mut self) -> &mut turn::owner::Owner {
+        &mut self.actor.owner
     }
     fn now(&self) -> ion_session::WallMs {
         self.actor.profile.clock.now_wall()

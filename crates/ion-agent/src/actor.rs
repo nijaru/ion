@@ -21,10 +21,7 @@ use command::{Command, Control, Reply, ResultSlot, Settlement, StopReply};
 
 use std::{path::PathBuf, sync::Arc};
 
-use crate::turn::{
-    Batch, Room,
-    owner::{self, Work},
-};
+use crate::turn::owner::{self, Signal};
 use ion_session::{Event, JournalError, KeyReceipt, MachineError, SessionId, TurnId};
 use tokio::{
     sync::{Semaphore, broadcast, mpsc, watch},
@@ -404,40 +401,21 @@ impl SessionActor {
             self.token()?.cancel();
             self.stop_pending = true;
         }
-        for work in installed.work {
-            match work {
-                Work::Request(turn, attempt, instructions) => {
-                    self.work = drive::Work::Request(turn, attempt, instructions)
-                }
-                Work::Cancel(turn) => self.signal_stop(turn),
-                Work::Compact(instructions) => {
-                    self.start_compaction(
-                        compact::Mode::Manual {
-                            cancel: self.root.child_token(),
-                            tx: None,
-                        },
-                        instructions,
-                    )
-                    .await?;
-                }
-                Work::Batch(batch) => self.queue_batch(batch),
-                Work::Estimate(calls) => {
-                    let room = Room::estimate(&self.store.port(), self.profile.clone()).await?;
-                    self.queue_batch(Batch::recorded(calls, room));
-                }
+        match installed.signal {
+            Some(Signal::Cancel(turn)) => self.signal_stop(turn),
+            Some(Signal::Compact(instructions)) => {
+                self.start_compaction(
+                    compact::Mode::Manual {
+                        cancel: self.root.child_token(),
+                        tx: None,
+                    },
+                    instructions,
+                )
+                .await?;
             }
+            None => {}
         }
         Ok(None)
-    }
-
-    fn queue_batch(&mut self, mut batch: Batch) {
-        batch.group_by(|tool| {
-            self.profile
-                .tools
-                .get(tool)
-                .and_then(crate::Tool::parallel_group)
-        });
-        self.work = drive::Work::Batch(batch);
     }
 
     fn prepare_tools(&self) -> Activation {

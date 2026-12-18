@@ -1,7 +1,8 @@
 //! Drive committed work until the host closes. Hosts own waits, not retry or delivery order.
 use super::{
-    Batch, Call, Group, Model, Observation, Projection, Requests, Room, SentRequest,
-    batch::Dispatch, owner::Update,
+    Batch, Call, Group, Model, Observation, Projection, Room, SentRequest,
+    batch::Dispatch,
+    owner::{Owner, Pending, Update},
 };
 use ion_ai::{CacheRetention, ContextChange, Request, WireError};
 use ion_session::{AttemptId, ContextConfig, TurnId, WallMs};
@@ -40,28 +41,28 @@ impl Review {
     }
 }
 
-/// One ready item after servicing controls and joining any required workers.
-pub enum Ready {
-    Request(Attempt, Option<String>),
-    Batch(Batch),
-}
-
 /// A conversation has a single driver. Waits must service host controls and join
 /// owned work before returning. Host errors abort the driver; wire errors are
 /// model outcomes. Local executors need not make their futures Send.
 #[allow(async_fn_in_trait)]
 pub trait Host {
     type Error;
-    async fn next(&mut self) -> Result<Option<Ready>, Self::Error>;
-    /// Give pending controls priority over the next group, as in next().
-    async fn between_groups(&mut self) -> Result<(), Self::Error> {
+    fn owner(&mut self) -> &mut Owner;
+    /// Service controls until the owner is ready or the host closes.
+    async fn wait(&mut self) -> Result<(), Self::Error>;
+    fn attempt(&self, turn: TurnId, id: AttemptId) -> Result<Attempt, Self::Error>;
+    async fn estimate(&mut self) -> Result<Room, Self::Error>;
+    fn parallel_group(&self, _tool: &str) -> Option<&'static str> {
+        None
+    }
+    /// Give pending controls priority over the next group, as in wait().
+    async fn service_controls(&mut self) -> Result<(), Self::Error> {
         Ok(())
     }
     async fn launch(&mut self, group: Group) -> Result<(), Self::Error>;
     /// Return one completion per launched call. Join the group before the last.
     async fn complete(&mut self) -> Result<(Call, Observation), Self::Error>;
     fn context_tokens(&self, _tokens: u64) {}
-    fn requests(&mut self) -> &mut Requests;
     fn cancelled(&self) -> bool;
     fn now(&self) -> WallMs;
     async fn activate(&mut self, _attempt: &Attempt) -> Result<(), Self::Error> {
@@ -101,20 +102,33 @@ pub trait Host {
 /// it does not prove external work has stopped. Fence or join such work before
 /// recovering from the journal with a new host.
 pub async fn run<H: Host>(mut host: H) -> Result<(), H::Error> {
-    while let Some(next) = host.next().await? {
+    loop {
+        host.wait().await?;
+        let Some(next) = host.owner().take() else {
+            break;
+        };
         match next {
-            Ready::Request(attempt, instructions) => {
+            Pending::Request(turn, id, instructions) => {
+                let attempt = host.attempt(turn, id)?;
                 let (out, room) = infer(&mut host, &attempt, instructions).await?;
                 host.advance(Update::model(&attempt, host.now(), out, room))
                     .await?;
             }
-            Ready::Batch(batch) => dispatch(&mut host, batch).await?,
+            Pending::Batch(batch) => dispatch(&mut host, batch).await?,
+            Pending::Recorded(calls) => {
+                let room = host.estimate().await?;
+                // Recovery reads the committed context. A stop may have arrived
+                // during that read, before the first group was selected.
+                host.service_controls().await?;
+                dispatch(&mut host, Batch::recorded(calls, room)).await?;
+            }
         }
     }
     Ok(())
 }
 
 async fn dispatch<H: Host>(host: &mut H, mut batch: Batch) -> Result<(), H::Error> {
+    batch.group_by(|tool| host.parallel_group(tool));
     while let Some(next) = batch.next_group(host.cancelled()) {
         match next {
             Dispatch::Skip(call) => {
@@ -133,7 +147,7 @@ async fn dispatch<H: Host>(host: &mut H, mut batch: Batch) -> Result<(), H::Erro
             }
         }
         if batch.has_calls() {
-            host.between_groups().await?;
+            host.service_controls().await?;
         }
     }
     Ok(())
@@ -214,9 +228,10 @@ async fn infer<H: Host>(
             ..
         } = ctx;
         let room = Room::remaining(&attempt.context, estimated_bytes);
-        let sent_images = host
-            .requests()
-            .prepare(&mut req, source, attempt.cache, attempt.store);
+        let sent_images =
+            host.owner()
+                .requests
+                .prepare(&mut req, source, attempt.cache, attempt.store);
         if attempt.hooks {
             req = match host.check(Review(req)).await? {
                 Ok(Review(req)) => req,
@@ -224,7 +239,7 @@ async fn infer<H: Host>(
             };
             // Reentrant steering invalidates approval only before first delivery.
             if !frozen && host.steer(attempt).await? {
-                host.requests().invalidate();
+                host.owner().requests.invalidate();
                 continue;
             }
         }
@@ -253,7 +268,7 @@ async fn infer<H: Host>(
                 return Ok((out, Some(room)));
             }
             Err(WireError::UnsupportedImage(_)) if sent_images => {
-                host.requests().images_unsupported = Some(model);
+                host.owner().requests.images_unsupported = Some(model);
                 host.clear_live(attempt.turn).await?;
             }
             Err(WireError::ContextOverflow(_)) if attempt.compact && !overflow_retried => {

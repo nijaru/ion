@@ -63,7 +63,7 @@ fn model_completion_after_stop_never_dispatches_tools() {
             wall_ms: WallMs(110),
         },
     );
-    assert_eq!(stop.effects, [Effect::CancelActive { turn: TurnId(1) }]);
+    assert_eq!(stop.effect, Some(Effect::CancelActive { turn: TurnId(1) }));
     assert_eq!(stop.settled, None);
 
     let text = ContentPart::Text("partial answer".into());
@@ -75,7 +75,7 @@ fn model_completion_after_stop_never_dispatches_tools() {
             vec![text.clone(), reasoning(), call()],
         ),
     );
-    assert!(step.effects.is_empty());
+    assert!(step.effect.is_none());
     assert_eq!(step.settled, Some(TurnOutcome::Stopped));
     let records = j.all_records().unwrap();
     let [
@@ -163,7 +163,7 @@ fn filtered_or_other_terminal_responses_never_dispatch_tools() {
         let mut j = MemJournal::new(sid());
         let attempt = model(&run(&mut j, submit("start")));
         let step = run(&mut j, done(attempt, stop, vec![call()]));
-        assert!(step.effects.is_empty());
+        assert!(step.effect.is_none());
         assert!(matches!(step.settled, Some(TurnOutcome::Failed(_))));
         assert!(
             !j.all_records()
@@ -308,7 +308,7 @@ fn stopping_requires_matching_execution_before_settlement() {
     assert_eq!(plan(&j, resume(0)), Err(MachineError::StaleGeneration));
     assert_eq!(j.head().unwrap(), before);
     let step = run(&mut j, resume(old.generation));
-    assert!(step.effects.is_empty());
+    assert!(step.effect.is_none());
     assert_eq!(step.settled, Some(TurnOutcome::Stopped));
     assert!(
         j.all_records()

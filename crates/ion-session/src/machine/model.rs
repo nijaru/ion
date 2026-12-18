@@ -128,7 +128,7 @@ pub(super) fn done(
         if calls.is_empty() {
             step.model(turn, next(attempt)?);
         } else {
-            step.effects.push(Effect::RunTools {
+            step.effect = Some(Effect::RunTools {
                 turn,
                 calls,
                 operator: false,
@@ -151,7 +151,7 @@ pub(super) fn done(
     if outcome == TurnOutcome::Completed
         && let Some(crate::journal::Scheduled::AfterTurn(instructions)) = &active.compact
     {
-        step.effects.push(Effect::Compact {
+        step.effect = Some(Effect::Compact {
             instructions: instructions.clone(),
             continuation: None,
         });

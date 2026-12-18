@@ -57,8 +57,8 @@ fn lost_intent_ack_releases_no_work_and_resume_reports_unknown() {
     };
     let resumed = run(&mut j, resume("model"));
     assert!(matches!(
-        resumed.effects.as_slice(),
-        [Effect::CallModel { .. }]
+        resumed.effect.as_ref(),
+        Some(Effect::CallModel { .. })
     ));
     assert!(resumed.records.iter().any(|r| matches!(&r.entry,
         Entry::ToolResult { occ: result, status: ToolStatus::Unknown, .. } if result == occ)));

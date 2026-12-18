@@ -166,7 +166,7 @@ pub enum Committed {
 #[derive(Debug)]
 pub struct AppliedStep {
     pub records: Vec<crate::Record>,
-    pub effects: Vec<Effect>,
+    pub effect: Option<Effect>,
     pub settled: Option<TurnOutcome>,
     pub receipt: Option<TurnId>,
 }
@@ -236,7 +236,7 @@ impl Step {
             crate::CommitOutcome::Existing(r) => Committed::Existing(r),
             crate::CommitOutcome::Applied(records) => Committed::Applied(AppliedStep {
                 records,
-                effects: p.effects,
+                effect: p.effect,
                 settled: p.settled,
                 receipt: p.receipt,
             }),
@@ -520,7 +520,7 @@ fn next(attempt: AttemptId) -> Result<AttemptId, MachineError> {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Proposal {
     plan: CommitPlan,
-    effects: Vec<Effect>,
+    effect: Option<Effect>,
     settled: Option<TurnOutcome>,
     receipt: Option<TurnId>,
 }
@@ -532,7 +532,7 @@ impl Proposal {
                 expected_rev: rev,
                 entries,
             },
-            effects: Vec::new(),
+            effect: None,
             settled: None,
             receipt: None,
         }
@@ -578,7 +578,7 @@ impl Proposal {
     }
 
     fn model(&mut self, turn: TurnId, attempt: AttemptId) {
-        self.effects.push(Effect::CallModel { turn, attempt });
+        self.effect = Some(Effect::CallModel { turn, attempt });
     }
 
     fn end(&mut self, turn: TurnId, outcome: TurnOutcome, wall_ms: WallMs) {

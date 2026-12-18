@@ -54,7 +54,7 @@ fn recover_sibling(continue_after_compaction: bool) {
     if let Event::ToolObserved { compact, .. } = &mut observed {
         *compact = Some(request);
     }
-    assert!(run(&mut j, observed).effects.is_empty());
+    assert!(run(&mut j, observed).effect.is_none());
     let mut j = j.reopen();
     let mut recover = resume("model");
     if let Event::Resume { authority: a, .. } = &mut recover {
@@ -62,7 +62,7 @@ fn recover_sibling(continue_after_compaction: bool) {
     }
     let step = run(&mut j, recover);
     if !continue_after_compaction {
-        assert!(step.effects.is_empty());
+        assert!(step.effect.is_none());
         assert!(
             matches!(step.settled,Some(TurnOutcome::Failed(msg)) if msg.contains("outcome unknown"))
         );
@@ -72,9 +72,9 @@ fn recover_sibling(continue_after_compaction: bool) {
         Entry::TurnStarted { origin:PromptOrigin::Continuation, input, .. }
             if matches!(&input.parts[..], [ContentPart::Text(text)] if text.contains("outcome unknown"))
     )));
-    assert!(matches!(step.effects.as_slice(), [Effect::Compact {
+    assert!(matches!(step.effect.as_ref(), Some(Effect::Compact {
         instructions: Some(text), continuation: Some(TurnId(2))
-    }] if text == "keep progress"));
+    }) if text == "keep progress"));
     assert!(j.all_records().unwrap().iter().any(|r| matches!(&r.entry,
         Entry::ToolResult { tool, status: ToolStatus::Unknown, .. } if tool == "tool"
     )));
@@ -282,7 +282,7 @@ fn empty_max_tokens_settles_without_an_assistant_message() {
         done(a, StopReason::MaxTokens, vec![reasoning(), call()]),
     );
     assert_eq!(step.settled, Some(TurnOutcome::MaxTokens));
-    assert!(step.effects.is_empty());
+    assert!(step.effect.is_none());
     assert!(j.head().unwrap().active.is_none());
     assert!(!j.all_records().unwrap().iter().any(|rec| matches!(
         rec.entry,

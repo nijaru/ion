@@ -55,7 +55,7 @@ fn operator_admission_requires_a_committed_unsafe_intent() {
         Err(MachineError::TurnActive(_))
     ));
     let step = run(&mut j, resume("model"));
-    assert!(step.effects.is_empty(), "recovery must not run anything");
+    assert!(step.effect.is_none(), "recovery must not run anything");
     assert!(j.head().unwrap().active.is_none());
     assert!(j.all_records().unwrap().iter().any(|r| matches!(
         r.entry,
@@ -182,7 +182,7 @@ fn operator_output_is_user_context_only_when_included() {
         );
         assert_eq!(done.settled, Some(TurnOutcome::Completed));
         assert!(
-            done.effects.is_empty(),
+            done.effect.is_none(),
             "operator settlement must not call a model"
         );
     }

@@ -1,5 +1,5 @@
 use super::*;
-use driver::{Attempt, Host, Ready, Review};
+use driver::{Attempt, Host, Review};
 use ion_ai::{
     ContentPart, Message, ModelContext, ModelId, ProviderId, Response, Role, ToolSpec, WireError,
 };
@@ -108,6 +108,7 @@ enum Cut {
     LostIntentAck,
     AfterIntent,
     AfterEdit,
+    AfterEstimate,
     BetweenGroups,
     AfterResult,
 }
@@ -116,7 +117,6 @@ struct Activation<'a> {
     local: &'a mut Local,
     owner: owner::Owner,
     cleanup_failed: bool,
-    ready: Option<Ready>,
     completed: Option<(Call, Observation)>,
     cut: Option<Cut>,
     stop: Rc<Cell<Option<ExecutionId>>>,
@@ -129,7 +129,6 @@ impl Local {
             local: self,
             owner: Default::default(),
             cleanup_failed: false,
-            ready: None,
             completed: None,
             cut: None,
             stop: Rc::default(),
@@ -183,7 +182,7 @@ fn only_fresh_admission_installs_and_checks_for_stop_after_commit() {
         .unwrap();
     assert!(host.install(out.into(), true).is_none());
     assert!(host.stopping);
-    assert!(matches!(host.ready.take(), Some(Ready::Request(..))));
+    assert!(host.owner.ready());
 
     let receipt = host.local.journal.lookup_key(&key).unwrap().unwrap();
     let head = host.local.journal.head().unwrap();
@@ -199,8 +198,13 @@ fn only_fresh_admission_installs_and_checks_for_stop_after_commit() {
         let existing = host.install(out.into(), true);
         assert!(!host.stopping);
         assert_eq!(existing, expected);
-        assert!(host.ready.is_none());
+        assert!(host.owner.ready());
     }
+    assert!(matches!(
+        host.owner.take(),
+        Some(owner::Pending::Request(..))
+    ));
+    assert!(!host.owner.ready());
 }
 
 async fn yield_once() {
@@ -246,30 +250,33 @@ impl Activation<'_> {
         out: owner::Update<ion_session::Committed>,
         cancelled: bool,
     ) -> Option<ion_session::KeyReceipt> {
-        use owner::Work;
         let installed = match self.owner.install(out, cancelled) {
             owner::Installation::Applied(installed) => installed,
             owner::Installation::Existing(receipt) => return Some(receipt),
             owner::Installation::Noop => return None,
         };
         self.stopping |= installed.stop;
-        for work in installed.work {
-            match work {
-                Work::Request(turn, id, instructions) => self.request(turn, id, instructions),
-                Work::Cancel(_) => self.stopping = true,
-                Work::Compact(_) => panic!("unexpected compaction"),
-                Work::Batch(batch) => assert!(self.ready.replace(Ready::Batch(batch)).is_none()),
-                Work::Estimate(calls) => {
-                    let batch = Batch::recorded(calls, Room::new(VIEW_LIMIT));
-                    assert!(self.ready.replace(Ready::Batch(batch)).is_none());
-                }
-            }
+        match installed.signal {
+            Some(owner::Signal::Cancel(_)) => self.stopping = true,
+            Some(owner::Signal::Compact(_)) => panic!("unexpected compaction"),
+            None => {}
         }
         None
     }
 
-    fn request(&mut self, turn: TurnId, id: ion_session::AttemptId, instructions: Option<String>) {
-        let attempt = Attempt {
+    fn take_attempt(&mut self) -> Attempt {
+        let Some(owner::Pending::Request(turn, id, _)) = self.owner.take() else {
+            panic!("expected model request")
+        };
+        self.attempt(turn, id).unwrap()
+    }
+}
+
+impl Host for Activation<'_> {
+    type Error = JournalError;
+
+    fn attempt(&self, turn: TurnId, id: ion_session::AttemptId) -> Result<Attempt, JournalError> {
+        Ok(Attempt {
             turn,
             id,
             context: context(),
@@ -279,20 +286,14 @@ impl Activation<'_> {
             compact: false,
             hooks: false,
             max_steps: 4,
-        };
-        assert!(
-            self.ready
-                .replace(Ready::Request(attempt, instructions))
-                .is_none()
-        );
+        })
     }
-}
-
-impl Host for Activation<'_> {
-    type Error = JournalError;
-    async fn next(&mut self) -> Result<Option<Ready>, JournalError> {
+    async fn estimate(&mut self) -> Result<Room, JournalError> {
+        Ok(Room::new(VIEW_LIMIT))
+    }
+    async fn wait(&mut self) -> Result<(), JournalError> {
         self.checkpoint(Cut::AfterAdmission).await?;
-        if self.ready.is_none() {
+        if !self.owner.ready() {
             use lifecycle::Join;
             assert!(self.local.journal.head()?.active.is_none());
             let runs = &mut self.owner.lifecycle;
@@ -313,10 +314,10 @@ impl Host for Activation<'_> {
             self.local.release = Some(release);
             assert_eq!(runs.idle(Join::Clean), None);
         }
-        Ok(self.ready.take())
+        Ok(())
     }
-    fn requests(&mut self) -> &mut Requests {
-        &mut self.owner.requests
+    fn owner(&mut self) -> &mut owner::Owner {
+        &mut self.owner
     }
     fn cancelled(&self) -> bool {
         self.stopping
@@ -492,8 +493,13 @@ impl Host for Activation<'_> {
         }
         Ok(())
     }
-    async fn between_groups(&mut self) -> Result<(), JournalError> {
-        self.checkpoint(Cut::BetweenGroups).await
+    async fn service_controls(&mut self) -> Result<(), JournalError> {
+        let cut = if self.local.executed.is_empty() {
+            Cut::AfterEstimate
+        } else {
+            Cut::BetweenGroups
+        };
+        self.checkpoint(cut).await
     }
     async fn launch(&mut self, group: Group) -> Result<(), JournalError> {
         assert!(!self.cancelled());
@@ -539,17 +545,19 @@ impl Host for Activation<'_> {
 }
 
 #[test]
-fn stop_between_groups_preserves_the_first_result_and_retry_uncertainty() {
-    for retry in [false, true] {
+fn stop_before_dispatch_preserves_completed_results_and_retry_uncertainty() {
+    for (retry, cut) in [
+        (false, Cut::BetweenGroups),
+        (true, Cut::BetweenGroups),
+        (true, Cut::AfterEstimate),
+    ] {
         let mut local = local(true);
         let mut tools = local.authority.tools().to_vec();
         tools.iter_mut().find(|t| t.name == "read").unwrap().replay = ReplayPolicy::Idempotent;
         local.authority = Authority::new(local.authority.model().clone(), tools, [0; 32]);
         {
             let mut activation = local.start();
-            let Some(Ready::Request(attempt, _)) = activation.ready.take() else {
-                panic!()
-            };
+            let attempt = activation.take_attempt();
             let parts = ["first", "second"].map(|id| ContentPart::ToolCall {
                 id: id.into(),
                 name: "read".into(),
@@ -590,24 +598,28 @@ fn stop_between_groups_preserves_the_first_result_and_retry_uncertainty() {
             }
             let target = ExecutionId::current(&activation.local.journal.head().unwrap()).unwrap();
             activation.stop.set(Some(target));
-            activation.cut = Some(Cut::BetweenGroups);
+            activation.cut = Some(cut);
             let mut driver = pin!(driver::run(activation));
             let mut cx = Context::from_waker(Waker::noop());
             assert!(driver.as_mut().poll(&mut cx).is_pending());
             assert!(driver.as_mut().poll(&mut cx).is_pending());
             assert!(matches!(driver.as_mut().poll(&mut cx), Poll::Ready(Ok(()))));
         }
-        assert_eq!(local.executed, ["read"]);
+        let started = cut == Cut::BetweenGroups;
         // The synthetic model event bypassed preflight. Neither that commit
         // nor a reopened retry may borrow a fresh response's approval.
-        assert!(
-            local.admissions
-                == [if retry {
-                    Admission::Retry
-                } else {
-                    Admission::Recorded
-                }]
-        );
+        let admission = if retry {
+            Admission::Retry
+        } else {
+            Admission::Recorded
+        };
+        if started {
+            assert_eq!(local.executed, ["read"]);
+            assert!(local.admissions == [admission]);
+        } else {
+            assert!(local.executed.is_empty());
+            assert!(local.admissions.is_empty());
+        }
         let statuses: Vec<_> = local
             .journal
             .all_records()
@@ -627,7 +639,13 @@ fn stop_between_groups_preserves_the_first_result_and_retry_uncertainty() {
         };
         assert_eq!(
             statuses,
-            [("first".into(), ToolStatus::Ok), ("second".into(), stopped)]
+            [
+                (
+                    "first".into(),
+                    if started { ToolStatus::Ok } else { stopped }
+                ),
+                ("second".into(), stopped)
+            ]
         );
     }
 }
@@ -853,9 +871,7 @@ fn run_with_cleanup(writable: bool, cleanup_failed: bool) -> Local {
 fn portable_commit_keeps_preflight_across_a_pending_ack() {
     let (req, response) = run_local(true).trace.remove(0);
     let mut host = local(true);
-    let Some(Ready::Request(attempt, _)) = host.start().ready.take() else {
-        panic!("expected initial request")
-    };
+    let attempt = host.start().take_attempt();
     let mut cx = Context::from_waker(Waker::noop());
     let model = SentRequest::new(attempt.turn, &req, None).prepare(
         response,
@@ -878,11 +894,12 @@ fn portable_commit_keeps_preflight_across_a_pending_ack() {
     let Poll::Ready(Ok((_, committed))) = commit.as_mut().poll(&mut cx) else {
         panic!("expected acknowledged update")
     };
-    let owner::Installation::Applied(installed) = owner::Owner::default().install(committed, false)
-    else {
+    let mut owner = owner::Owner::default();
+    let owner::Installation::Applied(_) = owner.install(committed, false) else {
         panic!("expected fresh commit")
     };
-    assert!(matches!(installed.work.as_slice(), [owner::Work::Batch(_)]));
+    assert!(matches!(owner.take(), Some(owner::Pending::Batch(_))));
+    assert!(owner.take().is_none());
 }
 
 #[test]

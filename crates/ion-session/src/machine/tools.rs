@@ -42,7 +42,7 @@ pub(super) fn operator(
     );
     let call = dispatch(&mut step, turn, 1, queued, ReplayPolicy::Unsafe);
     step.receipt = Some(turn);
-    step.effects.push(Effect::RunTools {
+    step.effect = Some(Effect::RunTools {
         turn,
         calls: vec![call],
         operator: true,
@@ -129,7 +129,7 @@ pub(super) fn resume(
             step.model(turn, attempt);
         } else {
             calls.sort_unstable_by_key(|call| call.occ);
-            step.effects.push(Effect::RunTools {
+            step.effect = Some(Effect::RunTools {
                 turn,
                 calls,
                 operator: false,
@@ -145,7 +145,7 @@ pub(super) fn stop(rev: Seq, active: &ActiveTurnSummary, wall_ms: WallMs) -> Ste
     }
     let turn = active.turn;
     let mut step = Proposal::new(rev, vec![Entry::TurnStopRequested { turn, wall_ms }]);
-    step.effects.push(Effect::CancelActive { turn });
+    step.effect = Some(Effect::CancelActive { turn });
     skip(&mut step, active);
     if active.pending_intents.is_empty() && active.in_flight_attempt.is_none() {
         step.end(turn, TurnOutcome::Stopped, wall_ms);
@@ -178,7 +178,7 @@ pub(super) fn after_observation(
         }
     } else {
         let calls = dispatch_queued(step, active, active.generation)?;
-        step.effects.push(Effect::RunTools {
+        step.effect = Some(Effect::RunTools {
             turn,
             calls,
             operator: false,
@@ -248,7 +248,7 @@ fn compact(
     } else {
         None
     };
-    step.effects.push(Effect::Compact {
+    step.effect = Some(Effect::Compact {
         instructions: req.instructions.clone(),
         continuation,
     });

@@ -5,15 +5,12 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     SessionActor,
-    batch::Batch,
     execution::{Call, ToolDone},
 };
 use crate::RuntimeError;
 
 pub(super) enum Work {
     Idle,
-    Batch(Batch),
-    Request(TurnId, AttemptId, Option<String>),
     Compact(JoinHandle<Next>),
     Restore {
         cancel: CancellationToken,
@@ -26,8 +23,7 @@ pub(super) enum Work {
 }
 
 pub(super) enum Next {
-    Batch(Batch),
-    Request(TurnId, AttemptId, Option<String>),
+    Ready,
     Compacted(Box<super::compact::Compacted>),
     Restored(super::recovery::Recovery, super::recovery::Restored),
     Tool(Box<Result<(Call, ToolDone), MachineError>>),
@@ -47,20 +43,6 @@ impl Work {
     pub async fn next(&mut self, hook_running: bool) -> Result<Next, RuntimeError> {
         let join = match self {
             Self::Idle => return std::future::pending().await,
-            Self::Batch(_) | Self::Request(..) if hook_running => {
-                return std::future::pending().await;
-            }
-            Self::Batch(_) => {
-                let Self::Batch(batch) = std::mem::replace(self, Self::Idle) else {
-                    unreachable!()
-                };
-                return Ok(Next::Batch(batch));
-            }
-            Self::Request(turn, attempt, instructions) => {
-                let request = Next::Request(*turn, *attempt, instructions.take());
-                *self = Self::Idle;
-                return Ok(request);
-            }
             Self::Compact(join) | Self::Restore { join, .. } => join,
             Self::Tools { results, join } => {
                 // The worker drops its sender before it joins. Drain in order even
@@ -81,7 +63,7 @@ impl Work {
 
     pub async fn shutdown(self) {
         let join = match self {
-            Self::Idle | Self::Batch(_) | Self::Request(..) => return,
+            Self::Idle => return,
             Self::Compact(join) => join,
             Self::Restore { cancel, join } => {
                 cancel.cancel();
@@ -141,21 +123,4 @@ impl SessionActor {
             .clone()
             .ok_or_else(|| MachineError::NoActiveTurn.into())
     }
-}
-
-#[test]
-fn ready_batch_survives_stop_hook_wait_and_transfers_once() {
-    use futures_util::FutureExt;
-
-    let mut work = Work::Batch(Batch::new(
-        [],
-        crate::turn::Admission::Recorded,
-        crate::turn::Room::new(1),
-    ));
-    assert!(work.next(true).now_or_never().is_none());
-    assert!(matches!(
-        work.next(false).now_or_never(),
-        Some(Ok(Next::Batch(_)))
-    ));
-    assert!(work.idle());
 }
