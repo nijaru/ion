@@ -5,7 +5,7 @@ use std::time::Instant;
 use ion_session::TurnId;
 
 use super::*;
-use crate::view::style::{BOLD, SELECT};
+use crate::view::style::SELECT;
 use crate::{Key, Mode, Paint, ShadowDiff, TermEvent};
 
 fn row(frame: &Frame, y: u16) -> String {
@@ -62,6 +62,25 @@ fn compact_pickers_keep_the_escape_hint_and_both_ends_of_long_routes() {
             }
         }
     }
+}
+
+#[test]
+fn picker_hints_tighten_before_losing_actions() {
+    let mut app = TuiApp::new(50, 24);
+    app.code_exec_locked = false;
+    app.composer.insert("/settings");
+    app.submit_command();
+    let layout = app.dock_layout();
+    let frame = app.frame(&layout);
+    let title = (0..24)
+        .find(|&y| row(&frame, y).contains("Settings ("))
+        .unwrap();
+    assert_eq!(frame.cells()[usize::from(title) * 50 + 4].style, BOLD);
+    assert_eq!(layout.footer.len(), 1);
+    assert_eq!(
+        row(&frame, 23).trim(),
+        "↑↓ move  ← off  → on  Enter toggle  Esc close"
+    );
 }
 
 #[test]

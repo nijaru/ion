@@ -13,7 +13,7 @@ use crate::{
     list::{SettingValue, SettingsRow, paint_settings},
     view::{
         LiveWindow, Row,
-        style::{BORDER, BRAND, DIM, WARN},
+        style::{BOLD, BORDER, BRAND, DIM, WARN},
     },
 };
 
@@ -238,7 +238,7 @@ impl TuiApp {
                     });
                 let Some(menu) = &mut self.menu else { return };
                 if let Some(y) = dock.top {
-                    paint_rule(frame, y, Some(Row::plain(clip(&menu.heading(w), w), DIM)));
+                    paint_rule(frame, y, Some(Row::plain(clip(&menu.heading(w), w), BOLD)));
                 }
                 if let Some(y) = filter {
                     paint_filter(frame, *y, menu);

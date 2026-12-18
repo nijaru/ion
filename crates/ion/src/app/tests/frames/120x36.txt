@@ -72,7 +72,7 @@ Conversation 120×36 cursor=Some((20, 33))
 │ Add a boundary test
 │────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 │ cart (main) · 4.1k/262k 2%                                                                        qwen4-35b-a3b · high
-Recall 120×36 cursor=Some((1, 31))
+Recall 120×36 cursor=Some((1, 30))
 │ › Keep cart totals nonnegative after discounts.
 │
 │ • 3 tool calls
@@ -101,10 +101,10 @@ Recall 120×36 cursor=Some((1, 31))
 │
 │
 │
-│
-│
 │─── Prompt history (1/2) ───────────────────────────────────────────────────────────────────────────────────────────────
+│
 │ Type to filter…
+│
 │ › Keep cart totals nonnegative after discounts.
 │   /settings
 │────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────

@@ -49,22 +49,21 @@ impl Space {
         let available = cap.saturating_sub(reserve).max(1);
         // The list scrolls independently of its filter and help. Keep three
         // choices on short screens before spending rows on separators.
-        let gaps = if menu.kind == MenuKind::Settings {
-            available.saturating_sub(3).min(3)
+        let (help_gap, list_gap, title_gap) = if menu.kind == MenuKind::Settings {
+            let gaps = available.saturating_sub(3);
+            (gaps >= 1, gaps >= 2, gaps >= 3)
         } else {
-            0
+            // Give the filter breathing room only after reserving a full page
+            // and some transcript. Filtering must not change this decision.
+            let spacious = filter && available >= limit as u16 + 6;
+            (false, spacious, spacious)
         };
-        if gaps >= 1 {
-            y -= 1;
-        }
+        let gaps = u16::from(help_gap) + u16::from(list_gap) + u16::from(title_gap);
+        y -= u16::from(help_gap);
         let list = take(&mut y, n.min(available - gaps));
-        if gaps >= 2 {
-            y -= 1;
-        }
+        y -= u16::from(list_gap);
         let filter = filter.then(|| take(&mut y, 1).start);
-        if gaps >= 3 {
-            y -= 1;
-        }
+        y -= u16::from(title_gap);
         let top = framed.then(|| take(&mut y, 1).start);
 
         BottomDock {

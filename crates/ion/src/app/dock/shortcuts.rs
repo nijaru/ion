@@ -114,18 +114,23 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
         (compact, lines),
         (minimal, 1),
     ] {
-        if let Some(rows) = layout(fields, w, limit) {
+        // Tighten spacing before dropping actions or wrapping the footer.
+        if limit == 1
+            && let Some(rows) = layout(fields, w, 1, "    ")
+        {
+            return rows;
+        }
+        if let Some(rows) = layout(fields, w, limit, "  ") {
             return rows;
         }
     }
     vec![Row::plain(clip("Esc", w), DIM)]
 }
 
-fn layout(fields: &[&str], w: u16, limit: u16) -> Option<Vec<Row>> {
+fn layout(fields: &[&str], w: u16, limit: u16, gap: &str) -> Option<Vec<Row>> {
     let mut rows = Vec::new();
     let mut row = Row::default();
     let mut used = 0;
-    let gap = if w >= 56 { "    " } else { "  " };
     for &field in fields.iter().filter(|s| !s.is_empty()) {
         let n = width(field, w);
         if n > usize::from(w) {
