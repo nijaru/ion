@@ -229,6 +229,77 @@ async fn refusal_after_a_streamed_write_prevents_the_file_effect() {
 }
 
 #[tokio::test]
+async fn nested_edit_error_guides_a_retry_without_executing_the_bad_call() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
+        .await;
+    let file = cli.path().join("answer.txt");
+    fs::write(&file, "original").unwrap();
+    let server = async {
+        let edit = |id: &str, change: Value| {
+            let args = json!({"path":"answer.txt", "edits":[change]});
+            [
+                json!({"choices":[{"index":0,"delta":{"tool_calls":[{
+                    "index":0,"id":id,"function":{"name":"edit","arguments":args.to_string()}
+                }]}}]}),
+                json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
+            ]
+        };
+        request(
+            &sock,
+            &edit(
+                "bad",
+                json!({"old_string":"original","new_string":"private-value"}),
+            ),
+        )
+        .await;
+        let (mut conn, _) = sock.accept().await.unwrap();
+        let req = read_request(&mut conn).await;
+        let result = req["messages"].as_array().unwrap().last().unwrap();
+        assert_eq!(result["tool_call_id"], "bad");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "original");
+        let error = result["content"].as_str().unwrap();
+        for field in [
+            "/edits/0",
+            "old_string",
+            "new_string",
+            "old_text",
+            "new_text",
+        ] {
+            assert!(error.contains(field), "{error}");
+        }
+        assert!(!error.contains("private-value"));
+        respond(
+            &mut conn,
+            &edit(
+                "fixed",
+                json!({"old_text":"original","new_text":"corrected"}),
+            ),
+        )
+        .await;
+        request(
+            &sock,
+            &[
+                json!({"choices":[{"index":0,"delta":{"content":"done"}}]}),
+                json!({"choices":[{"index":0,"finish_reason":"stop"}]}),
+            ],
+        )
+        .await
+    };
+    let (out, req) = timeout(WAIT, async {
+        tokio::join!(cli.run(&["-p", "edit"]), server)
+    })
+    .await
+    .unwrap();
+    success(out);
+    assert_eq!(fs::read_to_string(file).unwrap(), "corrected");
+    let result = req["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!(result["tool_call_id"], "fixed");
+    assert!(result["content"].as_str().unwrap().contains("+corrected"));
+}
+
+#[tokio::test]
 async fn edit_shorthand_is_validated_and_replayed_as_canonical_edits() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();

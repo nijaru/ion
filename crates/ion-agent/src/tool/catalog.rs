@@ -1,3 +1,4 @@
+mod diagnostic;
 mod handle;
 pub use handle::CatalogHandle;
 use std::{
@@ -7,10 +8,7 @@ use std::{
 
 use ion_ai::{ModelRef, ToolSpec};
 use ion_session::{Authority, ReplayPolicy, ToolFingerprint};
-use jsonschema::{
-    Validator,
-    error::{TypeKind, ValidationErrorKind},
-};
+use jsonschema::Validator;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -225,46 +223,9 @@ impl ToolCatalog {
             .0
             .get(name)
             .ok_or_else(|| ToolError::InvalidArgs("unknown tool".into()))?;
-        e.validator.validate(args).map_err(|err| {
-            let path = err.instance_path().to_string();
-            let want = match err.kind() {
-                ValidationErrorKind::Type {
-                    kind: TypeKind::Single(kind),
-                } => format!("expected {kind}"),
-                ValidationErrorKind::Type {
-                    kind: TypeKind::Multiple(kinds),
-                } => {
-                    let kinds: Vec<_> = kinds.iter().map(|kind| kind.to_string()).collect();
-                    format!("expected {}", kinds.join(" or "))
-                }
-                ValidationErrorKind::Required { property } => {
-                    format!("missing property {property}")
-                }
-                ValidationErrorKind::AdditionalProperties { unexpected } => {
-                    let key = unexpected.first().map_or("", String::as_str);
-                    let mut msg = format!("Unknown argument {key:?}");
-                    if path.is_empty()
-                        && let Some(props) = e.spec.schema["properties"].as_object()
-                    {
-                        let names = props.keys().take(8).map(String::as_str).collect::<Vec<_>>();
-                        if !names.is_empty() && props.len() == names.len() {
-                            msg.push_str(&format!(". Accepted: {}", names.join(", ")));
-                        }
-                    }
-                    msg
-                }
-                ValidationErrorKind::Minimum { limit } => format!("must be at least {limit}"),
-                ValidationErrorKind::Maximum { limit } => format!("must be at most {limit}"),
-                ValidationErrorKind::MinLength { limit } => format!("minimum length: {limit}"),
-                ValidationErrorKind::MaxLength { limit } => format!("maximum length: {limit}"),
-                kind => format!("failed validation ({})", kind.keyword()),
-            };
-            ToolError::InvalidArgs(if path.is_empty() {
-                format!("{want:.160}")
-            } else {
-                format!("{path:.160}: {want:.160}")
-            })
-        })
+        e.validator
+            .validate(args)
+            .map_err(|err| diagnostic::invalid_args(&e.spec.schema, err))
     }
 }
 
