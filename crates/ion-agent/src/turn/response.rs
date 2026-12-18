@@ -37,12 +37,14 @@ pub enum Refusal {
     Denied(String),
 }
 
+/// A response that passed preflight against the declarations captured at delivery.
+/// Only a sent request can produce one, and its decisions cannot be edited.
 pub struct Model {
-    pub response: Response,
-    pub rejected: Vec<RejectedCall>,
+    response: Response,
+    rejected: Vec<RejectedCall>,
 }
 
-pub fn model_event(
+pub(super) fn model_event(
     wall_ms: WallMs,
     turn: TurnId,
     attempt: AttemptId,
@@ -68,13 +70,19 @@ pub fn model_event(
 /// Frozen before transport. Catalog changes while waiting for a response
 /// cannot make an undeclared direct call executable.
 pub struct SentRequest {
+    turn: TurnId,
     direct: std::collections::BTreeSet<String>,
     window: Option<u64>,
 }
 
 impl SentRequest {
-    pub fn new(req: &Request, window: Option<u64>) -> Self {
+    pub fn turn(&self) -> TurnId {
+        self.turn
+    }
+
+    pub(super) fn new(turn: TurnId, req: &Request, window: Option<u64>) -> Self {
         Self {
+            turn,
             direct: req.tools.iter().map(|tool| tool.name.clone()).collect(),
             window,
         }
@@ -85,7 +93,6 @@ impl SentRequest {
     pub async fn prepare<F: Future<Output = Result<Value, Refusal>>>(
         self,
         mut resp: Response,
-        turn: TurnId,
         cancelled: bool,
         nested: impl Fn(&str) -> bool,
         mut authorize: impl FnMut(PreToolCall) -> F,
@@ -97,6 +104,11 @@ impl SentRequest {
             return Err(WireError::ContextOverflow(
                 "provider usage exceeded the context window".into(),
             ));
+        }
+        // A stop can race the provider's final chunk. Keep displayable text,
+        // never a callable part that skipped authorization.
+        if cancelled {
+            resp.parts.retain(|part| part.text().is_some());
         }
         let mut rejected = Vec::new();
         if TurnMachine::tool_batch(&resp, cancelled)
@@ -128,7 +140,7 @@ impl SentRequest {
                     continue;
                 }
                 let call =
-                    PreToolCall::new(turn, idx, id.clone(), None, name.clone(), args.clone());
+                    PreToolCall::new(self.turn, idx, id.clone(), None, name.clone(), args.clone());
                 match authorize(call).await {
                     Err(Refusal::Cancelled) => {
                         return Err(WireError::Transport("model work cancelled".into()));

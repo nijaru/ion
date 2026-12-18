@@ -20,15 +20,20 @@ use super::execution::authorize;
 pub(super) async fn attempt(
     p: &RuntimeProfile,
     req: Request,
+    sent: SentRequest,
     port: &Port,
-    turn: TurnId,
     cancel: &CancellationToken,
 ) -> Result<Model, WireError> {
-    let sent = SentRequest::new(&req, p.compaction.context_window);
-    let resp = request(p, p.provider.as_ref(), req, Some((port, turn)), cancel).await?;
+    let resp = request(
+        p,
+        p.provider.as_ref(),
+        req,
+        Some((port, sent.turn())),
+        cancel,
+    )
+    .await?;
     sent.prepare(
         resp,
-        turn,
         cancel.is_cancelled(),
         |name| p.tools.toolbox().is_some() && p.tools.spec(name).is_some(),
         |call| async move {

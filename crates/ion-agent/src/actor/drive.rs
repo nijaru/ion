@@ -6,7 +6,6 @@ use tokio_util::sync::CancellationToken;
 use super::{
     SessionActor,
     batch::Room,
-    control::Inbox,
     execution::{Call, ToolDone},
 };
 use crate::RuntimeError;
@@ -160,39 +159,11 @@ impl SessionActor {
         Ok(())
     }
 
-    // Commands and journal transitions schedule work, never recursively drive it.
-    // Each tool observation commits before the next group or model step starts.
-    pub(super) async fn drive(
-        &mut self,
-        rx: &mut mpsc::Receiver<super::Command>,
-        urgent: &mut mpsc::Receiver<super::Control>,
-    ) -> Result<(), RuntimeError> {
-        let mut inbox = Inbox::new(rx, urgent);
-        while let Some(next) = self.next_work(&mut inbox).await? {
-            match next {
-                Next::Request(turn, attempt, instructions) => {
-                    self.run_step(&mut inbox, turn, attempt, instructions)
-                        .await?;
-                }
-                Next::Dispatch => self.dispatch().await?,
-                Next::Tool(result) => {
-                    let (call, done) = (*result)?;
-                    self.complete_tool(call, done).await?;
-                }
-                Next::Compacted(out) => {
-                    self.finish_compaction(*out).await?;
-                }
-                Next::Restored(job, out) => self.finish_recovery(job, out).await?,
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) async fn complete_tool(
+    pub(super) async fn observe_tool(
         &mut self,
         call: Call,
         done: ToolDone,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<ion_session::Event, RuntimeError> {
         if let Some(err) = self.terminal.borrow().clone() {
             return Err(err);
         }
@@ -215,7 +186,7 @@ impl SessionActor {
         if self.work.idle() && !self.has_calls() {
             self.batch = None;
         }
-        self.advance(ev, None).await
+        Ok(ev)
     }
 
     pub(super) fn token(&self) -> Result<CancellationToken, RuntimeError> {

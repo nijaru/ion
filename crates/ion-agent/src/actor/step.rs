@@ -8,8 +8,8 @@ use super::{
 use crate::{
     Notice, RuntimeError,
     turn::{
-        self, Projection, Room,
-        driver::{self, Host, Settings, Summary, SummaryResult},
+        self, Projection, Room, SentRequest,
+        driver::{self, Attempt, Host, Ready, Review, Summary, SummaryResult},
     },
 };
 use ion_ai::{Request, WireError};
@@ -18,28 +18,19 @@ use ion_session::{AttemptId, CommitPlan, Entry, LiveTail, MachineError, TurnId};
 struct Native<'a, 'b> {
     actor: &'a mut SessionActor,
     inbox: &'a mut Inbox<'b>,
-    turn: TurnId,
-    attempt: AttemptId,
-    cancel: tokio_util::sync::CancellationToken,
 }
 
 impl SessionActor {
-    pub(super) async fn run_step(
+    pub(super) async fn drive(
         &mut self,
-        inbox: &mut Inbox<'_>,
-        turn: TurnId,
-        attempt: AttemptId,
-        instructions: Option<String>,
+        rx: &mut tokio::sync::mpsc::Receiver<super::Command>,
+        urgent: &mut tokio::sync::mpsc::Receiver<super::Control>,
     ) -> Result<(), RuntimeError> {
-        let cancel = self.token()?;
-        let mut host = Native {
+        driver::run(&mut Native {
             actor: self,
-            inbox,
-            turn,
-            attempt,
-            cancel,
-        };
-        driver::run(&mut host, instructions).await
+            inbox: &mut Inbox::new(rx, urgent),
+        })
+        .await
     }
 
     async fn absorb_steering(
@@ -69,19 +60,43 @@ impl SessionActor {
 
 impl Host for Native<'_, '_> {
     type Error = RuntimeError;
-    fn identity(&self) -> (TurnId, AttemptId) {
-        (self.turn, self.attempt)
-    }
-    fn settings(&self) -> Settings<'_> {
-        let p = &self.actor.profile;
-        Settings {
-            context: &p.context,
-            cache: p.cache_retention,
-            store: p.provider.store_responses(),
-            compact: p.compaction.enabled,
-            hooks: !p.hooks.is_empty(),
-            max_steps: p.max_steps,
+    async fn next(&mut self) -> Result<Option<Ready>, RuntimeError> {
+        while let Some(next) = self.actor.next_work(self.inbox).await? {
+            match next {
+                Next::Dispatch => return Ok(Some(Ready::Dispatch)),
+                Next::Tool(result) => {
+                    let (call, done) = (*result)?;
+                    let event = self.actor.observe_tool(call, done).await?;
+                    return Ok(Some(Ready::Observed(Box::new(event))));
+                }
+                Next::Compacted(out) => {
+                    self.actor.finish_compaction(*out).await?;
+                }
+                Next::Restored(job, out) => self.actor.finish_recovery(job, out).await?,
+                Next::Request(turn, id, instructions) => {
+                    self.actor.require_worker(turn)?;
+                    let p = &self.actor.profile;
+                    return Ok(Some(Ready::Request(
+                        Attempt {
+                            turn,
+                            id,
+                            context: p.context.clone(),
+                            window: p.compaction.context_window,
+                            cache: p.cache_retention,
+                            store: p.provider.store_responses(),
+                            compact: p.compaction.enabled,
+                            hooks: !p.hooks.is_empty(),
+                            max_steps: p.max_steps,
+                        },
+                        instructions,
+                    )));
+                }
+            }
         }
+        Ok(None)
+    }
+    async fn dispatch(&mut self) -> Result<Option<ion_session::Event>, RuntimeError> {
+        self.actor.dispatch().await
     }
     fn requests(&mut self) -> &mut turn::Requests {
         &mut self.actor.requests
@@ -90,11 +105,14 @@ impl Host for Native<'_, '_> {
         self.actor.profile.clock.now_wall()
     }
     fn cancelled(&self) -> bool {
-        self.cancel.is_cancelled()
-    }
-    async fn activate(&mut self) -> Result<(), RuntimeError> {
         self.actor
-            .activate_for_request(self.turn, self.attempt)
+            .cancel
+            .as_ref()
+            .is_none_or(|token| token.is_cancelled())
+    }
+    async fn activate(&mut self, attempt: &Attempt) -> Result<(), RuntimeError> {
+        self.actor
+            .activate_for_request(attempt.turn, attempt.id)
             .await
     }
     async fn project(&mut self) -> Result<Projection, RuntimeError> {
@@ -104,8 +122,8 @@ impl Host for Native<'_, '_> {
             .await?
             .ok_or_else(|| MachineError::InvalidEvent("missing model projection".into()).into())
     }
-    async fn prune(&mut self) -> Result<Option<Projection>, RuntimeError> {
-        self.actor.context().project(Some(self.attempt)).await
+    async fn prune(&mut self, id: AttemptId) -> Result<Option<Projection>, RuntimeError> {
+        self.actor.context().project(Some(id)).await
     }
     async fn summarize(&mut self, mode: Summary) -> Result<SummaryResult, RuntimeError> {
         let (mode, instructions) = match mode {
@@ -124,18 +142,25 @@ impl Host for Native<'_, '_> {
             SummaryResult::Unchanged
         })
     }
-    async fn steer(&mut self) -> Result<bool, RuntimeError> {
-        self.actor.absorb_steering(self.turn, self.attempt).await
+    async fn steer(&mut self, attempt: &Attempt) -> Result<bool, RuntimeError> {
+        self.actor.absorb_steering(attempt.turn, attempt.id).await
     }
-    async fn check(&mut self, req: Request) -> Result<Result<Request, WireError>, RuntimeError> {
+    async fn check(&mut self, req: Review) -> Result<Result<Review, WireError>, RuntimeError> {
         let p = self.actor.profile.clone();
-        let token = self.cancel.clone();
-        let job =
-            tokio::spawn(async move { model::check_request(&p, &req, &token).await.map(|()| req) });
+        let token = self.actor.token()?;
+        let job = tokio::spawn(async move {
+            model::check_request(&p, req.request(), &token)
+                .await
+                .map(|()| req)
+        });
         self.actor.join_step(self.inbox, job).await
     }
-    async fn commit_context(&mut self, change: ion_ai::ContextChange) -> Result<(), RuntimeError> {
-        let (turn, attempt) = (self.turn, self.attempt);
+    async fn commit_context(
+        &mut self,
+        attempt: &Attempt,
+        change: ion_ai::ContextChange,
+    ) -> Result<(), RuntimeError> {
+        let (turn, attempt) = (attempt.turn, attempt.id);
         self.actor
             .store
             .call(move |s| {
@@ -151,20 +176,23 @@ impl Host for Native<'_, '_> {
             })
             .await
     }
-    async fn send(&mut self, req: Request) -> Result<Result<turn::Model, WireError>, RuntimeError> {
+    async fn send(
+        &mut self,
+        req: Request,
+        sent: SentRequest,
+    ) -> Result<Result<turn::Model, WireError>, RuntimeError> {
         let p = self.actor.profile.clone();
         let port = self.actor.store.port();
-        let cancel = self.cancel.clone();
-        let turn = self.turn;
+        let cancel = self.actor.token()?;
         let worker =
-            tokio::spawn(async move { model::attempt(&p, req, &port, turn, &cancel).await });
+            tokio::spawn(async move { model::attempt(&p, req, sent, &port, &cancel).await });
         self.actor.join_step(self.inbox, worker).await
     }
-    async fn clear_live(&mut self) -> Result<(), RuntimeError> {
+    async fn clear_live(&mut self, turn: TurnId) -> Result<(), RuntimeError> {
         self.actor
             .store
             .port()
-            .live(self.turn, LiveTail::default())
+            .live(turn, LiveTail::default())
             .await?;
         Ok(())
     }
@@ -175,12 +203,7 @@ impl Host for Native<'_, '_> {
     ) -> Result<(), RuntimeError> {
         self.actor.advance(event, approved.map(Approved)).await
     }
-    fn projected(&self, ctx: &Projection) {
-        if let Some(n) = ctx
-            .tokens
-            .filter(|_| self.actor.profile.compaction.context_window.is_some())
-        {
-            self.actor.publish(Notice::ContextTokens(n));
-        }
+    fn context_tokens(&self, n: u64) {
+        self.actor.publish(Notice::ContextTokens(n));
     }
 }

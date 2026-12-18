@@ -16,10 +16,11 @@ pub use batch::{Admission, Batch, Call, Dispatch, Group, Observation, Room};
 pub use context::{ContextPolicy, Projection, attempt_context, native_summary};
 pub use envelope::{Envelope, Timeline};
 pub use hints::{Hint, Receipt as HintReceipt};
-pub use response::{Model, PreToolCall, Refusal, SentRequest, model_event};
+use response::model_event;
+pub use response::{Model, PreToolCall, Refusal, SentRequest};
 pub use retry::RetryPolicy;
 
-use ion_ai::{CacheRetention, ModelRef, ReplaySource, Request, StopReason, WireError, WireFormat};
+use ion_ai::{CacheRetention, ModelRef, ReplaySource, Request, StopReason, WireFormat};
 use ion_session::Entry;
 
 /// Combined media-type and base64 bytes, separate from text.
@@ -60,11 +61,11 @@ impl Requests {
         self.images_unsupported = None;
     }
 
-    pub fn invalidate(&mut self) {
+    fn invalidate(&mut self) {
         self.sent = None;
     }
 
-    pub fn prepare(
+    fn prepare(
         &mut self,
         req: &mut Request,
         source: ReplaySource,
@@ -85,50 +86,5 @@ impl Requests {
         let previous = self.anchor.take();
         self.sent = scope.map(|scope| ion_ai::ResponsePrefix::begin(req, scope, previous));
         sent_images
-    }
-}
-
-/// One attempt can rebuild before first delivery, then only retry its frozen input.
-#[derive(Default)]
-struct Attempt {
-    frozen: bool,
-    overflow_retried: bool,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum Retry {
-    WithoutImages,
-    Compact,
-}
-
-impl Attempt {
-    pub fn can_steer(&self) -> bool {
-        !self.frozen
-    }
-
-    pub fn sending(&mut self, pruned: bool) {
-        self.frozen = true;
-        self.overflow_retried |= pruned;
-    }
-
-    pub fn retry(
-        &mut self,
-        requests: &mut Requests,
-        model: &ModelRef,
-        error: &WireError,
-        sent_images: bool,
-        compaction: bool,
-    ) -> Option<Retry> {
-        match error {
-            WireError::UnsupportedImage(_) if sent_images => {
-                requests.images_unsupported = Some(model.clone());
-                Some(Retry::WithoutImages)
-            }
-            WireError::ContextOverflow(_) if compaction && !self.overflow_retried => {
-                self.overflow_retried = true;
-                Some(Retry::Compact)
-            }
-            _ => None,
-        }
     }
 }

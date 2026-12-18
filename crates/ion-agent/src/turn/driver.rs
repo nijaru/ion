@@ -1,5 +1,5 @@
-//! Drive a committed model attempt. Hosts own waits, not retry or delivery order.
-use super::{Attempt, Model, Projection, Requests, Retry, Room, model_event};
+//! Drive committed work until the host closes. Hosts own waits, not retry or delivery order.
+use super::{Model, Projection, Requests, Room, SentRequest, model_event};
 use ion_ai::{CacheRetention, ContextChange, Request, WireError};
 use ion_session::{AttemptId, ContextConfig, Event, TurnId, WallMs};
 
@@ -14,8 +14,12 @@ pub enum SummaryResult {
     Saved,
 }
 
-pub struct Settings<'a> {
-    pub context: &'a ContextConfig,
+/// Fixed for the lifetime of a committed attempt, including retries.
+pub struct Attempt {
+    pub turn: TurnId,
+    pub id: AttemptId,
+    pub context: ContextConfig,
+    pub window: Option<u64>,
     pub cache: CacheRetention,
     pub store: bool,
     pub compact: bool,
@@ -23,39 +27,88 @@ pub struct Settings<'a> {
     pub max_steps: u64,
 }
 
-/// Scoped to one committed attempt. Waits must service host controls and join
+/// Hooks may inspect a prepared request, not replace what was budgeted and
+/// recorded. Ownership lets a host move the review to a worker without copying.
+pub struct Review(Request);
+
+impl Review {
+    pub fn request(&self) -> &Request {
+        &self.0
+    }
+}
+
+/// One ready item after servicing controls and joining any required workers.
+pub enum Ready {
+    Request(Attempt, Option<String>),
+    Dispatch,
+    Observed(Box<Event>),
+}
+
+/// A conversation has a single driver. Waits must service host controls and join
 /// owned work before returning. Host errors abort the driver; wire errors are
 /// model outcomes. Local executors need not make their futures Send.
 #[allow(async_fn_in_trait)]
 pub trait Host {
     type Error;
-    fn identity(&self) -> (TurnId, AttemptId);
-    fn projected(&self, _ctx: &Projection) {}
-    fn settings(&self) -> Settings<'_>;
+    async fn next(&mut self) -> Result<Option<Ready>, Self::Error>;
+    /// Start a group, or return an immediate observation (e.g. a skipped call).
+    async fn dispatch(&mut self) -> Result<Option<Event>, Self::Error>;
+    fn context_tokens(&self, _tokens: u64) {}
     fn requests(&mut self) -> &mut Requests;
     fn cancelled(&self) -> bool;
     fn now(&self) -> WallMs;
-    async fn activate(&mut self) -> Result<(), Self::Error>;
+    async fn activate(&mut self, _attempt: &Attempt) -> Result<(), Self::Error> {
+        Ok(())
+    }
     async fn project(&mut self) -> Result<Projection, Self::Error>;
-    async fn prune(&mut self) -> Result<Option<Projection>, Self::Error>;
-    async fn summarize(&mut self, mode: Summary) -> Result<SummaryResult, Self::Error>;
-    async fn steer(&mut self) -> Result<bool, Self::Error>;
-    async fn check(&mut self, req: Request) -> Result<Result<Request, WireError>, Self::Error>;
-    async fn commit_context(&mut self, change: ContextChange) -> Result<(), Self::Error>;
-    async fn send(&mut self, req: Request) -> Result<Result<Model, WireError>, Self::Error>;
-    async fn clear_live(&mut self) -> Result<(), Self::Error>;
+    async fn prune(&mut self, _id: AttemptId) -> Result<Option<Projection>, Self::Error> {
+        Ok(None)
+    }
+    async fn summarize(&mut self, _mode: Summary) -> Result<SummaryResult, Self::Error> {
+        Ok(SummaryResult::Unavailable)
+    }
+    async fn steer(&mut self, _attempt: &Attempt) -> Result<bool, Self::Error> {
+        Ok(false)
+    }
+    async fn check(&mut self, req: Review) -> Result<Result<Review, WireError>, Self::Error>;
+    async fn commit_context(
+        &mut self,
+        attempt: &Attempt,
+        change: ContextChange,
+    ) -> Result<(), Self::Error>;
+    /// Deliver the request and use its matching snapshot to preflight the reply.
+    async fn send(
+        &mut self,
+        req: Request,
+        sent: SentRequest,
+    ) -> Result<Result<Model, WireError>, Self::Error>;
+    async fn clear_live(&mut self, turn: TurnId) -> Result<(), Self::Error>;
     async fn advance(&mut self, event: Event, approved: Option<Room>) -> Result<(), Self::Error>;
 }
 
-pub async fn run<H: Host>(host: &mut H, instructions: Option<String>) -> Result<(), H::Error> {
-    let (turn, attempt) = host.identity();
-    let (out, approved) = infer(host, attempt, instructions).await?;
-    let event = model_event(host.now(), turn, attempt, out);
-    host.advance(event, approved).await
+/// A completed observation is committed before polling for another group or
+/// model step. Only a successful preflight can carry a fresh tool allowance.
+pub async fn run<H: Host>(host: &mut H) -> Result<(), H::Error> {
+    while let Some(next) = host.next().await? {
+        let (event, approved) = match next {
+            Ready::Request(attempt, instructions) => {
+                let (out, room) = infer(host, &attempt, instructions).await?;
+                (model_event(host.now(), attempt.turn, attempt.id, out), room)
+            }
+            Ready::Dispatch => match host.dispatch().await? {
+                Some(event) => (event, None),
+                None => continue,
+            },
+            Ready::Observed(event) => (*event, None),
+        };
+        host.advance(event, approved).await?;
+    }
+    Ok(())
 }
 
 async fn prepare<H: Host>(
     host: &mut H,
+    attempt: &Attempt,
     instructions: Option<String>,
 ) -> Result<Option<Projection>, H::Error> {
     let original = if instructions.is_none() {
@@ -70,14 +123,14 @@ async fn prepare<H: Host>(
     match host.summarize(Summary::BeforeModel(instructions)).await? {
         SummaryResult::Unavailable => {
             if original.as_ref().is_some_and(|ctx| ctx.split)
-                && let Some(pruned) = host.prune().await?
+                && let Some(pruned) = host.prune(attempt.id).await?
             {
                 return Ok(Some(pruned));
             }
             Ok(original)
         }
         _ => {
-            host.steer().await?;
+            host.steer(attempt).await?;
             Ok(None)
         }
     }
@@ -85,7 +138,7 @@ async fn prepare<H: Host>(
 
 async fn infer<H: Host>(
     host: &mut H,
-    attempt: AttemptId,
+    attempt: &Attempt,
     instructions: Option<String>,
 ) -> Result<(Result<Model, WireError>, Option<Room>), H::Error> {
     let cancelled = || {
@@ -97,15 +150,16 @@ async fn infer<H: Host>(
     if host.cancelled() {
         return Ok(cancelled());
     }
-    if attempt.0 > host.settings().max_steps {
+    if attempt.id.0 > attempt.max_steps {
         return Ok((
             Err(WireError::InvalidRequest("turn step limit reached".into())),
             None,
         ));
     }
-    host.activate().await?;
-    let mut projection = prepare(host, instructions).await?;
-    let mut state = Attempt::default();
+    host.activate(attempt).await?;
+    let mut projection = prepare(host, attempt, instructions).await?;
+    let mut frozen = false;
+    let mut overflow_retried = false;
     loop {
         if host.cancelled() {
             return Ok(cancelled());
@@ -114,7 +168,9 @@ async fn infer<H: Host>(
             Some(ctx) => ctx,
             None => host.project().await?,
         };
-        host.projected(&ctx);
+        if let Some(n) = ctx.tokens.filter(|_| attempt.window.is_some()) {
+            host.context_tokens(n);
+        }
         let Projection {
             mut req,
             source,
@@ -124,23 +180,17 @@ async fn infer<H: Host>(
             pruned,
             ..
         } = ctx;
-        let Settings {
-            context,
-            cache,
-            store,
-            compact,
-            hooks,
-            ..
-        } = host.settings();
-        let room = Room::remaining(context, estimated_bytes);
-        let sent_images = host.requests().prepare(&mut req, source, cache, store);
-        if hooks {
-            req = match host.check(req).await? {
-                Ok(req) => req,
+        let room = Room::remaining(&attempt.context, estimated_bytes);
+        let sent_images = host
+            .requests()
+            .prepare(&mut req, source, attempt.cache, attempt.store);
+        if attempt.hooks {
+            req = match host.check(Review(req)).await? {
+                Ok(Review(req)) => req,
                 Err(err) => return Ok((Err(err), None)),
             };
             // Reentrant steering invalidates approval only before first delivery.
-            if state.can_steer() && host.steer().await? {
+            if !frozen && host.steer(attempt).await? {
                 host.requests().invalidate();
                 continue;
             }
@@ -149,49 +199,45 @@ async fn infer<H: Host>(
             return Ok(cancelled());
         }
         if let Some(change) = change {
-            host.commit_context(change).await?;
+            host.commit_context(attempt, change).await?;
         }
         if host.cancelled() {
             return Ok(cancelled());
         }
-        state.sending(pruned);
+        frozen = true;
+        overflow_retried |= pruned;
         let model = req.model.clone();
-        let out = host.send(req).await?;
-        if !host.cancelled() {
-            match &out {
-                Ok(_) => {
-                    if let Some(hint) = hint {
-                        hint.sent();
-                    }
-                    return Ok((out, Some(room)));
+        let sent = SentRequest::new(attempt.turn, &req, attempt.window);
+        let out = host.send(req, sent).await?;
+        if host.cancelled() {
+            return Ok((out, None));
+        }
+        match &out {
+            Ok(_) => {
+                if let Some(hint) = hint {
+                    hint.sent();
                 }
-                Err(error) => {
-                    if let Some(retry) =
-                        state.retry(host.requests(), &model, error, sent_images, compact)
-                    {
-                        host.clear_live().await?;
-                        match retry {
-                            Retry::WithoutImages => continue,
-                            Retry::Compact => {
-                                let saved = matches!(
-                                    host.summarize(Summary::Overflow(attempt)).await?,
-                                    SummaryResult::Saved
-                                );
-                                if !host.cancelled() {
-                                    if saved {
-                                        continue;
-                                    }
-                                    projection = host.prune().await?;
-                                    if projection.is_some() {
-                                        continue;
-                                    }
-                                }
-                            }
-                        }
+                return Ok((out, Some(room)));
+            }
+            Err(WireError::UnsupportedImage(_)) if sent_images => {
+                host.requests().images_unsupported = Some(model);
+                host.clear_live(attempt.turn).await?;
+            }
+            Err(WireError::ContextOverflow(_)) if attempt.compact && !overflow_retried => {
+                overflow_retried = true;
+                host.clear_live(attempt.turn).await?;
+                let summary = host.summarize(Summary::Overflow(attempt.id)).await?;
+                if host.cancelled() {
+                    return Ok((out, None));
+                }
+                if !matches!(summary, SummaryResult::Saved) {
+                    projection = host.prune(attempt.id).await?;
+                    if projection.is_none() {
+                        return Ok((out, None));
                     }
                 }
             }
+            Err(_) => return Ok((out, None)),
         }
-        return Ok((out, None));
     }
 }

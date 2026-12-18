@@ -95,7 +95,7 @@ impl SessionActor {
         self.batch.as_ref().is_some_and(|b| b.has_calls())
     }
 
-    pub(super) async fn dispatch(&mut self) -> Result<(), RuntimeError> {
+    pub(super) async fn dispatch(&mut self) -> Result<Option<Event>, RuntimeError> {
         let head = self.head().await?;
         let active = head.active.as_ref().ok_or(MachineError::NoActiveTurn)?;
         let cancel = self.token()?;
@@ -113,7 +113,7 @@ impl SessionActor {
         })? {
             Dispatch::Skip(call) => {
                 let done = call.not_started(crate::ToolError::Cancelled);
-                return self.complete_tool(call, done).await;
+                return self.observe_tool(call, done).await.map(Some);
             }
             Dispatch::Run(group) => group,
         };
@@ -188,7 +188,7 @@ impl SessionActor {
                 ))))
             }),
         };
-        Ok(())
+        Ok(None)
     }
 
     fn tool_context(

@@ -1,11 +1,13 @@
 use super::*;
-use driver::{Host, Settings, Summary, SummaryResult};
-use ion_ai::{ContentPart, Message, ModelContext, ModelId, ProviderId, Response, Role, ToolSpec};
-use ion_session::{
-    AppliedStep, Authority, Committed, ContextConfig, Effect, Event, Journal, MemJournal,
-    ReplayPolicy, Seq, SessionId, ToolFingerprint, ToolStatus, TurnMachine, WallMs,
+use driver::{Attempt, Host, Ready, Review};
+use ion_ai::{
+    ContentPart, Message, ModelContext, ModelId, ProviderId, Response, Role, ToolSpec, WireError,
 };
-use ion_session::{AttemptId, CommitPlan, TurnId};
+use ion_session::{
+    AppliedStep, Authority, Committed, ContextConfig, Effect, Event, Journal, JournalError,
+    MemJournal, ReplayPolicy, Seq, SessionId, ToolFingerprint, ToolStatus, TurnMachine, WallMs,
+};
+use ion_session::{CommitPlan, TurnId};
 use serde_json::json;
 use std::{
     cell::Cell,
@@ -15,191 +17,143 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
-fn apply(journal: &mut MemJournal, event: Event) -> AppliedStep {
+fn apply(journal: &mut MemJournal, event: Event) -> Result<AppliedStep, JournalError> {
     let step = TurnMachine::step(&journal.head().unwrap(), None, event).unwrap();
-    let Committed::Applied(applied) = step.commit_with(|p| journal.commit(p)).unwrap() else {
+    let Committed::Applied(applied) = step.commit_with(|p| journal.commit(p))? else {
         panic!("expected fresh commit");
     };
-    applied
-}
-
-fn local() -> Local {
-    let mut journal = MemJournal::new(SessionId("local".into()));
-    let model = ModelRef {
-        provider: ProviderId("offline".into()),
-        model: ModelId("script".into()),
-    };
-    let read = ToolSpec {
-        name: "read".into(),
-        description: "Read a file".into(),
-        schema: json!({"type":"object"}),
-    };
-    let authority = Authority::new(
-        model.clone(),
-        vec![ToolFingerprint {
-            name: read.name.clone(),
-            schema_hash: read.schema_hash().unwrap(),
-            replay: ReplayPolicy::Unsafe,
-        }],
-        [0; 32],
-    );
-    let input = Message {
-        role: Role::User,
-        parts: vec![ContentPart::Text("Inspect".into())],
-    };
-    let start = apply(
-        &mut journal,
-        Event::Submit {
-            key: None,
-            input: input.clone(),
-            authority,
-            wall_ms: WallMs(1),
-        },
-    );
-    let [Effect::CallModel { turn, attempt }] = start.effects[..] else {
-        panic!("expected inference")
-    };
-    let head = journal.head().unwrap();
-    let desired = ModelContext {
-        source: ReplaySource {
-            model,
-            scope: None,
-            api: None,
-        },
-        system: vec!["Inspect only".into()],
-        tools: vec![read],
-        disabled: vec![],
-        nested: vec![],
-        inline_tools: false,
-        validated_tools: false,
-        inline_settings: false,
-        effort: None,
-        max_output: 256,
-    };
-    let env = Timeline::default()
-        .project(&head, &start.records, desired)
-        .unwrap();
-    let policy = ContextPolicy {
-        context: &ContextConfig {
-            max_input_bytes: 8192,
-            reply_reserve_bytes: 512,
-            keep_recent_turns: 1,
-        },
-        enabled: false,
-        hints: false,
-        context_window: None,
-        input_tokens: None,
-    };
-    let (projection, prune) = env
-        .project(
-            &start.records,
-            head.active.as_ref().unwrap(),
-            &policy,
-            Seq(0),
-            None,
-            &Hint::default(),
-        )
-        .unwrap();
-    assert!(prune.is_none());
-    assert_eq!(projection.req.messages, [input]);
-    Local {
-        journal,
-        turn,
-        attempt,
-        projection: Some(projection),
-        requests: Requests::default(),
-        context: policy.context.clone(),
-        lose_ack: false,
-        result: None,
-    }
-}
-
-#[test]
-fn uncertain_context_commit_stops_before_delivery() {
-    let mut host = local();
-    host.lose_ack = true;
-    let mut cx = Context::from_waker(Waker::noop());
-    assert!(matches!(
-        pin!(driver::run(&mut host, None)).poll(&mut cx),
-        Poll::Ready(Err(()))
-    ));
-    let records = host.journal.reopen().all_records().unwrap();
-    assert!(matches!(
-        records.last().unwrap().entry,
-        Entry::ModelContext { .. }
-    ));
-    assert!(host.result.is_none());
-}
-
-#[test]
-fn local_preflight_binds_the_sent_tools_and_commits_only_authorized_calls() {
-    let mut host = local();
-    {
-        let mut future = pin!(driver::run(&mut host, None));
-        let mut cx = Context::from_waker(Waker::noop());
-        assert!(future.as_mut().poll(&mut cx).is_pending());
-        assert!(matches!(future.as_mut().poll(&mut cx), Poll::Ready(Ok(()))));
-    }
-    let (applied, room) = host.result.unwrap();
-    let mut journal = host.journal;
-    assert!(applied.records.iter().any(|r| matches!(&r.entry, Entry::ToolResult { tool, status: ToolStatus::Error, .. } if tool == "edit")));
-    let [Effect::RunTools { calls, .. }] = applied.effects.as_slice() else {
-        panic!("expected one batch")
-    };
-    let mut batch = Batch::new(calls.clone(), Admission::Approved, room);
-    let Dispatch::Run(group) = batch.next_group(false, |_| None).unwrap() else {
-        panic!("expected read")
-    };
-    assert!(!batch.has_calls());
-    let Ok([(call, args)]) = <[_; 1]>::try_from(group.calls) else {
-        panic!("expected one call")
-    };
-    assert_eq!(call.tool, "read");
-    assert_eq!(args, json!({"path":"a"}));
-    let event = batch.room.observe(
-        call,
-        Observation {
-            status: ToolStatus::Ok,
-            model_view: "contents".into(),
-            images: vec![],
-            compact: None,
-            artifact: None,
-        },
-        WallMs(3),
-    );
-    let next = apply(&mut journal, event);
-    assert!(matches!(
-        next.effects.as_slice(),
-        [Effect::CallModel { .. }]
-    ));
-    assert!(journal.reopen().all_records().unwrap().iter().any(|r| matches!(&r.entry, Entry::ToolResult {tool, model_view, ..} if tool == "read" && model_view == "contents")));
+    Ok(applied)
 }
 
 struct Local {
     journal: MemJournal,
-    turn: TurnId,
-    attempt: AttemptId,
-    projection: Option<Projection>,
+    desired: ModelContext,
     requests: Requests,
-    context: ContextConfig,
-    lose_ack: bool,
-    result: Option<(AppliedStep, Room)>,
+    ready: Option<Ready>,
+    batch: Option<Batch>,
+    lose_edit_ack: bool,
+    authority: Authority,
+    file: String,
+    executed: Vec<String>,
+    trace: Vec<(Request, Response)>,
+    pending: Rc<Cell<bool>>,
+}
+
+fn context() -> ContextConfig {
+    ContextConfig {
+        max_input_bytes: 8192,
+        reply_reserve_bytes: 512,
+        keep_recent_turns: 1,
+    }
+}
+
+fn local(writable: bool) -> Local {
+    let model = ModelRef {
+        provider: ProviderId("offline".into()),
+        model: ModelId("script".into()),
+    };
+    let tools: Vec<_> = ["check", "edit", "read"]
+        .into_iter()
+        .filter(|name| writable || *name != "edit")
+        .map(|name| ToolSpec {
+            name: name.into(),
+            description: name.into(),
+            schema: json!({"type":"object"}),
+        })
+        .collect();
+    let authority = Authority::new(
+        model.clone(),
+        tools
+            .iter()
+            .map(|t| ToolFingerprint {
+                name: t.name.clone(),
+                schema_hash: t.schema_hash().unwrap(),
+                replay: ReplayPolicy::Unsafe,
+            })
+            .collect(),
+        [0; 32],
+    );
+    let mut host = Local {
+        journal: MemJournal::new(SessionId("local".into())),
+        desired: ModelContext {
+            source: ReplaySource {
+                model,
+                scope: None,
+                api: None,
+            },
+            system: vec!["Fix the file".into()],
+            tools,
+            disabled: vec![],
+            nested: vec![],
+            inline_tools: false,
+            validated_tools: false,
+            inline_settings: false,
+            effort: None,
+            max_output: 256,
+        },
+        requests: Requests::default(),
+        ready: None,
+        batch: None,
+        lose_edit_ack: false,
+        authority: authority.clone(),
+        file: "broken".into(),
+        executed: vec![],
+        trace: vec![],
+        pending: Rc::new(Cell::new(true)),
+    };
+    host.commit(
+        Event::Submit {
+            key: None,
+            input: Message {
+                role: Role::User,
+                parts: vec![ContentPart::Text("fix".into())],
+            },
+            authority,
+            wall_ms: WallMs(1),
+        },
+        None,
+    )
+    .unwrap();
+    host
+}
+
+impl Local {
+    fn commit(&mut self, event: Event, room: Option<Room>) -> Result<(), JournalError> {
+        let applied = apply(&mut self.journal, event)?;
+        for rec in applied.records {
+            self.requests.committed(&rec.entry);
+        }
+        let mut effects = applied.effects.into_iter();
+        self.ready = effects.next().map(|effect| match effect {
+            Effect::CallModel { turn, attempt } => Ready::Request(
+                Attempt {
+                    turn,
+                    id: attempt,
+                    context: context(),
+                    window: None,
+                    cache: CacheRetention::default(),
+                    store: false,
+                    compact: false,
+                    hooks: false,
+                    max_steps: 4,
+                },
+                None,
+            ),
+            Effect::RunTools { calls, .. } => {
+                self.batch = Some(Batch::new(calls, Admission::Approved, room.unwrap()));
+                Ready::Dispatch
+            }
+            _ => panic!("unexpected effect"),
+        });
+        assert!(effects.next().is_none());
+        Ok(())
+    }
 }
 
 impl Host for Local {
-    type Error = ();
-    fn identity(&self) -> (TurnId, AttemptId) {
-        (self.turn, self.attempt)
-    }
-    fn settings(&self) -> Settings<'_> {
-        Settings {
-            context: &self.context,
-            cache: CacheRetention::default(),
-            store: false,
-            compact: false,
-            hooks: false,
-            max_steps: 2,
-        }
+    type Error = JournalError;
+    async fn next(&mut self) -> Result<Option<Ready>, JournalError> {
+        Ok(self.ready.take())
     }
     fn requests(&mut self) -> &mut Requests {
         &mut self.requests
@@ -210,80 +164,116 @@ impl Host for Local {
     fn now(&self) -> WallMs {
         WallMs(2)
     }
-    async fn activate(&mut self) -> Result<(), ()> {
-        Ok(())
-    }
-    async fn project(&mut self) -> Result<Projection, ()> {
-        Ok(self.projection.take().unwrap())
-    }
-    async fn prune(&mut self) -> Result<Option<Projection>, ()> {
-        unreachable!()
-    }
-    async fn summarize(&mut self, _: Summary) -> Result<SummaryResult, ()> {
-        unreachable!()
-    }
-    async fn steer(&mut self) -> Result<bool, ()> {
-        unreachable!()
-    }
-    async fn check(&mut self, _: Request) -> Result<Result<Request, WireError>, ()> {
-        unreachable!()
-    }
-    async fn clear_live(&mut self) -> Result<(), ()> {
-        unreachable!()
-    }
-    async fn commit_context(&mut self, change: ion_ai::ContextChange) -> Result<(), ()> {
-        self.journal
-            .commit(CommitPlan {
-                expected_rev: self.journal.head().unwrap().rev,
-                entries: vec![Entry::ModelContext {
-                    turn: self.turn,
-                    attempt: self.attempt,
-                    change: Some(Box::new(change)),
-                }],
-            })
-            .unwrap();
-        if self.lose_ack {
-            return Err(());
-        }
-        Ok(())
-    }
-    async fn send(&mut self, req: Request) -> Result<Result<Model, WireError>, ()> {
-        assert!(!self.lose_ack, "delivery after uncertain commit");
-        let turn = self.turn;
-        let sent = SentRequest::new(&req, None);
+    async fn project(&mut self) -> Result<Projection, JournalError> {
         let head = self.journal.head().unwrap();
-        assert!(
-            self.journal
-                .all_records()
-                .unwrap()
-                .iter()
-                .any(|r| matches!(r.entry, Entry::ModelContext { .. }))
-        );
-        let call = |name: &str| ContentPart::ToolCall {
+        let records = self.journal.all_records().unwrap();
+        let env = Timeline::default()
+            .project(&head, &records, self.desired.clone())
+            .unwrap();
+        let policy = ContextPolicy {
+            context: &context(),
+            enabled: false,
+            hints: false,
+            context_window: None,
+            input_tokens: None,
+        };
+        let (projection, prune) = env
+            .project(
+                &records,
+                head.active.as_ref().unwrap(),
+                &policy,
+                Seq(0),
+                None,
+                &Hint::default(),
+            )
+            .unwrap();
+        assert!(prune.is_none());
+        Ok(projection)
+    }
+    async fn check(&mut self, _: Review) -> Result<Result<Review, WireError>, JournalError> {
+        unreachable!()
+    }
+    async fn clear_live(&mut self, _: TurnId) -> Result<(), JournalError> {
+        unreachable!()
+    }
+    async fn commit_context(
+        &mut self,
+        attempt: &Attempt,
+        change: ion_ai::ContextChange,
+    ) -> Result<(), JournalError> {
+        self.journal.commit(CommitPlan {
+            expected_rev: self.journal.head().unwrap().rev,
+            entries: vec![Entry::ModelContext {
+                turn: attempt.turn,
+                attempt: attempt.id,
+                change: Some(Box::new(change)),
+            }],
+        })?;
+        Ok(())
+    }
+    async fn send(
+        &mut self,
+        req: Request,
+        sent: SentRequest,
+    ) -> Result<Result<Model, WireError>, JournalError> {
+        let head = self.journal.head().unwrap();
+        assert!(head.model_context.is_some());
+        assert_eq!(req.tools, self.desired.tools);
+        let results: Vec<_> = req
+            .messages
+            .iter()
+            .flat_map(|m| &m.parts)
+            .filter_map(|part| match part {
+                ContentPart::ToolResult {
+                    name,
+                    text,
+                    is_error,
+                    ..
+                } => Some((name.as_str(), text.as_str(), *is_error)),
+                _ => None,
+            })
+            .collect();
+        let call = |name: &str, args| ContentPart::ToolCall {
             id: name.into(),
             name: name.into(),
-            args: json!({"path":"./a"}),
+            args,
             replay: None,
         };
-        let response = Response {
-            parts: vec![call("edit"), call("read")],
-            stop: StopReason::ToolUse,
+        let (part, stop) = match results.as_slice() {
+            [] => (call("read", json!({"path":"./a"})), StopReason::ToolUse),
+            [("read", "broken", false)] => (
+                call("edit", json!({"path":"a","old":"broken","new":"fixed"})),
+                StopReason::ToolUse,
+            ),
+            [_, ("edit", "edited", false)] => {
+                (call("check", json!({"path":"a"})), StopReason::ToolUse)
+            }
+            [_, _, ("check", "passed", false)] => {
+                (ContentPart::Text("verified".into()), StopReason::EndTurn)
+            }
+            [_, ("edit", _, true)] => {
+                (ContentPart::Text("cannot edit".into()), StopReason::EndTurn)
+            }
+            other => panic!("unexpected history {other:?}"),
+        };
+        let resp = Response {
+            parts: vec![part],
+            stop,
             usage: None,
             response_id: Some("raw".into()),
         };
-        let approvals = Rc::new(Cell::new(0));
+        let pending = &self.pending;
+        self.trace.push((req, resp.clone()));
         let model = sent
             .prepare(
-                response,
-                turn,
+                resp,
                 false,
                 |_| false,
-                |call| {
-                    let approvals = approvals.clone();
+                |mut call| {
+                    let pending = pending.clone();
                     async move {
-                        assert_eq!(call.tool, "read");
                         poll_fn(|cx| {
-                            if approvals.replace(1) == 0 {
+                            if pending.replace(false) {
                                 cx.waker().wake_by_ref();
                                 Poll::Pending
                             } else {
@@ -291,17 +281,256 @@ impl Host for Local {
                             }
                         })
                         .await;
-                        Ok(json!({"path":"a"}))
+                        if call.args["path"] == "./a" {
+                            call.args["path"] = json!("a");
+                        }
+                        Ok(call.args)
                     }
                 },
             )
             .await;
         assert_eq!(self.journal.head().unwrap(), head);
-        assert!(model.as_ref().unwrap().response.response_id.is_none());
         Ok(model)
     }
-    async fn advance(&mut self, event: Event, approved: Option<Room>) -> Result<(), ()> {
-        self.result = Some((apply(&mut self.journal, event), approved.unwrap()));
-        Ok(())
+    async fn advance(&mut self, event: Event, room: Option<Room>) -> Result<(), JournalError> {
+        if self.lose_edit_ack
+            && matches!(&event, Event::ModelDone {resp,..} if resp.parts.iter().any(|p|matches!(p,ContentPart::ToolCall{name,..} if name=="edit")))
+        {
+            self.journal.fail_next_uncertain();
+        }
+        self.commit(event, room)
+    }
+    async fn dispatch(&mut self) -> Result<Option<Event>, JournalError> {
+        let mut batch = self.batch.take().unwrap();
+        let Dispatch::Run(group) = batch.next_group(false, |_| None).unwrap() else {
+            panic!()
+        };
+        assert!(!batch.has_calls());
+        let [(call, args)] = <[_; 1]>::try_from(group.calls).ok().unwrap();
+        assert_eq!(args["path"], "a");
+        self.executed.push(call.tool.clone());
+        let model_view = match call.tool.as_str() {
+            "read" => self.file.clone(),
+            "edit" => {
+                assert_eq!(self.file, args["old"]);
+                self.file = args["new"].as_str().unwrap().into();
+                "edited".into()
+            }
+            "check" => {
+                assert_eq!(self.file, "fixed");
+                "passed".into()
+            }
+            _ => panic!(),
+        };
+        let event = batch.room.observe(
+            call,
+            Observation {
+                status: ToolStatus::Ok,
+                model_view,
+                images: vec![],
+                compact: None,
+                artifact: None,
+            },
+            self.now(),
+        );
+        self.ready = Some(Ready::Observed(Box::new(event)));
+        Ok(None)
+    }
+}
+
+#[test]
+fn uncertain_context_commit_stops_before_delivery() {
+    let mut host = local(true);
+    host.journal.fail_next_uncertain();
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(matches!(
+        pin!(driver::run(&mut host)).poll(&mut cx),
+        Poll::Ready(Err(JournalError::CommitUncertain(_)))
+    ));
+    let records = host.journal.reopen().all_records().unwrap();
+    assert!(matches!(
+        records.last().unwrap().entry,
+        Entry::ModelContext { .. }
+    ));
+    assert!(host.trace.is_empty());
+    assert!(host.executed.is_empty());
+}
+
+#[test]
+fn lost_edit_intent_ack_never_dispatches_or_replays() {
+    let mut host = local(true);
+    host.lose_edit_ack = true;
+    {
+        let mut future = pin!(driver::run(&mut host));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(future.as_mut().poll(&mut cx).is_pending());
+        assert!(matches!(
+            future.as_mut().poll(&mut cx),
+            Poll::Ready(Err(JournalError::CommitUncertain(_)))
+        ));
+    }
+    assert_eq!(host.executed, ["read"]);
+    assert_eq!(host.file, "broken");
+    let mut journal = host.journal.reopen();
+    let resumed = apply(
+        &mut journal,
+        Event::Resume {
+            proof: ion_session::RecoveryProof::CustodyLost {
+                session_id: SessionId("local".into()),
+                turn: TurnId(1),
+                generation: 1,
+            },
+            authority: host.authority,
+            wall_ms: WallMs(3),
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        resumed.effects.as_slice(),
+        [Effect::CallModel { .. }]
+    ));
+    assert!(resumed.records.iter().any(
+        |r| matches!(&r.entry,Entry::ToolResult{tool,status:ToolStatus::Unknown,..} if tool=="edit")
+    ));
+}
+
+fn run_local(writable: bool) -> Local {
+    let mut host = local(writable);
+    {
+        let mut future = pin!(driver::run(&mut host));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(future.as_mut().poll(&mut cx).is_pending());
+        assert!(matches!(future.as_mut().poll(&mut cx), Poll::Ready(Ok(()))));
+    }
+    host
+}
+
+#[test]
+fn local_driver_checks_the_changed_file_and_respects_missing_authority() {
+    for writable in [true, false] {
+        let host = run_local(writable);
+        let records = host.journal.reopen().all_records().unwrap();
+        assert!(matches!(
+            records.last().unwrap().entry,
+            Entry::TurnEnded {
+                outcome: ion_session::TurnOutcome::Completed,
+                ..
+            }
+        ));
+        let first = records
+            .iter()
+            .find(|r| matches!(r.entry, Entry::AssistantCommitted { .. }))
+            .unwrap();
+        assert!(matches!(
+            first.entry,
+            Entry::AssistantCommitted {
+                response_id: None,
+                ..
+            }
+        ));
+        if writable {
+            assert_eq!(host.executed, ["read", "edit", "check"]);
+            assert_eq!(host.file, "fixed");
+            assert!(records.iter().any(|r|matches!(&r.entry,Entry::ToolResult {tool,model_view,..} if tool=="check" && model_view=="passed")));
+        } else {
+            assert_eq!(host.executed, ["read"]);
+            assert_eq!(host.file, "broken");
+            assert!(records.iter().any(|r|matches!(&r.entry,Entry::ToolResult {tool,status:ToolStatus::Error,..} if tool=="edit")));
+        }
+    }
+}
+
+#[cfg(feature = "native")]
+#[tokio::test]
+async fn native_session_matches_local_requests_and_tool_evidence() {
+    use std::sync::Arc;
+    struct FileTool(ToolSpec, std::path::PathBuf);
+    impl crate::Tool for FileTool {
+        fn spec(&self) -> ToolSpec {
+            self.0.clone()
+        }
+        fn prepare_args(&self, args: &mut serde_json::Value) {
+            if args["path"] == "./a" {
+                args["path"] = json!("a");
+            }
+        }
+        fn execute(&self, args: serde_json::Value, _: crate::ToolContext) -> crate::ToolFuture<'_> {
+            Box::pin(async move {
+                assert_eq!(args["path"], "a");
+                let content = std::fs::read_to_string(&self.1).unwrap();
+                let model_view = match self.0.name.as_str() {
+                    "read" => content,
+                    "edit" => {
+                        assert_eq!(content, args["old"]);
+                        std::fs::write(&self.1, args["new"].as_str().unwrap()).unwrap();
+                        "edited".into()
+                    }
+                    "check" => {
+                        assert_eq!(content, "fixed");
+                        "passed".into()
+                    }
+                    _ => panic!(),
+                };
+                Ok(crate::ToolOutput {
+                    model_view,
+                    ..Default::default()
+                })
+            })
+        }
+    }
+    for writable in [true, false] {
+        let local = run_local(writable);
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a");
+        std::fs::write(&file, "broken").unwrap();
+        let script = Arc::new(crate::ScriptedProvider::new(
+            local.trace.iter().map(|(_, resp)| resp.clone()),
+        ));
+        let tools = local
+            .desired
+            .tools
+            .iter()
+            .map(|spec| Arc::new(FileTool(spec.clone(), file.clone())) as Arc<dyn crate::Tool>)
+            .collect();
+        let session = crate::Runtime::builder(script.clone(), local.desired.source.model.clone())
+            .system(local.desired.system)
+            .max_output(256)
+            .context(context())
+            .tools(tools)
+            .build()
+            .unwrap()
+            .open_memory()
+            .await
+            .unwrap();
+        let end = session.prompt("fix").await.unwrap();
+        assert_eq!(end.outcome, ion_session::TurnOutcome::Completed);
+        let records = session.page(Seq(0), 128).await.unwrap();
+        session.close().await.unwrap();
+        assert_eq!(std::fs::read_to_string(file).unwrap(), local.file);
+        let native = script.requests();
+        assert_eq!(native.len(), local.trace.len());
+        for (req, (expected, _)) in native.iter().zip(local.trace) {
+            assert_eq!(req.messages, expected.messages);
+            assert_eq!(req.tools, expected.tools);
+            assert_eq!(req.system, expected.system);
+        }
+        let evidence = |records: Vec<ion_session::Record>| {
+            records
+                .into_iter()
+                .filter_map(|r| match r.entry {
+                    Entry::ToolResult {
+                        tool,
+                        status,
+                        model_view,
+                        ..
+                    } => Some((tool, status, model_view)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            evidence(records),
+            evidence(local.journal.reopen().all_records().unwrap())
+        );
     }
 }
