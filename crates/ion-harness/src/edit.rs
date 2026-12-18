@@ -160,12 +160,24 @@ fn normalize(val: &mut Value) {
 fn edit(targets: &[Target], files: Vec<Args>, ctx: ToolContext) -> Result<ToolOutput, ToolError> {
     let n: usize = files.iter().map(|a| a.edits.len()).sum();
 
-    let mut diff = Diff::default();
+    let budget = ctx.byte_budget.min(PREVIEW_CAP);
+    let mut feedback = match (n, files.len()) {
+        (1, _) => "Replaced 1 block.".to_owned(),
+        (_, 1) => format!("Replaced {n} blocks."),
+        (_, count) => format!("Replaced {n} blocks across {count} files."),
+    };
+    feedback.truncate(budget);
+    let mut diff = Diff {
+        feedback,
+        ..Diff::default()
+    };
     let mut staged = Vec::new();
     let labels: Vec<_> = files.iter().map(|a| format!("{:?}", a.path)).collect();
     for (i, (target, file)) in targets.iter().zip(files).enumerate() {
         let prepare = || {
-            let (bytes, digest) = replacement(target, file, &ctx, &mut diff)?;
+            // Reserve each remaining file a share; a small edit leaves more for later files.
+            let room = (budget - diff.feedback.len()) / (targets.len() - i);
+            let (bytes, digest) = replacement(target, file, &ctx, &mut diff, room)?;
             Ok((target.stage(bytes.as_bytes(), &ctx.cancel)?, digest))
         };
         staged.push(prepare().map_err(|err| {
@@ -186,19 +198,10 @@ fn edit(targets: &[Target], files: Vec<Args>, ctx: ToolContext) -> Result<ToolOu
         }
     }
     publish(staged, &labels, &ctx.cancel)?;
-    let summary = if targets.len() == 1 {
-        format!("Replaced {n} block(s).")
-    } else {
-        format!(
-            "Replaced {n} block(s) across {} files: {}",
-            targets.len(),
-            labels.join(", ")
-        )
-    };
     Ok(ToolOutput {
         raw: Some(diff.bytes),
         raw_truncated: diff.truncated,
-        ..text(summary)
+        ..text(diff.feedback)
     })
 }
 
@@ -244,6 +247,7 @@ fn replacement(
     a: Args,
     ctx: &ToolContext,
     diff: &mut Diff,
+    room: usize,
 ) -> Result<(String, String), ToolError> {
     if a.edits.is_empty() {
         return Err(ToolError::InvalidArgs(
@@ -267,6 +271,7 @@ fn replacement(
         return Err(ToolError::Failed("edit produced no changes".into()));
     }
     if diff.truncated {
+        diff.preview(&a.path, None, room);
         return Ok((out, digest));
     }
     // Unified diff body lines always carry a prefix. A bare blank line
@@ -275,9 +280,11 @@ fn replacement(
         diff.bytes.push(b'\n');
     }
     let label = a.path;
-    let rendered = TextDiff::configure()
+    let changes = TextDiff::configure()
         .timeout(Duration::from_millis(250))
-        .diff_lines(src, &out)
+        .diff_lines(src, &out);
+    diff.preview(&label, Some(changes.unified_diff().context_radius(0)), room);
+    let rendered = changes
         .unified_diff()
         .header(&label, &label)
         .to_writer(&mut *diff);
@@ -295,6 +302,7 @@ fn replacement(
 }
 
 const DIFF_CAP: usize = 256 * 1024;
+const PREVIEW_CAP: usize = 3072;
 
 #[cfg(test)]
 #[test]
@@ -328,8 +336,38 @@ fn concurrent_change_after_staging_preserves_the_external_edit_and_reports_the_p
 
 #[derive(Default)]
 struct Diff {
+    feedback: String,
     bytes: Vec<u8>,
     truncated: bool,
+}
+
+impl Diff {
+    // The artifact keeps context for the operator. The model gets only changed
+    // lines and locations, from the same comparison, never a post-write reread.
+    fn preview(&mut self, path: &str, changes: Option<&dyn std::fmt::Display>, room: usize) {
+        const CUT: &str = "\n[diff cut; read file]";
+        if room < CUT.len() {
+            return;
+        }
+        let mut buf = [0; PREVIEW_CAP];
+        let mut dst = &mut buf[..room];
+        let complete = write!(dst, "\n{path:?}\n").is_ok()
+            && changes.is_some_and(|d| write!(dst, "{d}").is_ok());
+        let used = room - dst.len();
+        let end = if complete {
+            used
+        } else {
+            used.min(room - CUT.len())
+        };
+        // Formatting emits UTF-8, but the byte limit can split the final scalar.
+        if let Some(chunk) = buf[..end].utf8_chunks().next() {
+            self.feedback
+                .push_str(chunk.valid().trim_end_matches(['\n', '\r']));
+        }
+        if !complete {
+            self.feedback.push_str(CUT);
+        }
+    }
 }
 
 impl Write for Diff {

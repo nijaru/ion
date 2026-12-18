@@ -282,6 +282,17 @@ async fn edit_shorthand_is_validated_and_replayed_as_canonical_edits() {
     .into_iter()
     .enumerate()
     {
+        let result = &req["messages"][3 + i];
+        assert_eq!(result["tool_call_id"], format!("edit_{i}"));
+        let feedback = result["content"].as_str().unwrap();
+        for expected in [
+            "answer.txt",
+            "@@ -1 +1 @@",
+            &format!("-{old}"),
+            &format!("+{new}"),
+        ] {
+            assert!(feedback.contains(expected), "{feedback}");
+        }
         let args: Value =
             serde_json::from_str(calls[i]["function"]["arguments"].as_str().unwrap()).unwrap();
         assert_eq!(
@@ -289,6 +300,34 @@ async fn edit_shorthand_is_validated_and_replayed_as_canonical_edits() {
             json!({"path":"answer.txt","edits":[{"old_text":old,"new_text":new}]})
         );
     }
+    for i in [7, 8] {
+        assert!(
+            !req["messages"][i]["content"]
+                .as_str()
+                .unwrap()
+                .contains("@@")
+        );
+    }
+    let events = [
+        json!({"choices":[{"index":0,"delta":{"content":"ok"}}]}),
+        json!({"choices":[{"index":0,"finish_reason":"stop"}]}),
+    ];
+    let (out, reopened) = timeout(WAIT, async {
+        tokio::join!(cli.run(&["-c", "-p", "check"]), request(&sock, &events))
+    })
+    .await
+    .unwrap();
+    success(out);
+    for i in 3..7 {
+        assert_eq!(
+            reopened["messages"][i]["content"],
+            req["messages"][i]["content"]
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(cli.path().join("answer.txt")).unwrap(),
+        "five"
+    );
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]

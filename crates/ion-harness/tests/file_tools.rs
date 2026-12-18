@@ -410,6 +410,30 @@ async fn coordinated_edits_stage_every_file_before_publishing_any() {
 }
 
 #[tokio::test]
+async fn a_large_first_edit_cannot_crowd_out_the_next_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    for name in ["first", "second"] {
+        fs::write(cwd.join(name), "old\n").unwrap();
+    }
+    let out = EditTool::default()
+        .execute(
+            json!({
+                "path":"first", "edits":[{"old_text":"old","new_text":"界".repeat(4000)}],
+                "additional_files":[{"path":"second","edits":[{"old_text":"old","new_text":"new"}]}]
+            }),
+            ctx(cwd),
+        )
+        .await
+        .unwrap();
+    assert!(!out.raw_truncated);
+    assert!(out.model_view.len() <= 3072);
+    let (first, second) = out.model_view.split_once("[diff cut; read file]").unwrap();
+    assert!(first.contains("first") && first.contains("+界"));
+    assert!(second.contains("second") && second.contains("-old\n+new"));
+}
+
+#[tokio::test]
 async fn edit_rejects_duplicates_across_line_endings_before_writing() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path();

@@ -326,7 +326,16 @@ async fn edit_preserves_bom_crlf_and_untouched_bytes() {
         b"\xef\xbb\xbfgamma\r\ndelta\r\n untouched \ndone"
     );
     let diff = String::from_utf8(out.raw.unwrap()).unwrap();
-    assert!(diff.contains("+delta"), "{diff}");
+    assert!(
+        diff.contains("+delta") && diff.contains("untouched"),
+        "{diff}"
+    );
+    assert!(
+        out.model_view.contains("+delta") && out.model_view.contains("+done"),
+        "{}",
+        out.model_view
+    );
+    assert!(!out.model_view.contains("untouched"), "{}", out.model_view);
 
     std::fs::write(&path, b"first\r\nsecond\r\n").unwrap();
     edit.execute(
@@ -498,6 +507,9 @@ async fn large_edit_diff_has_a_bounded_utf8_artifact() {
         ctx(cwd, 1024),
     ).await.unwrap();
     assert!(out.raw_truncated);
+    assert!(out.model_view.len() <= 1024);
+    assert!(out.model_view.contains("-original\n+🦀"));
+    assert!(out.model_view.ends_with("[diff cut; read file]"));
     let raw = String::from_utf8(out.raw.unwrap()).unwrap();
     assert!(raw.len() <= 256 * 1024);
     assert!(raw.ends_with("[diff truncated at 256 KiB]\n"));
