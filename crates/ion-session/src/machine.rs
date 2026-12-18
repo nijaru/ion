@@ -267,6 +267,15 @@ pub enum MachineError {
 pub struct TurnMachine;
 
 impl TurnMachine {
+    /// Validate a submission retry without proposing a new turn on a miss.
+    pub fn submission_receipt(
+        receipt: Option<&KeyReceipt>,
+        key: Option<&RequestKey>,
+        input: &Message,
+    ) -> Result<Option<KeyReceipt>, MachineError> {
+        duplicate(receipt, key, AdmissionKind::Start, input)
+    }
+
     pub fn step(
         head: &JournalHead,
         receipt: Option<&KeyReceipt>,
@@ -279,9 +288,8 @@ impl TurnMachine {
                 authority,
                 wall_ms,
             } => {
-                if let Some(step) = duplicate(receipt, key.as_ref(), AdmissionKind::Start, &input)?
-                {
-                    return Ok(step);
+                if let Some(rec) = Self::submission_receipt(receipt, key.as_ref(), &input)? {
+                    return Ok(Step::Existing(rec));
                 }
                 Self::start(head, key, input, authority, wall_ms)
             }
@@ -298,8 +306,8 @@ impl TurnMachine {
             } => {
                 let existing =
                     duplicate(receipt, key.as_ref(), AdmissionKind::Steer(turn), &input)?;
-                if let Some(step) = existing {
-                    return Ok(step);
+                if let Some(rec) = existing {
+                    return Ok(Step::Existing(rec));
                 }
                 require_turn(head, turn)?;
                 if input.role != Role::User {
@@ -455,14 +463,14 @@ fn duplicate(
     key: Option<&RequestKey>,
     kind: AdmissionKind,
     input: &Message,
-) -> Result<Option<Step>, MachineError> {
+) -> Result<Option<KeyReceipt>, MachineError> {
     let Some(rec) = receipt.filter(|rec| key == Some(&rec.key)) else {
         return Ok(None);
     };
     if rec.input_hash != input_hash(kind, input) {
         return Err(MachineError::KeyConflict(rec.key.clone()));
     }
-    Ok(Some(Step::Existing(rec.clone())))
+    Ok(Some(rec.clone()))
 }
 
 fn require_turn(head: &JournalHead, turn: TurnId) -> Result<(), MachineError> {

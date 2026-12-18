@@ -139,9 +139,7 @@ impl SessionActor {
         let result = end
             .as_ref()
             .ok_or_else(|| MachineError::InvalidEvent("idle task without settlement".into()))?;
-        if !release.allow_follow_ups {
-            self.follow_ups.discard();
-        }
+        self.follow_ups.release(release.allow_follow_ups);
         task.finish(if errors.is_empty() {
             result.clone()
         } else {

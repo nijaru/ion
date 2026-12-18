@@ -47,6 +47,11 @@ impl<T> AdmissionReply<T> {
 }
 
 pub(crate) enum Command {
+    LookupSubmission {
+        key: RequestKey,
+        input: Message,
+        tx: Reply<Option<Admission>>,
+    },
     Input {
         target: Option<TurnId>,
         guard: Option<CancellationToken>,

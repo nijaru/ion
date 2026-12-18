@@ -216,6 +216,23 @@ impl SessionActor {
         Ok(self.report)
     }
 
+    async fn admission_state(
+        &self,
+        key: Option<ion_session::RequestKey>,
+    ) -> Result<(ion_session::JournalHead, Option<KeyReceipt>), RuntimeError> {
+        self.store
+            .call(move |s| {
+                let db = s.journal();
+                let rec = key
+                    .as_ref()
+                    .map(|key| db.lookup_key(key))
+                    .transpose()?
+                    .flatten();
+                Ok((db.head()?, rec))
+            })
+            .await
+    }
+
     async fn admit(
         &mut self,
         ev: Event,
@@ -227,18 +244,7 @@ impl SessionActor {
             Event::Submit { key, .. } | Event::Steer { key, .. } => key.clone(),
             _ => None,
         };
-        let (head, rec) = self
-            .store
-            .call(move |s| {
-                let db = s.journal();
-                let rec = key
-                    .as_ref()
-                    .map(|key| db.lookup_key(key))
-                    .transpose()?
-                    .flatten();
-                Ok((db.head()?, rec))
-            })
-            .await?;
+        let (head, rec) = self.admission_state(key).await?;
         let (turn, step) = self.owner.admit(
             &head,
             rec.as_ref(),
@@ -257,13 +263,14 @@ impl SessionActor {
         match existing {
             None if steering => Ok(Admission::Steered(turn)),
             None => self.run_receipt(turn).map(Admission::Started),
-            Some(rec) => {
-                let status = self.receipt_status(&head, &rec);
-                Ok(Admission::Existing {
-                    receipt: rec,
-                    status,
-                })
-            }
+            Some(rec) => Ok(self.existing(&head, rec)),
+        }
+    }
+
+    fn existing(&self, head: &ion_session::JournalHead, receipt: KeyReceipt) -> Admission {
+        Admission::Existing {
+            status: self.receipt_status(head, &receipt),
+            receipt,
         }
     }
 

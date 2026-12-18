@@ -442,6 +442,19 @@ impl SessionActor {
                     Err(err) => reply(tx, Err(err))?,
                 }
             }
+            Command::LookupSubmission { key, input, tx } => {
+                let out = async {
+                    let (head, rec) = self.admission_state(Some(key.clone())).await?;
+                    let receipt = ion_session::TurnMachine::submission_receipt(
+                        rec.as_ref(),
+                        Some(&key),
+                        &input,
+                    )?;
+                    Ok(receipt.map(|rec| self.existing(&head, rec)))
+                }
+                .await;
+                reply(tx, out)?;
+            }
             Command::Input {
                 target,
                 guard,

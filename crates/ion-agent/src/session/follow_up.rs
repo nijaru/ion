@@ -1,5 +1,5 @@
 use super::{Admission, CancellationToken, Message, RequestKey, RuntimeError, Session};
-use ion_session::{MachineError, TurnOutcome};
+use ion_session::MachineError;
 use tokio::sync::{Mutex, watch};
 
 /// Waiting callers retain their own input. Only the FIFO head may attempt a
@@ -11,7 +11,16 @@ pub(crate) struct FollowUps {
 }
 
 impl FollowUps {
-    pub(crate) fn discard(&self) {
+    pub(crate) fn release(&self, allowed: bool) {
+        if allowed {
+            // Wake the head without invalidating this generation's tickets.
+            self.generation.send_modify(|_| {});
+        } else {
+            self.discard();
+        }
+    }
+
+    fn discard(&self) {
         self.generation
             .send_replace(CancellationToken::new())
             .cancel();
@@ -55,12 +64,16 @@ impl Session {
         async move {
             // A retry may bypass the FIFO only for an existing journal receipt.
             let lookup = async {
-                if key.is_some() {
-                    let probe = CancellationToken::new();
-                    probe.cancel();
-                    match self.submit_guarded(key.clone(), input.clone(), probe).await {
-                        Err(RuntimeError::AdmissionCancelled) => (),
-                        out => return out,
+                if let Some(key) = &key {
+                    let receipt = self
+                        .ask(|tx| super::Command::LookupSubmission {
+                            key: key.clone(),
+                            input: input.clone(),
+                            tx,
+                        })
+                        .await?;
+                    if let Some(existing) = receipt {
+                        return Ok(existing);
                     }
                 }
                 std::future::pending().await
@@ -99,19 +112,20 @@ impl FollowUp<'_> {
                 cancel,
             } => (session, _slot, key, input, cancel),
         };
+        // Subscribe before handoff: release can race the busy reply.
+        let mut release = session.follow_ups.generation.subscribe();
         loop {
             // Once handed off, await the actor even if cancellation races commit.
             match session
                 .submit_guarded(key.clone(), input.clone(), cancel.clone())
                 .await
             {
-                Err(RuntimeError::Machine(MachineError::TurnActive(turn))) => {
-                    let end = tokio::select! {
+                Err(RuntimeError::Machine(MachineError::TurnActive(_))) => {
+                    tokio::select! {
+                        biased;
                         () = cancel.cancelled() => return Err(RuntimeError::AdmissionCancelled),
-                        out = session.wait_task(turn) => out?,
-                    };
-                    if end.outcome != TurnOutcome::Completed {
-                        return Err(RuntimeError::AdmissionCancelled);
+                        () = session.tx.closed() => return Err(session.closed()),
+                        _ = release.changed() => {}
                     }
                 }
                 out => return out,

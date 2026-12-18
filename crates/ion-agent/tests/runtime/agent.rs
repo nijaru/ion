@@ -419,6 +419,88 @@ async fn stop_effect(drop_owner: bool) {
 }
 
 #[tokio::test]
+async fn keyed_follow_up_retries_bypass_a_held_fifo_without_starting_work() {
+    let script = Arc::new(ScriptedProvider::new([say("once"), say("unexpected")]));
+    let rt = Runtime::builder(script.clone(), model()).build().unwrap();
+    let s = rt.open_memory().await.unwrap();
+    let key = RequestKey("accepted".into());
+    let Admission::Started(run) = s.submit_keyed(key.clone(), input("first")).await.unwrap() else {
+        panic!("expected fresh run")
+    };
+    let turn = run.wait().await.unwrap().turn;
+    let head = s.enqueue_follow_up(None, input("held")).await;
+    let retry = |text| s.enqueue_follow_up(Some(key.clone()), input(text));
+    let mut miss = Box::pin(s.enqueue_follow_up(Some(RequestKey("new".into())), input("new")));
+    assert!(futures_util::poll!(&mut miss).is_pending());
+    timeout(Duration::from_secs(2), async {
+        let existing = retry("first").await.admit().await.unwrap();
+        assert_eq!(existing.turn(), turn);
+        assert!(matches!(
+            existing,
+            Admission::Existing {
+                status: ReceiptStatus::Settled(TurnOutcome::Completed),
+                ..
+            }
+        ));
+        assert!(matches!(retry("different").await.admit().await,
+            Err(RuntimeError::Machine(MachineError::KeyConflict(k))) if k == key));
+    })
+    .await
+    .unwrap();
+    assert!(futures_util::poll!(&mut miss).is_pending());
+    drop(miss);
+    drop(head);
+    s.close().await.unwrap();
+    assert_eq!(script.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn active_retry_bypasses_the_head_while_fresh_work_waits_for_release() {
+    let gate = Arc::new(Notify::new());
+    let release = gate.clone();
+    let first = futures_util::stream::once(async move {
+        release.notified().await;
+        Ok(StreamEvent::Done(say("first")))
+    });
+    let provider = Arc::new(ScriptedProvider::from_streams([
+        Ok(Box::pin(first) as EventStream),
+        Ok(Box::pin(futures_util::stream::once(async {
+            Ok(StreamEvent::Done(say("next")))
+        })) as EventStream),
+    ]));
+    let rt = Runtime::builder(provider.clone(), model()).build().unwrap();
+    let s = rt.open_memory().await.unwrap();
+    let key = RequestKey("active".into());
+    let first = s.submit_keyed(key.clone(), input("first")).await.unwrap();
+    timeout(Duration::from_secs(2), async {
+        let mut head = Box::pin(s.follow_up(input("next")));
+        assert!(futures_util::poll!(&mut head).is_pending());
+        let retry = s
+            .enqueue_follow_up(Some(key), input("first"))
+            .await
+            .admit()
+            .await
+            .unwrap();
+        assert_eq!(retry.turn(), first.turn());
+        assert!(matches!(
+            retry,
+            Admission::Existing {
+                status: ReceiptStatus::Active,
+                ..
+            }
+        ));
+        // The lookup went through the same actor after the busy admission.
+        assert!(futures_util::poll!(&mut head).is_pending());
+        gate.notify_one();
+        assert_eq!(head.await.unwrap().wait().await.unwrap().text, "next");
+    })
+    .await
+    .unwrap();
+    s.close().await.unwrap();
+    assert_eq!(provider.requests().len(), 2);
+}
+
+#[tokio::test]
 async fn failed_work_withdraws_the_entire_dependent_queue_but_not_new_input() {
     for stop in [StopReason::MaxTokens, StopReason::ContentFilter] {
         let gate = Arc::new(Notify::new());
