@@ -14,12 +14,6 @@ impl<W: Write> ShadowDiff<W> {
     /// publication erases it with the same positioning rules as a growing
     /// draft. Never move above our own rows or guess after terminal reflow.
     pub fn reclaim_inline(&mut self, mark: super::InlineMark) -> bool {
-        self.reclaim_inline_after(mark, 0)
-    }
-
-    /// Allow a disposable prefix to have scrolled away, but require the
-    /// entire remaining suffix to be visible before replaying it.
-    pub fn reclaim_inline_after(&mut self, mut mark: super::InlineMark, prefix: usize) -> bool {
         let (Surface::Inline(_), Some(dock)) = (self.surface, self.dock.as_ref()) else {
             return false;
         };
@@ -32,12 +26,9 @@ impl<W: Write> ShadowDiff<W> {
         let Some(n) = self.inline_mark.row.checked_sub(mark.row) else {
             return false;
         };
-        let skipped = n.saturating_sub(u64::from(dock.top));
-        if skipped > prefix as u64 || (skipped != 0 && skipped == n) {
+        if n > u64::from(dock.top) {
             return false;
         }
-        mark.row += skipped;
-        let n = n - skipped;
         if n != 0 {
             let n = n as u16;
             self.dock = Some(Dock::at(self.geometry, dock.rows + n, dock.top - n));

@@ -279,8 +279,13 @@ async fn thinking_toggle_repaints_completed_replies_in_both_layouts() {
         )
         .await;
         tty.until_idle("sample reply").await;
-        assert!(!tty.parser.screen().contents().contains("sample thought"));
+        let collapsed = tty.parser.screen().contents();
+        assert!(!collapsed.contains("sample thought"));
+        assert_eq!(collapsed.matches("Thinking…").count(), 1, "{collapsed}");
         tty.send("\x14").await;
+        if !fullscreen {
+            tty.until("\x1b[?1049h").await;
+        }
         tty.until_frame("visible reasoning and reply", |frame| {
             frame.contains("sample thought") && frame.contains("sample reply")
         })
@@ -296,7 +301,9 @@ async fn thinking_toggle_repaints_completed_replies_in_both_layouts() {
         for _ in 0..2 {
             tty.send("\x14").await;
             tty.until_frame("hidden long reasoning", |frame| {
-                frame.matches("sample reply").count() == 1 && !frame.contains("thought")
+                frame.matches("sample reply").count() == 1
+                    && !frame.contains("thought")
+                    && frame.matches("Thinking…").count() == 1
             })
             .await;
             tty.send("\x14").await;
@@ -308,12 +315,11 @@ async fn thinking_toggle_repaints_completed_replies_in_both_layouts() {
         // The primary dock is parked while expansion owns the screen.
         // A preference changed there must also apply after collapsing.
         tty.send("\x0f").await;
-        if !fullscreen {
-            tty.until("\x1b[?1049h").await;
-        }
         tty.send("\x14").await;
         tty.until_frame("hidden while expanded", |frame| {
-            frame.contains("sample reply") && !frame.contains("sample thought")
+            frame.contains("sample reply")
+                && frame.contains("Thinking…")
+                && !frame.contains("thought")
         })
         .await;
         tty.send("\x0fkept draft").await;
@@ -329,6 +335,55 @@ async fn thinking_toggle_repaints_completed_replies_in_both_layouts() {
         tty.send("\x15/quit\r").await;
         tty.done().await;
     }
+}
+
+#[tokio::test]
+async fn inline_thinking_stays_out_of_scrollback_across_turns_and_exit() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("local", sock.local_addr().unwrap())]);
+    home.update_config::<_, ion_harness::config::ConfigError>(|cfg| {
+        cfg.ui.show_thinking = true;
+        Ok(())
+    })
+    .unwrap();
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--inline"]));
+    tty.ready().await;
+    for n in 1..=2 {
+        tty.send(&format!("prompt-{n}\r")).await;
+        let (mut conn, _) = request(&sock).await;
+        respond(&mut conn, &[
+            json!({"choices":[{"index":0,"delta":{"reasoning_content":format!("private-{n}")}}]}),
+            json!({"choices":[{"index":0,"delta":{"content":format!("answer-{n}")}}]}),
+            json!({"choices":[{"index":0,"finish_reason":"stop"}]}),
+        ]).await;
+        tty.until_idle(&format!("answer-{n}")).await;
+    }
+    let frame = tty.parser.screen().contents();
+    assert!(
+        frame.contains("private-1") && frame.contains("private-2"),
+        "{frame}"
+    );
+    tty.send("\x14").await;
+    tty.until("\x1b[?1049l").await;
+    tty.until_frame("two collapsed thoughts", |s| {
+        s.matches("Thinking…").count() == 2
+            && !s.contains("private-")
+            && s.matches("answer-").count() == 2
+    })
+    .await;
+    tty.send("\x14").await;
+    tty.until_visible("private-1").await;
+    tty.send("last\r").await;
+    let (mut conn, _) = request(&sock).await;
+    say(&mut conn, "last-answer").await;
+    tty.until_idle("last-answer").await;
+    tty.send("/quit\r").await;
+    tty.until("\x1b[?1049l").await;
+    let tail = tty.take_until("last-answer").await;
+    assert!(!String::from_utf8_lossy(&tail).contains("private-"));
+    tty.done().await;
+    assert!(home.load().unwrap().ui.show_thinking);
 }
 
 #[tokio::test]

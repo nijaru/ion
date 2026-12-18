@@ -898,8 +898,8 @@ fn ctrl_t_reveals_and_hides_literally_rendered_reasoning() {
         },
     );
     app.update_live(Paint::Stream);
-    assert!(app.live_rows.slices()[1].is_empty());
-    assert!(app.activity_row(80).unwrap().text().contains("Thinking"));
+    assert_eq!(app.live_rows.slices()[1][0].text(), "Thinking…");
+    assert!(app.activity_row(80).unwrap().text().contains("Working"));
     let mut decoder = Decoder::default();
     for _ in 0..2 {
         for event in decoder.feed(b"\x14") {
@@ -915,7 +915,7 @@ fn ctrl_t_reveals_and_hides_literally_rendered_reasoning() {
                 ""
             );
         } else {
-            assert!(app.live_rows.slices()[1].is_empty());
+            assert_eq!(app.live_rows.slices()[1][0].text(), "Thinking…");
         }
     }
     assert!(!app.thinking);

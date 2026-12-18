@@ -155,6 +155,24 @@ pub(super) async fn drive<W: Write>(
         }
         if exiting {
             stop(session).await?;
+            // An inline reasoning view parks the primary screen. Return the
+            // compact transcript to it without saving a preference change.
+            if app.mode() == crate::Mode::Inline && app.thinking && app.has_reasoning {
+                app.thinking = false;
+                app.expanded = false;
+                let deadline = Instant::now() + Duration::from_millis(50);
+                while app.inline()
+                    && app.next_item < app.transcript.items().len()
+                    && Instant::now() < deadline
+                {
+                    app.scheduler.immediate();
+                    app.render_with_cursor(Instant::now(), out, || tty.recover_cursor())?;
+                    if out.remaining_rows() != 0 {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            }
             clear_dock(app, out, false).await?;
             return Ok(None);
         }

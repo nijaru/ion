@@ -143,7 +143,7 @@ impl Position {
 pub struct Viewport {
     session: Option<SessionId>,
     cache: Cache,
-    groups: HashMap<(ItemId, bool), Option<ItemGroup>>,
+    groups: HashMap<ItemId, Option<ItemGroup>>,
     artifact_version: u64,
     position: Position,
     parked: Position,
@@ -373,8 +373,7 @@ impl Viewport {
     }
 
     fn group(&mut self, item: &Item) -> Option<ItemGroup> {
-        let thinking = self.geometry.2;
-        let key = (item.id, thinking);
+        let key = item.id;
         if let Some(&group) = self.groups.get(&key) {
             return group;
         }
@@ -383,7 +382,7 @@ impl Viewport {
         if self.groups.len() >= 2 * Cache::CAP {
             self.groups.clear();
         }
-        let group = item_group(item, thinking);
+        let group = item_group(item);
         self.groups.insert(key, group);
         group
     }

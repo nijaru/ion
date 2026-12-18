@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use super::TuiApp;
 use crate::view::{
     Row,
-    style::{ACCENT, DIM, THINK},
+    style::{ACCENT, DIM},
 };
 
 const STEP: Duration = Duration::from_millis(100);
@@ -29,18 +29,13 @@ impl Activity {
         std::mem::replace(&mut self.tick, tick) != tick
     }
 
-    fn row(&self, thinking: bool, w: u16) -> Row {
+    fn row(&self, w: u16) -> Row {
         let mut row = Row::plain(
             SPINNER[(self.tick % SPINNER.len() as u128) as usize],
             ACCENT,
         );
         if w >= 15 {
-            let (label, style) = if thinking {
-                (" Thinking", THINK)
-            } else {
-                (" Working", DIM)
-            };
-            row.push(label, style);
+            row.push(" Working", DIM);
         }
         row
     }
@@ -85,13 +80,7 @@ impl TuiApp {
                 .clipped(w),
             );
         }
-        let thinking = live.active_tools.is_empty()
-            && !self.thinking
-            && !live.reasoning.is_empty()
-            && live.text.is_empty();
-        (self.compacting || self.stopping() || self.active.is_some() && !self.passive).then(|| {
-            self.activity
-                .row(thinking && !self.compacting && !self.stopping(), w)
-        })
+        (self.compacting || self.stopping() || self.active.is_some() && !self.passive)
+            .then(|| self.activity.row(w))
     }
 }

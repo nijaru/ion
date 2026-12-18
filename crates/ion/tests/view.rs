@@ -55,7 +55,7 @@ fn viewport_discards_layout_and_visibility_across_journals() {
         kind: ItemKind::Assistant(Message {
             role: Role::Assistant,
             parts: vec![ContentPart::Reasoning {
-                text: "hidden".into(),
+                text: String::new(),
                 sig: None,
                 source: None,
             }],

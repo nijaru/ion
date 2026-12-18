@@ -27,13 +27,11 @@ struct Cut {
     mark: InlineMark,
     start: usize,
     previous: ItemGroup,
-    thought_prefix: usize,
 }
 
 #[derive(Default)]
 pub(super) struct Recent {
     cuts: VecDeque<Cut>,
-    thinking: bool,
     tools: crate::ToolDisplay,
 }
 
@@ -42,13 +40,9 @@ impl TuiApp {
         let items = self.transcript.items();
         let start = self.next_item;
         let relevant = match &items[start].kind {
-            ItemKind::Assistant(msg) => msg
-                .parts
-                .iter()
-                .any(|p| matches!(p, ion_ai::ContentPart::Reasoning { .. })),
             ItemKind::Tool {
                 operator: false, ..
-            } => start == 0 || item_group(&items[start - 1], false) != Some(ItemGroup::Tool),
+            } => start == 0 || item_group(&items[start - 1]) != Some(ItemGroup::Tool),
             _ => false,
         };
         if !relevant
@@ -67,35 +61,21 @@ impl TuiApp {
             mark,
             start,
             previous: self.prev_visible_group,
-            thought_prefix: 0,
         });
     }
 
     fn refresh_inline<W: Write>(&mut self, out: &mut ShadowDiff<W>) {
-        let thinking = self.thinking != self.recent.thinking;
         let grouping = self.tool_display.grouped != self.recent.tools.grouped;
         let diffs = self.tool_display.inline_diffs != self.recent.tools.inline_diffs;
-        if !thinking && !grouping && !diffs {
+        if !grouping && !diffs {
             return;
         }
-        self.recent.thinking = self.thinking;
         self.recent.tools = self.tool_display;
         for (index, cut) in self.recent.cuts.iter().enumerate() {
-            let affected = match self.transcript.items()[cut.start].kind {
-                ItemKind::Assistant(_) => thinking,
-                ItemKind::Tool { .. } => grouping || (diffs && tool_batch(self.transcript.items(), cut.start).iter().any(|item| {
-                    matches!(&item.kind, ItemKind::Tool { tool, .. } if matches!(tool.as_str(), "edit" | "write"))
-                })),
-                _ => false,
-            };
-            // A long thought can scroll past the top. Hiding it must still
-            // replace the visible tail, but never reprint an offscreen answer.
-            let prefix = if thinking && !self.thinking {
-                cut.thought_prefix
-            } else {
-                0
-            };
-            if affected && out.reclaim_inline_after(cut.mark, prefix) {
+            let affected = grouping || (diffs && tool_batch(self.transcript.items(), cut.start).iter().any(|item| {
+                matches!(&item.kind, ItemKind::Tool { tool, .. } if matches!(tool.as_str(), "edit" | "write"))
+            }));
+            if affected && out.reclaim_inline(cut.mark) {
                 self.next_item = cut.start;
                 self.prev_visible_group = cut.previous;
                 self.publication = None;
@@ -154,7 +134,7 @@ impl TuiApp {
                     let Some(item) = self.transcript.items().get(self.next_item) else {
                         break;
                     };
-                    let Some(group) = item_group(item, self.thinking) else {
+                    let Some(group) = item_group(item) else {
                         self.next_item += 1;
                         self.scheduler.immediate();
                         continue;
@@ -274,15 +254,10 @@ impl TuiApp {
                 .as_ref()
                 .and_then(|req| self.viewport.artifacts.get(&req.artifact.id));
             (
-                Compact::new(item, w, self.thinking, lead, detail, preview),
+                Compact::new(item, w, lead, detail, preview),
                 self.next_item + 1,
             )
         };
-        if let Some(cut) = self.recent.cuts.back_mut()
-            && cut.start == self.next_item
-        {
-            cut.thought_prefix = rows.thought_prefix;
-        }
         self.publication = Some(Publication { rows, end, group });
         true
     }

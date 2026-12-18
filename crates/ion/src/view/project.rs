@@ -42,32 +42,22 @@ pub(crate) struct Compact {
     rows: VecDeque<Row>,
     w: u16,
     is_prompt: bool,
-    pub(crate) thought_prefix: usize,
 }
 
 impl Compact {
     pub(crate) fn new(
         item: &Item,
         w: u16,
-        thinking: bool,
         lead_blank: bool,
         detail: Detail,
         preview: Option<&Preview>,
     ) -> Self {
-        let layout = Layout::new(item, w, detail, thinking, lead_blank, preview);
-        let mut boundary = 0;
-        if thinking && let ItemKind::Assistant(msg) = &item.kind {
-            for part in &msg.parts {
-                match part {
-                    ContentPart::Reasoning { text, .. } => boundary += text.len() + 1,
-                    ContentPart::ToolCall { .. } | ContentPart::ToolResult { .. } => {}
-                    _ => break,
-                }
-            }
-        }
+        // Published scrollback is permanent. Only the redrawable viewport
+        // may expand reasoning.
         Self {
-            thought_prefix: layout.starts.partition_point(|&at| at < boundary),
-            rows: layout.rows.into(),
+            rows: Layout::new(item, w, detail, false, lead_blank, preview)
+                .rows
+                .into(),
             w,
             is_prompt: matches!(
                 item.kind,
@@ -81,7 +71,6 @@ impl Compact {
             rows: rows.rows.into(),
             w,
             is_prompt: false,
-            thought_prefix: 0,
         }
     }
 
@@ -171,6 +160,10 @@ pub(super) fn reasoning(out: &mut Rows, text: &str, w: u16, at: usize) {
     plain(out, text, THINK, w, at);
 }
 
+pub(super) fn collapsed_thought(w: u16) -> Row {
+    Row::plain("Thinking…", THINK).clipped(w)
+}
+
 fn message(out: &mut Rows, msg: &Message, w: u16, thinking: bool, user: bool) {
     let mut at = usize::from(user);
     let mut after_thought = false;
@@ -187,8 +180,12 @@ fn message(out: &mut Rows, msg: &Message, w: u16, thinking: bool, user: bool) {
                     markdown::append(out, &text, at, w, after_thought);
                     after_thought &= out.rows.len() == before;
                 }
-                ContentPart::Reasoning { .. } if thinking && !text.is_empty() => {
-                    reasoning(out, &text, w, at);
+                ContentPart::Reasoning { .. } if !text.is_empty() => {
+                    if thinking {
+                        reasoning(out, &text, w, at);
+                    } else if !after_thought {
+                        out.push(collapsed_thought(w), at);
+                    }
                     after_thought = true;
                 }
                 ContentPart::Image(_) => {
@@ -232,7 +229,7 @@ impl ItemGroup {
     }
 }
 
-pub(crate) fn item_group(item: &Item, thinking: bool) -> Option<ItemGroup> {
+pub(crate) fn item_group(item: &Item) -> Option<ItemGroup> {
     Some(match &item.kind {
         ItemKind::User(msg) | ItemKind::Steer(msg)
             if !msg.parts.iter().any(|p| {
@@ -247,7 +244,7 @@ pub(crate) fn item_group(item: &Item, thinking: bool) -> Option<ItemGroup> {
         {
             return None;
         }
-        ItemKind::Assistant(msg) if !msg.parts.iter().any(|p| assistant_part(p, thinking)) => {
+        ItemKind::Assistant(msg) if !msg.parts.iter().any(assistant_part) => {
             return None;
         }
         ItemKind::User(_) | ItemKind::Steer(_) | ItemKind::Assistant(_) | ItemKind::Operator(_) => {
@@ -266,15 +263,12 @@ pub(crate) fn item_group(item: &Item, thinking: bool) -> Option<ItemGroup> {
     })
 }
 
-pub(crate) fn last_group(items: &[Item], thinking: bool) -> Option<ItemGroup> {
-    items
-        .iter()
-        .rev()
-        .find_map(|item| item_group(item, thinking))
+pub(crate) fn last_group(items: &[Item]) -> Option<ItemGroup> {
+    items.iter().rev().find_map(item_group)
 }
 
 // Assistant commits delimit batches even when their only visible content
-// would be hidden reasoning. Operator commands are never model calls.
+// is a thinking marker. Operator commands are never model calls.
 pub(crate) fn batch_member(item: &Item) -> bool {
     matches!(
         item.kind,
@@ -291,10 +285,10 @@ pub(crate) fn tool_batch(items: &[Item], start: usize) -> &[Item] {
     &rest[..len]
 }
 
-fn assistant_part(part: &ContentPart, thinking: bool) -> bool {
+fn assistant_part(part: &ContentPart) -> bool {
     match part {
         ContentPart::Text(s) | ContentPart::ResponsesText { text: s, .. } => markdown::visible(s),
-        ContentPart::Reasoning { .. } => thinking,
+        ContentPart::Reasoning { text, .. } => !text.is_empty(),
         ContentPart::Image(_) => true,
         _ => false,
     }
@@ -489,9 +483,10 @@ mod tests {
             view.set_geometry(80, false, thinking, tools);
             let rows = view.snapshot(&items, [&[]; 5], 20);
             assert_eq!(rows.iter().any(|row| row.text() == "reasoning"), thinking);
+            assert_eq!(rows.iter().any(|row| row.text() == "Thinking…"), !thinking);
             let cached = view.groups.clone();
             for item in &items {
-                assert_eq!(cached[&(item.id, thinking)], item_group(item, thinking));
+                assert_eq!(cached[&item.id], item_group(item));
             }
             assert_eq!(view.detail(&items, 0), Detail::Single { diffs: true });
             assert_eq!(view.detail(&items, 2), Detail::Single { diffs: true });

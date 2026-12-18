@@ -50,7 +50,7 @@ impl TuiApp {
                     let prev = if inline && group != ItemGroup::Tool {
                         Some(self.prev_visible_group)
                     } else {
-                        last_group(self.transcript.items(), thinking)
+                        last_group(self.transcript.items())
                     };
                     group.lead_blank(prev)
                 });

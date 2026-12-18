@@ -56,11 +56,14 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 | `/settings` | Change display options, tools and compaction preferences. |
 | `/hotkeys`, `/help` | List shortcuts. |
 
-Changing reasoning visibility, grouping or diffs updates the conversation
-immediately. In inline mode, Ion redraws complete replies and tool batches
-that still fit above the composer. Rows already in scrollback or moved by
-terminal reflow stay as printed. Use `F10` to see the whole session with the
-current settings.
+Collapsed reasoning appears as `Thinking…`. In inline mode, `Ctrl+T` shows
+full reasoning on a temporary screen so it stays out of shell scrollback.
+Press `Ctrl+T` again to collapse it without changing tool output.
+
+Changing grouping or diffs redraws complete tool batches that still fit
+above the inline composer. Rows already in scrollback or moved by terminal
+reflow stay as printed. Use `F10` to see the whole session with the current
+settings.
 
 Inline mode preserves native shell scrollback by default. Menus such as
 `/settings` and prompt history (`Ctrl+R`) use a temporary screen so they don't

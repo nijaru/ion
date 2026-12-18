@@ -259,8 +259,12 @@ impl LiveRows {
             self.text_len = live.text.len();
             changed = true;
         }
-        if thinking && self.reasoning_len != live.reasoning.len() {
-            reflow(&mut self.reasoning, &live.reasoning, w, Preview::Reasoning);
+        if self.reasoning_len != live.reasoning.len() && (thinking || self.reasoning_len == 0) {
+            if thinking {
+                reflow(&mut self.reasoning, &live.reasoning, w, Preview::Reasoning);
+            } else {
+                self.reasoning.push(super::project::collapsed_thought(w), 0);
+            }
             self.reasoning_len = live.reasoning.len();
             changed = true;
         }

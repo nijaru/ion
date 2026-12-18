@@ -6,6 +6,14 @@ use super::{
 };
 
 async fn bash_batch(conn: &mut tokio::net::TcpStream, commands: &[&str]) {
+    bash_batch_with_reasoning(conn, commands, "").await;
+}
+
+async fn bash_batch_with_reasoning(
+    conn: &mut tokio::net::TcpStream,
+    commands: &[&str],
+    reasoning: &str,
+) {
     let calls: Vec<_> = commands
         .iter()
         .enumerate()
@@ -20,7 +28,7 @@ async fn bash_batch(conn: &mut tokio::net::TcpStream, commands: &[&str]) {
     respond(
         conn,
         &[
-            json!({"choices":[{"index":0,"delta":{"tool_calls":calls}}]}),
+            json!({"choices":[{"index":0,"delta":{"reasoning_content":reasoning,"tool_calls":calls}}]}),
             json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
         ],
     )
@@ -155,13 +163,14 @@ async fn command_group_keeps_its_heading_and_positions_through_failure() {
         tty.ready().await;
         tty.send("test commands\r").await;
         let (mut first, _) = request(&sock).await;
-        bash_batch(
+        bash_batch_with_reasoning(
             &mut first,
             &[
                 "echo alpha; while [ ! -f go ]; do sleep 0.02; done",
                 "echo beta; while [ ! -f finish ]; do sleep 0.02; done; false",
                 "true gamma",
             ],
+            "check all three commands",
         )
         .await;
         tty.until_visible("│   alpha").await;
@@ -195,6 +204,19 @@ async fn command_group_keeps_its_heading_and_positions_through_failure() {
                 && frame.contains("│ beta")
         })
         .await;
+        for shown in [true, false] {
+            tty.send("\x14").await;
+            tty.until_frame(
+                "toggle reasoning without collapsing tool results",
+                |frame| {
+                    frame.contains("check all three commands") == shown
+                        && frame.contains("Thinking…") != shown
+                        && frame.matches("│ alpha").count() == 1
+                        && frame.matches("│ beta").count() == 1
+                },
+            )
+            .await;
+        }
         tty.send("\x0f").await;
         tty.until_frame("group restored with only active output", |frame| {
             frame.matches("• 3 commands").count() == 1
