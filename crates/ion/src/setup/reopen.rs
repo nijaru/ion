@@ -227,6 +227,15 @@ pub(super) fn branch_target(path: &Path, id: SessionId, rev: Seq) -> Result<Sess
     })
 }
 
+fn bare_id(raw: &str) -> bool {
+    raw.len() >= 8
+        && raw
+            .strip_prefix(FORK_PREFIX)
+            .unwrap_or(raw)
+            .bytes()
+            .all(|c| c.is_ascii_hexdigit() || c == b'-')
+}
+
 /// A path is still a path, except for an explicit id: selector or a bare session ID fragment.
 /// The latter must refer to an existing journal; it can never create a file.
 pub(crate) fn resolve_arg(home: &IonHome, arg: &Path) -> Result<Option<(PathBuf, SessionId)>> {
@@ -235,14 +244,7 @@ pub(crate) fn resolve_arg(home: &IonHome, arg: &Path) -> Result<Option<(PathBuf,
     };
     let query = if let Some(id) = raw.strip_prefix("id:") {
         id
-    } else if !arg.try_exists()?
-        && raw.len() >= 8
-        && raw
-            .strip_prefix(FORK_PREFIX)
-            .unwrap_or(raw)
-            .bytes()
-            .all(|c| c.is_ascii_hexdigit() || c == b'-')
-    {
+    } else if !arg.try_exists()? && bare_id(raw) {
         raw
     } else {
         return Ok(None);
@@ -305,12 +307,10 @@ impl super::Setup {
                 return None;
             }
             let path = binding.path();
-            let id = format!("id:{}", hdr.session.0);
+            let id = hdr.session.0;
             // Backups can share an ID. Only advertise a selector that resolves
             // to this journal, never the newest journal in the workspace.
-            if id
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b":-_".contains(&c))
+            if bare_id(&id)
                 && path.extension().is_some_and(|ext| ext == "db")
                 && path.parent() == home.sessions().canonicalize().ok().as_deref()
                 && matches!(resolve_arg(&home, Path::new(&id)), Ok(Some((p,_))) if p == path)
