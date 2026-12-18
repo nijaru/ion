@@ -430,7 +430,7 @@ async fn compact_tool_waits_for_settlement_and_continues_once() {
 
 #[tokio::test]
 async fn recovering_a_continuation_does_not_reenable_recursive_compaction() {
-    use ion_session::{Event, Journal, SqliteJournal, TurnMachine};
+    use ion_session::{CommitPlan, Journal, SqliteJournal};
     let script = Arc::new(ScriptedProvider::new([
         super::calls(vec![super::call(
             "nested",
@@ -439,44 +439,52 @@ async fn recovering_a_continuation_does_not_reenable_recursive_compaction() {
         )]),
         say("done"),
     ]));
-    let rt = Runtime::builder(script.clone(), model())
-        .tools(vec![Arc::new(CompactTool)])
-        .build()
-        .unwrap();
+    let runtime = |provider: Arc<ScriptedProvider>| {
+        Runtime::builder(provider, model())
+            .tools(vec![Arc::new(CompactTool)])
+            .compaction(CompactionPolicy {
+                enabled: false,
+                summarizer: Some((Arc::new(ScriptedProvider::new([say("summary")])), model())),
+                ..CompactionPolicy::default()
+            })
+            .build()
+            .unwrap()
+    };
+    let rt = runtime(script.clone());
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("continuation.db");
-    // Prior versions wrote the summary before admitting the continuation.
-    let seed = Runtime::builder(ScriptedProvider::new([say("first")]), model())
-        .build()
-        .unwrap();
-    let first = seed.open_new(&path).await.unwrap();
-    let end = first.prompt("start").await.unwrap();
+    // Replay a real checkpoint through its summary, before the continuation's
+    // first model call. Recovery must follow the admission, not the summary.
+    let seed = runtime(Arc::new(ScriptedProvider::new([
+        super::calls(vec![super::call(
+            "schedule",
+            "compact",
+            serde_json::json!({"continue_after_compaction": true}),
+        )]),
+        say("finished"),
+    ])));
+    let source = dir.path().join("seed.db");
+    let first = seed.open_new(&source).await.unwrap();
+    let turn = first.submit(input("start")).await.unwrap().turn();
+    let end = first.wait(turn).await.unwrap();
+    first.wait_task(turn).await.unwrap();
+    let id = first.id().clone();
     first.close().await.unwrap();
-    let mut db = SqliteJournal::open_existing(&path).unwrap();
-    db.commit(ion_session::CommitPlan {
-        expected_rev: end.rev,
-        entries: vec![Entry::Compaction {
-            covered_through: end.rev,
-            summary: "summary".into(),
-            pinned: vec![],
-            recent: vec![],
-            files: Default::default(),
-            local_fallback: false,
-            proof: None,
-        }],
+    // Observer pages redact model context and cannot be replayed.
+    let records = SqliteJournal::open_existing(source)
+        .unwrap()
+        .all_records()
+        .unwrap();
+    let cut = records
+        .iter()
+        .position(|r| matches!(r.entry, Entry::Compaction { .. }))
+        .unwrap();
+    let mut db = SqliteJournal::open_new(&path, id).unwrap();
+    db.commit(CommitPlan {
+        expected_rev: Seq(0),
+        entries: records.into_iter().take(cut + 1).map(|r| r.entry).collect(),
     })
     .unwrap();
-    let step = TurnMachine::step(
-        &db.head().unwrap(),
-        None,
-        Event::Continue {
-            input: input("resume"),
-            authority: rt.profile().authority(),
-            wall_ms: WallMs(1),
-        },
-    )
-    .unwrap();
-    db.commit(step.into_plan().unwrap()).unwrap();
     drop(db);
     let s = rt.open_existing(&path).await.unwrap();
     let a = s.history().unwrap().unfinished_turn().unwrap().unwrap();

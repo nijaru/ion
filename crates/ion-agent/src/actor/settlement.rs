@@ -168,8 +168,7 @@ impl SessionActor {
             {
                 return Ok(self.settled.subscribe());
             }
-            // Older journals committed a summary between TurnEnded and the
-            // continuation. Never scan past an unrelated admission.
+            // Compact-and-continue commits the successor immediately after TurnEnded.
             let (summary, next) = self
                 .store
                 .call(move |s| {
@@ -177,11 +176,7 @@ impl SessionActor {
                     let next = if logical
                         && let Some(end) = &summary
                         && end.outcome == ion_session::TurnOutcome::Completed
-                        && let Some(rec) = s
-                            .journal()
-                            .records_from(end.rev, 2)?
-                            .into_iter()
-                            .find(|r| !matches!(r.entry, Entry::Compaction { .. }))
+                        && let Some(rec) = s.journal().records_from(end.rev, 1)?.first()
                     {
                         continuation(turn, &rec.entry)
                     } else {

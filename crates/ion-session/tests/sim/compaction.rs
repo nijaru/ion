@@ -15,19 +15,23 @@ fn recovery_keeps_an_observed_checkpoint_but_does_not_replay_its_sibling() {
     recover_sibling(false);
 }
 
-fn recover_sibling(continue_after_compaction: bool) {
-    let mut j = MemJournal::new(sid());
+fn checkpoint(
+    j: &mut MemJournal,
+    prompt: &str,
+    continue_after_compaction: bool,
+    sibling: bool,
+) -> (Authority, AppliedStep) {
     let mut tools = auth("model").tools().to_vec();
     tools.push(ToolFingerprint {
         name: "compact".into(),
         ..tools[0].clone()
     });
     let authority = Authority::new(auth("model").model().clone(), tools, [0; 32]);
-    let mut start = super::submit("finish work");
+    let mut start = super::submit(prompt);
     if let Event::Submit { authority: a, .. } = &mut start {
         *a = authority.clone();
     }
-    let attempt = model(&run(&mut j, start));
+    let attempt = model(&run(j, start));
     let request = CompactRequest {
         instructions: Some("keep progress".into()),
         continue_after_compaction,
@@ -39,7 +43,7 @@ fn recover_sibling(continue_after_compaction: bool) {
         replay: None,
     };
     let step = run(
-        &mut j,
+        j,
         done(
             attempt,
             if continue_after_compaction {
@@ -47,14 +51,24 @@ fn recover_sibling(continue_after_compaction: bool) {
             } else {
                 StopReason::EndTurn
             },
-            vec![checkpoint, call()],
+            if sibling {
+                vec![checkpoint, call()]
+            } else {
+                vec![checkpoint]
+            },
         ),
     );
     let mut observed = observe(&calls(&step)[0], "scheduled", None);
     if let Event::ToolObserved { compact, .. } = &mut observed {
         *compact = Some(request);
     }
-    assert!(run(&mut j, observed).effect.is_none());
+    (authority, run(j, observed))
+}
+
+fn recover_sibling(continue_after_compaction: bool) {
+    let mut j = MemJournal::new(sid());
+    let (authority, observed) = checkpoint(&mut j, "finish work", continue_after_compaction, true);
+    assert!(observed.effect.is_none());
     let mut j = j.reopen();
     let mut recover = resume("model");
     if let Event::Resume { authority: a, .. } = &mut recover {
@@ -623,23 +637,16 @@ fn the_newest_of_two_competing_constraints_survives_a_small_budget() {
 /// yields its room to the instruction that started the work.
 #[test]
 fn generated_continuation_yields_to_a_user_instruction_under_a_small_budget() {
-    let generated = "Automatic continuation from Ion. Resume the settled work. ".repeat(12);
     let mut j = MemJournal::new(sid());
-    worked(
-        &mut j,
-        TurnId(1),
-        "Keep the legacy delimiter.",
-        "ok",
-        "done",
-    );
-    let a = model(&run(
-        &mut j,
-        Event::Continue {
-            input: msg(&generated),
-            authority: auth("model"),
-            wall_ms: WallMs(120),
-        },
+    let (_, step) = checkpoint(&mut j, "Keep the legacy delimiter.", true, false);
+    assert!(matches!(
+        step.effect,
+        Some(Effect::Compact {
+            continuation: Some(TurnId(2)),
+            ..
+        })
     ));
+    let a = j.head().unwrap().active.unwrap().in_flight_attempt.unwrap();
     run(
         &mut j,
         done_for(
@@ -655,6 +662,24 @@ fn generated_continuation_yields_to_a_user_instruction_under_a_small_budget() {
         summary.contains("User: Keep the legacy delimiter."),
         "{summary}"
     );
+    let generated = step
+        .records
+        .windows(2)
+        .find_map(|pair| match (&pair[0].entry, &pair[1].entry) {
+            (
+                Entry::TurnEnded {
+                    turn: TurnId(1), ..
+                },
+                Entry::TurnStarted {
+                    origin: PromptOrigin::Continuation,
+                    turn: TurnId(2),
+                    input,
+                    ..
+                },
+            ) => Some(input.text()),
+            _ => None,
+        })
+        .unwrap();
     assert!(!summary.contains(&generated), "{summary}");
 }
 

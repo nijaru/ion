@@ -76,11 +76,6 @@ pub enum Event {
         authority: Authority,
         wall_ms: WallMs,
     },
-    Continue {
-        input: Message,
-        authority: Authority,
-        wall_ms: WallMs,
-    },
     Operator {
         call: OperatorCall,
         authority: Authority,
@@ -288,27 +283,8 @@ impl TurnMachine {
                 {
                     return Ok(step);
                 }
-                Self::start(
-                    head,
-                    key,
-                    input,
-                    crate::PromptOrigin::User,
-                    authority,
-                    wall_ms,
-                )
+                Self::start(head, key, input, authority, wall_ms)
             }
-            Event::Continue {
-                input,
-                authority,
-                wall_ms,
-            } => Self::start(
-                head,
-                None,
-                input,
-                crate::PromptOrigin::Continuation,
-                authority,
-                wall_ms,
-            ),
             Event::Operator {
                 call,
                 authority,
@@ -365,7 +341,6 @@ impl TurnMachine {
         head: &JournalHead,
         key: Option<RequestKey>,
         input: Message,
-        origin: crate::PromptOrigin,
         authority: Authority,
         wall_ms: WallMs,
     ) -> Result<Step, MachineError> {
@@ -374,7 +349,14 @@ impl TurnMachine {
         }
         let mut step = Proposal::new(head.rev, Vec::new());
         let turn = head.next_turn;
-        step.start(turn, key, input, origin, authority, wall_ms)?;
+        step.start(
+            turn,
+            key,
+            input,
+            crate::PromptOrigin::User,
+            authority,
+            wall_ms,
+        )?;
         step.receipt = Some(turn);
         step.model(turn, AttemptId(1));
         Ok(step.build())
@@ -460,10 +442,7 @@ impl TurnMachine {
                 });
                 tools::after_observation(&mut step, active, compact.as_ref(), wall_ms)?;
             }
-            Event::Submit { .. }
-            | Event::Continue { .. }
-            | Event::Steer { .. }
-            | Event::Operator { .. } => {
+            Event::Submit { .. } | Event::Steer { .. } | Event::Operator { .. } => {
                 return Err(invalid("unexpected admission"));
             }
         }
