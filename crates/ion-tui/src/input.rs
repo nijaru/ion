@@ -63,6 +63,7 @@ pub struct Decoder {
     buf: Vec<u8>,
     paste: Option<Paste>,
     discarding_csi: bool,
+    colors: Option<crate::palette::Reports>,
 }
 
 #[derive(Default)]
@@ -74,6 +75,18 @@ struct Paste {
 }
 
 impl Decoder {
+    pub fn expect_colors(&mut self) {
+        self.colors = Some(crate::palette::Reports::default());
+    }
+
+    pub fn palette(&self) -> Option<crate::palette::Palette> {
+        self.colors.as_ref()?.palette()
+    }
+
+    fn partial_color(&self) -> bool {
+        self.colors.is_some() && self.buf.starts_with(b"\x1b]")
+    }
+
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<TermEvent> {
         self.buf.extend_from_slice(bytes);
         let mut events = Vec::new();
@@ -105,6 +118,20 @@ impl Decoder {
                 i += SEQUENCE_LIMIT + 2;
                 continue;
             }
+            // Keep OSC replies out of the key stream, including replies that
+            // arrive after the initial paint. Pasted bytes bypass this branch.
+            if let Some(colors) = &mut self.colors
+                && let Some(body) = s.strip_prefix(b"\x1b]")
+            {
+                match colors.consume(body) {
+                    Some(0) => break,
+                    Some(n) => {
+                        i += 2 + n;
+                        continue;
+                    }
+                    None => {}
+                }
+            }
             let Some((n, event)) = decode(s) else {
                 break;
             };
@@ -121,6 +148,9 @@ impl Decoder {
 
     pub fn expire_escape(&mut self) -> Option<TermEvent> {
         let escape = matches!(self.buf.as_slice(), [27] | [27, 27]);
+        if self.partial_color() {
+            return None;
+        }
         if self.buf.starts_with(b"\x1b") && !self.buf.starts_with(b"\x1b[<") {
             self.buf.clear();
         }
@@ -129,7 +159,7 @@ impl Decoder {
 
     #[cfg(unix)]
     pub fn awaiting_escape(&self) -> bool {
-        self.buf.starts_with(b"\x1b") && !self.buf.starts_with(b"\x1b[<")
+        !self.partial_color() && self.buf.starts_with(b"\x1b") && !self.buf.starts_with(b"\x1b[<")
     }
 
     #[cfg(unix)]

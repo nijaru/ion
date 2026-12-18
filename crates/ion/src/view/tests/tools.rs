@@ -1,4 +1,4 @@
-use super::{ERR, OK, Row, ToolDisplay, ToolStatus, assistant, call, item, kind, line, tool};
+use super::{ERR, Row, ToolDisplay, ToolStatus, assistant, call, item, kind, line, tool};
 use crate::Viewport;
 
 #[test]
@@ -88,9 +88,15 @@ fn tool_display_options_are_independent_and_history_is_always_expanded() {
             let diag = if grouped { "  " } else { diag };
             assert_eq!(rows[edit + 1].text(), format!("{diag}@@ -1 +1 @@"));
             assert_eq!(rows[edit + 2].text(), format!("{diag}-old"));
-            assert_eq!(rows[edit + 2].spans.last().unwrap().style, ERR);
+            assert_eq!(
+                rows[edit + 2].spans.last().unwrap().style,
+                ion_tui::style::REMOVE
+            );
             assert_eq!(rows[edit + 3].text(), format!("{diag}+new"));
-            assert_eq!(rows[edit + 3].spans.last().unwrap().style, OK);
+            assert_eq!(
+                rows[edit + 3].spans.last().unwrap().style,
+                ion_tui::style::ADD
+            );
             let rail = if grouped { "  " } else { diag };
             assert_eq!(rows[write + 1].text(), format!("{rail}@@ -0,0 +1 @@"));
             assert_eq!(rows[write + 2].text(), format!("{rail}+last"));

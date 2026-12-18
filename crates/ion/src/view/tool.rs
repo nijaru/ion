@@ -11,7 +11,7 @@ use crate::{
 use super::{
     artifact::{Artifacts, Preview, Request, TAIL},
     row::{Row, Rows},
-    style::{ACCENT, BOLD, BORDER, DIM, ERR, OK, WARN},
+    style::{ACCENT, ADD, BOLD, BORDER, DIM, ERR, OK, REMOVE, WARN},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -580,8 +580,8 @@ fn stats(head: &mut Row, styles: impl Iterator<Item = Style>, clipped: bool) {
     let (mut n, mut add, mut del) = (0, 0, 0);
     for style in styles {
         n += 1;
-        add += usize::from(style == OK);
-        del += usize::from(style == ERR);
+        add += usize::from(style == ADD);
+        del += usize::from(style == REMOVE);
     }
     if n > 0 {
         head.push(" (", DIM);
@@ -814,8 +814,8 @@ fn diff_style(line: &str, hunk: &mut bool) -> Style {
     *hunk = !line.is_empty() && (*hunk || line.starts_with("@@"));
     match line.as_bytes().first() {
         Some(b'@') if line.starts_with("@@") => ACCENT,
-        Some(b'+') if *hunk => OK,
-        Some(b'-') if *hunk => ERR,
+        Some(b'+') if *hunk => ADD,
+        Some(b'-') if *hunk => REMOVE,
         _ => Style::default(),
     }
 }

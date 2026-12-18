@@ -196,6 +196,7 @@ impl Pending {
 }
 
 pub struct ShadowDiff<W> {
+    palette: Option<crate::palette::Palette>,
     inline_mark: InlineMark,
     out: W,
     shadow: Option<Frame>,
@@ -217,6 +218,11 @@ pub struct ShadowDiff<W> {
 }
 
 impl<W: Write> ShadowDiff<W> {
+    pub fn with_palette(mut self, palette: Option<crate::palette::Palette>) -> Self {
+        self.palette = palette;
+        self
+    }
+
     pub fn new(out: W) -> Self {
         Self::with_modes(out, Modes::default())
     }
@@ -224,6 +230,7 @@ impl<W: Write> ShadowDiff<W> {
     pub fn with_modes(out: W, modes: Modes) -> Self {
         Self {
             out,
+            palette: None,
             modes,
             dock: None,
             inline_origin: None,
@@ -563,7 +570,7 @@ impl<W: Write> ShadowDiff<W> {
                     }
                     if style != cell.style {
                         style = cell.style;
-                        attributes(&mut buf, style)?;
+                        attributes(&mut buf, style, self.palette.as_ref())?;
                     }
                     if let Some(s) = frame.extra.get(&i) {
                         buf.extend_from_slice(s.as_bytes());

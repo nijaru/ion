@@ -11,7 +11,7 @@ use super::{
     live::LiveOffset,
     markdown::{self, cut::MarkdownCut},
     row::{Row, Rows},
-    style::{BORDER, BRAND, DIM, THINK, WARN},
+    style::{BOLD, BORDER, BRAND, DIM, THINK, WARN},
     tool::{self, Detail},
 };
 
@@ -144,7 +144,7 @@ fn prompt(out: &mut Rows, text: &str, w: u16, at: usize, first: bool) {
     let indent = Row::plain("  ", DIM);
     let marker = Row::plain("› ", BRAND);
     out.wrap(
-        &[crate::Span::new(text, BRAND)],
+        &[crate::Span::new(text, BOLD)],
         |_, off| at + off,
         (if first { &marker } else { &indent }, &indent),
         w,

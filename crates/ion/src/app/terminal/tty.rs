@@ -72,7 +72,18 @@ impl Terminal {
         };
         // The cursor probe also reads user input. Pasted returns must not submit it.
         tty.enable_input()?;
-        tty.initial_cursor = tty.recover_cursor();
+        let colors = matches!(
+            std::env::var("COLORTERM").as_deref(),
+            Ok("truecolor" | "24bit")
+        ) && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
+            && std::env::var_os("CLICOLOR").is_none_or(|v| v != "0");
+        let mut query = Vec::new();
+        if colors {
+            tty.decoder.expect_colors();
+            query.extend_from_slice(ion_tui::palette::QUERY);
+        }
+        query.extend_from_slice(cursor::QUERY);
+        tty.initial_cursor = tty.probe_cursor(&query);
         Ok(tty)
     }
 
@@ -119,6 +130,14 @@ impl Terminal {
     }
 
     pub fn recover_cursor(&mut self) -> Option<(u16, u16)> {
+        self.probe_cursor(cursor::QUERY)
+    }
+
+    pub fn palette(&self) -> Option<ion_tui::palette::Palette> {
+        self.decoder.palette()
+    }
+
+    fn probe_cursor(&mut self, query: &[u8]) -> Option<(u16, u16)> {
         const TIMEOUT: Duration = Duration::from_millis(100);
         if self.probe_failed || self.paste.active || self.paste.matched != 0 {
             return None;
@@ -129,7 +148,7 @@ impl Terminal {
         }
         let at = Instant::now() + TIMEOUT;
         self.probe_failed = true;
-        write(self.fd.get_ref(), cursor::QUERY, TIMEOUT).ok()?;
+        write(self.fd.get_ref(), query, TIMEOUT).ok()?;
         let mut input = Vec::new();
         let mut buf = [0; 4096];
         let mut cursor = None;

@@ -266,7 +266,7 @@ impl<W: Write> ShadowDiff<W> {
             }
             if style != next {
                 style = next;
-                attributes(&mut buf, style)?;
+                attributes(&mut buf, style, self.palette.as_ref())?;
             }
             buf.extend_from_slice(g.as_bytes());
             at = g.is_ascii().then_some(x + n as u16);

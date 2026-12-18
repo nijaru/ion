@@ -21,11 +21,18 @@ fn use_color(clicolor: Option<&OsStr>) -> bool {
     clicolor != Some(OsStr::new("0"))
 }
 
-pub(super) fn attributes(buf: &mut Vec<u8>, style: Style) -> io::Result<()> {
+pub(super) fn attributes(
+    buf: &mut Vec<u8>,
+    mut style: Style,
+    palette: Option<&crate::palette::Palette>,
+) -> io::Result<()> {
     buf.extend_from_slice(b"\x1b[0m");
     static COLOR: LazyLock<bool> =
         LazyLock::new(|| use_color(std::env::var_os("CLICOLOR").as_deref()));
     if *COLOR && !Colored::ansi_color_disabled_memoized() {
+        if let Some(palette) = palette {
+            style = palette.resolve(style);
+        }
         if let Some(fg) = style.fg {
             write!(buf, "{}", SetForegroundColor(fg))?;
         }

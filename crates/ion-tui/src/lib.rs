@@ -4,6 +4,7 @@ pub mod composer;
 pub mod display;
 pub mod input;
 pub mod list;
+pub mod palette;
 pub mod picker;
 pub mod screen;
 pub mod style;

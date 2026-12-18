@@ -87,7 +87,10 @@ fn open(mode: Mode) -> io::Result<(Shutdown, Terminal, ShadowDiff<impl Write>, T
     let (w, h) = tty.size();
     let mut app = TuiApp::new(w, h);
     app.set_mode(mode);
-    let mut out = ShadowDiff::with_modes(tty.output()?, tty.modes());
+    let out = ShadowDiff::with_modes(tty.output()?, tty.modes());
+    #[cfg(unix)]
+    let out = out.with_palette(tty.palette());
+    let mut out = out;
     out.set_inline_origin(tty.initial_cursor());
     out.probe_geometry(Terminal::probe);
     Ok((signal, tty, out, app))

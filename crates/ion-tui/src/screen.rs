@@ -21,6 +21,7 @@ pub fn geometry(w: u16, h: u16) -> (u16, u16) {
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Style {
+    pub surface: crate::style::Surface,
     pub fg: Option<Color>,
     pub bg: Option<Color>,
     pub bold: bool,

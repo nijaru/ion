@@ -824,7 +824,7 @@ fn composer_rules_and_activity_only_animate_during_work() {
 
     use crate::{
         Mode, ShadowDiff,
-        view::style::{ACCENT, DIM},
+        view::style::{ACCENT, BORDER},
     };
 
     let now = Instant::now();
@@ -838,7 +838,7 @@ fn composer_rules_and_activity_only_animate_during_work() {
             assert!(
                 frame.cells()[y * 72..(y + 1) * 72]
                     .iter()
-                    .all(|c| c.ch == '─' && c.style == DIM)
+                    .all(|c| c.ch == '─' && c.style == BORDER)
             );
         }
         assert_eq!(frame.cells()[9 * 72 + 1].ch, ' ');

@@ -9,7 +9,7 @@ use super::{
     markdown,
     project::Layout,
     row::Row,
-    style::{ACCENT, BOLD, BRAND, DIM, ERR, LINK, OK, THINK, WARN},
+    style::{ACCENT, BOLD, BORDER, BRAND, DIM, ERR, LINK, OK, THINK, WARN},
     tool,
 };
 
@@ -65,9 +65,9 @@ fn commonmark_styles_blocks_and_never_emits_active_links_or_html() {
                 .any(|s| s.text == word && s.style == check)
         );
     }
-    assert_eq!(line(&rows, "│ rust").spans[0].style, DIM);
-    assert_eq!(line(&rows, "│   let x = 1;").spans[0].style, DIM);
-    assert_eq!(line(&rows, "│ indent").spans[0].style, DIM);
+    assert_eq!(line(&rows, "│ rust").spans[0].style, BORDER);
+    assert_eq!(line(&rows, "│   let x = 1;").spans[0].style, BORDER);
+    assert_eq!(line(&rows, "│ indent").spans[0].style, BORDER);
     assert_eq!(line(&rows, "│ quote").spans[1].style, THINK);
     let link = line(&rows, "site (https://example.com) unsafe <b>x</b> �]8;;bad");
     assert!(
@@ -217,13 +217,16 @@ fn tools_publish_capped_changes_and_keep_literal_full_detail() {
         [DIM, BOLD, DIM, OK, DIM, ERR, DIM]
     );
     assert_eq!(rows[1].spans[1].style, ACCENT);
-    assert_eq!(rows[2].spans[1].style, ERR);
-    assert_eq!(rows[3].spans[1].style, OK);
+    assert_eq!(rows[2].spans[1].style, ion_tui::style::REMOVE);
+    assert_eq!(rows[3].spans[1].style, ion_tui::style::ADD);
     assert_eq!(rows[9].text(), "  │ … +4 more lines (Ctrl+O)");
     let rows = tool::render(&tool_kind, 80, Detail::Expanded, Some(&capture)).rows;
     line(&rows, "  │ --- before");
     line(&rows, "  │  old context");
-    assert_eq!(line(&rows, "  │ +**line 9**").spans[1].style, OK);
+    assert_eq!(
+        line(&rows, "  │ +**line 9**").spans[1].style,
+        ion_tui::style::ADD
+    );
 
     let bash = kind("bash", ToolStatus::Ok, "# heading\n42\n\n**literal**\ntail");
     let rows = tool::render(&bash, 80, Detail::Inline(true), None).rows;
@@ -310,7 +313,8 @@ fn user_turn_spacing_and_prompt_preserve_literal_markdown() {
     let layout = Layout::new(&prompt, 80, Detail::Inline(true), false, true, None);
     assert!(layout.rows[0].spans.is_empty());
     let row = line(&layout.rows, "› **literal**");
-    assert!(row.spans.iter().all(|span| span.style == BRAND));
+    assert_eq!(row.spans[0].style, BRAND);
+    assert_eq!(row.spans[1].style, BOLD);
 }
 
 #[test]
@@ -327,7 +331,7 @@ fn prompts_wrap_literally_and_visible_assistant_replies_follow_a_separator() {
         let item = Item { id, kind };
         for detail in [Detail::Inline(true), Detail::Expanded] {
             let layout = Layout::new(&item, 13, detail, false, false, None);
-            assert_eq!(layout.rows[1].spans.last().unwrap().style, BRAND);
+            assert_eq!(layout.rows[1].spans.last().unwrap().style, BOLD);
             assert_eq!(
                 layout.rows.iter().map(Row::text).collect::<Vec<_>>(),
                 ["› Check", "  function", "  ", "  **raw**", "  "]

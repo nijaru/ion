@@ -89,7 +89,7 @@ async fn run(case: &str) {
     .unwrap();
     let session = rt.open_memory().await.unwrap();
     let mut trigger = signal(SignalKind::user_defined1()).unwrap();
-    let mode = if matches!(case, "panic" | "full") {
+    let mode = if matches!(case, "panic" | "full" | "palette-full") {
         Mode::Fullscreen
     } else {
         Mode::Inline
@@ -162,6 +162,19 @@ impl Pty {
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "fixture", "--nocapture"])
             .env("ION_TUI_NATIVE_FIXTURE", case)
+            .env(
+                "NO_COLOR",
+                if case == "palette-disabled" { "1" } else { "" },
+            )
+            .env_remove("CLICOLOR")
+            .env(
+                "COLORTERM",
+                if case.starts_with("palette") {
+                    "truecolor"
+                } else {
+                    ""
+                },
+            )
             .stdin(slave.try_clone().unwrap())
             .stdout(slave.try_clone().unwrap())
             .stderr(Stdio::piped())
@@ -332,6 +345,40 @@ fn inline_resize_clears_old_dock() {
     pty.until("Cleared draft (Ctrl-C again to exit)");
     pty.send("\x03");
     pty.done();
+}
+
+#[test]
+fn system_colors_share_the_cursor_probe_and_preserve_typing() {
+    for (case, fg, bg) in [("palette", "fff", "000"), ("palette-full", "000", "fff")] {
+        let mut pty = Pty::open(case, 80, 24);
+        let setup = pty.until("\x1b[2G\x1b[6n\x1b8");
+        assert!(setup.contains("\x1b]11;?"));
+        pty.send(&format!("early\x1b]10;rgb:{fg}/{fg}/{fg}\x07\x1b]11;rgb:{bg}/{bg}/{bg}\x1b\\keys\x1b[8;1R\x1b[8;1R\x1b[8;2R"));
+        let out = pty.until("earlykeys");
+        assert!(out.contains("38;2;"), "{out:?}");
+        pty.send("\x1b]4;1;rgb:f/0/0\x07!");
+        assert!(!pty.until("!").contains("rgb:"));
+        pty.send("\x03");
+        pty.until("Cleared draft (Ctrl-C again to exit)");
+        pty.send("\x03");
+        pty.done();
+    }
+}
+
+#[test]
+fn missing_or_disabled_colors_leave_the_terminal_in_control() {
+    for case in ["palette", "palette-disabled"] {
+        let mut pty = Pty::open(case, 80, 24);
+        let setup = pty.until("\x1b[2G\x1b[6n\x1b8");
+        assert_eq!(setup.contains("\x1b]11;?"), case == "palette");
+        pty.send("draft\x1b[8;1R\x1b[8;1R\x1b[8;2R");
+        let out = pty.until("draft");
+        assert!(!out.contains("38;2;") && out.contains("\x1b[2m"), "{out:?}");
+        pty.send("\x03");
+        pty.until("Cleared draft (Ctrl-C again to exit)");
+        pty.send("\x03");
+        pty.done();
+    }
 }
 
 #[test]

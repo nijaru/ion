@@ -1,6 +1,16 @@
 use crate::{Color, Style};
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Surface {
+    #[default]
+    Plain,
+    Rule,
+    Addition,
+    Removal,
+}
+
 const BASE: Style = Style {
+    surface: Surface::Plain,
     fg: None,
     bg: None,
     bold: false,
@@ -37,7 +47,18 @@ pub const WARN: Style = Style {
     fg: Some(Color::DarkYellow),
     ..BASE
 };
-pub const BORDER: Style = DIM;
+pub const BORDER: Style = Style {
+    surface: Surface::Rule,
+    ..DIM
+};
+pub const ADD: Style = Style {
+    surface: Surface::Addition,
+    ..OK
+};
+pub const REMOVE: Style = Style {
+    surface: Surface::Removal,
+    ..ERR
+};
 pub const LINK: Style = ACCENT;
 pub const CODE: Style = WARN;
 pub const SELECT: Style = Style {
