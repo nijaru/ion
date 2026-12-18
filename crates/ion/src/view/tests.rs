@@ -531,6 +531,31 @@ fn clipped_small_edit_reports_omission_without_a_zero_count() {
 }
 
 #[test]
+fn streamed_thinking_only_adds_a_separator_when_an_answer_appears() {
+    let mut rows = super::live::LiveRows::default();
+    let mut live = ion_session::LiveTail {
+        reasoning: "thought".into(),
+        ..Default::default()
+    };
+    rows.update(&live, 80, true, false);
+    assert_eq!(rows.len(), 1);
+    live.text.push_str("reply");
+    rows.update(&live, 80, true, true);
+    assert_eq!(
+        rows.slices()
+            .into_iter()
+            .flatten()
+            .map(Row::text)
+            .collect::<Vec<_>>(),
+        ["│ thought", "", "reply"]
+    );
+    assert_eq!(rows.offset(1), None);
+    assert_eq!(rows.row_at(super::live::LiveOffset::Text(0), 0), Some(2));
+    rows.update(&live, 80, false, false);
+    assert_eq!(rows.len(), 1);
+}
+
+#[test]
 fn live_markdown_keeps_open_blocks_literal_and_offsets_in_source_bytes() {
     use super::live::{LiveOffset::*, LiveRows};
     let mut rows = LiveRows::default();
@@ -541,28 +566,28 @@ fn live_markdown_keeps_open_blocks_literal_and_offsets_in_source_bytes() {
     };
     rows.update(&live, 80, true, false);
     let body = live.text.find("**literal**").unwrap();
-    assert_eq!(rows.slices()[2][0].text(), "é intro");
-    line(rows.slices()[3], "│ **literal**");
+    assert_eq!(rows.slices()[3][0].text(), "é intro");
+    line(rows.slices()[4], "│ **literal**");
     assert_eq!(rows.offset(0), Some((Reasoning(0), 0)));
-    assert_eq!(rows.offset(4), Some((Text(body), 0)));
+    assert_eq!(rows.offset(5), Some((Text(body), 0)));
     live.text += "\n``";
     rows.update(&live, 80, true, true);
-    assert_eq!(rows.offset(4), Some((Text(body), 0)));
-    assert_eq!(rows.offset(5), None);
+    assert_eq!(rows.offset(5), Some((Text(body), 0)));
+    assert_eq!(rows.offset(6), None);
     live.text += "`\n\n| A | B |\n|---|---|\n| x | y |\n";
     rows.update(&live, 80, true, true);
-    assert_eq!(rows.offset(4), Some((Text(body), 0)));
+    assert_eq!(rows.offset(5), Some((Text(body), 0)));
     let header = live.text.find("| A").unwrap();
-    line(rows.slices()[3], "| A | B |");
-    assert_eq!(rows.offset(6), Some((Text(header), 0)));
+    line(rows.slices()[4], "| A | B |");
+    assert_eq!(rows.offset(7), Some((Text(header), 0)));
     live.text += "\nend";
     rows.update(&live, 80, true, true);
-    line(rows.slices()[2], "A │ B");
-    line(rows.slices()[2], "x │ y");
-    assert_eq!(rows.offset(6), Some((Text(header), 0)));
-    assert_eq!(rows.offset(7), Some((Text(header), 1)));
-    assert_eq!(rows.offset(10), Some((Text(live.text.len() - 3), 0)));
-    assert_eq!(rows.offset(11), None);
+    line(rows.slices()[3], "A │ B");
+    line(rows.slices()[3], "x │ y");
+    assert_eq!(rows.offset(7), Some((Text(header), 0)));
+    assert_eq!(rows.offset(8), Some((Text(header), 1)));
+    assert_eq!(rows.offset(11), Some((Text(live.text.len() - 3), 0)));
+    assert_eq!(rows.offset(12), None);
 }
 
 #[test]
@@ -817,13 +842,13 @@ fn live_container_fences_hold_partial_closers_without_rendering_them_as_code() {
         live.text += &format!("{prefix}**literal**\n{prefix}``");
         rows.update(&live, 80, false, true);
         assert_eq!(Projector::live(&live).complete, "Intro\n\n");
-        let held = rows.slices()[3];
+        let held = rows.slices()[4];
         line(held, "│ **literal**");
         assert!(!held.iter().any(|row| row.text().contains('`')));
         live.text += "`\n";
         rows.update(&live, 80, false, true);
         assert!(Projector::live(&live).held.is_empty());
-        assert!(rows.slices()[3].is_empty());
+        assert!(rows.slices()[4].is_empty());
     }
 }
 

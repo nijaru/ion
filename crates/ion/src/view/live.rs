@@ -210,6 +210,7 @@ pub(crate) struct LiveRows {
     held: Rows,
     fence: FencePrefix,
     reasoning: Rows,
+    gap: Option<Row>,
     tools: Vec<ActiveTool>,
     batch: Option<(ion_session::Seq, bool)>,
     operator: bool,
@@ -326,12 +327,9 @@ impl LiveRows {
                         .collect();
                     recent.reverse();
                     for line in recent {
-                        let prefix = if branch == Some(false) {
-                            "│ "
-                        } else {
-                            "  │ "
-                        };
-                        let row = Row::plain(format!("{prefix}{line}"), DIM).clipped(w);
+                        let mut row = super::tool::output_rail(w, branch, false);
+                        row.push(line, DIM);
+                        let row = row.clipped(w);
                         self.tool_rows.push(row.clone());
                         self.tool_search.push(row);
                     }
@@ -345,6 +343,11 @@ impl LiveRows {
             }
             changed = true;
         }
+        // The separator has no source bytes. Keep it out of both incremental
+        // reflow buffers so an append cannot consume or duplicate it.
+        self.gap = (!self.reasoning.rows.is_empty()
+            && (self.visible() > 0 || !self.held.rows.is_empty() || !self.tool_rows.is_empty()))
+        .then(Row::default);
         changed
     }
 
@@ -466,17 +469,18 @@ impl LiveRows {
 
     pub(super) fn offset(&self, row: usize) -> Option<(LiveOffset, usize)> {
         let mut row = row.checked_sub(usize::from(self.has_lead()))?;
-        for (starts, offset) in [
-            (
-                self.reasoning.starts.as_slice(),
-                LiveOffset::Reasoning as fn(usize) -> LiveOffset,
-            ),
-            (&self.stable.starts[..self.visible()], LiveOffset::Text),
-            (&self.held.starts, LiveOffset::Text),
-        ] {
+        let reasoning = &self.reasoning.starts;
+        if let Some(&at) = reasoning.get(row) {
+            return Some((
+                LiveOffset::Reasoning(at),
+                row - reasoning.partition_point(|&start| start < at),
+            ));
+        }
+        row = row.checked_sub(reasoning.len() + self.gap.as_slice().len())?;
+        for starts in [&self.stable.starts[..self.visible()], &self.held.starts] {
             if let Some(&at) = starts.get(row) {
                 let first = starts.partition_point(|&start| start < at);
-                return Some((offset(at), row - first));
+                return Some((LiveOffset::Text(at), row - first));
             }
             row -= starts.len();
         }
@@ -485,7 +489,7 @@ impl LiveRows {
 
     pub(super) fn row_at(&self, source: LiveOffset, sub: usize) -> Option<usize> {
         let lead = usize::from(self.has_lead());
-        let reasoning = self.reasoning.starts.len();
+        let reasoning = self.reasoning.starts.len() + usize::from(self.gap.is_some());
         let (base, starts, at) = match source {
             LiveOffset::Reasoning(at) => (lead, self.reasoning.starts.as_slice(), at),
             LiveOffset::Text(at) => {
@@ -571,17 +575,18 @@ impl LiveRows {
         (start..start + tools.len()).contains(&row)
     }
 
-    pub fn search_slices(&self) -> [&[Row]; 5] {
+    pub fn search_slices(&self) -> [&[Row]; 6] {
         // A match in the clipped part of a label still anchors its single visible row.
         let mut rows = self.slices();
-        rows[4] = &self.tool_search;
+        rows[5] = &self.tool_search;
         rows
     }
 
-    pub fn slices(&self) -> [&[Row]; 5] {
+    pub fn slices(&self) -> [&[Row]; 6] {
         [
             self.lead.as_slice(),
             &self.reasoning.rows,
+            self.gap.as_slice(),
             &self.stable.rows[..self.visible()],
             &self.held.rows,
             &self.tool_rows,

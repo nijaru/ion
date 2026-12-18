@@ -282,6 +282,14 @@ async fn thinking_toggle_repaints_completed_replies_in_both_layouts() {
         assert!(!tty.parser.screen().contents().contains("sample thought"));
         tty.send("\x14").await;
         tty.until_visible("│ sample thought").await;
+        let frame = tty.parser.screen().contents();
+        let lines: Vec<_> = frame.lines().map(str::trim).collect();
+        assert!(
+            lines
+                .windows(3)
+                .any(|w| w == ["│ sample thought", "", "sample reply"]),
+            "{frame}"
+        );
         // The primary dock is parked while expansion owns the screen.
         // A preference changed there must also apply after collapsing.
         tty.send("\x0f").await;

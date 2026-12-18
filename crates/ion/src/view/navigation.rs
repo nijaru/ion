@@ -50,7 +50,8 @@ impl Viewport {
             return;
         };
         let (i, row) = self.start(items, n).unwrap_or(tail);
-        let live_prompt = rows[4].is_empty() && rows[1..4].iter().any(|r| !r.is_empty());
+        let [_, body @ .., tools] = rows;
+        let live_prompt = tools.is_empty() && body.iter().any(|r| !r.is_empty());
         let mut marked = |i: usize| {
             let Some(item) = items.get(i) else {
                 return live_prompt;

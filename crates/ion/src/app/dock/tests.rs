@@ -871,7 +871,7 @@ fn grouped_results_leave_room_for_the_next_tool_preview() {
     app.set_mode(Mode::Viewer);
     app.update_live(Paint::Stream);
     assert_eq!(
-        app.live_rows.slices()[4]
+        app.live_rows.slices()[5]
             .iter()
             .map(Row::text)
             .collect::<Vec<_>>(),

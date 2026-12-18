@@ -266,14 +266,19 @@ impl Viewport {
             .collect();
         self.set_geometry(w, expanded, expanded, ToolDisplay::default());
         let mut rows = Vec::new();
-        self.visit(items, [&[], &[], &live, &[], &[]], h, None, |row, _| {
+        self.visit(items, [live.as_slice()], h, None, |row, _| {
             rows.push(row.text())
         });
         rows
     }
 
     #[cfg(test)]
-    pub(crate) fn snapshot(&mut self, items: &[Item], live: [&[Row]; 5], h: usize) -> Vec<Row> {
+    pub(crate) fn snapshot<const N: usize>(
+        &mut self,
+        items: &[Item],
+        live: [&[Row]; N],
+        h: usize,
+    ) -> Vec<Row> {
         let mut rows = Vec::new();
         self.visit(items, live, h, None, |row, _| rows.push(row.clone()));
         rows
@@ -320,10 +325,10 @@ impl Viewport {
         }))
     }
 
-    pub(crate) fn visit(
+    pub(crate) fn visit<const N: usize>(
         &mut self,
         items: &[Item],
-        live: [&[Row]; 5],
+        live: [&[Row]; N],
         h: usize,
         hit: Option<Hit>,
         mut paint: impl FnMut(&Row, bool),

@@ -159,6 +159,7 @@ pub(super) fn reasoning(out: &mut Rows, text: &str, w: u16, at: usize) {
 
 fn message(out: &mut Rows, msg: &Message, w: u16, thinking: bool, user: bool) {
     let mut at = usize::from(user);
+    let mut after_thought = false;
     for part in &msg.parts {
         let Some(text) = part_text(part) else {
             continue;
@@ -168,12 +169,20 @@ fn message(out: &mut Rows, msg: &Message, w: u16, thinking: bool, user: bool) {
         } else {
             match part {
                 ContentPart::Text(_) | ContentPart::ResponsesText { .. } => {
-                    markdown::append(out, &text, at, w, false);
+                    let before = out.rows.len();
+                    markdown::append(out, &text, at, w, after_thought);
+                    after_thought &= out.rows.len() == before;
                 }
-                ContentPart::Reasoning { .. } if thinking => {
+                ContentPart::Reasoning { .. } if thinking && !text.is_empty() => {
                     reasoning(out, &text, w, at);
+                    after_thought = true;
                 }
-                ContentPart::Image(_) => plain(out, &text, DIM, w, at),
+                ContentPart::Image(_) => {
+                    if std::mem::take(&mut after_thought) {
+                        out.push(Row::default(), at.saturating_sub(1));
+                    }
+                    plain(out, &text, DIM, w, at);
+                }
                 _ => {}
             }
         }
