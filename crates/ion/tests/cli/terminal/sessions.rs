@@ -272,7 +272,7 @@ async fn thinking_toggle_repaints_completed_replies_in_both_layouts() {
         respond(
             &mut conn,
             &[
-                json!({"choices":[{"index":0,"delta":{"reasoning_content":"sample thought"}}]}),
+                json!({"choices":[{"index":0,"delta":{"reasoning_content":format!("{}sample thought", "earlier thought\n".repeat(50))}}]}),
                 json!({"choices":[{"index":0,"delta":{"content":"sample reply"}}]}),
                 json!({"choices":[{"index":0,"finish_reason":"stop"}]}),
             ],
@@ -281,15 +281,30 @@ async fn thinking_toggle_repaints_completed_replies_in_both_layouts() {
         tty.until_idle("sample reply").await;
         assert!(!tty.parser.screen().contents().contains("sample thought"));
         tty.send("\x14").await;
-        tty.until_visible("│ sample thought").await;
+        tty.until_frame("visible reasoning and reply", |frame| {
+            frame.contains("sample thought") && frame.contains("sample reply")
+        })
+        .await;
         let frame = tty.parser.screen().contents();
         let lines: Vec<_> = frame.lines().map(str::trim).collect();
         assert!(
             lines
                 .windows(3)
-                .any(|w| w == ["│ sample thought", "", "sample reply"]),
+                .any(|w| w == ["sample thought", "", "sample reply"]),
             "{frame}"
         );
+        for _ in 0..2 {
+            tty.send("\x14").await;
+            tty.until_frame("hidden long reasoning", |frame| {
+                frame.matches("sample reply").count() == 1 && !frame.contains("thought")
+            })
+            .await;
+            tty.send("\x14").await;
+            tty.until_frame("restored reasoning and reply", |frame| {
+                frame.contains("sample thought") && frame.matches("sample reply").count() == 1
+            })
+            .await;
+        }
         // The primary dock is parked while expansion owns the screen.
         // A preference changed there must also apply after collapsing.
         tty.send("\x0f").await;

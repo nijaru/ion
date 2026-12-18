@@ -522,7 +522,7 @@ async fn footer_reserves_split_wrapped_and_cramped_rows_on_both_surfaces() {
     .await
     .unwrap();
     let ws = "project (main)";
-    let stats = "210k/262k 80% · $0.039";
+    let stats = "80.2%/262k (auto) · $0.039";
     let left = format!("{ws} · {stats}");
     let right = "qwen4-35b-a3b · high";
     for mode in [Mode::Inline, Mode::Fullscreen] {
@@ -564,13 +564,18 @@ async fn footer_reserves_split_wrapped_and_cramped_rows_on_both_surfaces() {
                     if n == 2 {
                         assert_eq!(row(&frame, h - 2).trim(), ws);
                     }
+                    let stats = if w == 40 {
+                        "80.2%/262k · $0.039"
+                    } else {
+                        stats
+                    };
                     let model = if w == 40 { "qwen4-35b-a3b" } else { right };
                     let pad = usize::from(w - 2) - stats.chars().count() - model.chars().count();
                     assert_eq!(row(&frame, h - 1), format!(" {stats}{:pad$}{model} ", ""));
                 }
             }
             let text = row(&frame, h - 1);
-            let (before, _) = text.split_once("210k/262k").unwrap();
+            let (before, _) = text.split_once("80.2%/262k").unwrap();
             let x = before.chars().count();
             assert_eq!(frame.cells()[usize::from((h - 1) * w) + x].style, WARN);
         }
@@ -584,7 +589,14 @@ async fn footer_reserves_split_wrapped_and_cramped_rows_on_both_surfaces() {
                 .map(|y| row(&frame, y))
                 .collect::<Vec<_>>();
             assert!((3..=5).contains(&rows.len()), "{w}: {rows:?}");
-            for field in [ws, stats, "↑210k ↓0", "74% cached", right] {
+            for field in [
+                ws,
+                "80.2%/262k (auto)",
+                "$0.039",
+                "↑210k ↓0",
+                "74% cached",
+                right,
+            ] {
                 assert!(
                     rows.iter().any(|r| r.contains(field)),
                     "{w}: {field}: {rows:?}"
@@ -594,7 +606,7 @@ async fn footer_reserves_split_wrapped_and_cramped_rows_on_both_surfaces() {
             let y = layout.footer.start as usize
                 + rows
                     .iter()
-                    .position(|r| r.trim_start().starts_with(stats))
+                    .position(|r| r.trim_start().starts_with("80.2%/262k"))
                     .unwrap();
             assert_eq!(frame.cells()[y * usize::from(w) + 1].style, WARN);
         }
@@ -662,9 +674,7 @@ async fn footer_shows_only_active_badges_and_tracks_local_followups() {
         let layout = app.dock_layout();
         row(&app.frame(&layout), 23)
     };
-    assert!(
-        footer(&mut app).starts_with(" project · 0/262k · read-only · ephemeral · no-compact  ")
-    );
+    assert!(footer(&mut app).starts_with(" project · 0.0%/262k (off) · read-only · ephemeral  "));
     app.step(TermEvent::Key(Key::Ctrl('t')), None).unwrap();
     app.activate(TurnId(1));
     app.queue_prompt("one".into(), true);
@@ -677,7 +687,7 @@ async fn footer_shows_only_active_badges_and_tracks_local_followups() {
     app.settle(TurnId(1));
     assert!(
         footer(&mut app)
-            .starts_with(" project · 0/262k · read-only · ephemeral · no-compact · 2 queued  ")
+            .starts_with(" project · 0.0%/262k (off) · read-only · ephemeral · 2 queued  ")
     );
     s.close().await.unwrap();
 }

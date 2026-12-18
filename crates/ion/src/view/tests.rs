@@ -547,7 +547,7 @@ fn streamed_thinking_only_adds_a_separator_when_an_answer_appears() {
             .flatten()
             .map(Row::text)
             .collect::<Vec<_>>(),
-        ["│ thought", "", "reply"]
+        ["thought", "", "reply"]
     );
     assert_eq!(rows.offset(1), None);
     assert_eq!(rows.row_at(super::live::LiveOffset::Text(0), 0), Some(2));

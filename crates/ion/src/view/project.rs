@@ -11,7 +11,7 @@ use super::{
     live::LiveOffset,
     markdown::{self, cut::MarkdownCut},
     row::{Row, Rows},
-    style::{BORDER, BRAND, DIM, PROMPT, THINK, WARN},
+    style::{BRAND, DIM, PROMPT, THINK, WARN},
     tool::{self, Detail},
 };
 
@@ -42,6 +42,7 @@ pub(crate) struct Compact {
     rows: VecDeque<Row>,
     w: u16,
     words: bool,
+    pub(crate) thought_prefix: usize,
 }
 
 impl Compact {
@@ -53,10 +54,20 @@ impl Compact {
         detail: Detail,
         preview: Option<&Preview>,
     ) -> Self {
+        let layout = Layout::new(item, w, detail, thinking, lead_blank, preview);
+        let mut boundary = 0;
+        if thinking && let ItemKind::Assistant(msg) = &item.kind {
+            for part in &msg.parts {
+                match part {
+                    ContentPart::Reasoning { text, .. } => boundary += text.len() + 1,
+                    ContentPart::ToolCall { .. } | ContentPart::ToolResult { .. } => {}
+                    _ => break,
+                }
+            }
+        }
         Self {
-            rows: Layout::new(item, w, detail, thinking, lead_blank, preview)
-                .rows
-                .into(),
+            thought_prefix: layout.starts.partition_point(|&at| at < boundary),
+            rows: layout.rows.into(),
             w,
             words: matches!(
                 item.kind,
@@ -70,6 +81,7 @@ impl Compact {
             rows: rows.rows.into(),
             w,
             words: false,
+            thought_prefix: 0,
         }
     }
 
@@ -152,9 +164,7 @@ fn prompt(out: &mut Rows, text: &str, w: u16, at: usize) {
 }
 
 pub(super) fn reasoning(out: &mut Rows, text: &str, w: u16, at: usize) {
-    // Reasoning belongs to the assistant, not the preceding tool's output.
-    let rail = Row::plain("│ ", BORDER);
-    out.literal(text, THINK, &rail, &rail, w, at);
+    plain(out, text, THINK, w, at);
 }
 
 fn message(out: &mut Rows, msg: &Message, w: u16, thinking: bool, user: bool) {
@@ -474,7 +484,7 @@ mod tests {
         for thinking in [false, true, false, true] {
             view.set_geometry(80, false, thinking, tools);
             let rows = view.snapshot(&items, [&[]; 5], 20);
-            assert_eq!(rows.iter().any(|row| row.text() == "│ reasoning"), thinking);
+            assert_eq!(rows.iter().any(|row| row.text() == "reasoning"), thinking);
             let cached = view.groups.clone();
             for item in &items {
                 assert_eq!(cached[&(item.id, thinking)], item_group(item, thinking));

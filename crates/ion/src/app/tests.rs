@@ -689,7 +689,7 @@ async fn startup_identity_is_published_once_and_footer_shows_model_and_workspace
     );
     assert!(row.ends_with("qwen4-35b-a3b · high "), "{row}");
     assert!(row.contains(" · ephemeral"));
-    assert!(row.contains("0/262k · ephemeral"));
+    assert!(row.contains("0.0%/262k (auto) · ephemeral"));
     assert!(!row.contains("/help") && !row.contains("desktop/"));
     app.render(now, &mut out).unwrap();
     let ansi = String::from_utf8(out.into_inner()).unwrap();
@@ -908,8 +908,8 @@ fn ctrl_t_reveals_and_hides_literally_rendered_reasoning() {
         app.update_live(Paint::Immediate);
         if app.thinking {
             let row = &app.live_rows.slices()[1][0];
-            assert_eq!(row.text(), "│ **thought**");
-            assert_eq!(row.spans[1].style, THINK);
+            assert_eq!(row.text(), "**thought**");
+            assert_eq!(row.spans[0].style, THINK);
             assert_eq!(
                 app.session.lines(80, 24, &app.usage, app.status_options, 0)[0].text(),
                 ""

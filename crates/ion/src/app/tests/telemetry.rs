@@ -65,12 +65,12 @@ async fn committed_usage_survives_compaction_and_uses_the_new_context_estimate()
     for (prompt, footer, summary) in [
         (
             "one",
-            "1.4k/262k 1% · $0.004",
+            "0.5%/262k (auto) · $0.004",
             "Context 1.4k/262k (1%) · Session tokens ↑1.2k ↓240 · Cache read 800 · Cache write 100 · Latest request 67% cache hit · Cost $0.004 · Auto-compaction on",
         ),
         (
             "two",
-            "3.5k/262k 1% · $0.013",
+            "1.3%/262k (auto) · $0.013",
             "Context 3.5k/262k (1%) · Session tokens ↑4.2k ↓750 · Cache read 2300 · Cache write 100 · Latest request 50% cache hit · Cost $0.013 · Auto-compaction on",
         ),
     ] {

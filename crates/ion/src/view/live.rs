@@ -714,7 +714,7 @@ mod tests {
     #[test]
     fn streaming_reasoning_matches_fresh_wrap_after_each_scalar() {
         let src = "word  👩🏽‍💻\tαβ e\u{301}  next\r\n\n🇺🇸終\rmore text ".repeat(3);
-        let rail = Row::plain("│ ", BORDER);
+        let rail = Row::default();
         for w in [1, 4, 5, 6, 9, 20] {
             let mut rows = LiveRows::default();
             let mut live = LiveTail::default();
@@ -765,7 +765,7 @@ mod tests {
             assert_eq!(rows.slices(), want.slices());
             assert_eq!(rows.stable.starts, want.stable.starts);
             assert_eq!(rows.held.starts, want.held.starts);
-            let rail = Row::plain("│ ", BORDER);
+            let rail = Row::default();
             let mut reason = Rows::default();
             if !live.reasoning.is_empty() {
                 reason.literal(&live.reasoning, THINK, &rail, &rail, w, 0);

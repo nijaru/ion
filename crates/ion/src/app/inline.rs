@@ -21,12 +21,13 @@ pub(super) struct Publication {
     group: ItemGroup,
 }
 
-// Only complete assistant items and tool batches may be redrawn. The
+// Only replay an item if all rows we will reproduce are visible. The
 // terminal owns physical visibility; these marks only identify source cuts.
 struct Cut {
     mark: InlineMark,
     start: usize,
     previous: ItemGroup,
+    thought_prefix: usize,
 }
 
 #[derive(Default)]
@@ -66,6 +67,7 @@ impl TuiApp {
             mark,
             start,
             previous: self.prev_visible_group,
+            thought_prefix: 0,
         });
     }
 
@@ -86,7 +88,14 @@ impl TuiApp {
                 })),
                 _ => false,
             };
-            if affected && out.reclaim_inline(cut.mark) {
+            // A long thought can scroll past the top. Hiding it must still
+            // replace the visible tail, but never reprint an offscreen answer.
+            let prefix = if thinking && !self.thinking {
+                cut.thought_prefix
+            } else {
+                0
+            };
+            if affected && out.reclaim_inline_after(cut.mark, prefix) {
                 self.next_item = cut.start;
                 self.prev_visible_group = cut.previous;
                 self.publication = None;
@@ -269,6 +278,11 @@ impl TuiApp {
                 self.next_item + 1,
             )
         };
+        if let Some(cut) = self.recent.cuts.back_mut()
+            && cut.start == self.next_item
+        {
+            cut.thought_prefix = rows.thought_prefix;
+        }
         self.publication = Some(Publication { rows, end, group });
         true
     }

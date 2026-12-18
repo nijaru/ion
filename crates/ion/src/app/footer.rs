@@ -46,18 +46,25 @@ impl Snapshot {
         queued: usize,
     ) -> Vec<Row> {
         let queue = (queued > 0).then(|| format!("{queued} queued"));
+        let ctx = self.context(usage);
+        let window = matches!(ctx, Some(Context::Window { .. }));
         let badges = [
             self.read_only.then_some("read-only"),
             self.ephemeral.then_some("ephemeral"),
             self.settings
                 .as_ref()
-                .is_some_and(|s| !s.auto_compact)
+                .is_some_and(|s| !window && !s.auto_compact)
                 .then_some("no-compact"),
             queue.as_deref(),
         ];
         let (model, right) = self.model(w);
-        let ctx = self.context(usage);
-        let (text, style) = ctx.map_or_else(|| (String::new(), DIM), Context::status);
+        let (short, style) = ctx.map_or_else(|| (String::new(), DIM), Context::status);
+        let text = match &self.settings {
+            Some(s) if window => {
+                format!("{short} ({})", if s.auto_compact { "auto" } else { "off" })
+            }
+            _ => short.clone(),
+        };
         let cost = usage.cost_label();
         let tokens = opts.show_tokens.then(|| usage.tokens_label()).flatten();
         let cache = usage
@@ -104,10 +111,6 @@ impl Snapshot {
             );
         }
 
-        let short = match ctx {
-            Some(ctx @ Context::Window { .. }) => ctx.label(),
-            _ => text.clone(),
-        };
         let (mut left, right) =
             priority(w, &right, &model, [&text, &short], style, cost.as_deref());
         if h >= 8 {
@@ -237,23 +240,20 @@ impl Context {
     }
 
     fn status(self) -> (String, Style) {
-        let label = self.label();
-        if matches!(self, Self::Used(_)) {
-            return (format!("ctx {label}"), DIM);
-        }
-        match self.percent() {
-            Some(pct) if pct > 0.0 => {
-                let style = if pct > 90.0 {
-                    ERR
-                } else if pct > 70.0 {
-                    WARN
-                } else {
-                    DIM
-                };
-                (format!("{label} {pct:.0}%"), style)
-            }
-            _ => (label, DIM),
-        }
+        let Self::Window { win, .. } = self else {
+            return (format!("ctx {}", self.label()), DIM);
+        };
+        let Some(pct) = self.percent() else {
+            return (format!("?/{}", count(win)), DIM);
+        };
+        let style = if pct > 90.0 {
+            ERR
+        } else if pct > 70.0 {
+            WARN
+        } else {
+            DIM
+        };
+        (format!("{pct:.1}%/{}", count(win)), style)
     }
 }
 
@@ -342,7 +342,7 @@ fn priority(
                 }
             }
             let room = usize::from(w).saturating_sub(cols(&row, w) + 2);
-            if room >= 8 {
+            if text == ctx[1] && room >= 8 {
                 return (row, clip(model, room as u16));
             }
         }

@@ -262,8 +262,8 @@ fn live_search_normalizes_whitespace_and_case_across_wraps() {
         reasoning: "OTHER\nΟΣ   NEXT\nunchanged".into(),
         ..Default::default()
     };
-    rows.update(&live, 7, true, false);
-    for (query, row) in [("ος\u{2003}next", 1), ("│ ΟΣ", 1), ("NEXT", 2)] {
+    rows.update(&live, 5, true, false);
+    for (query, row) in [("ος\u{2003}next", 1), ("ΟΣ", 1), ("NEXT", 2)] {
         let hits = live_hits(rows.search_slices(), &normalize(query));
         assert_eq!(hits.len(), 1, "{query}");
         assert!(hits[0].marks(None, row));

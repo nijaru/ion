@@ -70,7 +70,7 @@ fn context_is_visible_at_startup_and_styles_strict_thresholds() {
     let opts = StatusOptions::default();
     let line = |f: &Snapshot, u: &SessionUsage| f.lines(80, 24, u, opts, 0)[0].text();
     f.meta.pricing = Some(Default::default());
-    assert!(line(&f, &u).starts_with("project (main) · 0/262k  "));
+    assert!(line(&f, &u).starts_with("project (main) · 0.0%/262k (auto)  "));
     u.totals = ion_ai::Usage {
         input: 32_000,
         output: 2_000,
@@ -80,15 +80,15 @@ fn context_is_visible_at_startup_and_styles_strict_thresholds() {
     u.last = Some(u.totals);
     assert_eq!(
         line(&f, &u),
-        format!("{:<69}qwen · high", "project (main) · 34k/262k 13%")
+        format!("{:<69}qwen · high", "project (main) · 13.0%/262k (auto)")
     );
 
     f.settings.as_mut().unwrap().context_window = Some(1000);
     for (input, pct, style) in [
-        (700, 70, DIM),
-        (701, 70, WARN),
-        (900, 90, WARN),
-        (901, 90, ERR),
+        (700, "70.0", DIM),
+        (701, "70.1", WARN),
+        (900, "90.0", WARN),
+        (901, "90.1", ERR),
     ] {
         u.last = Some(ion_ai::Usage {
             input,
@@ -100,14 +100,14 @@ fn context_is_visible_at_startup_and_styles_strict_thresholds() {
         assert!(
             row.spans
                 .iter()
-                .any(|s| s.style == style && s.text.contains(&format!("{input}/1.0k {pct}%")))
+                .any(|s| s.style == style && s.text.contains(&format!("{pct}%/1.0k (auto)")))
         );
     }
     u.last = None;
     u.compacted = true;
-    assert!(line(&f, &u).contains(" · ?/1.0k  "));
+    assert!(line(&f, &u).contains(" · ?/1.0k (auto)  "));
     f.settings.as_mut().unwrap().context_tokens = Some(0);
-    assert!(line(&f, &u).contains(" · 0/1.0k  "));
+    assert!(line(&f, &u).contains(" · 0.0%/1.0k (auto)  "));
     f.meta.context_window = None;
     f.settings.as_mut().unwrap().context_window = None;
     assert!(line(&f, &u).starts_with("project (main)  "));
@@ -209,7 +209,7 @@ fn phone_footer_wraps_badges_and_keeps_effort_on_long_models() {
         let rows = f.lines(w, 48, &usage, StatusOptions::default(), 2);
         assert!(rows.len() <= 5);
         let lines: Vec<_> = rows.iter().map(Row::text).collect();
-        for field in ["read-only", "ephemeral", "2 queued", "0/262k", " · high"] {
+        for field in ["read-only", "ephemeral", "2 queued", "0.0%/262k", " · high"] {
             assert!(
                 lines.iter().any(|l| l.contains(field)),
                 "{w}: {field}: {lines:?}"
