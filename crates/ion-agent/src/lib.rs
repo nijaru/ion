@@ -59,8 +59,8 @@ mod native {
         SignedSummary, StopReason, StreamEvent, SummarySignature, ToolSpec, Usage, WireError,
     };
     pub use ion_session::{
-        ArtifactId, ArtifactRef, Authority, Clock, ContextConfig, Entry, InstantMs, JournalError,
-        KeyReceipt, LiveTail, MachineError, OccurrenceId, PromptOrigin, Record, RecoveryProof,
+        ArtifactId, ArtifactRef, Authority, Clock, ContextConfig, Entry, ExecutionId, InstantMs,
+        JournalError, KeyReceipt, LiveTail, MachineError, OccurrenceId, PromptOrigin, Record,
         ReplayPolicy, RequestKey, Seq, SessionId, SqliteHistory, ToolStatus, TurnId, TurnOutcome,
         WallMs,
     };

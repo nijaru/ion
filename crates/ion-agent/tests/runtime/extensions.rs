@@ -1,8 +1,8 @@
 use std::{sync::Arc, time::Duration};
 
 use ion_agent::{
-    Approval, Entry, Hook, HookDecision, HookFuture, HookPipeline, HttpProvider, PreToolCall,
-    RecoveryProof, ReplayPolicy, Runtime, RuntimeError, ScriptedProvider, Seq, Tool, ToolCatalog,
+    Approval, Entry, ExecutionId, Hook, HookDecision, HookFuture, HookPipeline, HttpProvider,
+    PreToolCall, ReplayPolicy, Runtime, RuntimeError, ScriptedProvider, Seq, Tool, ToolCatalog,
     ToolContext, ToolError, ToolOutput, ToolSpec, ToolStatus, TurnOutcome, WallMs, fn_tool,
 };
 use ion_session::{Event, Journal, MachineError, SqliteJournal, TurnMachine};
@@ -598,7 +598,7 @@ async fn changing_cwd_or_http_route_refuses_pending_recovery() {
     drop(db);
     for rt in [build(other.path(), 10000), build(dir.path(), 10001)] {
         let s = rt.open_existing(&path).await.unwrap();
-        let proof = RecoveryProof::CustodyLost {
+        let proof = ExecutionId {
             session_id: s.id().clone(),
             turn: ion_agent::TurnId(1),
             generation: 1,
@@ -672,7 +672,7 @@ async fn passive_turn_restores_the_deferred_catalog_before_recovery() {
     ));
     assert!(s.catalog().iter_specs().any(|t| t.name == "discover"));
     s.stage_tools(ToolCatalog::new([discover, deferred]).unwrap());
-    let stale = RecoveryProof::CustodyLost {
+    let stale = ExecutionId {
         session_id: s.id().clone(),
         turn,
         generation: status.generation().unwrap() - 1,

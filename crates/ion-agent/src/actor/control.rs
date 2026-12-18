@@ -128,11 +128,7 @@ impl SessionActor {
                 // A run owns its stop channel across continuations. Check it
                 // before dispatch, without occupying the session's urgent slot.
                 Some(tx) = super::settlement::stop_request(&mut self.task) => {
-                    let stopped = self.stop().await;
-                    if stopped.is_ok() && let Some(task) = &mut self.task {
-                        task.stop = None;
-                    }
-                    reply(tx, stopped)?;
+                    reply(tx, self.stop().await)?;
                 }
                 out = async {
                     match &mut self.stop_hook {
@@ -472,7 +468,9 @@ impl SessionActor {
                 .await;
                 reply(tx, out)?;
             }
-            Command::Resume { proof, cancel, tx } => self.start_recovery(proof, cancel, tx).await?,
+            Command::Resume { target, cancel, tx } => {
+                self.start_recovery(target, cancel, tx).await?
+            }
             Command::Wait { turn, task, tx } => {
                 let result = self.wait(turn, task).await;
                 reply(tx, result)?;

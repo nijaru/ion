@@ -72,7 +72,7 @@ async fn a_snapshot_cannot_recover_a_later_generation_of_the_same_turn() {
             &db.head().unwrap(),
             None,
             Event::Resume {
-                proof: snapshot.recovery().unwrap(),
+                target: snapshot.recovery().unwrap(),
                 authority: rt.profile().authority(),
                 wall_ms: WallMs(2),
             },

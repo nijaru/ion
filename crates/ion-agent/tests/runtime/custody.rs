@@ -8,7 +8,7 @@ use std::{
 
 use futures_util::stream;
 use ion_agent::{
-    Admission, CloseMode, ContentPart, Entry, EventStream, Notice, ReceiptStatus, RecoveryProof,
+    Admission, CloseMode, ContentPart, Entry, EventStream, ExecutionId, Notice, ReceiptStatus,
     RequestKey, Runtime, RuntimeError, ScriptedProvider, Seq, StreamEvent, Tool, ToolError,
     ToolOutput, ToolSpec, ToolStatus, TurnId, TurnOutcome, WallMs, fn_tool,
 };
@@ -181,7 +181,8 @@ async fn interrupt_joins_active_tool_and_skips_remaining_calls() {
     let s = rt.open_new(&path).await.unwrap();
     let h = s.history().unwrap();
     let mut obs = s.observe();
-    let turn = s.submit(input("run")).await.unwrap().turn();
+    let run = s.submit(input("run")).await.unwrap();
+    let turn = run.turn();
     tokio::time::timeout(Duration::from_secs(5), started.notified())
         .await
         .unwrap();
@@ -211,6 +212,10 @@ async fn interrupt_joins_active_tool_and_skips_remaining_calls() {
         () = cancelled.notified() => {}
     }
     assert!(h.unfinished_turn().unwrap().unwrap().stopping);
+    // The session already accepted a stop. A receipt cannot claim a second
+    // stop, and neither acknowledgement means cleanup has joined.
+    assert!(!run.request_stop().await.unwrap());
+    assert!(futures_util::poll!(std::pin::pin!(run.wait())).is_pending());
     assert!(futures_util::poll!(&mut interrupt).is_pending());
     drop(interrupt);
     let mut interrupt = Box::pin(s.interrupt());
@@ -427,7 +432,7 @@ async fn passive_reopen_requires_explicit_recovery_and_never_replays_unsafe_inte
         h.unfinished_turn().unwrap().unwrap().pending_intents.len(),
         1
     );
-    let proof = RecoveryProof::CustodyLost {
+    let proof = ExecutionId {
         session_id: s.id().clone(),
         turn: t.turn,
         generation: t.generation,

@@ -12,7 +12,7 @@ use std::{path::Path, sync::Arc};
 
 use ion_ai::{ContentPart, Effort, Message, ModelRef, Role};
 use ion_session::{
-    Authority, Record, RecoveryProof, RequestKey, Seq, SessionId, SqliteHistory, TurnId,
+    Authority, ExecutionId, Record, RequestKey, Seq, SessionId, SqliteHistory, TurnId,
 };
 use tokio::{
     sync::{broadcast, mpsc, oneshot, watch},
@@ -249,21 +249,22 @@ impl Session {
     }
 
     /// Inspect unfinished work without restoring tools or starting a turn.
-    pub async fn recovery(&self) -> Result<Option<RecoveryProof>, RuntimeError> {
+    pub async fn recovery(&self) -> Result<Option<ExecutionId>, RuntimeError> {
         Ok(self.status_detail().await?.recovery())
     }
 
-    /// Cancel prevents recovery admission; after admission, use `interrupt` to stop the turn.
+    /// Resume only a passive execution matching the supplied snapshot.
+    /// Cancel prevents admission; after admission, use the returned run to stop it.
     pub async fn resume(
         &self,
-        proof: RecoveryProof,
+        target: ExecutionId,
         cancel: CancellationToken,
     ) -> Result<Option<Run>, RuntimeError> {
         if cancel.is_cancelled() {
             return Err(RuntimeError::RecoveryCancelled);
         }
         self.ask(|tx| Command::Resume {
-            proof,
+            target,
             cancel: cancel.child_token(),
             tx,
         })

@@ -608,7 +608,10 @@ async fn interrupted_saved_turn_requires_explicit_resume() {
     let stop = TurnMachine::step(
         &db.head().unwrap(),
         None,
-        Event::StopRequested { wall_ms: WallMs(2) },
+        Event::StopRequested {
+            target: ion_session::ExecutionId::current(&db.head().unwrap()).unwrap(),
+            wall_ms: WallMs(2),
+        },
     )
     .unwrap();
     db.commit(stop.into_plan().unwrap()).unwrap();

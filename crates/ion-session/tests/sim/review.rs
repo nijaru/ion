@@ -1,6 +1,48 @@
 use super::*;
 
 #[test]
+fn delayed_stop_cannot_cross_sessions_turns_or_recovery() {
+    let mut j = MemJournal::new(sid());
+    run(&mut j, submit("first"));
+    let original = ExecutionId::current(&j.head().unwrap()).unwrap();
+    let stop = |target| Event::StopRequested {
+        target,
+        wall_ms: WallMs(120),
+    };
+    let other = ExecutionId {
+        session_id: SessionId("other".into()),
+        ..original.clone()
+    };
+    assert!(matches!(
+        plan(&j, stop(other)),
+        Err(MachineError::InvalidEvent(_))
+    ));
+    let mut j = j.reopen();
+    let resumed = run(&mut j, resume("model"));
+    assert_eq!(
+        plan(&j, stop(original.clone())),
+        Err(MachineError::StaleGeneration)
+    );
+    let current = ExecutionId::current(&j.head().unwrap()).unwrap();
+    finish(&mut j, model(&resumed));
+    assert_eq!(plan(&j, stop(current)), Err(MachineError::NoActiveTurn));
+    let second = model(&run(
+        &mut j,
+        Event::Submit {
+            key: None,
+            input: msg("second"),
+            authority: auth("model"),
+            wall_ms: WallMs(130),
+        },
+    ));
+    assert!(matches!(
+        plan(&j, stop(original)),
+        Err(MachineError::StaleTurn { .. })
+    ));
+    finish(&mut j, second);
+}
+
+#[test]
 fn model_completion_after_stop_never_dispatches_tools() {
     let mut j = MemJournal::new(sid());
     let attempt = model(&run(&mut j, submit("start")));
@@ -13,9 +55,11 @@ fn model_completion_after_stop_never_dispatches_tools() {
             wall_ms: WallMs(105),
         },
     );
+    let target = ion_session::ExecutionId::current(&j.head().unwrap()).unwrap();
     let stop = run(
         &mut j,
         Event::StopRequested {
+            target,
             wall_ms: WallMs(110),
         },
     );
@@ -229,7 +273,7 @@ fn undeclared_tool_rejects_the_entire_batch() {
 }
 
 #[test]
-fn stopping_requires_matching_recovery_proof_before_settlement() {
+fn stopping_requires_matching_execution_before_settlement() {
     let mut j = MemJournal::new(sid());
     let authority = auth_with("model", [0; 32], ReplayPolicy::Idempotent);
     let attempt = model(&run(
@@ -243,15 +287,17 @@ fn stopping_requires_matching_recovery_proof_before_settlement() {
     ));
     let step = run(&mut j, batch(attempt, 1));
     let old = &calls(&step)[0];
+    let target = ion_session::ExecutionId::current(&j.head().unwrap()).unwrap();
     run(
         &mut j,
         Event::StopRequested {
+            target,
             wall_ms: WallMs(130),
         },
     );
     let before = j.head().unwrap();
     let resume = |generation| Event::Resume {
-        proof: RecoveryProof::CustodyLost {
+        target: ExecutionId {
             session_id: sid(),
             turn: TurnId(1),
             generation,

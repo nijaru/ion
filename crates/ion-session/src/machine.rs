@@ -14,27 +14,20 @@ use crate::{
     WallMs,
 };
 
-/// The driver attests that the named generation no longer owns live execution.
+/// Identifies one activation of a physical turn. This is a target, not a
+/// lease: before resuming, the owner must independently establish that the
+/// previous activation has joined or lost custody.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RecoveryProof {
-    CustodyLost {
-        session_id: crate::SessionId,
-        turn: TurnId,
-        generation: u64,
-    },
-    Joined {
-        session_id: crate::SessionId,
-        turn: TurnId,
-        generation: u64,
-    },
+pub struct ExecutionId {
+    pub session_id: crate::SessionId,
+    pub turn: TurnId,
+    pub generation: u64,
 }
 
-impl RecoveryProof {
-    /// Bind the owner's attestation to this exact snapshot. The caller must
-    /// establish loss of custody independently; a journal read cannot prove it.
-    pub fn custody_lost(head: &JournalHead) -> Option<Self> {
+impl ExecutionId {
+    pub fn current(head: &JournalHead) -> Option<Self> {
         let active = head.active.as_ref()?;
-        Some(Self::CustodyLost {
+        Some(Self {
             session_id: head.session.clone(),
             turn: active.turn,
             generation: active.generation,
@@ -42,24 +35,14 @@ impl RecoveryProof {
     }
 
     pub fn check(&self, head: &JournalHead) -> Result<(), MachineError> {
-        let (Self::CustodyLost {
-            session_id,
-            turn,
-            generation,
+        if self.session_id != head.session {
+            return Err(invalid("execution belongs to another session"));
         }
-        | Self::Joined {
-            session_id,
-            turn,
-            generation,
-        }) = self;
-        if session_id != &head.session {
-            return Err(invalid("recovery proof is for another session"));
-        }
-        require_turn(head, *turn)?;
+        require_turn(head, self.turn)?;
         if !head
             .active
             .as_ref()
-            .is_some_and(|a| a.generation == *generation)
+            .is_some_and(|a| a.generation == self.generation)
         {
             return Err(MachineError::StaleGeneration);
         }
@@ -110,7 +93,7 @@ pub enum Event {
         wall_ms: WallMs,
     },
     Resume {
-        proof: RecoveryProof,
+        target: ExecutionId,
         authority: Authority,
         wall_ms: WallMs,
     },
@@ -140,6 +123,7 @@ pub enum Event {
         wall_ms: WallMs,
     },
     StopRequested {
+        target: ExecutionId,
         wall_ms: WallMs,
     },
 }
@@ -397,13 +381,16 @@ impl TurnMachine {
                 step.end(turn, outcome, wall_ms);
             }
             Event::Resume {
-                proof,
+                target,
                 authority,
                 wall_ms,
             } => {
-                return tools::resume(head, active, proof, authority, wall_ms);
+                return tools::resume(head, active, target, authority, wall_ms);
             }
-            Event::StopRequested { wall_ms } => return Ok(tools::stop(head.rev, active, wall_ms)),
+            Event::StopRequested { target, wall_ms } => {
+                target.check(head)?;
+                return Ok(tools::stop(head.rev, active, wall_ms));
+            }
             Event::ToolObserved {
                 generation,
                 occ,

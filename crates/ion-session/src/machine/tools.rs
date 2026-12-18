@@ -1,5 +1,5 @@
 use super::{
-    Authority, DispatchedCall, Effect, MachineError, Proposal, RecoveryProof, Step, invalid, next,
+    Authority, DispatchedCall, Effect, ExecutionId, MachineError, Proposal, Step, invalid, next,
 };
 use crate::{
     ActiveTurnSummary, Entry, JournalHead, OccurrenceId, OperatorCall, QueuedCall, ReplayPolicy,
@@ -53,11 +53,11 @@ pub(super) fn operator(
 pub(super) fn resume(
     head: &JournalHead,
     active: &ActiveTurnSummary,
-    proof: RecoveryProof,
+    target: ExecutionId,
     auth: Authority,
     wall_ms: WallMs,
 ) -> Result<Step, MachineError> {
-    proof.check(head)?;
+    target.check(head)?;
     let turn = active.turn;
     let generation = active
         .generation

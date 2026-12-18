@@ -9,7 +9,7 @@ use ion_agent::{
     CancellationToken, CloseMode, Notice, Observer, RuntimeError, Session, ToolError, TurnSummary,
 };
 use ion_ai::{ContentPart, Usage};
-use ion_session::{Entry, Record, RecoveryProof, Seq, TurnId, TurnOutcome};
+use ion_session::{Entry, ExecutionId, Record, Seq, TurnId, TurnOutcome};
 use serde::Serialize;
 use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -166,13 +166,10 @@ async fn drive(
     let st = session.status_detail().await?;
     out.seq = st.rev;
     let mut recovery = st.recovery();
-    if !resume && let Some(proof) = recovery {
-        let (RecoveryProof::CustodyLost {
+    if !resume && let Some(target) = recovery {
+        let ExecutionId {
             turn, generation, ..
-        }
-        | RecoveryProof::Joined {
-            turn, generation, ..
-        }) = proof;
+        } = target;
         return Err(RunError::Passive {
             turn: turn.0,
             generation,
@@ -186,10 +183,10 @@ async fn drive(
             return Ok(None);
         }
         let mut obs = session.observe();
-        let run = if let Some(proof) = recovery.take() {
+        let run = if let Some(target) = recovery.take() {
             let cancel = CancellationToken::new();
             let _guard = cancel.clone().drop_guard();
-            let mut job = std::pin::pin!(session.resume(proof, cancel.clone()));
+            let mut job = std::pin::pin!(session.resume(target, cancel.clone()));
             tokio::select! {
                 biased;
                 reason = stop.as_mut() => {

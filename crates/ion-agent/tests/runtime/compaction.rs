@@ -487,7 +487,7 @@ async fn recovering_a_continuation_does_not_reenable_recursive_compaction() {
     );
     assert!(script.requests().is_empty());
     s.resume(
-        RecoveryProof::CustodyLost {
+        ExecutionId {
             session_id: s.id().clone(),
             turn: a.turn,
             generation: a.generation,

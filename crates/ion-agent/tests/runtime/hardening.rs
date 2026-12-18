@@ -62,7 +62,7 @@ async fn passive_steer_and_wait_return_passive_turn() {
     assert_eq!(s.recovery().await.unwrap(), Some(proof.clone()));
     assert_eq!(
         proof,
-        RecoveryProof::CustodyLost {
+        ExecutionId {
             session_id: s.id().clone(),
             turn,
             generation: 1,

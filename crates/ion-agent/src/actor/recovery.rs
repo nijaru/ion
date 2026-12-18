@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use ion_session::{Authority, Event, MachineError, RecoveryProof, TurnMachine};
+use ion_session::{Authority, Event, ExecutionId, MachineError, TurnMachine};
 use tokio_util::sync::CancellationToken;
 
 use super::{
@@ -14,14 +14,14 @@ pub(super) type Restored = Result<Vec<Arc<dyn Tool>>, ToolError>;
 
 pub(super) struct Recovery {
     cancel: CancellationToken,
-    proof: RecoveryProof,
+    target: ExecutionId,
     tx: Reply<Option<crate::Run>>,
 }
 
 impl SessionActor {
     pub(super) async fn passive_authority(
         &self,
-        proof: Option<&RecoveryProof>,
+        target: Option<&ExecutionId>,
     ) -> Result<Option<Authority>, RuntimeError> {
         if self.has_active_worker() {
             return Ok(None);
@@ -30,8 +30,8 @@ impl SessionActor {
         let Some(active) = head.active.as_ref().filter(|a| !a.is_operator()) else {
             return Ok(None);
         };
-        if let Some(proof) = proof {
-            proof.check(&head)?;
+        if let Some(target) = target {
+            target.check(&head)?;
             self.require_model()?;
         }
         Ok(active.authority().cloned())
@@ -39,7 +39,7 @@ impl SessionActor {
 
     pub(super) async fn start_recovery(
         &mut self,
-        proof: RecoveryProof,
+        target: ExecutionId,
         cancel: CancellationToken,
         tx: Reply<Option<crate::Run>>,
     ) -> Result<(), RuntimeError> {
@@ -53,7 +53,7 @@ impl SessionActor {
             let Some(restorer) = self.profile.restorer.clone() else {
                 return Ok(None);
             };
-            let Some(auth) = self.passive_authority(Some(&proof)).await? else {
+            let Some(auth) = self.passive_authority(Some(&target)).await? else {
                 return Ok(None);
             };
             if auth.model() != &self.profile.model
@@ -72,12 +72,12 @@ impl SessionActor {
                     cancel: cancel.clone(),
                     join: tokio::spawn(async move {
                         let out = restorer.restore(names, cancel.clone()).await;
-                        Next::Restored(Recovery { cancel, proof, tx }, out)
+                        Next::Restored(Recovery { cancel, target, tx }, out)
                     }),
                 };
                 Ok(())
             }
-            Ok(None) => reply(tx, self.resume(proof, Vec::new(), &cancel).await),
+            Ok(None) => reply(tx, self.resume(target, Vec::new(), &cancel).await),
             Err(err) => reply(tx, Err(err)),
         }
     }
@@ -94,14 +94,14 @@ impl SessionActor {
             }
             _ if job.cancel.is_cancelled() => Err(RuntimeError::RecoveryCancelled),
             Err(err) => Err(err.into()),
-            Ok(tools) => self.resume(job.proof, tools, &job.cancel).await,
+            Ok(tools) => self.resume(job.target, tools, &job.cancel).await,
         };
         reply(job.tx, out)
     }
 
     async fn resume(
         &mut self,
-        proof: RecoveryProof,
+        target: ExecutionId,
         tools: Vec<Arc<dyn Tool>>,
         cancel: &CancellationToken,
     ) -> Result<Option<crate::Run>, RuntimeError> {
@@ -125,7 +125,7 @@ impl SessionActor {
                 None,
             )
         } else {
-            proof.check(&head)?;
+            target.check(&head)?;
             self.require_model()?;
             let mut next = self.prepare_tools();
             for tool in tools {
@@ -134,7 +134,7 @@ impl SessionActor {
             (self.profile.authority_with(&next.tools), Some(next))
         };
         let ev = Event::Resume {
-            proof,
+            target,
             authority,
             wall_ms: self.profile.clock.now_wall(),
         };

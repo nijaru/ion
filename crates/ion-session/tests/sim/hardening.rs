@@ -62,7 +62,7 @@ fn recovery_checks_session_and_execution_scope_and_marks_nested_custody_unknown(
     })
     .unwrap();
     let resume = |session_id, scope| Event::Resume {
-        proof: RecoveryProof::Joined {
+        target: ExecutionId {
             session_id,
             turn: TurnId(1),
             generation: 1,

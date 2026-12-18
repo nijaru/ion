@@ -1,5 +1,5 @@
 use ion_ai::{ContentPart, Message, Role};
-use ion_session::{KeyReceipt, MachineError, RecoveryProof, RequestKey, TurnId};
+use ion_session::{ExecutionId, KeyReceipt, MachineError, RequestKey, TurnId};
 use std::{path::PathBuf, sync::Arc};
 use tokio::{
     sync::{oneshot, watch},
@@ -15,7 +15,7 @@ pub enum Input {
         key: Option<RequestKey>,
         message: Message,
     },
-    Recover(RecoveryProof),
+    Recover(ExecutionId),
 }
 
 impl Input {
@@ -165,7 +165,7 @@ impl Agent {
         self.session.page(after, limit.min(256)).await
     }
 
-    pub async fn recovery(&self) -> Result<Option<RecoveryProof>, RuntimeError> {
+    pub async fn recovery(&self) -> Result<Option<ExecutionId>, RuntimeError> {
         if self.running() {
             return Ok(None);
         }
@@ -195,8 +195,8 @@ impl Agent {
                         other => other.into_run()?,
                     }
                 }
-                Input::Recover(proof) => session
-                    .resume(proof, signal.clone())
+                Input::Recover(target) => session
+                    .resume(target, signal.clone())
                     .await?
                     .ok_or(MachineError::NoActiveTurn)?,
             };

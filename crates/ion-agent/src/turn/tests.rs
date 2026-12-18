@@ -4,8 +4,9 @@ use ion_ai::{
     ContentPart, Message, ModelContext, ModelId, ProviderId, Response, Role, ToolSpec, WireError,
 };
 use ion_session::{
-    AppliedStep, Authority, Committed, ContextConfig, Effect, Event, Journal, JournalError,
-    MemJournal, ReplayPolicy, Seq, SessionId, ToolFingerprint, ToolStatus, TurnMachine, WallMs,
+    AppliedStep, Authority, Committed, ContextConfig, Effect, Event, ExecutionId, Journal,
+    JournalError, MemJournal, ReplayPolicy, Seq, SessionId, ToolFingerprint, ToolStatus,
+    TurnMachine, WallMs,
 };
 use ion_session::{CommitPlan, TurnId};
 use serde_json::json;
@@ -97,6 +98,8 @@ fn local(writable: bool) -> Local {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Cut {
+    AfterAdmission,
+    AfterContext,
     BeforeIntent,
     LostIntentAck,
     AfterIntent,
@@ -110,6 +113,8 @@ struct Activation<'a> {
     ready: Option<Ready>,
     batch: Option<Batch>,
     cut: Option<Cut>,
+    stop: Rc<Cell<Option<ExecutionId>>>,
+    stopping: bool,
 }
 
 impl Local {
@@ -120,6 +125,8 @@ impl Local {
             ready: None,
             batch: None,
             cut: None,
+            stop: Rc::default(),
+            stopping: false,
         }
     }
 
@@ -143,7 +150,41 @@ impl Local {
     }
 }
 
+async fn yield_once() {
+    let mut first = true;
+    poll_fn(|cx| {
+        if std::mem::take(&mut first) {
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        } else {
+            Poll::Ready(())
+        }
+    })
+    .await
+}
+
 impl Activation<'_> {
+    async fn checkpoint(&mut self, at: Cut) -> Result<(), JournalError> {
+        if self.cut != Some(at) {
+            return Ok(());
+        }
+        self.cut = None;
+        yield_once().await;
+        if let Some(target) = self.stop.take() {
+            let event = Event::StopRequested {
+                target,
+                wall_ms: self.now(),
+            };
+            let applied = apply(&mut self.local.journal, event)?;
+            assert!(matches!(
+                applied.effects.as_slice(),
+                [Effect::CancelActive { .. }]
+            ));
+            self.stopping = true;
+        }
+        Ok(())
+    }
+
     fn commit(&mut self, event: Event, room: Option<Room>) -> Result<(), JournalError> {
         let applied = apply(&mut self.local.journal, event)?;
         for rec in applied.records {
@@ -179,13 +220,19 @@ impl Activation<'_> {
 impl Host for Activation<'_> {
     type Error = JournalError;
     async fn next(&mut self) -> Result<Option<Ready>, JournalError> {
+        self.checkpoint(Cut::AfterAdmission).await?;
+        if self.ready.is_none() && self.stopping {
+            // Simulate a stop hook still joining after the durable turn end.
+            assert!(self.local.journal.head()?.active.is_none());
+            yield_once().await;
+        }
         Ok(self.ready.take())
     }
     fn requests(&mut self) -> &mut Requests {
         &mut self.requests
     }
     fn cancelled(&self) -> bool {
-        false
+        self.stopping
     }
     fn now(&self) -> WallMs {
         WallMs(2)
@@ -235,7 +282,7 @@ impl Host for Activation<'_> {
                 change: Some(Box::new(change)),
             }],
         })?;
-        Ok(())
+        self.checkpoint(Cut::AfterContext).await
     }
     async fn send(
         &mut self,
@@ -298,15 +345,9 @@ impl Host for Activation<'_> {
                 |mut call| {
                     let pending = pending.clone();
                     async move {
-                        poll_fn(|cx| {
-                            if pending.replace(false) {
-                                cx.waker().wake_by_ref();
-                                Poll::Pending
-                            } else {
-                                Poll::Ready(())
-                            }
-                        })
-                        .await;
+                        if pending.replace(false) {
+                            yield_once().await;
+                        }
                         if call.args["path"] == "./a" {
                             call.args["path"] = json!("a");
                         }
@@ -319,26 +360,41 @@ impl Host for Activation<'_> {
         Ok(model)
     }
     async fn advance(&mut self, event: Event, room: Option<Room>) -> Result<(), JournalError> {
-        let intent = matches!(&event, Event::ModelDone {resp,..} if resp.parts.iter().any(|p|matches!(p,ContentPart::ToolCall{name,..} if name=="edit")));
-        if intent && self.cut == Some(Cut::BeforeIntent) {
-            std::future::pending::<()>().await;
+        let intent = matches!(&event, Event::ModelDone { resp, .. } if resp.parts.iter()
+            .any(|p| matches!(p, ContentPart::ToolCall { name, .. } if name == "edit")));
+        let observed = matches!(&event, Event::ToolObserved { tool, .. } if tool == "edit");
+        if intent {
+            self.checkpoint(Cut::BeforeIntent).await?;
         }
         if intent && self.cut == Some(Cut::LostIntentAck) {
             self.local.journal.fail_next_uncertain();
         }
         self.commit(event, room)?;
-        if (intent && self.cut == Some(Cut::AfterIntent))
-            || (self.cut == Some(Cut::AfterResult)
-                && self.local.executed.last().is_some_and(|t| t == "edit"))
-        {
-            std::future::pending::<()>().await;
+        if intent {
+            self.checkpoint(Cut::AfterIntent).await?;
+        } else if observed {
+            self.checkpoint(Cut::AfterResult).await?;
         }
         Ok(())
     }
     async fn dispatch(&mut self) -> Result<Option<Event>, JournalError> {
         let mut batch = self.batch.take().unwrap();
-        let Dispatch::Run(group) = batch.next_group(false, |_| None).unwrap() else {
-            panic!()
+        let group = match batch.next_group(self.cancelled(), |_| None).unwrap() {
+            Dispatch::Run(group) => group,
+            Dispatch::Skip(call) => {
+                assert!(call.admission == Admission::Approved);
+                return Ok(Some(batch.room.observe(
+                    call,
+                    Observation {
+                        status: ToolStatus::Skipped,
+                        model_view: "stopped".into(),
+                        images: vec![],
+                        compact: None,
+                        artifact: None,
+                    },
+                    self.now(),
+                )));
+            }
         };
         assert!(!batch.has_calls());
         let [(call, args)] = <[_; 1]>::try_from(group.calls).ok().unwrap();
@@ -349,9 +405,7 @@ impl Host for Activation<'_> {
             "edit" => {
                 assert_eq!(self.local.file, args["old"]);
                 self.local.file = args["new"].as_str().unwrap().into();
-                if self.cut == Some(Cut::AfterEdit) {
-                    std::future::pending::<()>().await;
-                }
+                self.checkpoint(Cut::AfterEdit).await?;
                 "edited".into()
             }
             "check" => {
@@ -396,9 +450,70 @@ fn uncertain_context_commit_stops_before_delivery() {
 }
 
 #[test]
+fn stop_joins_before_return_and_preserves_completed_edits() {
+    for (cut, expected) in [
+        (Cut::AfterAdmission, None),
+        (Cut::AfterContext, None),
+        (Cut::BeforeIntent, None),
+        (Cut::AfterIntent, Some(ToolStatus::Skipped)),
+        (Cut::AfterEdit, Some(ToolStatus::Ok)),
+        (Cut::AfterResult, Some(ToolStatus::Ok)),
+    ] {
+        let mut local = local(true);
+        local.pending.set(false);
+        {
+            let mut activation = local.start();
+            let target = ExecutionId::current(&activation.local.journal.head().unwrap()).unwrap();
+            let stop = activation.stop.clone();
+            activation.cut = Some(cut);
+            let mut driver = pin!(driver::run(activation));
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(driver.as_mut().poll(&mut cx).is_pending());
+            stop.set(Some(target));
+            assert!(driver.as_mut().poll(&mut cx).is_pending());
+            assert!(stop.take().is_none());
+            assert!(matches!(driver.as_mut().poll(&mut cx), Poll::Ready(Ok(()))));
+        }
+        let records = local.journal.all_records().unwrap();
+        assert!(matches!(
+            records.last().unwrap().entry,
+            Entry::TurnEnded {
+                outcome: ion_session::TurnOutcome::Stopped,
+                ..
+            }
+        ));
+        assert_eq!(
+            local.trace.len(),
+            if matches!(cut, Cut::AfterAdmission | Cut::AfterContext) {
+                0
+            } else {
+                2
+            }
+        );
+        assert_eq!(
+            local.file,
+            if expected == Some(ToolStatus::Ok) {
+                "fixed"
+            } else {
+                "broken"
+            }
+        );
+        assert_eq!(
+            records.iter().find_map(|r| match &r.entry {
+                Entry::ToolResult { tool, status, .. } if tool == "edit" => Some(status),
+                _ => None,
+            }),
+            expected.as_ref()
+        );
+    }
+}
+
+#[test]
 fn dropped_activation_recovers_only_committed_work() {
-    use ion_session::{MachineError, RecoveryProof};
+    use ion_session::MachineError;
     for cut in [
+        Cut::AfterAdmission,
+        Cut::AfterContext,
         Cut::BeforeIntent,
         Cut::LostIntentAck,
         Cut::AfterIntent,
@@ -406,12 +521,12 @@ fn dropped_activation_recovers_only_committed_work() {
         Cut::AfterResult,
     ] {
         let mut local = local(true);
+        local.pending.set(false);
         let mut cx = Context::from_waker(Waker::noop());
         {
             let mut activation = local.start();
             activation.cut = Some(cut);
             let mut driver = pin!(driver::run(activation));
-            assert!(driver.as_mut().poll(&mut cx).is_pending()); // authorization
             let result = driver.as_mut().poll(&mut cx);
             if cut == Cut::LostIntentAck {
                 assert!(matches!(
@@ -425,16 +540,16 @@ fn dropped_activation_recovers_only_committed_work() {
         local.journal = local.journal.reopen();
         let edited = matches!(cut, Cut::AfterEdit | Cut::AfterResult);
         assert_eq!(local.file, if edited { "fixed" } else { "broken" });
-        let proof = RecoveryProof::custody_lost(&local.journal.head().unwrap()).unwrap();
+        let target = ExecutionId::current(&local.journal.head().unwrap()).unwrap();
         let resume = Event::Resume {
-            proof: proof.clone(),
+            target: target.clone(),
             authority: local.authority.clone(),
             wall_ms: WallMs(2),
         };
         let mut next = local.activate();
         next.commit(resume, None).unwrap();
         let head = next.local.journal.head().unwrap();
-        assert_eq!(proof.check(&head), Err(MachineError::StaleGeneration));
+        assert_eq!(target.check(&head), Err(MachineError::StaleGeneration));
         assert!(matches!(
             pin!(driver::run(next)).poll(&mut cx),
             Poll::Ready(Ok(()))

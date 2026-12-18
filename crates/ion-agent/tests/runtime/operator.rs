@@ -1,7 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
 use ion_agent::{
-    Entry, Hook, HookFuture, HookPipeline, ModelProvider, PreToolCall, RecoveryProof, Request,
+    Entry, ExecutionId, Hook, HookFuture, HookPipeline, ModelProvider, PreToolCall, Request,
     Runtime, ScriptedProvider, Seq, StreamFuture, ToolOutput, ToolSpec, TurnId, TurnOutcome,
     fn_tool,
 };
@@ -79,7 +79,7 @@ async fn detached_history_and_reopen_recover_a_lost_operator_without_execution_a
     let proof = status.recovery().unwrap();
     assert_eq!(
         proof,
-        RecoveryProof::CustodyLost {
+        ExecutionId {
             session_id,
             turn: TurnId(1),
             generation: 1,

@@ -228,9 +228,11 @@ fn transcript_clears_live_tail_at_committed_boundaries() {
     assert_eq!(transcript.items()[1].id.seq, calls(&step)[0].occ.seq);
     assert!(matches!(transcript.items()[1].kind, ItemKind::Assistant(_)));
 
+    let target = ion_session::ExecutionId::current(&j.head().unwrap()).unwrap();
     let stop = run(
         &mut j,
         Event::StopRequested {
+            target,
             wall_ms: WallMs(110),
         },
     );

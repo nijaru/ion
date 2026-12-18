@@ -285,7 +285,7 @@ fn schema_diagnostics_exclude_argument_values_and_fingerprints_are_canonical() {
 
 #[tokio::test]
 async fn denied_idempotent_call_has_no_intent_to_replay_after_loss() {
-    use ion_agent::{RecoveryProof, ReplayPolicy, TurnOutcome};
+    use ion_agent::{ExecutionId, ReplayPolicy, TurnOutcome};
     use ion_session::{Event, Journal, SessionId, SqliteJournal, TurnMachine, WallMs};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -406,7 +406,7 @@ async fn denied_idempotent_call_has_no_intent_to_replay_after_loss() {
         assert_eq!(cut.pending_intents.values().next().unwrap().call_id, "a");
         assert_eq!(
             s.resume(
-                RecoveryProof::CustodyLost {
+                ExecutionId {
                     session_id: s.id().clone(),
                     turn: t.turn,
                     generation: cut.generation,

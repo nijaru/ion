@@ -303,21 +303,32 @@ impl SessionActor {
     }
 
     async fn stop(&mut self) -> Result<bool, RuntimeError> {
+        let joining = self.interrupt_work().await?;
+        // Session controls and run receipts target the same work. Once either
+        // succeeds, close admission for further stops but keep the join alive.
+        if joining && let Some(task) = &mut self.task {
+            task.stop = None;
+        }
+        Ok(joining)
+    }
+
+    async fn interrupt_work(&mut self) -> Result<bool, RuntimeError> {
         if let drive::Work::Restore { cancel, .. } = &self.work {
             cancel.cancel();
             return Ok(true);
         }
         let head = self.head().await?;
-        let Some(active) = head.active else {
+        let Some(target) = ion_session::ExecutionId::current(&head) else {
             if let Some(cancel) = &self.cancel {
                 cancel.cancel();
                 return Ok(true);
             }
             return Ok(self.stop_hook.is_some());
         };
-        self.require_worker(active.turn)?;
+        self.require_worker(target.turn)?;
         self.advance(
             Event::StopRequested {
+                target,
                 wall_ms: self.profile.clock.now_wall(),
             },
             None,

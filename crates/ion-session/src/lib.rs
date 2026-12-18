@@ -25,7 +25,7 @@ pub use journal::{
     fold_head, validate_tool_batch,
 };
 pub use machine::{
-    AppliedStep, Authority, Committed, DispatchedCall, Effect, Event, MachineError, RecoveryProof,
+    AppliedStep, Authority, Committed, DispatchedCall, Effect, Event, ExecutionId, MachineError,
     RejectedCall, Step, ToolFingerprint, TurnMachine,
 };
 #[cfg(feature = "sqlite")]

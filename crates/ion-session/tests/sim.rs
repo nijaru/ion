@@ -68,7 +68,7 @@ fn submit(text: &str) -> Event {
 
 fn resume(model: &str) -> Event {
     Event::Resume {
-        proof: RecoveryProof::CustodyLost {
+        target: ExecutionId {
             session_id: sid(),
             turn: TurnId(1),
             generation: 1,
@@ -388,9 +388,11 @@ fn stop_mid_tool<J: Journal>(mut j: J, reopen: impl Fn(J) -> J) {
     // A manually staged cut leaves the last sibling without a committed dispatch intent.
     plan.entries.pop();
     j.commit(plan).unwrap();
+    let target = ion_session::ExecutionId::current(&j.head().unwrap()).unwrap();
     let stop = run(
         &mut j,
         Event::StopRequested {
+            target,
             wall_ms: WallMs(110),
         },
     );

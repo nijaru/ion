@@ -1,5 +1,5 @@
 use ion_ai::{Effort, ModelRef, Usage};
-use ion_session::{KeyReceipt, LiveTail, RecoveryProof, Seq, TurnId, TurnOutcome};
+use ion_session::{ExecutionId, KeyReceipt, LiveTail, Seq, TurnId, TurnOutcome};
 use std::{path::PathBuf, sync::Arc};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionStatus {
@@ -14,10 +14,9 @@ pub struct SessionStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Active {
-    turn: TurnId,
-    generation: u64,
+    id: ExecutionId,
     operator: bool,
-    recovery: Option<RecoveryProof>,
+    working: bool,
 }
 
 impl SessionStatus {
@@ -34,21 +33,16 @@ impl SessionStatus {
             model: None,
             effort: None,
             name: None,
-            active: head.active.as_ref().map(|a| Active {
-                turn: a.turn,
-                generation: a.generation,
-                operator: a.is_operator(),
-                recovery: if working {
-                    None
-                } else {
-                    RecoveryProof::custody_lost(&head)
-                },
+            active: ExecutionId::current(&head).map(|id| Active {
+                id,
+                working,
+                operator: head.active.as_ref().is_some_and(|a| a.is_operator()),
             }),
         }
     }
 
     pub fn active_turn(&self) -> Option<TurnId> {
-        self.active.as_ref().map(|a| a.turn)
+        self.active.as_ref().map(|a| a.id.turn)
     }
 
     pub fn running_turn(&self) -> Option<TurnId> {
@@ -56,7 +50,7 @@ impl SessionStatus {
     }
 
     pub fn generation(&self) -> Option<u64> {
-        self.active.as_ref().map(|a| a.generation)
+        self.active.as_ref().map(|a| a.id.generation)
     }
 
     pub fn operator(&self) -> bool {
@@ -64,12 +58,15 @@ impl SessionStatus {
     }
 
     pub fn passive(&self) -> bool {
-        self.active.as_ref().is_some_and(|a| a.recovery.is_some())
+        self.active.as_ref().is_some_and(|a| !a.working)
     }
 
     /// Bound to this snapshot. Resume rechecks the session, turn and generation.
-    pub fn recovery(&self) -> Option<RecoveryProof> {
-        self.active.as_ref()?.recovery.clone()
+    pub fn recovery(&self) -> Option<ExecutionId> {
+        self.active
+            .as_ref()
+            .filter(|a| !a.working)
+            .map(|a| a.id.clone())
     }
 }
 

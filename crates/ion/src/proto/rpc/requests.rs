@@ -3,7 +3,7 @@ use std::io;
 use futures_util::StreamExt;
 use ion_agent::{Admission, CloseMode, RuntimeError, Session};
 use ion_ai::{ContentPart, Message, Role};
-use ion_session::{MachineError, RecoveryProof};
+use ion_session::{ExecutionId, MachineError};
 use tokio::{io::AsyncBufRead, sync::mpsc};
 
 use super::{
@@ -240,7 +240,7 @@ async fn run(session: &Session, cmd: Command) -> Result<Response, ProtoError> {
                 Some(turn) => {
                     session
                         .resume(
-                            RecoveryProof::CustodyLost {
+                            ExecutionId {
                                 session_id: session.id().clone(),
                                 turn,
                                 generation,

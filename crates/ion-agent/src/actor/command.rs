@@ -2,7 +2,7 @@ use crate::{
     Admission, CloseMode, InterruptReport, RuntimeError, RuntimeProfile, SessionStatus, TurnSummary,
 };
 use ion_ai::{Message, ModelRef};
-use ion_session::{Authority, OperatorCall, Record, RecoveryProof, RequestKey, Seq, TurnId};
+use ion_session::{Authority, ExecutionId, OperatorCall, Record, RequestKey, Seq, TurnId};
 use std::sync::Arc;
 use tokio::sync::{oneshot, watch};
 use tokio_util::sync::CancellationToken;
@@ -24,7 +24,7 @@ pub(crate) enum Command {
         tx: Reply<Admission>,
     },
     Resume {
-        proof: RecoveryProof,
+        target: ExecutionId,
         cancel: CancellationToken,
         tx: Reply<Option<crate::Run>>,
     },
