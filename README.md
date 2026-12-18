@@ -1,9 +1,9 @@
 # Ion
 
-Ion is an unreleased v0 coding agent and embeddable Rust engine.
-The terminal UI, headless CLI, stdio JSONL RPC and ACP servers, and Rust SDK share one sans-I/O turn engine and a single writer per session journal.
+Ion is a local-first coding agent written in Rust. Use it in a terminal, pipe work
+through the CLI, or embed it in a Rust application. Ion is not yet released.
 
-See the [architecture proposal](docs/architecture.md) for the design goals and how they differ from current behavior.
+[Terminal controls](#interactive-tui) · [Models](#models-and-configuration) · [Sessions](#sessions-and-branching) · [Tools](#tools-skills-and-compaction) · [Automation and SDK](#automation-and-rust-sdk)
 
 ## Quick start
 
@@ -258,7 +258,10 @@ An explicit `/model provider/model` still selects a route outside the scope.
 suffix of at least eight characters. Use `id:ID` to force ID lookup or `./filename`
 to create a path that resembles an ID. Duplicate IDs require a journal path.
 
-If another process still has the latest session open, interactive `ion -c` without a prompt waits up to 60 seconds for it to close. Press Ctrl+C to cancel. If the session changes while you wait, run `ion -c` again to review the latest state. This waits for the writer to release the session; it does not attach a second terminal to the running agent.
+Only one process can write a session. Interactive `ion -c` without a prompt
+waits up to 60 seconds for the current writer to close; it doesn't attach to
+the running agent. Press `Ctrl+C` to cancel. If the session changed while
+you waited, run `ion -c` again to review the latest state.
 
 The picker shows the 50 most recent sessions first. Choose **Load more sessions…** or search all sessions by name, first prompt preview, ID, or journal path.
 `Tab` switches between this folder and all folders. `Ctrl+N` filters to named sessions.
@@ -333,12 +336,14 @@ read-only preset, use `--read-only --tools +codemode,+compact`.
 | `--tools +codemode` | Enable bounded Python alongside direct tools. |
 | `--no-tools` | Disable all model-callable tools, including code execution, delegation, MCP, and `compact`. |
 
-While idle, toggle **File search tools**, **Code Mode**, **Subagents**, **Web search** or **Web fetch** in `/settings`.
-Each change applies to the current session and saves the choice in `default_tools`.
-A partial file search selection appears as **custom**. A launch allowlist,
-`--read-only`, or `--no-tools` locks all three controls. Naming one tool in a
-signed change or exclusion locks its control, including the whole file search
-group for `grep`, `find` or `ls`. Use `/reload` after editing the preset externally.
+When idle, use `/settings` to change file search, Code Mode, subagents or either
+web tool. Changes apply now and update `default_tools`. After editing the preset
+externally, use `/reload`.
+
+- A launch allowlist, `--read-only` or `--no-tools` locks all tool controls.
+- `--workspace-write` locks subagents and both web tools.
+- A signed change or exclusion locks the named tool. Naming `grep`, `find` or
+  `ls` locks the whole search group. Partial selections appear as **custom**.
 
 Enabled built-ins are called directly, including `subagent`. Ion uses native
 tool controls where supported. On other routes, changing the tool list can
@@ -435,8 +440,8 @@ and cleanup to finish, so it may exit later.
   `--permission` defaults to `cancel`; alternatives are `reject`, `allow-once`, and `allow-always`.
   `--json` emits `initialized`, `session`, `update`, and `done` events as JSONL.
 
-The [Rust SDK example](crates/ion-agent/examples/embedded.rs) uses a scripted provider. The SDK runs on Tokio. The no-default-feature Wasm checks cover `ion-ai` and `ion-session`, not the complete coding harness.
-It defines `print_answer` to check the turn outcome before printing the reply.
+The [Rust SDK example](crates/ion-agent/examples/embedded.rs) runs on Tokio with a
+scripted provider. Its `print_answer` checks the turn outcome before printing.
 
 ```rust
 let rt = ion_agent::Runtime::builder(provider, model).build()?;
@@ -449,17 +454,16 @@ for err in report.cleanup_errors {
 print_answer(result?)?;
 ```
 
-For hosts that drive `TurnMachine` directly, `ion_session::journal::prepare_commit`
-validates a proposed batch and detects duplicate requests without SQLite or Tokio.
-The host still owns atomic writes, writer exclusion and recovery after a lost
-commit acknowledgement. The [storage adapter test](crates/ion-session/tests/sim/host.rs)
-shows how to rebuild from records alone. This is a lower-level interface, not a
-storage plug-in for the Tokio runtime.
+For custom storage below the SDK, see the [adapter test](crates/ion-session/tests/sim/host.rs).
+`ion_session::journal::prepare_commit` validates batches and detects duplicate
+requests. The host owns atomic writes, writer exclusion and recovery after an
+uncertain commit. This is not a storage plug-in for the Tokio runtime.
 
 ## Workspace
 
-The application composes two independent parts: a coding harness over the agent
-and a terminal library that knows nothing about models or sessions.
+The CLI, TUI, RPC, ACP and Rust SDK share a turn engine. The Wasm checks cover
+`ion-ai` and `ion-session`, not the full harness. See the [architecture proposal](docs/architecture.md)
+for the intended portable execution model.
 
 | Crate | Responsibility |
 | --- | --- |

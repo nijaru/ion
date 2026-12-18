@@ -9,11 +9,16 @@ Start with what the user needs to finish. Trace the entry point through the [own
 
 ## Choose the design
 
-Choose references by the decision. Compare [Pi](https://github.com/earendil-works/pi) and [fx](https://github.com/vercel-labs/fx) for everyday coding and terminal workflows, [Oppi](https://github.com/huggingface/oppi) against Pi for model-visible instructions and results, and [Codex](https://github.com/openai/codex) for Rust scheduling and client lifetimes. For execution inside different hosts, distinguish Pi’s `packages/durable` and fx’s `sdk` from their ordinary CLIs. Check `git ls-remote https://github.com/<owner>/<repo>.git HEAD` and read the matching source and nearby tests. When explaining benchmark results, use the evaluated revision and settings instead. A ranking alone doesn't identify which mechanism helped.
+Compare only the references relevant to the decision:
 
-For a new workflow or recurring failures, design the whole interaction before choosing a patch boundary. Trace one difficult case through the references: who owns each decision, when effects happen, and what survives refusal or cancellation? Look for machinery they avoid and identify any guarantee they give up. A difference alone isn't a defect.
+- Everyday workflows and terminal interaction: [Pi](https://github.com/earendil-works/pi) and [fx](https://github.com/vercel-labs/fx).
+- Model-facing instructions and results: [Oppi](https://github.com/huggingface/oppi) against Pi.
+- Rust scheduling and client lifetimes: [Codex](https://github.com/openai/codex).
+- Execution inside different hosts: Pi’s `packages/durable` and fx’s `sdk`, not their ordinary CLIs.
 
-Sketch what you'd build today without Ion's internal APIs. Trace the application, session and agent loop together before fixing a client boundary. Judge a new abstraction by which decisions callers no longer make. Compare that design with the current path. Keep working mechanisms that fit; replace the subsystem outright when its assumptions cause recurring failures. Migrate callers and remove the superseded path together. Preserve behavioral regressions and recovery guarantees, not tests of obsolete internals. Preserve Ion’s guarantees even where the references differ.
+Check `git ls-remote https://github.com/<owner>/<repo>.git HEAD` and inspect matching source and tests. For benchmark claims use the evaluated revision and settings instead. Rankings don't isolate mechanisms.
+
+For new workflows or recurring failures, trace a difficult case through the application, session and agent loop. Who decides, when do effects start, and what survives refusal or cancellation? Sketch a solution without Ion’s existing APIs before choosing what to reuse. A new abstraction should remove a decision from its callers.
 
 For execution changes, trace the [same operation](../../../docs/architecture.md#one-place-decides-what-happens-next) through normal completion and a lost acknowledgement. Identify what the model sees, what the user can inspect and what a fresh owner can safely do. A client disconnect, a stop request and observed termination are different events.
 
