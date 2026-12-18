@@ -37,16 +37,12 @@ pub(super) async fn run(
     tokio::select! {
         res = &mut stream => res,
         () = cancel.cancelled() => {
-            // Keep stdout ordered while the runtime joins cancellation, even if a send is blocked.
-            let (res, stopped) = tokio::join!(stream, bound.opened.session.interrupt());
-            match stopped.map_err(Fault::runtime).and_then(|report| {
-                crate::proto::settled(report.cleanup_errors).map_err(Fault::runtime)
-            }) {
-                Ok(()) => match res {
-                    Ok(Ok(_)) => Ok(stop(TurnOutcome::Stopped)),
-                    other => other,
-                },
-                Err(err) => Ok(Err(err)),
+            // Output may be blocked long after settlement. Request a stop in
+            // parallel, but only the run's settlement can report cancellation.
+            let (res, requested) = tokio::join!(stream, run.request_stop());
+            match res {
+                Ok(Ok(value)) => Ok(requested.map(|_| value).map_err(Fault::runtime)),
+                other => other,
             }
         }
     }

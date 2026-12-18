@@ -221,6 +221,60 @@ async fn blocked_prompt_sends_final_updates_before_cleanup_error() {
     check_blocked_cancel(true).await;
 }
 
+#[tokio::test]
+async fn cancel_during_output_drain_preserves_committed_max_tokens() {
+    // More chunks than the output queue can hold, even after the writer stalls.
+    let parts = (0..64)
+        .map(|i| ContentPart::Text(format!("chunk {i}")))
+        .collect();
+    let script = ScriptedProvider::new([response(StopReason::MaxTokens, parts)]);
+    let rt = Runtime::builder(script, model()).build().unwrap();
+    let dir = Dir::new();
+    let (mut client, rx, tx) = Client::connect(512);
+    let (tx, stall) = tracked(tx);
+    let task = tokio::spawn(acp::serve(SessionFactory::new(rt, &dir.0), rx, tx));
+    init(&mut client).await;
+    let id = new(&mut client, &dir).await;
+    client.send(prompt("p", &id, "work")).await;
+    started(&stall).await;
+    wait_for_turn_end(&dir, &id).await;
+    client.send(cancel(&id)).await;
+
+    for i in 0..64 {
+        let msg = client.recv().await.0;
+        assert_eq!(
+            msg["params"]["update"]["content"]["text"],
+            format!("chunk {i}")
+        );
+    }
+    let reply = client.recv().await.0;
+    assert_eq!(reply["id"], "p");
+    assert_eq!(reply["result"]["stopReason"], "max_tokens");
+    client.eof().await;
+    joined(task).await;
+}
+
+async fn wait_for_turn_end(dir: &Dir, id: &Value) {
+    let path = dir.0.join(id.as_str().unwrap()).join("journal.db");
+    let db = SqliteHistory::open(path).unwrap();
+    timeout(DEADLINE, async {
+        // Read each commit once. Refolding the entire active batch on every
+        // poll competes with the writer and can trip the stdout deadline.
+        let mut after = ion_session::Seq(0);
+        loop {
+            for rec in db.page(after, 128).unwrap() {
+                if matches!(rec.entry, ion_session::Entry::TurnEnded { .. }) {
+                    return;
+                }
+                after = rec.seq;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
 async fn check_blocked_cancel(fail_cleanup: bool) {
     let starts = Arc::new(Semaphore::new(0));
     let exits = Arc::new(Semaphore::new(0));
@@ -258,24 +312,7 @@ async fn check_blocked_cancel(fail_cleanup: bool) {
     client.send(cancel(&id)).await;
     started(&exits).await;
     // Keep stdout blocked until settlement can overtake the queued tool updates.
-    let path = dir.0.join(id.as_str().unwrap()).join("journal.db");
-    let db = SqliteHistory::open(path).unwrap();
-    timeout(DEADLINE, async {
-        // Read each commit once. Refolding the entire active batch on every
-        // poll competes with the writer and can trip the stdout deadline.
-        let mut after = ion_session::Seq(0);
-        loop {
-            for rec in db.page(after, 128).unwrap() {
-                if matches!(rec.entry, ion_session::Entry::TurnEnded { .. }) {
-                    return;
-                }
-                after = rec.seq;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    wait_for_turn_end(&dir, &id).await;
     let mut pending = std::collections::HashSet::new();
     let mut finished = 0;
     loop {
