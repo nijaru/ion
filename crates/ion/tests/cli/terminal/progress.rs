@@ -504,13 +504,18 @@ async fn copy_replays_the_committed_answer_after_stopping_a_tool_batch() {
             _ => None,
         })
         .collect();
-    assert_eq!(statuses, [ToolStatus::Error, ToolStatus::Skipped]);
+    assert_eq!(statuses, [ToolStatus::Interrupted, ToolStatus::Skipped]);
     tty.send("/quit\r").await;
     tty.done().await;
 
     let mut tty = Pty::open(&mut cli.cmd(["--session", "copy.db"]));
     tty.reply_cursor().await;
-    tty.until_visible("skipped").await;
+    tty.until_frame("interrupted and skipped calls after reopen", |screen| {
+        screen.contains("1 interrupted")
+            && screen.contains("1 skipped")
+            && !screen.contains("1 failed")
+    })
+    .await;
     assert_eq!(fs::read(cli.path().join("effects")).unwrap(), b"x");
     tty.send("/copy\r").await;
     tty.until("\x1b]52;c;aGVsbG8Kd29ybGQ=\x07").await;
@@ -755,8 +760,8 @@ async fn interrupted_repair_reopens_on_responses_with_paired_results() {
             _ => None,
         })
         .collect();
-    use ToolStatus::{Error, Ok, Skipped};
-    assert_eq!(statuses, [Error, Error, Ok, Ok, Error, Skipped, Ok]);
+    use ToolStatus::{Error, Interrupted, Ok, Skipped};
+    assert_eq!(statuses, [Error, Error, Ok, Ok, Interrupted, Skipped, Ok]);
     assert_eq!(fs::read(cli.path().join("checks")).unwrap(), b"hello Ada\n");
     for (args, expected) in [(vec!["Grace"], "hello Grace\n"), (vec![], "hello world\n")] {
         let out = std::process::Command::new("sh")
@@ -970,13 +975,21 @@ async fn running_bash_output_previews_then_commits_once() {
             panic!("expected one tool settlement: {entries:?}")
         };
         let Entry::ToolResult {
-            status: ToolStatus::Error,
+            status,
             artifact: Some(artifact),
             ..
         } = &result.entry
         else {
-            panic!("expected a committed failed command with an artifact: {result:?}");
+            panic!("expected a committed command with an artifact: {result:?}");
         };
+        assert_eq!(
+            *status,
+            if stop {
+                ToolStatus::Interrupted
+            } else {
+                ToolStatus::Error
+            }
+        );
         let bytes = history.artifact_slice(&artifact.id, 0, 4096).unwrap();
         assert!(bytes.starts_with(b"\x1b[31mION_BUILD_LIVE\x1b[0m\n"));
         assert_eq!(bytes.ends_with(b"\x1b[31mION_BUILD_FAILED\x1b[0m\n"), !stop);
@@ -997,10 +1010,13 @@ async fn running_bash_output_previews_then_commits_once() {
         reopened.send("\x0f").await;
         reopened.until("\x1b[?1049h").await;
         reopened
-            .until(if stop {
-                "cancelled"
-            } else {
-                "ION_BUILD_FAILED"
+            .until_frame("reopened command and captured output", |frame| {
+                frame.contains("ION_BUILD_LIVE")
+                    && if stop {
+                        frame.contains("interrupted") && !frame.contains(" · error")
+                    } else {
+                        frame.contains("ION_BUILD_FAILED") && frame.contains(" · error")
+                    }
             })
             .await;
         reopened.send("\x0f").await;

@@ -180,7 +180,7 @@ async fn repeated_cuts(first_model: bool) {
                 queued.notified().await;
                 Ok(ToolOutput {
                     model_view: diagnostic(),
-                    is_error: true,
+                    outcome: ion_agent::ToolOutcome::Failure,
                     ..Default::default()
                 })
             }

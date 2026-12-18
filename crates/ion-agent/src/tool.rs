@@ -1,5 +1,5 @@
 mod output;
-pub use output::{TOOL_IMAGE_BYTES, ToolOutput};
+pub use output::{TOOL_IMAGE_BYTES, ToolOutcome, ToolOutput};
 mod catalog;
 mod toolbox;
 

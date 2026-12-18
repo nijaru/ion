@@ -1,6 +1,6 @@
 use crate::{
     PostToolCall, PreToolCall, RuntimeProfile, TOOL_IMAGE_BYTES, ToolContext, ToolError,
-    ToolOutput, hook::ToolArgs,
+    ToolOutcome, ToolOutput, hook::ToolArgs,
 };
 use futures_util::FutureExt;
 use ion_session::{ToolStatus, TurnId};
@@ -170,10 +170,10 @@ async fn tool(
         Err(err) => call.not_started(err),
         Ok((tool, args)) => match tool.execute(args, ctx).await {
             Ok(out) => ToolDone {
-                status: if out.is_error {
-                    ToolStatus::Error
-                } else {
-                    ToolStatus::Ok
+                status: match out.outcome {
+                    ToolOutcome::Success => ToolStatus::Ok,
+                    ToolOutcome::Failure => ToolStatus::Error,
+                    ToolOutcome::Interrupted => ToolStatus::Interrupted,
                 },
                 out,
                 cleanup: None,
@@ -201,7 +201,7 @@ fn failed(err: ToolError) -> ToolDone {
         status,
         out: ToolOutput {
             model_view: err.to_string(),
-            is_error: true,
+            outcome: ToolOutcome::Failure,
             ..ToolOutput::default()
         },
         cleanup: matches!(err, ToolError::Cleanup(_)).then(|| err.to_string()),

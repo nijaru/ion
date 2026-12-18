@@ -31,6 +31,8 @@ pub enum ToolStatus {
     Error,
     Skipped,
     Unknown,
+    /// Execution started and was stopped with confirmed cleanup. Effects may remain.
+    Interrupted,
 }
 
 /// Successful file operations, newest first within each group. Legacy

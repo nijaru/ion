@@ -174,7 +174,7 @@ impl McpManager {
                     truncated,
                     raw: Some(raw),
                     raw_truncated,
-                    is_error,
+                    outcome: ion_agent::ToolOutcome::from_error(is_error),
                     ..ToolOutput::default()
                 })
             }

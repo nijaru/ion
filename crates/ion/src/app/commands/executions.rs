@@ -40,6 +40,7 @@ impl TuiApp {
                         }
                         ToolStatus::Ok => "ok",
                         ToolStatus::Error => "failed",
+                        ToolStatus::Interrupted => "interrupted",
                         ToolStatus::Skipped => "skipped",
                         ToolStatus::Unknown => "unknown",
                     };

@@ -84,7 +84,7 @@ async fn managed_input_and_collection_are_scoped_to_the_open_session() {
     assert_eq!(execute(&s, poll.clone()).await.0, ToolStatus::Error);
     let id = start(&s, "sleep 60").await;
     let (status, view) = execute(&s, json!({"command_id":id, "stop":true,"yield_ms":3000})).await;
-    assert_eq!(status, ToolStatus::Error);
+    assert_eq!(status, ToolStatus::Interrupted);
     assert!(view.contains("cancelled"), "{view}");
     other.close().await.unwrap();
     s.close().await.unwrap();

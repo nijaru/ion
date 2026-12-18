@@ -103,7 +103,7 @@ async fn unsandboxed_default_runs_unchanged() {
         )
         .await
         .unwrap();
-    assert!(!out.is_error);
+    assert!(!out.is_error());
     assert!(dir.path().join("inside.txt").exists());
 }
 
@@ -121,7 +121,7 @@ mod seatbelt {
             )
             .await
             .unwrap();
-        assert!(!out.is_error, "{}", out.model_view);
+        assert!(!out.is_error(), "{}", out.model_view);
         assert_eq!(
             std::fs::read_to_string(dir.path().join("inside.txt")).unwrap(),
             "hi\n"
@@ -140,7 +140,7 @@ mod seatbelt {
             )
             .await
             .unwrap();
-        assert!(out.is_error);
+        assert!(out.is_error());
         assert!(!target.exists());
     }
 
@@ -161,7 +161,7 @@ mod seatbelt {
             .await
             .unwrap();
         assert!(
-            !open.is_error,
+            !open.is_error(),
             "unsandboxed probe should reach the listener"
         );
 
@@ -172,7 +172,7 @@ mod seatbelt {
             )
             .await
             .unwrap();
-        assert!(sealed.is_error);
+        assert!(sealed.is_error());
     }
 
     #[tokio::test]
@@ -297,7 +297,7 @@ mod landlock {
             )
             .await
             .unwrap();
-        assert!(!out.is_error, "{}", out.model_view);
+        assert!(!out.is_error(), "{}", out.model_view);
         assert_eq!(
             std::fs::read_to_string(dir.path().join("inside.txt")).unwrap(),
             "hi\n"
@@ -316,7 +316,7 @@ mod landlock {
             )
             .await
             .unwrap();
-        assert!(out.is_error);
+        assert!(out.is_error());
         assert!(!target.exists());
     }
 
@@ -333,6 +333,6 @@ mod landlock {
             )
             .await
             .unwrap();
-        assert!(sealed.is_error);
+        assert!(sealed.is_error());
     }
 }

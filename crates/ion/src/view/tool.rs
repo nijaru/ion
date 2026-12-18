@@ -108,7 +108,7 @@ fn render_bounded(
             match status {
                 ToolStatus::Error => "× ",
                 ToolStatus::Unknown => "? ",
-                ToolStatus::Skipped => "– ",
+                ToolStatus::Skipped | ToolStatus::Interrupted => "– ",
                 ToolStatus::Ok if tool == "subagent" => "✓ ",
                 ToolStatus::Ok => "• ",
             },
@@ -516,6 +516,7 @@ fn suffix(head: Row, w: u16, labels: &[&str], style: Style) -> Row {
 fn status_labels(status: ToolStatus, partial: bool) -> &'static [&'static str] {
     match status {
         ToolStatus::Error => &[" · error", " · err", "error", "err", "E"],
+        ToolStatus::Interrupted => &[" · interrupted", " · stop", "stop", "I"],
         ToolStatus::Skipped => &[" · skipped", " · skip", "skipped", "skip", "S"],
         ToolStatus::Unknown => &[" · outcome unknown", " · unknown", "unknown", "unk", "U"],
         ToolStatus::Ok if partial => &[" · partial output", " · partial", "partial", "P"],
@@ -525,7 +526,7 @@ fn status_labels(status: ToolStatus, partial: bool) -> &'static [&'static str] {
 
 fn status_style(status: ToolStatus) -> Style {
     match status {
-        ToolStatus::Ok | ToolStatus::Skipped => DIM,
+        ToolStatus::Ok | ToolStatus::Skipped | ToolStatus::Interrupted => DIM,
         ToolStatus::Error => ERR,
         ToolStatus::Unknown => WARN,
     }
@@ -721,7 +722,7 @@ pub(crate) fn render_group(
 }
 
 pub(super) fn group_head(items: &[Item], w: u16, open: Option<&OpenBatch>) -> Row {
-    let (mut failed, mut unknown, mut skipped) = (0, 0, 0);
+    let (mut failed, mut unknown, mut skipped, mut interrupted) = (0, 0, 0, 0);
     for item in items {
         let ItemKind::Tool { status, .. } = &item.kind else {
             unreachable!()
@@ -731,6 +732,7 @@ pub(super) fn group_head(items: &[Item], w: u16, open: Option<&OpenBatch>) -> Ro
             ToolStatus::Error => failed += 1,
             ToolStatus::Unknown => unknown += 1,
             ToolStatus::Skipped => skipped += 1,
+            ToolStatus::Interrupted => interrupted += 1,
         }
     }
     let style = if failed > 0 {
@@ -769,6 +771,7 @@ pub(super) fn group_head(items: &[Item], w: u16, open: Option<&OpenBatch>) -> Ro
     let outcomes = [
         (unknown, "unknown", "?"),
         (failed, "failed", "!"),
+        (interrupted, "interrupted", "I"),
         (skipped, "skipped", "–"),
     ];
     let Some((_, _, mark)) = outcomes.iter().find(|(n, ..)| *n != 0) else {

@@ -209,7 +209,7 @@ fn output(out: ChildOutcome, budget: usize) -> ToolOutput {
         model_view,
         truncated: truncated || base.len() > budget,
         raw,
-        is_error: !matches!(s.outcome, TurnOutcome::Completed),
+        outcome: ion_agent::ToolOutcome::from_error(!matches!(s.outcome, TurnOutcome::Completed)),
         ..ToolOutput::default()
     }
 }
@@ -237,7 +237,7 @@ fn partial_children_and_tight_failures_are_explicit() {
     assert_eq!(out.raw.unwrap(), err.as_bytes());
 
     let out = output(child(TurnOutcome::MaxTokens), 16384);
-    assert!(out.is_error);
+    assert!(out.is_error());
     let view: Value = serde_json::from_str(&out.model_view).unwrap();
     assert_eq!(view["truncated"], true);
     assert_eq!(view["text"].as_str().unwrap().len(), 8192);

@@ -14,7 +14,7 @@ use tokio::{
     time::{Instant, sleep_until},
 };
 
-use ion_agent::{Policy, ToolContext, ToolError, ToolOutput};
+use ion_agent::{Policy, ToolContext, ToolError, ToolOutcome, ToolOutput};
 
 use super::{super::CAP, capture::Capture};
 use crate::{
@@ -164,7 +164,7 @@ async fn drive(
         tokio::select! {
             biased;
             () = ctx.cancel.cancelled(), if reason.is_none() && reaped.is_none() => {
-                reason = Some("Command cancelled.".to_owned());
+                reason = Some((ToolOutcome::Interrupted, "Command cancelled.\n".to_owned()));
                 kill = group.kill();
                 if kill.is_err() {
                     let _ = child.start_kill();
@@ -210,7 +210,7 @@ async fn drive(
                     reaped = Some(waited);
                     drain = Some(Drain::new());
                 } else if expired {
-                    reason = Some(format!("Command timed out after {}s.", timeout.map_or(0.0, |t| t.as_secs_f64())));
+                    reason = Some((ToolOutcome::Failure, format!("Command timed out after {}s.\n", timeout.map_or(0.0, |t| t.as_secs_f64()))));
                     kill = group.kill();
                     if kill.is_err() {
                         let _ = child.start_kill();
@@ -260,20 +260,25 @@ async fn drive(
     }
     drop((stdout, stderr));
     let status = settled(reaped, cleanup)?;
-    let (is_error, label) = match &reason {
-        Some(reason) => (true, format!("{reason}\n")),
-        None if status.success() && preview.is_some() => {
-            (false, "Command exited successfully.\n".into())
-        }
-        None if status.success() => (false, String::new()),
-        None => (true, format!("Command failed ({status}).\n")),
+    let complete = drained && reason.is_none();
+    let (outcome, label) = match reason {
+        Some(stopped) => stopped,
+        None if status.success() && preview.is_some() => (
+            ToolOutcome::Success,
+            "Command exited successfully.\n".into(),
+        ),
+        None if status.success() => (ToolOutcome::Success, String::new()),
+        None => (
+            ToolOutcome::Failure,
+            format!("Command failed ({status}).\n"),
+        ),
     };
     let (model_view, capture, truncated) = capture
         // A managed command may finish without anyone collecting it. Keep
         // the capture for the journal, not a permanent unclaimed temp path.
         .finish(
-            drained && reason.is_none(),
-            is_error,
+            complete,
+            outcome != ToolOutcome::Success,
             &label,
             preview.is_none(),
         )
@@ -282,7 +287,7 @@ async fn drive(
         model_view,
         capture: Some(capture),
         truncated,
-        is_error,
+        outcome,
         ..ToolOutput::default()
     })
 }

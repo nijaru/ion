@@ -43,6 +43,6 @@ pub use session::{
 pub use tokio_util::sync::CancellationToken;
 pub use tool::{
     CatalogHandle, ChildOutcome, ChildSession, ResolvedModel, TOOL_IMAGE_BYTES, Tool, ToolCapture,
-    ToolCatalog, ToolContext, ToolFuture, ToolOutput, TypedTool, capture_limit, fn_tool,
-    spawn_blocking,
+    ToolCatalog, ToolContext, ToolFuture, ToolOutcome, ToolOutput, TypedTool, capture_limit,
+    fn_tool, spawn_blocking,
 };

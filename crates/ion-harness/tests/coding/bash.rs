@@ -1,4 +1,4 @@
-use ion_agent::ToolOutput;
+use ion_agent::ToolOutcome;
 use ion_harness::BashTool;
 
 use super::*;
@@ -11,7 +11,7 @@ async fn bash_detaches_from_the_controlling_terminal() {
         .execute(json!({"command": command}), ctx(dir.path(), 1024))
         .await
         .unwrap();
-    assert!(!out.is_error, "{}", out.model_view);
+    assert!(!out.is_error(), "{}", out.model_view);
 }
 
 #[tokio::test]
@@ -33,7 +33,7 @@ async fn bash_times_out_and_cancel_reaps() {
     .await
     .unwrap()
     .unwrap();
-    assert!(out.is_error);
+    assert_eq!(out.outcome, ToolOutcome::Failure);
     assert!(out.model_view.contains("Command timed out after 0.5s."));
     assert!(out.model_view.contains("[Partial output]"));
     assert!(!out.capture.unwrap().complete);
@@ -64,13 +64,26 @@ async fn bash_times_out_and_cancel_reaps() {
         tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(run, signal) })
             .await
             .unwrap();
-    let ToolOutput {
-        is_error,
-        model_view,
-        ..
-    } = out.unwrap();
-    assert!(is_error && model_view.contains("cancelled"));
+    let out = out.unwrap();
+    assert_eq!(out.outcome, ToolOutcome::Interrupted);
+    assert!(out.model_view.contains("cancelled"));
     assert_eq!(kill(Pid::from_raw(pid("running")), None), Err(Errno::ESRCH));
+}
+
+#[tokio::test]
+async fn command_text_cannot_report_a_stop() {
+    let dir = tempdir().unwrap();
+    for (exit, expected) in [(0, ToolOutcome::Success), (130, ToolOutcome::Failure)] {
+        let out = BashTool::default()
+            .execute(
+                json!({"command":format!("echo 'Command cancelled.'; exit {exit}")}),
+                ctx(dir.path(), 1024),
+            )
+            .await
+            .unwrap();
+        assert!(out.model_view.contains("Command cancelled."));
+        assert_eq!(out.outcome, expected);
+    }
 }
 
 #[tokio::test]
@@ -81,7 +94,7 @@ async fn bash_capture_keeps_exact_bytes_and_prioritizes_stderr() {
     let out = bash.execute(json!({
         "command":"printf 'important diagnostic\n' >&2; printf 'HEAD'; head -c 100000 /dev/zero; printf 'TAIL'; exit 3"
     }), ctx(cwd, 128)).await.unwrap();
-    assert!(out.is_error);
+    assert!(out.is_error());
     assert!(out.model_view.contains("important diagnostic"));
     assert!(out.model_view.len() <= 128);
     if let Some(path) = spill(&out.model_view) {
@@ -192,7 +205,7 @@ async fn bash_scrubs_provider_credentials() {
         json!({"command": "test -z \"${OPENAI_API_KEY+x}${CUSTOM_ROUTE_KEY+x}\" && test \"$ION_BASH_TEST_CHILD\" = fixture"}),
         ctx(dir.path(), 1024),
     ).await.unwrap();
-    assert!(!out.is_error, "{}", out.model_view);
+    assert!(!out.is_error(), "{}", out.model_view);
 }
 
 #[tokio::test]
@@ -207,7 +220,7 @@ async fn leader_exit_terminates_background_members_that_hold_the_pipes() {
     .await
     .unwrap()
     .unwrap();
-    assert!(!out.is_error);
+    assert!(!out.is_error());
     assert!(out.model_view.contains("leader done"));
 }
 
@@ -225,7 +238,7 @@ async fn bash_accepts_bashisms_and_reports_missing_cwd_and_empty_output() {
     let bash = BashTool::default();
     let out = bash.execute(json!({"command": "set -o pipefail; xs=(zero one); [[ ${xs[1]} = one ]] && cat <(printf '%s' \"bash works\")"}), ctx(cwd, 1024)).await.unwrap();
     assert_eq!(out.model_view, "bash works");
-    assert!(!out.is_error);
+    assert!(!out.is_error());
     let out = bash
         .execute(json!({"command":":"}), ctx(cwd, 1024))
         .await
@@ -324,7 +337,7 @@ async fn bash_preserves_the_end_of_a_single_long_diagnostic() {
             );
             std::fs::remove_file(path).unwrap();
         }
-        assert!(out.is_error && view.len() <= cap);
+        assert!(out.is_error() && view.len() <= cap);
         assert!(view.ends_with("FINAL ERROR\n"), "{view}");
         assert!(
             view.contains("tail of line 1") || view.contains("[Truncated]"),
@@ -341,7 +354,7 @@ async fn bash_truncated_failures_preserve_diagnostics_once() {
     let out = bash.execute(json!({
         "command":"printf 'first diagnostic\n' >&2; awk 'BEGIN { for (i=1;i<=2400;i++) print i }'; printf 'last\\001 diagnostic\n' >&2; exit 3"
     }), ctx(cwd, 50 * 1024)).await.unwrap();
-    assert!(out.is_error);
+    assert!(out.is_error());
     let view = &out.model_view;
     assert_eq!(view.matches("first diagnostic").count(), 1);
     assert_eq!(view.matches("last diagnostic").count(), 1);
@@ -384,7 +397,7 @@ exit 7
     .unwrap()
     .unwrap();
     assert!(
-        out.is_error && out.model_view.contains("exit status: 7"),
+        out.is_error() && out.model_view.contains("exit status: 7"),
         "{}",
         out.model_view
     );

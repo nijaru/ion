@@ -541,7 +541,7 @@ async fn default_tools_share_the_child_cwd_and_create_durable_parent_directories
             .execute(args, ctx(&cwd, 4096))
             .await
             .unwrap();
-        assert!(!out.is_error);
+        assert!(!out.is_error());
         if name == "read" || name == "bash" {
             assert!(out.model_view.contains("after"));
         }

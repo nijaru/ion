@@ -199,7 +199,7 @@ impl Tool for CodeExecTool {
 
 fn tool_result(out: ToolOutput) -> Value {
     let truncated = out.truncated;
-    json!({"ok": !out.is_error, "output": out.model_view, "omitted_images": out.images.len(), "truncated": truncated})
+    json!({"ok": !out.is_error(), "output": out.model_view, "omitted_images": out.images.len(), "truncated": truncated})
 }
 
 #[test]

@@ -6,6 +6,26 @@ const DIAGNOSTIC_BYTES: usize = 512;
 /// Maximum combined media-type and base64 bytes per tool result, separate from text.
 pub const TOOL_IMAGE_BYTES: usize = 5 * 1024 * 1024;
 
+/// A tool can report only settled outcomes. The actor owns skipped and
+/// unknown results, which depend on dispatch and custody.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ToolOutcome {
+    #[default]
+    Success,
+    Failure,
+    Interrupted,
+}
+
+impl ToolOutcome {
+    pub fn from_error(is_error: bool) -> Self {
+        if is_error {
+            Self::Failure
+        } else {
+            Self::Success
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct ToolOutput {
     pub model_view: String,
@@ -15,10 +35,14 @@ pub struct ToolOutput {
     pub raw_truncated: bool,
     pub capture: Option<ToolCapture>,
     pub images: Vec<ImageData>,
-    pub is_error: bool,
+    pub outcome: ToolOutcome,
 }
 
 impl ToolOutput {
+    pub fn is_error(&self) -> bool {
+        self.outcome != ToolOutcome::Success
+    }
+
     pub(crate) const VIEW_LIMIT: usize = 50 * 1024;
 
     pub(crate) fn bytes(&self) -> usize {
@@ -44,7 +68,7 @@ impl ToolOutput {
         self.truncated = true;
         self.model_view =
             "Tool attachments omitted: image budget exceeded. Retry with smaller images.".into();
-        self.is_error = true;
+        self.outcome = ToolOutcome::Failure;
     }
 
     pub(crate) fn bound_view(&mut self, limit: usize) {
@@ -65,7 +89,7 @@ impl ToolOutput {
     }
 
     pub(crate) fn bound_text(&mut self, mut remaining: usize) {
-        if self.is_error {
+        if self.is_error() {
             // Diagnostics must survive even when successful tool views have exhausted the budget.
             remaining = remaining.max(DIAGNOSTIC_BYTES);
             if self.model_view.trim().is_empty() {

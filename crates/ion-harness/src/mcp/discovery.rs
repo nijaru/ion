@@ -176,7 +176,7 @@ impl McpManager {
             } else {
                 String::new()
             },
-            is_error: failed && !listed,
+            outcome: ion_agent::ToolOutcome::from_error(failed && !listed),
             ..ToolOutput::default()
         })
     }
