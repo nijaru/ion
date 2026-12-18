@@ -8,7 +8,7 @@ use crate::{Span, Style};
 
 use super::{
     row::{Row, Rows},
-    style::{BORDER, BRAND, CODE, LINK, THINK},
+    style::{BORDER, CODE, LINK, THINK},
 };
 
 #[path = "syntax.rs"]
@@ -230,7 +230,6 @@ impl Markdown {
         match tag {
             Tag::Heading { level, .. } => {
                 let style = Style {
-                    fg: BRAND.fg,
                     bold: true,
                     underline: level == HeadingLevel::H1,
                     ..style

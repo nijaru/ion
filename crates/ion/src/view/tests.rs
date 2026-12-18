@@ -9,7 +9,7 @@ use super::{
     markdown,
     project::Layout,
     row::Row,
-    style::{BOLD, BORDER, BRAND, DIM, ERR, LINK, OK, THINK, WARN},
+    style::{BOLD, BORDER, BRAND, CODE, DIM, ERR, LINK, OK, THINK},
     tool,
 };
 
@@ -35,7 +35,7 @@ fn commonmark_styles_blocks_and_never_emits_active_links_or_html() {
         line(&rows, "Head").spans[0].style,
         Style {
             underline: true,
-            ..BRAND
+            ..BOLD
         },
     );
     assert!(rows[1].spans.is_empty());
@@ -49,7 +49,7 @@ fn commonmark_styles_blocks_and_never_emits_active_links_or_html() {
                 ..Style::default()
             },
         ),
-        ("code", WARN),
+        ("code", CODE),
         (
             "old",
             Style {
@@ -574,8 +574,28 @@ fn bare_references_have_the_same_boundaries_in_prose_and_cells() {
                 .collect::<Vec<_>>()
         };
         assert_eq!(spans(LINK), ["https://example.com/a_(b)"]);
-        assert_eq!(spans(WARN), ["README.md", "/tmp/ion-tool-check.txt"]);
+        assert_eq!(spans(CODE), ["README.md", "/tmp/ion-tool-check.txt"]);
     }
+    let files = markdown::render(
+        "main.rs:42:3, Dockerfile Makefile .gitignore style.css main.rs:no 12:30 example.com",
+        100,
+    );
+    let paths: Vec<_> = files.rows[0]
+        .spans
+        .iter()
+        .filter(|s| s.style == CODE)
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "main.rs:42:3",
+            "Dockerfile",
+            "Makefile",
+            ".gitignore",
+            "style.css"
+        ]
+    );
     let literal = markdown::render("    https://example.com README.md", 80);
     assert!(literal.rows[0].spans.iter().all(|s| s.style.fg.is_none()));
 }
@@ -594,8 +614,8 @@ fn markdown_tables_retain_inline_styles_across_wraps_and_narrow_fallback() {
                 .map(|s| s.text.trim())
                 .collect::<String>()
         };
-        assert_eq!(styled(Style { bold: true, ..WARN }), "File", "{w}");
-        assert_eq!(styled(WARN), "src/main.rs", "{w}");
+        assert_eq!(styled(Style { bold: true, ..CODE }), "File", "{w}");
+        assert_eq!(styled(CODE), "src/main.rs", "{w}");
         assert_eq!(
             styled(LINK).replace(' ', ""),
             "docs(https://example.com)",

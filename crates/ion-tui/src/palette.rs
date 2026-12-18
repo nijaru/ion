@@ -4,13 +4,13 @@ type Rgb = [u8; 3];
 
 /// Only request slots used by Ion. The caller sends these before its cursor
 /// query so that missing replies never extend the startup deadline.
-pub const QUERY: &[u8] = b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b]4;1;?\x1b\\\x1b]4;2;?\x1b\\\x1b]4;3;?\x1b\\\x1b]4;6;?\x1b\\";
+pub const QUERY: &[u8] = b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b]4;1;?\x1b\\\x1b]4;2;?\x1b\\\x1b]4;3;?\x1b\\\x1b]4;4;?\x1b\\\x1b]4;5;?\x1b\\\x1b]4;6;?\x1b\\";
 
 #[derive(Default)]
 pub(crate) struct Reports {
     foreground: Option<Rgb>,
     background: Option<Rgb>,
-    slots: [Option<Rgb>; 4],
+    slots: [Option<Rgb>; 6],
 }
 
 impl Reports {
@@ -58,7 +58,9 @@ impl Reports {
             "4;1" => &mut self.slots[0],
             "4;2" => &mut self.slots[1],
             "4;3" => &mut self.slots[2],
-            "4;6" => &mut self.slots[3],
+            "4;4" => &mut self.slots[3],
+            "4;5" => &mut self.slots[4],
+            "4;6" => &mut self.slots[5],
             _ => return None,
         };
         *dest = Some(rgb);
@@ -96,7 +98,7 @@ impl Reports {
 pub struct Palette {
     quiet: Color,
     border: Color,
-    slots: [Option<Color>; 4],
+    slots: [Option<Color>; 6],
     diff: [Option<(Color, Color)>; 2],
 }
 
@@ -124,7 +126,9 @@ impl Palette {
             Some(Color::DarkRed) => self.slots[0],
             Some(Color::DarkGreen) => self.slots[1],
             Some(Color::DarkYellow) => self.slots[2],
-            Some(Color::DarkCyan | Color::Blue) => self.slots[3],
+            Some(Color::DarkBlue) => self.slots[3],
+            Some(Color::DarkMagenta) => self.slots[4],
+            Some(Color::DarkCyan) => self.slots[5],
             _ => None,
         }
         .or(style.fg);
@@ -198,13 +202,15 @@ mod tests {
                     Some([180, 40, 40]),
                     Some([60, 130, 50]),
                     Some(base),
+                    Some([30, 70, 180]),
+                    Some([170, 70, 150]),
                     Some([70, 155, 190]),
                 ],
             }
             .palette()
             .unwrap();
             for style in [
-                ACCENT, ERR, OK, WARN, SELECT, DIM, THINK, ADD, REMOVE, BORDER,
+                ACCENT, LINK, CODE, ERR, OK, WARN, SELECT, DIM, THINK, ADD, REMOVE, BORDER,
             ] {
                 let resolved = p.resolve(style);
                 let surface = resolved.bg.map(rgb).unwrap_or(base);
@@ -233,6 +239,17 @@ mod tests {
         }
         let p = d.palette().unwrap();
         assert_eq!(p.resolve(ACCENT), ACCENT);
+        assert_eq!(p.resolve(CODE), CODE);
+        assert_eq!(p.resolve(LINK), LINK);
+        assert!(
+            d.feed(b"\x1b]4;5;rgb:f/0/f\x07\x1b]4;4;rgb:8/a/f\x1b\\")
+                .is_empty()
+        );
+        let p = d.palette().unwrap();
+        assert_eq!(p.resolve(CODE).fg, Some(color([255, 0, 255])));
+        assert_eq!(p.resolve(LINK).fg, Some(color([136, 170, 255])));
+        assert!(p.resolve(LINK).underline);
+        assert_eq!(p.resolve(WARN), WARN);
         assert!(d.feed(b"\x1b]4;6;rgb:00/").is_empty());
         assert!(d.expire_escape().is_none());
         assert_eq!(d.feed(b"ffff/ffff\x07x"), [TermEvent::Key(Key::Char('x'))]);

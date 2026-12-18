@@ -61,10 +61,11 @@ pub const REMOVE: Style = Style {
 };
 pub const LINK: Style = Style {
     underline: true,
-    ..ACCENT
+    fg: Some(Color::DarkBlue),
+    ..BASE
 };
-pub const CODE: Style = WARN;
-pub const SELECT: Style = Style {
-    fg: Some(Color::Blue),
-    ..BOLD
+pub const CODE: Style = Style {
+    fg: Some(Color::DarkMagenta),
+    ..BASE
 };
+pub const SELECT: Style = BRAND;

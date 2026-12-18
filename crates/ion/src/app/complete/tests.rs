@@ -36,8 +36,7 @@ fn slash_filters_paints_completes_and_executes() {
     let row = &frame.cells()[22 * 80..23 * 80];
     let text: String = row.iter().map(|c| c.ch).collect();
     assert!(text.starts_with(" › /model    Find and switch model routes"));
-    assert_eq!(row[3].style.fg, Some(ion_tui::Color::Blue));
-    assert!(row[3].style.bold);
+    assert_eq!(row[3].style, crate::view::style::SELECT);
     assert!(row[13].style.dim);
 
     feed(&mut app, b"\t");

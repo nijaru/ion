@@ -71,6 +71,23 @@ fn looks_like_path(s: &str) -> bool {
     if name.is_empty() {
         return dir.chars().any(char::is_alphabetic);
     }
+    // Keep :line[:column] in the highlighted span, but classify the filename.
+    let mut name = name;
+    for _ in 0..2 {
+        let Some((base, number)) = name.rsplit_once(':') else {
+            break;
+        };
+        if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        name = base;
+    }
+    if matches!(
+        name,
+        "Dockerfile" | "Makefile" | ".gitignore" | ".gitattributes"
+    ) {
+        return true;
+    }
     let Some((stem, ext)) = name.rsplit_once('.') else {
         return false;
     };
@@ -84,6 +101,8 @@ fn looks_like_path(s: &str) -> bool {
                     | "js"
                     | "ts"
                     | "tsx"
+                    | "css"
+                    | "html"
                     | "go"
                     | "toml"
                     | "json"

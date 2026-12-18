@@ -253,8 +253,7 @@ fn slash_workflow_uses_live_pickers_and_quits_during_a_turn() {
     pty.wait_for("Thinking (6/6)");
     pty.wait_for("\x1b[?2026l");
     pty.send("\x1b[A");
-    pty.wait_for("\x1b[1mhigh");
-    pty.wait_for("\x1b[?2026l");
+    pty.wait_visible("› high");
     pty.send("\r");
     pty.wait_for("\x1b[?25h");
     pty.send("/settings\r");
