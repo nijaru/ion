@@ -47,15 +47,62 @@ fn normalize_into(s: &str, out: &mut String) {
     out.make_ascii_lowercase();
 }
 
+#[derive(Default)]
+struct Run {
+    text: String,
+    starts: Vec<(usize, usize)>,
+}
+
+impl Run {
+    fn push(&mut self, row: usize, wrap: Wrap, body: &str, query: &str, hits: &mut Vec<usize>) {
+        if wrap == Wrap::Break || body.is_empty() {
+            self.finish(query, hits);
+        }
+        if !body.is_empty() {
+            if !self.text.is_empty() && wrap == Wrap::Space {
+                self.text.push(' ');
+            }
+            self.starts.push((self.text.len(), row));
+            self.text.push_str(body);
+        }
+    }
+
+    fn finish(&mut self, query: &str, hits: &mut Vec<usize>) {
+        if self.starts.is_empty() {
+            return;
+        }
+        match_run(&self.text, &self.starts, query, hits);
+        self.text.clear();
+        self.starts.clear();
+    }
+}
+
 fn matching<'a>(rows: impl Iterator<Item = &'a Row>, query: &str) -> Vec<usize> {
-    let mut text = String::new();
-    let mut starts = Vec::new();
+    let mut prose = Run::default();
+    let mut columns = Vec::<Run>::new();
     let mut hits = Vec::new();
     let mut line = String::new();
     let mut normalized = String::new();
     for (i, row) in rows.enumerate() {
         line.clear();
         line.extend(row.spans.iter().map(|span| span.text.as_str()));
+        if !row.cells.is_empty() {
+            prose.finish(query, &mut hits);
+            // Follow each cell vertically, not through padding and into its neighbor.
+            while columns.len() < row.cells.len() {
+                columns.push(Run::default());
+            }
+            for (run, cell) in columns.iter_mut().zip(&row.cells) {
+                normalize_into(&line[cell.bytes.clone()], &mut normalized);
+                run.push(i, cell.wrap, &normalized, query, &mut hits);
+            }
+            continue;
+        }
+        if !columns.is_empty() {
+            for mut run in columns.drain(..) {
+                run.finish(query, &mut hits);
+            }
+        }
         let (prefix, body) = line.split_at(row.prefix);
         // match_run already covers single rows. Only visible markers can add
         // a match that isn't in the body, and they don't join wrapped lines.
@@ -66,21 +113,12 @@ fn matching<'a>(rows: impl Iterator<Item = &'a Row>, query: &str) -> Vec<usize> 
             }
         }
         normalize_into(body, &mut normalized);
-        let body = normalized.as_str();
-        if row.wrap == Wrap::Break || body.is_empty() {
-            match_run(&text, &starts, query, &mut hits);
-            text.clear();
-            starts.clear();
-        }
-        if !body.is_empty() {
-            if !text.is_empty() && row.wrap == Wrap::Space {
-                text.push(' ');
-            }
-            starts.push((text.len(), i));
-            text.push_str(body);
-        }
+        prose.push(i, row.wrap, &normalized, query, &mut hits);
     }
-    match_run(&text, &starts, query, &mut hits);
+    prose.finish(query, &mut hits);
+    for run in &mut columns {
+        run.finish(query, &mut hits);
+    }
     hits.sort_unstable();
     hits.dedup();
     hits
@@ -187,6 +225,26 @@ impl Viewport {
 
     pub(crate) fn leave_hit(&mut self) {
         self.at_hit = false;
+    }
+}
+
+#[test]
+fn find_follows_wrapped_table_cells_without_crossing_columns_or_hard_breaks() {
+    let table = "| Path | Notes |\n| --- | ---: |\n| src/deep/long_name.rs | alpha beta gamma<br>delta |\n| 界 | [docs](guide/quickstart.md#intro) |";
+    for w in [18, 26, 80] {
+        let rows = super::markdown::render(table, w).rows;
+        let find = |q| matching(rows.iter(), q);
+        assert_eq!(find("src/deep/long_name.rs"), [2], "{w}");
+        assert_eq!(find("alpha beta gamma"), [2], "{w}");
+        assert!(find("gamma delta").is_empty());
+        assert!(find("rs alpha").is_empty());
+        assert!(find("delta docs").is_empty());
+        assert_eq!(find("guide/quickstart.md#intro").len(), 1, "{w}");
+        let line = rows
+            .iter()
+            .position(|row| row.text().split('│').next().unwrap().contains('l'))
+            .unwrap();
+        assert_eq!(find("long_name.rs"), [line], "{w}");
     }
 }
 

@@ -3,7 +3,7 @@ use pulldown_cmark::Alignment;
 use crate::display::width;
 
 use super::{Row, Rows, Style};
-use crate::view::style::BORDER;
+use crate::view::{row::CellRun, style::BORDER};
 
 pub(super) struct Table {
     pub at: usize,
@@ -112,20 +112,32 @@ impl Table {
             let height = wrapped.iter().map(Vec::len).max().unwrap_or(1);
             for y in 0..height {
                 let mut row = Row::default();
+                let mut runs = Vec::new();
+                let mut offset = 0;
                 for (j, &col) in cols.iter().enumerate() {
                     if j != 0 {
                         row.push(sep, BORDER);
+                        offset += sep.len();
                     }
                     let cell = wrapped
                         .get(j)
                         .and_then(|rows| rows.get(y))
                         .unwrap_or(&empty);
-                    let pad = col.saturating_sub(width(&cell.text(), col as u16));
+                    let text = cell.text();
+                    let pad = col.saturating_sub(width(&text, col as u16));
                     let left = match self.align[j] {
                         Alignment::Right => pad,
                         Alignment::Center => pad / 2,
                         _ => 0,
                     };
+                    if height > 1 {
+                        let start = offset + left;
+                        runs.push(CellRun {
+                            bytes: start..start + text.len(),
+                            wrap: cell.wrap,
+                        });
+                        offset += pad + text.len();
+                    }
                     row.push(&" ".repeat(left), Style::default());
                     for span in &cell.spans {
                         row.push(&span.text, span.style);
@@ -134,6 +146,7 @@ impl Table {
                         row.push(&" ".repeat(pad - left), Style::default());
                     }
                 }
+                row.cells = runs.into_boxed_slice();
                 out.push(row, at);
             }
             if i == 0 {

@@ -12,8 +12,16 @@ use crate::{
 pub(crate) struct Row {
     pub spans: Vec<Span>,
     pub(super) prefix: usize,
+    // Only multi-line table rows need separate reading order per column.
+    pub(super) cells: Box<[CellRun]>,
     pub wrap: Wrap,
     pub continuation: Continuation,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct CellRun {
+    pub bytes: Range<usize>,
+    pub wrap: Wrap,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -83,7 +91,8 @@ impl Row {
     }
 
     pub fn bytes(&self) -> usize {
-        self.spans.capacity() * size_of::<Span>()
+        size_of_val(&*self.cells)
+            + self.spans.capacity() * size_of::<Span>()
             + self.spans.iter().map(|s| s.text.capacity()).sum::<usize>()
     }
 }
