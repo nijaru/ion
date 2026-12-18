@@ -1,10 +1,4 @@
-use super::{
-    SessionActor,
-    compact::Mode,
-    control::Inbox,
-    drive::{Approved, Next},
-    model,
-};
+use super::{SessionActor, compact::Mode, control::Inbox, drive::Next, model};
 use crate::{
     Notice, RuntimeError,
     turn::{
@@ -63,11 +57,9 @@ impl Host for Native<'_, '_> {
     async fn next(&mut self) -> Result<Option<Ready>, RuntimeError> {
         while let Some(next) = self.actor.next_work(self.inbox).await? {
             match next {
-                Next::Dispatch => return Ok(Some(Ready::Dispatch)),
-                Next::Tool(result) => {
-                    let (call, done) = (*result)?;
-                    let event = self.actor.observe_tool(call, done).await?;
-                    return Ok(Some(Ready::Observed(Box::new(event))));
+                Next::Batch(batch) => return Ok(Some(Ready::Batch(batch))),
+                Next::Tool(_) => {
+                    return Err(MachineError::InvalidEvent("unexpected completion".into()).into());
                 }
                 Next::Compacted(out) => {
                     self.actor.finish_compaction(*out).await?;
@@ -95,11 +87,31 @@ impl Host for Native<'_, '_> {
         }
         Ok(None)
     }
-    async fn dispatch(&mut self) -> Result<Option<ion_session::Event>, RuntimeError> {
-        self.actor.dispatch().await
+    async fn between_groups(&mut self) -> Result<(), RuntimeError> {
+        self.actor.between_groups(self.inbox).await
+    }
+
+    async fn launch(&mut self, group: turn::Group) -> Result<(), RuntimeError> {
+        self.actor.launch(group).await
+    }
+    async fn complete(&mut self) -> Result<(turn::Call, turn::Observation), RuntimeError> {
+        let Some(Next::Tool(result)) = self.actor.next_work(self.inbox).await? else {
+            return Err(MachineError::InvalidEvent("missing tool completion".into()).into());
+        };
+        let (call, done) = (*result)?;
+        if let Some(err) = self.actor.terminal.borrow().clone() {
+            return Err(err);
+        }
+        let observed = done
+            .seal_observation(
+                &self.actor.store.port(),
+                &mut self.actor.report.cleanup_errors,
+            )
+            .await?;
+        Ok((call, observed))
     }
     fn requests(&mut self) -> &mut turn::Requests {
-        &mut self.actor.requests
+        &mut self.actor.owner.requests
     }
     fn now(&self) -> ion_session::WallMs {
         self.actor.profile.clock.now_wall()
@@ -201,7 +213,7 @@ impl Host for Native<'_, '_> {
         event: ion_session::Event,
         approved: Option<Room>,
     ) -> Result<(), RuntimeError> {
-        self.actor.advance(event, approved.map(Approved)).await
+        self.actor.advance(event, approved).await
     }
     fn context_tokens(&self, n: u64) {
         self.actor.publish(Notice::ContextTokens(n));

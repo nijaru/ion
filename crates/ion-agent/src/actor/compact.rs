@@ -3,7 +3,7 @@ pub(super) mod context;
 
 use context::Context;
 use ion_ai::{ContentPart, Message, Request, Role, StopReason, WireError};
-use ion_session::{AttemptId, CompactionPlan, Entry, TurnId, estimate_context_tokens};
+use ion_session::{AttemptId, CompactionPlan, Entry, estimate_context_tokens};
 use tokio_util::sync::CancellationToken;
 
 use super::{
@@ -12,7 +12,6 @@ use super::{
     model, reply,
 };
 use crate::{CompactOutcome, Notice, RuntimeError, RuntimeProfile};
-const CONTINUATION: &str = "Preserve the active user request, verified progress, remaining authorized work, the next concrete action, and any blockers or missing permissions for the continuation.";
 
 pub(super) enum Mode {
     BeforeModel,
@@ -41,15 +40,6 @@ pub(super) struct Compacted {
     mode: Mode,
     summary: Result<Summary, WireError>,
     keep_recent_turns: usize,
-}
-
-fn continuation_instructions(instructions: Option<String>) -> String {
-    let mut instructions = instructions.unwrap_or_default();
-    if !instructions.is_empty() {
-        instructions.push_str("\n\n");
-    }
-    instructions.push_str(CONTINUATION);
-    instructions
 }
 
 impl SessionActor {
@@ -85,30 +75,6 @@ impl SessionActor {
                 ))
             })
             .await
-    }
-
-    pub(super) async fn requested_compaction(
-        &mut self,
-        instructions: Option<String>,
-        continuation: Option<TurnId>,
-    ) -> Result<(), RuntimeError> {
-        let Some(turn) = continuation else {
-            self.start_compaction(
-                Mode::Manual {
-                    cancel: self.root.child_token(),
-                    tx: None,
-                },
-                instructions,
-            )
-            .await?;
-            return Ok(());
-        };
-        self.work = Work::Request(
-            turn,
-            AttemptId(1),
-            Some(continuation_instructions(instructions)),
-        );
-        Ok(())
     }
 
     pub(super) async fn start_compaction(

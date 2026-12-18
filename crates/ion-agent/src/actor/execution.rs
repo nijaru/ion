@@ -8,19 +8,6 @@ use ion_session::{ToolStatus, TurnId};
 use std::{sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 
-impl Call {
-    pub(super) fn not_started(&self, err: ToolError) -> ToolDone {
-        // Not running a retry tells us nothing about the original effect.
-        if self.admission == Admission::Retry {
-            failed(ToolError::Unknown(format!("Retry not run: {err}")))
-        } else if matches!(err, ToolError::Cancelled) {
-            ToolDone::skipped()
-        } else {
-            failed(err)
-        }
-    }
-}
-
 pub(super) struct ToolDone {
     pub status: ToolStatus,
     pub out: ToolOutput,
@@ -153,7 +140,7 @@ async fn tool(
     };
 
     let mut done = match prepare.await {
-        Err(err) => call.not_started(err),
+        Err(err) => ToolDone::not_started(call, err),
         Ok((tool, args)) => match tool.execute(args, ctx).await {
             Ok(out) => ToolDone {
                 status: match out.outcome {
@@ -174,17 +161,20 @@ async fn tool(
     done
 }
 
-fn failed(err: ToolError) -> ToolDone {
-    let status = if matches!(
+fn failure_status(err: &ToolError) -> ToolStatus {
+    if matches!(
         err,
         ToolError::Cancelled | ToolError::Cleanup(_) | ToolError::Unknown(_)
     ) {
         ToolStatus::Unknown
     } else {
         ToolStatus::Error
-    };
+    }
+}
+
+fn failed(err: ToolError) -> ToolDone {
     ToolDone {
-        status,
+        status: failure_status(&err),
         out: ToolOutput {
             model_view: err.to_string(),
             outcome: ToolOutcome::Failure,
@@ -196,14 +186,18 @@ fn failed(err: ToolError) -> ToolDone {
 }
 
 impl ToolDone {
-    fn skipped() -> Self {
+    pub(super) fn not_started(call: &Call, err: ToolError) -> Self {
+        let failure =
+            (!matches!(err, ToolError::Cancelled)).then(|| (failure_status(&err), err.to_string()));
+        let observed = call.not_started(failure);
         Self {
-            status: ToolStatus::Skipped,
+            status: observed.status,
             out: ToolOutput {
-                model_view: "Tool skipped because the turn was stopped.".into(),
+                model_view: observed.model_view,
+                outcome: ToolOutcome::Failure,
                 ..ToolOutput::default()
             },
-            cleanup: None,
+            cleanup: matches!(err, ToolError::Cleanup(_)).then(|| err.to_string()),
             compact: None,
         }
     }

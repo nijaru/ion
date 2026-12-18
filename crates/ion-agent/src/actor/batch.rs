@@ -2,21 +2,19 @@ use std::sync::{Arc, Mutex};
 
 use super::{
     EffectTracker, Progress, SessionActor,
-    drive::{Approved, Next, Work},
-    execution::{self, Admission, Call, ToolDone},
+    drive::{Next, Work},
+    execution::{self, Call, ToolDone},
     progress,
     store::Port,
 };
 use crate::{RuntimeError, RuntimeProfile, ToolContext};
 use futures_util::{StreamExt, stream::FuturesUnordered};
-use ion_session::{
-    ActiveTool, DispatchedCall, Event, LiveTail, MachineError, PromptOrigin, ToolStatus, TurnId,
-};
+use ion_session::{ActiveTool, LiveTail, MachineError, PromptOrigin, ToolStatus, TurnId};
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 pub(super) use crate::turn::{Batch, Room};
-use crate::turn::{Dispatch, Group, Observation};
+use crate::turn::{Group, Observation};
 
 impl Room {
     pub(super) async fn estimate(
@@ -36,87 +34,46 @@ impl Room {
         })
         .await
     }
+}
 
+impl ToolDone {
     pub(super) async fn seal_observation(
-        &mut self,
+        mut self,
         port: &Port,
-        p: &RuntimeProfile,
-        call: Call,
-        mut done: ToolDone,
         cleanup: &mut Vec<String>,
-    ) -> Result<Event, RuntimeError> {
-        if let Some(err) = done.cleanup.take() {
+    ) -> Result<Observation, RuntimeError> {
+        if let Some(err) = self.cleanup.take() {
             cleanup.push(err);
         }
-        let out = done.out;
-        let complete = done.status != ToolStatus::Unknown && !out.raw_truncated;
+        let out = self.out;
+        let complete = self.status != ToolStatus::Unknown && !out.raw_truncated;
         let artifact = if out.raw.is_some() || out.capture.is_some() {
             port.call(move |s| s.seal(out.raw, out.capture, complete))
                 .await?
         } else {
             None
         };
-        Ok(self.observe(
-            call,
-            Observation {
-                compact: done.compact,
-                status: done.status,
-                model_view: out.model_view,
-                artifact,
-                images: out.images,
-            },
-            p.clock.now_wall(),
-        ))
+        Ok(Observation {
+            compact: self.compact,
+            status: self.status,
+            model_view: out.model_view,
+            artifact,
+            images: out.images,
+        })
     }
 }
 
 impl SessionActor {
-    pub(super) async fn start_batch(
-        &mut self,
-        calls: Vec<DispatchedCall>,
-        operator: bool,
-        approved: Option<Approved>,
-    ) -> Result<(), RuntimeError> {
-        // Only the exact step that passed preflight can spend that approval.
-        // Restored calls and operator commands must recheck before dispatch.
-        let (admission, room) = match approved {
-            Some(approval) => (Admission::Approved, approval.room()),
-            None if operator => (Admission::Operator, Room::new(crate::turn::VIEW_LIMIT)),
-            None => (
-                Admission::Recorded,
-                Room::estimate(&self.store.port(), self.profile.clone()).await?,
-            ),
-        };
-        self.batch = Some(Batch::new(calls, admission, room));
-        Ok(())
-    }
-
-    pub(super) fn has_calls(&self) -> bool {
-        self.batch.as_ref().is_some_and(|b| b.has_calls())
-    }
-
-    pub(super) async fn dispatch(&mut self) -> Result<Option<Event>, RuntimeError> {
+    pub(super) async fn launch(&mut self, group: Group) -> Result<(), RuntimeError> {
         let head = self.head().await?;
         let active = head.active.as_ref().ok_or(MachineError::NoActiveTurn)?;
         let cancel = self.token()?;
-        let batch = self.batch.as_mut().ok_or(MachineError::NoActiveTurn)?;
         let Group {
             calls,
             budget,
             bytes,
             images,
-        } = match batch.next_group(active.stopping, |name| {
-            self.profile
-                .tools
-                .get(name)
-                .and_then(crate::Tool::parallel_group)
-        })? {
-            Dispatch::Skip(call) => {
-                let done = call.not_started(crate::ToolError::Cancelled);
-                return self.observe_tool(call, done).await.map(Some);
-            }
-            Dispatch::Run(group) => group,
-        };
+        } = group;
         let turn = active.turn;
         let compact = active.prompt == Some(PromptOrigin::User)
             && !active.compaction_scheduled()
@@ -160,7 +117,7 @@ impl SessionActor {
                 let p = self.profile.clone();
                 async move {
                     let mut done = if ctx.cancel.is_cancelled() {
-                        call.not_started(crate::ToolError::Cancelled)
+                        ToolDone::not_started(&call, crate::ToolError::Cancelled)
                     } else {
                         execution::run_scoped(p, &call, args, turn, ctx).await
                     };
@@ -188,7 +145,7 @@ impl SessionActor {
                 ))))
             }),
         };
-        Ok(None)
+        Ok(())
     }
 
     fn tool_context(

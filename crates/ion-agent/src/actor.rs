@@ -21,7 +21,7 @@ use command::{Command, Control, Reply, ResultSlot, Settlement, StopReply};
 
 use std::{path::PathBuf, sync::Arc};
 
-use crate::turn::Requests;
+use crate::turn::{Room, owner};
 use ion_session::{
     Committed, Event, JournalError, KeyReceipt, MachineError, SessionId, TurnId, TurnMachine,
 };
@@ -58,18 +58,17 @@ pub(crate) struct SessionActor {
     notices: broadcast::Sender<Notice>,
     settled: watch::Sender<ResultSlot>,
     output: settlement::Output,
+    owner: owner::Owner,
     task: Option<settlement::Task>,
     follow_ups: Arc<crate::session::FollowUps>,
     active: watch::Sender<Option<TurnId>>,
     cancel: Option<CancellationToken>,
     work: drive::Work,
-    batch: Option<batch::Batch>,
     interrupt: Option<StopReply>,
     stop_pending: bool,
     cleanup_start: usize,
     stop_hook: Option<JoinHandle<Result<(), crate::HookError>>>,
     report: CloseReport,
-    requests: Requests,
     hint: crate::turn::Hint,
 }
 
@@ -131,17 +130,16 @@ impl SessionActor {
             notices,
             settled,
             output,
+            owner: Default::default(),
             task: None,
             active,
             cancel: None,
             work: drive::Work::Idle,
-            batch: None,
             interrupt: None,
             stop_pending: false,
             cleanup_start: 0,
             stop_hook: None,
             report: CloseReport::default(),
-            requests: Requests::default(),
             hint: crate::turn::Hint::default(),
         };
         let task = tokio::spawn(actor.run(rx, urgent));
@@ -223,13 +221,11 @@ impl SessionActor {
                 Ok((db.head()?, rec))
             })
             .await?;
-        // The journal's receipt is authoritative, even when the original
-        // provider or worker is no longer available.
-        if rec.is_none() {
+        let (turn, step) = owner::admit(&head, rec.as_ref(), ev, |ev| {
             if guard.as_ref().is_some_and(CancellationToken::is_cancelled) {
                 return Err(RuntimeError::AdmissionCancelled);
             }
-            match &ev {
+            match ev {
                 Event::Submit { .. } => {
                     if head.active.is_none()
                         && let Some(turn) = self.unsettled_turn()
@@ -253,24 +249,19 @@ impl SessionActor {
                 }
                 _ => {}
             }
-        }
-        let step = TurnMachine::step(&head, rec.as_ref(), ev)?;
-        let turn = step
-            .receipt()
-            .ok_or_else(|| MachineError::InvalidEvent("missing admission receipt".into()))?;
-        if let ion_session::Step::Existing(rec) = step {
-            let status = self.receipt_status(&head, &rec);
-            return Ok(Admission::Existing {
-                receipt: rec,
-                status,
-            });
-        }
-        // With an active turn the machine admits only steering, never a new start.
-        if self.work.compacting() && head.active.is_none() {
-            return Err(RuntimeError::Compacting);
-        }
-        let next = next.filter(|n| n.staged.is_some());
-        match self.apply(step, guard.as_ref(), next).await? {
+            Ok::<_, RuntimeError>(())
+        })?;
+        // A known receipt requires neither a writer round trip nor capacity.
+        let existing = if let ion_session::Step::Existing(rec) = step {
+            Some(rec)
+        } else {
+            if self.work.compacting() && head.active.is_none() {
+                return Err(RuntimeError::Compacting);
+            }
+            let next = next.filter(|n| n.staged.is_some());
+            self.apply(step, guard.as_ref(), next).await?
+        };
+        match existing {
             None if steering => Ok(Admission::Steered(turn)),
             None => self.run_receipt(turn).map(Admission::Started),
             Some(rec) => {
@@ -353,11 +344,7 @@ impl SessionActor {
         self.store.call(|s| Ok(s.journal().head()?)).await
     }
 
-    async fn advance(
-        &mut self,
-        ev: Event,
-        approved: Option<drive::Approved>,
-    ) -> Result<(), RuntimeError> {
+    async fn advance(&mut self, ev: Event, approved: Option<Room>) -> Result<(), RuntimeError> {
         let out = self
             .store
             .call(move |s| {
@@ -365,7 +352,7 @@ impl SessionActor {
                 step.commit_with(|plan| s.commit(plan))
             })
             .await?;
-        self.applied(out, approved, None).await?;
+        self.applied(out, approved, None, None).await?;
         Ok(())
     }
 
@@ -379,59 +366,28 @@ impl SessionActor {
             .store
             .call(move |s| step.commit_with(|plan| s.commit(plan)))
             .await?;
-        if matches!(out, Committed::Applied(_))
-            && let Some(next) = next
-        {
-            self.install(next);
-        }
-        self.applied(out, None, guard).await
+        self.applied(out, None, guard, next).await
     }
 
     async fn applied(
         &mut self,
         out: Committed,
-        mut approved: Option<drive::Approved>,
+        approved: Option<Room>,
         guard: Option<&CancellationToken>,
+        next: Option<Activation>,
     ) -> Result<Option<KeyReceipt>, RuntimeError> {
-        let applied = match out {
-            Committed::Existing(rec) => return Ok(Some(rec)),
-            Committed::Noop => return Ok(None),
-            Committed::Applied(step) => step,
-        };
-        let effects = applied.effects;
-        let records = applied.records;
-        for rec in records {
-            self.track(&rec.entry);
-            self.requests.committed(&rec.entry);
-            if let Some(out) = self.output.push(&rec) {
-                self.cancel = None;
-                self.batch = None;
-                let turn = out.turn;
-                let outcome = out.outcome.clone();
-                self.settled.send_replace(Some(Ok(Arc::new(out))));
-                self.publish(Notice::TurnSettled {
-                    turn,
-                    outcome,
-                    rev: rec.seq,
-                    continuation: effects.iter().find_map(|eff| match eff {
-                        ion_session::Effect::Compact { continuation, .. } => *continuation,
-                        _ => None,
-                    }),
-                });
-            }
-        }
-        // Stop may have arrived during the commit. We now own the admitted
-        // turn, but must not start fresh I/O while handing back its receipt.
-        if guard.is_some_and(CancellationToken::is_cancelled)
-            && let Some(cancel) = &self.cancel
-        {
-            cancel.cancel();
-            self.stop_pending = true;
-        }
-        for eff in effects {
-            self.effect(eff, &mut approved).await?;
-        }
-        Ok(None)
+        owner::install(
+            self,
+            out,
+            approved,
+            |actor| {
+                if let Some(next) = next {
+                    actor.install(next);
+                }
+            },
+            || guard.is_some_and(CancellationToken::is_cancelled),
+        )
+        .await
     }
 
     fn prepare_tools(&self) -> Activation {
@@ -454,6 +410,81 @@ impl SessionActor {
     }
 }
 
+impl owner::Sink for SessionActor {
+    type Error = RuntimeError;
+
+    fn owner(&mut self) -> &mut owner::Owner {
+        &mut self.owner
+    }
+
+    fn request(
+        &mut self,
+        turn: TurnId,
+        attempt: ion_session::AttemptId,
+        instructions: Option<String>,
+    ) {
+        self.work = drive::Work::Request(turn, attempt, instructions);
+    }
+
+    fn batch(&mut self, batch: crate::turn::Batch) {
+        self.work = drive::Work::Batch(batch);
+    }
+
+    fn parallel_group(&self, tool: &str) -> Option<&'static str> {
+        self.profile
+            .tools
+            .get(tool)
+            .and_then(crate::Tool::parallel_group)
+    }
+
+    async fn estimate(&mut self) -> Result<Room, RuntimeError> {
+        Room::estimate(&self.store.port(), self.profile.clone()).await
+    }
+
+    async fn compact(&mut self, instructions: Option<String>) -> Result<(), RuntimeError> {
+        self.start_compaction(
+            compact::Mode::Manual {
+                cancel: self.root.child_token(),
+                tx: None,
+            },
+            instructions,
+        )
+        .await?;
+        Ok(())
+    }
+
+    fn cancel_active(&mut self, turn: TurnId) {
+        self.signal_stop(turn);
+    }
+
+    fn record(
+        &mut self,
+        rec: &ion_session::Record,
+        change: crate::turn::lifecycle::Change,
+        continuation: Option<TurnId>,
+    ) {
+        self.track(change);
+        if let Some(out) = self.output.push(rec) {
+            self.cancel = None;
+            let turn = out.turn;
+            let outcome = out.outcome.clone();
+            self.settled.send_replace(Some(Ok(Arc::new(out))));
+            self.publish(Notice::TurnSettled {
+                turn,
+                outcome,
+                rev: rec.seq,
+                continuation,
+            });
+        }
+    }
+
+    fn cancel_admitted(&mut self) {
+        if let Some(cancel) = &self.cancel {
+            cancel.cancel();
+            self.stop_pending = true;
+        }
+    }
+}
 fn reply<T>(tx: Reply<T>, out: Result<T, RuntimeError>) -> Result<(), RuntimeError> {
     let status = check_commit(&out);
     let _ = tx.send(out);

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use ion_session::{Authority, Event, ExecutionId, MachineError, TurnMachine};
+use ion_session::{Authority, ExecutionId, MachineError};
 use tokio_util::sync::CancellationToken;
 
 use super::{
@@ -109,36 +109,26 @@ impl SessionActor {
         if cancel.is_cancelled() {
             return Err(RuntimeError::RecoveryCancelled);
         }
-        let Some(a) = &head.active else {
+        let mut next = None;
+        let Some((turn, step)) = crate::turn::owner::resume(
+            &head,
+            target,
+            self.has_active_worker(),
+            || {
+                self.require_model()?;
+                let mut profile = self.prepare_tools();
+                for tool in tools {
+                    profile.tools = profile.tools.with_tool(tool, &self.profile.policy)?;
+                }
+                let authority = self.profile.authority_with(&profile.tools);
+                next = Some(profile);
+                Ok::<_, RuntimeError>(authority)
+            },
+            || self.profile.clock.now_wall(),
+        )?
+        else {
             return Ok(None);
         };
-        if self.cancel.is_some() {
-            return Err(MachineError::TurnActive(a.turn).into());
-        }
-        let turn = a.turn;
-        let (authority, next) = if a.is_operator() {
-            // Recovery observes lost custody; it cannot dispatch an operator command.
-            (
-                a.authority()
-                    .cloned()
-                    .ok_or(MachineError::AuthorityMismatch)?,
-                None,
-            )
-        } else {
-            target.check(&head)?;
-            self.require_model()?;
-            let mut next = self.prepare_tools();
-            for tool in tools {
-                next.tools = next.tools.with_tool(tool, &self.profile.policy)?;
-            }
-            (self.profile.authority_with(&next.tools), Some(next))
-        };
-        let ev = Event::Resume {
-            target,
-            authority,
-            wall_ms: self.profile.clock.now_wall(),
-        };
-        let step = TurnMachine::step(&head, None, ev)?;
         if cancel.is_cancelled() {
             return Err(RuntimeError::RecoveryCancelled);
         }

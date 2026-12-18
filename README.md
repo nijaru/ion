@@ -464,8 +464,10 @@ uncertain commit. This is not a storage plug-in for the Tokio runtime.
 The CLI, TUI, RPC, ACP and Rust SDK share a turn engine. Without its default
 `native` feature, `ion-agent` runs the same conversation loop on Wasm. It drives
 model attempts and tool groups, committing observations before continuing.
-The WASI tests use an in-memory workspace. Session supervision, SQLite and
-the built-in workspace tools still require a native host. See the [architecture proposal](docs/architecture.md).
+The shared owner routes committed work and tracks a run through continuations.
+The host joins workers and reports cleanup before the run can settle. The WASI
+tests use an in-memory workspace. The Tokio session actor, SQLite and built-in
+workspace tools require a native host. See the [architecture proposal](docs/architecture.md).
 
 | Crate | Responsibility |
 | --- | --- |

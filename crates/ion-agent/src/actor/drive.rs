@@ -1,17 +1,18 @@
-use ion_session::{AttemptId, CommitPlan, Effect, Entry, MachineError, TurnId};
+use ion_session::{AttemptId, CommitPlan, Entry, MachineError, TurnId};
 use std::time::Duration;
 use tokio::{sync::mpsc, task::JoinHandle, time::timeout};
 use tokio_util::sync::CancellationToken;
 
 use super::{
     SessionActor,
-    batch::Room,
+    batch::Batch,
     execution::{Call, ToolDone},
 };
 use crate::RuntimeError;
 
 pub(super) enum Work {
     Idle,
+    Batch(Batch),
     Request(TurnId, AttemptId, Option<String>),
     Compact(JoinHandle<Next>),
     Restore {
@@ -24,16 +25,8 @@ pub(super) enum Work {
     },
 }
 
-pub(super) struct Approved(pub(super) Room);
-
-impl Approved {
-    pub fn room(self) -> Room {
-        self.0
-    }
-}
-
 pub(super) enum Next {
-    Dispatch,
+    Batch(Batch),
     Request(TurnId, AttemptId, Option<String>),
     Compacted(Box<super::compact::Compacted>),
     Restored(super::recovery::Recovery, super::recovery::Restored),
@@ -54,7 +47,15 @@ impl Work {
     pub async fn next(&mut self, hook_running: bool) -> Result<Next, RuntimeError> {
         let join = match self {
             Self::Idle => return std::future::pending().await,
-            Self::Request(..) if hook_running => return std::future::pending().await,
+            Self::Batch(_) | Self::Request(..) if hook_running => {
+                return std::future::pending().await;
+            }
+            Self::Batch(_) => {
+                let Self::Batch(batch) = std::mem::replace(self, Self::Idle) else {
+                    unreachable!()
+                };
+                return Ok(Next::Batch(batch));
+            }
             Self::Request(turn, attempt, instructions) => {
                 let request = Next::Request(*turn, *attempt, instructions.take());
                 *self = Self::Idle;
@@ -80,7 +81,7 @@ impl Work {
 
     pub async fn shutdown(self) {
         let join = match self {
-            Self::Idle | Self::Request(..) => return,
+            Self::Idle | Self::Batch(_) | Self::Request(..) => return,
             Self::Compact(join) => join,
             Self::Restore { cancel, join } => {
                 cancel.cancel();
@@ -123,70 +124,16 @@ impl SessionActor {
         Ok(())
     }
 
-    pub(super) async fn effect(
-        &mut self,
-        eff: Effect,
-        approved: &mut Option<Approved>,
-    ) -> Result<(), RuntimeError> {
-        match eff {
-            Effect::Compact {
-                instructions,
-                continuation,
-            } => {
-                self.requested_compaction(instructions, continuation)
-                    .await?;
-            }
-            Effect::CallModel { turn, attempt } => {
-                self.work = Work::Request(turn, attempt, None);
-            }
-            Effect::RunTools {
-                calls, operator, ..
-            } => {
-                self.start_batch(calls, operator, approved.take()).await?;
-            }
-            Effect::CancelActive { turn } => {
-                if let Some(cancel) = &self.cancel {
-                    cancel.cancel();
-                }
-                let p = self.profile.clone();
-                self.stop_hook = Some(tokio::spawn(async move {
-                    timeout(Duration::from_secs(2), p.hooks.on_stop(turn))
-                        .await
-                        .map_err(|_| crate::HookError("stop hook timed out".into()))?
-                }));
-            }
+    pub(super) fn signal_stop(&mut self, turn: TurnId) {
+        if let Some(cancel) = &self.cancel {
+            cancel.cancel();
         }
-        Ok(())
-    }
-
-    pub(super) async fn observe_tool(
-        &mut self,
-        call: Call,
-        done: ToolDone,
-    ) -> Result<ion_session::Event, RuntimeError> {
-        if let Some(err) = self.terminal.borrow().clone() {
-            return Err(err);
-        }
-        // A panicked tool is an ordinary Unknown observation: its effects
-        // were joined in run_scoped, so committing it preserves sibling
-        // outcomes instead of failing the actor mid-batch.
-        let ev = self
-            .batch
-            .as_mut()
-            .ok_or(MachineError::NoActiveTurn)?
-            .room
-            .seal_observation(
-                &self.store.port(),
-                &self.profile,
-                call,
-                done,
-                &mut self.report.cleanup_errors,
-            )
-            .await?;
-        if self.work.idle() && !self.has_calls() {
-            self.batch = None;
-        }
-        Ok(ev)
+        let p = self.profile.clone();
+        self.stop_hook = Some(tokio::spawn(async move {
+            timeout(Duration::from_secs(2), p.hooks.on_stop(turn))
+                .await
+                .map_err(|_| crate::HookError("stop hook timed out".into()))?
+        }));
     }
 
     pub(super) fn token(&self) -> Result<CancellationToken, RuntimeError> {
@@ -194,4 +141,21 @@ impl SessionActor {
             .clone()
             .ok_or_else(|| MachineError::NoActiveTurn.into())
     }
+}
+
+#[test]
+fn ready_batch_survives_stop_hook_wait_and_transfers_once() {
+    use futures_util::FutureExt;
+
+    let mut work = Work::Batch(Batch::new(
+        [],
+        crate::turn::Admission::Recorded,
+        crate::turn::Room::new(1),
+    ));
+    assert!(work.next(true).now_or_never().is_none());
+    assert!(matches!(
+        work.next(false).now_or_never(),
+        Some(Ok(Next::Batch(_)))
+    ));
+    assert!(work.idle());
 }

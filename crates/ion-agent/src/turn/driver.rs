@@ -1,5 +1,8 @@
 //! Drive committed work until the host closes. Hosts own waits, not retry or delivery order.
-use super::{Model, Projection, Requests, Room, SentRequest, model_event};
+use super::{
+    Batch, Call, Group, Model, Observation, Projection, Requests, Room, SentRequest,
+    batch::Dispatch, model_event,
+};
 use ion_ai::{CacheRetention, ContextChange, Request, WireError};
 use ion_session::{AttemptId, ContextConfig, Event, TurnId, WallMs};
 
@@ -40,8 +43,7 @@ impl Review {
 /// One ready item after servicing controls and joining any required workers.
 pub enum Ready {
     Request(Attempt, Option<String>),
-    Dispatch,
-    Observed(Box<Event>),
+    Batch(Batch),
 }
 
 /// A conversation has a single driver. Waits must service host controls and join
@@ -51,8 +53,13 @@ pub enum Ready {
 pub trait Host {
     type Error;
     async fn next(&mut self) -> Result<Option<Ready>, Self::Error>;
-    /// Start a group, or return an immediate observation (e.g. a skipped call).
-    async fn dispatch(&mut self) -> Result<Option<Event>, Self::Error>;
+    /// Give pending controls priority over the next group, as in next().
+    async fn between_groups(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    async fn launch(&mut self, group: Group) -> Result<(), Self::Error>;
+    /// Return one completion per launched call. Join the group before the last.
+    async fn complete(&mut self) -> Result<(Call, Observation), Self::Error>;
     fn context_tokens(&self, _tokens: u64) {}
     fn requests(&mut self) -> &mut Requests;
     fn cancelled(&self) -> bool;
@@ -89,24 +96,45 @@ pub trait Host {
 /// A completed observation is committed before polling for another group or
 /// model step. Only a successful preflight can carry a fresh tool allowance.
 ///
-/// Consumes one activation. Keep queued effects and approvals in the host,
+/// Consumes one activation. Keep the driver and its host together,
 /// not in a caller's wait handle. Dropping this future discards that activation;
 /// it does not prove external work has stopped. Fence or join such work before
 /// recovering from the journal with a new host.
 pub async fn run<H: Host>(mut host: H) -> Result<(), H::Error> {
     while let Some(next) = host.next().await? {
-        let (event, approved) = match next {
+        match next {
             Ready::Request(attempt, instructions) => {
                 let (out, room) = infer(&mut host, &attempt, instructions).await?;
-                (model_event(host.now(), attempt.turn, attempt.id, out), room)
+                host.advance(model_event(host.now(), attempt.turn, attempt.id, out), room)
+                    .await?;
             }
-            Ready::Dispatch => match host.dispatch().await? {
-                Some(event) => (event, None),
-                None => continue,
-            },
-            Ready::Observed(event) => (*event, None),
-        };
-        host.advance(event, approved).await?;
+            Ready::Batch(batch) => dispatch(&mut host, batch).await?,
+        }
+    }
+    Ok(())
+}
+
+async fn dispatch<H: Host>(host: &mut H, mut batch: Batch) -> Result<(), H::Error> {
+    while let Some(next) = batch.next_group(host.cancelled()) {
+        match next {
+            Dispatch::Skip(call) => {
+                let result = call.not_started(None);
+                let event = batch.room.observe(call, result, host.now());
+                host.advance(event, None).await?;
+            }
+            Dispatch::Run(group) => {
+                let count = group.calls.len();
+                host.launch(group).await?;
+                for _ in 0..count {
+                    let (call, result) = host.complete().await?;
+                    let event = batch.room.observe(call, result, host.now());
+                    host.advance(event, None).await?;
+                }
+            }
+        }
+        if batch.has_calls() {
+            host.between_groups().await?;
+        }
     }
     Ok(())
 }

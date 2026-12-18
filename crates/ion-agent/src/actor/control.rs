@@ -48,6 +48,21 @@ impl SessionActor {
         }
     }
 
+    pub(super) async fn between_groups(
+        &mut self,
+        inbox: &mut Inbox<'_>,
+    ) -> Result<(), RuntimeError> {
+        // The driver owns the remaining calls. Give stops and their hooks
+        // priority before it selects the next group.
+        match self.service(inbox, std::future::ready(())).await? {
+            Wake::Step(()) => Ok(()),
+            Wake::Closed => Err(RuntimeError::Closed),
+            Wake::Work(_) => {
+                Err(MachineError::InvalidEvent("expected idle tool worker".into()).into())
+            }
+        }
+    }
+
     pub(super) async fn join_step<T: Send + 'static>(
         &mut self,
         inbox: &mut Inbox<'_>,
@@ -145,9 +160,6 @@ impl SessionActor {
                 }
                 out = &mut job, if !hook_running => return Ok(Wake::Step(out)),
                 out = self.work.next(hook_running) => return out.map(Wake::Work),
-                () = std::future::ready(()), if self.work.idle() && !hook_running && self.has_calls() => {
-                    return Ok(Wake::Work(super::drive::Next::Dispatch));
-                }
                 Some(cmd) = rx.recv(), if closing.is_none() => self.handle(cmd).await?,
             }
         }
@@ -278,7 +290,7 @@ impl SessionActor {
                     p.compaction.context_window = context_window;
                     p.effort = effort;
                     self.update_tools(tools);
-                    self.requests.reset_images();
+                    self.owner.requests.reset_images();
                     self.hint = Default::default();
                     Ok(())
                 }
@@ -313,7 +325,7 @@ impl SessionActor {
                     let profile = Arc::make_mut(&mut self.profile);
                     if let Some((provider, _)) = active {
                         profile.provider = provider;
-                        self.requests.reset_images();
+                        self.owner.requests.reset_images();
                         self.hint = Default::default();
                     }
                     if summary.is_some() {
@@ -359,7 +371,7 @@ impl SessionActor {
                     self.catalog
                         .publish(self.catalog.staged().as_ref(), profile.tools.clone());
                     self.profile = profile;
-                    self.requests = Default::default();
+                    self.owner.requests = Default::default();
                     self.hint = Default::default();
                     Ok(())
                 };

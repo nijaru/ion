@@ -5,6 +5,8 @@ pub mod driver;
 mod envelope;
 mod hints;
 mod images;
+pub mod lifecycle;
+pub mod owner;
 mod response;
 mod retry;
 #[cfg(test)]
@@ -12,7 +14,7 @@ mod tests;
 
 #[cfg(feature = "native")]
 pub(crate) use batch::image_bytes;
-pub use batch::{Admission, Batch, Call, Dispatch, Group, Observation, Room};
+pub use batch::{Admission, Batch, Call, Group, Observation, Room};
 pub use context::{ContextPolicy, Projection, attempt_context, native_summary};
 pub use envelope::{Envelope, Timeline};
 pub use hints::{Hint, Receipt as HintReceipt};

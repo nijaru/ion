@@ -1,6 +1,5 @@
 use ion_session::{
-    ArtifactRef, CompactRequest, DispatchedCall, Event, MachineError, ToolStatus, WallMs,
-    batch_allowance,
+    ArtifactRef, CompactRequest, DispatchedCall, Event, ToolStatus, WallMs, batch_allowance,
 };
 use std::collections::VecDeque;
 
@@ -8,9 +7,9 @@ use std::collections::VecDeque;
 const MAX_PARALLEL: usize = 16;
 
 pub struct Batch {
-    calls: VecDeque<DispatchedCall>,
+    calls: VecDeque<(DispatchedCall, Option<&'static str>)>,
     admission: Admission,
-    pub room: Room,
+    pub(super) room: Room,
 }
 
 pub struct Room {
@@ -89,6 +88,31 @@ pub enum Admission {
     Retry,
 }
 
+impl Call {
+    /// None means cancelled before execution. A refusal or cancellation of
+    /// a retry tells us nothing about the effect of the original invocation.
+    pub fn not_started(&self, failure: Option<(ToolStatus, String)>) -> Observation {
+        let (status, model_view) = if self.admission == Admission::Retry {
+            let reason = failure.map_or_else(|| "tool cancelled".into(), |(_, reason)| reason);
+            (ToolStatus::Unknown, format!("Retry not run: {reason}"))
+        } else {
+            failure.unwrap_or_else(|| {
+                (
+                    ToolStatus::Skipped,
+                    "Tool skipped because the turn was stopped.".into(),
+                )
+            })
+        };
+        Observation {
+            status,
+            model_view,
+            images: vec![],
+            compact: None,
+            artifact: None,
+        }
+    }
+}
+
 pub struct Group {
     pub calls: Vec<(Call, serde_json::Value)>,
     pub budget: usize,
@@ -96,52 +120,50 @@ pub struct Group {
     pub images: usize,
 }
 
-pub enum Dispatch {
+pub(super) enum Dispatch {
     Skip(Call),
     Run(Group),
 }
 
 impl Batch {
-    pub fn new(calls: Vec<DispatchedCall>, admission: Admission, room: Room) -> Self {
+    /// Pair each committed call with its tool's concurrency key. None is a barrier.
+    pub fn new(
+        calls: impl IntoIterator<Item = (DispatchedCall, Option<&'static str>)>,
+        admission: Admission,
+        room: Room,
+    ) -> Self {
         Self {
-            calls: calls.into(),
+            calls: calls.into_iter().collect(),
             admission,
             room,
         }
     }
 
-    pub fn has_calls(&self) -> bool {
+    pub(super) fn has_calls(&self) -> bool {
         !self.calls.is_empty()
     }
 
     /// Request another group only after joining the last one. Reserve output
     /// before dispatch so completion order cannot decide what fits.
-    pub fn next_group(
-        &mut self,
-        stopping: bool,
-        group: impl Fn(&str) -> Option<&'static str>,
-    ) -> Result<Dispatch, MachineError> {
+    pub(super) fn next_group(&mut self, stopping: bool) -> Option<Dispatch> {
         let slots = self.calls.len();
-        let first = self
-            .calls
-            .pop_front()
-            .ok_or_else(|| MachineError::InvalidEvent("empty tool group".into()))?;
+        let (first, key) = self.calls.pop_front()?;
         if stopping {
-            return Ok(Dispatch::Skip(describe(first, self.admission).0));
+            return Some(Dispatch::Skip(describe(first, self.admission).0));
         }
-        let n = group(&first.tool).map_or(0, |key| {
+        let n = key.map_or(0, |key| {
             self.calls
                 .iter()
                 .take(MAX_PARALLEL - 1)
-                .take_while(|call| group(&call.tool) == Some(key))
+                .take_while(|(_, other)| *other == Some(key))
                 .count()
         });
         let calls = std::iter::once(first)
-            .chain(self.calls.drain(..n))
+            .chain(self.calls.drain(..n).map(|(call, _)| call))
             .map(|call| describe(call, self.admission))
             .collect();
         let bytes = self.room.bytes / slots;
-        Ok(Dispatch::Run(Group {
+        Some(Dispatch::Run(Group {
             calls,
             budget: batch_allowance(self.room.bytes, slots, super::VIEW_LIMIT),
             bytes,

@@ -4,9 +4,8 @@ use ion_ai::{
     ContentPart, Message, ModelContext, ModelId, ProviderId, Response, Role, ToolSpec, WireError,
 };
 use ion_session::{
-    AppliedStep, Authority, Committed, ContextConfig, Effect, Event, ExecutionId, Journal,
-    JournalError, MemJournal, ReplayPolicy, Seq, SessionId, ToolFingerprint, ToolStatus,
-    TurnMachine, WallMs,
+    Authority, ContextConfig, Event, ExecutionId, Journal, JournalError, MemJournal, ReplayPolicy,
+    Seq, SessionId, ToolFingerprint, ToolStatus, TurnMachine, WallMs,
 };
 use ion_session::{CommitPlan, TurnId};
 use serde_json::json;
@@ -18,16 +17,10 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
-fn apply(journal: &mut MemJournal, event: Event) -> Result<AppliedStep, JournalError> {
-    let step = TurnMachine::step(&journal.head().unwrap(), None, event).unwrap();
-    let Committed::Applied(applied) = step.commit_with(|p| journal.commit(p))? else {
-        panic!("expected fresh commit");
-    };
-    Ok(applied)
-}
-
 struct Local {
     journal: MemJournal,
+    release: Option<lifecycle::Release>,
+    summaries: Vec<String>,
     desired: ModelContext,
     authority: Authority,
     file: String,
@@ -45,13 +38,20 @@ fn context() -> ContextConfig {
 }
 
 fn local(writable: bool) -> Local {
+    local_with_tools(
+        ["check", "edit", "read"]
+            .into_iter()
+            .filter(|name| writable || *name != "edit"),
+    )
+}
+
+fn local_with_tools(names: impl IntoIterator<Item = &'static str>) -> Local {
     let model = ModelRef {
         provider: ProviderId("offline".into()),
         model: ModelId("script".into()),
     };
-    let tools: Vec<_> = ["check", "edit", "read"]
+    let tools: Vec<_> = names
         .into_iter()
-        .filter(|name| writable || *name != "edit")
         .map(|name| ToolSpec {
             name: name.into(),
             description: name.into(),
@@ -71,6 +71,8 @@ fn local(writable: bool) -> Local {
         [0; 32],
     );
     Local {
+        release: None,
+        summaries: vec![],
         journal: MemJournal::new(SessionId("local".into())),
         desired: ModelContext {
             source: ReplaySource {
@@ -104,14 +106,16 @@ enum Cut {
     LostIntentAck,
     AfterIntent,
     AfterEdit,
+    BetweenGroups,
     AfterResult,
 }
 
 struct Activation<'a> {
     local: &'a mut Local,
-    requests: Requests,
+    owner: owner::Owner,
+    cleanup_failed: bool,
     ready: Option<Ready>,
-    batch: Option<Batch>,
+    completed: Option<(Call, Observation)>,
     cut: Option<Cut>,
     stop: Rc<Cell<Option<ExecutionId>>>,
     stopping: bool,
@@ -121,9 +125,10 @@ impl Local {
     fn activate(&mut self) -> Activation<'_> {
         Activation {
             local: self,
-            requests: Requests::default(),
+            owner: Default::default(),
+            cleanup_failed: false,
             ready: None,
-            batch: None,
+            completed: None,
             cut: None,
             stop: Rc::default(),
             stopping: false,
@@ -132,22 +137,81 @@ impl Local {
 
     fn start(&mut self) -> Activation<'_> {
         let mut activation = self.activate();
-        activation
-            .commit(
-                Event::Submit {
-                    key: None,
-                    input: Message {
-                        role: Role::User,
-                        parts: vec![ContentPart::Text("fix".into())],
-                    },
-                    authority: activation.local.authority.clone(),
-                    wall_ms: WallMs(1),
+        let head = activation.local.journal.head().unwrap();
+        let (_, step) = owner::admit(
+            &head,
+            None,
+            Event::Submit {
+                key: None,
+                input: Message {
+                    role: Role::User,
+                    parts: vec![ContentPart::Text("fix".into())],
                 },
-                None,
-            )
-            .unwrap();
+                authority: activation.local.authority.clone(),
+                wall_ms: WallMs(1),
+            },
+            |_| Ok::<_, ion_session::MachineError>(()),
+        )
+        .unwrap();
+        activation.commit(step, None).unwrap();
         activation
     }
+}
+
+#[test]
+fn only_fresh_admission_installs_and_checks_for_stop_after_commit() {
+    use ion_session::{MachineError, RequestKey, Step};
+    let mut local = local(true);
+    let key = RequestKey("submit".into());
+    let event = Event::Submit {
+        key: Some(key.clone()),
+        input: Message {
+            role: Role::User,
+            parts: vec![ContentPart::Text("fix".into())],
+        },
+        authority: local.authority.clone(),
+        wall_ms: WallMs(1),
+    };
+    let mut host = local.activate();
+    let head = host.local.journal.head().unwrap();
+    let (_, step) =
+        owner::admit(&head, None, event.clone(), |_| Ok::<_, MachineError>(())).unwrap();
+    let out = step
+        .commit_with(|plan| host.local.journal.commit(plan))
+        .unwrap();
+    immediate(owner::install(&mut host, out, None, |_| {}, || true)).unwrap();
+    assert!(host.stopping);
+    assert!(matches!(host.ready.take(), Some(Ready::Request(..))));
+
+    let receipt = host.local.journal.lookup_key(&key).unwrap().unwrap();
+    let head = host.local.journal.head().unwrap();
+    let (_, retry) = owner::admit::<MachineError>(&head, Some(&receipt), event, |_| {
+        panic!("duplicate checked capacity")
+    })
+    .unwrap();
+    for (step, expected) in [(retry, Some(receipt)), (Step::Noop, None)] {
+        let out = step
+            .commit_with::<JournalError>(|_| panic!("unexpected write"))
+            .unwrap();
+        let existing = immediate(owner::install(
+            &mut host,
+            out,
+            None,
+            |_| panic!("unexpected activation"),
+            || panic!("unexpected guard"),
+        ))
+        .unwrap();
+        assert_eq!(existing, expected);
+        assert!(host.ready.is_none());
+    }
+}
+
+// MemJournal and this host's room estimate are synchronous.
+fn immediate<T>(future: impl Future<Output = T>) -> T {
+    let Poll::Ready(out) = pin!(future).poll(&mut Context::from_waker(Waker::noop())) else {
+        panic!("unexpected host wait")
+    };
+    out
 }
 
 async fn yield_once() {
@@ -175,45 +239,57 @@ impl Activation<'_> {
                 target,
                 wall_ms: self.now(),
             };
-            let applied = apply(&mut self.local.journal, event)?;
-            assert!(matches!(
-                applied.effects.as_slice(),
-                [Effect::CancelActive { .. }]
-            ));
-            self.stopping = true;
+            let step = TurnMachine::step(&self.local.journal.head()?, None, event).unwrap();
+            self.commit(step, None)?;
+            assert!(self.stopping);
         }
         Ok(())
     }
 
-    fn commit(&mut self, event: Event, room: Option<Room>) -> Result<(), JournalError> {
-        let applied = apply(&mut self.local.journal, event)?;
-        for rec in applied.records {
-            self.requests.committed(&rec.entry);
-        }
-        let mut effects = applied.effects.into_iter();
-        self.ready = effects.next().map(|effect| match effect {
-            Effect::CallModel { turn, attempt } => Ready::Request(
-                Attempt {
-                    turn,
-                    id: attempt,
-                    context: context(),
-                    window: None,
-                    cache: CacheRetention::default(),
-                    store: false,
-                    compact: false,
-                    hooks: false,
-                    max_steps: 4,
-                },
-                None,
-            ),
-            Effect::RunTools { calls, .. } => {
-                self.batch = Some(Batch::new(calls, Admission::Approved, room.unwrap()));
-                Ready::Dispatch
-            }
-            _ => panic!("unexpected effect"),
-        });
-        assert!(effects.next().is_none());
+    fn commit(&mut self, step: ion_session::Step, room: Option<Room>) -> Result<(), JournalError> {
+        let out = step.commit_with(|plan| self.local.journal.commit(plan))?;
+        immediate(owner::install(self, out, room, |_| {}, || false))?;
         Ok(())
+    }
+}
+
+impl owner::Sink for Activation<'_> {
+    type Error = JournalError;
+    fn owner(&mut self) -> &mut owner::Owner {
+        &mut self.owner
+    }
+    fn request(&mut self, turn: TurnId, id: ion_session::AttemptId, instructions: Option<String>) {
+        let attempt = Attempt {
+            turn,
+            id,
+            context: context(),
+            window: None,
+            cache: CacheRetention::default(),
+            store: false,
+            compact: false,
+            hooks: false,
+            max_steps: 4,
+        };
+        assert!(
+            self.ready
+                .replace(Ready::Request(attempt, instructions))
+                .is_none()
+        );
+    }
+    fn batch(&mut self, batch: Batch) {
+        assert!(self.ready.replace(Ready::Batch(batch)).is_none());
+    }
+    async fn estimate(&mut self) -> Result<Room, JournalError> {
+        Ok(Room::new(VIEW_LIMIT))
+    }
+    async fn compact(&mut self, _: Option<String>) -> Result<(), JournalError> {
+        panic!("unexpected compaction")
+    }
+    fn cancel_active(&mut self, _: TurnId) {
+        self.stopping = true;
+    }
+    fn cancel_admitted(&mut self) {
+        self.stopping = true;
     }
 }
 
@@ -221,21 +297,47 @@ impl Host for Activation<'_> {
     type Error = JournalError;
     async fn next(&mut self) -> Result<Option<Ready>, JournalError> {
         self.checkpoint(Cut::AfterAdmission).await?;
-        if self.ready.is_none() && self.stopping {
-            // Simulate a stop hook still joining after the durable turn end.
+        if self.ready.is_none() {
+            use lifecycle::Join;
             assert!(self.local.journal.head()?.active.is_none());
-            yield_once().await;
+            let runs = &mut self.owner.lifecycle;
+            assert_eq!(runs.idle(Join::Pending), None);
+            if self.stopping {
+                // The stop hook is still joining after the durable turn end.
+                yield_once().await;
+            }
+            let join = if self.cleanup_failed {
+                Join::CleanupFailed
+            } else {
+                Join::Clean
+            };
+            let release = runs.idle(join).unwrap();
+            if self.stopping {
+                assert!(!release.allow_follow_ups);
+            }
+            self.local.release = Some(release);
+            assert_eq!(runs.idle(Join::Clean), None);
         }
         Ok(self.ready.take())
     }
     fn requests(&mut self) -> &mut Requests {
-        &mut self.requests
+        &mut self.owner.requests
     }
     fn cancelled(&self) -> bool {
         self.stopping
     }
     fn now(&self) -> WallMs {
         WallMs(2)
+    }
+    async fn summarize(
+        &mut self,
+        mode: driver::Summary,
+    ) -> Result<driver::SummaryResult, JournalError> {
+        let driver::Summary::BeforeModel(Some(instructions)) = mode else {
+            panic!("unexpected summary")
+        };
+        self.local.summaries.push(instructions);
+        Ok(driver::SummaryResult::Unavailable)
     }
     async fn project(&mut self) -> Result<Projection, JournalError> {
         let head = self.local.journal.head().unwrap();
@@ -313,6 +415,19 @@ impl Host for Activation<'_> {
             replay: None,
         };
         let (part, stop) = match results.as_slice() {
+            [] if req.tools.iter().any(|tool| tool.name == "compact") => (
+                call(
+                    "compact",
+                    json!(ion_session::CompactRequest {
+                        instructions: Some("Keep evidence.".into()),
+                        continue_after_compaction: true
+                    }),
+                ),
+                StopReason::ToolUse,
+            ),
+            [("compact", "scheduled", false)] => {
+                (ContentPart::Text("resumed".into()), StopReason::EndTurn)
+            }
             [] => (call("read", json!({"path":"./a"})), StopReason::ToolUse),
             [("read", "broken", false)] => (
                 call("edit", json!({"path":"a","old":"broken","new":"fixed"})),
@@ -369,7 +484,8 @@ impl Host for Activation<'_> {
         if intent && self.cut == Some(Cut::LostIntentAck) {
             self.local.journal.fail_next_uncertain();
         }
-        self.commit(event, room)?;
+        let step = TurnMachine::step(&self.local.journal.head()?, None, event).unwrap();
+        self.commit(step, room)?;
         if intent {
             self.checkpoint(Cut::AfterIntent).await?;
         } else if observed {
@@ -377,30 +493,21 @@ impl Host for Activation<'_> {
         }
         Ok(())
     }
-    async fn dispatch(&mut self) -> Result<Option<Event>, JournalError> {
-        let mut batch = self.batch.take().unwrap();
-        let group = match batch.next_group(self.cancelled(), |_| None).unwrap() {
-            Dispatch::Run(group) => group,
-            Dispatch::Skip(call) => {
-                assert!(call.admission == Admission::Approved);
-                return Ok(Some(batch.room.observe(
-                    call,
-                    Observation {
-                        status: ToolStatus::Skipped,
-                        model_view: "stopped".into(),
-                        images: vec![],
-                        compact: None,
-                        artifact: None,
-                    },
-                    self.now(),
-                )));
-            }
-        };
-        assert!(!batch.has_calls());
+    async fn between_groups(&mut self) -> Result<(), JournalError> {
+        self.checkpoint(Cut::BetweenGroups).await
+    }
+    async fn launch(&mut self, group: Group) -> Result<(), JournalError> {
+        assert!(!self.cancelled());
         let [(call, args)] = <[_; 1]>::try_from(group.calls).ok().unwrap();
-        assert_eq!(args["path"], "a");
+        let compact = if call.tool == "compact" {
+            Some(serde_json::from_value(args.clone()).unwrap())
+        } else {
+            assert_eq!(args["path"], "a");
+            None
+        };
         self.local.executed.push(call.tool.clone());
         let model_view = match call.tool.as_str() {
+            "compact" => "scheduled".into(),
             "read" => self.local.file.clone(),
             "edit" => {
                 assert_eq!(self.local.file, args["old"]);
@@ -414,19 +521,106 @@ impl Host for Activation<'_> {
             }
             _ => panic!(),
         };
-        let event = batch.room.observe(
+        self.completed = Some((
             call,
             Observation {
                 status: ToolStatus::Ok,
                 model_view,
                 images: vec![],
-                compact: None,
+                compact,
                 artifact: None,
             },
-            self.now(),
+        ));
+        Ok(())
+    }
+    async fn complete(&mut self) -> Result<(Call, Observation), JournalError> {
+        Ok(self.completed.take().unwrap())
+    }
+}
+
+#[test]
+fn stop_between_groups_preserves_the_first_result_and_retry_uncertainty() {
+    for retry in [false, true] {
+        let mut local = local(true);
+        let mut tools = local.authority.tools().to_vec();
+        tools.iter_mut().find(|t| t.name == "read").unwrap().replay = ReplayPolicy::Idempotent;
+        local.authority = Authority::new(local.authority.model().clone(), tools, [0; 32]);
+        {
+            let mut activation = local.start();
+            let Some(Ready::Request(attempt, _)) = activation.ready.take() else {
+                panic!()
+            };
+            let parts = ["first", "second"].map(|id| ContentPart::ToolCall {
+                id: id.into(),
+                name: "read".into(),
+                args: json!({"path":"a"}),
+                replay: None,
+            });
+            let event = Event::ModelDone {
+                turn: attempt.turn,
+                attempt: attempt.id,
+                rejected: vec![],
+                wall_ms: WallMs(2),
+                resp: Response {
+                    parts: parts.into(),
+                    stop: StopReason::ToolUse,
+                    usage: None,
+                    response_id: None,
+                },
+            };
+            let step =
+                TurnMachine::step(&activation.local.journal.head().unwrap(), None, event).unwrap();
+            activation
+                .commit(step, Some(Room::new(VIEW_LIMIT)))
+                .unwrap();
+            if retry {
+                let target =
+                    ExecutionId::current(&activation.local.journal.head().unwrap()).unwrap();
+                drop(activation);
+                local.journal = local.journal.reopen();
+                let (_, step) = owner::resume(
+                    &local.journal.head().unwrap(),
+                    target,
+                    false,
+                    || Ok::<_, ion_session::MachineError>(local.authority.clone()),
+                    || WallMs(2),
+                )
+                .unwrap()
+                .unwrap();
+                activation = local.activate();
+                activation.commit(step, None).unwrap();
+            }
+            let target = ExecutionId::current(&activation.local.journal.head().unwrap()).unwrap();
+            activation.stop.set(Some(target));
+            activation.cut = Some(Cut::BetweenGroups);
+            let mut driver = pin!(driver::run(activation));
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(driver.as_mut().poll(&mut cx).is_pending());
+            assert!(driver.as_mut().poll(&mut cx).is_pending());
+            assert!(matches!(driver.as_mut().poll(&mut cx), Poll::Ready(Ok(()))));
+        }
+        assert_eq!(local.executed, ["read"]);
+        let statuses: Vec<_> = local
+            .journal
+            .all_records()
+            .unwrap()
+            .into_iter()
+            .filter_map(|r| match r.entry {
+                Entry::ToolResult {
+                    call_id, status, ..
+                } => Some((call_id, status)),
+                _ => None,
+            })
+            .collect();
+        let stopped = if retry {
+            ToolStatus::Unknown
+        } else {
+            ToolStatus::Skipped
+        };
+        assert_eq!(
+            statuses,
+            [("first".into(), ToolStatus::Ok), ("second".into(), stopped)]
         );
-        self.ready = Some(Ready::Observed(Box::new(event)));
-        Ok(None)
     }
 }
 
@@ -541,13 +735,17 @@ fn dropped_activation_recovers_only_committed_work() {
         let edited = matches!(cut, Cut::AfterEdit | Cut::AfterResult);
         assert_eq!(local.file, if edited { "fixed" } else { "broken" });
         let target = ExecutionId::current(&local.journal.head().unwrap()).unwrap();
-        let resume = Event::Resume {
-            target: target.clone(),
-            authority: local.authority.clone(),
-            wall_ms: WallMs(2),
-        };
+        let (_, step) = owner::resume(
+            &local.journal.head().unwrap(),
+            target.clone(),
+            false,
+            || Ok::<_, MachineError>(local.authority.clone()),
+            || WallMs(2),
+        )
+        .unwrap()
+        .unwrap();
         let mut next = local.activate();
-        next.commit(resume, None).unwrap();
+        next.commit(step, None).unwrap();
         let head = next.local.journal.head().unwrap();
         assert_eq!(target.check(&head), Err(MachineError::StaleGeneration));
         assert!(matches!(
@@ -579,10 +777,60 @@ fn dropped_activation_recovers_only_committed_work() {
     }
 }
 
+#[test]
+fn compact_and_continue_releases_once_after_the_final_turn() {
+    let mut host = local_with_tools(["compact"]);
+    host.pending.set(false);
+    immediate(driver::run(host.start())).unwrap();
+    assert_eq!(host.executed, ["compact"]);
+    assert_eq!(host.trace.len(), 2);
+    let [instructions] = host.summaries.as_slice() else {
+        panic!("expected one summary")
+    };
+    assert!(instructions.starts_with("Keep evidence.\n\nPreserve the active user request"));
+    assert!(
+        host.journal
+            .all_records()
+            .unwrap()
+            .iter()
+            .any(|rec| matches!(
+                rec.entry,
+                Entry::AssistantCommitted {
+                    turn: TurnId(2),
+                    attempt: ion_session::AttemptId(1),
+                    ..
+                }
+            ))
+    );
+    assert_eq!(
+        host.release,
+        Some(lifecycle::Release {
+            first: TurnId(1),
+            last: TurnId(2),
+            allow_follow_ups: true
+        })
+    );
+}
+
+#[test]
+fn cleanup_failure_blocks_follow_ups_after_success() {
+    let host = run_with_cleanup(true, true);
+    assert_eq!(host.file, "fixed");
+    assert!(!host.release.unwrap().allow_follow_ups);
+}
+
 fn run_local(writable: bool) -> Local {
+    let host = run_with_cleanup(writable, false);
+    assert!(host.release.as_ref().unwrap().allow_follow_ups);
+    host
+}
+
+fn run_with_cleanup(writable: bool, cleanup_failed: bool) -> Local {
     let mut host = local(writable);
     {
-        let mut future = pin!(driver::run(host.start()));
+        let mut activation = host.start();
+        activation.cleanup_failed = cleanup_failed;
+        let mut future = pin!(driver::run(activation));
         let mut cx = Context::from_waker(Waker::noop());
         assert!(future.as_mut().poll(&mut cx).is_pending());
         assert!(matches!(future.as_mut().poll(&mut cx), Poll::Ready(Ok(()))));

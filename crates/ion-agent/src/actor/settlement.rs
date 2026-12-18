@@ -1,7 +1,8 @@
 use super::{ResultSlot, SessionActor, Settlement};
+use crate::turn::lifecycle::{Change, Join, continuation};
 use crate::{RuntimeError, ToolError};
 use ion_ai::Usage;
-use ion_session::{Entry, MachineError, PromptOrigin, Record, TurnId};
+use ion_session::{Entry, MachineError, Record, TurnId};
 use std::sync::Arc;
 use tokio::sync::{mpsc, watch};
 
@@ -39,8 +40,6 @@ impl Output {
 }
 
 pub(super) struct Task {
-    first: TurnId,
-    last: TurnId,
     cleanup: usize,
     joined: watch::Sender<ResultSlot>,
     request: mpsc::Sender<super::Reply<bool>>,
@@ -65,17 +64,14 @@ impl Task {
 
 impl SessionActor {
     pub(super) fn unsettled_turn(&self) -> Option<TurnId> {
-        self.task
-            .as_ref()
-            .filter(|t| t.joined.borrow().is_none())
-            .map(|t| t.first)
+        self.owner.lifecycle.unsettled()
     }
 
     pub(super) fn run_receipt(&self, turn: TurnId) -> Result<crate::Run, RuntimeError> {
         let task = self
             .task
             .as_ref()
-            .filter(|task| task.first == turn)
+            .filter(|_| self.owner.lifecycle.unsettled() == Some(turn))
             .ok_or_else(|| MachineError::InvalidEvent("missing admitted run".into()))?;
         Ok(crate::Run::new(
             turn,
@@ -84,42 +80,25 @@ impl SessionActor {
         ))
     }
 
-    pub(super) fn track(&mut self, entry: &Entry) {
-        let turn = match *entry {
-            Entry::TurnStarted { turn, .. }
-            | Entry::TurnResumed {
-                turn,
-                generation: 2..,
-                ..
-            }
-            | Entry::OperatorStarted { turn, .. } => turn,
-            Entry::TurnEnded { .. } => {
+    pub(super) fn track(&mut self, change: Change) {
+        let turn = match change {
+            Change::Start(turn) | Change::Continue(turn) => turn,
+            Change::End => {
                 self.active.send_replace(None);
                 return;
             }
-            _ => return,
+            Change::None => return,
         };
         // Start and recovery are the only transitions that acquire turn custody.
         self.cancel = Some(self.root.child_token());
         self.active.send_replace(Some(turn));
         self.settled = watch::channel(None).0;
         self.cleanup_start = self.report.cleanup_errors.len();
-        if matches!(
-            entry,
-            Entry::TurnStarted {
-                origin: PromptOrigin::Continuation,
-                ..
-            }
-        ) && let Some(task) = &mut self.task
-        {
-            task.last = turn;
-        } else {
+        if matches!(change, Change::Start(_)) {
             let (request, stop) = mpsc::channel(1);
             self.task = Some(Task {
                 request,
                 stop: Some(stop),
-                first: turn,
-                last: turn,
                 cleanup: self.cleanup_start,
                 joined: watch::channel(None).0,
             });
@@ -132,17 +111,20 @@ impl SessionActor {
         let Some(task) = &mut self.task else {
             return Ok(());
         };
-        if task.joined.borrow().is_some() {
+        let errors = &self.report.cleanup_errors[task.cleanup..];
+        let join = if errors.is_empty() {
+            Join::Clean
+        } else {
+            Join::CleanupFailed
+        };
+        let Some(release) = self.owner.lifecycle.idle(join) else {
             return Ok(());
-        }
+        };
         let end = self.settled.borrow();
         let result = end
             .as_ref()
             .ok_or_else(|| MachineError::InvalidEvent("idle task without settlement".into()))?;
-        let errors = &self.report.cleanup_errors[task.cleanup..];
-        if !errors.is_empty()
-            || !matches!(result, Ok(end) if end.outcome == ion_session::TurnOutcome::Completed)
-        {
+        if !release.allow_follow_ups {
             self.follow_ups.discard();
         }
         task.finish(if errors.is_empty() {
@@ -161,7 +143,7 @@ impl SessionActor {
         loop {
             if logical
                 && let Some(task) = &self.task
-                && (turn == task.first || turn == task.last)
+                && self.owner.lifecycle.contains(turn)
             {
                 return Ok(task.joined.subscribe());
             }
@@ -185,14 +167,8 @@ impl SessionActor {
                             .records_from(end.rev, 2)?
                             .into_iter()
                             .find(|r| !matches!(r.entry, Entry::Compaction { .. }))
-                        && let Entry::TurnStarted {
-                            turn: next,
-                            origin: PromptOrigin::Continuation,
-                            ..
-                        } = rec.entry
-                        && turn.0.checked_add(1) == Some(next.0)
                     {
-                        Some(next)
+                        continuation(turn, &rec.entry)
                     } else {
                         None
                     };
