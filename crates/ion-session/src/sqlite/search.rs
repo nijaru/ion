@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use ion_ai::Message;
 
 use super::SqliteHistory;
-use crate::transcript::operator_label;
+use crate::transcript::{operator_label, search_case};
 use crate::{Entry, JournalError, Seq};
 
 /// Byte budget for one page of entry text. Mirrors the bounded-scan pattern
@@ -18,8 +18,7 @@ const MAX_HITS: usize = 4096;
 /// Reads only through the read-only connection: it never takes the writer
 /// lease, so an open search cannot block `session.close()` or a writer handoff.
 pub struct SearchQuery<'a> {
-    /// Substring matched case-insensitively over ASCII. Fuzzy/regex is a
-    /// documented departure; this is plain substring search.
+    /// Literal substring after Unicode lowercasing, with both sigma forms equivalent.
     pub text: &'a str,
     /// Exclusive resume point; `Seq(0)` starts from the beginning.
     pub after: Seq,
@@ -49,7 +48,7 @@ impl SqliteHistory {
                 complete: true,
             });
         }
-        let query = q.text.to_ascii_lowercase();
+        let query: String = q.text.chars().flat_map(search_case).collect();
         let mut scanned = 0;
         let mut after = q.after;
         loop {
@@ -73,7 +72,7 @@ impl SqliteHistory {
                 let mut text = String::new();
                 texts(&rec.entry, &mut text);
                 scanned += text.len();
-                if contains(&text, query.as_bytes()) {
+                if contains(text, &query) {
                     hits.push(rec.seq);
                 }
                 after = rec.seq;
@@ -82,10 +81,16 @@ impl SqliteHistory {
     }
 }
 
-fn contains(text: &str, query: &[u8]) -> bool {
-    text.as_bytes()
-        .windows(query.len())
-        .any(|w| w.eq_ignore_ascii_case(query))
+fn contains(mut text: String, query: &str) -> bool {
+    if text.is_ascii() {
+        text.make_ascii_lowercase();
+        text.contains(query)
+    } else {
+        text.chars()
+            .flat_map(search_case)
+            .collect::<String>()
+            .contains(query)
+    }
 }
 
 /// Human-visible text of an entry: message content, tool intents, observed
@@ -204,6 +209,19 @@ mod tests {
             after,
             budget,
             cancel,
+        }
+    }
+
+    #[test]
+    fn unicode_search_preserves_literal_record_boundaries() {
+        let (_t, path) = fixture(&[(1, "RÉSUMÉ ΟΣ"), (2, "résumé"), (3, "ΟΣ")]);
+        let h = SqliteHistory::open(&path).unwrap();
+        let cancel = AtomicBool::new(false);
+        for text in ["résumé ος", "RÉSUMÉ οσ"] {
+            let page = h
+                .search(&query(text, Seq(0), PAGE_BUDGET, &cancel))
+                .unwrap();
+            assert_eq!(page.hits, [Seq(1)]);
         }
     }
 

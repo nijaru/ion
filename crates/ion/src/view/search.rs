@@ -40,8 +40,7 @@ fn normalize_into(s: &str, out: &mut String) {
         if word.is_ascii() {
             out.push_str(word);
         } else {
-            // Keep contextual casing (e.g. Greek final sigma) within each word.
-            out.push_str(&word.to_lowercase());
+            out.extend(word.chars().flat_map(ion_session::transcript::search_case));
         }
     }
     out.make_ascii_lowercase();
@@ -249,7 +248,15 @@ fn find_follows_wrapped_table_cells_without_crossing_columns_or_hard_breaks() {
 }
 
 #[test]
-fn live_search_normalizes_whitespace_and_contextual_case_across_wraps() {
+fn search_case_is_independent_of_word_wrap() {
+    for w in [1, 2, 8] {
+        let rows = super::markdown::render("ΟΣΟΣ", w).rows;
+        assert_eq!(matching(rows.iter(), &normalize("οσος")), [0], "{w}");
+    }
+}
+
+#[test]
+fn live_search_normalizes_whitespace_and_case_across_wraps() {
     let mut rows = super::LiveRows::default();
     let live = ion_session::LiveTail {
         reasoning: "OTHER\nΟΣ   NEXT\nunchanged".into(),

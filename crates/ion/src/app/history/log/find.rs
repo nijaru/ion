@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 
+use ion_session::transcript::search_case;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::super::query;
@@ -146,7 +147,7 @@ pub(crate) struct Scan {
 impl Scan {
     pub fn new(query: &str) -> Self {
         Self {
-            query: query.to_ascii_lowercase(),
+            query: query.chars().flat_map(search_case).collect(),
             tail: String::new(),
             pieces: Vec::new(),
             found: Matches::default(),
@@ -159,8 +160,31 @@ impl Scan {
         }
         let start = self.tail.len();
         self.pieces.push((start, Hit { page, at: 0 }));
-        self.tail.push_str(text);
-        self.tail[start..].make_ascii_lowercase();
+        if text.is_ascii() {
+            self.tail.push_str(text);
+            self.tail[start..].make_ascii_lowercase();
+        } else {
+            // Offsets are linear until a lowercase mapping changes byte length.
+            // An expansion's extra scalars still point at the original character.
+            for (at, c) in text.char_indices() {
+                let before = self.tail.len();
+                for lower in search_case(c) {
+                    if self.tail.len() != before {
+                        self.pieces.push((self.tail.len(), Hit { page, at }));
+                    }
+                    self.tail.push(lower);
+                }
+                if self.tail.len() - before != c.len_utf8() {
+                    self.pieces.push((
+                        self.tail.len(),
+                        Hit {
+                            page,
+                            at: at + c.len_utf8(),
+                        },
+                    ));
+                }
+            }
+        }
         // Keep enough unmatched text to recognize a match divided by a page boundary.
         let mut cut = self
             .tail
@@ -244,6 +268,34 @@ mod tests {
                 Hit { page: 3, at: 3 }
             ]
         );
+    }
+
+    #[test]
+    fn unicode_hits_keep_original_page_offsets_across_case_changes() {
+        let mut scan = Scan::new("résumé ος");
+        scan.push(0, "İKRÉSU");
+        scan.push(100, "MÉ ΟΣ İrésumé οσ");
+        assert_eq!(
+            scan.finish().hits,
+            [
+                Hit {
+                    page: 0,
+                    at: "İK".len()
+                },
+                Hit {
+                    page: 100,
+                    at: "MÉ ΟΣ İ".len()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn match_in_a_lowercase_expansion_points_to_the_original_character() {
+        let mut scan = Scan::new("\u{307}x");
+        scan.push(0, "hi İ");
+        scan.push(10, "x");
+        assert_eq!(scan.finish().hits, [Hit { page: 0, at: 3 }]);
     }
 
     #[test]

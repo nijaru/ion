@@ -53,6 +53,12 @@ pub struct ChildTool {
     pub preview: String,
 }
 
+/// Lowercase search text independently of layout and storage boundaries.
+/// Both Greek sigma forms must compare alike even if a wrap splits a word.
+pub fn search_case(c: char) -> std::char::ToLowercase {
+    if c == 'ς' { 'σ' } else { c }.to_lowercase()
+}
+
 fn bounded_preview(text: &str) -> String {
     if text.len() <= MAX_CHILD_PREVIEW {
         return text.to_owned();
