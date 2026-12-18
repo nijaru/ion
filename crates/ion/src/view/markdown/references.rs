@@ -4,12 +4,26 @@ use linkify::{LinkFinder, LinkKind};
 
 use super::{CODE, LINK, Markdown, Style};
 
+pub(super) fn destination(url: &str) -> Option<Style> {
+    if url.chars().any(char::is_control) {
+        return None;
+    }
+    if let Some((scheme, rest)) = url.split_once("://") {
+        return (!rest.is_empty()
+            && (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")))
+        .then_some(LINK);
+    }
+    let path = url.split_once('#').map_or(url, |(path, _)| path);
+    looks_like_path(path).then_some(CODE)
+}
+
 impl Markdown {
     // Annotate source slices only. Never resolve a model-supplied path or turn
     // a URL into an active terminal escape sequence.
     pub(super) fn prose(&mut self, text: &str, at: Range<usize>) {
         let base = self.style();
-        if !text.contains(['/', '.']) {
+        if !text.contains(['/', '.']) && !text.contains("Makefile") && !text.contains("Dockerfile")
+        {
             self.add(text, base, at);
             return;
         }
@@ -36,10 +50,8 @@ impl Markdown {
         finder.kinds(&[LinkKind::Url]);
         for part in finder.spans(text) {
             if part.kind().is_some() {
-                if part.as_str().split_once("://").is_some_and(|(s, _)| {
-                    s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https")
-                }) {
-                    highlight(part.start()..part.end(), LINK);
+                if let Some(role) = destination(part.as_str()) {
+                    highlight(part.start()..part.end(), role);
                 }
                 continue;
             }
@@ -62,6 +74,21 @@ fn looks_like_path(s: &str) -> bool {
     if s.is_empty() || s.contains(['=', '@', '?', '#']) || s.contains("//") {
         return false;
     }
+    // Only :line[:column] may contain colons. Reject schemes before
+    // checking the basename (e.g. javascript:foo/main.rs).
+    let mut s = s;
+    for _ in 0..2 {
+        let Some((base, number)) = s.rsplit_once(':') else {
+            break;
+        };
+        if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        s = base;
+    }
+    if s.contains(':') {
+        return false;
+    }
     let (dir, name) = s.rsplit_once('/').unwrap_or(("", s));
     if ["./", "../", "~/"].iter().any(|p| s.starts_with(p))
         || (s.starts_with('/') && !dir.is_empty())
@@ -70,17 +97,6 @@ fn looks_like_path(s: &str) -> bool {
     }
     if name.is_empty() {
         return dir.chars().any(char::is_alphabetic);
-    }
-    // Keep :line[:column] in the highlighted span, but classify the filename.
-    let mut name = name;
-    for _ in 0..2 {
-        let Some((base, number)) = name.rsplit_once(':') else {
-            break;
-        };
-        if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
-            return false;
-        }
-        name = base;
     }
     if matches!(
         name,

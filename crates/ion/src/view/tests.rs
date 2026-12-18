@@ -576,6 +576,8 @@ fn bare_references_have_the_same_boundaries_in_prose_and_cells() {
         assert_eq!(spans(LINK), ["https://example.com/a_(b)"]);
         assert_eq!(spans(CODE), ["README.md", "/tmp/ion-tool-check.txt"]);
     }
+    let standalone = markdown::render("Makefile", 80);
+    assert_eq!(standalone.rows[0].spans[0].style, CODE);
     let files = markdown::render(
         "main.rs:42:3, Dockerfile Makefile .gitignore style.css main.rs:no 12:30 example.com",
         100,
@@ -598,6 +600,31 @@ fn bare_references_have_the_same_boundaries_in_prose_and_cells() {
     );
     let literal = markdown::render("    https://example.com README.md", 80);
     assert!(literal.rows[0].spans.iter().all(|s| s.style.fg.is_none()));
+}
+
+#[test]
+fn local_links_keep_their_destination_without_promising_navigation() {
+    let body = "[**parser**](src/parser.rs#L42) [main.rs](main.rs) [log](/tmp/out:3:2)";
+    for source in [body.to_owned(), format!("| File |\n| --- |\n| {body} |")] {
+        let rows = markdown::render(&source, 100).rows;
+        let row = line(
+            &rows,
+            "parser (src/parser.rs#L42) main.rs log (/tmp/out:3:2)",
+        );
+        assert!(row.spans.iter().any(|s| s.text == "parser" && s.style.bold));
+        for target in ["src/parser.rs#L42", "main.rs", "/tmp/out:3:2"] {
+            assert!(
+                row.spans
+                    .iter()
+                    .any(|s| s.text.contains(target) && s.style == CODE)
+            );
+        }
+    }
+    let rows = markdown::render(
+        "[a](javascript:foo/main.rs) [b](//host/x.md) [c](file:///tmp/x.md) [d](#section)",
+        80,
+    );
+    assert_eq!(rows.rows[0].text(), "a b c d");
 }
 
 #[test]

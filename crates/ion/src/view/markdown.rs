@@ -116,7 +116,7 @@ struct Markdown {
 }
 
 struct Link {
-    url: Option<String>,
+    target: Option<(String, Style)>,
     text: String,
 }
 
@@ -304,19 +304,15 @@ impl Markdown {
                 }
             }
             Tag::Link { dest_url, .. } => {
-                let safe = dest_url.split_once("://").is_some_and(|(scheme, rest)| {
-                    !rest.is_empty()
-                        && (scheme.eq_ignore_ascii_case("http")
-                            || scheme.eq_ignore_ascii_case("https"))
-                }) && !dest_url.chars().any(char::is_control);
+                let role = references::destination(&dest_url);
                 self.links.push(Link {
-                    url: safe.then(|| dest_url.into_string()),
+                    target: role.map(|style| (dest_url.into_string(), style)),
                     text: String::new(),
                 });
-                self.styles.push(if safe {
+                self.styles.push(if let Some(role) = role {
                     Style {
-                        fg: LINK.fg,
-                        underline: LINK.underline,
+                        fg: role.fg,
+                        underline: style.underline || role.underline,
                         ..style
                     }
                 } else {
@@ -372,12 +368,12 @@ impl Markdown {
             TagEnd::Link => {
                 self.styles.pop();
                 if let Some(Link {
-                    url: Some(url),
+                    target: Some((url, role)),
                     text,
                 }) = self.links.pop()
                     && text.trim() != url
                 {
-                    self.add(&format!(" ({url})"), LINK, at.end..at.end);
+                    self.add(&format!(" ({url})"), role, at.end..at.end);
                 }
             }
             _ => {}
