@@ -90,7 +90,7 @@ fn detached_history_and_sealed_artifacts() {
     let initial_rev = history.rev().unwrap();
     let forged = plan(&j, observe(&calls(&step)[0], "done", Some(forged)))
         .unwrap()
-        .plan
+        .into_plan()
         .unwrap();
     assert!(matches!(j.commit(forged), Err(JournalError::Storage(_))));
     assert_eq!(history.rev().unwrap(), initial_rev);

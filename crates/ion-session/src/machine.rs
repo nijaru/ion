@@ -153,12 +153,67 @@ pub enum Effect {
     },
 }
 
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct Step {
-    pub plan: Option<CommitPlan>,
+/// A decision is not dispatch authority. Only a newly applied commit releases work.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Step {
+    Proposed(Proposal),
+    Existing(KeyReceipt),
+    Noop,
+}
+
+#[derive(Debug)]
+pub enum Committed {
+    Applied(AppliedStep),
+    Existing(KeyReceipt),
+    Noop,
+}
+
+#[derive(Debug)]
+pub struct AppliedStep {
+    pub records: Vec<crate::Record>,
     pub effects: Vec<Effect>,
     pub settled: Option<TurnOutcome>,
     pub receipt: Option<TurnId>,
+}
+
+impl Step {
+    pub fn receipt(&self) -> Option<TurnId> {
+        match self {
+            Self::Proposed(p) => p.receipt,
+            Self::Existing(r) => Some(r.turn),
+            Self::Noop => None,
+        }
+    }
+
+    /// Discard dispatch authority when extracting a raw plan for storage simulation.
+    pub fn into_plan(self) -> Option<CommitPlan> {
+        match self {
+            Self::Proposed(p) => Some(p.plan),
+            _ => None,
+        }
+    }
+
+    /// The writer must report the outcome of this exact plan, fencing itself
+    /// on uncertainty. Never dispatch from a duplicate or a lost acknowledgement.
+    pub fn commit_with<E>(
+        self,
+        commit: impl FnOnce(CommitPlan) -> Result<crate::CommitOutcome, E>,
+    ) -> Result<Committed, E> {
+        let p = match self {
+            Self::Existing(r) => return Ok(Committed::Existing(r)),
+            Self::Noop => return Ok(Committed::Noop),
+            Self::Proposed(p) => p,
+        };
+        Ok(match commit(p.plan)? {
+            crate::CommitOutcome::Existing(r) => Committed::Existing(r),
+            crate::CommitOutcome::Applied(records) => Committed::Applied(AppliedStep {
+                records,
+                effects: p.effects,
+                settled: p.settled,
+                receipt: p.receipt,
+            }),
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -256,7 +311,7 @@ impl TurnMachine {
                 if head.active.as_ref().is_some_and(|active| active.stopping) {
                     return Err(MachineError::TurnStopping(turn));
                 }
-                let mut step = PlanBuilder::new(
+                let mut step = Proposal::new(
                     head.rev,
                     vec![Entry::SteerAdmitted {
                         turn,
@@ -289,7 +344,7 @@ impl TurnMachine {
         if let Some(active) = &head.active {
             return Err(MachineError::TurnActive(active.turn));
         }
-        let mut step = PlanBuilder::new(head.rev, Vec::new());
+        let mut step = Proposal::new(head.rev, Vec::new());
         let turn = head.next_turn;
         step.start(turn, key, input, origin, authority, wall_ms)?;
         step.receipt = Some(turn);
@@ -303,7 +358,7 @@ impl TurnMachine {
         ev: Event,
     ) -> Result<Step, MachineError> {
         let turn = active.turn;
-        let mut step = PlanBuilder::new(head.rev, Vec::new());
+        let mut step = Proposal::new(head.rev, Vec::new());
         match ev {
             Event::ModelDone {
                 attempt,
@@ -397,10 +452,7 @@ fn duplicate(
     if rec.input_hash != input_hash(kind, input) {
         return Err(MachineError::KeyConflict(rec.key.clone()));
     }
-    Ok(Some(Step {
-        receipt: Some(rec.turn),
-        ..Step::default()
-    }))
+    Ok(Some(Step::Existing(rec.clone())))
 }
 
 fn require_turn(head: &JournalHead, turn: TurnId) -> Result<(), MachineError> {
@@ -434,14 +486,15 @@ fn next(attempt: AttemptId) -> Result<AttemptId, MachineError> {
         .ok_or_else(|| invalid("attempt ID exhausted"))
 }
 
-struct PlanBuilder {
+#[derive(Debug, PartialEq, Eq)]
+pub struct Proposal {
     plan: CommitPlan,
     effects: Vec<Effect>,
     settled: Option<TurnOutcome>,
     receipt: Option<TurnId>,
 }
 
-impl PlanBuilder {
+impl Proposal {
     fn new(rev: Seq, entries: Vec<Entry>) -> Self {
         Self {
             plan: CommitPlan {
@@ -459,12 +512,7 @@ impl PlanBuilder {
     }
 
     fn build(self) -> Step {
-        Step {
-            plan: Some(self.plan),
-            effects: self.effects,
-            settled: self.settled,
-            receipt: self.receipt,
-        }
+        Step::Proposed(self)
     }
 
     fn start(

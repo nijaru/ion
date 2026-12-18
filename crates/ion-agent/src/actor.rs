@@ -26,8 +26,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use ion_ai::{ModelRef, StopReason};
 use ion_session::{
-    CommitOutcome, Entry, Event, JournalError, KeyReceipt, MachineError, SessionId, TurnId,
-    TurnMachine,
+    Committed, Entry, Event, JournalError, KeyReceipt, MachineError, SessionId, TurnId, TurnMachine,
 };
 use tokio::{
     sync::{Semaphore, broadcast, mpsc, watch},
@@ -264,9 +263,9 @@ impl SessionActor {
         }
         let step = TurnMachine::step(&head, rec.as_ref(), ev)?;
         let turn = step
-            .receipt
+            .receipt()
             .ok_or_else(|| MachineError::InvalidEvent("missing admission receipt".into()))?;
-        if let Some(rec) = rec {
+        if let ion_session::Step::Existing(rec) = step {
             let status = self.receipt_status(&head, &rec);
             return Ok(Admission::Existing {
                 receipt: rec,
@@ -355,17 +354,14 @@ impl SessionActor {
         ev: Event,
         approved: Option<drive::Approved>,
     ) -> Result<(), RuntimeError> {
-        let (effects, out) = self
+        let out = self
             .store
             .call(move |s| {
                 let step = TurnMachine::step(&s.journal().head()?, None, ev)?;
-                Ok((
-                    step.effects,
-                    step.plan.map(|plan| s.commit(plan)).transpose()?,
-                ))
+                step.commit_with(|plan| s.commit(plan))
             })
             .await?;
-        self.applied(effects, out, approved, None).await?;
+        self.applied(out, approved, None).await?;
         Ok(())
     }
 
@@ -375,30 +371,31 @@ impl SessionActor {
         guard: Option<&CancellationToken>,
         next: Option<Activation>,
     ) -> Result<Option<KeyReceipt>, RuntimeError> {
-        let out = match step.plan {
-            Some(plan) => Some(self.store.call(move |s| s.commit(plan)).await?),
-            None => None,
-        };
-        if matches!(out, Some(CommitOutcome::Applied(_)))
+        let out = self
+            .store
+            .call(move |s| step.commit_with(|plan| s.commit(plan)))
+            .await?;
+        if matches!(out, Committed::Applied(_))
             && let Some(next) = next
         {
             self.install(next);
         }
-        self.applied(step.effects, out, None, guard).await
+        self.applied(out, None, guard).await
     }
 
     async fn applied(
         &mut self,
-        effects: Vec<ion_session::Effect>,
-        out: Option<CommitOutcome>,
+        out: Committed,
         mut approved: Option<drive::Approved>,
         guard: Option<&CancellationToken>,
     ) -> Result<Option<KeyReceipt>, RuntimeError> {
-        let records = match out {
-            Some(CommitOutcome::Existing(rec)) => return Ok(Some(rec)),
-            Some(CommitOutcome::Applied(records)) => records,
-            None => Vec::new(),
+        let applied = match out {
+            Committed::Existing(rec) => return Ok(Some(rec)),
+            Committed::Noop => return Ok(None),
+            Committed::Applied(step) => step,
         };
+        let effects = applied.effects;
+        let records = applied.records;
         for rec in records {
             self.track(&rec.entry);
             match &rec.entry {

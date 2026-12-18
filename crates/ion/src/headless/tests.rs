@@ -316,7 +316,7 @@ async fn recovery_settles_before_the_follow_up_is_admitted() {
         },
     )
     .unwrap();
-    db.commit(start.plan.unwrap()).unwrap();
+    db.commit(start.into_plan().unwrap()).unwrap();
     drop(db);
 
     let session = rt.open_existing(&path).await.unwrap();

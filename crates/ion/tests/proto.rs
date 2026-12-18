@@ -249,7 +249,7 @@ fn suspend(rt: &Runtime, db: &mut SqliteJournal) -> (u64, u64) {
         },
     )
     .unwrap()
-    .plan
+    .into_plan()
     .unwrap();
     db.commit(plan).unwrap();
 
@@ -267,7 +267,7 @@ fn suspend(rt: &Runtime, db: &mut SqliteJournal) -> (u64, u64) {
         },
     )
     .unwrap()
-    .plan
+    .into_plan()
     .unwrap();
     db.commit(plan).unwrap();
     (active.turn.0, active.generation)

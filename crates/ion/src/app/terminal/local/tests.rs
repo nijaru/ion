@@ -360,7 +360,7 @@ async fn slash_resume_recovers_a_passive_reopened_turn() {
         },
     )
     .unwrap();
-    db.commit(step.plan.unwrap()).unwrap();
+    db.commit(step.into_plan().unwrap()).unwrap();
     let turn = db.head().unwrap().active.unwrap().turn;
     drop(db);
 

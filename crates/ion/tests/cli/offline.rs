@@ -604,14 +604,14 @@ async fn interrupted_saved_turn_requires_explicit_resume() {
         },
     )
     .unwrap();
-    db.commit(start.plan.unwrap()).unwrap();
+    db.commit(start.into_plan().unwrap()).unwrap();
     let stop = TurnMachine::step(
         &db.head().unwrap(),
         None,
         Event::StopRequested { wall_ms: WallMs(2) },
     )
     .unwrap();
-    db.commit(stop.plan.unwrap()).unwrap();
+    db.commit(stop.into_plan().unwrap()).unwrap();
     let before = db.head().unwrap();
     let pending = before.active.as_ref().unwrap();
     drop(db);

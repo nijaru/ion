@@ -88,22 +88,22 @@ fn plan(j: &impl Journal, ev: Event) -> Result<Step, MachineError> {
     TurnMachine::step(&j.head().unwrap(), receipt.as_ref(), ev)
 }
 
-fn run(j: &mut impl Journal, ev: Event) -> Step {
-    let mut step = plan(j, ev).unwrap();
-    if let Some(plan) = step.plan.take() {
-        assert!(matches!(j.commit(plan).unwrap(), CommitOutcome::Applied(_)));
-    }
-    step
+fn run(j: &mut impl Journal, ev: Event) -> AppliedStep {
+    let step = plan(j, ev).unwrap();
+    let Committed::Applied(applied) = step.commit_with(|p| j.commit(p)).unwrap() else {
+        panic!("expected a fresh commit");
+    };
+    applied
 }
 
-fn model(step: &Step) -> AttemptId {
+fn model(step: &AppliedStep) -> AttemptId {
     let [Effect::CallModel { attempt, .. }] = step.effects.as_slice() else {
         panic!("expected one model dispatch: {:?}", step.effects);
     };
     *attempt
 }
 
-fn calls(step: &Step) -> &[DispatchedCall] {
+fn calls(step: &AppliedStep) -> &[DispatchedCall] {
     let [Effect::RunTools { calls, .. }] = step.effects.as_slice() else {
         panic!("expected one tool dispatch: {:?}", step.effects);
     };
@@ -361,7 +361,7 @@ fn steering(mut j: impl Journal) {
     );
     assert_eq!(j.head().unwrap().rev, rev);
     assert_eq!(run(&mut j, steer(TurnId(1))).receipt, Some(TurnId(1)));
-    assert!(plan(&j, steer(TurnId(1))).unwrap().plan.is_none());
+    assert!(plan(&j, steer(TurnId(1))).unwrap().into_plan().is_none());
     let next = run(&mut j, observe(&calls(&step)[0], "done", None));
     let records = j.all_records().unwrap();
     let out = project_messages(&records, &route("provider"), &projection::config(50_000));
@@ -369,15 +369,17 @@ fn steering(mut j: impl Journal) {
     assert_eq!(out.messages.last(), Some(&msg("   steer verbatim\n  ")));
     finish(&mut j, model(&next));
     let retry = plan(&j, steer(TurnId(1))).unwrap();
-    assert!(retry.plan.is_none());
-    assert_eq!(retry.receipt, Some(TurnId(1)));
+    assert_eq!(retry.receipt(), Some(TurnId(1)));
+    assert!(matches!(retry, Step::Existing(_)));
 }
 
 fn stop_mid_tool<J: Journal>(mut j: J, reopen: impl Fn(J) -> J) {
     let attempt = model(&run(&mut j, submit("start")));
-    let mut step = plan(&j, batch(attempt, 3)).unwrap();
-    let mut plan = step.plan.take().unwrap();
-    let full = calls(&step);
+    let mut plan = plan(&j, batch(attempt, 3)).unwrap().into_plan().unwrap();
+    let mut reference = MemJournal::new(sid());
+    run(&mut reference, submit("start"));
+    let applied = run(&mut reference, batch(attempt, 3));
+    let full = calls(&applied);
     assert_ne!(full[0].call_id, full[1].call_id);
     assert_ne!(full[0].occ, full[1].occ);
     assert_eq!(full[1].occ.idx, 1);
@@ -434,9 +436,10 @@ fn key_receipt(mut j: impl Journal) {
     assert_eq!(receipt.seq, Seq(1));
     assert_eq!(receipt.turn, TurnId(1));
     let again = plan(&j, submit("start")).unwrap();
-    assert_eq!(again.receipt, Some(TurnId(1)));
-    assert!(again.plan.is_none());
-    assert!(again.effects.is_empty());
+    assert_eq!(again.receipt(), Some(TurnId(1)));
+    assert!(
+        matches!(again.commit_with::<JournalError>(|_| panic!("duplicate write")).unwrap(), Committed::Existing(r) if r == receipt)
+    );
     assert_eq!(
         plan(&j, submit("changed")),
         Err(MachineError::KeyConflict(receipt.key.clone()))

@@ -36,9 +36,48 @@ fn request_keys() {
 }
 
 #[test]
+fn lost_intent_ack_releases_no_work_and_resume_reports_unknown() {
+    let mut j = MemJournal::new(sid());
+    let attempt = model(&run(&mut j, submit("start")));
+    let step = plan(&j, batch(attempt, 1)).unwrap();
+    j.fail_next_uncertain();
+    assert!(matches!(
+        step.commit_with(|p| j.commit(p)),
+        Err(JournalError::CommitUncertain(_))
+    ));
+    let mut j = j.reopen();
+    let records = j.all_records().unwrap();
+    let Entry::ToolIntent {
+        occ,
+        replay: ReplayPolicy::Unsafe,
+        ..
+    } = &records.last().unwrap().entry
+    else {
+        panic!("intent must survive the lost acknowledgement");
+    };
+    let resumed = run(&mut j, resume("model"));
+    assert!(matches!(
+        resumed.effects.as_slice(),
+        [Effect::CallModel { .. }]
+    ));
+    assert!(resumed.records.iter().any(|r| matches!(&r.entry,
+        Entry::ToolResult { occ: result, status: ToolStatus::Unknown, .. } if result == occ)));
+}
+
+#[test]
+fn duplicate_at_commit_does_not_release_a_second_model_call() {
+    let mut j = MemJournal::new(sid());
+    let pending = plan(&j, submit("start")).unwrap();
+    let first = run(&mut j, submit("start"));
+    assert!(matches!(pending.commit_with(|p| j.commit(p)).unwrap(),
+        Committed::Existing(r) if Some(r.turn) == first.receipt));
+    assert_eq!(j.all_records().unwrap(), first.records);
+}
+
+#[test]
 fn clean_failure_and_commit_uncertain() {
     let mut j = MemJournal::new(sid());
-    let plan = plan(&j, submit("start")).unwrap().plan.unwrap();
+    let plan = plan(&j, submit("start")).unwrap().into_plan().unwrap();
     j.fail_next_clean();
     assert!(matches!(
         j.commit(plan.clone()),
@@ -85,7 +124,7 @@ fn mem_journal_bounds_artifacts_and_indexes_keys() {
         .sum();
     assert!(bytes <= 32 * 1024 * 1024);
 
-    let retry = plan(&j, submit("start")).unwrap().plan.unwrap();
+    let retry = plan(&j, submit("start")).unwrap().into_plan().unwrap();
     let key = RequestKey("request".into());
     j.fail_next_clean();
     assert!(j.commit(retry.clone()).is_err());

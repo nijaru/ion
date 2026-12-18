@@ -228,7 +228,7 @@ fn seed_paused(path: &std::path::Path) {
         },
     )
     .unwrap();
-    db.commit(step.plan.unwrap()).unwrap();
+    db.commit(step.into_plan().unwrap()).unwrap();
 }
 
 struct Pty {

@@ -48,7 +48,7 @@ fn interrupted(rt: &Runtime, path: &std::path::Path) -> SqliteJournal {
         },
     )
     .unwrap();
-    db.commit(cut.plan.unwrap()).unwrap();
+    db.commit(cut.into_plan().unwrap()).unwrap();
     db
 }
 
@@ -78,7 +78,7 @@ async fn a_snapshot_cannot_recover_a_later_generation_of_the_same_turn() {
             },
         )
         .unwrap();
-        db.commit(cut.plan.unwrap()).unwrap();
+        db.commit(cut.into_plan().unwrap()).unwrap();
     }
 
     let s = rt.open_existing(&path).await.unwrap();
@@ -114,7 +114,7 @@ fn commit_intent(db: &mut SqliteJournal) {
         },
     )
     .unwrap();
-    db.commit(cut.plan.unwrap()).unwrap();
+    db.commit(cut.into_plan().unwrap()).unwrap();
     assert_eq!(db.head().unwrap().active.unwrap().pending_intents.len(), 1);
 }
 

@@ -234,7 +234,7 @@ async fn resume_child(stop: StopReason) {
         },
     )
     .unwrap();
-    db.commit(start.plan.unwrap()).unwrap();
+    db.commit(start.into_plan().unwrap()).unwrap();
     let a = db.head().unwrap().active.unwrap();
     let step = TurnMachine::step(
         &db.head().unwrap(),
@@ -248,7 +248,7 @@ async fn resume_child(stop: StopReason) {
         },
     )
     .unwrap();
-    db.commit(step.plan.unwrap()).unwrap();
+    db.commit(step.into_plan().unwrap()).unwrap();
     assert_eq!(db.head().unwrap().active.unwrap().pending_intents.len(), 1);
     leaf.execute(
         json!({}),

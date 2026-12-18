@@ -748,7 +748,7 @@ fn full_content_search_needs_a_snapshot_and_dedupes_preview_hits() {
     };
     let plan = TurnMachine::step(&db.head().unwrap(), None, ev)
         .unwrap()
-        .plan
+        .into_plan()
         .unwrap();
     db.commit(plan).unwrap();
     let records = SqliteHistory::open(&path)
@@ -825,7 +825,11 @@ fn append(db: &mut ion_session::SqliteJournal, first: u64, texts: &[String]) {
             },
         )
         .unwrap();
-        db.commit(started.plan.unwrap()).unwrap();
+        let ion_session::Committed::Applied(started) =
+            started.commit_with(|plan| db.commit(plan)).unwrap()
+        else {
+            panic!("expected fresh admission")
+        };
         let [Effect::CallModel { attempt, .. }] = started.effects[..] else {
             panic!("expected a model dispatch");
         };
@@ -846,7 +850,7 @@ fn append(db: &mut ion_session::SqliteJournal, first: u64, texts: &[String]) {
             },
         )
         .unwrap();
-        db.commit(done.plan.unwrap()).unwrap();
+        db.commit(done.into_plan().unwrap()).unwrap();
     }
 }
 

@@ -66,7 +66,7 @@ async fn detached_history_and_reopen_recover_a_lost_operator_without_execution_a
         },
     )
     .unwrap();
-    j.commit(step.plan.unwrap()).unwrap();
+    j.commit(step.into_plan().unwrap()).unwrap();
     drop(j);
     let h = SqliteHistory::open(&path).unwrap();
     let rev = h.rev().unwrap();

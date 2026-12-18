@@ -347,7 +347,7 @@ fn compaction_plan_merges_file_lists_and_summarizes_only_the_new_prefix() {
         }],
     })
     .unwrap();
-    let mut next = step.clone();
+    let mut next = None;
     for call in calls(&step) {
         let mut result = observe(call, "ok", None);
         if matches!(call.call_id.as_str(), "0" | "4")
@@ -358,13 +358,13 @@ fn compaction_plan_merges_file_lists_and_summarizes_only_the_new_prefix() {
             *status = ToolStatus::Error;
             *model_view = "path does not exist".into();
         }
-        next = run(&mut j, result);
+        next = Some(run(&mut j, result));
     }
     run(
         &mut j,
         done_for(
             TurnId(2),
-            model(&next),
+            model(&next.unwrap()),
             StopReason::EndTurn,
             vec![ContentPart::Text("done".into())],
         ),

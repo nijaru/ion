@@ -594,7 +594,7 @@ async fn shutdown_and_interrupt_join_blocked_tool_restoration() {
             },
         )
         .unwrap();
-        db.commit(start.plan.unwrap()).unwrap();
+        db.commit(start.into_plan().unwrap()).unwrap();
         let active = db.head().unwrap().active.unwrap();
         drop(db);
 

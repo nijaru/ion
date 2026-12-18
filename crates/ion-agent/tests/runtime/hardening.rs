@@ -38,7 +38,7 @@ async fn passive_steer_and_wait_return_passive_turn() {
         },
     )
     .unwrap();
-    db.commit(step.plan.unwrap()).unwrap();
+    db.commit(step.into_plan().unwrap()).unwrap();
     drop(db);
 
     let s = rt.open_existing(&path).await.unwrap();
@@ -435,7 +435,7 @@ async fn passive_keyed_retry_resolves_receipt_without_a_provider() {
         },
     )
     .unwrap();
-    db.commit(step.plan.unwrap()).unwrap();
+    db.commit(step.into_plan().unwrap()).unwrap();
     let turn = db.head().unwrap().active.unwrap().turn;
     drop(db);
 

@@ -378,7 +378,7 @@ async fn denied_idempotent_call_has_no_intent_to_replay_after_loss() {
             },
         )
         .unwrap();
-        db.commit(start.plan.unwrap()).unwrap();
+        db.commit(start.into_plan().unwrap()).unwrap();
         let t = db.head().unwrap().active.unwrap();
         let ev = Event::ModelDone {
             turn: t.turn,
@@ -388,7 +388,7 @@ async fn denied_idempotent_call_has_no_intent_to_replay_after_loss() {
             resp: calls(vec![call("a", "lost", json!({}))]),
         };
         let step = TurnMachine::step(&db.head().unwrap(), None, ev).unwrap();
-        db.commit(step.plan.unwrap()).unwrap();
+        db.commit(step.into_plan().unwrap()).unwrap();
         tools[0]
             .execute(
                 json!({}),

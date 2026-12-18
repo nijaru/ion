@@ -1,6 +1,5 @@
 use super::{
-    Authority, DispatchedCall, Effect, MachineError, PlanBuilder, RecoveryProof, Step, invalid,
-    next,
+    Authority, DispatchedCall, Effect, MachineError, Proposal, RecoveryProof, Step, invalid, next,
 };
 use crate::{
     ActiveTurnSummary, Entry, JournalHead, OccurrenceId, OperatorCall, QueuedCall, ReplayPolicy,
@@ -25,7 +24,7 @@ pub(super) fn operator(
     }
     let seq = crate::journal::next_seq(head.rev).map_err(|_| invalid("revision exhausted"))?;
     let queued = call.queued(seq);
-    let mut step = PlanBuilder::new(
+    let mut step = Proposal::new(
         head.rev,
         vec![
             Entry::OperatorStarted {
@@ -67,7 +66,7 @@ pub(super) fn resume(
     if head.authority_hash != Some(auth.hash()) {
         return Err(MachineError::AuthorityMismatch);
     }
-    let mut step = PlanBuilder::new(
+    let mut step = Proposal::new(
         head.rev,
         vec![Entry::TurnResumed {
             turn,
@@ -142,10 +141,10 @@ pub(super) fn resume(
 
 pub(super) fn stop(rev: Seq, active: &ActiveTurnSummary, wall_ms: WallMs) -> Step {
     if active.stopping {
-        return Step::default();
+        return Step::Noop;
     }
     let turn = active.turn;
-    let mut step = PlanBuilder::new(rev, vec![Entry::TurnStopRequested { turn, wall_ms }]);
+    let mut step = Proposal::new(rev, vec![Entry::TurnStopRequested { turn, wall_ms }]);
     step.effects.push(Effect::CancelActive { turn });
     skip(&mut step, active);
     if active.pending_intents.is_empty() && active.in_flight_attempt.is_none() {
@@ -155,7 +154,7 @@ pub(super) fn stop(rev: Seq, active: &ActiveTurnSummary, wall_ms: WallMs) -> Ste
 }
 
 pub(super) fn after_observation(
-    step: &mut PlanBuilder,
+    step: &mut Proposal,
     active: &ActiveTurnSummary,
     request: Option<&crate::CompactRequest>,
     wall_ms: WallMs,
@@ -189,7 +188,7 @@ pub(super) fn after_observation(
 }
 
 fn compact(
-    step: &mut PlanBuilder,
+    step: &mut Proposal,
     active: &ActiveTurnSummary,
     req: &crate::CompactRequest,
     wall_ms: WallMs,
@@ -257,7 +256,7 @@ fn compact(
 }
 
 fn dispatch_queued(
-    step: &mut PlanBuilder,
+    step: &mut Proposal,
     active: &ActiveTurnSummary,
     generation: u64,
 ) -> Result<Vec<DispatchedCall>, MachineError> {
@@ -275,7 +274,7 @@ fn dispatch_queued(
 }
 
 pub(super) fn dispatch(
-    step: &mut PlanBuilder,
+    step: &mut Proposal,
     turn: TurnId,
     generation: u64,
     call: QueuedCall,
@@ -307,7 +306,7 @@ pub(super) fn dispatch(
     }
 }
 
-fn skip(step: &mut PlanBuilder, active: &ActiveTurnSummary) {
+fn skip(step: &mut Proposal, active: &ActiveTurnSummary) {
     for call in active.unstarted_calls.values() {
         step.push(result(
             active.turn,

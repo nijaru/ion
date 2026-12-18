@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::{Effect, MachineError, PlanBuilder, RejectedCall, Step, invalid, next, tools};
+use super::{Effect, MachineError, Proposal, RejectedCall, Step, invalid, next, tools};
 use crate::{
     ActiveTurnSummary, AttemptId, Entry, JournalHead, Seq, ToolStatus, TurnOutcome, WallMs,
     journal::calls, validate_tool_batch,
@@ -81,7 +81,7 @@ pub(super) fn done(
     } else {
         Vec::new()
     };
-    let mut step = PlanBuilder::new(head.rev, Vec::new());
+    let mut step = Proposal::new(head.rev, Vec::new());
     next(attempt)?;
     if !msg.parts.is_empty() || (!active.stopping && resp.stop != StopReason::MaxTokens) {
         step.push(Entry::AssistantCommitted {

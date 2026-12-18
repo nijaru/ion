@@ -476,7 +476,7 @@ async fn recovering_a_continuation_does_not_reenable_recursive_compaction() {
         },
     )
     .unwrap();
-    db.commit(step.plan.unwrap()).unwrap();
+    db.commit(step.into_plan().unwrap()).unwrap();
     drop(db);
     let s = rt.open_existing(&path).await.unwrap();
     let a = s.history().unwrap().unfinished_turn().unwrap().unwrap();

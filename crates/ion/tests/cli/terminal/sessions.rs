@@ -639,7 +639,7 @@ async fn paused(home: &IonHome, route: &Route, cwd: &Path, saved_cwd: &Path) -> 
         },
     )
     .unwrap();
-    journal.commit(start.plan.unwrap()).unwrap();
+    journal.commit(start.into_plan().unwrap()).unwrap();
     path
 }
 

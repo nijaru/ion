@@ -657,7 +657,7 @@ async fn resume_checks_generation_on_a_passive_journal() {
         },
     )
     .unwrap();
-    db.commit(start.plan.unwrap()).unwrap();
+    db.commit(start.into_plan().unwrap()).unwrap();
     let active = db.head().unwrap().active.unwrap();
     let generation = active.generation;
     drop(db);

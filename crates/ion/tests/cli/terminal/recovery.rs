@@ -49,7 +49,7 @@ async fn lost_operator(cli: &Cli, home: &IonHome, prior_prompt: bool) -> (PathBu
         },
     )
     .unwrap();
-    db.commit(step.plan.unwrap()).unwrap();
+    db.commit(step.into_plan().unwrap()).unwrap();
     drop(db);
     // The command took effect, but its observation never reached the WAL.
     let marker = cli.path().join("effects");

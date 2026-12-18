@@ -16,6 +16,14 @@ fn operator(include_in_context: bool) -> Event {
 fn operator_admission_requires_a_committed_unsafe_intent() {
     let mut j = MemJournal::new(sid());
     let step = plan(&j, operator(true)).unwrap();
+    let mut cut = step.into_plan().unwrap();
+    cut.entries.pop().unwrap();
+    assert!(matches!(
+        j.commit(cut),
+        Err(JournalError::InvalidTransition(_))
+    ));
+    assert_eq!(j.head().unwrap().rev, Seq(0));
+    let step = run(&mut j, operator(true));
     let call = &calls(&step)[0];
     assert_eq!(
         call.occ,
@@ -25,15 +33,7 @@ fn operator_admission_requires_a_committed_unsafe_intent() {
         }
     );
     assert_eq!(call.replay, ReplayPolicy::Unsafe);
-    let mut cut = step.plan.unwrap();
-    let intent = cut.entries.pop().unwrap();
-    assert!(matches!(
-        j.commit(cut.clone()),
-        Err(JournalError::InvalidTransition(_))
-    ));
-    assert_eq!(j.head().unwrap().rev, Seq(0));
-    cut.entries.push(intent);
-    j.commit(cut).unwrap();
+
     assert!(
         j.head()
             .unwrap()

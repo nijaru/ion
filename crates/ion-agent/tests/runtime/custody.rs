@@ -282,7 +282,7 @@ async fn passive_reopen_requires_explicit_recovery_and_never_replays_unsafe_inte
         },
     )
     .unwrap();
-    db.commit(start.plan.unwrap()).unwrap();
+    db.commit(start.into_plan().unwrap()).unwrap();
     let t = db.head().unwrap().active.unwrap();
     let ev = Event::ModelDone {
         turn: t.turn,
@@ -302,7 +302,7 @@ async fn passive_reopen_requires_explicit_recovery_and_never_replays_unsafe_inte
         },
     };
     let step = TurnMachine::step(&db.head().unwrap(), None, ev).unwrap();
-    db.commit(step.plan.unwrap()).unwrap();
+    db.commit(step.into_plan().unwrap()).unwrap();
     let steer = input("Check the effect before continuing.");
     let step = TurnMachine::step(
         &db.head().unwrap(),
@@ -315,7 +315,7 @@ async fn passive_reopen_requires_explicit_recovery_and_never_replays_unsafe_inte
         },
     )
     .unwrap();
-    db.commit(step.plan.unwrap()).unwrap();
+    db.commit(step.into_plan().unwrap()).unwrap();
     tool.execute(
         json!({}),
         ion_agent::ToolContext::new(dir.path().into(), Default::default(), 1024),

@@ -173,7 +173,7 @@ fn nested_only_authority_cannot_plan_or_commit_a_direct_call() {
     direct.model_context = None;
     let mut forged = TurnMachine::step(&direct, None, batch(attempt, 1))
         .unwrap()
-        .plan
+        .into_plan()
         .unwrap();
     assert!(j.commit(forged.clone()).is_err());
     forged.entries.truncate(1);
@@ -284,7 +284,7 @@ fn journal_transitions_and_key_scope_match_on_both_backends() {
 fn check_journal(mut j: impl Journal) {
     let before = j.head().unwrap();
     let step = plan(&j, submit("first")).unwrap();
-    let start = step.plan.unwrap();
+    let start = step.into_plan().unwrap();
     let mut illegal = start.clone();
     illegal.entries.push(Entry::TurnEnded {
         turn: TurnId(1),

@@ -73,7 +73,7 @@ impl Journal for Blob {
 #[test]
 fn redelivered_start_after_lost_ack_returns_the_original_receipt() {
     let mut store = Blob::empty();
-    let start = plan(&store, submit("start")).unwrap().plan.unwrap();
+    let start = plan(&store, submit("start")).unwrap().into_plan().unwrap();
     // The host saved the batch but died before the caller got its reply.
     store.commit(start.clone()).unwrap();
     let mut reopened = Blob(store.0);
@@ -84,7 +84,10 @@ fn redelivered_start_after_lost_ack_returns_the_original_receipt() {
         .unwrap();
     assert_eq!(reopened.commit(start), Ok(CommitOutcome::Existing(receipt)));
     assert_eq!(reopened.0, before);
-    assert!(plan(&reopened, submit("start")).unwrap().effects.is_empty());
+    assert!(matches!(
+        plan(&reopened, submit("start")).unwrap(),
+        Step::Existing(_)
+    ));
 }
 
 #[test]

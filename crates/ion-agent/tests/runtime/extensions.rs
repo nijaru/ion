@@ -590,7 +590,7 @@ async fn changing_cwd_or_http_route_refuses_pending_recovery() {
     ] {
         let p = TurnMachine::step(&db.head().unwrap(), None, ev)
             .unwrap()
-            .plan
+            .into_plan()
             .unwrap();
         db.commit(p).unwrap();
     }

@@ -40,7 +40,7 @@ fn reopen_after_lost_sqlite_acknowledgment() {
     };
     let plan = TurnMachine::step(&j.head().unwrap(), None, submit("start"))
         .unwrap()
-        .plan
+        .into_plan()
         .unwrap();
     j.lose_ack = true;
     assert!(matches!(
@@ -63,12 +63,10 @@ fn reopen_after_lost_sqlite_acknowledgment() {
     assert_eq!(rec.input_hash, input_hash(AdmissionKind::Start, &input));
     assert_eq!(rec.ended, None);
     let head = j.head().unwrap();
-    assert!(
-        TurnMachine::step(&head, Some(&rec), submit("start"))
-            .unwrap()
-            .effects
-            .is_empty()
-    );
+    assert!(matches!(
+        TurnMachine::step(&head, Some(&rec), submit("start")).unwrap(),
+        crate::Step::Existing(_)
+    ));
     assert_eq!(
         TurnMachine::step(&head, Some(&rec), submit("change")),
         Err(MachineError::KeyConflict(key))
@@ -223,7 +221,7 @@ fn reopen_rejects_corrupt_metadata_and_missing_indexes() {
             wall_ms: WallMs(1),
         };
         let step = TurnMachine::step(&db.head().unwrap(), None, ev).unwrap();
-        db.commit(step.plan.unwrap()).unwrap();
+        db.commit(step.into_plan().unwrap()).unwrap();
         db.db.execute_batch(cmd).unwrap();
         drop(db);
         assert!(SqliteJournal::open_existing(&path).is_err(), "{cmd}");
@@ -369,7 +367,7 @@ fn keyed_plan(j: &SqliteJournal) -> CommitPlan {
     };
     TurnMachine::step(&j.head().unwrap(), None, ev)
         .unwrap()
-        .plan
+        .into_plan()
         .unwrap()
 }
 
