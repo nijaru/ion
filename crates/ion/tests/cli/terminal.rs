@@ -181,7 +181,7 @@ async fn fullscreen_steers_the_active_turn_and_holds_follow_up_until_settlement(
     assert!(frame.contains("Steer: correction"), "{frame}");
     assert!(frame.contains("2 queued"), "{frame}");
     assert!(
-        !frame.lines().any(|line| line.trim() == "correction"),
+        !frame.lines().any(|line| line.trim() == "┃ correction"),
         "{frame}"
     );
     respond(&mut conn, &done("initial")).await;
@@ -199,7 +199,7 @@ async fn fullscreen_steers_the_active_turn_and_holds_follow_up_until_settlement(
             .any(|m| m["content"] == "later")
     );
     tty.until_frame("admitted correction", |frame| {
-        frame.lines().any(|line| line.trim() == "correction")
+        frame.lines().any(|line| line.trim() == "┃ correction")
     })
     .await;
     let frame = tty.parser.screen().contents();

@@ -41,7 +41,7 @@ impl Projector {
 pub(crate) struct Compact {
     rows: VecDeque<Row>,
     w: u16,
-    words: bool,
+    is_prompt: bool,
     pub(crate) thought_prefix: usize,
 }
 
@@ -69,7 +69,7 @@ impl Compact {
             thought_prefix: layout.starts.partition_point(|&at| at < boundary),
             rows: layout.rows.into(),
             w,
-            words: matches!(
+            is_prompt: matches!(
                 item.kind,
                 ItemKind::User(_) | ItemKind::Steer(_) | ItemKind::Operator(_)
             ),
@@ -80,7 +80,7 @@ impl Compact {
         Self {
             rows: rows.rows.into(),
             w,
-            words: false,
+            is_prompt: false,
             thought_prefix: 0,
         }
     }
@@ -91,7 +91,11 @@ impl Compact {
             let empty = Row::default();
             let mut rows = Rows::default();
             for row in self.rows.drain(..) {
-                rows.wrap(&row.spans, |_, _| 0, (&empty, &empty), w, self.words);
+                if self.is_prompt && row.prefix != 0 {
+                    prompt(&mut rows, &row.content(), w, 0);
+                } else {
+                    rows.wrap(&row.spans, |_, _| 0, (&empty, &empty), w, false);
+                }
             }
             self.rows = rows.rows.into();
             self.w = w;
@@ -153,11 +157,11 @@ fn part_text(part: &ContentPart) -> Option<Cow<'_, str>> {
 }
 
 fn prompt(out: &mut Rows, text: &str, w: u16, at: usize) {
-    let empty = Row::default();
+    let rail = Row::plain("┃ ", PROMPT);
     out.wrap(
-        &[crate::Span::new(text, PROMPT)],
+        &[crate::Span::new(text, Style::default())],
         |_, off| at + off,
-        (&empty, &empty),
+        (&rail, &rail),
         w,
         true,
     );

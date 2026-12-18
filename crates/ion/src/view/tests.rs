@@ -312,8 +312,19 @@ fn user_turn_spacing_and_prompt_preserve_literal_markdown() {
     };
     let layout = Layout::new(&prompt, 80, Detail::Inline(true), false, true, None);
     assert!(layout.rows[0].spans.is_empty());
-    let row = line(&layout.rows, "**literal**");
+    let row = line(&layout.rows, "┃ **literal**");
     assert_eq!(row.spans[0].style, PROMPT);
+    let mut pending = super::Compact::new(&prompt, 80, false, true, Detail::Inline(true), None);
+    pending.resize(8);
+    assert!(pending.row().unwrap().spans.is_empty());
+    pending.advance();
+    let mut text = String::new();
+    while let Some(row) = pending.row() {
+        assert!(row.text().starts_with("┃ "));
+        text.push_str(&row.content());
+        pending.advance();
+    }
+    assert_eq!(text, "**literal**");
 }
 
 #[test]
@@ -330,16 +341,14 @@ fn prompts_wrap_literally_and_visible_assistant_replies_follow_a_separator() {
         let item = Item { id, kind };
         for detail in [Detail::Inline(true), Detail::Expanded] {
             let layout = Layout::new(&item, 13, detail, false, false, None);
-            assert!(
-                layout
-                    .rows
-                    .iter()
-                    .flat_map(|row| &row.spans)
-                    .all(|s| s.style == PROMPT)
-            );
+            for row in &layout.rows {
+                assert_eq!(row.spans[0].style, PROMPT);
+                assert!(row.spans[1..].iter().all(|s| s.style == Style::default()));
+                assert!(!row.content().contains('┃'));
+            }
             assert_eq!(
                 layout.rows.iter().map(Row::text).collect::<Vec<_>>(),
-                ["Check", "function", "", "**raw**", ""]
+                ["┃ Check", "┃ function", "┃ ", "┃ **raw**", "┃ "]
             );
         }
     }
@@ -505,7 +514,7 @@ fn sequential_tool_calls_share_spacing_but_not_a_batch() {
     assert_eq!(
         rows.iter().map(Row::text).collect::<Vec<_>>(),
         [
-            "Start",
+            "┃ Start",
             "",
             "• Read src/**main**.rs",
             "• Write src/**main**.rs",

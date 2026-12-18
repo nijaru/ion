@@ -1,5 +1,5 @@
 Running 120×36 cursor=Some((20, 33))
-│ Keep cart totals nonnegative after discounts.
+│ ┃ Keep cart totals nonnegative after discounts.
 │
 │ • 3 tool calls
 │ ├ Read cart.py
@@ -36,7 +36,7 @@ Running 120×36 cursor=Some((20, 33))
 │────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 │ cart (main) · 1.6%/262k (auto)                                                                    qwen4-35b-a3b · high
 Conversation 120×36 cursor=Some((20, 33))
-│ Keep cart totals nonnegative after discounts.
+│ ┃ Keep cart totals nonnegative after discounts.
 │
 │ • 3 tool calls
 │ ├ Read cart.py
@@ -73,7 +73,7 @@ Conversation 120×36 cursor=Some((20, 33))
 │────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 │ cart (main) · 1.6%/262k (auto)                                                                    qwen4-35b-a3b · high
 Recall 120×36 cursor=Some((1, 30))
-│ Keep cart totals nonnegative after discounts.
+│ ┃ Keep cart totals nonnegative after discounts.
 │
 │ • 3 tool calls
 │ ├ Read cart.py
@@ -110,7 +110,7 @@ Recall 120×36 cursor=Some((1, 30))
 │────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 │ Ctrl+R older    Enter recall    Esc cancel
 Settings 120×36 cursor=Some((1, 20))
-│ Keep cart totals nonnegative after discounts.
+│ ┃ Keep cart totals nonnegative after discounts.
 │
 │ • 3 tool calls
 │ ├ Read cart.py

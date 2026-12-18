@@ -375,7 +375,7 @@ fn system_colors_share_the_cursor_probe_and_preserve_typing() {
 }
 
 #[test]
-fn submitted_prompts_use_only_foreground_color_in_both_terminal_modes() {
+fn submitted_prompts_accent_only_the_rail_in_both_terminal_modes() {
     for (case, fg, bg, cyan, expected) in [
         ("palette-prompt", "fff", "000", "0/fff/fff", "0;255;255"),
         (
@@ -392,7 +392,7 @@ fn submitted_prompts_use_only_foreground_color_in_both_terminal_modes() {
         pty.send("PROMPT_TEST\r");
         let out = pty.until("REPLIED");
         assert!(
-            out.contains(&format!("\x1b[38;2;{expected}mPROMPT_TEST\x1b[0m")),
+            out.contains(&format!("\x1b[38;2;{expected}m┃")) && out.contains("\x1b[0mPROMPT_TEST"),
             "{case}: {out:?}"
         );
         assert!(!out.contains("\x1b[48;"), "{case}: {out:?}");

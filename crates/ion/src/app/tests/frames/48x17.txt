@@ -1,5 +1,6 @@
 Running 48×17 cursor=Some((20, 13))
-│ Keep cart totals nonnegative after discounts.
+│ ┃ Keep cart totals nonnegative after
+│ ┃ discounts.
 │
 │ • 3 tool calls
 │ ├ Read cart.py
@@ -8,7 +9,6 @@ Running 48×17 cursor=Some((20, 13))
 │ │   -    return subtotal - discount
 │ │   +    return max(0, subtotal - discount)
 │ └ Bash python -m unittest
-│
 │
 │
 │─── ⠋ Working ──────────────────────────────────

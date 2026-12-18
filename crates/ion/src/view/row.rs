@@ -57,7 +57,6 @@ impl Row {
         }
     }
 
-    #[cfg(test)]
     pub fn content(&self) -> String {
         let text = self.text();
         text[self.prefix..].to_owned()
