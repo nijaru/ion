@@ -1,5 +1,5 @@
 Running 100×30 cursor=Some((20, 27))
-│ › Keep cart totals nonnegative after discounts.
+│ Keep cart totals nonnegative after discounts.
 │
 │ • 3 tool calls
 │ ├ Read cart.py
@@ -30,7 +30,7 @@ Running 100×30 cursor=Some((20, 27))
 │────────────────────────────────────────────────────────────────────────────────────────────────────
 │ cart (main) · 4.1k/262k 2%                                                    qwen4-35b-a3b · high
 Conversation 100×30 cursor=Some((20, 27))
-│ › Keep cart totals nonnegative after discounts.
+│ Keep cart totals nonnegative after discounts.
 │
 │ • 3 tool calls
 │ ├ Read cart.py
@@ -61,7 +61,7 @@ Conversation 100×30 cursor=Some((20, 27))
 │────────────────────────────────────────────────────────────────────────────────────────────────────
 │ cart (main) · 4.1k/262k 2%                                                    qwen4-35b-a3b · high
 Recall 100×30 cursor=Some((1, 24))
-│ › Keep cart totals nonnegative after discounts.
+│ Keep cart totals nonnegative after discounts.
 │
 │ • 3 tool calls
 │ ├ Read cart.py
@@ -92,7 +92,7 @@ Recall 100×30 cursor=Some((1, 24))
 │────────────────────────────────────────────────────────────────────────────────────────────────────
 │ Ctrl+R older    Enter recall    Esc cancel
 Settings 100×30 cursor=Some((1, 14))
-│ › Keep cart totals nonnegative after discounts.
+│ Keep cart totals nonnegative after discounts.
 │
 │ • 3 tool calls
 │ ├ Read cart.py

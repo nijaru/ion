@@ -89,7 +89,10 @@ async fn run(case: &str) {
     .unwrap();
     let session = rt.open_memory().await.unwrap();
     let mut trigger = signal(SignalKind::user_defined1()).unwrap();
-    let mode = if matches!(case, "panic" | "full" | "palette-full") {
+    let mode = if matches!(
+        case,
+        "panic" | "full" | "palette-full" | "palette-prompt-full"
+    ) {
         Mode::Fullscreen
     } else {
         Mode::Inline
@@ -127,7 +130,13 @@ async fn run(case: &str) {
     }
     session.close().await.unwrap();
     let requests = provider.requests();
-    if matches!(case, "paste" | "markdown") {
+    if case.starts_with("palette-prompt") {
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].messages.last().unwrap().parts,
+            [ContentPart::Text("PROMPT_TEST".into())]
+        );
+    } else if matches!(case, "paste" | "markdown") {
         assert_eq!(requests.len(), 1);
         assert_eq!(
             requests[0].messages.last().unwrap().parts,
@@ -361,6 +370,31 @@ fn system_colors_share_the_cursor_probe_and_preserve_typing() {
         pty.send("\x03");
         pty.until("Cleared draft (Ctrl-C again to exit)");
         pty.send("\x03");
+        pty.done();
+    }
+}
+
+#[test]
+fn submitted_prompts_fill_the_content_width_in_both_terminal_modes() {
+    for (case, fg, bg, tint) in [
+        ("palette-prompt", "fff", "000", 20),
+        ("palette-prompt-full", "000", "fff", 235),
+    ] {
+        let mut pty = Pty::open(case, 80, 24);
+        pty.until("\x1b[2G\x1b[6n\x1b8");
+        pty.send(&format!("\x1b]10;rgb:{fg}/{fg}/{fg}\x07\x1b]11;rgb:{bg}/{bg}/{bg}\x07\x1b[8;1R\x1b[8;1R\x1b[8;2R"));
+        pty.send("PROMPT_TEST\r");
+        let out = pty.until("REPLIED");
+        let fill = format!("\x1b[48;2;{tint};{tint};{tint}mPROMPT_TEST");
+        let (_, after) = out
+            .split_once(&fill)
+            .unwrap_or_else(|| panic!("{case}: {out:?}"));
+        assert!(
+            after.starts_with(&" ".repeat(78 - "PROMPT_TEST".len())),
+            "{after:?}"
+        );
+        assert!(after.contains("\x1b[0m"));
+        pty.send("/quit\r");
         pty.done();
     }
 }

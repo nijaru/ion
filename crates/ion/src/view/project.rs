@@ -11,7 +11,7 @@ use super::{
     live::LiveOffset,
     markdown::{self, cut::MarkdownCut},
     row::{Row, Rows},
-    style::{BOLD, BORDER, BRAND, DIM, THINK, WARN},
+    style::{BORDER, BRAND, DIM, PROMPT, THINK, WARN},
     tool::{self, Detail},
 };
 
@@ -140,16 +140,22 @@ fn part_text(part: &ContentPart) -> Option<Cow<'_, str>> {
     })
 }
 
-fn prompt(out: &mut Rows, text: &str, w: u16, at: usize, first: bool) {
-    let indent = Row::plain("  ", DIM);
-    let marker = Row::plain("› ", BRAND);
+fn prompt(out: &mut Rows, text: &str, w: u16, at: usize) {
+    let start = out.rows.len();
+    let empty = Row::default();
     out.wrap(
-        &[crate::Span::new(text, BOLD)],
+        &[crate::Span::new(text, PROMPT)],
         |_, off| at + off,
-        (if first { &marker } else { &indent }, &indent),
+        (&empty, &empty),
         w,
         true,
     );
+    // Preserve the surface across literal blank lines, not message separators.
+    for row in &mut out.rows[start..] {
+        if row.spans.is_empty() {
+            row.spans.push(crate::Span::new("", PROMPT));
+        }
+    }
 }
 
 pub(super) fn reasoning(out: &mut Rows, text: &str, w: u16, at: usize) {
@@ -160,13 +166,12 @@ pub(super) fn reasoning(out: &mut Rows, text: &str, w: u16, at: usize) {
 
 fn message(out: &mut Rows, msg: &Message, w: u16, thinking: bool, user: bool) {
     let mut at = usize::from(user);
-    let mut first = true;
     for part in &msg.parts {
         let Some(text) = part_text(part) else {
             continue;
         };
         if user {
-            prompt(out, &text, w, at, std::mem::take(&mut first));
+            prompt(out, &text, w, at);
         } else {
             match part {
                 ContentPart::Text(_) | ContentPart::ResponsesText { .. } => {
@@ -298,7 +303,7 @@ impl Layout {
             ItemKind::User(msg) | ItemKind::Steer(msg) => {
                 message(&mut out, msg, w, thinking, true);
             }
-            ItemKind::Operator(text) => prompt(&mut out, text, w, 1, true),
+            ItemKind::Operator(text) => prompt(&mut out, text, w, 1),
             ItemKind::Assistant(msg) => message(&mut out, msg, w, thinking, false),
             ItemKind::Tool { .. } => out = tool::render(&item.kind, w, detail, preview),
             ItemKind::Compaction {

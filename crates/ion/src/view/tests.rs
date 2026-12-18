@@ -9,7 +9,7 @@ use super::{
     markdown,
     project::Layout,
     row::Row,
-    style::{BOLD, BORDER, BRAND, CODE, DIM, ERR, LINK, OK, THINK},
+    style::{BOLD, BORDER, CODE, DIM, ERR, LINK, OK, PROMPT, THINK},
     tool,
 };
 
@@ -312,9 +312,8 @@ fn user_turn_spacing_and_prompt_preserve_literal_markdown() {
     };
     let layout = Layout::new(&prompt, 80, Detail::Inline(true), false, true, None);
     assert!(layout.rows[0].spans.is_empty());
-    let row = line(&layout.rows, "› **literal**");
-    assert_eq!(row.spans[0].style, BRAND);
-    assert_eq!(row.spans[1].style, BOLD);
+    let row = line(&layout.rows, "**literal**");
+    assert_eq!(row.spans[0].style, PROMPT);
 }
 
 #[test]
@@ -331,10 +330,10 @@ fn prompts_wrap_literally_and_visible_assistant_replies_follow_a_separator() {
         let item = Item { id, kind };
         for detail in [Detail::Inline(true), Detail::Expanded] {
             let layout = Layout::new(&item, 13, detail, false, false, None);
-            assert_eq!(layout.rows[1].spans.last().unwrap().style, BOLD);
+            assert!(layout.rows.iter().all(|row| row.spans[0].style == PROMPT));
             assert_eq!(
                 layout.rows.iter().map(Row::text).collect::<Vec<_>>(),
-                ["› Check", "  function", "  ", "  **raw**", "  "]
+                ["Check", "function", "", "**raw**", ""]
             );
         }
     }
@@ -500,7 +499,7 @@ fn sequential_tool_calls_share_spacing_but_not_a_batch() {
     assert_eq!(
         rows.iter().map(Row::text).collect::<Vec<_>>(),
         [
-            "› Start",
+            "Start",
             "",
             "• Read src/**main**.rs",
             "• Write src/**main**.rs",

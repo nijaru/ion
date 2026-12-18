@@ -91,6 +91,15 @@ fn glyphs<E>(
             }
         }
     }
+    // Fill only at paint time: search and selection keep the literal prompt.
+    // Inline publication and fullscreen painting share this same row width.
+    if let Some(span) = spans.first()
+        && span.style.surface == crate::style::Surface::Prompt
+    {
+        for x in col as u16..w {
+            f(x, " ", 1, span.style)?;
+        }
+    }
     Ok(())
 }
 

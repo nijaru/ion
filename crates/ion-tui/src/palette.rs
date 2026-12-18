@@ -85,7 +85,11 @@ impl Reports {
                 (contrast_color(c, tint, 4.5), color(tint))
             })
         });
+        // Keep prompts distinct even when only the default colors arrive.
+        let lift = mix(bg, ink(bg), 0.08);
+        let tint = self.slots[3].map_or(lift, |blue| mix(lift, blue, 0.08));
         Some(Palette {
+            prompt: (contrast_color(fg, tint, 4.5), color(tint)),
             quiet,
             border,
             slots,
@@ -96,6 +100,7 @@ impl Reports {
 
 /// Resolved once per terminal, not per glyph or cached transcript row.
 pub struct Palette {
+    prompt: (Color, Color),
     quiet: Color,
     border: Color,
     slots: [Option<Color>; 6],
@@ -105,6 +110,12 @@ pub struct Palette {
 impl Palette {
     pub(crate) fn resolve(&self, mut style: Style) -> Style {
         if style.bg.is_some() || style.reverse {
+            return style;
+        }
+        if style.surface == Surface::Prompt {
+            style.bold = false;
+            style.fg = Some(self.prompt.0);
+            style.bg = Some(self.prompt.1);
             return style;
         }
         if let Surface::Removal | Surface::Addition = style.surface
@@ -210,17 +221,23 @@ mod tests {
             .palette()
             .unwrap();
             for style in [
-                ACCENT, LINK, CODE, ERR, OK, WARN, SELECT, DIM, THINK, ADD, REMOVE, BORDER,
+                ACCENT, LINK, CODE, PROMPT, ERR, OK, WARN, SELECT, DIM, THINK, ADD, REMOVE, BORDER,
             ] {
                 let resolved = p.resolve(style);
                 let surface = resolved.bg.map(rgb).unwrap_or(base);
-                assert_eq!(resolved.bg.is_some(), matches!(style, ADD | REMOVE));
+                assert_eq!(
+                    resolved.bg.is_some(),
+                    matches!(style, ADD | REMOVE | PROMPT)
+                );
                 assert!(!resolved.dim);
                 assert!(
                     ratio(rgb(resolved.fg.unwrap()), surface)
                         >= if style == BORDER { 2.0 } else { 4.5 }
                 );
             }
+            let prompt = p.resolve(PROMPT);
+            assert!(!prompt.bold);
+            assert_ne!(prompt.bg, Some(color(base)));
             assert_eq!(p.resolve(Style::default()), Style::default());
         }
     }

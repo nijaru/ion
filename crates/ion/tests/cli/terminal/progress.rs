@@ -907,7 +907,7 @@ async fn running_command_keeps_its_place_until_the_queued_steer_is_delivered() {
     tty.until_frame("steering after command", |frame| {
         assert_eq!(row(frame), Some(before), "{frame}");
         assert_eq!(frame.matches("Bash printf").count(), 1, "{frame}");
-        frame.contains("› check again") && !frame.contains("Steer:")
+        frame.lines().any(|line| line.trim() == "check again") && !frame.contains("Steer:")
     })
     .await;
     say(&mut conn, "verified").await;
