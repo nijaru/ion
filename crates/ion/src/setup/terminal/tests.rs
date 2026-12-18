@@ -713,6 +713,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     assert_eq!(
         cfg.ui,
         UiSettings {
+            input_history: true,
             group_tools: true,
             inline_diffs: false,
             show_tokens: false,

@@ -26,6 +26,75 @@ async fn ended(h: &SqliteHistory, count: usize) {
 }
 
 #[tokio::test]
+async fn ephemeral_and_disabled_recall_leave_no_input_store() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("shell", sock.local_addr().unwrap())]);
+    for flag in ["--no-session", "--inline"] {
+        if flag == "--inline" {
+            home.update_config::<_, ion_harness::config::ConfigError>(|cfg| {
+                cfg.ui.input_history = false;
+                Ok(())
+            })
+            .unwrap();
+        }
+        let mut tty = Pty::open(&mut cli.cmd([flag]));
+        tty.ready().await;
+        tty.send("!!echo NOT'RECORDED'\r").await;
+        tty.until_visible("NOTRECORDED").await;
+        tty.send("/quit\r").await;
+        tty.done().await;
+        assert!(!cli.home().join("input-history").exists());
+    }
+}
+
+#[tokio::test]
+async fn fresh_session_recalls_workspace_input_without_running_it() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    save(&cli, vec![route("shell", sock.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd(["--inline"]));
+    tty.ready().await;
+    tty.send("!!echo recall-marker >> effects; echo FIN'ISHED'\r")
+        .await;
+    tty.until_visible("FINISHED").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+    let db = rusqlite::Connection::open_with_flags(
+        cli.home().join("input-history/history.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    assert_eq!(
+        db.query_row("SELECT text FROM inputs", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "!!echo recall-marker >> effects; echo FIN'ISHED'"
+    );
+
+    let mut tty = Pty::open(&mut cli.cmd(["--inline"]));
+    tty.ready().await;
+    tty.send("\x1b[A").await;
+    tty.until_visible("!!echo recall-marker").await;
+    tty.send("\x03\x12recall-marker").await;
+    tty.until_visible("Shell · !!echo recall-marker").await;
+    tty.send("\r").await;
+    tty.until_visible("!!echo recall-marker").await;
+    tty.send("\x03/clear-history\r").await;
+    tty.until_visible("Input history cleared").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM inputs", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        std::fs::read_to_string(cli.path().join("effects")).unwrap(),
+        "recall-marker\n"
+    );
+}
+
+#[tokio::test]
 async fn shell_context_and_local_output_survive_reopen_without_a_model_call() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();

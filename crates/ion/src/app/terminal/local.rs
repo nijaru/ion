@@ -41,6 +41,12 @@ pub(super) async fn drive<W: Write>(
         .and_then(crate::app::history::Reader::start);
     let (mut observer, status) = session.observe_with_status().await?;
     app.session = Snapshot::read(session, host).await?;
+    if session.history_binding().is_some()
+        && let Some(dir) = host.input_history_dir()
+        && let Some(settings) = &app.session.settings
+    {
+        app.load_input_history(dir, settings.cwd.clone()).await;
+    }
     app.update_complete();
     app.auto_compact_locked = host.auto_compact_locked();
     app.subagents_locked = host.tool_locked(crate::ToolSetting::Subagents);
@@ -108,6 +114,7 @@ pub(super) async fn drive<W: Write>(
             // Return custody to the session owner; the CLI stops and joins.
             return Ok(None);
         }
+        app.poll_input_history();
         let before = app.ui_prefs();
         let confirming = app.pump_input(events, out)?;
         if picking && app.menu.is_none() && !matches!(app.actions.front(), Some(Action::Switch(_)))

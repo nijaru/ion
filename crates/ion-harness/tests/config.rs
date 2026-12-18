@@ -422,6 +422,7 @@ fn ui_settings_default_each_field_and_round_trip_through_config_json() {
         assert_eq!(
             cfg.ui,
             UiSettings {
+                input_history: true,
                 group_tools,
                 inline_diffs,
                 show_tokens,
@@ -436,6 +437,7 @@ fn ui_settings_default_each_field_and_round_trip_through_config_json() {
     for group_tools in [true, false] {
         for inline_diffs in [true, false] {
             let ui = UiSettings {
+                input_history: true,
                 group_tools,
                 inline_diffs,
                 show_tokens: !group_tools,

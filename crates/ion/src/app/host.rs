@@ -303,6 +303,11 @@ pub type SessionRows = Box<dyn ExactSizeIterator<Item = PickerRow<SessionTarget>
 
 #[allow(async_fn_in_trait)]
 pub trait TuiHost {
+    /// Opt into workspace-scoped editor recall for saved sessions.
+    fn input_history_dir(&self) -> Option<PathBuf> {
+        None
+    }
+
     /// Return cwd-relative paths without a leading "./", with trailing "/" for directories. A nonempty query
     /// scopes discovery to its directory and filters by the leaf. Offload blocking I/O:
     /// the terminal polls this future alongside input and drops it on session switch.

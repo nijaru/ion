@@ -149,8 +149,11 @@ pub async fn run_terminal_with_host(
             &mut signal,
             &mut events,
         )
-        .await?;
-        let Some(next) = result else { return Ok(()) };
+        .await;
+        if let Some(store) = app.recall.take() {
+            store.finish().await;
+        }
+        let Some(next) = result? else { return Ok(()) };
         switch_session(session, next, &mut app.status).await?;
         let mut next = TuiApp::new(app.terminal_size.0, app.terminal_size.1);
         next.set_mode(app.mode);

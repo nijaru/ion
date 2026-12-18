@@ -22,6 +22,7 @@ mod history;
 mod host;
 mod inline;
 mod model_list;
+mod recall;
 mod session;
 mod shell;
 mod skill;
@@ -129,6 +130,7 @@ struct Cursor {
 pub struct TuiApp {
     transcript: Transcript,
     composer: Composer,
+    recall: Option<recall::Store>,
     draft_window: crate::list::Window,
     viewport: Viewport,
     drag: Option<history::selection::Drag>,
@@ -206,6 +208,7 @@ impl TuiApp {
         let mut app = Self {
             transcript: Transcript::new(),
             composer: Composer::default(),
+            recall: None,
             draft_window: crate::list::Window::default(),
             viewport: Viewport::default(),
             drag: None,
@@ -595,6 +598,12 @@ impl TuiApp {
                 self.stop = turns::Stop::Observed;
             }
             _ => {}
+        }
+        // A persistent editor snapshot is independent of transcript replay.
+        // In particular, resume must not undo a workspace history clear.
+        if self.recall.is_some() {
+            self.scheduler.immediate();
+            return;
         }
         match &rec.entry {
             Entry::TurnStarted {

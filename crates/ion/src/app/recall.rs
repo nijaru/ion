@@ -1,0 +1,275 @@
+//! Editor recall is local to the workspace, not part of the conversation.
+use std::{path::PathBuf, time::Duration};
+
+use ion_tui::{composer::HistoryEntry, input::PASTE_LIMIT};
+use rusqlite::{Connection, OpenFlags, params};
+use tokio::sync::mpsc;
+
+use super::{Composer, TuiApp};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+enum Change {
+    Add(HistoryEntry),
+    Clear,
+}
+
+#[derive(Clone)]
+struct Workspace {
+    dir: PathBuf,
+    cwd: PathBuf,
+}
+
+impl Workspace {
+    fn open(&self) -> Result<Connection> {
+        ion_session::sqlite::create_private_dir_all(&self.dir)?;
+        // macOS temp directories can have a symlinked /var ancestor.
+        let path = self.dir.canonicalize()?.join("history.db");
+        if !path.try_exists()? {
+            let file = tempfile::NamedTempFile::new_in(&self.dir)?;
+            if let Err(err) = file.persist_noclobber(&path)
+                && err.error.kind() != std::io::ErrorKind::AlreadyExists
+            {
+                return Err(err.error.into());
+            }
+        }
+        let db = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        db.busy_timeout(Duration::from_millis(250))?;
+        db.execute_batch("CREATE TABLE IF NOT EXISTS inputs (
+            id INTEGER PRIMARY KEY, workspace BLOB NOT NULL, literal INTEGER NOT NULL, text TEXT NOT NULL
+        ); CREATE INDEX IF NOT EXISTS recent ON inputs(workspace,id);")?;
+        Ok(db)
+    }
+
+    fn load(&self) -> Result<Vec<(String, bool)>> {
+        if !self.dir.join("history.db").try_exists()? {
+            return Ok(vec![]);
+        }
+        let db = self.open()?;
+        let mut query = db.prepare(
+            "SELECT text, literal FROM inputs WHERE workspace=?1 ORDER BY id DESC LIMIT ?2",
+        )?;
+        let mut entries = Vec::new();
+        let mut remaining = PASTE_LIMIT;
+        let mut rows = query.query(params![
+            self.cwd.as_os_str().as_encoded_bytes(),
+            Composer::HISTORY_LIMIT as i64
+        ])?;
+        while let Some(row) = rows.next()? {
+            let text = row.get_ref(0)?.as_str()?;
+            let Some(bytes) = remaining.checked_sub(text.len()) else {
+                break;
+            };
+            remaining = bytes;
+            entries.push((text.to_owned(), row.get(1)?));
+        }
+        Ok(entries)
+    }
+
+    fn apply(&self, change: Change) -> Result<()> {
+        let mut db = self.open()?;
+        let key = self.cwd.as_os_str().as_encoded_bytes();
+        let tx = db.transaction()?;
+        match change {
+            Change::Clear => {
+                tx.execute("DELETE FROM inputs WHERE workspace=?1", [key])?;
+            }
+            Change::Add(entry) => {
+                let text = entry.text();
+                let literal = entry.literal();
+                tx.execute(
+                    "DELETE FROM inputs WHERE workspace=?1 AND literal=?2 AND text=?3",
+                    params![key, literal, text],
+                )?;
+                tx.execute(
+                    "INSERT INTO inputs(workspace,literal,text) VALUES (?1,?2,?3)",
+                    params![key, literal, text],
+                )?;
+                // Keep the newest contiguous suffix, including after concurrent submissions.
+                tx.execute(
+                    "DELETE FROM inputs WHERE id IN (
+                SELECT id FROM (SELECT id, row_number() OVER recent AS n,
+                    sum(length(CAST(text AS BLOB))) OVER recent AS bytes
+                    FROM inputs WHERE workspace=?1 WINDOW recent AS (ORDER BY id DESC))
+                WHERE n>?2 OR bytes>?3)",
+                    params![key, Composer::HISTORY_LIMIT as i64, PASTE_LIMIT as i64],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+pub(super) struct Store {
+    send: mpsc::Sender<Change>,
+    notices: mpsc::UnboundedReceiver<&'static str>,
+    worker: tokio::task::JoinHandle<()>,
+}
+
+impl Store {
+    fn start(workspace: Workspace) -> Self {
+        let (send, mut changes) = mpsc::channel(16);
+        let (report, notices) = mpsc::unbounded_channel();
+        let worker = tokio::spawn(async move {
+            while let Some(change) = changes.recv().await {
+                let clear = matches!(change, Change::Clear);
+                let workspace = workspace.clone();
+                let result = tokio::task::spawn_blocking(move || workspace.apply(change)).await;
+                let notice = match (clear, result) {
+                    (false, Ok(Ok(()))) => continue,
+                    (true, Ok(Ok(()))) => "Input history cleared",
+                    (true, _) => "Could not clear saved input history",
+                    (false, _) => "Could not save input history",
+                };
+                let _ = report.send(notice);
+            }
+        });
+        Self {
+            send,
+            notices,
+            worker,
+        }
+    }
+
+    pub(super) async fn finish(self) {
+        drop(self.send);
+        let _ = self.worker.await;
+    }
+}
+
+impl TuiApp {
+    pub(super) async fn load_input_history(&mut self, dir: PathBuf, cwd: PathBuf) {
+        let workspace = Workspace { dir, cwd };
+        let read = workspace.clone();
+        self.composer.clear_history();
+        match tokio::task::spawn_blocking(move || read.load()).await {
+            Ok(Ok(entries)) => {
+                for (text, literal) in entries.into_iter().rev() {
+                    self.remember_input(text, literal);
+                }
+            }
+            _ => self.status = Some("Could not load input history".into()),
+        }
+        self.recall = Some(Store::start(workspace));
+    }
+
+    pub(super) fn poll_input_history(&mut self) {
+        if let Some(store) = &mut self.recall {
+            while let Ok(msg) = store.notices.try_recv() {
+                self.status = Some(msg.into());
+                self.scheduler.immediate();
+            }
+        }
+    }
+
+    pub(super) fn remember_input(&mut self, text: String, prompt: bool) {
+        let stored = if prompt {
+            self.composer.remember_prompt(text)
+        } else {
+            self.composer.remember(text)
+        };
+        if stored.is_ok()
+            && let Some(store) = &self.recall
+            && let Some(entry) = self.composer.history().next()
+            && store.send.try_send(Change::Add(entry.clone())).is_err()
+        {
+            self.status = Some("Could not queue input history".into());
+        }
+    }
+
+    pub(super) fn clear_input_history(&mut self) {
+        self.composer.clear_history();
+        self.status = Some(
+            match &self.recall {
+                None => "Input history cleared in memory",
+                Some(store) if store.send.try_send(Change::Clear).is_ok() => {
+                    "Clearing input history…"
+                }
+                Some(_) => "Could not clear saved input history",
+            }
+            .into(),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn add(text: String, literal: bool) -> Change {
+        let mut editor = Composer::default();
+        if literal {
+            editor.remember_prompt(text).unwrap();
+        } else {
+            editor.remember(text).unwrap();
+        }
+        Change::Add(editor.history().next().unwrap().clone())
+    }
+
+    #[test]
+    fn history_is_scoped_and_preserves_command_identity() {
+        let home = tempfile::tempdir().unwrap();
+        let a = Workspace {
+            dir: home.path().join("inputs"),
+            cwd: "/a".into(),
+        };
+        let b = Workspace {
+            cwd: "/b".into(),
+            ..a.clone()
+        };
+        assert!(a.load().unwrap().is_empty());
+        assert!(!a.dir.exists());
+        a.apply(add("/settings".into(), true)).unwrap();
+        b.apply(add("other".into(), false)).unwrap();
+        a.apply(add("/settings".into(), false)).unwrap();
+        a.apply(add("/settings".into(), true)).unwrap();
+        assert_eq!(
+            a.load().unwrap(),
+            vec![("/settings".into(), true), ("/settings".into(), false)]
+        );
+        a.apply(Change::Clear).unwrap();
+        assert!(a.load().unwrap().is_empty());
+        assert_eq!(b.load().unwrap(), vec![("other".into(), false)]);
+    }
+
+    #[test]
+    fn independent_writers_keep_a_bounded_suffix() {
+        let home = tempfile::tempdir().unwrap();
+        let a = Workspace {
+            dir: home.path().join("inputs"),
+            cwd: "/a".into(),
+        };
+        std::thread::scope(|scope| {
+            for id in 0..2 {
+                let a = &a;
+                scope.spawn(move || {
+                    for i in 0..10 {
+                        a.apply(add(format!("{id} {i}"), false)).unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(a.load().unwrap().len(), 20);
+        let large = "界".repeat(PASTE_LIMIT / 3);
+        a.apply(add(large.clone(), false)).unwrap();
+        assert_eq!(a.load().unwrap(), vec![(large, false)]);
+        for i in 0..=Composer::HISTORY_LIMIT {
+            a.apply(add(format!("input {i}"), false)).unwrap();
+        }
+        let entries = a.load().unwrap();
+        assert_eq!(entries.len(), Composer::HISTORY_LIMIT);
+        assert_eq!(entries.last().unwrap().0, "input 1");
+        assert_eq!(
+            a.open()
+                .unwrap()
+                .query_row("SELECT count(*) FROM inputs", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            Composer::HISTORY_LIMIT as i64
+        );
+    }
+}

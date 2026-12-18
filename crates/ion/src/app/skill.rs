@@ -60,9 +60,9 @@ impl TuiApp {
         self.skill_submit.clear();
         match res {
             Ok(text) if self.can_submit_prompt(req.follow_up) => {
-                self.composer.take();
+                let invocation = self.composer.take();
                 self.status = None;
-                self.queue_prompt(text, req.follow_up);
+                self.queue_input(text, req.follow_up, Some(invocation));
                 self.update_complete();
             }
             Ok(_) => {}

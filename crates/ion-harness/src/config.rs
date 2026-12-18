@@ -157,6 +157,7 @@ pub struct WorktreeSettings {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct UiSettings {
+    pub input_history: bool,
     pub group_tools: bool,
     pub inline_diffs: bool,
     pub show_tokens: bool,
@@ -168,6 +169,7 @@ pub struct UiSettings {
 impl Default for UiSettings {
     fn default() -> Self {
         Self {
+            input_history: true,
             group_tools: true,
             inline_diffs: true,
             show_tokens: false,

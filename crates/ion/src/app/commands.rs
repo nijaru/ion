@@ -47,6 +47,7 @@ enum Kind {
     Reload,
     Copy,
     Help,
+    ClearHistory,
     Exit,
 }
 
@@ -142,6 +143,12 @@ impl Command {
         ),
         Self::new(Kind::Help, "/help", "Show commands and shortcuts", false),
         Self::new(Kind::Help, "/hotkeys", "Show keyboard shortcuts", false),
+        Self::new(
+            Kind::ClearHistory,
+            "/clear-history",
+            "Clear workspace input history",
+            false,
+        ),
         Self::new(Kind::Exit, "/quit", "Exit Ion", false),
     ];
 
@@ -265,8 +272,15 @@ impl TuiApp {
         } else {
             format!("{} {args}", cmd.name)
         };
-        let _ = self.composer.remember(command);
         self.status = None;
+        match cmd.kind {
+            Kind::Login | Kind::Logout | Kind::Providers => {
+                // Provider selectors stay local. Credential entry is never a draft.
+                let _ = self.composer.remember(command);
+            }
+            Kind::Exit | Kind::ClearHistory => {}
+            _ => self.remember_input(command, false),
+        }
         let action = match cmd.kind {
             Kind::Commands => {
                 self.review_commands();
@@ -282,6 +296,10 @@ impl TuiApp {
             }
             Kind::Skills => {
                 self.composer.insert(SKILL);
+                return;
+            }
+            Kind::ClearHistory => {
+                self.clear_input_history();
                 return;
             }
             Kind::Exit => {

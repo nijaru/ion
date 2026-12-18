@@ -155,6 +155,46 @@ fn assert_literal(req: &Value) {
 }
 
 #[tokio::test]
+async fn fresh_recall_keeps_the_invocation_not_the_expansion_or_conversation() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    save(&cli, vec![route("first", sock.local_addr().unwrap())]);
+    skill(&cli, "private-report", true, BODY);
+    let mut tty = Pty::open(&mut cli.cmd(["--inline"]));
+    tty.ready().await;
+    tty.send(&format!("{SKILL} report-task\r")).await;
+    let (mut conn, req) = timeout(WAIT, request(&sock)).await.unwrap();
+    assert!(
+        req["messages"].as_array().unwrap().last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .contains(BODY)
+    );
+    say(&mut conn, "old reply").await;
+    tty.until_idle("old reply").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+
+    let mut tty = Pty::open(&mut cli.cmd(["--inline"]));
+    tty.ready().await;
+    tty.send("\x1b[A").await;
+    tty.until_visible(&format!("{SKILL} report-task")).await;
+    tty.send("\x03new question\r").await;
+    let (mut conn, req) = timeout(WAIT, request(&sock)).await.unwrap();
+    let messages = req["messages"].as_array().unwrap();
+    assert_eq!(messages.last().unwrap()["content"], "new question");
+    assert!(!messages.iter().any(|m| {
+        m["content"]
+            .as_str()
+            .is_some_and(|s| s.contains("report-task") || s.contains("old reply"))
+    }));
+    say(&mut conn, "fresh reply").await;
+    tty.until_idle("fresh reply").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn escaped_skills_stay_literal_in_history_and_after_reopen() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();

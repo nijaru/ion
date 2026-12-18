@@ -136,6 +136,18 @@ and joins them. Reopening restores recorded results, not live processes.
 
 Use `↑` at the start of the draft or `Ctrl+R` to recall an earlier prompt. Ion keeps the draft and its cursor position while you edit the recalled prompt. Sending it brings the draft back. To return without sending, press `Ctrl+-` until you’ve undone the recall.
 
+In saved terminal sessions, recall includes recent inputs from the same working
+directory, even after a restart. Ion keeps up to 200 distinct entries and 1 MiB
+per directory in `$ION_HOME/input-history/history.db`. This includes submitted
+prompts, skill invocations, shell commands (including `!!`) and ordinary slash
+commands. New conversations don't send this history to the model.
+
+Use `/clear-history` to clear recall for this directory without deleting
+conversations. Other open terminals keep their in-memory copies. To skip reading
+and writing the recall database, use `--no-session` or set `ui.input_history`
+to `false` in `$ION_HOME/config.json` before starting Ion. Disabling recall
+doesn't erase saved entries.
+
 Ion highlights fenced Markdown code blocks as replies stream and in History.
 With tools expanded, in History or in fullscreen, `Ctrl+Up` and `Ctrl+Down` jump between messages without
 recalling or changing your draft. `Ctrl+Home` goes to the top; `Ctrl+End` follows new output.

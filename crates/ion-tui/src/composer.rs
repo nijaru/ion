@@ -136,7 +136,6 @@ impl Composer {
     }
 
     fn remember_as(&mut self, text: String, literal: bool) -> Result<(), String> {
-        const ENTRIES: usize = 200;
         if text.len() > PASTE_LIMIT || text.trim().is_empty() {
             return Err(text);
         }
@@ -148,7 +147,9 @@ impl Composer {
             self.history.remove(old);
             self.history_bytes -= entry.text.len();
         }
-        while self.history.len() == ENTRIES || self.history_bytes + entry.text.len() > PASTE_LIMIT {
+        while self.history.len() == Self::HISTORY_LIMIT
+            || self.history_bytes + entry.text.len() > PASTE_LIMIT
+        {
             if let Some(old) = self.history.pop_front() {
                 self.history_bytes -= old.text.len();
             }
@@ -482,6 +483,16 @@ impl Composer {
             self.caret = 0;
         } else if let Some(i) = index.unwrap_or(self.history.len()).checked_sub(1) {
             self.recall(i, false);
+        }
+    }
+
+    pub const HISTORY_LIMIT: usize = 200;
+
+    pub fn clear_history(&mut self) {
+        self.history.clear();
+        self.history_bytes = 0;
+        if let Some(browse) = &mut self.browsing {
+            browse.index = None;
         }
     }
 

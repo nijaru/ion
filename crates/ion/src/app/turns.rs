@@ -39,8 +39,25 @@ impl Action {
 #[derive(Default)]
 pub(super) struct Pending {
     start: Admission,
-    steers: VecDeque<String>,
-    follow_ups: VecDeque<String>,
+    steers: VecDeque<Prompt>,
+    follow_ups: VecDeque<Prompt>,
+    // Only one admission can be outstanding in the terminal driver.
+    pub(super) invocation: Option<String>,
+}
+
+struct Prompt {
+    text: String,
+    invocation: Option<String>,
+}
+
+impl Prompt {
+    fn submit(self, intent: Intent, pending: &mut Pending) -> Action {
+        pending.invocation = self.invocation;
+        Action::Submit {
+            intent,
+            text: self.text,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -52,7 +69,7 @@ enum Admission {
 }
 
 enum Start {
-    Prompt(String),
+    Prompt(Prompt),
     Shell(String),
     Resume,
 }
@@ -73,8 +90,12 @@ impl Pending {
     pub(super) fn previews(&self) -> impl Iterator<Item = (&'static str, &str)> {
         self.steers
             .iter()
-            .map(|s| ("Steer", s.as_str()))
-            .chain(self.follow_ups.iter().map(|s| ("Follow-up", s.as_str())))
+            .map(|s| ("Steer", s.text.as_str()))
+            .chain(
+                self.follow_ups
+                    .iter()
+                    .map(|s| ("Follow-up", s.text.as_str())),
+            )
     }
 
     fn defer_steers(&mut self) {
@@ -110,10 +131,7 @@ impl TuiApp {
         }
         let action = if let Some(start) = self.pending.take_start() {
             match start {
-                Start::Prompt(text) => Action::Submit {
-                    intent: Intent::Start,
-                    text,
-                },
+                Start::Prompt(prompt) => prompt.submit(Intent::Start, &mut self.pending),
                 Start::Shell(text) => Action::Shell(text),
                 Start::Resume => Action::Resume,
             }
@@ -123,10 +141,7 @@ impl TuiApp {
             && !self.passive
             && let Some(text) = self.pending.steers.pop_front()
         {
-            Action::Submit {
-                intent: Intent::Steer(turn),
-                text,
-            }
+            text.submit(Intent::Steer(turn), &mut self.pending)
         } else if let ManualCompact::Queued(instructions) = &mut self.manual_compact {
             let action = Action::Compact(instructions.take());
             self.manual_compact = ManualCompact::InFlight;
@@ -134,10 +149,10 @@ impl TuiApp {
         } else if let Some(action) = self.actions.pop_front() {
             action
         } else if allow_start && self.ready_follow_up() {
-            Action::Submit {
-                intent: Intent::FollowUp,
-                text: self.pending.follow_ups.pop_front()?,
-            }
+            self.pending
+                .follow_ups
+                .pop_front()?
+                .submit(Intent::FollowUp, &mut self.pending)
         } else {
             return None;
         };
@@ -189,6 +204,16 @@ impl TuiApp {
     }
 
     pub(super) fn queue_prompt(&mut self, text: String, follow_up: bool) {
+        self.queue_input(text, follow_up, None);
+    }
+
+    pub(super) fn queue_input(
+        &mut self,
+        text: String,
+        follow_up: bool,
+        invocation: Option<String>,
+    ) {
+        let text = Prompt { text, invocation };
         if !self.busy() {
             self.pending.start = Admission::Queued(Start::Prompt(text));
         } else if !follow_up
@@ -257,7 +282,10 @@ impl TuiApp {
             self.pending.start = Admission::Idle;
             self.pending.defer_steers();
         }
-        self.pending.follow_ups.push_front(text);
+        self.pending.follow_ups.push_front(Prompt {
+            text,
+            invocation: self.pending.invocation.take(),
+        });
     }
 
     pub(super) fn restore(&mut self, text: String, reason: &str) {
@@ -326,6 +354,7 @@ impl TuiApp {
                 .steers
                 .drain(..)
                 .chain(self.pending.follow_ups.drain(..))
+                .map(|p| p.text)
                 .collect::<Vec<_>>()
                 .join("\n\n");
             self.composer.prepend_prompt(text);

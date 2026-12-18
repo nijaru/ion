@@ -113,6 +113,19 @@ pub(super) fn completed(
     res: Result<Option<Run>, RuntimeError>,
 ) -> Result<Option<Run>, TuiError> {
     app.scheduler.immediate();
+    if res.is_ok() && app.recall.is_some() {
+        match &action {
+            Action::Submit { text, .. } => {
+                if let Some(invocation) = app.pending.invocation.take() {
+                    app.remember_input(invocation, false);
+                } else {
+                    app.remember_input(text.clone(), true);
+                }
+            }
+            Action::Shell(text) => app.remember_input(text.clone(), false),
+            _ => {}
+        }
+    }
     // Only a transient scheduling conflict may retain dependent input.
     let (action, res) = match (action, res) {
         (
