@@ -2,7 +2,7 @@ use ion_ai::{ContentPart, Message, ModelId, ModelRef, ProviderId, Role};
 
 use super::*;
 use crate::journal::AdmissionKind;
-use crate::{Authority, Event, MachineError, TurnId, TurnMachine, WallMs};
+use crate::{Authority, Entry, Event, MachineError, TurnId, TurnMachine, WallMs};
 
 #[test]
 fn reopen_after_lost_sqlite_acknowledgment() {
@@ -398,70 +398,107 @@ fn sqlite_reopen_validates_key_and_hash_including_unkeyed_rows() {
 }
 
 #[test]
-fn context_codec_is_published_atomically_without_changing_legacy_layouts() {
-    use ion_ai::{ContextChange, ModelContext, ReplaySource};
-    for layout in [LEGACY_FORMAT, LINEAGE_FORMAT, WORKSPACE_FORMAT] {
-        let mut j = SqliteJournal::in_memory(SessionId("legacy".into())).unwrap();
-        j.db.execute_batch("DROP INDEX entries_context").unwrap();
-        j.db.execute("UPDATE meta SET format_version = ?1", [layout])
+fn unsupported_formats_are_rejected_before_enabling_wal() {
+    let dir = tempfile::tempdir().unwrap();
+    for version in [2, 3, 4, 258, 259, FORMAT + 1, 516] {
+        let path = dir.path().join(format!("{version}.db"));
+        let id = SessionId("unsupported".into());
+        let j = SqliteJournal::open_new(&path, id.clone()).unwrap();
+        j.db.pragma_update(None, "journal_mode", "DELETE").unwrap();
+        j.db.execute("UPDATE meta SET format_version = ?1", [version])
             .unwrap();
-        let format = |j: &SqliteJournal| {
-            j.db.query_row("SELECT format_version FROM meta", [], |r| {
-                r.get::<_, i64>(0)
-            })
-            .unwrap()
+        drop(j);
+        let before = fs::read(&path).unwrap();
+        let reject = |err: JournalError| {
+            assert!(
+                err.to_string()
+                    .contains(&format!("unsupported journal format {version}")),
+                "{err}"
+            );
+            assert_eq!(fs::read(&path).unwrap(), before);
+            assert!(!path.with_extension("db-wal").exists());
+            assert!(!path.with_extension("db-shm").exists());
         };
-        j.commit(keyed_plan(&j)).unwrap();
-        let head = j.head().unwrap();
-        let active = head.active.unwrap();
-        let ctx = ModelContext {
-            source: ReplaySource {
-                model: active.authority().unwrap().model().clone(),
-                api: None,
-                scope: None,
-            },
-            system: vec!["private".into()],
-            tools: vec![],
-            effort: None,
-            disabled: vec![],
-            nested: vec![],
-            inline_tools: false,
-            inline_settings: false,
-            validated_tools: false,
-            max_output: 512,
-        };
-        let plan = CommitPlan {
-            expected_rev: head.rev,
-            entries: vec![Entry::ModelContext {
-                turn: active.turn,
-                attempt: active.in_flight_attempt.unwrap(),
-                change: Some(Box::new(ContextChange::Checkpoint(ctx.clone()))),
-            }],
-        };
-        j.db.execute_batch(
-            "CREATE TEMP TRIGGER ignored BEFORE INSERT ON entries BEGIN SELECT raise(IGNORE); END;",
-        )
-        .unwrap();
-        assert!(j.commit(plan.clone()).is_err());
-        assert_eq!(format(&j), layout);
-        j.db.execute_batch("DROP TRIGGER ignored").unwrap();
-        j.lose_ack = true;
-        assert!(matches!(
-            j.commit(plan),
-            Err(JournalError::CommitUncertain(_))
-        ));
-        assert_eq!(format(&j), layout | CONTEXT_ENTRIES);
-        assert_eq!(
-            read::verified_head(&j.db, |_| {})
-                .unwrap()
-                .model_context
-                .as_deref(),
-            Some(&ctx)
-        );
-        j.db.execute("UPDATE meta SET format_version = ?1", [layout | (1 << 9)])
-            .unwrap();
-        assert!(read::session(&j.db).is_err());
+        reject(SqliteHistory::open(&path).err().unwrap());
+        reject(SqliteHistory::try_session_id(&path).unwrap_err());
+        reject(SqliteJournal::open_existing(&path).err().unwrap());
+        reject(SqliteJournal::open_or_create(&path, id).err().unwrap());
     }
+}
+
+#[test]
+fn unsupported_format_in_wal_is_not_checkpointed_on_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("source.db");
+    let path = dir.path().join("copy.db");
+    let wal = path.with_extension("db-wal");
+    let j = SqliteJournal::open_new(&src, SessionId("unsupported".into())).unwrap();
+    j.db.execute("UPDATE meta SET format_version = ?1", [FORMAT + 1])
+        .unwrap();
+    // Simulate a crash with the version change committed only in the WAL.
+    fs::copy(&src, &path).unwrap();
+    fs::copy(src.with_extension("db-wal"), &wal).unwrap();
+    let before = fs::read(&path).unwrap();
+    let log = fs::read(&wal).unwrap();
+    let err = SqliteJournal::open_existing(&path).err().unwrap();
+    assert!(
+        err.to_string().contains("unsupported journal format"),
+        "{err}"
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(fs::read(&wal).unwrap(), log);
+}
+
+#[test]
+fn current_format_round_trips_context_after_lost_ack() {
+    use ion_ai::{ContextChange, ModelContext, ReplaySource};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("context.db");
+    let mut j = SqliteJournal::open_new(&path, SessionId("context".into())).unwrap();
+    j.commit(keyed_plan(&j)).unwrap();
+    let head = j.head().unwrap();
+    let active = head.active.unwrap();
+    let ctx = ModelContext {
+        source: ReplaySource {
+            model: active.authority().unwrap().model().clone(),
+            api: None,
+            scope: None,
+        },
+        system: vec!["private".into()],
+        tools: vec![],
+        effort: None,
+        disabled: vec![],
+        nested: vec![],
+        inline_tools: false,
+        inline_settings: false,
+        validated_tools: false,
+        max_output: 512,
+    };
+    let plan = CommitPlan {
+        expected_rev: head.rev,
+        entries: vec![Entry::ModelContext {
+            turn: active.turn,
+            attempt: active.in_flight_attempt.unwrap(),
+            change: Some(Box::new(ContextChange::Checkpoint(ctx.clone()))),
+        }],
+    };
+    j.db.execute_batch(
+        "CREATE TEMP TRIGGER ignored BEFORE INSERT ON entries BEGIN SELECT raise(IGNORE); END;",
+    )
+    .unwrap();
+    assert!(j.commit(plan.clone()).is_err());
+    assert_eq!(read::verified_head(&j.db, |_| {}).unwrap().rev, head.rev);
+    j.db.execute_batch("DROP TRIGGER ignored").unwrap();
+    j.lose_ack = true;
+    assert!(matches!(
+        j.commit(plan),
+        Err(JournalError::CommitUncertain(_))
+    ));
+    drop(j);
+    let history = SqliteHistory::open(&path).unwrap();
+    assert_eq!(history.head().unwrap().model_context.as_deref(), Some(&ctx));
+    let j = SqliteJournal::open_existing(&path).unwrap();
+    assert_eq!(j.head().unwrap().model_context.as_deref(), Some(&ctx));
 }
 
 #[test]
@@ -751,7 +788,7 @@ fn fork_copies_the_settled_prefix_and_rejects_a_mid_turn_cut() {
     assert!(SqliteHistory::open(&dst).is_err());
     assert!(read::fork_state(&dst_conn, &fork_id, &cut).is_err());
     dst_conn
-        .execute("UPDATE meta SET format_version = 4 WHERE id = 1", [])
+        .execute("UPDATE meta SET format_version = ?1 WHERE id = 1", [FORMAT])
         .unwrap();
     dst_conn
         .execute("UPDATE fork_origin SET digest = zeroblob(32)", [])

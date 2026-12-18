@@ -1,6 +1,6 @@
 use super::{Meta, SqliteHistory, last_binding, last_model, meta, rev, root_workspace};
 use crate::journal::storage;
-use crate::sqlite::{LEGACY_FORMAT, int, sqlite, uint};
+use crate::sqlite::{int, sqlite, uint};
 use crate::{JournalError, Seq, SessionId};
 use rusqlite::{Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
@@ -18,7 +18,6 @@ pub struct ForkCut {
 pub struct Lineage {
     pub root: SessionId,
     pub parent: Option<ForkCut>,
-    pub legacy: bool,
 }
 
 impl SqliteHistory {
@@ -42,7 +41,7 @@ impl SqliteHistory {
             "SELECT turn FROM entries WHERE seq <= ?1 AND turn IS NOT NULL ORDER BY seq DESC LIMIT 1",
             [int(through.0)?], |r| r.get(0)
         ).optional().map_err(sqlite)?.unwrap_or(0);
-        let (cwd, _) = last_binding(&tx, turn, meta(&tx)?.format, through)?;
+        let (cwd, _) = last_binding(&tx, turn, through)?;
         Ok((cwd, last_model(&tx, through)?))
     }
 
@@ -69,16 +68,12 @@ pub(in crate::sqlite) fn fork_cut(db: &Connection, through: Seq) -> Result<ForkC
         root: lineage.root,
         through,
         digest: prefix_digest(db, through)?,
-        root_workspace: root_workspace(db, meta.format)?,
+        root_workspace: root_workspace(db)?,
     })
 }
 
 pub(super) fn lineage(db: &Connection, meta: &Meta) -> Result<Lineage, JournalError> {
-    let legacy = meta.format == LEGACY_FORMAT;
-    let parent = if legacy {
-        None
-    } else {
-        db.query_row(
+    let parent = db.query_row(
             "SELECT parent_session_id, root_session_id, parent_revision, digest FROM fork_origin WHERE id = 1",
             [],
             |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, i64>(2)?, row.get(3)?)),
@@ -91,19 +86,14 @@ pub(super) fn lineage(db: &Connection, meta: &Meta) -> Result<Lineage, JournalEr
                 root: SessionId(root),
                 through: Seq(uint(through)?),
                 digest,
-                root_workspace: root_workspace(db, meta.format)?,
+                root_workspace: root_workspace(db)?,
             })
         })
-        .transpose()?
-    };
+        .transpose()?;
     let root = parent
         .as_ref()
         .map_or_else(|| meta.session.clone(), |p| p.root.clone());
-    Ok(Lineage {
-        root,
-        parent,
-        legacy,
-    })
+    Ok(Lineage { root, parent })
 }
 
 pub(super) fn prefix_digest(db: &Connection, through: Seq) -> Result<[u8; 32], JournalError> {

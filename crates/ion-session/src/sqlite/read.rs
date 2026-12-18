@@ -10,10 +10,7 @@ pub(super) use verify::{ForkState, fork_state, verified_cut, verified_head, veri
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Params, Rows, Transaction, params};
 
-use super::{
-    CONTEXT_ENTRIES, LEGACY_FORMAT, LINEAGE_FORMAT, WORKSPACE_FORMAT, artifact, int,
-    permissions::verify_regular, sqlite, uint,
-};
+use super::{FORMAT, artifact, int, permissions::verify_regular, sqlite, uint};
 use crate::journal::{apply_entry, storage, validate_cut};
 use crate::{
     ActiveTurnSummary, ArtifactId, Entry, JournalError, JournalHead, KeyReceipt, Record,
@@ -155,7 +152,7 @@ impl SqliteHistory {
             session: meta.session,
             rev,
             has_turns: uint(meta.last_turn)? != 0,
-            workspace: last_binding(&tx, meta.last_turn, meta.format, rev)?.0,
+            workspace: last_binding(&tx, meta.last_turn, rev)?.0,
             last_activity_ms: meta.last_activity_ms,
         })
     }
@@ -244,12 +241,8 @@ pub(super) fn reopen_state(
         Some(a) if !a.is_operator() => a.authority().map(|a| a.model().clone()),
         _ => last_model(db, head.rev)?,
     };
-    let (workspace, last_authority) = last_binding(
-        db,
-        super::int(head.next_turn.0 - 1)?,
-        meta(db)?.format,
-        head.rev,
-    )?;
+    let (workspace, last_authority) =
+        last_binding(db, super::int(head.next_turn.0 - 1)?, head.rev)?;
     Ok(ReopenState {
         head,
         workspace,
@@ -261,7 +254,6 @@ pub(super) fn reopen_state(
 fn last_binding(
     db: &Connection,
     turn: i64,
-    format: i64,
     through: Seq,
 ) -> Result<(Option<String>, Option<crate::Authority>), JournalError> {
     match latest(
@@ -273,29 +265,16 @@ fn last_binding(
         Some(Entry::AuthorityUpdated { authority, .. } | Entry::TurnResumed { authority, .. }) => {
             Ok((authority.cwd().map(str::to_owned), Some(authority)))
         }
-        None => Ok((root_workspace(db, format)?, None)),
+        None => Ok((root_workspace(db)?, None)),
         Some(_) => Err(storage("authority record has the wrong kind")),
     }
 }
 
-// Legacy journals lack a creation-time binding. Their earliest recorded
-// authority is the best available workspace evidence for an empty prefix.
-fn root_workspace(db: &Connection, format: i64) -> Result<Option<String>, JournalError> {
-    if format == WORKSPACE_FORMAT {
-        return db
-            .query_row("SELECT root_workspace FROM meta WHERE id = 1", [], |row| {
-                row.get(0)
-            })
-            .map_err(sqlite);
-    }
-    let query = "SELECT body FROM entries WHERE kind IN ('authority_updated', 'turn_resumed') ORDER BY seq LIMIT 1";
-    match latest(db, query, [])? {
-        Some(Entry::AuthorityUpdated { authority, .. } | Entry::TurnResumed { authority, .. }) => {
-            Ok(authority.cwd().map(str::to_owned))
-        }
-        None => Ok(None),
-        Some(_) => Err(storage("authority record has the wrong kind")),
-    }
+fn root_workspace(db: &Connection) -> Result<Option<String>, JournalError> {
+    db.query_row("SELECT root_workspace FROM meta WHERE id = 1", [], |row| {
+        row.get(0)
+    })
+    .map_err(sqlite)
 }
 
 // Standalone shell turns do not select a model.
@@ -328,7 +307,6 @@ fn latest(db: &Connection, query: &str, args: impl Params) -> Result<Option<Entr
 
 struct Meta {
     session: SessionId,
-    format: i64,
     last_turn: i64,
     last_activity_ms: Option<WallMs>,
 }
@@ -348,13 +326,11 @@ fn meta(db: &Connection) -> Result<Meta, JournalError> {
             },
         )
         .map_err(sqlite)?;
-    let layout = format & !CONTEXT_ENTRIES;
-    if !matches!(layout, WORKSPACE_FORMAT | LINEAGE_FORMAT | LEGACY_FORMAT) {
+    if format != FORMAT {
         return Err(storage(format!("unsupported journal format {format}")));
     }
     Ok(Meta {
         session: SessionId(id),
-        format: layout,
         last_turn,
         last_activity_ms: ms.map(uint).transpose()?.map(WallMs),
     })
@@ -414,7 +390,6 @@ pub(super) fn head(tx: &Transaction<'_>) -> Result<JournalHead, JournalError> {
         session,
         last_turn,
         last_activity_ms,
-        ..
     } = meta(tx)?;
     let rev = rev(tx)?;
     let mut head = JournalHead::empty(session);

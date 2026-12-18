@@ -60,9 +60,6 @@ pub(in crate::sqlite) fn fork_state(
         }
         return Ok(ForkState::Pending);
     }
-    if format & !CONTEXT_ENTRIES != WORKSPACE_FORMAT {
-        return Err(storage("fork destination is neither published nor pending"));
-    }
     let meta = meta(db)?;
     if lineage(db, &meta)?.parent.as_ref() != Some(cut) {
         return Err(storage("fork destination is neither published nor pending"));

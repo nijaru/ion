@@ -1,8 +1,5 @@
 use ion::{TreeSource, TreeTarget};
-use ion_session::{
-    Entry, PromptOrigin, Seq, SessionId, SqliteHistory, WallMs,
-    sqlite::{Lineage, SessionHeader},
-};
+use ion_session::{Entry, PromptOrigin, Seq, SessionId, SqliteHistory, WallMs};
 use ion_tui::PickerRow;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -44,9 +41,8 @@ pub(super) fn points(
     dir: PathBuf,
 ) -> Result<Vec<PickerRow<TreeTarget>>, String> {
     let history = source.open().map_err(|err| err.to_string())?;
-    let here = branch(source.path(), history, |_, _| true)
+    let here = branch(source.path(), history, None)
         .ok_or_else(|| "Current journal changed; reopen the session".to_string())?;
-    let current_sigs: BTreeSet<[u8; 32]> = here.sigs.iter().map(|(_, sig)| *sig).collect();
     let head_sig = here
         .sigs
         .iter()
@@ -55,17 +51,8 @@ pub(super) fn points(
 
     let mut points = BTreeMap::new();
     let mut add = |journal: &Branch| {
-        let same_root = journal.lineage.root == here.lineage.root;
-        if !same_root
-            && !journal
-                .sigs
-                .iter()
-                .any(|(rev, sig)| *rev != Seq(0) && current_sigs.contains(sig))
-        {
-            return;
-        }
         for (through, sig) in &journal.sigs {
-            if Some(*sig) == head_sig || (!same_root && *through == Seq(0)) {
+            if Some(*sig) == head_sig {
                 continue;
             }
 
@@ -107,10 +94,7 @@ pub(super) fn points(
         let Ok(history) = SqliteHistory::open(&path) else {
             continue;
         };
-        let Some(journal) = branch(&path, history, |header, lineage| {
-            lineage.root == here.lineage.root
-                || (lineage.legacy && here.lineage.legacy && header.workspace == here.workspace)
-        }) else {
+        let Some(journal) = branch(&path, history, Some(&here.root)) else {
             continue;
         };
         add(&journal);
@@ -147,9 +131,8 @@ pub(super) fn points(
 struct Branch {
     path: PathBuf,
     session: SessionId,
-    lineage: Lineage,
+    root: SessionId,
     rev: Seq,
-    workspace: Option<String>,
     last_activity_ms: Option<WallMs>,
     sigs: Vec<(Seq, [u8; 32])>,
     prompts: BTreeMap<Seq, String>,
@@ -160,13 +143,13 @@ struct Branch {
 fn branch(
     path: &std::path::Path,
     history: SqliteHistory,
-    related: impl FnOnce(&SessionHeader, &Lineage) -> bool,
+    expected_root: Option<&SessionId>,
 ) -> Option<Branch> {
-    let header = history.header().ok()?;
-    let lineage = history.lineage().ok()?;
-    if !related(&header, &lineage) {
+    let root = history.lineage().ok()?.root;
+    if expected_root.is_some_and(|expected| *expected != root) {
         return None;
     }
+    let header = history.header().ok()?;
     let mut sigs = history.settled_signatures(header.rev).ok()?;
     sigs.insert(0, (Seq(0), [0; 32]));
     let mut prompts = BTreeMap::new();
@@ -192,9 +175,8 @@ fn branch(
     Some(Branch {
         path: std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
         session: header.session,
-        lineage,
+        root,
         rev: header.rev,
-        workspace: header.workspace,
         last_activity_ms: header.last_activity_ms,
         sigs,
         prompts,
