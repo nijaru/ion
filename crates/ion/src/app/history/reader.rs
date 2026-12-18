@@ -86,11 +86,13 @@ impl Pending {
     #[cfg(test)]
     pub fn wait(&mut self) {
         if self.result.is_none() {
-            self.result = Some(Some(
-                self.rx
-                    .recv_timeout(std::time::Duration::from_secs(10))
-                    .unwrap(),
-            ));
+            self.result = Some(
+                match self.rx.recv_timeout(std::time::Duration::from_secs(10)) {
+                    Ok(page) => Some(page),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => None,
+                    Err(mpsc::RecvTimeoutError::Timeout) => panic!("history reader stalled"),
+                },
+            );
         }
     }
 }

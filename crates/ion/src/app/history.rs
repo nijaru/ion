@@ -56,15 +56,21 @@ pub(super) struct Search {
 struct Full {
     cursor: Seq,
     hits: Vec<Hit>,
-    done: bool,
-    pending: Option<reader::Pending>,
+    page: Page,
+}
+
+enum Page {
+    Ready,
+    Reading(reader::Pending),
+    Complete,
+    Failed,
 }
 
 impl Search {
     pub(super) fn ready(&mut self) -> bool {
         self.full
             .as_mut()
-            .and_then(|f| f.pending.as_mut())
+            .and_then(Full::pending)
             .is_some_and(reader::Pending::ready)
     }
 
@@ -111,7 +117,19 @@ impl Search {
         }
         let at = self.hit().map_or(0, |_| self.selected + 1);
         let n = self.len();
-        let more = self.preview_pending || self.full.as_ref().is_some_and(|f| !f.done);
+        if self
+            .full
+            .as_ref()
+            .is_some_and(|f| matches!(f.page, Page::Failed))
+        {
+            return query::bar(
+                &self.query,
+                &format!("{at}/{n} · incomplete"),
+                &format!("{at}/{n}!"),
+                w,
+            );
+        }
+        let more = self.preview_pending || self.full.as_ref().is_some_and(|f| !f.finished());
         let flag = if more { "+" } else { "" };
         let count = format!("{at}/{n}{flag}");
         query::bar(&self.query, &count, &count, w)
@@ -138,6 +156,17 @@ impl Search {
 }
 
 impl Full {
+    fn pending(&mut self) -> Option<&mut reader::Pending> {
+        match &mut self.page {
+            Page::Reading(pending) => Some(pending),
+            _ => None,
+        }
+    }
+
+    fn finished(&self) -> bool {
+        matches!(self.page, Page::Complete | Page::Failed)
+    }
+
     fn advance(
         &mut self,
         reader: &Reader,
@@ -147,11 +176,21 @@ impl Full {
         viewport: &mut Viewport,
         previews: &[Hit],
     ) {
-        if let Some(mut pending) = self.pending.take_if(reader::Pending::ready) {
-            // The detached reader may already see later commits. Only advance
-            // through the applied revision captured when requesting this page.
-            self.cursor = pending.through;
-            if let Some(page) = pending.result.take().flatten() {
+        match &mut self.page {
+            Page::Failed => return,
+            Page::Reading(pending) => {
+                if !pending.ready() {
+                    return;
+                }
+                let Some(page) = pending.result.take().flatten() else {
+                    // A dropped reply is not an empty page. Keep the last
+                    // confirmed cursor and hits until a fresh search.
+                    self.page = Page::Failed;
+                    return;
+                };
+                // The detached reader may already see later commits. Only advance
+                // through the applied revision captured when requesting this page.
+                self.cursor = pending.through;
                 if let Some(next) = page.next {
                     self.cursor = next.min(self.cursor);
                 }
@@ -170,11 +209,15 @@ impl Full {
                     }
                 }
             }
+            Page::Ready | Page::Complete => {}
         }
-        self.done = self.cursor >= rev;
-        if !self.done && self.pending.is_none() {
-            self.pending = reader.request(query, self.cursor, rev);
-        }
+        self.page = if self.cursor >= rev {
+            Page::Complete
+        } else {
+            reader
+                .request(query, self.cursor, rev)
+                .map_or(Page::Ready, Page::Reading)
+        };
     }
 }
 
@@ -291,10 +334,10 @@ impl TuiApp {
         let scan_live = search.live_dirty;
         if !scan
             && !scan_live
-            && search
-                .full
-                .as_ref()
-                .is_none_or(|f| f.done && f.cursor == self.transcript.rev())
+            && search.full.as_ref().is_none_or(|f| {
+                matches!(f.page, Page::Failed)
+                    || (f.finished() && f.cursor == self.transcript.rev())
+            })
         {
             return;
         }
@@ -327,8 +370,7 @@ impl TuiApp {
             let full = search.full.get_or_insert_with(|| Full {
                 cursor: Seq(0),
                 hits: Vec::new(),
-                done: false,
-                pending: None,
+                page: Page::Ready,
             });
             full.advance(
                 reader,
@@ -338,7 +380,7 @@ impl TuiApp {
                 &mut self.viewport,
                 &search.committed,
             );
-            if !full.done && full.pending.is_none() {
+            if matches!(full.page, Page::Ready) {
                 self.scheduler.immediate();
             }
         }
@@ -361,7 +403,7 @@ impl TuiApp {
                     .unwrap_or_else(|| ordinal.min(group.len() - 1));
                 start + offset
             });
-            if index.is_none() && search.full.as_ref().is_some_and(|f| !f.done) {
+            if index.is_none() && search.full.as_ref().is_some_and(|f| !f.finished()) {
                 return;
             }
             search.restore = None;
@@ -385,7 +427,7 @@ impl TuiApp {
                 })
                 .unwrap_or_else(|| search.selected.min(search.len().saturating_sub(1)));
         }
-        if jump && (search.len() != 0 || search.full.as_ref().is_none_or(|f| f.done)) {
+        if jump && (search.len() != 0 || search.full.as_ref().is_none_or(Full::finished)) {
             search.jump = false;
             if search.len() != 0 {
                 let n = search.len() as isize;

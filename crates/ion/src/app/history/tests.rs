@@ -768,7 +768,7 @@ fn full_content_search_needs_a_snapshot_and_dedupes_preview_hits() {
     let search = app.search.as_ref().unwrap();
     assert_eq!(search.len(), 1);
     assert!(search.hit().is_some());
-    assert!(search.full.as_ref().unwrap().done);
+    assert!(search.full.as_ref().unwrap().finished());
 }
 
 /// Commits one user+assistant turn per text and returns the db path plus
@@ -857,10 +857,46 @@ fn wait_page(app: &mut TuiApp) {
         .full
         .as_mut()
         .unwrap()
-        .pending
-        .as_mut()
+        .pending()
         .unwrap()
         .wait();
+}
+
+#[test]
+fn failed_history_page_keeps_preview_hits_and_retries_on_query_edit() {
+    use ion_session::SqliteHistory;
+    let (_temp, path, records) = text_session(&["needle".into()]);
+    let mut app = TuiApp::new(80, 8);
+    app.history = Reader::start(SqliteHistory::open(&path).unwrap());
+    for rec in records {
+        app.notice(Notice::Committed(rec)).unwrap();
+    }
+    // Break only the detached scan, after the preview has been projected.
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("ALTER TABLE entries RENAME TO unavailable")
+        .unwrap();
+    app.set_mode(Mode::Viewer);
+    keys(&mut app, b"\x1b[102;6uneedle");
+    finish_previews(&mut app);
+    wait_page(&mut app);
+    app.update_search();
+    let search = app.search.as_ref().unwrap();
+    assert!(search.hit().is_some());
+    assert!(
+        search.header(80).contains("incomplete"),
+        "{}",
+        search.header(80)
+    );
+    assert!(search.header(16).contains('!'));
+    db.execute_batch("ALTER TABLE unavailable RENAME TO entries")
+        .unwrap();
+    keys(&mut app, b"\x7f");
+    finish_previews(&mut app);
+    wait_page(&mut app);
+    app.update_search();
+    let search = app.search.as_ref().unwrap();
+    assert!(!search.header(80).contains("incomplete"));
+    assert!(search.hit().is_some());
 }
 
 #[test]
@@ -908,7 +944,7 @@ fn idle_scheduler_finishes_pages_and_resumes_after_append() {
             if !search.preview_pending
                 && let Some(full) = &search.full
             {
-                if full.done {
+                if full.finished() {
                     break;
                 }
                 wait_page(&mut app);
@@ -919,7 +955,7 @@ fn idle_scheduler_finishes_pages_and_resumes_after_append() {
         let search = app.search.as_ref().unwrap();
         assert_eq!(pages, if expected == 1 { 2 } else { 1 });
         assert_eq!(search.full_hits().len(), expected);
-        assert!(search.full.as_ref().unwrap().done);
+        assert!(search.full.as_ref().unwrap().finished());
         assert!(app.viewport.is_at_hit());
         assert!(app.render(now, &mut out).unwrap().is_none());
     }
@@ -1072,7 +1108,7 @@ fn query_edit_mid_scan_reflects_only_the_new_query() {
     finish_previews(&mut app);
     let search = app.search.as_ref().unwrap();
     assert!(
-        search.full.as_ref().is_some_and(|full| !full.done),
+        search.full.as_ref().is_some_and(|full| !full.finished()),
         "scan in flight"
     );
     assert_eq!(search.len(), 0);
@@ -1090,7 +1126,7 @@ fn query_edit_mid_scan_reflects_only_the_new_query() {
         search.full_hits().is_empty(),
         "no stale-cursor hits from the old query"
     );
-    assert!(search.full.as_ref().is_some_and(|full| !full.done));
+    assert!(search.full.as_ref().is_some_and(|full| !full.finished()));
 }
 
 #[test]
@@ -1167,7 +1203,7 @@ fn full_scan_dedupes_a_preview_hit_whose_item_commits_mid_scan() {
     finish_previews(&mut app);
     let search = app.search.as_ref().unwrap();
     assert!(
-        search.full.as_ref().is_some_and(|full| !full.done),
+        search.full.as_ref().is_some_and(|full| !full.finished()),
         "scan in flight"
     );
     assert_eq!(search.len(), 0);
@@ -1177,7 +1213,15 @@ fn full_scan_dedupes_a_preview_hit_whose_item_commits_mid_scan() {
         app.notice(Notice::Committed(rec.clone())).unwrap();
     }
     finish_previews(&mut app);
-    while !app.search.as_ref().unwrap().full.as_ref().unwrap().done {
+    while !app
+        .search
+        .as_ref()
+        .unwrap()
+        .full
+        .as_ref()
+        .unwrap()
+        .finished()
+    {
         wait_page(&mut app);
         app.update_search();
     }
