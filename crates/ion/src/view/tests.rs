@@ -562,8 +562,7 @@ fn live_markdown_keeps_open_blocks_literal_and_offsets_in_source_bytes() {
 
 #[test]
 fn bare_references_have_the_same_boundaries_in_prose_and_cells() {
-    let body =
-        "Visit (https://example.com/a), README.md and /tmp/ion-tool-check.txt. 15/15 read/write";
+    let body = "Visit (https://example.com/a_(b)), README.md and /tmp/ion-tool-check.txt. 15/15 read/write";
     for source in [body.to_owned(), format!("| Result |\n| --- |\n| {body} |")] {
         let rows = markdown::render(&source, 120).rows;
         let row = line(&rows, body);
@@ -574,7 +573,7 @@ fn bare_references_have_the_same_boundaries_in_prose_and_cells() {
                 .map(|s| s.text.as_str())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(spans(LINK), ["https://example.com/a"]);
+        assert_eq!(spans(LINK), ["https://example.com/a_(b)"]);
         assert_eq!(spans(WARN), ["README.md", "/tmp/ion-tool-check.txt"]);
     }
     let literal = markdown::render("    https://example.com README.md", 80);

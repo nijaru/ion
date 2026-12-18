@@ -55,7 +55,24 @@ pub(super) fn append(
     };
     let mut last = None;
     let mut depth = 0;
-    for (event, at) in Parser::new_ext(text, OPTIONS).into_offset_iter() {
+    // The parser can split plain filenames and URLs at Markdown punctuation
+    // (notably underscores). Merge only literal neighbors: escapes, entities
+    // and indented code must keep their own source offsets.
+    let mut events = Parser::new_ext(text, OPTIONS).into_offset_iter().peekable();
+    while let Some((mut event, mut at)) = events.next() {
+        if let Event::Text(s) = &event
+            && !md.code
+            && s.as_ref() == &text[at.clone()]
+        {
+            while let Some((Event::Text(next), range)) = events.peek()
+                && range.start == at.end
+                && next.as_ref() == &text[range.clone()]
+            {
+                at.end = range.end;
+                events.next();
+            }
+            event = Event::Text(text[at.clone()].into());
+        }
         if depth == 0 {
             let closed = match event {
                 Event::Rule | Event::Start(Tag::Heading { .. }) => true,
