@@ -3,6 +3,8 @@
 Ion is an unreleased v0 coding agent and embeddable Rust engine.
 The terminal UI, headless CLI, stdio JSONL RPC and ACP servers, and Rust SDK share one sans-I/O turn engine and a single writer per session journal.
 
+See the [architecture proposal](docs/architecture.md) for the design goals and how they differ from current behavior.
+
 ## Quick start
 
 Build with Rust 1.99 or later, then run `ion` in a terminal to sign in and pick a model.
@@ -256,7 +258,7 @@ An explicit `/model provider/model` still selects a route outside the scope.
 suffix of at least eight characters. Use `id:ID` to force ID lookup or `./filename`
 to create a path that resembles an ID. Duplicate IDs require a journal path.
 
-If another process still has the latest session open, interactive `ion -c` without a prompt waits up to 60 seconds for it to close. Press Ctrl+C to cancel. If the session changes while you wait, run `ion -c` again to review the latest state.
+If another process still has the latest session open, interactive `ion -c` without a prompt waits up to 60 seconds for it to close. Press Ctrl+C to cancel. If the session changes while you wait, run `ion -c` again to review the latest state. This waits for the writer to release the session; it does not attach a second terminal to the running agent.
 
 The picker shows the 50 most recent sessions first. Choose **Load more sessions…** or search all sessions by name, first prompt preview, ID, or journal path.
 `Tab` switches between this folder and all folders. `Ctrl+N` filters to named sessions.
@@ -433,7 +435,7 @@ and cleanup to finish, so it may exit later.
   `--permission` defaults to `cancel`; alternatives are `reject`, `allow-once`, and `allow-always`.
   `--json` emits `initialized`, `session`, `update`, and `done` events as JSONL.
 
-The [Rust SDK example](crates/ion-agent/examples/embedded.rs) uses a scripted provider.
+The [Rust SDK example](crates/ion-agent/examples/embedded.rs) uses a scripted provider. The SDK runs on Tokio. The no-default-feature Wasm checks cover `ion-ai` and `ion-session`, not the complete coding harness.
 It defines `print_answer` to check the turn outcome before printing the reply.
 
 ```rust

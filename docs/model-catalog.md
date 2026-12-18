@@ -4,6 +4,11 @@ Ion ships a reviewed subset of chat models. The picker shows built-in and saved
 models immediately, without contacting built-in cloud providers. A catalog entry
 doesn't establish that an account has access to the model.
 
+A context window is a token limit, not an HTTP request size limit. A provider or
+proxy can reject a request containing large images even when the token estimate
+fits. For an HTTP 413, check the route’s payload limit before changing the
+[model configuration](../README.md#models-and-configuration).
+
 For custom Chat Completions and Responses routes, the picker also requests
 `GET /models` under the configured API base (`/v1/models` at the server root).
 Ion caches model IDs and runtime context limits under `$ION_HOME/model-cache/`.

@@ -4,7 +4,9 @@ These instructions are for contributors to this repository. Ion’s built-in cod
 
 Before changing or reviewing an agent workflow, terminal interaction, provider protocol, runtime, tool or SDK contract, follow the [implementation skill](.agents/skills/ion-reference-implementation/SKILL.md). The [workspace map](README.md#workspace) identifies the owning crate.
 
-## Boundaries
+## Current boundaries
+
+The [architecture proposal](docs/architecture.md) describes target behavior, not a requirement to retain today’s types or create new crates. Preserve the guarantees below during changes. When replacing an owner, migrate its callers and update these boundaries together.
 
 - Keep application workflows in `ion`, workspace policy in `ion-harness`, and generic execution in `ion-agent`. `ion-tui` is independent of the model and session crates. Keep `TurnMachine` sans-I/O. Isolate native storage behind `ion-session`’s `sqlite` feature. Both `ion-session` and `ion-ai` must build for Wasm without default features.
 - Only `SessionActor` holds the journal writer lease. Saved sessions use SQLite WAL; in-memory sessions use `MemJournal`. Commit accepted input, assistant output, tool intent and observed outcomes before publication. A lost commit acknowledgement is `CommitUncertain`, not permission to repeat an effect.

@@ -16,7 +16,7 @@ The script creates a disposable Python cart project, config and session. It send
 
 > Inspect this cart project, reproduce the failing test, then fix the bug without changing the existing tests. Add one new boundary test. Run the full suite and summarize the change and results in two bullets.
 
-Watch the transition from running tools to grouped results. If the model requests several calls together, check that the next response starts a separate group even without intervening prose. Compare the visible commands and failures before and after the final answer, then again after reopening. Check `/changes` for the fix and the new test. With tools expanded, toggle `Ctrl+T`: reasoning should disappear and return without hiding the answer or duplicating tool calls. Some models don't send separate reasoning.
+Watch the transition from running tools to grouped results. If the model requests several calls together, check that the next response starts a separate group even without intervening prose. Compare the visible commands and failures before and after the final answer, then again after reopening. Check `/changes` for the fix and the new test. With tools expanded, toggle `Ctrl+T`: collapsed reasoning should show `Thinking…`. Neither toggle should switch terminal modes, hide the answer or duplicate tool calls. In inline mode only the recent visible portion can expand. Use `F10` to review older reasoning in fullscreen, then return to inline and check the shell scrollback. Some models don't send separate reasoning.
 
 > Use Code Mode to read cart.py and test_cart.py together. Write CHECK.md with the test command and one worked example of an oversized discount. Keep it under five lines. Reply with just the path.
 
@@ -26,7 +26,7 @@ Check for two actual nested reads, not just a claim. Inspect the file with `!cat
 
 Run `!echo started; sleep 15; echo finished`. Press `Esc` after `started`. Verify the command settles and its output never includes a standalone `finished` line. Type a multiline draft, narrow the tab, then widen it and delete the draft. Check the cursor, reclaimed rows and last visible reply. Repeat in fullscreen with `F10`.
 
-Quit with `/quit` and answer `y` to reopen. Confirm the previous output is present and no commands run again. Then ask:
+Quit with `/quit` and answer `y` to reopen. Check the resume command printed on exit. The walkthrough reopens the same disposable journal. Confirm that the failed test, later fix and successful check are distinguishable, and that no commands run again. Then ask:
 
 > Without changing files, check whether the example in CHECK.md agrees with the implementation. Give the input, expected result and actual result in a small table.
 
