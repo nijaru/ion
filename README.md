@@ -461,9 +461,10 @@ uncertain commit. This is not a storage plug-in for the Tokio runtime.
 
 ## Workspace
 
-The CLI, TUI, RPC, ACP and Rust SDK share a turn engine. The Wasm checks cover
-`ion-ai` and `ion-session`, not the full harness. See the [architecture proposal](docs/architecture.md)
-for the intended portable execution model.
+The CLI, TUI, RPC, ACP and Rust SDK share a turn engine. Without its default
+`native` feature, `ion-agent` builds request projection, retries, tool preflight
+and batch scheduling for Wasm. The session driver and workspace tools still
+require a native host. See the [architecture proposal](docs/architecture.md).
 
 | Crate | Responsibility |
 | --- | --- |
@@ -488,6 +489,10 @@ cargo test --locked -p ion-session --no-default-features
 cargo test --locked -p ion-ai --no-default-features
 cargo check --locked -p ion-session --no-default-features --target wasm32-unknown-unknown
 cargo check --locked -p ion-ai --no-default-features --target wasm32-unknown-unknown
+cargo check --locked -p ion-agent --no-default-features --target wasm32-unknown-unknown
+# Execute portable agent tests with Node 22+ and rustup target wasm32-wasip1.
+CARGO_TARGET_WASM32_WASIP1_RUNNER="node $PWD/scripts/wasi-test.mjs" \
+  cargo test --locked -p ion-agent --lib --no-default-features --target wasm32-wasip1
 CI=1 bash scripts/smoke.sh
 ```
 

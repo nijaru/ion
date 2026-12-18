@@ -204,7 +204,7 @@ impl SessionActor {
             .as_mut()
             .ok_or(MachineError::NoActiveTurn)?
             .room
-            .observe(
+            .seal_observation(
                 &self.store.port(),
                 &self.profile,
                 call,

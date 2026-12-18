@@ -18,35 +18,7 @@ pub enum HookDecision {
     RequireApproval { reason: String },
 }
 
-#[derive(Debug, Clone)]
-pub struct PreToolCall {
-    pub turn: TurnId,
-    pub idx: u16,
-    pub call_id: String,
-    pub parent: Option<OccurrenceId>,
-    pub tool: String,
-    pub args: Value,
-}
-
-impl PreToolCall {
-    pub(crate) fn new(
-        turn: TurnId,
-        idx: u16,
-        call_id: String,
-        parent: Option<OccurrenceId>,
-        tool: String,
-        args: Value,
-    ) -> Self {
-        Self {
-            turn,
-            idx,
-            call_id,
-            parent,
-            tool,
-            args,
-        }
-    }
-}
+use crate::PreToolCall;
 
 #[derive(Debug, Clone)]
 pub struct PostToolCall {

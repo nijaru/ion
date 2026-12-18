@@ -1,0 +1,159 @@
+use ion_ai::{ContentPart, Request, Response, WireError};
+use ion_session::{AttemptId, Event, OccurrenceId, RejectedCall, TurnId, TurnMachine, WallMs};
+use serde_json::Value;
+
+#[derive(Debug, Clone)]
+pub struct PreToolCall {
+    pub turn: TurnId,
+    pub idx: u16,
+    pub call_id: String,
+    pub parent: Option<OccurrenceId>,
+    pub tool: String,
+    pub args: Value,
+}
+
+impl PreToolCall {
+    pub fn new(
+        turn: TurnId,
+        idx: u16,
+        call_id: String,
+        parent: Option<OccurrenceId>,
+        tool: String,
+        args: Value,
+    ) -> Self {
+        Self {
+            turn,
+            idx,
+            call_id,
+            parent,
+            tool,
+            args,
+        }
+    }
+}
+
+pub enum Refusal {
+    Cancelled,
+    Denied(String),
+}
+
+pub struct Model {
+    pub response: Response,
+    pub rejected: Vec<RejectedCall>,
+}
+
+pub fn model_event(
+    wall_ms: WallMs,
+    turn: TurnId,
+    attempt: AttemptId,
+    out: Result<Model, WireError>,
+) -> Event {
+    match out {
+        Ok(model) => Event::ModelDone {
+            turn,
+            attempt,
+            resp: model.response,
+            rejected: model.rejected,
+            wall_ms,
+        },
+        Err(err) => Event::ModelFailed {
+            turn,
+            attempt,
+            err,
+            wall_ms,
+        },
+    }
+}
+
+/// Frozen before transport. Catalog changes while waiting for a response
+/// cannot make an undeclared direct call executable.
+pub struct SentRequest {
+    direct: std::collections::BTreeSet<String>,
+    window: Option<u64>,
+}
+
+impl SentRequest {
+    pub fn new(req: &Request, window: Option<u64>) -> Self {
+        Self {
+            direct: req.tools.iter().map(|tool| tool.name.clone()).collect(),
+            window,
+        }
+    }
+
+    /// Check the actual direct declarations before consulting policy or invoking hooks.
+    /// Hosted authorizers may borrow local state across waits; no executor is required.
+    pub async fn prepare<F: Future<Output = Result<Value, Refusal>>>(
+        self,
+        mut resp: Response,
+        turn: TurnId,
+        cancelled: bool,
+        nested: impl Fn(&str) -> bool,
+        mut authorize: impl FnMut(PreToolCall) -> F,
+    ) -> Result<Model, WireError> {
+        if self
+            .window
+            .is_some_and(|n| ion_ai::is_silent_overflow(&resp, n))
+        {
+            return Err(WireError::ContextOverflow(
+                "provider usage exceeded the context window".into(),
+            ));
+        }
+        let mut rejected = Vec::new();
+        if TurnMachine::tool_batch(&resp, cancelled)
+            .map_err(|err| WireError::Protocol(err.into()))?
+            .is_some_and(|n| n > 0)
+        {
+            let calls = resp.parts.iter_mut().filter_map(|part| match part {
+                ContentPart::ToolCall {
+                    id,
+                    name,
+                    args,
+                    replay,
+                } => Some((id, name, args, replay)),
+                _ => None,
+            });
+            for (i, (id, name, args, replay)) in calls.enumerate() {
+                let idx = u16::try_from(i)
+                    .map_err(|_| WireError::Protocol("tool batch too large".into()))?;
+                if !self.direct.contains(name) {
+                    let reason = if nested(name) {
+                        "tool not declared for direct calls; invoke it via toolbox"
+                    } else {
+                        "unknown tool"
+                    };
+                    rejected.push(RejectedCall {
+                        idx,
+                        reason: reason.into(),
+                    });
+                    continue;
+                }
+                let call =
+                    PreToolCall::new(turn, idx, id.clone(), None, name.clone(), args.clone());
+                match authorize(call).await {
+                    Err(Refusal::Cancelled) => {
+                        return Err(WireError::Transport("model work cancelled".into()));
+                    }
+                    Ok(out) => {
+                        if out != *args {
+                            // Neither provider ID names the normalized call. Keep
+                            // the call_id for pairing, then replay the full input.
+                            resp.response_id = None;
+                            *replay = None;
+                            *args = out;
+                        }
+                    }
+                    Err(Refusal::Denied(reason)) => {
+                        rejected.push(RejectedCall {
+                            idx,
+                            reason: reason[..reason.floor_char_boundary(super::VIEW_LIMIT)].into(),
+                        });
+                    }
+                }
+            }
+        }
+        Ok(Model {
+            response: resp,
+            rejected,
+        })
+    }
+}

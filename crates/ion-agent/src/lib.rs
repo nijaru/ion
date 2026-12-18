@@ -1,48 +1,68 @@
-//! Tokio session driver and embeddable Rust SDK.
+//! Portable turn decisions and the native Tokio session driver.
 
+pub mod turn;
+pub use turn::{PreToolCall, RetryPolicy, TOOL_IMAGE_BYTES};
+
+#[cfg(feature = "native")]
 mod actor;
+#[cfg(feature = "native")]
 mod clock;
+#[cfg(feature = "native")]
 mod compact_tool;
+#[cfg(feature = "native")]
 mod error;
+#[cfg(feature = "native")]
 mod hook;
+#[cfg(feature = "native")]
 mod observer;
+#[cfg(feature = "native")]
 pub mod policy;
+#[cfg(feature = "native")]
 mod profile;
+#[cfg(feature = "native")]
 mod session;
+#[cfg(feature = "native")]
 mod tool;
-pub use actor::CommandIo;
 
-pub use actor::{Agent, Feed, Input, Outcome};
-pub use clock::SystemClock;
-pub use compact_tool::CompactTool;
-pub use error::{HookError, RuntimeError, ToolError};
-pub use hook::{Approval, Hook, HookDecision, HookFuture, HookPipeline, PostToolCall, PreToolCall};
-pub use ion_ai::http::{Endpoint, HttpClient, HttpTimeouts, WireFormat};
-pub use ion_ai::{
-    CompactFuture, EventStream, HttpProvider, ModelProvider, ScriptedProvider, StreamFuture,
-};
-pub use ion_ai::{
-    ContentPart, Continuation, Effort, ImageData, Message, ModelId, ModelRef, NativeSummary,
-    OpaqueSig, ProviderId, ReplaySource, Request, Response, ResponsesWindow, Role, SignedSummary,
-    StopReason, StreamEvent, SummarySignature, ToolSpec, Usage, WireError,
-};
-pub use ion_session::{
-    ArtifactId, ArtifactRef, Authority, Clock, ContextConfig, Entry, InstantMs, JournalError,
-    KeyReceipt, LiveTail, MachineError, OccurrenceId, PromptOrigin, Record, RecoveryProof,
-    ReplayPolicy, RequestKey, Seq, SessionId, SqliteHistory, ToolStatus, TurnId, TurnOutcome,
-    WallMs,
-};
-pub use observer::{Notice, Observer};
-pub use policy::{HostPermissions, Policy};
-pub use profile::{CompactionPolicy, RetryPolicy, RuntimeBuilder, RuntimeProfile};
-pub use session::{
-    Admission, CloseMode, CloseReport, CompactOutcome, Compaction, FollowUp, InterruptReport,
-    ReceiptStatus, RestoreTools, RestoredTools, Run, Runtime, Session, SessionSettings,
-    SessionStatus, ToolUpdate, TurnSummary,
-};
-pub use tokio_util::sync::CancellationToken;
-pub use tool::{
-    CatalogHandle, ChildOutcome, ChildSession, ResolvedModel, TOOL_IMAGE_BYTES, Tool, ToolCapture,
-    ToolCatalog, ToolContext, ToolFuture, ToolOutcome, ToolOutput, TypedTool, capture_limit,
-    fn_tool, spawn_blocking,
-};
+#[cfg(feature = "native")]
+pub use native::*;
+
+#[cfg(feature = "native")]
+mod native {
+    pub use crate::actor::CommandIo;
+
+    pub use crate::actor::{Agent, Feed, Input, Outcome};
+    pub use crate::clock::SystemClock;
+    pub use crate::compact_tool::CompactTool;
+    pub use crate::error::{HookError, RuntimeError, ToolError};
+    pub use crate::hook::{Approval, Hook, HookDecision, HookFuture, HookPipeline, PostToolCall};
+    pub use crate::observer::{Notice, Observer};
+    pub use crate::policy::{HostPermissions, Policy};
+    pub use crate::profile::{CompactionPolicy, RuntimeBuilder, RuntimeProfile};
+    pub use crate::session::{
+        Admission, CloseMode, CloseReport, CompactOutcome, Compaction, FollowUp, InterruptReport,
+        ReceiptStatus, RestoreTools, RestoredTools, Run, Runtime, Session, SessionSettings,
+        SessionStatus, ToolUpdate, TurnSummary,
+    };
+    pub use crate::tool::{
+        CatalogHandle, ChildOutcome, ChildSession, ResolvedModel, Tool, ToolCapture, ToolCatalog,
+        ToolContext, ToolFuture, ToolOutcome, ToolOutput, TypedTool, capture_limit, fn_tool,
+        spawn_blocking,
+    };
+    pub use ion_ai::http::{Endpoint, HttpClient, HttpTimeouts, WireFormat};
+    pub use ion_ai::{
+        CompactFuture, EventStream, HttpProvider, ModelProvider, ScriptedProvider, StreamFuture,
+    };
+    pub use ion_ai::{
+        ContentPart, Continuation, Effort, ImageData, Message, ModelId, ModelRef, NativeSummary,
+        OpaqueSig, ProviderId, ReplaySource, Request, Response, ResponsesWindow, Role,
+        SignedSummary, StopReason, StreamEvent, SummarySignature, ToolSpec, Usage, WireError,
+    };
+    pub use ion_session::{
+        ArtifactId, ArtifactRef, Authority, Clock, ContextConfig, Entry, InstantMs, JournalError,
+        KeyReceipt, LiveTail, MachineError, OccurrenceId, PromptOrigin, Record, RecoveryProof,
+        ReplayPolicy, RequestKey, Seq, SessionId, SqliteHistory, ToolStatus, TurnId, TurnOutcome,
+        WallMs,
+    };
+    pub use tokio_util::sync::CancellationToken;
+}

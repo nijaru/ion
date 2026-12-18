@@ -1,7 +1,6 @@
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
 };
 
 use ion_ai::{CacheRetention, Effort, ModelContext, ModelRef, ReplaySource};
@@ -42,20 +41,7 @@ impl Default for CompactionPolicy {
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct RetryPolicy {
-    pub max_retries: u8,
-    pub initial_delay: Duration,
-}
-
-impl Default for RetryPolicy {
-    fn default() -> Self {
-        Self {
-            max_retries: 3,
-            initial_delay: Duration::from_millis(500),
-        }
-    }
-}
+use crate::RetryPolicy;
 
 type Render = dyn Fn(&ToolCatalog) -> String + Send + Sync;
 type PromptLoader = dyn Fn(&Path) -> Result<Arc<Render>, RuntimeError> + Send + Sync;

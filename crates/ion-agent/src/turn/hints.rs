@@ -3,14 +3,14 @@ use std::sync::{Arc, Mutex};
 use ion_ai::{ContentPart, Message, Role};
 use ion_session::ProjectedContext;
 
-use crate::RuntimeProfile;
+use super::ContextPolicy;
 
 #[derive(Clone, Default)]
-pub(super) struct Hint {
+pub struct Hint {
     last: Arc<Mutex<Option<(u64, u64)>>>,
 }
 
-pub(super) struct Receipt {
+pub struct Receipt {
     hint: Hint,
     usage: (u64, u64),
 }
@@ -24,13 +24,12 @@ impl Receipt {
 impl Hint {
     pub fn inject(
         &self,
-        cfg: &RuntimeProfile,
+        cfg: &ContextPolicy<'_>,
         out: &mut ProjectedContext,
         tokens: &mut Option<u64>,
     ) -> Option<Receipt> {
-        let n = (*tokens).filter(|_| cfg.compaction.hints)?;
+        let n = (*tokens).filter(|_| cfg.hints)?;
         let window = cfg
-            .compaction
             .context_window
             .unwrap_or((cfg.context.max_input_bytes / 4) as u64);
         let (msg, sent) = self.note(n, window)?;
@@ -43,10 +42,7 @@ impl Hint {
                 .context
                 .max_input_bytes
                 .saturating_sub(cfg.context.reply_reserve_bytes)
-            || cfg
-                .compaction
-                .input_tokens()
-                .is_some_and(|limit| count > limit)
+            || cfg.input_tokens.is_some_and(|limit| count > limit)
         {
             return None;
         }

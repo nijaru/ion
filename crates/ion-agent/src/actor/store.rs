@@ -6,8 +6,8 @@ use std::{
     thread,
 };
 
-use super::envelope::{Envelope, Timeline};
 use super::settlement::Output;
+use crate::turn::{Envelope, Timeline};
 use ion_session::sqlite::HistoryBinding;
 use ion_session::{
     ArtifactId, ArtifactRef, CommitOutcome, CommitPlan, Entry, Journal, LiveTail, MemJournal,
@@ -371,10 +371,11 @@ impl Owner {
         let mut env = self
             .index
             .timeline
-            .project(&head, self.context(), desired)?;
+            .project(&head, self.context(), desired)
+            .ok_or_else(|| RuntimeError::InvalidConfig("inconsistent model context".into()))?;
         if super::compact::context::supports_native(profile, &env.source) {
             env.req.native_summary =
-                super::compact::context::native_summary(self.context(), &env.source, &env.req);
+                crate::turn::native_summary(self.context(), &env.source, &env.req);
         }
         Ok((head, env))
     }

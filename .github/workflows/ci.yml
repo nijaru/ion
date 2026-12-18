@@ -22,7 +22,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-          targets: wasm32-unknown-unknown
+          targets: wasm32-unknown-unknown, wasm32-wasip1
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
@@ -33,6 +33,10 @@ jobs:
       - run: cargo test --locked -p ion-ai --no-default-features
       - run: cargo check --locked -p ion-session --no-default-features --target wasm32-unknown-unknown
       - run: cargo check --locked -p ion-ai --no-default-features --target wasm32-unknown-unknown
+      - run: cargo check --locked -p ion-agent --no-default-features --target wasm32-unknown-unknown
+      - run: cargo test --locked -p ion-agent --lib --no-default-features --target wasm32-wasip1
+        env:
+          CARGO_TARGET_WASM32_WASIP1_RUNNER: node ${{ github.workspace }}/scripts/wasi-test.mjs
       - run: CI=1 bash scripts/smoke.sh
 
   macos:

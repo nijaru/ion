@@ -4,9 +4,7 @@ use ion_ai::{ContextChange, ModelContext, ReplaySource, Request};
 use ion_ai::{ToolPeriod, ToolSpec, WireFormat};
 use ion_session::{Entry, JournalHead, Record, Seq};
 
-use crate::RuntimeError;
-
-pub(super) struct Envelope {
+pub struct Envelope {
     pub source: ReplaySource,
     pub req: Request,
     pub change: Option<ContextChange>,
@@ -73,7 +71,7 @@ impl Track<Option<ion_ai::Effort>> {
 }
 
 #[derive(Default)]
-pub(super) struct Timeline(Option<Checkpoint>);
+pub struct Timeline(Option<Checkpoint>);
 
 struct Checkpoint {
     tools: Option<Tools>,
@@ -353,10 +351,8 @@ impl Timeline {
         head: &JournalHead,
         records: &[Record],
         desired: ModelContext,
-    ) -> Result<Envelope, RuntimeError> {
-        let (ctx, change) = desired
-            .reconcile(head.model_context.as_deref())
-            .ok_or_else(|| RuntimeError::InvalidConfig("inconsistent model context".into()))?;
+    ) -> Option<Envelope> {
+        let (ctx, change) = desired.reconcile(head.model_context.as_deref())?;
         let source = ctx.source.clone();
         let active = self
             .0
@@ -379,7 +375,7 @@ impl Timeline {
                 history.efforts = efforts.history(offset, &req.effort);
             }
         }
-        Ok(Envelope {
+        Some(Envelope {
             source,
             req,
             change,

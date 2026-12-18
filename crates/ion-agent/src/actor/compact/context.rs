@@ -1,20 +1,20 @@
 use super::{Mode, budget::Budget};
 use crate::{
     CompactOutcome, RuntimeError, RuntimeProfile,
-    actor::{envelope::Envelope, store::Port},
+    actor::store::Port,
+    turn::{ContextPolicy, Hint, Projection},
 };
-use ion_ai::{ContextChange, ReplaySource, Request};
+use ion_ai::{ReplaySource, Request};
 use ion_session::{
-    AttemptId, CommitPlan, CompactionPlan, Entry, MachineError, Record, Seq,
-    context::{project_with_usage, recent_turns_within},
-    plan_compaction, prepare_compaction_prefix, project_pruned, project_with_envelope,
+    AttemptId, CommitPlan, CompactionPlan, Entry, MachineError, context::recent_turns_within,
+    plan_compaction, prepare_compaction_prefix,
 };
-use std::{borrow::Cow, sync::Arc};
+use std::sync::Arc;
 
 pub(in crate::actor) struct Context<'a> {
     pub port: Port,
     pub profile: &'a Arc<RuntimeProfile>,
-    pub hint: crate::actor::hints::Hint,
+    pub hint: Hint,
 }
 
 pub(super) struct Prepared {
@@ -31,51 +31,6 @@ pub(in crate::actor) fn supports_native(cfg: &RuntimeProfile, source: &ReplaySou
             .supports_native_compaction(&source.model.model.0)
 }
 
-pub(in crate::actor) fn native_summary(
-    records: &[Record],
-    source: &ReplaySource,
-    req: &Request,
-) -> Option<ion_ai::NativeSummary> {
-    let rec = records
-        .iter()
-        .rev()
-        .find(|r| matches!(r.entry, Entry::Compaction { .. }))?;
-    let Entry::Compaction {
-        summary,
-        proof: Some(proof),
-        ..
-    } = &rec.entry
-    else {
-        return None;
-    };
-    match proof.as_ref() {
-        ion_ai::CheckpointProof::Signed(s) if s.source == *source => {
-            Some(ion_ai::NativeSummary::Signed(ion_ai::SignedSummary {
-                content: summary.clone(),
-                proof: s.clone(),
-            }))
-        }
-        ion_ai::CheckpointProof::Window(w)
-            if w.source == *source && w.envelope == req.envelope_hash() && w.valid() =>
-        {
-            Some(ion_ai::NativeSummary::Window(w.clone()))
-        }
-        _ => None,
-    }
-}
-
-pub(in crate::actor) struct Projection {
-    pub req: Request,
-    pub source: ReplaySource,
-    pub change: Option<ContextChange>,
-    pub estimated_bytes: usize,
-    pub tokens: Option<u64>,
-    pub pruned: bool,
-    pub compact: bool,
-    pub split: bool,
-    pub hint: Option<crate::actor::hints::Receipt>,
-}
-
 impl Context<'_> {
     pub async fn project(
         &self,
@@ -88,60 +43,26 @@ impl Context<'_> {
             .call(move |s| {
                 let (head, env) = s.envelope(desired, &cfg)?;
                 let a = head.active.ok_or(MachineError::NoActiveTurn)?;
-                let envelope = env.bytes();
+                let policy = ContextPolicy {
+                    context: &cfg.context,
+                    enabled: cfg.compaction.enabled,
+                    hints: cfg.compaction.hints,
+                    context_window: cfg.compaction.context_window,
+                    input_tokens: cfg.compaction.input_tokens(),
+                };
                 let usage_since = s.usage_since(&env);
-                let Envelope {
-                    source,
-                    mut req,
-                    change,
-                } = env;
-                let records = attempt_context(s.context(), a.last_attempt_input_rev);
-                let (mut out, mut tokens) = if let Some(attempt) = prune {
-                    let Some((entry, out)) =
-                        project_pruned(&records, attempt, &source, &cfg.context, envelope)
-                    else {
-                        return Ok(None);
-                    };
+                let Some((projection, pruning)) =
+                    env.project(s.context(), &a, &policy, usage_since, prune, &hint)
+                else {
+                    return Ok(None);
+                };
+                if let Some(entry) = pruning {
                     s.commit(CommitPlan {
                         expected_rev: head.rev,
                         entries: vec![entry],
                     })?;
-                    // Reported usage belongs to the original prefix, not the pruned request.
-                    (out, None)
-                } else if cfg.compaction.context_window.is_some() || cfg.compaction.hints {
-                    let (out, usage) =
-                        project_with_usage(&records, &source, &cfg.context, envelope, usage_since);
-                    (out, Some(usage.tokens))
-                } else {
-                    (
-                        project_with_envelope(&records, &source, &cfg.context, envelope),
-                        None,
-                    )
-                };
-                let receipt = hint.inject(&cfg, &mut out, &mut tokens);
-                let over_tokens = cfg
-                    .compaction
-                    .input_tokens()
-                    .zip(tokens)
-                    .is_some_and(|(limit, n)| n > limit);
-                let compact = cfg.compaction.enabled
-                    && !a.compaction_scheduled()
-                    && (out.needs_compaction || over_tokens);
-                req.messages = out.messages;
-                Ok(Some(Projection {
-                    req,
-                    source,
-                    change,
-                    estimated_bytes: out.estimated_bytes,
-                    tokens,
-                    pruned: a.context_pruned || prune.is_some(),
-                    compact,
-                    split: compact
-                        && !a.context_pruned
-                        && prune.is_none()
-                        && ion_session::select_compaction_cut(s.context(), 0).is_none(),
-                    hint: receipt,
-                }))
+                }
+                Ok(Some(projection))
             })
             .await
     }
@@ -280,72 +201,4 @@ impl Context<'_> {
             })
             .await
     }
-}
-
-pub(super) fn attempt_context(records: &[Record], rev: Seq) -> Cow<'_, [Record]> {
-    if records.last().is_none_or(|rec| rec.seq <= rev) {
-        return Cow::Borrowed(records);
-    }
-    // Later steering stays out of the frozen input, but a retry can still
-    // depend on a checkpoint or authority change committed after that steer.
-    let retained = |rec: &Record| {
-        matches!(
-            rec.entry,
-            Entry::Compaction { .. } | Entry::AuthorityUpdated { .. } | Entry::ContextPruned { .. }
-        )
-    };
-    let end = records.partition_point(|rec| rec.seq <= rev);
-    let (prefix, later) = records.split_at(end);
-    let Some(last) = later.iter().rposition(retained) else {
-        return Cow::Borrowed(prefix);
-    };
-    let tail = &later[..=last];
-    if tail.iter().all(retained) {
-        return Cow::Borrowed(&records[..end + tail.len()]);
-    }
-    Cow::Owned(
-        prefix
-            .iter()
-            .chain(tail.iter().filter(|r| retained(r)))
-            .cloned()
-            .collect(),
-    )
-}
-
-#[test]
-fn frozen_input_borrows_a_prefix_but_keeps_interleaved_retry_changes() {
-    use ion_ai::{Message, Role};
-    use ion_session::{TurnId, WallMs};
-
-    let turn = TurnId(1);
-    let steer = |n| Record {
-        seq: Seq(n),
-        entry: Entry::SteerAdmitted {
-            turn,
-            key: None,
-            input: Message {
-                role: Role::User,
-                parts: Vec::new(),
-            },
-            wall_ms: WallMs(n),
-        },
-    };
-    let prune = |n| Record {
-        seq: Seq(n),
-        entry: Entry::ContextPruned {
-            turn,
-            attempt: AttemptId(1),
-            keep_from: Seq(1),
-            summarize: true,
-        },
-    };
-    let records = [steer(1), prune(2), steer(3), prune(4), steer(5)];
-    let prefix = attempt_context(&records[..3], Seq(1));
-    assert!(matches!(prefix, Cow::Borrowed(_)));
-    assert_eq!(&*prefix, &records[..2]);
-    let mixed = attempt_context(&records, Seq(1));
-    assert_eq!(
-        mixed.iter().map(|r| r.seq).collect::<Vec<_>>(),
-        [Seq(1), Seq(2), Seq(4)]
-    );
 }

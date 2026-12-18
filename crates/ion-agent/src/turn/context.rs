@@ -1,0 +1,191 @@
+use super::{Envelope, Hint, HintReceipt};
+use ion_ai::{ContextChange, ReplaySource, Request};
+use ion_session::{
+    ActiveTurnSummary, AttemptId, ContextConfig, Entry, Record, Seq, context::project_with_usage,
+    project_pruned, project_with_envelope,
+};
+use std::borrow::Cow;
+
+pub struct ContextPolicy<'a> {
+    pub context: &'a ContextConfig,
+    pub enabled: bool,
+    pub hints: bool,
+    pub context_window: Option<u64>,
+    pub input_tokens: Option<u64>,
+}
+
+pub fn native_summary(
+    records: &[Record],
+    source: &ReplaySource,
+    req: &Request,
+) -> Option<ion_ai::NativeSummary> {
+    let rec = records
+        .iter()
+        .rev()
+        .find(|r| matches!(r.entry, Entry::Compaction { .. }))?;
+    let Entry::Compaction {
+        summary,
+        proof: Some(proof),
+        ..
+    } = &rec.entry
+    else {
+        return None;
+    };
+    match proof.as_ref() {
+        ion_ai::CheckpointProof::Signed(s) if s.source == *source => {
+            Some(ion_ai::NativeSummary::Signed(ion_ai::SignedSummary {
+                content: summary.clone(),
+                proof: s.clone(),
+            }))
+        }
+        ion_ai::CheckpointProof::Window(w)
+            if w.source == *source && w.envelope == req.envelope_hash() && w.valid() =>
+        {
+            Some(ion_ai::NativeSummary::Window(w.clone()))
+        }
+        _ => None,
+    }
+}
+
+pub struct Projection {
+    pub req: Request,
+    pub source: ReplaySource,
+    pub change: Option<ContextChange>,
+    pub estimated_bytes: usize,
+    pub tokens: Option<u64>,
+    pub pruned: bool,
+    pub compact: bool,
+    pub split: bool,
+    pub hint: Option<HintReceipt>,
+}
+
+impl Envelope {
+    /// Project only the attempt's input. If pruning is needed the returned
+    /// entry must commit at this snapshot's revision before using the request.
+    pub fn project(
+        self,
+        records: &[Record],
+        a: &ActiveTurnSummary,
+        cfg: &ContextPolicy<'_>,
+        usage_since: Seq,
+        prune: Option<AttemptId>,
+        hint: &Hint,
+    ) -> Option<(Projection, Option<Entry>)> {
+        let envelope = self.bytes();
+        let mut pruning = None;
+        let Envelope {
+            source,
+            mut req,
+            change,
+        } = self;
+        let frozen = attempt_context(records, a.last_attempt_input_rev);
+        let (mut out, mut tokens) = if let Some(attempt) = prune {
+            let (entry, out) = project_pruned(&frozen, attempt, &source, cfg.context, envelope)?;
+            pruning = Some(entry);
+            // Reported usage belongs to the original prefix, not the pruned request.
+            (out, None)
+        } else if cfg.context_window.is_some() || cfg.hints {
+            let (out, usage) =
+                project_with_usage(&frozen, &source, cfg.context, envelope, usage_since);
+            (out, Some(usage.tokens))
+        } else {
+            (
+                project_with_envelope(&frozen, &source, cfg.context, envelope),
+                None,
+            )
+        };
+        let receipt = hint.inject(cfg, &mut out, &mut tokens);
+        let over_tokens = cfg
+            .input_tokens
+            .zip(tokens)
+            .is_some_and(|(limit, n)| n > limit);
+        let compact =
+            cfg.enabled && !a.compaction_scheduled() && (out.needs_compaction || over_tokens);
+        req.messages = out.messages;
+        Some((
+            Projection {
+                req,
+                source,
+                change,
+                estimated_bytes: out.estimated_bytes,
+                tokens,
+                pruned: a.context_pruned || prune.is_some(),
+                compact,
+                split: compact
+                    && !a.context_pruned
+                    && prune.is_none()
+                    && ion_session::select_compaction_cut(records, 0).is_none(),
+                hint: receipt,
+            },
+            pruning,
+        ))
+    }
+}
+
+pub fn attempt_context(records: &[Record], rev: Seq) -> Cow<'_, [Record]> {
+    if records.last().is_none_or(|rec| rec.seq <= rev) {
+        return Cow::Borrowed(records);
+    }
+    // Later steering stays out of the frozen input, but a retry can still
+    // depend on a checkpoint or authority change committed after that steer.
+    let retained = |rec: &Record| {
+        matches!(
+            rec.entry,
+            Entry::Compaction { .. } | Entry::AuthorityUpdated { .. } | Entry::ContextPruned { .. }
+        )
+    };
+    let end = records.partition_point(|rec| rec.seq <= rev);
+    let (prefix, later) = records.split_at(end);
+    let Some(last) = later.iter().rposition(retained) else {
+        return Cow::Borrowed(prefix);
+    };
+    let tail = &later[..=last];
+    if tail.iter().all(retained) {
+        return Cow::Borrowed(&records[..end + tail.len()]);
+    }
+    Cow::Owned(
+        prefix
+            .iter()
+            .chain(tail.iter().filter(|r| retained(r)))
+            .cloned()
+            .collect(),
+    )
+}
+
+#[test]
+fn frozen_input_borrows_a_prefix_but_keeps_interleaved_retry_changes() {
+    use ion_ai::{Message, Role};
+    use ion_session::{TurnId, WallMs};
+
+    let turn = TurnId(1);
+    let steer = |n| Record {
+        seq: Seq(n),
+        entry: Entry::SteerAdmitted {
+            turn,
+            key: None,
+            input: Message {
+                role: Role::User,
+                parts: Vec::new(),
+            },
+            wall_ms: WallMs(n),
+        },
+    };
+    let prune = |n| Record {
+        seq: Seq(n),
+        entry: Entry::ContextPruned {
+            turn,
+            attempt: AttemptId(1),
+            keep_from: Seq(1),
+            summarize: true,
+        },
+    };
+    let records = [steer(1), prune(2), steer(3), prune(4), steer(5)];
+    let prefix = attempt_context(&records[..3], Seq(1));
+    assert!(matches!(prefix, Cow::Borrowed(_)));
+    assert_eq!(&*prefix, &records[..2]);
+    let mixed = attempt_context(&records, Seq(1));
+    assert_eq!(
+        mixed.iter().map(|r| r.seq).collect::<Vec<_>>(),
+        [Seq(1), Seq(2), Seq(4)]
+    );
+}

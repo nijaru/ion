@@ -1,7 +1,4 @@
-use std::{
-    collections::VecDeque,
-    sync::{Arc, Mutex},
-};
+use std::sync::{Arc, Mutex};
 
 use super::{
     EffectTracker, Progress, SessionActor,
@@ -14,34 +11,18 @@ use crate::{RuntimeError, RuntimeProfile, ToolContext};
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use ion_session::{
     ActiveTool, DispatchedCall, Event, LiveTail, MachineError, PromptOrigin, ToolStatus, TurnId,
-    batch_allowance,
 };
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
-// Bound worker fan-out even when a provider emits a long run of tool calls.
-const MAX_PARALLEL: usize = 16;
-
-pub(super) struct Batch {
-    calls: VecDeque<DispatchedCall>,
-    admission: Admission,
-    pub room: Room,
-}
-
-pub(super) struct Room {
-    bytes: usize,
-    images: usize,
-}
+pub(super) use crate::turn::{Batch, Room};
+use crate::turn::{Dispatch, Group, Observation};
 
 impl Room {
-    pub fn new(bytes: usize) -> Self {
-        Self {
-            bytes,
-            images: crate::TOOL_IMAGE_BYTES,
-        }
-    }
-
-    pub async fn estimate(port: &Port, p: Arc<RuntimeProfile>) -> Result<Self, RuntimeError> {
+    pub(super) async fn estimate(
+        port: &Port,
+        p: Arc<RuntimeProfile>,
+    ) -> Result<Self, RuntimeError> {
         let desired = p.model_context();
         port.call(move |s| {
             let (_, env) = s.envelope(desired, &p)?;
@@ -51,17 +32,12 @@ impl Room {
                 p.context.keep_recent_turns,
                 env.bytes(),
             );
-            Ok(Self::new(
-                p.context
-                    .max_input_bytes
-                    .saturating_sub(p.context.reply_reserve_bytes)
-                    .saturating_sub(bytes),
-            ))
+            Ok(Self::remaining(&p.context, bytes))
         })
         .await
     }
 
-    pub async fn observe(
+    pub(super) async fn seal_observation(
         &mut self,
         port: &Port,
         p: &RuntimeProfile,
@@ -72,8 +48,6 @@ impl Room {
         if let Some(err) = done.cleanup.take() {
             cleanup.push(err);
         }
-        self.bytes = self.bytes.saturating_sub(done.out.view_bytes());
-        self.images = self.images.saturating_sub(done.out.image_bytes());
         let out = done.out;
         let complete = done.status != ToolStatus::Unknown && !out.raw_truncated;
         let artifact = if out.raw.is_some() || out.capture.is_some() {
@@ -82,18 +56,17 @@ impl Room {
         } else {
             None
         };
-        Ok(Event::ToolObserved {
-            generation: call.generation,
-            occ: call.occ,
-            call_id: call.call_id,
-            tool: call.tool,
-            compact: done.compact,
-            status: done.status,
-            model_view: out.model_view,
-            artifact,
-            images: out.images,
-            wall_ms: p.clock.now_wall(),
-        })
+        Ok(self.observe(
+            call,
+            Observation {
+                compact: done.compact,
+                status: done.status,
+                model_view: out.model_view,
+                artifact,
+                images: out.images,
+            },
+            p.clock.now_wall(),
+        ))
     }
 }
 
@@ -108,25 +81,18 @@ impl SessionActor {
         // Restored calls and operator commands must recheck before dispatch.
         let (admission, room) = match approved {
             Some(approval) => (Admission::Approved, approval.room()),
-            None if operator => (
-                Admission::Operator,
-                Room::new(crate::ToolOutput::VIEW_LIMIT),
-            ),
+            None if operator => (Admission::Operator, Room::new(crate::turn::VIEW_LIMIT)),
             None => (
                 Admission::Recorded,
                 Room::estimate(&self.store.port(), self.profile.clone()).await?,
             ),
         };
-        self.batch = Some(Batch {
-            calls: calls.into(),
-            admission,
-            room,
-        });
+        self.batch = Some(Batch::new(calls, admission, room));
         Ok(())
     }
 
     pub(super) fn has_calls(&self) -> bool {
-        self.batch.as_ref().is_some_and(|b| !b.calls.is_empty())
+        self.batch.as_ref().is_some_and(|b| b.has_calls())
     }
 
     pub(super) async fn dispatch(&mut self) -> Result<(), RuntimeError> {
@@ -134,57 +100,36 @@ impl SessionActor {
         let active = head.active.as_ref().ok_or(MachineError::NoActiveTurn)?;
         let cancel = self.token()?;
         let batch = self.batch.as_mut().ok_or(MachineError::NoActiveTurn)?;
-        let slots = batch.calls.len();
-        let first = batch
-            .calls
-            .pop_front()
-            .ok_or_else(|| MachineError::InvalidEvent("empty tool group".into()))?;
-        let admission = batch.admission;
-        if active.stopping {
-            let (call, _) = describe(first, admission);
-            let done = call.not_started(crate::ToolError::Cancelled);
-            return self.complete_tool(call, done).await;
-        }
-        let group = |call: &DispatchedCall| {
+        let Group {
+            calls,
+            budget,
+            bytes,
+            images,
+        } = match batch.next_group(active.stopping, |name| {
             self.profile
                 .tools
-                .get(&call.tool)
+                .get(name)
                 .and_then(crate::Tool::parallel_group)
+        })? {
+            Dispatch::Skip(call) => {
+                let done = call.not_started(crate::ToolError::Cancelled);
+                return self.complete_tool(call, done).await;
+            }
+            Dispatch::Run(group) => group,
         };
-        let n = if let Some(key) = group(&first) {
-            batch
-                .calls
-                .iter()
-                .take(MAX_PARALLEL - 1)
-                .take_while(|c| group(c) == Some(key))
-                .count()
-        } else {
-            0
-        };
-        let calls: Vec<_> = std::iter::once(first)
-            .chain(batch.calls.drain(..n))
-            .collect();
-        // Reserve output before dispatch; completion order must not decide what fits.
-        let room = &batch.room;
-        let budget = batch_allowance(room.bytes, slots, crate::ToolOutput::VIEW_LIMIT);
-        let bytes = room.bytes / slots;
-        let images = (room.images / slots).min(bytes);
         let turn = active.turn;
         let compact = active.prompt == Some(PromptOrigin::User)
             && !active.compaction_scheduled()
             && self.profile.summarizer_available();
         let active_tools = calls
             .iter()
-            .map(|call| {
-                let label = ion_session::transcript::tool_target(
-                    &call.tool,
-                    &call.args,
-                    Some(&self.profile.cwd),
-                )
-                .map_or_else(
-                    || call.tool.clone(),
-                    |target| format!("{}: {target}", call.tool),
-                );
+            .map(|(call, args)| {
+                let label =
+                    ion_session::transcript::tool_target(&call.tool, args, Some(&self.profile.cwd))
+                        .map_or_else(
+                            || call.tool.clone(),
+                            |target| format!("{}: {target}", call.tool),
+                        );
                 ActiveTool {
                     occ: Some(call.occ),
                     ..ActiveTool::new(label)
@@ -202,8 +147,7 @@ impl SessionActor {
         let mut jobs: FuturesUnordered<_> = calls
             .into_iter()
             .enumerate()
-            .map(|(i, call)| {
-                let (call, args) = describe(call, admission);
+            .map(|(i, (call, args))| {
                 let mut ctx = self.tool_context(
                     &call,
                     turn,
@@ -287,21 +231,4 @@ impl SessionActor {
         });
         ctx
     }
-}
-
-fn describe(call: DispatchedCall, admission: Admission) -> (Call, serde_json::Value) {
-    (
-        Call {
-            generation: call.generation,
-            occ: call.occ,
-            call_id: call.call_id,
-            tool: call.tool,
-            admission: if call.retry {
-                Admission::Retry
-            } else {
-                admission
-            },
-        },
-        call.args,
-    )
 }

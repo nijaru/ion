@@ -1,3 +1,4 @@
+pub(super) use crate::turn::{Admission, Call};
 use crate::{
     PostToolCall, PreToolCall, RuntimeProfile, TOOL_IMAGE_BYTES, ToolContext, ToolError,
     ToolOutcome, ToolOutput, hook::ToolArgs,
@@ -6,21 +7,6 @@ use futures_util::FutureExt;
 use ion_session::{ToolStatus, TurnId};
 use std::{sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
-pub(super) struct Call {
-    pub generation: u64,
-    pub occ: ion_session::OccurrenceId,
-    pub call_id: String,
-    pub tool: String,
-    pub admission: Admission,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Admission {
-    Approved,
-    Operator,
-    Recorded,
-    Retry,
-}
 
 impl Call {
     pub(super) fn not_started(&self, err: ToolError) -> ToolDone {

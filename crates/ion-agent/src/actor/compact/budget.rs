@@ -5,7 +5,7 @@ use ion_session::{
     AttemptId, ContextConfig, Entry, MachineError, Record, Seq, context::fit_checkpoint,
 };
 
-use super::context::attempt_context;
+use crate::turn::attempt_context;
 use crate::{RuntimeError, RuntimeProfile, actor::store::Owner};
 
 pub(super) struct Budget<'a> {

@@ -282,7 +282,7 @@ impl SessionActor {
                     p.compaction.context_window = context_window;
                     p.effort = effort;
                     self.update_tools(tools);
-                    self.images_unsupported = None;
+                    self.requests.reset_images();
                     self.hint = Default::default();
                     Ok(())
                 }
@@ -317,7 +317,7 @@ impl SessionActor {
                     let profile = Arc::make_mut(&mut self.profile);
                     if let Some((provider, _)) = active {
                         profile.provider = provider;
-                        self.images_unsupported = None;
+                        self.requests.reset_images();
                         self.hint = Default::default();
                     }
                     if summary.is_some() {
@@ -363,9 +363,7 @@ impl SessionActor {
                     self.catalog
                         .publish(self.catalog.staged().as_ref(), profile.tools.clone());
                     self.profile = profile;
-                    self.anchor = None;
-                    self.sent = None;
-                    self.images_unsupported = None;
+                    self.requests = Default::default();
                     self.hint = Default::default();
                     Ok(())
                 };

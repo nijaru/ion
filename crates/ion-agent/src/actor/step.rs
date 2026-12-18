@@ -1,12 +1,15 @@
 use super::{
     SessionActor,
-    compact::{Mode, context::Projection},
+    compact::Mode,
     control::Inbox,
     drive::{Approved, Next},
-    images, model,
+    model,
 };
-use crate::{Notice, RuntimeError};
-use ion_ai::{Request, WireError, WireFormat};
+use crate::{
+    Notice, RuntimeError,
+    turn::{self, Attempt, Projection, Retry, Room},
+};
+use ion_ai::{Request, WireError};
 use ion_session::{AttemptId, CommitPlan, Entry, LiveTail, MachineError, TurnId};
 
 struct Dispatch {
@@ -15,8 +18,8 @@ struct Dispatch {
     req: Request,
     change: Option<ion_ai::ContextChange>,
     sent_images: bool,
-    room: super::batch::Room,
-    hint: Option<super::hints::Receipt>,
+    room: Room,
+    hint: Option<turn::HintReceipt>,
 }
 
 impl SessionActor {
@@ -30,7 +33,7 @@ impl SessionActor {
         instructions: Option<String>,
     ) -> Result<(), RuntimeError> {
         let (out, approved) = self.infer(inbox, turn, attempt, instructions).await?;
-        let event = model::model_event(&self.profile, turn, attempt, out);
+        let event = turn::model_event(self.profile.clock.now_wall(), turn, attempt, out);
         self.advance(event, approved).await
     }
 
@@ -40,7 +43,7 @@ impl SessionActor {
         turn: TurnId,
         attempt: AttemptId,
         instructions: Option<String>,
-    ) -> Result<(Result<model::Model, WireError>, Option<Approved>), RuntimeError> {
+    ) -> Result<(Result<turn::Model, WireError>, Option<Approved>), RuntimeError> {
         let cancel = self.token()?;
         let cancelled = || {
             (
@@ -60,8 +63,7 @@ impl SessionActor {
             .prepare_context(inbox, turn, attempt, instructions)
             .await?;
 
-        let mut frozen = false;
-        let mut overflow_retried = false;
+        let mut state = Attempt::default();
         loop {
             if cancel.is_cancelled() {
                 return Ok(cancelled());
@@ -70,7 +72,7 @@ impl SessionActor {
                 Some(ctx) => ctx,
                 None => self.project().await?,
             };
-            overflow_retried |= ctx.pruned;
+            let pruned = ctx.pruned;
             let mut job = self.prepare_request(turn, attempt, ctx);
             if !self.profile.hooks.is_empty() {
                 let p = self.profile.clone();
@@ -85,25 +87,29 @@ impl SessionActor {
                 }
                 // A hook may re-enter the session and steer. Its approval does not
                 // cover the revised request. A retry, however, keeps the original input.
-                if !frozen && self.absorb_steering(turn, attempt).await? {
-                    self.sent = None;
+                if state.can_steer() && self.absorb_steering(turn, attempt).await? {
+                    self.requests.invalidate();
                     continue;
                 }
                 job = checked;
             }
-            frozen = true;
+            state.sending(pruned);
             let (sent_images, room, out) = self.dispatch_model(inbox, job).await?;
-            if !cancel.is_cancelled() {
-                match &out {
-                    Err(WireError::UnsupportedImage(_)) if sent_images => {
-                        self.images_unsupported = Some(self.profile.model.clone());
+            if !cancel.is_cancelled()
+                && let Err(error) = &out
+            {
+                match state.retry(
+                    &mut self.requests,
+                    &self.profile.model,
+                    error,
+                    sent_images,
+                    self.profile.compaction.enabled,
+                ) {
+                    Some(Retry::WithoutImages) => {
                         self.store.port().live(turn, LiveTail::default()).await?;
                         continue;
                     }
-                    Err(WireError::ContextOverflow(_))
-                        if self.profile.compaction.enabled && !overflow_retried =>
-                    {
-                        overflow_retried = true;
+                    Some(Retry::Compact) => {
                         self.store.port().live(turn, LiveTail::default()).await?;
                         let saved = self.start_compaction(Mode::Overflow(attempt), None).await?
                             && self.join_summary(inbox).await?;
@@ -190,26 +196,13 @@ impl SessionActor {
         if let Some(n) = tokens.filter(|_| window.is_some()) {
             self.publish(Notice::ContextTokens(n));
         }
-        let room = super::batch::Room::new(
-            p.context
-                .max_input_bytes
-                .saturating_sub(p.context.reply_reserve_bytes)
-                .saturating_sub(estimated_bytes),
+        let room = Room::remaining(&p.context, estimated_bytes);
+        let sent_images = self.requests.prepare(
+            &mut req,
+            source,
+            p.cache_retention,
+            p.provider.store_responses(),
         );
-        let scope = source
-            .scope
-            .filter(|_| source.api == Some(WireFormat::Responses) && p.provider.store_responses());
-        req.cache_retention = p.cache_retention;
-        req.store_responses = scope.is_some();
-        let sent_images = if self.images_unsupported.as_ref() == Some(&p.model) {
-            images::omit(&mut req);
-            false
-        } else {
-            images::present(&req)
-        };
-        // Include any ephemeral hint in the sent prefix. Codex always sends full input.
-        let previous = self.anchor.take();
-        self.sent = scope.map(|scope| ion_ai::ResponsePrefix::begin(&mut req, scope, previous));
         Dispatch {
             turn,
             attempt,
@@ -249,7 +242,7 @@ impl SessionActor {
         &mut self,
         inbox: &mut Inbox<'_>,
         job: Dispatch,
-    ) -> Result<(bool, super::batch::Room, Result<model::Model, WireError>), RuntimeError> {
+    ) -> Result<(bool, Room, Result<turn::Model, WireError>), RuntimeError> {
         let Dispatch {
             turn,
             attempt,

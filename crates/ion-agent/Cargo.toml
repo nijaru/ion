@@ -11,19 +11,42 @@ repository.workspace = true
 [lints]
 workspace = true
 
-[dependencies]
-futures-util.workspace = true
-ion-session.workspace = true
-ion-ai.workspace = true
-jsonschema.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-sha2.workspace = true
-thiserror.workspace = true
-tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "sync", "time"] }
-tokio-util.workspace = true
-uuid.workspace = true
+[features]
+default = ["native"]
+native = [
+    "ion-ai/http", "ion-session/sqlite", "dep:futures-util", "dep:jsonschema",
+    "dep:serde", "dep:sha2", "dep:thiserror", "dep:tokio", "dep:tokio-util", "dep:uuid",
+]
 
-[dev-dependencies]
+[dependencies]
+futures-util = { workspace = true, optional = true }
+ion-session = { workspace = true, default-features = false }
+ion-ai = { workspace = true, default-features = false }
+jsonschema = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+serde_json.workspace = true
+sha2 = { workspace = true, optional = true }
+thiserror = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true, features = ["rt", "rt-multi-thread", "macros", "sync", "time"] }
+tokio-util = { workspace = true, optional = true }
+uuid = { workspace = true, optional = true }
+
+[[example]]
+name = "embedded"
+required-features = ["native"]
+
+[[test]]
+name = "runtime"
+required-features = ["native"]
+
+[[test]]
+name = "sdk"
+required-features = ["native"]
+
+[[test]]
+name = "sdk_external"
+required-features = ["native"]
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "net"] }

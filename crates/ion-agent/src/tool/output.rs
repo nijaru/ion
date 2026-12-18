@@ -3,9 +3,6 @@ use ion_ai::ImageData;
 
 const DIAGNOSTIC_BYTES: usize = 512;
 
-/// Maximum combined media-type and base64 bytes per tool result, separate from text.
-pub const TOOL_IMAGE_BYTES: usize = 5 * 1024 * 1024;
-
 /// A tool can report only settled outcomes. The actor owns skipped and
 /// unknown results, which depend on dispatch and custody.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -42,8 +39,6 @@ impl ToolOutput {
     pub fn is_error(&self) -> bool {
         self.outcome != ToolOutcome::Success
     }
-
-    pub(crate) const VIEW_LIMIT: usize = 50 * 1024;
 
     pub(crate) fn bytes(&self) -> usize {
         if let Some(capture) = &self.capture {
@@ -82,10 +77,7 @@ impl ToolOutput {
     }
 
     pub(crate) fn image_bytes(&self) -> usize {
-        self.images.iter().fold(0_usize, |n, img| {
-            n.saturating_add(img.media_type.len())
-                .saturating_add(img.data_b64.len())
-        })
+        crate::turn::image_bytes(&self.images)
     }
 
     pub(crate) fn bound_text(&mut self, mut remaining: usize) {

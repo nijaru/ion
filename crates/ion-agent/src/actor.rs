@@ -4,9 +4,6 @@ mod batch;
 mod compact;
 mod control;
 mod drive;
-mod envelope;
-mod hints;
-mod images;
 mod progress;
 mod recovery;
 mod scope;
@@ -24,9 +21,9 @@ use command::{Command, Control, Reply, ResultSlot, Settlement, StopReply};
 
 use std::{path::PathBuf, sync::Arc};
 
-use ion_ai::{ModelRef, StopReason};
+use crate::turn::Requests;
 use ion_session::{
-    Committed, Entry, Event, JournalError, KeyReceipt, MachineError, SessionId, TurnId, TurnMachine,
+    Committed, Event, JournalError, KeyReceipt, MachineError, SessionId, TurnId, TurnMachine,
 };
 use tokio::{
     sync::{Semaphore, broadcast, mpsc, watch},
@@ -72,10 +69,8 @@ pub(crate) struct SessionActor {
     cleanup_start: usize,
     stop_hook: Option<JoinHandle<Result<(), crate::HookError>>>,
     report: CloseReport,
-    images_unsupported: Option<ModelRef>,
-    hint: hints::Hint,
-    sent: Option<ion_ai::ResponsePrefix>,
-    anchor: Option<ion_ai::Continuation>,
+    requests: Requests,
+    hint: crate::turn::Hint,
 }
 
 impl SessionActor {
@@ -146,10 +141,8 @@ impl SessionActor {
             cleanup_start: 0,
             stop_hook: None,
             report: CloseReport::default(),
-            images_unsupported: None,
-            hint: hints::Hint::default(),
-            sent: None,
-            anchor: None,
+            requests: Requests::default(),
+            hint: crate::turn::Hint::default(),
         };
         let task = tokio::spawn(actor.run(rx, urgent));
         Ok(Session {
@@ -398,24 +391,7 @@ impl SessionActor {
         let records = applied.records;
         for rec in records {
             self.track(&rec.entry);
-            match &rec.entry {
-                Entry::AssistantCommitted {
-                    response_id: Some(id),
-                    stop: StopReason::EndTurn | StopReason::ToolUse,
-                    msg,
-                    ..
-                } => {
-                    self.anchor = self.sent.take().map(|sent| sent.finish(id.clone(), msg));
-                }
-                Entry::AssistantCommitted { .. }
-                | Entry::Compaction { .. }
-                | Entry::TurnStopRequested { .. }
-                | Entry::ModelAborted { .. } => {
-                    self.sent = None;
-                    self.anchor = None;
-                }
-                _ => {}
-            }
+            self.requests.committed(&rec.entry);
             if let Some(out) = self.output.push(&rec) {
                 self.cancel = None;
                 self.batch = None;
