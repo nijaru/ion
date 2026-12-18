@@ -345,6 +345,17 @@ fn load_more_focuses_the_first_new_filtered_match() {
         app.menu.as_ref().unwrap().picker.selected().unwrap().id,
         Choice::MoreSessions
     );
+    let hints: String = out
+        .shadow()
+        .unwrap()
+        .cells()
+        .iter()
+        .map(|cell| cell.ch)
+        .collect();
+    assert!(
+        hints.contains("Enter load more") && !hints.contains("Ctrl+P path"),
+        "{hints}"
+    );
     key(&mut app, Key::Enter);
     let i = 2 * N;
     app.sessions_loaded(

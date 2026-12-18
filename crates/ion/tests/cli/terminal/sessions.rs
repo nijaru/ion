@@ -617,7 +617,10 @@ async fn unavailable_paused_route_reopens_passively_and_recovers_after_login() {
         let mut tty = Pty::open(cli.cmd(["--read-only", flag]).current_dir(&cwd));
         tty.reply_cursor().await;
         if flag == "-r" {
-            tty.until("unfinished fixture").await;
+            tty.until_frame("paused session ready to select", |screen| {
+                screen.contains("unfinished fixture") && screen.contains("Enter select")
+            })
+            .await;
             tty.send("\r").await;
         }
         tty.until("Paused turn requires recorded-local/recorded; run /login to recover or /new")

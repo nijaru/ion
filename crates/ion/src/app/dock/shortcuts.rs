@@ -21,6 +21,8 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
         (true, true) => "Tab selected",
         (true, false) => "Tab all",
     };
+    let choice = selected.filter(|row| row.available).map(|row| &row.id);
+    let clear = if filtered { "Ctrl+U clear" } else { "" };
     let actions: &[&str] = match menu.kind {
         MenuKind::Settings if selected.is_none() => &[exit],
         MenuKind::Settings if selected.is_some_and(|r| !r.available) => {
@@ -61,17 +63,30 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
             Some(Choice::AddProvider) => &["Enter add", exit],
             _ => &["Enter manage", exit],
         },
-        MenuKind::Sessions => &[
-            "Ctrl+S sort",
-            "Tab scope",
-            "Ctrl+N named",
-            "Ctrl+P path",
-            "Enter select",
-            exit,
-        ],
+        MenuKind::Sessions => {
+            let (path, action) = match choice {
+                Some(Choice::Session(_)) => ("Ctrl+P path", "Enter select"),
+                Some(Choice::MoreSessions) => ("", "Enter load more"),
+                _ => ("", clear),
+            };
+            &[
+                "Ctrl+S sort",
+                "Tab scope",
+                "Ctrl+N named",
+                path,
+                action,
+                exit,
+            ]
+        }
+        MenuKind::Commands | MenuKind::Changes if choice.is_none() => &[clear, "Esc back"],
         MenuKind::Commands => &["Enter inspect", "Esc back"],
         MenuKind::Changes => &["Enter inspect", "Ctrl+R revise", "Esc back"],
-        MenuKind::Prompts => &["Ctrl+R older", "Enter recall", "Esc cancel"],
+        MenuKind::Prompts => match menu.picker.position() {
+            None => &[clear, "Esc cancel"],
+            Some((_, 1)) => &["Enter recall", "Esc cancel"],
+            Some((i, n)) if i == n => &["↑ newer", "Enter recall", "Esc cancel"],
+            _ => &["Ctrl+R older", "Enter recall", "Esc cancel"],
+        },
         MenuKind::Help | MenuKind::SessionInfo => &["↑↓ navigate", "PgUp/PgDn scroll", exit],
         _ if selected.is_none() => &[exit],
         _ => &["↑↓ navigate", "Enter select", exit],
@@ -90,6 +105,8 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
         ],
         MenuKind::Scoped => &["Enter toggle", "Ctrl+S save", "Esc"],
         MenuKind::Thinking => &["Enter", "Ctrl+S save", exit],
+        MenuKind::Sessions if choice == Some(&Choice::MoreSessions) => &["Enter load more", "Esc"],
+        MenuKind::Sessions if choice.is_none() && filtered => &[clear, "Tab scope", "Esc"],
         MenuKind::Sessions => &["Tab scope", "Ctrl+S sort", "Esc"],
         _ => actions,
     };

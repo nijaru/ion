@@ -84,6 +84,34 @@ fn picker_hints_tighten_before_losing_actions() {
 }
 
 #[test]
+fn prompt_hints_follow_the_filtered_history_and_navigation_bounds() {
+    let mut app = TuiApp::new(80, 24);
+    app.composer.remember("older".into()).unwrap();
+    app.composer.remember("recent".into()).unwrap();
+    app.key(Key::Ctrl('r'));
+    let hints = |app: &mut TuiApp| {
+        let layout = app.dock_layout();
+        row(&app.frame(&layout), 23)
+    };
+    assert!(hints(&mut app).contains("Ctrl+R older"));
+    app.key(Key::Ctrl('r'));
+    assert!(hints(&mut app).contains("↑ newer"));
+    app.key(Key::Char('x'));
+    let empty = hints(&mut app);
+    assert!(
+        empty.contains("Ctrl+U clear") && !empty.contains("Enter"),
+        "{empty}"
+    );
+    app.key(Key::Ctrl('u'));
+    app.key(Key::Char('c'));
+    let single = hints(&mut app);
+    assert!(
+        single.contains("Enter recall") && !single.contains("older"),
+        "{single}"
+    );
+}
+
+#[test]
 fn phone_picker_shortcuts_wrap_without_cutting_off_actions() {
     let mut app = TuiApp::new(24, 40);
     for (kind, hints) in [
@@ -112,15 +140,22 @@ fn phone_picker_shortcuts_wrap_without_cutting_off_actions() {
         ),
         (MenuKind::Settings, &["Enter toggle", "Esc"]),
     ] {
-        let rows = if kind == MenuKind::Model {
-            vec![crate::PickerRow {
-                id: Choice::Model("local/test".into()),
-                label: "local/test".into(),
-                available: true,
-            }]
-        } else {
-            Vec::new()
+        let id = match kind {
+            MenuKind::Model => Choice::Model("local/test".into()),
+            MenuKind::Sessions => Choice::Session(crate::SessionTarget {
+                path: "saved.db".into(),
+                id: ion_session::SessionId("test".into()),
+                rev: ion_session::Seq(1),
+                named: false,
+                workspace: None,
+            }),
+            _ => Choice::Thinking(None),
         };
+        let rows = vec![crate::PickerRow {
+            id,
+            label: "test".into(),
+            available: true,
+        }];
         if kind == MenuKind::Settings {
             app.code_exec_locked = false;
             app.composer.insert("/settings");
