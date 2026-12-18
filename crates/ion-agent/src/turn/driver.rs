@@ -1,10 +1,10 @@
 //! Drive committed work until the host closes. Hosts own waits, not retry or delivery order.
 use super::{
     Batch, Call, Group, Model, Observation, Projection, Requests, Room, SentRequest,
-    batch::Dispatch, model_event,
+    batch::Dispatch, owner::Update,
 };
 use ion_ai::{CacheRetention, ContextChange, Request, WireError};
-use ion_session::{AttemptId, ContextConfig, Event, TurnId, WallMs};
+use ion_session::{AttemptId, ContextConfig, TurnId, WallMs};
 
 pub enum Summary {
     BeforeModel(Option<String>),
@@ -90,7 +90,7 @@ pub trait Host {
         sent: SentRequest,
     ) -> Result<Result<Model, WireError>, Self::Error>;
     async fn clear_live(&mut self, turn: TurnId) -> Result<(), Self::Error>;
-    async fn advance(&mut self, event: Event, approved: Option<Room>) -> Result<(), Self::Error>;
+    async fn advance(&mut self, update: Update) -> Result<(), Self::Error>;
 }
 
 /// A completed observation is committed before polling for another group or
@@ -105,7 +105,7 @@ pub async fn run<H: Host>(mut host: H) -> Result<(), H::Error> {
         match next {
             Ready::Request(attempt, instructions) => {
                 let (out, room) = infer(&mut host, &attempt, instructions).await?;
-                host.advance(model_event(host.now(), attempt.turn, attempt.id, out), room)
+                host.advance(Update::model(&attempt, host.now(), out, room))
                     .await?;
             }
             Ready::Batch(batch) => dispatch(&mut host, batch).await?,
@@ -120,7 +120,7 @@ async fn dispatch<H: Host>(host: &mut H, mut batch: Batch) -> Result<(), H::Erro
             Dispatch::Skip(call) => {
                 let result = call.not_started(None);
                 let event = batch.room.observe(call, result, host.now());
-                host.advance(event, None).await?;
+                host.advance(event.into()).await?;
             }
             Dispatch::Run(group) => {
                 let count = group.calls.len();
@@ -128,7 +128,7 @@ async fn dispatch<H: Host>(host: &mut H, mut batch: Batch) -> Result<(), H::Erro
                 for _ in 0..count {
                     let (call, result) = host.complete().await?;
                     let event = batch.room.observe(call, result, host.now());
-                    host.advance(event, None).await?;
+                    host.advance(event.into()).await?;
                 }
             }
         }

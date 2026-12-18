@@ -10,6 +10,8 @@ mod host;
 mod mem;
 #[path = "sim/operator.rs"]
 mod operator;
+#[path = "sim/pending.rs"]
+mod pending;
 #[path = "sim/projection.rs"]
 mod projection;
 #[path = "sim/review.rs"]
@@ -90,7 +92,7 @@ fn plan(j: &impl Journal, ev: Event) -> Result<Step, MachineError> {
 
 fn run(j: &mut impl Journal, ev: Event) -> AppliedStep {
     let step = plan(j, ev).unwrap();
-    let Committed::Applied(applied) = step.commit_with(|p| j.commit(p)).unwrap() else {
+    let Committed::Applied(applied) = step.commit(j).unwrap() else {
         panic!("expected a fresh commit");
     };
     applied
@@ -439,9 +441,7 @@ fn key_receipt(mut j: impl Journal) {
     assert_eq!(receipt.turn, TurnId(1));
     let again = plan(&j, submit("start")).unwrap();
     assert_eq!(again.receipt(), Some(TurnId(1)));
-    assert!(
-        matches!(again.commit_with::<JournalError>(|_| panic!("duplicate write")).unwrap(), Committed::Existing(r) if r == receipt)
-    );
+    assert!(matches!(again.commit(&mut j).unwrap(), Committed::Existing(r) if r == receipt));
     assert_eq!(
         plan(&j, submit("changed")),
         Err(MachineError::KeyConflict(receipt.key.clone()))

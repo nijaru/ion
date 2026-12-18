@@ -2,7 +2,7 @@ use super::{SessionActor, compact::Mode, control::Inbox, drive::Next, model};
 use crate::{
     Notice, RuntimeError,
     turn::{
-        self, Projection, Room, SentRequest,
+        self, Projection, SentRequest,
         driver::{self, Attempt, Host, Ready, Review, Summary, SummaryResult},
     },
 };
@@ -28,12 +28,12 @@ impl SessionActor {
     }
 
     async fn absorb_steering(
-        &self,
+        &mut self,
         turn: TurnId,
         attempt: AttemptId,
     ) -> Result<bool, RuntimeError> {
         self.store
-            .call(move |s| {
+            .commit(move |s| {
                 let head = s.journal().head()?;
                 if !head
                     .active
@@ -175,7 +175,7 @@ impl Host for Native<'_, '_> {
         let (turn, attempt) = (attempt.turn, attempt.id);
         self.actor
             .store
-            .call(move |s| {
+            .commit(move |s| {
                 s.commit(CommitPlan {
                     expected_rev: s.journal().head()?.rev,
                     entries: vec![Entry::ModelContext {
@@ -208,12 +208,8 @@ impl Host for Native<'_, '_> {
             .await?;
         Ok(())
     }
-    async fn advance(
-        &mut self,
-        event: ion_session::Event,
-        approved: Option<Room>,
-    ) -> Result<(), RuntimeError> {
-        self.actor.advance(event, approved).await
+    async fn advance(&mut self, update: turn::owner::Update) -> Result<(), RuntimeError> {
+        self.actor.advance(update).await
     }
     fn context_tokens(&self, n: u64) {
         self.actor.publish(Notice::ContextTokens(n));

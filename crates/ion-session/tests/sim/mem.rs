@@ -42,7 +42,7 @@ fn lost_intent_ack_releases_no_work_and_resume_reports_unknown() {
     let step = plan(&j, batch(attempt, 1)).unwrap();
     j.fail_next_uncertain();
     assert!(matches!(
-        step.commit_with(|p| j.commit(p)),
+        step.commit(&mut j),
         Err(JournalError::CommitUncertain(_))
     ));
     let mut j = j.reopen();
@@ -69,7 +69,7 @@ fn duplicate_at_commit_does_not_release_a_second_model_call() {
     let mut j = MemJournal::new(sid());
     let pending = plan(&j, submit("start")).unwrap();
     let first = run(&mut j, submit("start"));
-    assert!(matches!(pending.commit_with(|p| j.commit(p)).unwrap(),
+    assert!(matches!(pending.commit(&mut j).unwrap(),
         Committed::Existing(r) if Some(r.turn) == first.receipt));
     assert_eq!(j.all_records().unwrap(), first.records);
 }

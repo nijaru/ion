@@ -188,18 +188,51 @@ impl Step {
         }
     }
 
-    /// The writer must report the outcome of this exact plan, fencing itself
-    /// on uncertainty. Never dispatch from a duplicate or a lost acknowledgement.
-    pub fn commit_with<E>(
+    /// Own the exclusive writer until this decision is acknowledged. Only a
+    /// fresh append releases effects. Errors and cancellation discard the writer;
+    /// the backend may still finish, so reacquire custody and reload before retry.
+    /// The host must supply a unique capability (not a cloneable client) and
+    /// report the outcome of this exact plan.
+    pub async fn commit_with<W: 'static, E>(
         self,
-        commit: impl FnOnce(CommitPlan) -> Result<crate::CommitOutcome, E>,
+        mut writer: W,
+        append: impl AsyncFnOnce(&mut W, CommitPlan) -> Result<crate::CommitOutcome, E>,
+    ) -> Result<(W, Committed), E> {
+        let committed = match self.prepare() {
+            Ok((plan, finish)) => finish(append(&mut writer, plan).await?),
+            Err(done) => done,
+        };
+        Ok((writer, committed))
+    }
+
+    /// A synchronous journal has no suspension point and fences itself on uncertainty.
+    pub fn commit(
+        self,
+        journal: &mut impl crate::Journal,
+    ) -> Result<Committed, crate::JournalError> {
+        self.commit_sync(|plan| journal.commit(plan))
+    }
+
+    /// Run inside the writer's job. The writer must fence itself on uncertainty.
+    pub fn commit_sync<E>(
+        self,
+        append: impl FnOnce(CommitPlan) -> Result<crate::CommitOutcome, E>,
     ) -> Result<Committed, E> {
+        match self.prepare() {
+            Ok((plan, finish)) => Ok(finish(append(plan)?)),
+            Err(done) => Ok(done),
+        }
+    }
+
+    fn prepare(
+        self,
+    ) -> Result<(CommitPlan, impl FnOnce(crate::CommitOutcome) -> Committed), Committed> {
         let p = match self {
-            Self::Existing(r) => return Ok(Committed::Existing(r)),
-            Self::Noop => return Ok(Committed::Noop),
+            Self::Existing(r) => return Err(Committed::Existing(r)),
+            Self::Noop => return Err(Committed::Noop),
             Self::Proposed(p) => p,
         };
-        Ok(match commit(p.plan)? {
+        Ok((p.plan, move |outcome| match outcome {
             crate::CommitOutcome::Existing(r) => Committed::Existing(r),
             crate::CommitOutcome::Applied(records) => Committed::Applied(AppliedStep {
                 records,
@@ -207,7 +240,7 @@ impl Step {
                 settled: p.settled,
                 receipt: p.receipt,
             }),
-        })
+        }))
     }
 }
 

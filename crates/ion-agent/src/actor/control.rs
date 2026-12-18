@@ -275,7 +275,7 @@ impl SessionActor {
                         model: model.clone(),
                     };
                     self.store
-                        .call(move |s| {
+                        .commit(move |s| {
                             let expected_rev = s.journal().head()?.rev;
                             s.commit(ion_session::CommitPlan {
                                 expected_rev,

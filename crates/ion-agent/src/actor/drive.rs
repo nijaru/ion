@@ -106,7 +106,7 @@ impl SessionActor {
         if next.staged.is_some() {
             let authority = self.profile.authority_with(&next.tools);
             self.store
-                .call(move |s| {
+                .commit(move |s| {
                     let head = s.journal().head()?;
                     s.commit(CommitPlan {
                         expected_rev: head.rev,

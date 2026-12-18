@@ -21,10 +21,11 @@ use command::{Command, Control, Reply, ResultSlot, Settlement, StopReply};
 
 use std::{path::PathBuf, sync::Arc};
 
-use crate::turn::{Room, owner};
-use ion_session::{
-    Committed, Event, JournalError, KeyReceipt, MachineError, SessionId, TurnId, TurnMachine,
+use crate::turn::{
+    Batch, Room,
+    owner::{self, Work},
 };
+use ion_session::{Event, JournalError, KeyReceipt, MachineError, SessionId, TurnId};
 use tokio::{
     sync::{Semaphore, broadcast, mpsc, watch},
     task::JoinHandle,
@@ -317,13 +318,10 @@ impl SessionActor {
             return Ok(self.stop_hook.is_some());
         };
         self.require_worker(target.turn)?;
-        self.advance(
-            Event::StopRequested {
-                target,
-                wall_ms: self.profile.clock.now_wall(),
-            },
-            None,
-        )
+        self.advance(owner::Update::from(Event::StopRequested {
+            target,
+            wall_ms: self.profile.clock.now_wall(),
+        }))
         .await?;
         Ok(true)
     }
@@ -344,15 +342,16 @@ impl SessionActor {
         self.store.call(|s| Ok(s.journal().head()?)).await
     }
 
-    async fn advance(&mut self, ev: Event, approved: Option<Room>) -> Result<(), RuntimeError> {
+    async fn advance(&mut self, update: owner::Update) -> Result<(), RuntimeError> {
         let out = self
             .store
-            .call(move |s| {
-                let step = TurnMachine::step(&s.journal().head()?, None, ev)?;
-                step.commit_with(|plan| s.commit(plan))
+            .commit(move |s| {
+                update
+                    .step(&s.journal().head()?)?
+                    .commit(|plan| s.commit(plan))
             })
             .await?;
-        self.applied(out, approved, None, None).await?;
+        self.applied(out, None, None).await?;
         Ok(())
     }
 
@@ -364,30 +363,81 @@ impl SessionActor {
     ) -> Result<Option<KeyReceipt>, RuntimeError> {
         let out = self
             .store
-            .call(move |s| step.commit_with(|plan| s.commit(plan)))
+            .commit(move |s| owner::Update::from(step).commit(|plan| s.commit(plan)))
             .await?;
-        self.applied(out, None, guard, next).await
+        self.applied(out, guard, next).await
     }
 
     async fn applied(
         &mut self,
-        out: Committed,
-        approved: Option<Room>,
+        out: owner::Update<ion_session::Committed>,
         guard: Option<&CancellationToken>,
         next: Option<Activation>,
     ) -> Result<Option<KeyReceipt>, RuntimeError> {
-        owner::install(
-            self,
-            out,
-            approved,
-            |actor| {
-                if let Some(next) = next {
-                    actor.install(next);
+        let installed = match self
+            .owner
+            .install(out, guard.is_some_and(CancellationToken::is_cancelled))
+        {
+            owner::Installation::Applied(installed) => installed,
+            owner::Installation::Existing(receipt) => return Ok(Some(receipt)),
+            owner::Installation::Noop => return Ok(None),
+        };
+        if let Some(next) = next {
+            self.install(next);
+        }
+        for (rec, change) in installed.records {
+            self.track(change);
+            if let Some(out) = self.output.push(&rec) {
+                self.cancel = None;
+                let turn = out.turn;
+                let outcome = out.outcome.clone();
+                self.settled.send_replace(Some(Ok(Arc::new(out))));
+                self.publish(Notice::TurnSettled {
+                    turn,
+                    outcome,
+                    rev: rec.seq,
+                    continuation: installed.continuation,
+                });
+            }
+        }
+        if installed.stop {
+            self.token()?.cancel();
+            self.stop_pending = true;
+        }
+        for work in installed.work {
+            match work {
+                Work::Request(turn, attempt, instructions) => {
+                    self.work = drive::Work::Request(turn, attempt, instructions)
                 }
-            },
-            || guard.is_some_and(CancellationToken::is_cancelled),
-        )
-        .await
+                Work::Cancel(turn) => self.signal_stop(turn),
+                Work::Compact(instructions) => {
+                    self.start_compaction(
+                        compact::Mode::Manual {
+                            cancel: self.root.child_token(),
+                            tx: None,
+                        },
+                        instructions,
+                    )
+                    .await?;
+                }
+                Work::Batch(batch) => self.queue_batch(batch),
+                Work::Estimate(calls) => {
+                    let room = Room::estimate(&self.store.port(), self.profile.clone()).await?;
+                    self.queue_batch(Batch::recorded(calls, room));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn queue_batch(&mut self, mut batch: Batch) {
+        batch.group_by(|tool| {
+            self.profile
+                .tools
+                .get(tool)
+                .and_then(crate::Tool::parallel_group)
+        });
+        self.work = drive::Work::Batch(batch);
     }
 
     fn prepare_tools(&self) -> Activation {
@@ -410,81 +460,6 @@ impl SessionActor {
     }
 }
 
-impl owner::Sink for SessionActor {
-    type Error = RuntimeError;
-
-    fn owner(&mut self) -> &mut owner::Owner {
-        &mut self.owner
-    }
-
-    fn request(
-        &mut self,
-        turn: TurnId,
-        attempt: ion_session::AttemptId,
-        instructions: Option<String>,
-    ) {
-        self.work = drive::Work::Request(turn, attempt, instructions);
-    }
-
-    fn batch(&mut self, batch: crate::turn::Batch) {
-        self.work = drive::Work::Batch(batch);
-    }
-
-    fn parallel_group(&self, tool: &str) -> Option<&'static str> {
-        self.profile
-            .tools
-            .get(tool)
-            .and_then(crate::Tool::parallel_group)
-    }
-
-    async fn estimate(&mut self) -> Result<Room, RuntimeError> {
-        Room::estimate(&self.store.port(), self.profile.clone()).await
-    }
-
-    async fn compact(&mut self, instructions: Option<String>) -> Result<(), RuntimeError> {
-        self.start_compaction(
-            compact::Mode::Manual {
-                cancel: self.root.child_token(),
-                tx: None,
-            },
-            instructions,
-        )
-        .await?;
-        Ok(())
-    }
-
-    fn cancel_active(&mut self, turn: TurnId) {
-        self.signal_stop(turn);
-    }
-
-    fn record(
-        &mut self,
-        rec: &ion_session::Record,
-        change: crate::turn::lifecycle::Change,
-        continuation: Option<TurnId>,
-    ) {
-        self.track(change);
-        if let Some(out) = self.output.push(rec) {
-            self.cancel = None;
-            let turn = out.turn;
-            let outcome = out.outcome.clone();
-            self.settled.send_replace(Some(Ok(Arc::new(out))));
-            self.publish(Notice::TurnSettled {
-                turn,
-                outcome,
-                rev: rec.seq,
-                continuation,
-            });
-        }
-    }
-
-    fn cancel_admitted(&mut self) {
-        if let Some(cancel) = &self.cancel {
-            cancel.cancel();
-            self.stop_pending = true;
-        }
-    }
-}
 fn reply<T>(tx: Reply<T>, out: Result<T, RuntimeError>) -> Result<(), RuntimeError> {
     let status = check_commit(&out);
     let _ = tx.send(out);

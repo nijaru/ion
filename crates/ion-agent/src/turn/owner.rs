@@ -64,27 +64,6 @@ pub struct Owner {
     pub lifecycle: Lifecycle,
 }
 
-#[allow(async_fn_in_trait)]
-pub trait Sink {
-    type Error;
-    fn owner(&mut self) -> &mut Owner;
-    fn record(&mut self, _record: &Record, _change: Change, _continuation: Option<TurnId>) {}
-    fn cancel_admitted(&mut self);
-    fn cancel_active(&mut self, turn: TurnId);
-    fn request(
-        &mut self,
-        turn: TurnId,
-        attempt: ion_session::AttemptId,
-        instructions: Option<String>,
-    );
-    fn parallel_group(&self, _tool: &str) -> Option<&'static str> {
-        None
-    }
-    async fn estimate(&mut self) -> Result<Room, Self::Error>;
-    fn batch(&mut self, batch: Batch);
-    async fn compact(&mut self, instructions: Option<String>) -> Result<(), Self::Error>;
-}
-
 const CONTINUATION: &str = "Preserve the active user request, verified progress, remaining authorized work, the next concrete action, and any blockers or missing permissions for the continuation.";
 
 fn continuation_instructions(instructions: Option<String>) -> String {
@@ -96,70 +75,160 @@ fn continuation_instructions(instructions: Option<String>) -> String {
     instructions
 }
 
-/// Install all records synchronously before yielding work. A guard cancelled
-/// during admission stops the newly installed turn, not its predecessor.
-pub async fn install<H: Sink>(
-    host: &mut H,
-    committed: Committed,
-    mut approved: Option<Room>,
-    activate: impl FnOnce(&mut H),
-    cancelled: impl FnOnce() -> bool,
-) -> Result<Option<KeyReceipt>, H::Error> {
-    let applied = match committed {
-        Committed::Existing(receipt) => return Ok(Some(receipt)),
-        Committed::Noop => return Ok(None),
-        Committed::Applied(applied) => applied,
-    };
-    activate(host);
-    let continuation = applied.effects.iter().find_map(|effect| match effect {
-        Effect::Compact { continuation, .. } => *continuation,
-        _ => None,
-    });
-    for record in applied.records {
-        let owner = host.owner();
-        owner.requests.committed(&record.entry);
-        let change = owner.lifecycle.committed(&record.entry);
-        host.record(&record, change, continuation);
+/// The allowance cannot be detached from the response that earned it.
+pub struct Update<T = Event> {
+    value: T,
+    room: Option<Room>,
+}
+
+impl<T> From<T> for Update<T> {
+    fn from(value: T) -> Self {
+        Self { value, room: None }
     }
-    if cancelled() {
-        host.cancel_admitted();
-    }
-    for effect in applied.effects {
-        match effect {
-            Effect::CallModel { turn, attempt } => host.request(turn, attempt, None),
-            Effect::CancelActive { turn } => host.cancel_active(turn),
-            Effect::Compact {
-                instructions,
-                continuation: Some(turn),
-            } => host.request(
-                turn,
-                ion_session::AttemptId(1),
-                Some(continuation_instructions(instructions)),
-            ),
-            Effect::Compact {
-                instructions,
-                continuation: None,
-            } => host.compact(instructions).await?,
-            Effect::RunTools {
-                calls, operator, ..
-            } => {
-                // Preflight room belongs to this commit alone. Neither operator
-                // commands nor recovered calls inherit model approval.
-                let (admission, room) = if operator {
-                    (Admission::Operator, Room::new(VIEW_LIMIT))
-                } else if let Some(room) = approved.take() {
-                    (Admission::Approved, room)
-                } else {
-                    (Admission::Recorded, host.estimate().await?)
-                };
-                let calls = calls.into_iter().map(|call| {
-                    let group = host.parallel_group(&call.tool);
-                    (call, group)
-                });
-                let batch = Batch::new(calls, admission, room);
-                host.batch(batch);
-            }
+}
+
+impl Update<Event> {
+    pub(super) fn model(
+        attempt: &super::driver::Attempt,
+        now: WallMs,
+        result: Result<super::Model, ion_ai::WireError>,
+        room: Option<Room>,
+    ) -> Self {
+        Self {
+            value: super::model_event(now, attempt.turn, attempt.id, result),
+            room,
         }
     }
-    Ok(None)
+
+    pub fn event(&self) -> &Event {
+        &self.value
+    }
+
+    pub fn step(self, head: &JournalHead) -> Result<Update<Step>, MachineError> {
+        Ok(Update {
+            value: TurnMachine::step(head, None, self.value)?,
+            room: self.room,
+        })
+    }
+}
+
+impl Update<Step> {
+    /// Carry model preflight through the exclusive writer's acknowledgement.
+    /// See [Step::commit_with] for custody and cancellation requirements.
+    pub async fn commit_with<W: 'static, E>(
+        self,
+        writer: W,
+        append: impl AsyncFnOnce(
+            &mut W,
+            ion_session::CommitPlan,
+        ) -> Result<ion_session::CommitOutcome, E>,
+    ) -> Result<(W, Update<Committed>), E> {
+        let (writer, value) = self.value.commit_with(writer, append).await?;
+        Ok((
+            writer,
+            Update {
+                value,
+                room: self.room,
+            },
+        ))
+    }
+
+    pub fn commit<E>(
+        self,
+        write: impl FnOnce(ion_session::CommitPlan) -> Result<ion_session::CommitOutcome, E>,
+    ) -> Result<Update<Committed>, E> {
+        Ok(Update {
+            value: self.value.commit_sync(write)?,
+            room: self.room,
+        })
+    }
+}
+
+pub enum Installation {
+    Applied(Installed),
+    Existing(KeyReceipt),
+    Noop,
+}
+
+pub enum Work {
+    Request(TurnId, ion_session::AttemptId, Option<String>),
+    Batch(Batch),
+    Estimate(Vec<ion_session::DispatchedCall>),
+    Cancel(TurnId),
+    Compact(Option<String>),
+}
+
+pub struct Installed {
+    pub records: Vec<(Record, Change)>,
+    pub continuation: Option<TurnId>,
+    pub stop: bool,
+    pub work: Vec<Work>,
+}
+
+impl Owner {
+    /// Publish records in order before servicing the guard and work.
+    /// A duplicate or no-op returns its receipt without activating a profile.
+    pub fn install(&mut self, commit: Update<Committed>, cancelled: bool) -> Installation {
+        let applied = match commit.value {
+            Committed::Existing(receipt) => return Installation::Existing(receipt),
+            Committed::Noop => return Installation::Noop,
+            Committed::Applied(applied) => applied,
+        };
+        let records = applied
+            .records
+            .into_iter()
+            .map(|record| {
+                self.requests.committed(&record.entry);
+                let change = self.lifecycle.committed(&record.entry);
+                (record, change)
+            })
+            .collect();
+        let mut continuation = None;
+        let mut approved = commit.room;
+        let work = applied
+            .effects
+            .into_iter()
+            .map(|effect| match effect {
+                Effect::CallModel { turn, attempt } => Work::Request(turn, attempt, None),
+                Effect::CancelActive { turn } => Work::Cancel(turn),
+                Effect::Compact {
+                    instructions,
+                    continuation: Some(turn),
+                } => {
+                    continuation = Some(turn);
+                    Work::Request(
+                        turn,
+                        ion_session::AttemptId(1),
+                        Some(continuation_instructions(instructions)),
+                    )
+                }
+                Effect::Compact {
+                    instructions,
+                    continuation: None,
+                } => Work::Compact(instructions),
+                Effect::RunTools {
+                    calls, operator, ..
+                } => {
+                    if operator {
+                        Work::Batch(Batch::new(
+                            calls,
+                            Admission::Operator,
+                            Room::new(VIEW_LIMIT),
+                        ))
+                    } else if let Some(room) = approved.take() {
+                        Work::Batch(Batch::new(calls, Admission::Approved, room))
+                    } else {
+                        Work::Estimate(calls)
+                    }
+                }
+            })
+            .collect();
+        Installation::Applied(Installed {
+            records,
+            continuation,
+            // Recovery can settle a lost turn without starting another worker.
+            stop: cancelled && self.lifecycle.active(),
+            work,
+        })
+    }
 }

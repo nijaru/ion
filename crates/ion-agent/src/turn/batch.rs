@@ -126,16 +126,26 @@ pub(super) enum Dispatch {
 }
 
 impl Batch {
-    /// Pair each committed call with its tool's concurrency key. None is a barrier.
-    pub fn new(
-        calls: impl IntoIterator<Item = (DispatchedCall, Option<&'static str>)>,
+    pub(crate) fn new(
+        calls: impl IntoIterator<Item = DispatchedCall>,
         admission: Admission,
         room: Room,
     ) -> Self {
         Self {
-            calls: calls.into_iter().collect(),
+            calls: calls.into_iter().map(|call| (call, None)).collect(),
             admission,
             room,
+        }
+    }
+
+    pub fn recorded(calls: Vec<DispatchedCall>, estimate: Room) -> Self {
+        Self::new(calls, Admission::Recorded, estimate)
+    }
+
+    /// Without a host concurrency key each call is a barrier.
+    pub fn group_by(&mut self, key: impl Fn(&str) -> Option<&'static str>) {
+        for (call, group) in &mut self.calls {
+            *group = key(&call.tool);
         }
     }
 

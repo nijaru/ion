@@ -56,6 +56,7 @@ type Job = Box<dyn FnOnce(&mut Owner) + Send>;
 pub(super) struct Store {
     tx: mpsc::Sender<Job>,
     thread: thread::JoinHandle<()>,
+    fenced: bool,
     capture_limit: usize,
 }
 
@@ -111,6 +112,7 @@ impl Store {
             Self {
                 tx,
                 thread,
+                fenced: false,
                 capture_limit,
             },
             opened,
@@ -128,7 +130,31 @@ impl Store {
         &self,
         job: impl FnOnce(&mut Owner) -> Result<T, RuntimeError> + Send + 'static,
     ) -> Result<T, RuntimeError> {
+        self.check_writer()?;
         self.port().call(job).await
+    }
+
+    fn check_writer(&self) -> Result<(), RuntimeError> {
+        if self.fenced {
+            return Err(ion_session::JournalError::Fenced.into());
+        }
+        Ok(())
+    }
+
+    /// Queue rejection is clean. Once queued, dropping the actor's await must
+    /// not allow another decision against a potentially advanced journal.
+    pub(super) async fn commit<T: Send + 'static>(
+        &mut self,
+        job: impl FnOnce(&mut Owner) -> Result<T, RuntimeError> + Send + 'static,
+    ) -> Result<T, RuntimeError> {
+        self.check_writer()?;
+        let ack = self.port().enqueue(job).await?;
+        self.fenced = true;
+        let result = ack.await.map_err(|_| {
+            ion_session::JournalError::CommitUncertain("store lost commit acknowledgement".into())
+        })?;
+        self.fenced = super::check_commit(&result).is_err();
+        result
     }
 
     pub(super) async fn close(self) -> Result<(), RuntimeError> {
@@ -189,6 +215,16 @@ impl Port {
         &self,
         job: impl FnOnce(&mut Owner) -> Result<T, RuntimeError> + Send + 'static,
     ) -> Result<T, RuntimeError> {
+        self.enqueue(job)
+            .await?
+            .await
+            .map_err(|_| RuntimeError::Closed)?
+    }
+
+    async fn enqueue<T: Send + 'static>(
+        &self,
+        job: impl FnOnce(&mut Owner) -> Result<T, RuntimeError> + Send + 'static,
+    ) -> Result<oneshot::Receiver<Result<T, RuntimeError>>, RuntimeError> {
         let (tx, rx) = oneshot::channel();
         self.retain()
             .ok_or(RuntimeError::Closed)?
@@ -197,7 +233,7 @@ impl Port {
             }))
             .await
             .map_err(|_| RuntimeError::Closed)?;
-        rx.await.map_err(|_| RuntimeError::Closed)?
+        Ok(rx)
     }
 }
 
@@ -520,6 +556,76 @@ impl Index {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn dropped_commit_ack_fences_until_reopen_and_retry_has_no_effects() {
+        use ion_ai::{ContentPart, Message, ModelId, ModelRef, ProviderId, Role};
+        use ion_session::{
+            Authority, Committed, Event, JournalError, RequestKey, TurnMachine, WallMs,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lost.db");
+        let (mut store, _) =
+            Store::open(Some(Disk::New(path.clone())), broadcast::channel(1).0, None)
+                .await
+                .unwrap();
+        let key = RequestKey("once".into());
+        let event = Event::Submit {
+            key: Some(key.clone()),
+            input: Message {
+                role: Role::User,
+                parts: vec![ContentPart::Text("start".into())],
+            },
+            authority: Authority::new(
+                ModelRef {
+                    provider: ProviderId("offline".into()),
+                    model: ModelId("script".into()),
+                },
+                vec![],
+                [0; 32],
+            ),
+            wall_ms: WallMs(1),
+        };
+        let head = store.call(|s| Ok(s.journal().head()?)).await.unwrap();
+        let step = TurnMachine::step(&head, None, event.clone()).unwrap();
+        let turn = step.receipt().unwrap();
+        // A rejected job was acknowledged and leaves the writer usable.
+        assert!(matches!(
+            store
+                .commit::<()>(|_| Err(JournalError::Busy("test".into()).into()))
+                .await,
+            Err(RuntimeError::Journal(JournalError::Busy(_)))
+        ));
+        let (written, ready) = oneshot::channel();
+        let (release, wait) = oneshot::channel();
+        let rev = tokio::select! {
+            result = store.commit(move |s| {
+                let out = step.commit_sync(|plan| s.commit(plan))?;
+                written.send(s.journal().head()?.rev).unwrap();
+                wait.blocking_recv().unwrap();
+                Ok(out)
+            }) => panic!("unexpected acknowledgement: {result:?}"),
+            rev = ready => rev.unwrap(),
+        };
+        assert!(matches!(
+            store.commit(|_| Ok(())).await,
+            Err(RuntimeError::Journal(JournalError::Fenced))
+        ));
+        assert!(matches!(
+            SqliteJournal::open_existing(&path),
+            Err(JournalError::LeaseHeld)
+        ));
+        release.send(()).unwrap();
+        store.close().await.unwrap();
+
+        let mut db = SqliteJournal::open_existing(&path).unwrap();
+        let receipt = db.lookup_key(&key).unwrap().unwrap();
+        assert_eq!(receipt.turn, turn);
+        let retry = TurnMachine::step(&db.head().unwrap(), Some(&receipt), event).unwrap();
+        assert!(matches!(retry.commit(&mut db).unwrap(), Committed::Existing(r) if r == receipt));
+        assert_eq!(db.head().unwrap().rev, rev);
+    }
 
     #[tokio::test]
     async fn owner_leaves_tokio_and_holds_the_writer_until_effect_custody_ends() {

@@ -25,6 +25,7 @@ struct Local {
     authority: Authority,
     file: String,
     executed: Vec<String>,
+    admissions: Vec<Admission>,
     trace: Vec<(Request, Response)>,
     pending: Rc<Cell<bool>>,
 }
@@ -93,6 +94,7 @@ fn local_with_tools(names: impl IntoIterator<Item = &'static str>) -> Local {
         authority,
         file: "broken".into(),
         executed: vec![],
+        admissions: vec![],
         trace: vec![],
         pending: Rc::new(Cell::new(true)),
     }
@@ -153,7 +155,7 @@ impl Local {
             |_| Ok::<_, ion_session::MachineError>(()),
         )
         .unwrap();
-        activation.commit(step, None).unwrap();
+        activation.commit(step).unwrap();
         activation
     }
 }
@@ -177,9 +179,9 @@ fn only_fresh_admission_installs_and_checks_for_stop_after_commit() {
     let (_, step) =
         owner::admit(&head, None, event.clone(), |_| Ok::<_, MachineError>(())).unwrap();
     let out = step
-        .commit_with(|plan| host.local.journal.commit(plan))
+        .commit_sync(|plan| host.local.journal.commit(plan))
         .unwrap();
-    immediate(owner::install(&mut host, out, None, |_| {}, || true)).unwrap();
+    assert!(host.install(out.into(), true).is_none());
     assert!(host.stopping);
     assert!(matches!(host.ready.take(), Some(Ready::Request(..))));
 
@@ -191,27 +193,14 @@ fn only_fresh_admission_installs_and_checks_for_stop_after_commit() {
     .unwrap();
     for (step, expected) in [(retry, Some(receipt)), (Step::Noop, None)] {
         let out = step
-            .commit_with::<JournalError>(|_| panic!("unexpected write"))
+            .commit_sync::<JournalError>(|_| panic!("unexpected write"))
             .unwrap();
-        let existing = immediate(owner::install(
-            &mut host,
-            out,
-            None,
-            |_| panic!("unexpected activation"),
-            || panic!("unexpected guard"),
-        ))
-        .unwrap();
+        host.stopping = false;
+        let existing = host.install(out.into(), true);
+        assert!(!host.stopping);
         assert_eq!(existing, expected);
         assert!(host.ready.is_none());
     }
-}
-
-// MemJournal and this host's room estimate are synchronous.
-fn immediate<T>(future: impl Future<Output = T>) -> T {
-    let Poll::Ready(out) = pin!(future).poll(&mut Context::from_waker(Waker::noop())) else {
-        panic!("unexpected host wait")
-    };
-    out
 }
 
 async fn yield_once() {
@@ -240,24 +229,45 @@ impl Activation<'_> {
                 wall_ms: self.now(),
             };
             let step = TurnMachine::step(&self.local.journal.head()?, None, event).unwrap();
-            self.commit(step, None)?;
+            self.commit(step)?;
             assert!(self.stopping);
         }
         Ok(())
     }
 
-    fn commit(&mut self, step: ion_session::Step, room: Option<Room>) -> Result<(), JournalError> {
-        let out = step.commit_with(|plan| self.local.journal.commit(plan))?;
-        immediate(owner::install(self, out, room, |_| {}, || false))?;
+    fn commit(&mut self, step: ion_session::Step) -> Result<(), JournalError> {
+        let out = step.commit_sync(|plan| self.local.journal.commit(plan))?;
+        self.install(out.into(), false);
         Ok(())
     }
-}
 
-impl owner::Sink for Activation<'_> {
-    type Error = JournalError;
-    fn owner(&mut self) -> &mut owner::Owner {
-        &mut self.owner
+    fn install(
+        &mut self,
+        out: owner::Update<ion_session::Committed>,
+        cancelled: bool,
+    ) -> Option<ion_session::KeyReceipt> {
+        use owner::Work;
+        let installed = match self.owner.install(out, cancelled) {
+            owner::Installation::Applied(installed) => installed,
+            owner::Installation::Existing(receipt) => return Some(receipt),
+            owner::Installation::Noop => return None,
+        };
+        self.stopping |= installed.stop;
+        for work in installed.work {
+            match work {
+                Work::Request(turn, id, instructions) => self.request(turn, id, instructions),
+                Work::Cancel(_) => self.stopping = true,
+                Work::Compact(_) => panic!("unexpected compaction"),
+                Work::Batch(batch) => assert!(self.ready.replace(Ready::Batch(batch)).is_none()),
+                Work::Estimate(calls) => {
+                    let batch = Batch::recorded(calls, Room::new(VIEW_LIMIT));
+                    assert!(self.ready.replace(Ready::Batch(batch)).is_none());
+                }
+            }
+        }
+        None
     }
+
     fn request(&mut self, turn: TurnId, id: ion_session::AttemptId, instructions: Option<String>) {
         let attempt = Attempt {
             turn,
@@ -275,21 +285,6 @@ impl owner::Sink for Activation<'_> {
                 .replace(Ready::Request(attempt, instructions))
                 .is_none()
         );
-    }
-    fn batch(&mut self, batch: Batch) {
-        assert!(self.ready.replace(Ready::Batch(batch)).is_none());
-    }
-    async fn estimate(&mut self) -> Result<Room, JournalError> {
-        Ok(Room::new(VIEW_LIMIT))
-    }
-    async fn compact(&mut self, _: Option<String>) -> Result<(), JournalError> {
-        panic!("unexpected compaction")
-    }
-    fn cancel_active(&mut self, _: TurnId) {
-        self.stopping = true;
-    }
-    fn cancel_admitted(&mut self) {
-        self.stopping = true;
     }
 }
 
@@ -474,7 +469,8 @@ impl Host for Activation<'_> {
         assert_eq!(self.local.journal.head().unwrap(), head);
         Ok(model)
     }
-    async fn advance(&mut self, event: Event, room: Option<Room>) -> Result<(), JournalError> {
+    async fn advance(&mut self, update: owner::Update) -> Result<(), JournalError> {
+        let event = update.event();
         let intent = matches!(&event, Event::ModelDone { resp, .. } if resp.parts.iter()
             .any(|p| matches!(p, ContentPart::ToolCall { name, .. } if name == "edit")));
         let observed = matches!(&event, Event::ToolObserved { tool, .. } if tool == "edit");
@@ -484,8 +480,11 @@ impl Host for Activation<'_> {
         if intent && self.cut == Some(Cut::LostIntentAck) {
             self.local.journal.fail_next_uncertain();
         }
-        let step = TurnMachine::step(&self.local.journal.head()?, None, event).unwrap();
-        self.commit(step, room)?;
+        let out = update
+            .step(&self.local.journal.head()?)
+            .unwrap()
+            .commit(|plan| self.local.journal.commit(plan))?;
+        self.install(out, false);
         if intent {
             self.checkpoint(Cut::AfterIntent).await?;
         } else if observed {
@@ -505,6 +504,7 @@ impl Host for Activation<'_> {
             assert_eq!(args["path"], "a");
             None
         };
+        self.local.admissions.push(call.admission);
         self.local.executed.push(call.tool.clone());
         let model_view = match call.tool.as_str() {
             "compact" => "scheduled".into(),
@@ -570,9 +570,7 @@ fn stop_between_groups_preserves_the_first_result_and_retry_uncertainty() {
             };
             let step =
                 TurnMachine::step(&activation.local.journal.head().unwrap(), None, event).unwrap();
-            activation
-                .commit(step, Some(Room::new(VIEW_LIMIT)))
-                .unwrap();
+            activation.commit(step).unwrap();
             if retry {
                 let target =
                     ExecutionId::current(&activation.local.journal.head().unwrap()).unwrap();
@@ -588,7 +586,7 @@ fn stop_between_groups_preserves_the_first_result_and_retry_uncertainty() {
                 .unwrap()
                 .unwrap();
                 activation = local.activate();
-                activation.commit(step, None).unwrap();
+                activation.commit(step).unwrap();
             }
             let target = ExecutionId::current(&activation.local.journal.head().unwrap()).unwrap();
             activation.stop.set(Some(target));
@@ -600,6 +598,16 @@ fn stop_between_groups_preserves_the_first_result_and_retry_uncertainty() {
             assert!(matches!(driver.as_mut().poll(&mut cx), Poll::Ready(Ok(()))));
         }
         assert_eq!(local.executed, ["read"]);
+        // The synthetic model event bypassed preflight. Neither that commit
+        // nor a reopened retry may borrow a fresh response's approval.
+        assert!(
+            local.admissions
+                == [if retry {
+                    Admission::Retry
+                } else {
+                    Admission::Recorded
+                }]
+        );
         let statuses: Vec<_> = local
             .journal
             .all_records()
@@ -745,7 +753,7 @@ fn dropped_activation_recovers_only_committed_work() {
         .unwrap()
         .unwrap();
         let mut next = local.activate();
-        next.commit(step, None).unwrap();
+        next.commit(step).unwrap();
         let head = next.local.journal.head().unwrap();
         assert_eq!(target.check(&head), Err(MachineError::StaleGeneration));
         assert!(matches!(
@@ -781,7 +789,10 @@ fn dropped_activation_recovers_only_committed_work() {
 fn compact_and_continue_releases_once_after_the_final_turn() {
     let mut host = local_with_tools(["compact"]);
     host.pending.set(false);
-    immediate(driver::run(host.start())).unwrap();
+    assert!(matches!(
+        pin!(driver::run(host.start())).poll(&mut Context::from_waker(Waker::noop())),
+        Poll::Ready(Ok(()))
+    ));
     assert_eq!(host.executed, ["compact"]);
     assert_eq!(host.trace.len(), 2);
     let [instructions] = host.summaries.as_slice() else {
@@ -839,9 +850,46 @@ fn run_with_cleanup(writable: bool, cleanup_failed: bool) -> Local {
 }
 
 #[test]
+fn portable_commit_keeps_preflight_across_a_pending_ack() {
+    let (req, response) = run_local(true).trace.remove(0);
+    let mut host = local(true);
+    let Some(Ready::Request(attempt, _)) = host.start().ready.take() else {
+        panic!("expected initial request")
+    };
+    let mut cx = Context::from_waker(Waker::noop());
+    let model = SentRequest::new(attempt.turn, &req, None).prepare(
+        response,
+        false,
+        |_| false,
+        |call| async move { Ok(call.args) },
+    );
+    let Poll::Ready(Ok(model)) = pin!(model).poll(&mut cx) else {
+        panic!("expected authorized response")
+    };
+    let update = owner::Update::model(&attempt, WallMs(2), Ok(model), Some(Room::new(512)))
+        .step(&host.journal.head().unwrap())
+        .unwrap();
+    let mut commit = pin!(update.commit_with(host.journal, async |journal, plan| {
+        let outcome = journal.commit(plan)?;
+        yield_once().await;
+        Ok::<_, JournalError>(outcome)
+    }));
+    assert!(commit.as_mut().poll(&mut cx).is_pending());
+    let Poll::Ready(Ok((_, committed))) = commit.as_mut().poll(&mut cx) else {
+        panic!("expected acknowledged update")
+    };
+    let owner::Installation::Applied(installed) = owner::Owner::default().install(committed, false)
+    else {
+        panic!("expected fresh commit")
+    };
+    assert!(matches!(installed.work.as_slice(), [owner::Work::Batch(_)]));
+}
+
+#[test]
 fn local_driver_checks_the_changed_file_and_respects_missing_authority() {
     for writable in [true, false] {
         let host = run_local(writable);
+        assert!(host.admissions.iter().all(|a| *a == Admission::Approved));
         let records = host.journal.reopen().all_records().unwrap();
         assert!(matches!(
             records.last().unwrap().entry,

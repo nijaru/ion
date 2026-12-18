@@ -825,9 +825,7 @@ fn append(db: &mut ion_session::SqliteJournal, first: u64, texts: &[String]) {
             },
         )
         .unwrap();
-        let ion_session::Committed::Applied(started) =
-            started.commit_with(|plan| db.commit(plan)).unwrap()
-        else {
+        let ion_session::Committed::Applied(started) = started.commit(db).unwrap() else {
             panic!("expected fresh admission")
         };
         let [Effect::CallModel { attempt, .. }] = started.effects[..] else {
