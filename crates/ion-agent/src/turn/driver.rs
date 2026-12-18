@@ -5,7 +5,7 @@ use super::{
     owner::{Owner, Pending, Update},
 };
 use ion_ai::{CacheRetention, ContextChange, Request, WireError};
-use ion_session::{AttemptId, ContextConfig, TurnId, WallMs};
+use ion_session::{AttemptId, CommitPlan, ContextConfig, Entry, JournalHead, TurnId, WallMs};
 
 pub enum Summary {
     BeforeModel(Option<String>),
@@ -22,6 +22,10 @@ pub enum SummaryResult {
 pub struct Attempt {
     pub turn: TurnId,
     pub id: AttemptId,
+    pub config: AttemptConfig,
+}
+
+pub struct AttemptConfig {
     pub context: ContextConfig,
     pub window: Option<u64>,
     pub cache: CacheRetention,
@@ -50,7 +54,7 @@ pub trait Host {
     fn owner(&mut self) -> &mut Owner;
     /// Service controls until the owner is ready or the host closes.
     async fn wait(&mut self) -> Result<(), Self::Error>;
-    fn attempt(&self, turn: TurnId, id: AttemptId) -> Result<Attempt, Self::Error>;
+    fn attempt_config(&self, turn: TurnId) -> Result<AttemptConfig, Self::Error>;
     async fn estimate(&mut self) -> Result<Room, Self::Error>;
     fn parallel_group(&self, _tool: &str) -> Option<&'static str> {
         None
@@ -75,9 +79,12 @@ pub trait Host {
     async fn summarize(&mut self, _mode: Summary) -> Result<SummaryResult, Self::Error> {
         Ok(SummaryResult::Unavailable)
     }
-    async fn steer(&mut self, _attempt: &Attempt) -> Result<bool, Self::Error> {
-        Ok(false)
-    }
+    /// Plan against the current writer snapshot. Return true only after the
+    /// resulting commit is acknowledged; propagate uncertain outcomes.
+    async fn commit_if(
+        &mut self,
+        plan: impl FnOnce(&JournalHead) -> Option<CommitPlan> + Send + 'static,
+    ) -> Result<bool, Self::Error>;
     async fn check(&mut self, req: Review) -> Result<Result<Review, WireError>, Self::Error>;
     async fn commit_context(
         &mut self,
@@ -109,7 +116,11 @@ pub async fn run<H: Host>(mut host: H) -> Result<(), H::Error> {
         };
         match next {
             Pending::Request(turn, id, instructions) => {
-                let attempt = host.attempt(turn, id)?;
+                let attempt = Attempt {
+                    turn,
+                    id,
+                    config: host.attempt_config(turn)?,
+                };
                 let (out, room) = infer(&mut host, &attempt, instructions).await?;
                 host.advance(Update::model(&attempt, host.now(), out, room))
                     .await?;
@@ -153,6 +164,18 @@ async fn dispatch<H: Host>(host: &mut H, mut batch: Batch) -> Result<(), H::Erro
     Ok(())
 }
 
+async fn apply_steering<H: Host>(host: &mut H, attempt: &Attempt) -> Result<bool, H::Error> {
+    let (turn, attempt) = (attempt.turn, attempt.id);
+    host.commit_if(move |head| {
+        let active = head.active.as_ref()?;
+        (active.steer_pending && !active.stopping).then(|| CommitPlan {
+            expected_rev: head.rev,
+            entries: vec![Entry::SteeringApplied { turn, attempt }],
+        })
+    })
+    .await
+}
+
 async fn prepare<H: Host>(
     host: &mut H,
     attempt: &Attempt,
@@ -177,7 +200,7 @@ async fn prepare<H: Host>(
             Ok(original)
         }
         _ => {
-            host.steer(attempt).await?;
+            apply_steering(host, attempt).await?;
             Ok(None)
         }
     }
@@ -197,7 +220,8 @@ async fn infer<H: Host>(
     if host.cancelled() {
         return Ok(cancelled());
     }
-    if attempt.id.0 > attempt.max_steps {
+    let config = &attempt.config;
+    if attempt.id.0 > config.max_steps {
         return Ok((
             Err(WireError::InvalidRequest("turn step limit reached".into())),
             None,
@@ -215,7 +239,7 @@ async fn infer<H: Host>(
             Some(ctx) => ctx,
             None => host.project().await?,
         };
-        if let Some(n) = ctx.tokens.filter(|_| attempt.window.is_some()) {
+        if let Some(n) = ctx.tokens.filter(|_| config.window.is_some()) {
             host.context_tokens(n);
         }
         let Projection {
@@ -227,18 +251,18 @@ async fn infer<H: Host>(
             pruned,
             ..
         } = ctx;
-        let room = Room::remaining(&attempt.context, estimated_bytes);
+        let room = Room::remaining(&config.context, estimated_bytes);
         let sent_images =
             host.owner()
                 .requests
-                .prepare(&mut req, source, attempt.cache, attempt.store);
-        if attempt.hooks {
+                .prepare(&mut req, source, config.cache, config.store);
+        if config.hooks {
             req = match host.check(Review(req)).await? {
                 Ok(Review(req)) => req,
                 Err(err) => return Ok((Err(err), None)),
             };
             // Reentrant steering invalidates approval only before first delivery.
-            if !frozen && host.steer(attempt).await? {
+            if !frozen && apply_steering(host, attempt).await? {
                 host.owner().requests.invalidate();
                 continue;
             }
@@ -255,7 +279,7 @@ async fn infer<H: Host>(
         frozen = true;
         overflow_retried |= pruned;
         let model = req.model.clone();
-        let sent = SentRequest::new(attempt.turn, &req, attempt.window);
+        let sent = SentRequest::new(attempt.turn, &req, config.window);
         let out = host.send(req, sent).await?;
         if host.cancelled() {
             return Ok((out, None));
@@ -271,7 +295,7 @@ async fn infer<H: Host>(
                 host.owner().requests.images_unsupported = Some(model);
                 host.clear_live(attempt.turn).await?;
             }
-            Err(WireError::ContextOverflow(_)) if attempt.compact && !overflow_retried => {
+            Err(WireError::ContextOverflow(_)) if config.compact && !overflow_retried => {
                 overflow_retried = true;
                 host.clear_live(attempt.turn).await?;
                 let summary = host.summarize(Summary::Overflow(attempt.id)).await?;

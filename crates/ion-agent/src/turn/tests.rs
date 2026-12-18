@@ -1,5 +1,5 @@
 use super::*;
-use driver::{Attempt, Host, Review};
+use driver::{Attempt, AttemptConfig, Host, Review};
 use ion_ai::{
     ContentPart, Message, ModelContext, ModelId, ProviderId, Response, Role, ToolSpec, WireError,
 };
@@ -7,7 +7,7 @@ use ion_session::{
     Authority, ContextConfig, Event, ExecutionId, Journal, JournalError, MemJournal, ReplayPolicy,
     Seq, SessionId, ToolFingerprint, ToolStatus, TurnMachine, WallMs,
 };
-use ion_session::{CommitPlan, TurnId};
+use ion_session::{CommitPlan, JournalHead, TurnId};
 use serde_json::json;
 use std::{
     cell::Cell,
@@ -26,6 +26,7 @@ struct Local {
     file: String,
     executed: Vec<String>,
     admissions: Vec<Admission>,
+    approvals: Vec<Vec<Message>>,
     trace: Vec<(Request, Response)>,
     pending: Rc<Cell<bool>>,
 }
@@ -95,6 +96,7 @@ fn local_with_tools(names: impl IntoIterator<Item = &'static str>) -> Local {
         file: "broken".into(),
         executed: vec![],
         admissions: vec![],
+        approvals: vec![],
         trace: vec![],
         pending: Rc::new(Cell::new(true)),
     }
@@ -103,6 +105,8 @@ fn local_with_tools(names: impl IntoIterator<Item = &'static str>) -> Local {
 #[derive(Clone, Copy, PartialEq)]
 enum Cut {
     AfterAdmission,
+    DuringApproval,
+    LostSteeringAck,
     AfterContext,
     BeforeIntent,
     LostIntentAck,
@@ -281,6 +285,54 @@ fn passive_custody_blocks_fresh_controls_but_not_keyed_steering_retries() {
     ));
 }
 
+fn user(text: &str) -> Message {
+    Message {
+        role: Role::User,
+        parts: vec![ContentPart::Text(text.into())],
+    }
+}
+
+#[test]
+fn steering_during_approval_requires_ack_and_fresh_review_before_delivery() {
+    for cut in [Cut::DuringApproval, Cut::LostSteeringAck] {
+        let mut local = local_with_tools([]);
+        {
+            let mut host = local.start();
+            host.cut = Some(cut);
+            let mut run = pin!(driver::run(host));
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(run.as_mut().poll(&mut cx).is_pending());
+            let result = run.as_mut().poll(&mut cx);
+            if cut == Cut::LostSteeringAck {
+                assert!(matches!(
+                    result,
+                    Poll::Ready(Err(JournalError::CommitUncertain(_)))
+                ));
+            } else {
+                assert!(matches!(result, Poll::Ready(Ok(()))));
+            }
+        }
+        let records = local.journal.all_records().unwrap();
+        assert_eq!(
+            records
+                .iter()
+                .filter(|r| matches!(r.entry, Entry::SteeringApplied { .. }))
+                .count(),
+            1
+        );
+        let first = vec![user("fix")];
+        if cut == Cut::LostSteeringAck {
+            assert_eq!(local.approvals, [first]);
+            assert!(local.trace.is_empty());
+        } else {
+            let updated = vec![user("fix"), user("instead")];
+            assert_eq!(local.approvals, [first, updated.clone()]);
+            assert_eq!(local.trace.len(), 1);
+            assert_eq!(local.trace[0].0.messages, updated);
+        }
+    }
+}
+
 async fn yield_once() {
     let mut first = true;
     poll_fn(|cx| {
@@ -361,23 +413,25 @@ impl Activation<'_> {
         let Some(owner::Pending::Request(turn, id, _)) = self.owner.take() else {
             panic!("expected model request")
         };
-        self.attempt(turn, id).unwrap()
+        Attempt {
+            turn,
+            id,
+            config: self.attempt_config(turn).unwrap(),
+        }
     }
 }
 
 impl Host for Activation<'_> {
     type Error = JournalError;
 
-    fn attempt(&self, turn: TurnId, id: ion_session::AttemptId) -> Result<Attempt, JournalError> {
-        Ok(Attempt {
-            turn,
-            id,
+    fn attempt_config(&self, _turn: TurnId) -> Result<AttemptConfig, JournalError> {
+        Ok(AttemptConfig {
             context: context(),
             window: None,
             cache: CacheRetention::default(),
             store: false,
             compact: false,
-            hooks: false,
+            hooks: matches!(self.cut, Some(Cut::DuringApproval | Cut::LostSteeringAck)),
             max_steps: 4,
         })
     }
@@ -454,8 +508,37 @@ impl Host for Activation<'_> {
         assert!(prune.is_none());
         Ok(projection)
     }
-    async fn check(&mut self, _: Review) -> Result<Result<Review, WireError>, JournalError> {
-        unreachable!()
+    async fn commit_if(
+        &mut self,
+        plan: impl FnOnce(&JournalHead) -> Option<CommitPlan> + Send + 'static,
+    ) -> Result<bool, JournalError> {
+        let Some(plan) = plan(&self.local.journal.head()?) else {
+            return Ok(false);
+        };
+        if self.cut == Some(Cut::LostSteeringAck) {
+            self.local.journal.fail_next_uncertain();
+        }
+        self.local.journal.commit(plan)?;
+        Ok(true)
+    }
+    async fn check(&mut self, req: Review) -> Result<Result<Review, WireError>, JournalError> {
+        self.local.approvals.push(req.request().messages.clone());
+        if self.local.approvals.len() == 1 {
+            yield_once().await;
+            let head = self.local.journal.head()?;
+            let steer = Event::Steer {
+                turn: ExecutionId::current(&head).unwrap().turn,
+                key: None,
+                input: user("instead"),
+                wall_ms: self.now(),
+            };
+            let (_, step) = self
+                .owner
+                .admit(&head, None, steer, false, false, || panic!())
+                .unwrap();
+            self.commit(step)?;
+        }
+        Ok(Ok(req))
     }
     async fn clear_live(&mut self, _: TurnId) -> Result<(), JournalError> {
         unreachable!()
@@ -504,6 +587,7 @@ impl Host for Activation<'_> {
             replay: None,
         };
         let (part, stop) = match results.as_slice() {
+            [] if req.tools.is_empty() => (ContentPart::Text("done".into()), StopReason::EndTurn),
             [] if req.tools.iter().any(|tool| tool.name == "compact") => (
                 call(
                     "compact",
@@ -1104,4 +1188,37 @@ async fn native_session_matches_local_requests_and_tool_evidence() {
             evidence(local.journal.reopen().all_records().unwrap())
         );
     }
+}
+
+#[test]
+fn operator_waits_for_cleanup_after_turn_end() {
+    use ion_session::{MachineError, OperatorCall};
+    use lifecycle::Join;
+
+    let local = run_local(true);
+    let head = local.journal.head().unwrap();
+    assert!(head.active.is_none());
+    let mut owner = owner::Owner::default();
+    for record in local.journal.all_records().unwrap() {
+        owner.lifecycle.committed(&record.entry);
+    }
+    let previous = local.release.unwrap();
+    let operator = || Event::Operator {
+        call: OperatorCall {
+            tool: "read".into(),
+            args: json!({}),
+            include_in_context: false,
+        },
+        authority: local.authority.clone(),
+        wall_ms: WallMs(3),
+    };
+    assert_eq!(owner.lifecycle.idle(Join::Pending), None);
+    assert!(matches!(
+        owner.admit(&head, None, operator(), false, false, || panic!()),
+        Err(owner::Refusal::Machine(MachineError::TurnActive(turn))) if turn == previous.first
+    ));
+    assert_eq!(owner.lifecycle.idle(Join::Clean), Some(previous));
+    owner
+        .admit(&head, None, operator(), false, false, || panic!())
+        .unwrap();
 }

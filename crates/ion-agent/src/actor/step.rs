@@ -3,11 +3,11 @@ use crate::{
     Notice, RuntimeError,
     turn::{
         self, Projection, SentRequest,
-        driver::{self, Attempt, Host, Review, Summary, SummaryResult},
+        driver::{self, Attempt, AttemptConfig, Host, Review, Summary, SummaryResult},
     },
 };
 use ion_ai::{Request, WireError};
-use ion_session::{AttemptId, CommitPlan, Entry, LiveTail, MachineError, TurnId};
+use ion_session::{AttemptId, CommitPlan, Entry, JournalHead, LiveTail, MachineError, TurnId};
 
 struct Native<'a, 'b> {
     actor: &'a mut SessionActor,
@@ -25,30 +25,6 @@ impl SessionActor {
             inbox: &mut Inbox::new(rx, urgent),
         })
         .await
-    }
-
-    async fn absorb_steering(
-        &mut self,
-        turn: TurnId,
-        attempt: AttemptId,
-    ) -> Result<bool, RuntimeError> {
-        self.store
-            .commit(move |s| {
-                let head = s.journal().head()?;
-                if !head
-                    .active
-                    .as_ref()
-                    .is_some_and(|a| a.steer_pending && !a.stopping)
-                {
-                    return Ok(false);
-                }
-                s.commit(CommitPlan {
-                    expected_rev: head.rev,
-                    entries: vec![Entry::SteeringApplied { turn, attempt }],
-                })?;
-                Ok(true)
-            })
-            .await
     }
 }
 
@@ -69,12 +45,10 @@ impl Host for Native<'_, '_> {
         }
         Ok(())
     }
-    fn attempt(&self, turn: TurnId, id: AttemptId) -> Result<Attempt, RuntimeError> {
+    fn attempt_config(&self, turn: TurnId) -> Result<AttemptConfig, RuntimeError> {
         self.actor.require_worker(turn)?;
         let p = &self.actor.profile;
-        Ok(Attempt {
-            turn,
-            id,
+        Ok(AttemptConfig {
             context: p.context.clone(),
             window: p.compaction.context_window,
             cache: p.cache_retention,
@@ -161,8 +135,20 @@ impl Host for Native<'_, '_> {
             SummaryResult::Unchanged
         })
     }
-    async fn steer(&mut self, attempt: &Attempt) -> Result<bool, RuntimeError> {
-        self.actor.absorb_steering(attempt.turn, attempt.id).await
+    async fn commit_if(
+        &mut self,
+        plan: impl FnOnce(&JournalHead) -> Option<CommitPlan> + Send + 'static,
+    ) -> Result<bool, RuntimeError> {
+        self.actor
+            .store
+            .commit(move |s| {
+                let Some(plan) = plan(&s.journal().head()?) else {
+                    return Ok(false);
+                };
+                s.commit(plan)?;
+                Ok(true)
+            })
+            .await
     }
     async fn check(&mut self, req: Review) -> Result<Result<Review, WireError>, RuntimeError> {
         let p = self.actor.profile.clone();
