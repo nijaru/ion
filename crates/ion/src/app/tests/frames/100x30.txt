@@ -4,9 +4,9 @@ Running 100×30 cursor=Some((20, 27))
 │ • 3 tool calls
 │ ├ Read cart.py
 │ ├ Edit cart.py (+1 -1)
-│ │ @@ -2 +2 @@
-│ │ -    return subtotal - discount
-│ │ +    return max(0, subtotal - discount)
+│ │   @@ -2 +2 @@
+│ │   -    return subtotal - discount
+│ │   +    return max(0, subtotal - discount)
 │ └ Bash python -m unittest
 │
 │
@@ -35,9 +35,9 @@ Conversation 100×30 cursor=Some((20, 27))
 │ • 3 tool calls
 │ ├ Read cart.py
 │ ├ Edit cart.py (+1 -1)
-│ │ @@ -2 +2 @@
-│ │ -    return subtotal - discount
-│ │ +    return max(0, subtotal - discount)
+│ │   @@ -2 +2 @@
+│ │   -    return subtotal - discount
+│ │   +    return max(0, subtotal - discount)
 │ └ Bash python -m unittest
 │
 │ Clamped the total in cart.py. Both tests passed.
@@ -66,9 +66,9 @@ Recall 100×30 cursor=Some((1, 25))
 │ • 3 tool calls
 │ ├ Read cart.py
 │ ├ Edit cart.py (+1 -1)
-│ │ @@ -2 +2 @@
-│ │ -    return subtotal - discount
-│ │ +    return max(0, subtotal - discount)
+│ │   @@ -2 +2 @@
+│ │   -    return subtotal - discount
+│ │   +    return max(0, subtotal - discount)
 │ └ Bash python -m unittest
 │
 │ Clamped the total in cart.py. Both tests passed.
@@ -97,9 +97,9 @@ Settings 100×30 cursor=Some((1, 14))
 │ • 3 tool calls
 │ ├ Read cart.py
 │ ├ Edit cart.py (+1 -1)
-│ │ @@ -2 +2 @@
-│ │ -    return subtotal - discount
-│ │ +    return max(0, subtotal - discount)
+│ │   @@ -2 +2 @@
+│ │   -    return subtotal - discount
+│ │   +    return max(0, subtotal - discount)
 │ └ Bash python -m unittest
 │
 │ Clamped the total in cart.py. Both tests passed.

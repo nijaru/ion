@@ -11,7 +11,7 @@ use crate::{
 use super::{
     artifact::{Artifacts, Preview, Request, TAIL},
     row::{Row, Rows},
-    style::{ACCENT, ADD, BOLD, BORDER, DIM, ERR, OK, REMOVE, WARN},
+    style::{ADD, BOLD, BORDER, DIM, ERR, OK, REMOVE, WARN},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -185,6 +185,7 @@ fn render_bounded(
 
     let error = *status == ToolStatus::Error;
     let rail = match branch {
+        Some(last) if w > 16 => Row::plain(if last { "    " } else { "│   " }, BORDER),
         Some(last) if w > 2 => Row::plain(if last { "  " } else { "│ " }, BORDER),
         Some(_) => Row::default(),
         None => rail(
@@ -282,7 +283,12 @@ fn render_bounded(
         };
         line_row(&mut out, text, status_style(*status), &rail, w);
     } else if diff && (tool == "edit" || !changes.is_empty()) {
-        for &(line, style) in changes.iter().take(8) {
+        // A one-line preview should show an actual change, not just its coordinates.
+        let preview = match changes.as_slice() {
+            [(_, DIM), rest @ ..] if !rest.is_empty() && cap == out.rows.len() + 1 => rest,
+            all => all,
+        };
+        for &(line, style) in preview.iter().take(8) {
             line_row(&mut out, line, style, &rail, w);
         }
         let extra = changes.len().saturating_sub(8);
@@ -477,7 +483,7 @@ fn title<'a>(
 
 fn target_rows(out: &mut Rows, target: &str, w: u16, rail: &Row) {
     out.wrap(
-        &[crate::Span::new(target, DIM)],
+        &[crate::Span::new(target, Style::default())],
         |_, _| 0,
         (rail, rail),
         w,
@@ -561,10 +567,12 @@ fn batch_title<'a>(mut names: impl ExactSizeIterator<Item = &'a str>) -> String 
 }
 
 pub(super) fn name(row: &mut Row, tool: &str, target: Option<&str>) {
-    row.push(label(tool), BOLD);
-    if let Some(target) = target {
+    if let Some(target) = target.filter(|s| !s.is_empty()) {
+        row.push(label(tool), DIM);
         row.push(" ", DIM);
-        row.push(target, DIM);
+        row.push(target, Style::default());
+    } else {
+        row.push(label(tool), Style::default());
     }
 }
 
@@ -813,7 +821,7 @@ fn rail(w: u16, style: Style) -> Row {
 fn diff_style(line: &str, hunk: &mut bool) -> Style {
     *hunk = !line.is_empty() && (*hunk || line.starts_with("@@"));
     match line.as_bytes().first() {
-        Some(b'@') if line.starts_with("@@") => ACCENT,
+        Some(b'@') if line.starts_with("@@") => DIM,
         Some(b'+') if *hunk => ADD,
         Some(b'-') if *hunk => REMOVE,
         _ => Style::default(),

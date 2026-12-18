@@ -64,7 +64,7 @@ fn tool_display_options_are_independent_and_history_is_always_expanded() {
             rows.iter().filter(|r| r.text().trim().is_empty()).count(),
             1
         );
-        let diag = if grouped { "│ " } else { "  │ " };
+        let diag = if grouped { "│   " } else { "  │ " };
         line(&rows, &format!("{diag}failed once"));
         line(&rows, &format!("{diag}output lost"));
         let head = if grouped {
@@ -85,7 +85,7 @@ fn tool_display_options_are_independent_and_history_is_always_expanded() {
                 .iter()
                 .position(|r| r.text().contains("Write src/"))
                 .unwrap();
-            let diag = if grouped { "  " } else { diag };
+            let diag = if grouped { "    " } else { diag };
             assert_eq!(rows[edit + 1].text(), format!("{diag}@@ -1 +1 @@"));
             assert_eq!(rows[edit + 2].text(), format!("{diag}-old"));
             assert_eq!(
@@ -97,7 +97,7 @@ fn tool_display_options_are_independent_and_history_is_always_expanded() {
                 rows[edit + 3].spans.last().unwrap().style,
                 ion_tui::style::ADD
             );
-            let rail = if grouped { "  " } else { diag };
+            let rail = diag;
             assert_eq!(rows[write + 1].text(), format!("{rail}@@ -0,0 +1 @@"));
             assert_eq!(rows[write + 2].text(), format!("{rail}+last"));
         }
@@ -145,7 +145,7 @@ fn a_short_open_batch_keeps_the_first_failure_before_later_successes() {
             }
             if cap >= 3 {
                 let at = text.iter().position(|s| s.ends_with(" · error")).unwrap();
-                assert_eq!(text[at + 1], "│ missing dependency");
+                assert_eq!(text[at + 1], "│   missing dependency");
             }
             if cap >= 6 {
                 assert_eq!(text.iter().filter(|s| s.starts_with("├ Bash")).count(), 3);
@@ -172,7 +172,7 @@ fn short_live_groups_never_show_diff_lines_without_their_branch() {
             "",
             "• 2 tool calls",
             "└ Write src/**main**.rs (+1 -0)",
-            "  @@ -0,0 +1 @@",
+            "    +last",
         ]
     );
 }
@@ -346,8 +346,8 @@ fn group_headers_are_compact_and_keep_failures_and_unknown_children() {
             .iter()
             .any(|s| s == "└ Read src/**main**.rs · outcome unknown")
     );
-    assert!(texts.iter().any(|s| s == "│ failed once"));
-    assert!(texts.iter().any(|s| s == "  lost"));
+    assert!(texts.iter().any(|s| s == "│   failed once"));
+    assert!(texts.iter().any(|s| s == "    lost"));
 
     let mixed = [
         item(4, kind("read", ToolStatus::Ok, "one")),

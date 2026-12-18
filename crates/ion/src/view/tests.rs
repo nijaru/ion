@@ -9,7 +9,7 @@ use super::{
     markdown,
     project::Layout,
     row::Row,
-    style::{ACCENT, BOLD, BORDER, BRAND, DIM, ERR, LINK, OK, THINK, WARN},
+    style::{BOLD, BORDER, BRAND, DIM, ERR, LINK, OK, THINK, WARN},
     tool,
 };
 
@@ -214,9 +214,9 @@ fn tools_publish_capped_changes_and_keep_literal_full_detail() {
     assert_eq!(rows[0].text(), "• Edit src/**main**.rs (+10 -1)");
     assert_eq!(
         rows[0].spans.iter().map(|s| s.style).collect::<Vec<_>>(),
-        [DIM, BOLD, DIM, OK, DIM, ERR, DIM]
+        [DIM, Style::default(), DIM, OK, DIM, ERR, DIM]
     );
-    assert_eq!(rows[1].spans[1].style, ACCENT);
+    assert_eq!(rows[1].spans[1].style, DIM);
     assert_eq!(rows[2].spans[1].style, ion_tui::style::REMOVE);
     assert_eq!(rows[3].spans[1].style, ion_tui::style::ADD);
     assert_eq!(rows[9].text(), "  │ … +4 more lines (Ctrl+O)");
@@ -642,15 +642,15 @@ fn long_tool_targets_leave_room_for_plain_text_status() {
     )
     .rows;
     assert_eq!(narrow[0].text(), "3 1? 1! 1–");
-    for (rows, labels) in [
-        (&rows, ["outcome unknown", "skipped", "error"]),
-        (&narrow, ["unknown", "skip", "error"]),
+    for (rows, labels, indent) in [
+        (&rows, ["outcome unknown", "skipped", "error"], "  "),
+        (&narrow, ["unknown", "skip", "error"], ""),
     ] {
         for (i, label) in [1, 3, 4].into_iter().zip(labels) {
             assert!(rows[i].text().ends_with(label), "{:?}", rows[i].text());
         }
-        assert!(rows[2].text().starts_with("│ failed"));
-        assert!(rows[5].text().starts_with("  failed"));
+        assert!(rows[2].text().starts_with(&format!("│ {indent}failed")));
+        assert!(rows[5].text().starts_with(&format!("  {indent}failed")));
     }
 }
 
