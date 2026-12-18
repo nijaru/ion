@@ -533,6 +533,23 @@ async fn copy_replays_the_committed_answer_after_stopping_a_tool_batch() {
     assert!(messages.contains("skipped"), "{messages}");
     say(&mut conn, "received").await;
     tty.until("received").await;
+    settled(&history).await;
+    tty.send("/compact\r").await;
+    let (mut conn, _) = request(&sock).await;
+    // A successful summary may omit the stop and its unstarted sibling.
+    say(&mut conn, "Reviewed checks.").await;
+    tty.until_visible("Context compacted").await;
+    tty.send("what remains?\r").await;
+    let (mut conn, req) = request(&sock).await;
+    let messages = req["messages"].to_string();
+    assert!(
+        messages.contains("bash (bash0): interrupted; verify partial effects before retrying"),
+        "{messages}"
+    );
+    assert!(messages.contains("bash (bash1): skipped"), "{messages}");
+    assert_eq!(fs::read(cli.path().join("effects")).unwrap(), b"x");
+    say(&mut conn, "verified").await;
+    tty.until_visible("verified").await;
     tty.send("/quit\r").await;
     tty.done().await;
 }

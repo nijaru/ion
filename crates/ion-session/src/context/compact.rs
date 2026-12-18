@@ -187,11 +187,21 @@ fn private_operator(records: &[Record], seq: Seq) -> bool {
 // A successful summary can omit an interruption just as easily as a local excerpt.
 // Carry the journal's verdict independently, without pinning arguments or output.
 fn pins(records: &[Record], prev: Option<(Seq, &str, &[String])>) -> Vec<String> {
-    const MORE: &str =
-        "Additional tool outcomes unknown; check history and verify before retrying.";
+    const MORE: &str = "Additional tools interrupted or outcomes unknown; check history and verify before retrying.";
     let mut pins = prev.map_or_else(Vec::new, |(_, _, pinned)| pinned.to_vec());
-    let mut uncertain = BTreeSet::new();
-    for status in [ToolStatus::Unknown, ToolStatus::Skipped] {
+    let mut stopped_batches = BTreeSet::new();
+    // Prioritize possible effects over siblings that never started.
+    for (status, verdict) in [
+        (
+            ToolStatus::Unknown,
+            "outcome unknown; verify before retrying",
+        ),
+        (
+            ToolStatus::Interrupted,
+            "interrupted; verify partial effects before retrying",
+        ),
+        (ToolStatus::Skipped, "skipped"),
+    ] {
         for rec in records {
             let Entry::ToolResult {
                 occ,
@@ -206,23 +216,18 @@ fn pins(records: &[Record], prev: Option<(Seq, &str, &[String])>) -> Vec<String>
             if *actual != status || private_operator(records, occ.seq) {
                 continue;
             }
-            if status == ToolStatus::Unknown {
-                uncertain.insert(occ.seq);
-            } else if !uncertain.contains(&occ.seq) {
+            if status != ToolStatus::Skipped {
+                stopped_batches.insert(occ.seq);
+            } else if !stopped_batches.contains(&occ.seq) {
                 continue;
             }
             // Repeated stops must not grow the mandatory context indefinitely.
             if pins.len() >= 4 {
-                if status == ToolStatus::Unknown && !pins.iter().any(|s| s == MORE) {
+                if status != ToolStatus::Skipped && !pins.iter().any(|s| s == MORE) {
                     pins.push(MORE.into());
                 }
                 return pins;
             }
-            let verdict = if status == ToolStatus::Unknown {
-                "outcome unknown; verify before retrying"
-            } else {
-                "skipped"
-            };
             let label = if tool.len() + call_id.len() <= 80
                 && !tool.chars().chain(call_id.chars()).any(char::is_control)
             {
