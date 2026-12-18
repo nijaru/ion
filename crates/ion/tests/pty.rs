@@ -375,25 +375,27 @@ fn system_colors_share_the_cursor_probe_and_preserve_typing() {
 }
 
 #[test]
-fn submitted_prompts_fill_the_content_width_in_both_terminal_modes() {
-    for (case, fg, bg, tint) in [
-        ("palette-prompt", "fff", "000", 20),
-        ("palette-prompt-full", "000", "fff", 235),
+fn submitted_prompts_use_only_foreground_color_in_both_terminal_modes() {
+    for (case, fg, bg, cyan, expected) in [
+        ("palette-prompt", "fff", "000", "0/fff/fff", "0;255;255"),
+        (
+            "palette-prompt-full",
+            "000",
+            "fff",
+            "0/666/666",
+            "0;102;102",
+        ),
     ] {
         let mut pty = Pty::open(case, 80, 24);
         pty.until("\x1b[2G\x1b[6n\x1b8");
-        pty.send(&format!("\x1b]10;rgb:{fg}/{fg}/{fg}\x07\x1b]11;rgb:{bg}/{bg}/{bg}\x07\x1b[8;1R\x1b[8;1R\x1b[8;2R"));
+        pty.send(&format!("\x1b]10;rgb:{fg}/{fg}/{fg}\x07\x1b]11;rgb:{bg}/{bg}/{bg}\x07\x1b]4;6;rgb:{cyan}\x07\x1b[8;1R\x1b[8;1R\x1b[8;2R"));
         pty.send("PROMPT_TEST\r");
         let out = pty.until("REPLIED");
-        let fill = format!("\x1b[48;2;{tint};{tint};{tint}mPROMPT_TEST");
-        let (_, after) = out
-            .split_once(&fill)
-            .unwrap_or_else(|| panic!("{case}: {out:?}"));
         assert!(
-            after.starts_with(&" ".repeat(78 - "PROMPT_TEST".len())),
-            "{after:?}"
+            out.contains(&format!("\x1b[38;2;{expected}mPROMPT_TEST\x1b[0m")),
+            "{case}: {out:?}"
         );
-        assert!(after.contains("\x1b[0m"));
+        assert!(!out.contains("\x1b[48;"), "{case}: {out:?}");
         pty.send("/quit\r");
         pty.done();
     }

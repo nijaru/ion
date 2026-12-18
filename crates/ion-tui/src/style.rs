@@ -5,7 +5,6 @@ pub enum Surface {
     #[default]
     Plain,
     Rule,
-    Prompt,
     Addition,
     Removal,
 }
@@ -36,11 +35,7 @@ pub const BRAND: Style = Style {
     bold: true,
     ..ACCENT
 };
-// Bold accent is the fallback when the terminal doesn't report its colors.
-pub const PROMPT: Style = Style {
-    surface: Surface::Prompt,
-    ..BRAND
-};
+pub const PROMPT: Style = ACCENT;
 pub const OK: Style = Style {
     fg: Some(Color::DarkGreen),
     ..BASE

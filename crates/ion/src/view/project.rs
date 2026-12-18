@@ -141,7 +141,6 @@ fn part_text(part: &ContentPart) -> Option<Cow<'_, str>> {
 }
 
 fn prompt(out: &mut Rows, text: &str, w: u16, at: usize) {
-    let start = out.rows.len();
     let empty = Row::default();
     out.wrap(
         &[crate::Span::new(text, PROMPT)],
@@ -150,12 +149,6 @@ fn prompt(out: &mut Rows, text: &str, w: u16, at: usize) {
         w,
         true,
     );
-    // Preserve the surface across literal blank lines, not message separators.
-    for row in &mut out.rows[start..] {
-        if row.spans.is_empty() {
-            row.spans.push(crate::Span::new("", PROMPT));
-        }
-    }
 }
 
 pub(super) fn reasoning(out: &mut Rows, text: &str, w: u16, at: usize) {

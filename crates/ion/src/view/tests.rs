@@ -330,7 +330,13 @@ fn prompts_wrap_literally_and_visible_assistant_replies_follow_a_separator() {
         let item = Item { id, kind };
         for detail in [Detail::Inline(true), Detail::Expanded] {
             let layout = Layout::new(&item, 13, detail, false, false, None);
-            assert!(layout.rows.iter().all(|row| row.spans[0].style == PROMPT));
+            assert!(
+                layout
+                    .rows
+                    .iter()
+                    .flat_map(|row| &row.spans)
+                    .all(|s| s.style == PROMPT)
+            );
             assert_eq!(
                 layout.rows.iter().map(Row::text).collect::<Vec<_>>(),
                 ["Check", "function", "", "**raw**", ""]
