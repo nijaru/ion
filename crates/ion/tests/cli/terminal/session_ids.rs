@@ -1,6 +1,35 @@
 use super::*;
 
 #[tokio::test]
+async fn incomplete_id_scan_prints_the_exact_path_without_breaking_explicit_lookup() {
+    let cli = Cli::new();
+    cli.use_local("http://127.0.0.1:1/v1").await;
+    let dir = cli.home().join("sessions");
+    fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("named.db");
+    let mut tty = Pty::open(&mut cli.cmd(["--session", db.to_str().unwrap()]));
+    tty.ready().await;
+    tty.send("/name saved\r").await;
+    tty.until("Session name saved").await;
+    let id = ion_session::SqliteHistory::open(&db)
+        .unwrap()
+        .header()
+        .unwrap()
+        .session
+        .0;
+    fs::write(dir.join("unreadable.db"), b"not a journal").unwrap();
+    tty.send("/quit\r").await;
+    tty.until(&format!(
+        "ion --session '{}'",
+        db.canonicalize().unwrap().display()
+    ))
+    .await;
+    tty.done().await;
+    let doc = decode(&success(cli.run(&["inspect", &id, "--json"]).await));
+    assert_eq!(doc["name"], "saved");
+}
+
+#[tokio::test]
 async fn named_empty_clone_reopens_by_id_after_a_file_rename() {
     let cli = Cli::new();
     cli.use_local("http://127.0.0.1:1/v1").await;

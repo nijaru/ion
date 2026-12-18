@@ -78,10 +78,24 @@ impl SqliteHistory {
         Self::open_bound(path.as_ref(), None)
     }
 
+    /// Best-effort identity check for session discovery. Never wait for a
+    /// busy journal or load turn data to decide whether an ID is unique.
+    pub fn try_session_id(path: &Path) -> Result<SessionId, JournalError> {
+        Self::open_with(path, None, Duration::ZERO).map(|(_, id)| id)
+    }
+
     pub(super) fn open_bound(
         path: &Path,
         binding: Option<&super::HistoryBinding>,
     ) -> Result<Self, JournalError> {
+        Self::open_with(path, binding, Duration::from_secs(5)).map(|(history, _)| history)
+    }
+
+    fn open_with(
+        path: &Path,
+        binding: Option<&super::HistoryBinding>,
+        timeout: Duration,
+    ) -> Result<(Self, SessionId), JournalError> {
         let path = super::new_path(path)?;
         let meta = std::fs::symlink_metadata(&path).map_err(storage)?;
         verify_regular(&meta)?;
@@ -97,7 +111,7 @@ impl SqliteHistory {
             super::permissions::verify_path(&path, &meta)?;
             super::permissions::verify_db(&db)?;
         }
-        db.busy_timeout(Duration::from_secs(5)).map_err(sqlite)?;
+        db.busy_timeout(timeout).map_err(sqlite)?;
         let id = session(&db)?;
         if let Some(binding) = binding {
             if id != binding.session {
@@ -108,11 +122,14 @@ impl SqliteHistory {
                 return Err(storage("history source changed"));
             }
         }
-        Ok(Self {
-            db,
-            #[cfg(unix)]
-            _reader: reader,
-        })
+        Ok((
+            Self {
+                db,
+                #[cfg(unix)]
+                _reader: reader,
+            },
+            id,
+        ))
     }
 
     pub fn name(&self) -> Result<Option<String>, JournalError> {

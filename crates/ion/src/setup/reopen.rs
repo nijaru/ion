@@ -1,6 +1,7 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 use ion::SessionTarget;
@@ -239,6 +240,14 @@ fn bare_id(raw: &str) -> bool {
 /// A path is still a path, except for an explicit id: selector or a bare session ID fragment.
 /// The latter must refer to an existing journal; it can never create a file.
 pub(crate) fn resolve_arg(home: &IonHome, arg: &Path) -> Result<Option<(PathBuf, SessionId)>> {
+    lookup(home, arg, None)
+}
+
+fn lookup(
+    home: &IonHome,
+    arg: &Path,
+    deadline: Option<Instant>,
+) -> Result<Option<(PathBuf, SessionId)>> {
     let Some(raw) = arg.to_str() else {
         return Ok(None);
     };
@@ -263,19 +272,29 @@ pub(crate) fn resolve_arg(home: &IonHome, arg: &Path) -> Result<Option<(PathBuf,
     let mut exact = Vec::new();
     let mut partial = Vec::new();
     for file in files {
+        if deadline.is_some_and(|end| Instant::now() >= end) {
+            return Ok(None);
+        }
         let file = file?;
         let path = file.path();
         if path.extension().is_none_or(|ext| ext != "db") || !file.file_type()?.is_file() {
             continue;
         }
-        let Ok(hdr) = SqliteHistory::open(&path).and_then(|h| h.header()) else {
-            continue;
+        let session = if deadline.is_some() {
+            // An unreadable journal could be a backup with the same ID.
+            // Don't advertise a bare selector on incomplete evidence.
+            SqliteHistory::try_session_id(&path)?
+        } else {
+            let Ok(hdr) = SqliteHistory::open(&path).and_then(|h| h.header()) else {
+                continue;
+            };
+            hdr.session
         };
-        let id = &hdr.session.0;
+        let id = &session.0;
         if id == query {
-            exact.push((path, hdr.session));
+            exact.push((path, session));
         } else if query.len() >= 8 && (id.starts_with(query) || id.ends_with(query)) {
-            partial.push((path, hdr.session));
+            partial.push((path, session));
         }
     }
     let matches = if exact.is_empty() { partial } else { exact };
@@ -310,10 +329,12 @@ impl super::Setup {
             let id = hdr.session.0;
             // Backups can share an ID. Only advertise a selector that resolves
             // to this journal, never the newest journal in the workspace.
+            // A short selector is optional. Never make quitting wait for a full archive scan.
+            let deadline = Instant::now() + Duration::from_millis(25);
             if bare_id(&id)
                 && path.extension().is_some_and(|ext| ext == "db")
                 && path.parent() == home.sessions().canonicalize().ok().as_deref()
-                && matches!(resolve_arg(&home, Path::new(&id)), Ok(Some((p,_))) if p == path)
+                && matches!(lookup(&home, Path::new(&id), Some(deadline)), Ok(Some((p,_))) if p == path)
             {
                 return Some(format!("ion --session {id}"));
             }
