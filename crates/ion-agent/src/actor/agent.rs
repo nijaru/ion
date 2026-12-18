@@ -1,13 +1,10 @@
 use ion_ai::{ContentPart, Message, Role};
 use ion_session::{ExecutionId, KeyReceipt, MachineError, RequestKey, TurnId};
-use std::{path::PathBuf, sync::Arc};
-use tokio::{
-    sync::{oneshot, watch},
-    task::JoinHandle,
-};
+use std::path::PathBuf;
+use tokio::sync::{oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
-use super::{Admission, Command, join_error, store::Port};
+use super::{Admission, Command, command::AdmissionReply, store::Port};
 use crate::{Notice, Observer, Record, Runtime, RuntimeError, Seq, Session, TurnSummary};
 
 pub enum Input {
@@ -43,8 +40,8 @@ pub enum Outcome {
 /// Single-owner task interface over the same session used by headless and interactive clients.
 /// Use join for settlement; a physical turn end may have a continuation.
 pub struct Agent {
-    session: Arc<Session>,
-    task: Option<Task>,
+    pending: Option<Ticket>,
+    session: Session,
 }
 
 /// A disposable cursor. Catch-up and broadcast overlap; only the journal
@@ -110,12 +107,14 @@ impl Feed {
     }
 }
 
-struct Task {
+// The actor publishes admission once. A cancelled join can read the same
+// receipt again, even if the actor has already finished this run.
+struct Ticket {
     stop: CancellationToken,
-    join: JoinHandle<Result<Outcome, RuntimeError>>,
+    admission: super::Settlement<Admission>,
 }
 
-impl Drop for Task {
+impl Drop for Ticket {
     fn drop(&mut self) {
         self.stop.cancel();
     }
@@ -148,8 +147,8 @@ impl Agent {
             }
         }
         Ok(Self {
-            session: Arc::new(session),
-            task: None,
+            session,
+            pending: None,
         })
     }
 
@@ -166,68 +165,56 @@ impl Agent {
     }
 
     pub async fn recovery(&self) -> Result<Option<ExecutionId>, RuntimeError> {
-        if self.running() {
+        if self.pending.is_some() {
             return Ok(None);
         }
         self.session.recovery().await
     }
 
-    /// Schedules a task. Only a committed record or a receipt proves admission.
+    /// Queue work without waiting for admission. A full inbox rejects the schedule.
+    /// Only a committed record or a receipt proves admission.
     pub fn start(&mut self, input: Input) -> Result<(), RuntimeError> {
-        if self.task.is_some() {
+        if self.pending.is_some() {
             return Err(RuntimeError::InvalidConfig(
                 "join the previous task first".into(),
             ));
         }
-        let session = self.session.clone();
         let stop = CancellationToken::new();
-        let signal = stop.clone();
-        let join = tokio::spawn(async move {
-            let run = match input {
-                Input::Prompt { key, message } => {
-                    let admission = session
-                        .admit(None, key, message, Some(signal.clone()))
-                        .await?;
-                    match admission {
-                        Admission::Existing { receipt, .. } => {
-                            return Ok(Outcome::Existing(receipt));
-                        }
-                        other => other.into_run()?,
-                    }
-                }
-                Input::Recover(target) => session
-                    .resume(target, signal.clone())
-                    .await?
-                    .ok_or(MachineError::NoActiveTurn)?,
-            };
-            let wait = run.wait();
-            tokio::pin!(wait);
-            let end = tokio::select! {
-                biased;
-                () = signal.cancelled() => {
-                    // A rejected stop (e.g. a busy journal) does not join the
-                    // running worker. Keep custody until settlement either way.
-                    let stop = run.request_stop().await;
-                    let end = wait.await;
-                    stop?;
-                    end?
-                }
-                end = &mut wait => end?,
-            };
-            Ok(Outcome::Finished(end))
-        });
-        self.task = Some(Task { stop, join });
+        let (tx, admission) = watch::channel(None);
+        let command = match input {
+            Input::Prompt { key, message } => Command::Input {
+                target: None,
+                guard: Some(stop.clone()),
+                key,
+                input: message,
+                tx: AdmissionReply::Scheduled {
+                    stop: stop.clone(),
+                    tx,
+                },
+            },
+            Input::Recover(target) => Command::Resume {
+                target,
+                cancel: stop.child_token(),
+                tx: AdmissionReply::Scheduled {
+                    stop: stop.clone(),
+                    tx,
+                },
+            },
+        };
+        self.session.tx.try_send(command).map_err(|err| match err {
+            tokio::sync::mpsc::error::TrySendError::Closed(_) => closed(&self.session.error),
+            tokio::sync::mpsc::error::TrySendError::Full(_) => {
+                RuntimeError::InvalidConfig("session command queue full".into())
+            }
+        })?;
+        self.pending = Some(Ticket { stop, admission });
         Ok(())
-    }
-
-    pub fn running(&self) -> bool {
-        self.task.is_some()
     }
 
     /// A target for steering, not evidence that the task has settled.
     pub fn active_turn(&self) -> Option<TurnId> {
-        let task = self.task.as_ref()?;
-        if task.stop.is_cancelled() || task.join.is_finished() {
+        let task = self.pending.as_ref()?;
+        if task.stop.is_cancelled() {
             return None;
         }
         *self.session.active.borrow()
@@ -245,7 +232,7 @@ impl Agent {
         let error = self.session.error.clone();
         // An unpolled future must never acquire a target in a later task.
         // A cancelled guard still permits lookup of an existing receipt.
-        let guard = match &self.task {
+        let guard = match &self.pending {
             Some(task) if self.active_turn() == Some(turn) => task.stop.clone(),
             _ => {
                 let guard = CancellationToken::new();
@@ -266,7 +253,7 @@ impl Agent {
                     guard: Some(guard),
                     key,
                     input,
-                    tx: reply,
+                    tx: AdmissionReply::Direct(reply),
                 })
                 .await
                 .map_err(|_| closed(&error))?;
@@ -276,17 +263,24 @@ impl Agent {
     }
 
     pub fn stop(&self) {
-        if let Some(task) = &self.task {
+        if let Some(task) = &self.pending {
             task.stop.cancel();
         }
     }
 
     /// Cancellation-safe: losing a select race never loses the result or stops work.
     pub async fn join(&mut self) -> Result<Outcome, RuntimeError> {
-        let task = self.task.as_mut().ok_or(MachineError::NoActiveTurn)?;
-        let result = (&mut task.join).await;
-        self.task = None;
-        result.map_err(join_error)?
+        let ticket = self.pending.as_ref().ok_or(MachineError::NoActiveTurn)?;
+        let result = match self.session.settle(ticket.admission.clone()).await {
+            Ok(Admission::Existing { receipt, .. }) => Ok(Outcome::Existing(receipt)),
+            Ok(Admission::Started(run)) => run.wait().await.map(Outcome::Finished),
+            Ok(Admission::Steered(_)) => {
+                Err(MachineError::InvalidEvent("unexpected steering receipt".into()).into())
+            }
+            Err(err) => Err(err),
+        };
+        self.pending = None;
+        result
     }
 
     pub async fn prompt(&mut self, text: impl Into<String>) -> Result<TurnSummary, RuntimeError> {
@@ -301,27 +295,21 @@ impl Agent {
 
     /// Transfer custody to a session client without reopening the journal.
     /// An outstanding task remains owned by the returned agent on refusal.
-    pub fn into_session(self) -> Result<Session, Self> {
-        if self.running() {
-            return Err(self);
+    pub fn into_session(self) -> Result<Session, Box<Self>> {
+        if self.pending.is_some() {
+            return Err(Box::new(self));
         }
-        Arc::try_unwrap(self.session).map_err(|session| Self {
-            session,
-            task: None,
-        })
+        Ok(self.session)
     }
 
     pub async fn close(mut self) -> Result<(), RuntimeError> {
-        let result = if self.running() {
+        let result = if self.pending.is_some() {
             self.stop();
             self.join().await.map(drop)
         } else {
             Ok(())
         };
-        let session = self.into_session().map_err(|_| {
-            RuntimeError::InvalidConfig("task still owns session after join".into())
-        })?;
-        session.close().await?;
+        self.session.close().await?;
         result
     }
 }

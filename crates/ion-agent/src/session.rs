@@ -193,7 +193,7 @@ impl Session {
             guard,
             key,
             input,
-            tx,
+            tx: crate::actor::command::AdmissionReply::Direct(tx),
         })
         .await
     }
@@ -266,7 +266,7 @@ impl Session {
         self.ask(|tx| Command::Resume {
             target,
             cancel: cancel.child_token(),
-            tx,
+            tx: crate::actor::command::AdmissionReply::Direct(tx),
         })
         .await
     }
@@ -516,7 +516,7 @@ impl Session {
         self.tx.send(make(tx)).await.map_err(|_| self.closed())?;
         rx.await.map_err(|_| self.closed())?
     }
-    async fn settle<T: Clone>(&self, mut rx: Settlement<T>) -> Result<T, RuntimeError> {
+    pub(crate) async fn settle<T: Clone>(&self, mut rx: Settlement<T>) -> Result<T, RuntimeError> {
         loop {
             if let Some(out) = rx.borrow_and_update().as_ref() {
                 return out.as_deref().cloned().map_err(Clone::clone);

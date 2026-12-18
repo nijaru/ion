@@ -8,54 +8,197 @@ use ion_session::{
     Record, Step, TurnId, TurnMachine, WallMs,
 };
 
-/// A keyed retry answers from the journal even after cancellation or loss of
-/// provider access. Only new input needs host capacity and authorization.
-pub fn admit<E: From<MachineError>>(
-    head: &JournalHead,
-    receipt: Option<&KeyReceipt>,
-    event: Event,
-    check_fresh: impl FnOnce(&Event) -> Result<(), E>,
-) -> Result<(TurnId, Step), E> {
-    if receipt.is_none() {
-        check_fresh(&event)?;
-    }
-    let step = TurnMachine::step(head, receipt, event)?;
-    let turn = step
-        .receipt()
-        .ok_or_else(|| MachineError::InvalidEvent("missing admission receipt".into()))?;
-    Ok((turn, step))
+#[derive(Debug)]
+pub enum Refusal {
+    Machine(MachineError),
+    Cancelled,
+    Passive(TurnId),
+    NoModel,
+    PausedModelUnavailable,
+    Compacting,
+    Restoring,
+    RecoveryCancelled,
 }
 
-/// Validate custody before preparing tools. Operator recovery only observes
-/// lost work and must never acquire a new model or tool profile.
-pub fn resume<E: From<MachineError>>(
-    head: &JournalHead,
-    target: ExecutionId,
-    running: bool,
-    prepare: impl FnOnce() -> Result<Authority, E>,
-    now: impl FnOnce() -> WallMs,
-) -> Result<Option<(TurnId, Step)>, E> {
-    let Some(active) = &head.active else {
-        return Ok(None);
-    };
-    if running {
-        return Err(MachineError::TurnActive(active.turn).into());
+impl From<MachineError> for Refusal {
+    fn from(error: MachineError) -> Self {
+        Self::Machine(error)
     }
-    target.check(head)?;
-    let authority = if active.is_operator() {
-        active
-            .authority()
-            .cloned()
-            .ok_or(MachineError::AuthorityMismatch)?
-    } else {
-        prepare()?
-    };
-    let event = Event::Resume {
-        target,
-        authority,
-        wall_ms: now(),
-    };
-    Ok(Some((active.turn, TurnMachine::step(head, None, event)?)))
+}
+
+pub enum Stop<R> {
+    Auxiliary(R),
+    Record(Step),
+    Joining,
+    Idle,
+}
+
+/// A checked target cannot outlive the snapshot used to authorize it.
+pub struct Resume<'a> {
+    head: &'a JournalHead,
+    target: ExecutionId,
+    source: Source<'a>,
+}
+
+enum Source<'a> {
+    Operator(&'a Authority),
+    Model(&'a Authority),
+}
+
+impl Resume<'_> {
+    pub fn restore(
+        &self,
+        model: &ion_ai::ModelRef,
+        supported: impl FnOnce() -> bool,
+    ) -> Result<Option<Vec<String>>, MachineError> {
+        let Source::Model(auth) = self.source else {
+            return Ok(None);
+        };
+        if auth.model() != model || !supported() {
+            return Err(MachineError::AuthorityMismatch);
+        }
+        Ok(Some(auth.tools().iter().map(|t| t.name.clone()).collect()))
+    }
+
+    pub fn step<E: From<MachineError>>(
+        self,
+        prepare: impl FnOnce() -> Result<Authority, E>,
+        wall_ms: WallMs,
+    ) -> Result<(TurnId, Step), E> {
+        let authority = match self.source {
+            Source::Operator(auth) => auth.clone(),
+            Source::Model(_) => prepare()?,
+        };
+        let turn = self.target.turn;
+        let event = Event::Resume {
+            target: self.target,
+            authority,
+            wall_ms,
+        };
+        Ok((turn, TurnMachine::step(self.head, None, event)?))
+    }
+}
+
+impl Owner {
+    pub fn running(&self) -> bool {
+        self.lifecycle.active()
+    }
+
+    /// Probe the provider only for fresh submits, after sampling cancellation.
+    pub fn admit(
+        &self,
+        head: &JournalHead,
+        receipt: Option<&KeyReceipt>,
+        event: Event,
+        cancelled: bool,
+        compacting: bool,
+        available: impl FnOnce() -> bool,
+    ) -> Result<(TurnId, Step), Refusal> {
+        if receipt.is_none() {
+            if cancelled {
+                return Err(Refusal::Cancelled);
+            }
+            match &event {
+                Event::Submit { .. } => {
+                    if head.active.is_none()
+                        && let Some(turn) = self.lifecycle.unsettled()
+                    {
+                        return Err(MachineError::TurnActive(turn).into());
+                    }
+                    if let Some(active) = &head.active
+                        && !self.running()
+                    {
+                        return Err(Refusal::Passive(active.turn));
+                    }
+                    if !available() {
+                        return Err(Refusal::NoModel);
+                    }
+                }
+                Event::Steer { turn, .. }
+                    if !self.running() && head.active.as_ref().is_some_and(|a| a.turn == *turn) =>
+                {
+                    return Err(Refusal::Passive(*turn));
+                }
+                _ => {}
+            }
+        }
+        let step = TurnMachine::step(head, receipt, event)?;
+        let turn = step
+            .receipt()
+            .ok_or_else(|| MachineError::InvalidEvent("missing admission receipt".into()))?;
+        if compacting && head.active.is_none() && !matches!(step, Step::Existing(_)) {
+            return Err(Refusal::Compacting);
+        }
+        Ok((turn, step))
+    }
+
+    pub fn passive<'a>(&self, head: &'a JournalHead) -> Option<&'a Authority> {
+        let active = head.active.as_ref()?;
+        if self.running() || active.is_operator() {
+            return None;
+        }
+        active.authority()
+    }
+
+    pub fn recovery<'a>(
+        &self,
+        head: &'a JournalHead,
+        target: ExecutionId,
+        cancelled: bool,
+        restoring: bool,
+        available: impl FnOnce() -> bool,
+    ) -> Result<Option<Resume<'a>>, Refusal> {
+        if cancelled {
+            return Err(Refusal::RecoveryCancelled);
+        }
+        if restoring {
+            return Err(Refusal::Restoring);
+        }
+        let Some(active) = &head.active else {
+            return Ok(None);
+        };
+        if self.running() {
+            return Err(MachineError::TurnActive(active.turn).into());
+        }
+        target.check(head)?;
+        let auth = active.authority().ok_or(MachineError::AuthorityMismatch)?;
+        let source = if active.is_operator() {
+            Source::Operator(auth)
+        } else {
+            if !available() {
+                return Err(Refusal::PausedModelUnavailable);
+            }
+            Source::Model(auth)
+        };
+        Ok(Some(Resume {
+            head,
+            target,
+            source,
+        }))
+    }
+
+    pub fn stop<R>(
+        &self,
+        head: &JournalHead,
+        auxiliary: Option<R>,
+        joining: bool,
+        now: impl FnOnce() -> WallMs,
+    ) -> Result<Stop<R>, Refusal> {
+        if let Some(cancel) = auxiliary {
+            return Ok(Stop::Auxiliary(cancel));
+        }
+        if let Some(target) = ExecutionId::current(head) {
+            if !self.running() {
+                return Err(Refusal::Passive(target.turn));
+            }
+            let event = Event::StopRequested {
+                target,
+                wall_ms: now(),
+            };
+            return Ok(Stop::Record(TurnMachine::step(head, None, event)?));
+        }
+        Ok(if joining { Stop::Joining } else { Stop::Idle })
+    }
 }
 
 #[derive(Default)]

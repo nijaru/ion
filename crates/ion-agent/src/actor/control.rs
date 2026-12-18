@@ -142,8 +142,20 @@ impl SessionActor {
                 }
                 // A run owns its stop channel across continuations. Check it
                 // before dispatch, without occupying the session's urgent slot.
-                Some(tx) = super::settlement::stop_request(&mut self.task) => {
-                    reply(tx, self.stop().await)?;
+                Some(request) = super::settlement::stop_request(&mut self.task) => {
+                    let stopped = self.stop().await;
+                    match request {
+                        super::settlement::Stop::Requested(tx) => reply(tx, stopped)?,
+                        super::settlement::Stop::Scheduled => {
+                            // A rejected stop is not settlement. Report it only after
+                            // the worker and cleanup have joined.
+                            super::check_commit(&stopped)?;
+                            if let Some(task) = &mut self.task {
+                                task.scheduled = None;
+                                task.stop_error = stopped.err();
+                            }
+                        }
+                    }
                 }
                 out = async {
                     match &mut self.stop_hook {
@@ -461,7 +473,8 @@ impl SessionActor {
                         )
                     }
                 };
-                reply(tx, self.admit(ev, next, guard).await)?;
+                let out = self.admit(ev, next, guard).await;
+                tx.send(self, out, Ok)?;
             }
             Command::Operator { call, tx } => {
                 let out = async {
@@ -491,7 +504,7 @@ impl SessionActor {
                 reply(tx, result)?;
             }
             Command::PassiveAuthority { tx } => {
-                reply(tx, self.passive_authority(None).await)?;
+                reply(tx, self.passive_authority().await)?;
             }
             Command::ReopenState { tx } => {
                 reply(tx, self.store.call(|s| s.reopen_state()).await)?;

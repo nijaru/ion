@@ -11,13 +11,48 @@ pub(super) type ResultSlot<T = TurnSummary> = Option<Result<Arc<T>, RuntimeError
 pub(crate) type Settlement<T = TurnSummary> = watch::Receiver<ResultSlot<T>>;
 pub(super) type StopReply = watch::Sender<ResultSlot<InterruptReport>>;
 
+// Direct session guards expire at admission. An SDK ticket instead hands
+// the same stop signal to the fresh run before publishing its receipt.
+pub(crate) enum AdmissionReply<T> {
+    Direct(Reply<T>),
+    Scheduled {
+        stop: CancellationToken,
+        tx: watch::Sender<ResultSlot<Admission>>,
+    },
+}
+
+impl<T> AdmissionReply<T> {
+    pub(super) fn send(
+        self,
+        actor: &mut super::SessionActor,
+        out: Result<T, RuntimeError>,
+        convert: impl FnOnce(T) -> Result<Admission, RuntimeError>,
+    ) -> Result<(), RuntimeError> {
+        match self {
+            Self::Direct(tx) => super::reply(tx, out),
+            Self::Scheduled { stop, tx } => {
+                let result = out.and_then(convert);
+                if matches!(result, Ok(Admission::Started(_))) {
+                    let task = actor.task.as_mut().ok_or_else(|| {
+                        ion_session::MachineError::InvalidEvent("missing scheduled run".into())
+                    })?;
+                    task.scheduled = Some(stop);
+                }
+                let status = super::check_commit(&result);
+                tx.send_replace(Some(result.map(Arc::new)));
+                status
+            }
+        }
+    }
+}
+
 pub(crate) enum Command {
     Input {
         target: Option<TurnId>,
         guard: Option<CancellationToken>,
         key: Option<RequestKey>,
         input: Message,
-        tx: Reply<Admission>,
+        tx: AdmissionReply<Admission>,
     },
     Operator {
         call: OperatorCall,
@@ -26,7 +61,7 @@ pub(crate) enum Command {
     Resume {
         target: ExecutionId,
         cancel: CancellationToken,
-        tx: Reply<Option<crate::Run>>,
+        tx: AdmissionReply<Option<crate::Run>>,
     },
     Wait {
         task: bool,

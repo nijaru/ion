@@ -22,7 +22,7 @@ use command::{Command, Control, Reply, ResultSlot, Settlement, StopReply};
 use std::{path::PathBuf, sync::Arc};
 
 use crate::turn::owner::{self, Signal};
-use ion_session::{Event, JournalError, KeyReceipt, MachineError, SessionId, TurnId};
+use ion_session::{Event, JournalError, KeyReceipt, SessionId, TurnId};
 use tokio::{
     sync::{Semaphore, broadcast, mpsc, watch},
     task::JoinHandle,
@@ -34,6 +34,24 @@ pub(crate) use progress::Progress;
 pub(crate) use scope::{EFFECT, Scope};
 pub(crate) use scope::{EffectGuard, EffectTracker};
 use store::Store;
+
+impl From<owner::Refusal> for RuntimeError {
+    fn from(error: owner::Refusal) -> Self {
+        use owner::Refusal::*;
+        match error {
+            Machine(err) => Self::Machine(err),
+            Cancelled => Self::AdmissionCancelled,
+            Passive(turn) => Self::PassiveTurn(turn),
+            NoModel => ion_ai::WireError::Auth("No model available".into()).into(),
+            PausedModelUnavailable => {
+                ion_ai::WireError::Auth("Paused model unavailable".into()).into()
+            }
+            Compacting => Self::Compacting,
+            Restoring => Self::RecoveryInProgress,
+            RecoveryCancelled => Self::RecoveryCancelled,
+        }
+    }
+}
 
 const COMMANDS: usize = 64;
 
@@ -219,43 +237,18 @@ impl SessionActor {
                 Ok((db.head()?, rec))
             })
             .await?;
-        let (turn, step) = owner::admit(&head, rec.as_ref(), ev, |ev| {
-            if guard.as_ref().is_some_and(CancellationToken::is_cancelled) {
-                return Err(RuntimeError::AdmissionCancelled);
-            }
-            match ev {
-                Event::Submit { .. } => {
-                    if head.active.is_none()
-                        && let Some(turn) = self.unsettled_turn()
-                    {
-                        return Err(MachineError::TurnActive(turn).into());
-                    }
-                    if let Some(active) = &head.active
-                        && !self.has_active_worker()
-                    {
-                        return Err(RuntimeError::PassiveTurn(active.turn));
-                    }
-                    if !self.profile.provider.available() {
-                        return Err(ion_ai::WireError::Auth("No model available".into()).into());
-                    }
-                }
-                Event::Steer { turn, .. }
-                    if !self.has_active_worker()
-                        && head.active.as_ref().is_some_and(|a| a.turn == *turn) =>
-                {
-                    return Err(RuntimeError::PassiveTurn(*turn));
-                }
-                _ => {}
-            }
-            Ok::<_, RuntimeError>(())
-        })?;
+        let (turn, step) = self.owner.admit(
+            &head,
+            rec.as_ref(),
+            ev,
+            guard.as_ref().is_some_and(CancellationToken::is_cancelled),
+            self.work.compacting(),
+            || self.profile.provider.available(),
+        )?;
         // A known receipt requires neither a writer round trip nor capacity.
         let existing = if let ion_session::Step::Existing(rec) = step {
             Some(rec)
         } else {
-            if self.work.compacting() && head.active.is_none() {
-                return Err(RuntimeError::Compacting);
-            }
             let next = next.filter(|n| n.staged.is_some());
             self.apply(step, guard.as_ref(), next).await?
         };
@@ -283,48 +276,36 @@ impl SessionActor {
         }
     }
 
-    fn require_model(&self) -> Result<(), RuntimeError> {
-        if self.profile.provider.available() {
-            Ok(())
-        } else {
-            Err(ion_ai::WireError::Auth("Paused model unavailable".into()).into())
-        }
-    }
-
     async fn stop(&mut self) -> Result<bool, RuntimeError> {
-        let joining = self.interrupt_work().await?;
+        let auxiliary = match &self.work {
+            drive::Work::Restore { cancel, .. } => Some(cancel),
+            // Standalone compaction owns a worker but no active journal turn.
+            drive::Work::Compact(_) if !self.owner.running() => self.cancel.as_ref(),
+            _ => None,
+        };
+        let head = self.head().await?;
+        match self
+            .owner
+            .stop(&head, auxiliary, self.stop_hook.is_some(), || {
+                self.profile.clock.now_wall()
+            })? {
+            owner::Stop::Auxiliary(cancel) => cancel.cancel(),
+            owner::Stop::Record(step) => {
+                self.apply(step, None, None).await?;
+            }
+            owner::Stop::Joining => {}
+            owner::Stop::Idle => return Ok(false),
+        }
         // Session controls and run receipts target the same work. Once either
         // succeeds, close admission for further stops but keep the join alive.
-        if joining && let Some(task) = &mut self.task {
+        if let Some(task) = &mut self.task {
             task.stop = None;
         }
-        Ok(joining)
-    }
-
-    async fn interrupt_work(&mut self) -> Result<bool, RuntimeError> {
-        if let drive::Work::Restore { cancel, .. } = &self.work {
-            cancel.cancel();
-            return Ok(true);
-        }
-        let head = self.head().await?;
-        let Some(target) = ion_session::ExecutionId::current(&head) else {
-            if let Some(cancel) = &self.cancel {
-                cancel.cancel();
-                return Ok(true);
-            }
-            return Ok(self.stop_hook.is_some());
-        };
-        self.require_worker(target.turn)?;
-        self.advance(owner::Update::from(Event::StopRequested {
-            target,
-            wall_ms: self.profile.clock.now_wall(),
-        }))
-        .await?;
         Ok(true)
     }
 
     fn has_active_worker(&self) -> bool {
-        self.cancel.is_some()
+        self.owner.running()
     }
 
     fn require_worker(&self, turn: TurnId) -> Result<(), RuntimeError> {

@@ -40,16 +40,28 @@ impl Output {
 }
 
 pub(super) struct Task {
+    pub(super) scheduled: Option<tokio_util::sync::CancellationToken>,
+    pub(super) stop_error: Option<RuntimeError>,
     cleanup: usize,
     joined: watch::Sender<ResultSlot>,
     request: mpsc::Sender<super::Reply<bool>>,
     pub(super) stop: Option<mpsc::Receiver<super::Reply<bool>>>,
 }
 
-pub(super) async fn stop_request(task: &mut Option<Task>) -> Option<super::Reply<bool>> {
-    match task.as_mut()?.stop.as_mut() {
-        Some(rx) => rx.recv().await,
-        None => None,
+pub(super) enum Stop {
+    Scheduled,
+    Requested(super::Reply<bool>),
+}
+
+pub(super) async fn stop_request(task: &mut Option<Task>) -> Option<Stop> {
+    let task = task.as_mut()?;
+    let rx = task.stop.as_mut()?;
+    let Some(signal) = &task.scheduled else {
+        return rx.recv().await.map(Stop::Requested);
+    };
+    tokio::select! {
+        () = signal.cancelled() => Some(Stop::Scheduled),
+        tx = rx.recv() => tx.map(Stop::Requested),
     }
 }
 
@@ -57,6 +69,7 @@ impl Task {
     pub(super) fn finish(&mut self, result: Result<Arc<super::TurnSummary>, RuntimeError>) {
         self.stop = None;
         if self.joined.borrow().is_none() {
+            let result = result.and_then(|end| self.stop_error.take().map_or(Ok(end), Err));
             self.joined.send_replace(Some(result));
         }
     }
@@ -97,6 +110,8 @@ impl SessionActor {
         if matches!(change, Change::Start(_)) {
             let (request, stop) = mpsc::channel(1);
             self.task = Some(Task {
+                scheduled: None,
+                stop_error: None,
                 request,
                 stop: Some(stop),
                 cleanup: self.cleanup_start,

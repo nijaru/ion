@@ -36,7 +36,12 @@ impl RestoreTools for Gated {
 }
 
 fn interrupted(rt: &Runtime, path: &std::path::Path) -> SqliteJournal {
-    let mut db = SqliteJournal::open_new(path, SessionId("paused".into())).unwrap();
+    let mut db = SqliteJournal::open_new_in(
+        path,
+        SessionId("paused".into()),
+        rt.profile().cwd().to_str(),
+    )
+    .unwrap();
     let cut = TurnMachine::step(
         &db.head().unwrap(),
         None,
@@ -50,6 +55,47 @@ fn interrupted(rt: &Runtime, path: &std::path::Path) -> SqliteJournal {
     .unwrap();
     db.commit(cut.into_plan().unwrap()).unwrap();
     db
+}
+
+#[tokio::test]
+async fn scheduled_recovery_can_stop_before_and_after_admission_without_polling_join() {
+    use ion_agent::{Agent, EventStream, Input, Outcome, TurnOutcome};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("paused.db");
+    let entered = Arc::new(Notify::new());
+    let ready = entered.clone();
+    let stream: EventStream = Box::pin(futures_util::stream::once(async move {
+        ready.notify_one();
+        std::future::pending().await
+    }));
+    let rt = Runtime::builder(ScriptedProvider::from_streams([Ok(stream)]), model())
+        .build()
+        .unwrap();
+    drop(interrupted(&rt, &path));
+    let mut agent = Agent::existing(&rt, &path).await.unwrap();
+    let proof = agent.recovery().await.unwrap().unwrap();
+    agent.start(Input::Recover(proof.clone())).unwrap();
+    agent.stop();
+    assert!(matches!(
+        agent.join().await,
+        Err(RuntimeError::RecoveryCancelled)
+    ));
+    assert_eq!(agent.recovery().await.unwrap(), Some(proof.clone()));
+
+    agent.start(Input::Recover(proof)).unwrap();
+    timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .unwrap();
+    agent.stop();
+    let Outcome::Finished(end) = timeout(Duration::from_secs(5), agent.join())
+        .await
+        .unwrap()
+        .unwrap()
+    else {
+        panic!("expected a recovered run");
+    };
+    assert_eq!(end.outcome, TurnOutcome::Stopped);
+    agent.close().await.unwrap();
 }
 
 #[tokio::test]

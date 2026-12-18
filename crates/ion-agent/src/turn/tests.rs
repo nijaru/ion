@@ -119,7 +119,7 @@ struct Activation<'a> {
     cleanup_failed: bool,
     completed: Option<(Call, Observation)>,
     cut: Option<Cut>,
-    stop: Rc<Cell<Option<ExecutionId>>>,
+    stop: Rc<Cell<bool>>,
     stopping: bool,
 }
 
@@ -139,21 +139,25 @@ impl Local {
     fn start(&mut self) -> Activation<'_> {
         let mut activation = self.activate();
         let head = activation.local.journal.head().unwrap();
-        let (_, step) = owner::admit(
-            &head,
-            None,
-            Event::Submit {
-                key: None,
-                input: Message {
-                    role: Role::User,
-                    parts: vec![ContentPart::Text("fix".into())],
+        let (_, step) = activation
+            .owner
+            .admit(
+                &head,
+                None,
+                Event::Submit {
+                    key: None,
+                    input: Message {
+                        role: Role::User,
+                        parts: vec![ContentPart::Text("fix".into())],
+                    },
+                    authority: activation.local.authority.clone(),
+                    wall_ms: WallMs(1),
                 },
-                authority: activation.local.authority.clone(),
-                wall_ms: WallMs(1),
-            },
-            |_| Ok::<_, ion_session::MachineError>(()),
-        )
-        .unwrap();
+                false,
+                false,
+                || true,
+            )
+            .unwrap();
         activation.commit(step).unwrap();
         activation
     }
@@ -161,7 +165,7 @@ impl Local {
 
 #[test]
 fn only_fresh_admission_installs_and_checks_for_stop_after_commit() {
-    use ion_session::{MachineError, RequestKey, Step};
+    use ion_session::{RequestKey, Step};
     let mut local = local(true);
     let key = RequestKey("submit".into());
     let event = Event::Submit {
@@ -175,8 +179,20 @@ fn only_fresh_admission_installs_and_checks_for_stop_after_commit() {
     };
     let mut host = local.activate();
     let head = host.local.journal.head().unwrap();
-    let (_, step) =
-        owner::admit(&head, None, event.clone(), |_| Ok::<_, MachineError>(())).unwrap();
+    assert!(matches!(
+        host.owner
+            .admit(&head, None, event.clone(), true, false, || panic!()),
+        Err(owner::Refusal::Cancelled)
+    ));
+    assert!(matches!(
+        host.owner
+            .admit(&head, None, event.clone(), false, false, || false),
+        Err(owner::Refusal::NoModel)
+    ));
+    let (_, step) = host
+        .owner
+        .admit(&head, None, event.clone(), false, false, || true)
+        .unwrap();
     let out = step
         .commit_sync(|plan| host.local.journal.commit(plan))
         .unwrap();
@@ -186,10 +202,12 @@ fn only_fresh_admission_installs_and_checks_for_stop_after_commit() {
 
     let receipt = host.local.journal.lookup_key(&key).unwrap().unwrap();
     let head = host.local.journal.head().unwrap();
-    let (_, retry) = owner::admit::<MachineError>(&head, Some(&receipt), event, |_| {
-        panic!("duplicate checked capacity")
-    })
-    .unwrap();
+    let (_, retry) = host
+        .owner
+        .admit(&head, Some(&receipt), event, true, true, || {
+            panic!("duplicate checked capacity")
+        })
+        .unwrap();
     for (step, expected) in [(retry, Some(receipt)), (Step::Noop, None)] {
         let out = step
             .commit_sync::<JournalError>(|_| panic!("unexpected write"))
@@ -207,6 +225,62 @@ fn only_fresh_admission_installs_and_checks_for_stop_after_commit() {
     assert!(!host.owner.ready());
 }
 
+#[test]
+fn passive_custody_blocks_fresh_controls_but_not_keyed_steering_retries() {
+    use ion_session::{RequestKey, Step};
+    let mut local = local(true);
+    let mut host = local.start();
+    let head = host.local.journal.head().unwrap();
+    let target = ExecutionId::current(&head).unwrap();
+    let key = RequestKey("correction".into());
+    let steer = Event::Steer {
+        turn: target.turn,
+        key: Some(key.clone()),
+        input: Message {
+            role: Role::User,
+            parts: vec![ContentPart::Text("instead".into())],
+        },
+        wall_ms: WallMs(2),
+    };
+    let (_, step) = host
+        .owner
+        .admit(&head, None, steer.clone(), false, false, || panic!())
+        .unwrap();
+    host.commit(step).unwrap();
+    let head = host.local.journal.head().unwrap();
+    let receipt = host.local.journal.lookup_key(&key).unwrap().unwrap();
+    let passive = owner::Owner::default();
+    assert!(passive.passive(&head).is_some());
+    assert!(host.owner.passive(&head).is_none());
+    assert!(matches!(
+        passive.admit(&head, None, steer.clone(), false, false, || panic!()),
+        Err(owner::Refusal::Passive(_))
+    ));
+    assert!(
+        matches!(passive.admit(&head, Some(&receipt), steer, true, false, || panic!()), Ok((_, Step::Existing(existing))) if existing == receipt)
+    );
+    assert!(matches!(
+        passive.stop(&head, None::<()>, false, || panic!()),
+        Err(owner::Refusal::Passive(_))
+    ));
+    assert!(matches!(
+        passive.stop(&head, Some(()), false, || panic!()),
+        Ok(owner::Stop::Auxiliary(()))
+    ));
+    assert!(matches!(
+        passive.recovery(&head, target.clone(), true, true, || panic!()),
+        Err(owner::Refusal::RecoveryCancelled)
+    ));
+    assert!(matches!(
+        passive.recovery(&head, target.clone(), false, true, || panic!()),
+        Err(owner::Refusal::Restoring)
+    ));
+    assert!(matches!(
+        passive.recovery(&head, target, false, false, || false),
+        Err(owner::Refusal::PausedModelUnavailable)
+    ));
+}
+
 async fn yield_once() {
     let mut first = true;
     poll_fn(|cx| {
@@ -221,18 +295,37 @@ async fn yield_once() {
 }
 
 impl Activation<'_> {
+    fn resume(&mut self, target: ExecutionId) {
+        let head = self.local.journal.head().unwrap();
+        let plan = self
+            .owner
+            .recovery(&head, target, false, false, || true)
+            .unwrap()
+            .unwrap();
+        let (_, step) = plan
+            .step(
+                || Ok::<_, ion_session::MachineError>(self.local.authority.clone()),
+                WallMs(2),
+            )
+            .unwrap();
+        self.commit(step).unwrap();
+    }
+
     async fn checkpoint(&mut self, at: Cut) -> Result<(), JournalError> {
         if self.cut != Some(at) {
             return Ok(());
         }
         self.cut = None;
         yield_once().await;
-        if let Some(target) = self.stop.take() {
-            let event = Event::StopRequested {
-                target,
-                wall_ms: self.now(),
+        if self.stop.take() {
+            let head = self.local.journal.head()?;
+            let owner::Stop::Record(step) = self
+                .owner
+                .stop(&head, None::<()>, false, || self.now())
+                .unwrap()
+            else {
+                panic!("expected active execution")
             };
-            let step = TurnMachine::step(&self.local.journal.head()?, None, event).unwrap();
             self.commit(step)?;
             assert!(self.stopping);
         }
@@ -584,20 +677,10 @@ fn stop_before_dispatch_preserves_completed_results_and_retry_uncertainty() {
                     ExecutionId::current(&activation.local.journal.head().unwrap()).unwrap();
                 drop(activation);
                 local.journal = local.journal.reopen();
-                let (_, step) = owner::resume(
-                    &local.journal.head().unwrap(),
-                    target,
-                    false,
-                    || Ok::<_, ion_session::MachineError>(local.authority.clone()),
-                    || WallMs(2),
-                )
-                .unwrap()
-                .unwrap();
                 activation = local.activate();
-                activation.commit(step).unwrap();
+                activation.resume(target);
             }
-            let target = ExecutionId::current(&activation.local.journal.head().unwrap()).unwrap();
-            activation.stop.set(Some(target));
+            activation.stop.set(true);
             activation.cut = Some(cut);
             let mut driver = pin!(driver::run(activation));
             let mut cx = Context::from_waker(Waker::noop());
@@ -683,15 +766,14 @@ fn stop_joins_before_return_and_preserves_completed_edits() {
         local.pending.set(false);
         {
             let mut activation = local.start();
-            let target = ExecutionId::current(&activation.local.journal.head().unwrap()).unwrap();
             let stop = activation.stop.clone();
             activation.cut = Some(cut);
             let mut driver = pin!(driver::run(activation));
             let mut cx = Context::from_waker(Waker::noop());
             assert!(driver.as_mut().poll(&mut cx).is_pending());
-            stop.set(Some(target));
+            stop.set(true);
             assert!(driver.as_mut().poll(&mut cx).is_pending());
-            assert!(stop.take().is_none());
+            assert!(!stop.take());
             assert!(matches!(driver.as_mut().poll(&mut cx), Poll::Ready(Ok(()))));
         }
         let records = local.journal.all_records().unwrap();
@@ -761,17 +843,8 @@ fn dropped_activation_recovers_only_committed_work() {
         let edited = matches!(cut, Cut::AfterEdit | Cut::AfterResult);
         assert_eq!(local.file, if edited { "fixed" } else { "broken" });
         let target = ExecutionId::current(&local.journal.head().unwrap()).unwrap();
-        let (_, step) = owner::resume(
-            &local.journal.head().unwrap(),
-            target.clone(),
-            false,
-            || Ok::<_, MachineError>(local.authority.clone()),
-            || WallMs(2),
-        )
-        .unwrap()
-        .unwrap();
         let mut next = local.activate();
-        next.commit(step).unwrap();
+        next.resume(target.clone());
         let head = next.local.journal.head().unwrap();
         assert_eq!(target.check(&head), Err(MachineError::StaleGeneration));
         assert!(matches!(

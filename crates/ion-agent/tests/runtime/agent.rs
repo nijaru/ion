@@ -96,7 +96,7 @@ async fn steering_receipts_are_idempotent_and_late_delivery_cannot_change_the_ne
         .await
         .unwrap()
         .unwrap();
-    let mut agent = agent.into_session().err().unwrap();
+    let mut agent = *agent.into_session().err().unwrap();
     let turn = agent.active_turn().unwrap();
     assert!(matches!(
         premature.await,
@@ -423,6 +423,8 @@ async fn one_join_follows_a_committed_continuation_without_a_synthetic_model_ste
     };
     assert_eq!((end.turn, end.text.as_str()), (TurnId(2), "answer"));
     agent.start(keyed()).unwrap();
+    // Cancellation cannot erase an existing receipt or stop a later run.
+    agent.stop();
     let Outcome::Existing(receipt) = agent.join().await.unwrap() else {
         panic!("missing receipt")
     };
