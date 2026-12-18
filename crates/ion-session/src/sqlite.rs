@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 
-use crate::journal::{Prepared, input_hash, prepare, storage};
+use crate::journal::{PreparedCommit, input_hash, prepare_commit, storage};
 use crate::{
     ArtifactId, ArtifactRef, CommitOutcome, CommitPlan, Entry, Journal, JournalError, JournalHead,
     KeyReceipt, Record, RequestKey, Seq, SessionId,
@@ -384,14 +384,14 @@ impl Journal for SqliteJournal {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sqlite)?;
-        let (head, records) = match prepare(
+        let (head, records) = match prepare_commit(
             &self.head,
             plan,
             |key| read::lookup_key(&tx, key),
             |seq| read::boundary(&tx, seq),
         )? {
-            Prepared::Apply { head, records } => (head, records),
-            Prepared::Existing(old) => return Ok(CommitOutcome::Existing(old)),
+            PreparedCommit::Apply { head, records } => (head, records),
+            PreparedCommit::Existing(old) => return Ok(CommitOutcome::Existing(old)),
         };
         if records.iter().any(|r| matches!(r.entry, Entry::ModelContext { .. }))
             && tx.execute(

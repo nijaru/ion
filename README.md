@@ -447,6 +447,13 @@ for err in report.cleanup_errors {
 print_answer(result?)?;
 ```
 
+For hosts that drive `TurnMachine` directly, `ion_session::journal::prepare_commit`
+validates a proposed batch and detects duplicate requests without SQLite or Tokio.
+The host still owns atomic writes, writer exclusion and recovery after a lost
+commit acknowledgement. The [storage adapter test](crates/ion-session/tests/sim/host.rs)
+shows how to rebuild from records alone. This is a lower-level interface, not a
+storage plug-in for the Tokio runtime.
+
 ## Workspace
 
 The application composes two independent parts: a coding harness over the agent

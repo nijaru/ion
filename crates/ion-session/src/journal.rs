@@ -324,6 +324,19 @@ pub struct Record {
 }
 
 impl Record {
+    /// Initial receipt to index for a keyed start or steer. On lookup, fill
+    /// `ended` from the matching turn's eventual [`Entry::TurnEnded`] record.
+    pub fn admission_receipt(&self) -> Option<KeyReceipt> {
+        let (key, kind, input, turn) = self.entry.admission()?;
+        Some(KeyReceipt {
+            key: key.clone(),
+            seq: self.seq,
+            turn,
+            input_hash: input_hash(kind, input),
+            ended: None,
+        })
+    }
+
     /// External streams keep the cursor, not private instructions and declarations.
     pub fn redact(&mut self) {
         if let Entry::Compaction { proof, .. } = &mut self.entry {
@@ -468,6 +481,8 @@ pub struct JournalHead {
     pub(crate) covered: Seq,
 }
 
+/// Storage for one session. Custom backends can use [`prepare_commit`] to
+/// validate and sequence writes and [`fold_head`] to recover from trusted records.
 pub trait Journal {
     fn head(&self) -> Result<JournalHead, JournalError>;
     fn commit(&mut self, plan: CommitPlan) -> Result<CommitOutcome, JournalError>;
@@ -496,7 +511,9 @@ pub(crate) fn input_hash(kind: AdmissionKind, input: &Message) -> [u8; 32] {
     Sha256::digest(val.to_string()).into()
 }
 
-pub(crate) enum Prepared {
+/// A validated proposal, not proof that anything has been stored.
+#[must_use]
+pub enum PreparedCommit {
     Apply {
         head: JournalHead,
         records: Vec<Record>,
@@ -504,12 +521,22 @@ pub(crate) enum Prepared {
     Existing(KeyReceipt),
 }
 
-pub(crate) fn prepare(
+/// Validate a batch against a single committed snapshot without writing it.
+/// `lookup` reads keyed receipts as in [`Journal::lookup_key`]; `boundary`
+/// reports whether a sequence identifies an [`Entry::TurnEnded`].
+///
+/// On `Existing`, return the receipt without appending or repeating effects.
+/// On `Apply`, atomically append all records (including private fields) and
+/// update indexes only if the writer still owns this session at `head.rev`.
+/// Check referenced artifacts in the backend. Install the returned head and
+/// authorize effects only after commit acknowledgement. If acknowledgement
+/// is lost, fence the writer and return [`JournalError::CommitUncertain`].
+pub fn prepare_commit(
     head: &JournalHead,
     plan: CommitPlan,
     mut lookup: impl FnMut(&RequestKey) -> Result<Option<KeyReceipt>, JournalError>,
     mut boundary: impl FnMut(Seq) -> Result<bool, JournalError>,
-) -> Result<Prepared, JournalError> {
+) -> Result<PreparedCommit, JournalError> {
     let mut keys = std::collections::HashSet::new();
     let mut existing = None;
     for (key, kind, input, _) in plan.entries.iter().filter_map(Entry::admission) {
@@ -537,7 +564,7 @@ pub(crate) fn prepare(
             _ => false,
         };
         return if retry {
-            Ok(Prepared::Existing(old))
+            Ok(PreparedCommit::Existing(old))
         } else {
             Err(transition(
                 "commit mixes duplicate admissions with other entries",
@@ -570,7 +597,7 @@ pub(crate) fn prepare(
         records.push(rec);
     }
     validate_cut(&head)?;
-    Ok(Prepared::Apply { head, records })
+    Ok(PreparedCommit::Apply { head, records })
 }
 
 pub(crate) fn next_seq(rev: Seq) -> Result<Seq, JournalError> {

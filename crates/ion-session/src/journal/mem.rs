@@ -3,8 +3,8 @@ use std::collections::{HashMap, VecDeque};
 use sha2::{Digest, Sha256};
 
 use super::{
-    CommitOutcome, CommitPlan, Entry, Journal, JournalError, JournalHead, KeyReceipt, Prepared,
-    Record, TurnOutcome, input_hash, prepare, storage,
+    CommitOutcome, CommitPlan, Entry, Journal, JournalError, JournalHead, KeyReceipt,
+    PreparedCommit, Record, TurnOutcome, prepare_commit, storage,
 };
 use crate::{ArtifactId, ArtifactRef, RequestKey, Seq, SessionId, TurnId};
 
@@ -136,7 +136,7 @@ impl Journal for MemJournal {
             return Err(JournalError::Fenced);
         }
 
-        let (head, records) = match prepare(
+        let (head, records) = match prepare_commit(
             &self.head,
             plan,
             |key| self.lookup_key(key),
@@ -147,8 +147,8 @@ impl Journal for MemJournal {
                     .is_ok_and(|i| matches!(self.records[i].entry, super::Entry::TurnEnded { .. })))
             },
         )? {
-            Prepared::Apply { head, records } => (head, records),
-            Prepared::Existing(old) => return Ok(CommitOutcome::Existing(old)),
+            PreparedCommit::Apply { head, records } => (head, records),
+            PreparedCommit::Existing(old) => return Ok(CommitOutcome::Existing(old)),
         };
 
         let fault = self.fault.take();
@@ -156,17 +156,8 @@ impl Journal for MemJournal {
             return Err(storage("simulated clean failure"));
         }
         for rec in &records {
-            if let Some((key, kind, input, turn)) = rec.entry.admission() {
-                self.keys.insert(
-                    key.clone(),
-                    KeyReceipt {
-                        key: key.clone(),
-                        seq: rec.seq,
-                        turn,
-                        input_hash: input_hash(kind, input),
-                        ended: None,
-                    },
-                );
+            if let Some(receipt) = rec.admission_receipt() {
+                self.keys.insert(receipt.key.clone(), receipt);
             }
             if let Entry::TurnEnded { turn, outcome, .. } = &rec.entry {
                 self.outcomes.insert(*turn, (outcome.clone(), rec.seq));

@@ -4,6 +4,8 @@
 mod compaction;
 #[path = "sim/hardening.rs"]
 mod hardening;
+#[path = "sim/host.rs"]
+mod host;
 #[path = "sim/mem.rs"]
 mod mem;
 #[path = "sim/operator.rs"]
