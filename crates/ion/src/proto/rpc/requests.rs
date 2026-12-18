@@ -314,7 +314,6 @@ pub(super) fn reply(
                 ProtoError::Json(_) | ProtoError::InvalidRequest(_) => ErrorCode::InvalidRequest,
                 ProtoError::Runtime(ref err) => runtime_code(err),
                 ProtoError::FrameTooLarge => ErrorCode::FrameTooLarge,
-                ProtoError::HistoryGap(_) => ErrorCode::HistoryGap,
                 ProtoError::EntryTooLarge(_) => ErrorCode::EntryTooLarge,
                 ProtoError::PageBudget(_) => ErrorCode::PageBudget,
                 _ => ErrorCode::Runtime,

@@ -1,5 +1,7 @@
 mod agent;
-pub use agent::{Agent, Feed, Input, Outcome};
+pub use agent::{Agent, Input, Outcome};
+mod feed;
+pub use feed::{Feed, Replay};
 mod batch;
 mod compact;
 mod control;

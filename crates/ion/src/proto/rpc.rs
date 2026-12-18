@@ -218,6 +218,7 @@ fn runtime_code(err: &RuntimeError) -> ErrorCode {
     match err {
         RuntimeError::Journal(JournalError::CommitUncertain(_)) => ErrorCode::CommitUncertain,
         RuntimeError::Journal(JournalError::Fenced) => ErrorCode::Fenced,
+        RuntimeError::HistoryGap(_) => ErrorCode::HistoryGap,
         _ => ErrorCode::Runtime,
     }
 }

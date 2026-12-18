@@ -5,6 +5,40 @@ use std::{sync::Arc, time::Duration};
 use tokio::{sync::Notify, time::timeout};
 
 #[tokio::test]
+async fn replay_stops_at_its_original_head_and_does_not_hold_the_writer() {
+    let script = ScriptedProvider::new((0..6).map(|_| say("answer")));
+    let rt = Runtime::builder(Arc::new(script), model()).build().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("replay.db");
+    let session = rt.open_or_create(&path).await.unwrap();
+    for _ in 0..4 {
+        session.prompt("before").await.unwrap();
+    }
+    let after = Seq(1);
+    let rows = session.page(after, 256).await.unwrap();
+    assert!(rows.len() > 8);
+    let mut replay = session.replay(after).await.unwrap();
+    session.prompt("before first read").await.unwrap();
+    let mut rows = rows.into_iter();
+    assert_eq!(replay.next().await.unwrap(), rows.next());
+    session.prompt("between pages").await.unwrap();
+    for row in rows {
+        assert_eq!(replay.next().await.unwrap(), Some(row));
+    }
+    assert_eq!(replay.next().await.unwrap(), None);
+
+    let mut unread = session.replay(after).await.unwrap();
+    timeout(Duration::from_secs(5), session.close())
+        .await
+        .unwrap()
+        .unwrap();
+    let reopened = rt.open_existing(&path).await.unwrap();
+    assert!(matches!(unread.next().await, Err(RuntimeError::Closed)));
+    assert_eq!(replay.next().await.unwrap(), None);
+    reopened.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn agent_and_session_share_tool_history_and_can_exchange_a_journal() {
     let script = Arc::new(ScriptedProvider::new(
         (0..2)

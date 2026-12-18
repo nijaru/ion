@@ -288,15 +288,9 @@ async fn notices(
 }
 
 async fn replay(session: &Session, out: &mut Output<impl AsyncWrite + Unpin>) -> Result<()> {
-    let (rev, _) = session.status().await?;
-    while out.seq < rev {
-        let page = session.page(out.seq, 8).await?;
-        if page.first().is_none_or(|rec| rec.seq > rev) {
-            return Err(io::Error::other("committed notices unavailable").into());
-        }
-        for rec in page.into_iter().take_while(|rec| rec.seq <= rev) {
-            out.record(rec).await?;
-        }
+    let mut replay = session.replay(out.seq).await?;
+    while let Some(rec) = replay.next().await? {
+        out.record(rec).await?;
     }
     Ok(())
 }

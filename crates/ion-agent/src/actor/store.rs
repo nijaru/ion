@@ -374,13 +374,41 @@ impl Owner {
         }
     }
 
+    pub(super) fn revision(&self) -> Seq {
+        self.rev
+    }
+
+    pub(super) fn replay_page(
+        &self,
+        after: Seq,
+        through: Seq,
+        limit: usize,
+    ) -> Result<Vec<Record>, RuntimeError> {
+        if after >= through {
+            return Ok(Vec::new());
+        }
+        let count = usize::try_from(through.0 - after.0)
+            .unwrap_or(usize::MAX)
+            .min(limit);
+        let rows = self.journal().public_page(after, count)?;
+        if rows.is_empty() {
+            return Err(RuntimeError::HistoryGap(after.0 + 1));
+        }
+        for (row, expected) in rows.iter().zip(after.0 + 1..=through.0) {
+            if row.seq.0 != expected {
+                return Err(RuntimeError::HistoryGap(expected));
+            }
+        }
+        Ok(rows)
+    }
+
     // Take the final page, tail and fresh subscription in one store job.
     // Revision alone cannot distinguish older previews queued at the same head.
     pub(super) fn feed_page(
         &self,
         after: Seq,
     ) -> Result<(std::collections::VecDeque<Notice>, Option<Observer>), RuntimeError> {
-        let rows = self.journal().public_page(after, 32)?;
+        let rows = self.replay_page(after, self.rev, 32)?;
         let end = rows.last().map_or(after, |row| row.seq);
         let mut page: std::collections::VecDeque<_> =
             rows.into_iter().map(Notice::Committed).collect();

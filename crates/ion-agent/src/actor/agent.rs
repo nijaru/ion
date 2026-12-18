@@ -4,8 +4,8 @@ use std::path::PathBuf;
 use tokio::sync::{oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
-use super::{Admission, Command, command::AdmissionReply, store::Port};
-use crate::{Notice, Observer, Record, Runtime, RuntimeError, Seq, Session, TurnSummary};
+use super::{Admission, Command, Feed, Replay, command::AdmissionReply};
+use crate::{Record, Runtime, RuntimeError, Seq, Session, TurnSummary};
 
 pub enum Input {
     Prompt {
@@ -44,58 +44,8 @@ pub struct Agent {
     session: Session,
 }
 
-/// A disposable cursor. On attach or lag, replay commits, then replace the
-/// active turn's provisional state with a Live snapshot. Only commits advance
-/// the cursor. A slow reader never stalls dispatch or owns a lease.
-pub struct Feed {
-    port: Port,
-    observer: Option<Observer>,
-    error: watch::Receiver<Option<RuntimeError>>,
-    after: Seq,
-    page: std::collections::VecDeque<Notice>,
-}
-
-fn closed(error: &watch::Receiver<Option<RuntimeError>>) -> RuntimeError {
+pub(super) fn closed(error: &watch::Receiver<Option<RuntimeError>>) -> RuntimeError {
     error.borrow().clone().unwrap_or(RuntimeError::Closed)
-}
-
-impl Feed {
-    pub fn revision(&self) -> Seq {
-        self.after
-    }
-
-    pub async fn next(&mut self) -> Result<Notice, RuntimeError> {
-        loop {
-            if let Some(note) = self.page.pop_front() {
-                if let Notice::Committed(rec) = &note {
-                    self.after = rec.seq;
-                }
-                return Ok(note);
-            }
-            let Some(observer) = &mut self.observer else {
-                let after = self.after;
-                (self.page, self.observer) = self
-                    .port
-                    .call(move |s| s.feed_page(after))
-                    .await
-                    .map_err(|err| match err {
-                        RuntimeError::Closed => closed(&self.error),
-                        other => other,
-                    })?;
-                continue;
-            };
-            match observer.recv().await.ok_or_else(|| closed(&self.error))? {
-                Notice::Committed(rec) if rec.seq <= self.after => {}
-                Notice::Committed(rec) if rec.seq.0 == self.after.0.saturating_add(1) => {
-                    self.after = rec.seq;
-                    return Ok(Notice::Committed(rec));
-                }
-                Notice::Lagged { .. } | Notice::Committed(_) => self.observer = None,
-                Notice::Live { rev, .. } if rev != self.after => {}
-                note => return Ok(note),
-            }
-        }
-    }
 }
 
 // The actor publishes admission once. A cancelled join can read the same
@@ -147,8 +97,12 @@ impl Agent {
         self.session.follow(after)
     }
 
+    pub async fn replay(&self, after: Seq) -> Result<Replay, RuntimeError> {
+        self.session.replay(after).await
+    }
+
     pub async fn revision(&self) -> Result<Seq, RuntimeError> {
-        Ok(self.session.status().await?.0)
+        self.session.revision().await
     }
 
     pub async fn page(&self, after: Seq, limit: usize) -> Result<Vec<Record>, RuntimeError> {
@@ -302,18 +256,6 @@ impl Agent {
         };
         self.session.close().await?;
         result
-    }
-}
-
-impl Session {
-    pub fn follow(&self, after: Seq) -> Feed {
-        Feed {
-            port: self.port.clone(),
-            observer: None,
-            error: self.error.clone(),
-            after,
-            page: Default::default(),
-        }
     }
 }
 

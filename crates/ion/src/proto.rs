@@ -33,8 +33,6 @@ pub enum ProtoError {
     PageBudget(usize),
     #[error("protocol queue is stalled or full")]
     Backpressure,
-    #[error("committed history is unavailable at sequence {0}")]
-    HistoryGap(u64),
     #[error("{primary}; cleanup: {cleanup}")]
     WithCleanup {
         #[source]

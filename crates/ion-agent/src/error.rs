@@ -9,6 +9,8 @@ pub enum RuntimeError {
     Wire(#[from] WireError),
     #[error(transparent)]
     Journal(#[from] JournalError),
+    #[error("committed history is unavailable at sequence {0}")]
+    HistoryGap(u64),
     #[error(transparent)]
     Machine(#[from] MachineError),
     #[error(transparent)]

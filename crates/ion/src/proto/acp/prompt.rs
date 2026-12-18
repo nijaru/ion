@@ -96,15 +96,9 @@ pub(super) async fn replay(
     updates: &mut Updates,
     history: bool,
 ) -> Result<(), ProtoError> {
-    let through = bound.opened.session.status().await?.0;
-    while updates.seq < through {
-        let records = bound.opened.session.page(updates.seq, 8).await?;
-        if records.is_empty() {
-            return Err(ProtoError::HistoryGap(updates.seq.0.saturating_add(1)));
-        }
-        for rec in records.iter().take_while(|rec| rec.seq <= through) {
-            updates.record(tx, &bound.id, rec, history).await?;
-        }
+    let mut replay = bound.opened.session.replay(updates.seq).await?;
+    while let Some(rec) = replay.next().await? {
+        updates.record(tx, &bound.id, &rec, history).await?;
     }
     Ok(())
 }
