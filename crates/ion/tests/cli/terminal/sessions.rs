@@ -889,6 +889,11 @@ async fn resume_active_row_is_a_no_op_but_same_id_backup_switches() {
     tty.send("\r").await;
     tty.until("backup-only reply").await;
     tty.send("/quit\r").await;
+    tty.until(&format!(
+        "ion --session '{}'",
+        backup.canonicalize().unwrap().display()
+    ))
+    .await;
     tty.done().await;
 }
 

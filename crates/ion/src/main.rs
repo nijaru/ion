@@ -204,11 +204,20 @@ async fn run_session(mut cli: Cli, headless: bool) -> Result<u8> {
                     res => Ok(res),
                 },
             };
+            let binding = session.history_binding();
             let closed = session
                 .close_with(CloseMode::StopAndJoin)
                 .await
                 .map_err(Into::into)
                 .and_then(cleanup);
+            if matches!(out, Ok(Ok(())))
+                && closed.is_ok()
+                && let Some(binding) = binding
+                && let Some(command) = setup.resume_command(binding).await
+            {
+                use std::io::Write;
+                let _ = writeln!(io::stdout(), "Resume this session:\n{command}");
+            }
             match out {
                 Ok(res) => with_cleanup(res.map(|()| 0).map_err(Into::into), closed),
                 Err(reason) => reason.exit("terminal mode", closed),

@@ -110,8 +110,10 @@ async fn shell_context_and_local_output_survive_reopen_without_a_model_call() {
     // The journal can settle before the TUI has consumed TurnEnded. Start the
     // next command from a known idle surface, not from the provisional output.
     tty.send("/quit\r").await;
+    let selector = format!("id:{}", h.header().unwrap().session.0);
+    tty.until(&format!("ion --session {selector}")).await;
     tty.done().await;
-    let mut tty = Pty::open(&mut cli.cmd(["-c"]));
+    let mut tty = Pty::open(&mut cli.cmd(["--session", &selector]));
     tty.ready().await;
     tty.send("!!printf '%s%s\\n' PRIVATE_ FIXTURE; printf b >> effects\r")
         .await;

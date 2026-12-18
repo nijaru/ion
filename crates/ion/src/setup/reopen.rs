@@ -292,6 +292,47 @@ pub(crate) fn resolve_arg(home: &IonHome, arg: &Path) -> Result<Option<(PathBuf,
     Err(input(format!("Ambiguous session ID {query}; {hint}")).into())
 }
 
+impl super::Setup {
+    pub async fn resume_command(
+        &self,
+        binding: ion_session::sqlite::HistoryBinding,
+    ) -> Option<String> {
+        let home = self.home.clone();
+        tokio::task::spawn_blocking(move || {
+            let history = binding.open().ok()?;
+            let hdr = history.header().ok()?;
+            if !hdr.has_turns && history.name().ok().flatten().is_none() {
+                return None;
+            }
+            let path = binding.path();
+            let id = format!("id:{}", hdr.session.0);
+            // Backups can share an ID. Only advertise a selector that resolves
+            // to this journal, never the newest journal in the workspace.
+            if id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b":-_".contains(&c))
+                && path.extension().is_some_and(|ext| ext == "db")
+                && path.parent() == home.sessions().canonicalize().ok().as_deref()
+                && matches!(resolve_arg(&home, Path::new(&id)), Ok(Some((p,_))) if p == path)
+            {
+                return Some(format!("ion --session {id}"));
+            }
+            let path = path.to_str()?;
+            if path.chars().any(char::is_control) {
+                return None;
+            }
+            #[cfg(unix)]
+            let path = path.replace('\'', "'\\''");
+            #[cfg(windows)]
+            let path = path.replace('\'', "''");
+            Some(format!("ion --session '{path}'"))
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+}
+
 pub(super) fn route_id(model: &ModelRef) -> String {
     format!("{}/{}", model.provider.0, model.model.0)
 }
