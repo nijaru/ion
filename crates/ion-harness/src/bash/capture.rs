@@ -60,11 +60,13 @@ impl Capture {
         self.file.flush().await?;
         self.preview.end();
         let complete = complete && self.seen <= self.limit;
-        let room = self.cap.saturating_sub(label.len());
-        let spill = self.seen > self.limit || self.seen > room || self.preview.truncated(room);
+        let cap = self.preview.budget(self.cap, is_error);
+        let room = cap.saturating_sub(label.len());
+        let spill =
+            self.seen > self.limit || self.seen > room || self.preview.truncated(room, is_error);
         let path = self.path.to_string_lossy();
         let (view, kept) = self.preview.render(
-            self.cap,
+            cap,
             label,
             is_error,
             (spill && allow_spill).then_some(path.as_ref()),

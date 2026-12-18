@@ -1,4 +1,6 @@
-use std::collections::VecDeque;
+use std::{collections::VecDeque, sync::LazyLock};
+
+use regex::RegexSet;
 
 use ion_session::transcript::OutputText;
 
@@ -8,6 +10,8 @@ pub(super) struct Preview {
     stdout: Pending,
     stderr: Pending,
     last: Rows,
+    raw_lines: usize,
+    focus: Focus,
     first_err: Option<Row>,
     last_err: Option<Row>,
     cap: usize,
@@ -19,7 +23,7 @@ pub(super) struct Preview {
 struct Pending {
     buf: VecDeque<u8>,
     filter: OutputText,
-    open: bool,
+    start: Option<usize>,
     clipped: bool,
 }
 
@@ -41,6 +45,8 @@ impl Preview {
             stdout: Pending::default(),
             stderr: Pending::default(),
             last: Rows::default(),
+            raw_lines: 0,
+            focus: Focus::default(),
             first_err: None,
             last_err: None,
             cap,
@@ -56,7 +62,9 @@ impl Preview {
             } else {
                 &mut self.stdout
             };
-            pending.open = true;
+            // The spill interleaves pipe reads, not completed preview rows.
+            pending.start.get_or_insert(self.raw_lines + 1);
+            self.raw_lines += usize::from(chunk.ends_with(b"\n"));
             pending
                 .buf
                 .extend(chunk.iter().copied().filter(|&b| pending.filter.keeps(b)));
@@ -75,9 +83,9 @@ impl Preview {
         } else {
             &mut self.stdout
         };
-        if !pending.open {
+        let Some(raw_line) = pending.start.take() else {
             return;
-        }
+        };
         self.total += 1;
         let buf = pending.buf.make_contiguous();
         let start = if pending.clipped {
@@ -90,7 +98,6 @@ impl Preview {
         let text = String::from_utf8_lossy(&buf[start..]).into_owned();
         self.clipped |= pending.clipped;
         pending.buf.clear();
-        pending.open = false;
         pending.clipped = false;
         let row = Row {
             n: self.total,
@@ -102,6 +109,7 @@ impl Preview {
             }
             self.last_err = Some(row.clone());
         }
+        self.focus.observe(&row, err, raw_line);
         self.last.push(row, self.cap);
     }
 
@@ -110,7 +118,7 @@ impl Preview {
         const BYTES: usize = 512;
         let mut lines = Vec::with_capacity(ROWS);
         for pending in [&self.stderr, &self.stdout] {
-            if pending.open {
+            if pending.start.is_some() {
                 let n = pending.buf.len().saturating_sub(BYTES);
                 let bytes = pending.buf.iter().skip(n).copied();
                 let buf: Vec<_> = if n != 0 || pending.clipped {
@@ -135,8 +143,19 @@ impl Preview {
         self.line(true);
     }
 
-    pub(super) fn truncated(&self, room: usize) -> bool {
-        self.clipped || self.total > self.last.rows.len() || self.last.bytes > room
+    pub(super) fn budget(&self, cap: usize, error: bool) -> usize {
+        if error && !self.focus.rows.is_empty() {
+            cap.min(4096)
+        } else {
+            cap
+        }
+    }
+
+    pub(super) fn truncated(&self, room: usize, error: bool) -> bool {
+        self.clipped
+            || self.total > self.last.rows.len()
+            || self.last.bytes > room
+            || (error && !self.focus.rows.is_empty() && self.total > 64)
     }
 
     pub(super) fn render(
@@ -150,7 +169,7 @@ impl Preview {
         let label = &label[..label.floor_char_boundary(cap)];
         let room = cap - label.len();
         let mut out = label.to_owned();
-        if spill.is_none() && complete && !self.truncated(room) {
+        if spill.is_none() && complete && !self.truncated(room, error) {
             for row in &self.last.rows {
                 out.push_str(&row.text);
             }
@@ -161,8 +180,20 @@ impl Preview {
         }
 
         let mut diagnostics = String::new();
-        let mut ids = [0; 2];
-        if error && let Some(first) = &self.first_err {
+        let mut ids = Vec::new();
+        let focused = error && !self.focus.rows.is_empty();
+        if focused {
+            let budget = room / 2;
+            for row in &self.focus.rows {
+                let left = budget - diagnostics.len();
+                if (row.n == self.total && row.text.len() > left)
+                    || !diagnostic(&mut diagnostics, row, left, false)
+                {
+                    break;
+                }
+                ids.push(row.n);
+            }
+        } else if error && let Some(first) = &self.first_err {
             let last = self.last_err.as_ref().filter(|last| last.n != first.n);
             let budget = room / 3;
             let half = if last.is_some() { budget / 2 } else { budget };
@@ -171,14 +202,14 @@ impl Preview {
             if (first.n != self.total || first.text.len() <= half)
                 && diagnostic(&mut diagnostics, first, half, false)
             {
-                ids[0] = first.n;
+                ids.push(first.n);
             }
             let left = budget - diagnostics.len();
             if let Some(last) = last
                 && (last.n != self.total || last.text.len() <= left)
                 && diagnostic(&mut diagnostics, last, left, true)
             {
-                ids[1] = last.n;
+                ids.push(last.n);
             }
         }
         let room = room - diagnostics.len();
@@ -208,6 +239,14 @@ impl Preview {
                 note = format!("[{location}");
                 used_path = true;
                 n = room - note.len();
+                // A partial artifact may end before the promoted evidence.
+                if complete && focused && !ids.is_empty() {
+                    let hint = format!("[read offset={} limit=12]\n", self.focus.start);
+                    if hint.len() <= n.saturating_sub(16) {
+                        note.push_str(&hint);
+                        n -= hint.len();
+                    }
+                }
                 // Promoted diagnostics need not form a contiguous line range.
                 if diagnostics.is_empty() {
                     let limit = if cap == crate::CAP {
@@ -229,12 +268,25 @@ impl Preview {
         }
         let mut partial = false;
         let mut suffix: Vec<(usize, &str)> = Vec::new();
-        let rows = LINES - ids.iter().filter(|&&id| id != 0).count();
+        // Don't move earlier noise after a final failure. The last visible
+        // lines also feed the head/tail excerpt retained across compaction.
+        let after = if focused {
+            ids.first().copied().unwrap_or_default()
+        } else {
+            0
+        };
+        const GAP: &str = "[… tail …]\n";
+        let separate = after != 0 && n >= GAP.len() + 16;
+        if separate {
+            n -= GAP.len();
+        }
+        let rows = if focused { 24 } else { LINES - ids.len() };
         for row in self
             .last
             .rows
             .iter()
             .rev()
+            .take_while(|row| row.n > after)
             .filter(|row| !ids.contains(&row.n))
             .take(rows)
         {
@@ -267,10 +319,63 @@ impl Preview {
         }
         out.push_str(&note);
         out.push_str(&diagnostics);
+        if separate
+            && let Some((first, _)) = suffix.last()
+            && (partial || *first > after + ids.len())
+        {
+            out.push_str(GAP);
+        }
         for (_, s) in suffix.into_iter().rev() {
             out.push_str(s);
         }
         (out, used_path)
+    }
+}
+
+// Keep the first concrete cause over test-runner banners and summaries.
+// Capture a few following rows on the same pipe for locations and diffs.
+#[derive(Default)]
+struct Focus {
+    rank: usize,
+    stderr: bool,
+    start: usize,
+    rows: Vec<Row>,
+}
+
+impl Focus {
+    fn observe(&mut self, row: &Row, stderr: bool, start: usize) {
+        // Higher indices replace lower ones, never an earlier equal match.
+        const RULES: [&str; 3] = [
+            r"(?i-u)^\s*(?:fail(?:ed)?(?:\s|:|$)|--- FAIL:|traceback \()|\.\.\. FAILED\s*$",
+            r"(?i-u)^\s*(?:\[error\]|(?:fatal )?error:|fatal:)|: (?:command not found|no such file or directory|permission denied)\b",
+            r"(?ix-u)
+                \berror\[[a-z]\d+\] | \bpanicked\ at\b | \bpanic:
+                | \bassertion(?:error|\ failed)\b | \b\w+(?:error|exception):
+                | :\d+(?::\d+)?:\ (?:fatal\ )?error\b | \berror\ (?:ts|cs)\d+:",
+        ];
+        #[expect(clippy::expect_used, reason = "fixed diagnostic patterns")]
+        static PATTERNS: LazyLock<RegexSet> =
+            LazyLock::new(|| RegexSet::new(RULES).expect("valid diagnostic patterns"));
+        let rank = if self.rank == RULES.len() {
+            self.rank
+        } else {
+            PATTERNS
+                .matches(&row.text)
+                .iter()
+                .next_back()
+                .map_or(0, |i| i + 1)
+        };
+        if rank <= self.rank {
+            if self.rank != 0 && self.stderr == stderr && self.rows.len() < 5 {
+                self.rows.push(row.clone());
+            }
+            return;
+        }
+        self.rank = rank;
+        self.stderr = stderr;
+        self.start = start;
+        self.rows.clear();
+        self.rows.push(row.clone());
     }
 }
 
@@ -332,6 +437,40 @@ mod tests {
             p.render(2048, "", false, None, true).0,
             "other stream\nerrordetail\n"
         );
+    }
+
+    #[test]
+    fn focused_context_tracks_spill_lines_not_pipe_completion_order() {
+        let mut p = Preview::new(4096);
+        p.push(b"prefix\n\x1b[31mer", true);
+        p.push(b"other\nstream\n", false);
+        p.push(b"ror[E0308]: mismatch\x1b[0m\n", true);
+        p.push(b"not context\n", false);
+        p.push(" --> src/界.rs:4:2\n".as_bytes(), true);
+        p.push(&b".\n".repeat(100), false);
+        p.end();
+        assert!(p.truncated(4096, true));
+        assert!(!p.truncated(4096, false));
+        let (view, kept) = p.render(4096, "", true, Some("log"), true);
+        assert!(kept && view.contains("offset=2 limit=12"));
+        assert!(view.contains("error[E0308]: mismatch\n --> src/界.rs:4:2"));
+        assert!(!view.contains("not context"));
+        for cap in 0..256 {
+            let (view, _) = p.render(cap, "failed\n", true, Some("log"), false);
+            assert!(view.len() <= cap && !view.contains('�'));
+            assert!(!view.contains("Full output") && !view.contains("offset="));
+        }
+    }
+
+    #[test]
+    fn focused_final_failure_stays_at_the_end() {
+        let mut p = Preview::new(4096);
+        p.push(&b"noise\n".repeat(1000), false);
+        p.push(b"error: cannot find crate\n", true);
+        p.end();
+        let (view, _) = p.render(4096, "", true, Some("log"), true);
+        assert!(view.ends_with("error: cannot find crate\n"));
+        assert!(!view.contains("noise"));
     }
 
     #[test]

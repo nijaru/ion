@@ -31,6 +31,182 @@ fn answer(text: &str, reason: &str) -> [Value; 2] {
     ]
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn headless_sse_repairs_a_failing_check_and_preserves_evidence() {
+    use ion_session::{Entry, Seq, SqliteHistory, ToolStatus, TurnOutcome};
+
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
+        .await;
+    let workspace = cli.path().join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let file = workspace.join("shipping.sh");
+    let source = r#"standard_fee=5
+free_threshold=50
+
+shipping_fee() {
+    if (( $1 > free_threshold )); then
+        fee=0
+    else
+        fee=$standard_fee
+    fi
+}
+
+express_fee=12
+"#;
+    fs::write(&file, source).unwrap();
+    fs::write(
+        workspace.join("check.sh"),
+        r#"set -eu
+source shipping.sh
+shipping_fee 50
+failed=$fee
+if (( failed )); then
+    echo "FAIL shipping.sh:5 expected free shipping at 50, got $failed"
+fi
+for subtotal in {1..1800}; do
+    shipping_fee "$subtotal"
+    (( subtotal == 50 || fee == (subtotal < 50 ? 5 : 0) ))
+    printf 'pricing: checked subtotal %04d USD\n' "$subtotal"
+done
+if (( failed )); then exit 1; fi
+echo "PASS free shipping at 50"
+"#,
+    )
+    .unwrap();
+
+    let check = json!({"command":"bash check.sh"});
+    let steps = [
+        ("before", "bash", check.clone(), ToolStatus::Error),
+        (
+            "inspect",
+            "read",
+            json!({"path":"shipping.sh","offset":4,"limit":7}),
+            ToolStatus::Ok,
+        ),
+        (
+            "fix",
+            "edit",
+            json!({"path":"shipping.sh","edits":[{
+                "old_text":"$1 > free_threshold","new_text":"$1 >= free_threshold"
+            }]}),
+            ToolStatus::Ok,
+        ),
+        ("after", "bash", check, ToolStatus::Ok),
+    ];
+    let reply = "Fixed the free shipping boundary. bash check.sh passed.";
+    let server = async {
+        let mut requests = Vec::new();
+        for (id, name, args, _) in &steps {
+            let call = json!({
+                "index":0,"id":id,"function":{"name":name,"arguments":args.to_string()}
+            });
+            let events = [
+                json!({"choices":[{"index":0,"delta":{"tool_calls":[call]}}]}),
+                json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
+            ];
+            requests.push(request(&sock, &events).await);
+        }
+        requests.push(request(&sock, &answer(reply, "stop")).await);
+        requests
+    };
+    let mut cmd = cli.cmd([
+        "--session",
+        "shipping.db",
+        "--cwd",
+        "workspace",
+        "-p",
+        "Run bash check.sh, fix the shipping failure and verify the fix.",
+    ]);
+    // Keep any spilled shell logs inside the disposable fixture.
+    cmd.env("TMPDIR", cli.path());
+    let (out, requests) = timeout(WAIT, async { tokio::join!(run(&mut cmd), server) })
+        .await
+        .unwrap();
+    assert_eq!(success(out).trim(), reply);
+    assert_eq!(
+        fs::read_to_string(file).unwrap(),
+        source.replace("$1 >", "$1 >=")
+    );
+
+    let history = SqliteHistory::open(cli.path().join("shipping.db")).unwrap();
+    let records = history.page(Seq(0), 64).unwrap();
+    assert!(matches!(
+        records.last().unwrap().entry,
+        Entry::TurnEnded {
+            outcome: TurnOutcome::Completed,
+            ..
+        }
+    ));
+    let results: Vec<_> = records
+        .iter()
+        .filter_map(|r| match &r.entry {
+            Entry::ToolResult {
+                call_id,
+                tool,
+                status,
+                model_view,
+                artifact,
+                ..
+            } => Some((call_id, tool, status, model_view, artifact)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(results.len(), steps.len());
+    for (i, (id, name, _, expected)) in steps.iter().enumerate() {
+        let msg = requests[i + 1]["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap();
+        assert_eq!(msg["role"], "tool");
+        assert_eq!(msg["tool_call_id"], *id);
+        let (call_id, tool, status, view, _) = results[i];
+        assert_eq!(call_id, id);
+        assert_eq!(tool, name);
+        assert_eq!(status, expected);
+        assert_eq!(msg["content"].as_str().unwrap(), view);
+    }
+    let page = results[1].3;
+    assert!(page.contains("shipping_fee()") && page.contains("$1 > free_threshold"));
+    assert!(page.contains("fee=$standard_fee") && page.contains("next_line=11"));
+    assert!(!page.contains("free_threshold=50") && !page.contains("express_fee"));
+    assert!(results[2].3.contains("$1 >= free_threshold"));
+
+    // The model gets a bounded preview, but reopening must recover every line.
+    let mut log = String::new();
+    for subtotal in 1..=1800 {
+        use std::fmt::Write;
+        writeln!(log, "pricing: checked subtotal {subtotal:04} USD").unwrap();
+    }
+    for (i, verdict) in [
+        (0, "FAIL shipping.sh:5 expected free shipping at 50, got 5"),
+        (3, "PASS free shipping at 50"),
+    ] {
+        let (_, _, _, view, artifact) = results[i];
+        assert!(view.contains(verdict), "missing {verdict}");
+        let expected = if i == 0 {
+            assert!(view.len() <= 4096);
+            format!("{verdict}\n{log}")
+        } else {
+            assert!(view.len() <= 50 * 1024);
+            format!("{log}{verdict}\n")
+        };
+        let artifact = artifact.as_ref().unwrap();
+        assert!(artifact.complete);
+        assert_eq!(artifact.bytes, expected.len() as u64);
+        let raw = history
+            .artifact_slice(&artifact.id, 0, expected.len())
+            .unwrap();
+        assert!(
+            raw == expected.as_bytes(),
+            "incomplete check log for step {i}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn reopening_on_another_route_does_not_export_the_previous_models_reasoning() {
     let Some(sock) = listen().await else { return };

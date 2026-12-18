@@ -347,6 +347,70 @@ async fn bash_preserves_the_end_of_a_single_long_diagnostic() {
 }
 
 #[tokio::test]
+async fn bash_focuses_buried_failures_and_read_recovers_the_omitted_context() {
+    let dir = tempdir().unwrap();
+    let cwd = dir.path();
+    for (redirect, count, failure, detail) in [
+        (
+            " >&2",
+            3000,
+            "error[E0308]: mismatched types",
+            " --> src/lib.rs:27:8",
+        ),
+        (
+            "",
+            180,
+            "thread 'math::sum' panicked at src/math.rs:9:3:",
+            "assertion failed: x > 0",
+        ),
+    ] {
+        let command = format!(
+            r#"{{
+            echo 'building'
+            echo 'test math::sum ... FAILED'
+            awk 'BEGIN {{for(i=0;i<{count};i++) print "building dependency", i}}'
+            printf '\033[31m%s\033[0m\n%s\n' "{failure}" "{detail}"
+            printf '  expected 界\n  found 🦀\n  |\n  |\n  |\n  omitted evidence\n'
+            awk 'BEGIN {{for(i=0;i<{count};i++) print "cleanup", i}}'
+            echo 'finished cleanup'
+        }}{redirect}; exit 7"#
+        );
+        let out = BashTool::default()
+            .execute(json!({"command":command}), ctx(cwd, 50 * 1024))
+            .await
+            .unwrap();
+        let view = &out.model_view;
+        let path = spill(view).unwrap();
+        let raw = std::fs::read_to_string(path).unwrap();
+        let offset = count + 3;
+        let page = ReadTool::default()
+            .execute(
+                json!({"path":path,"offset":offset,"limit":12}),
+                ctx(cwd, 2048),
+            )
+            .await
+            .unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert!(out.is_error() && out.truncated && view.contains("exit status: 7"));
+        assert!(view.len() <= 4096 && view.ends_with("finished cleanup\n"));
+        assert!(
+            view.contains(&format!("offset={offset} limit=12")),
+            "{view}"
+        );
+        assert_eq!(view.matches(failure).count(), 1);
+        assert!(view.contains("[… tail …]"));
+        assert!(view.contains(detail) && view.contains("found 🦀"));
+        assert!(!view.contains("omitted evidence") && !view.contains('\x1b'));
+        assert_eq!(
+            raw.lines().nth(offset - 1).unwrap(),
+            format!("\x1b[31m{failure}\x1b[0m")
+        );
+        assert!(page.model_view.contains("omitted evidence") && page.model_view.contains(failure));
+        assert!(!page.model_view.contains("finished cleanup"));
+    }
+}
+
+#[tokio::test]
 async fn bash_truncated_failures_preserve_diagnostics_once() {
     let dir = tempdir().unwrap();
     let cwd = dir.path();
