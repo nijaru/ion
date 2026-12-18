@@ -609,6 +609,21 @@ fn stopped_or_failed_manual_compaction_never_releases_dependent_prompts() {
 }
 
 #[test]
+fn late_stop_ack_preserves_newer_disclosure_feedback() {
+    let mut app = TuiApp::new(80, 24);
+    let turn = TurnId(1);
+    app.activate(turn);
+    app.key(crate::Key::Escape);
+    let action = app.next_action().unwrap();
+    assert_eq!(action, Action::Interrupt);
+    app.settle(turn);
+    app.key(crate::Key::Ctrl('o'));
+    completed(&mut app, action, Ok(None)).unwrap();
+    assert!(app.expanded);
+    assert_eq!(app.status.as_deref(), Some("Tool output expanded"));
+}
+
+#[test]
 fn stopping_restores_all_followups_with_the_original_draft() {
     let mut app = TuiApp::new(80, 24);
     let turn = TurnId(1);

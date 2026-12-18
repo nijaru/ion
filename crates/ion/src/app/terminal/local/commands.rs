@@ -180,12 +180,12 @@ pub(super) fn completed(
                 app.settle(turn);
             }
             app.stop = Stop::Idle;
-            let status = app.restore_queue();
-            app.status = match res {
-                Err(err) => Some(format!("{status} · {err}")),
-                Ok(_) if status != "Stopped" => Some(status),
-                Ok(_) => None,
-            };
+            let restored = app.restore_queue_suffix();
+            if let Err(err) = res {
+                app.status = Some(format!("Stopped{restored} · {err}"));
+            } else if !restored.is_empty() {
+                app.status = Some(format!("Stopped{restored}"));
+            }
         }
         (Action::Interrupt, Err(RuntimeError::PassiveTurn(_))) => {
             app.stop = Stop::Idle;

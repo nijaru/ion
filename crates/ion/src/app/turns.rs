@@ -257,6 +257,9 @@ impl TuiApp {
         } else if self.ready_follow_up() {
             self.status = Some(self.restore_queue());
         } else if !self.stopping() {
+            // Clear old feedback now. The acknowledgement can arrive after
+            // the user has already acted on the stopped transcript.
+            self.status = None;
             self.stop = Stop::Requested;
             self.pending.defer_steers();
             self.actions.push_front(Action::Interrupt);

@@ -302,13 +302,14 @@ impl Pty {
         );
     }
 
-    fn wait_visible(&mut self, text: &str) {
+    fn wait_visible(&mut self, text: &str) -> String {
+        let mut output = String::new();
         let end = Instant::now() + Duration::from_secs(10);
         loop {
-            self.wait_for("\x1b[?2026l");
+            output.push_str(&self.wait_for("\x1b[?2026l"));
             let screen = self.parser.screen().contents();
             if screen.contains(text) {
-                return;
+                return output;
             }
             assert!(Instant::now() < end, "waiting for {text:?}: {screen}");
         }
@@ -453,11 +454,17 @@ fn native_pty_preserves_draft_across_disclosure_and_resize_and_restores_on_sigte
     pty.send("1~\x1b[D");
     pty.wait_for("last");
     pty.send("\x1b[27u");
-    pty.wait_for("Turn stopped");
+    pty.wait_visible("Turn stopped");
     pty.send("\x0f");
-    assert!(!pty.wait_for("Tool output expanded").contains("\x1b[?1049"));
+    assert!(
+        !pty.wait_visible("Tool output expanded")
+            .contains("\x1b[?1049")
+    );
     pty.send("\x0f");
-    assert!(!pty.wait_for("Tool output collapsed").contains("\x1b[?1049"));
+    assert!(
+        !pty.wait_visible("Tool output collapsed")
+            .contains("\x1b[?1049")
+    );
     pty.send("\x1b[21~");
     pty.wait_for("\x1b[?1049h\x1b[>5u");
     pty.send("\x1b[13;2u\x7f\x1b[13;\x1b[21~");
