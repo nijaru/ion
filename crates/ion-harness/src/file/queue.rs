@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, LazyLock, Mutex},
 };
 
 use ion_agent::{HostPermissions, ToolContext, ToolError, spawn_blocking};
@@ -10,31 +10,28 @@ use ion_agent::{HostPermissions, ToolContext, ToolError, spawn_blocking};
 use super::{Target, check_cancel};
 
 type Lock = tokio::sync::Mutex<()>;
-static QUEUE: OnceLock<Mutex<HashMap<PathBuf, Arc<Lock>>>> = OnceLock::new();
+static QUEUE: LazyLock<Mutex<HashMap<PathBuf, Arc<Lock>>>> = LazyLock::new(Mutex::default);
 
-struct Entry {
-    path: PathBuf,
-    lock: Arc<Lock>,
-}
+struct Entry(PathBuf);
 
 impl Entry {
-    fn new(path: PathBuf) -> Self {
-        let mut queue = QUEUE
-            .get_or_init(Mutex::default)
-            .lock()
-            .unwrap_or_else(|err| err.into_inner());
+    fn register(path: PathBuf) -> (Self, Arc<Lock>) {
+        let mut queue = QUEUE.lock().unwrap_or_else(|err| err.into_inner());
         let lock = queue.entry(path.clone()).or_default().clone();
-        Self { path, lock }
+        (Self(path), lock)
     }
 }
 
 impl Drop for Entry {
     fn drop(&mut self) {
-        if let Some(queue) = QUEUE.get() {
-            let mut queue = queue.lock().unwrap_or_else(|err| err.into_inner());
-            if Arc::strong_count(&self.lock) == 2 {
-                queue.remove(&self.path);
-            }
+        // The waiter or guard drops its Arc first. Keeping another Arc in
+        // Entry would let concurrent destructors each see the other as live.
+        let mut queue = QUEUE.lock().unwrap_or_else(|err| err.into_inner());
+        if queue
+            .get(&self.0)
+            .is_some_and(|lock| Arc::strong_count(lock) == 1)
+        {
+            queue.remove(&self.0);
         }
     }
 }
@@ -85,11 +82,11 @@ pub(crate) async fn mutate_many<T: Send + 'static>(
     }
     let mut held = Vec::with_capacity(order.len());
     for path in order {
-        let entry = Entry::new(path.clone());
+        let (entry, lock) = Entry::register(path.clone());
         let guard = tokio::select! {
             biased;
             () = ctx.cancel.cancelled() => return Err(ToolError::Cancelled),
-            guard = entry.lock.clone().lock_owned() => guard,
+            guard = lock.lock_owned() => guard,
         };
         // Drop the guard before Entry checks the lock's reference count.
         held.push((guard, entry));
@@ -150,6 +147,23 @@ mod tests {
     }
     use std::time::Duration;
     use tokio::{sync::oneshot, time::timeout};
+
+    #[test]
+    fn delayed_cleanup_cannot_remove_a_new_file_lock() {
+        let path = tempfile::tempdir().unwrap().path().join("reused");
+        let (old, a) = Entry::register(path.clone());
+        let (last, b) = Entry::register(path.clone());
+        assert!(Arc::ptr_eq(&a, &b));
+        // Both operations release their locks before either cleans up.
+        drop((a, b));
+        drop(last);
+        assert!(!QUEUE.lock().unwrap().contains_key(&path));
+        let (new, held) = Entry::register(path.clone());
+        drop(old);
+        assert!(Arc::ptr_eq(&held, &QUEUE.lock().unwrap()[&path]));
+        drop((held, new));
+        assert!(!QUEUE.lock().unwrap().contains_key(&path));
+    }
 
     #[tokio::test]
     async fn queue_is_per_file_and_cancelled_waiters_do_not_run() {
@@ -214,8 +228,6 @@ mod tests {
         active.await.unwrap().unwrap();
         assert!(
             !QUEUE
-                .get()
-                .unwrap()
                 .lock()
                 .unwrap()
                 .contains_key(&canonical_target(&path).unwrap())
