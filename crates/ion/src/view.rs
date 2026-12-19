@@ -398,7 +398,21 @@ impl Viewport {
         // Keep the label even when the first row is a separator.
         let head = usize::from(layout.rows[0].spans.is_empty());
         rows.push(layout.rows[head].clone(), layout.starts[head]);
-        for i in layout.rows.len() + 1 - limit..layout.rows.len() {
+        let mut tail = layout.rows.len() + 1 - limit;
+        // Count rendered rows, not source lines. A leading separator alone
+        // doesn't mean any evidence was omitted.
+        if limit >= 3 && tail > head + 1 {
+            tail += 1;
+            let hidden = tail - head - 1;
+            rows.push(
+                Row::plain(
+                    format!("… {hidden} rows hidden · F10 fullscreen"),
+                    style::DIM,
+                ),
+                layout.starts[head + 1],
+            );
+        }
+        for i in tail..layout.rows.len() {
             rows.push(layout.rows[i].clone(), layout.starts[i]);
         }
         Arc::new(Layout::from_rows(rows))

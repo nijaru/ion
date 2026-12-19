@@ -404,6 +404,7 @@ async fn inline_tool_disclosure_is_reversible_even_after_a_long_reply() {
             tty.until_frame("latest tool label and tail above the draft", |s| {
                 s.matches("Bash seq 201 245").count() == 1
                     && s.matches("│ 245").count() == 1
+                    && s.contains("rows hidden · F10 fullscreen")
                     && s.contains("Preview · Bash") == long_reply
                     && s.contains("kept draft")
                     && !s.contains("2 commands")
@@ -454,6 +455,7 @@ async fn inline_tool_disclosure_is_reversible_even_after_a_long_reply() {
         assert!(
             !history.contains("│ 2")
                 && !history.contains("│ 1")
+                && !history.contains("rows hidden")
                 && !history.contains("checking evidence"),
             "{history}"
         );
