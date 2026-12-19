@@ -99,19 +99,6 @@ pub struct Config {
 
 impl Config {
     /// Edit the saved preset without losing unrelated selections.
-    pub fn set_subagents(&mut self, enabled: bool) {
-        self.set_optional_tools(&["subagent"], enabled);
-    }
-
-    #[cfg(feature = "code-mode")]
-    pub fn set_code_exec(&mut self, enabled: bool) {
-        self.set_optional_tools(&["codemode"], enabled);
-    }
-
-    pub fn set_file_search(&mut self, enabled: bool) {
-        self.set_optional_tools(crate::FILE_SEARCH, enabled);
-    }
-
     pub fn set_optional_tools(&mut self, tools: &[&str], enabled: bool) {
         let mut names: Vec<String> = self
             .default_tools
@@ -119,7 +106,6 @@ impl Config {
             .flat_map(|raw| raw.split(','))
             .map(str::trim)
             .filter(|name| !name.is_empty())
-            .map(crate::selection::canonical_token)
             .map(str::to_owned)
             .collect();
         let delta =

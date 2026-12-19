@@ -142,8 +142,12 @@ pub fn select_tools(
             selected.retain(|t| !Arc::ptr_eq(t, tool));
         }
     }
-    if opts.access == Access::WorkspaceWrite {
-        selected.retain(|tool| !restricted(&tool.spec().name));
+    for (name, tool) in &available {
+        if (!opts.compact && name == "compact")
+            || (opts.access == Access::WorkspaceWrite && restricted(name))
+        {
+            selected.retain(|t| !Arc::ptr_eq(t, tool));
+        }
     }
     Ok(selected)
 }
@@ -166,7 +170,7 @@ pub(crate) fn check_defaults(tokens: &[String]) -> std::io::Result<()> {
         .enumerate()
         .flat_map(|(i, raw)| raw.split(',').map(move |token| (i, token)));
     for (i, token) in entries {
-        let raw = canonical_token(token.trim());
+        let raw = token.trim();
         let name = raw.strip_prefix(['+', '-']).unwrap_or(raw);
         let problem = if delta && name == raw {
             "use an allowlist or signed deltas, not both"
@@ -235,19 +239,6 @@ fn apply(
     Ok(())
 }
 
-// Accept old presets and launch flags without advertising a second model tool.
-pub(crate) fn canonical_token(token: &str) -> &str {
-    match token {
-        "code_exec" => "codemode",
-        "+code_exec" => "+codemode",
-        "-code_exec" => "-codemode",
-        _ => token,
-    }
-}
-
 fn names(raw: &str) -> impl Iterator<Item = &str> {
-    raw.split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(canonical_token)
+    raw.split(',').map(str::trim).filter(|s| !s.is_empty())
 }

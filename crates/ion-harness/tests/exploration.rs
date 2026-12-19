@@ -459,6 +459,15 @@ fn selection_preserves_default_and_read_only_authority() {
     let select = |opts| select_tools(ChildEnv::default(), opts, Vec::new()).map(names);
     let default = vec!["read", "write", "edit", "bash", "web_search", "web_fetch"];
     assert_eq!(select(ToolSelection::default()).unwrap(), default);
+    for compact in [false, true] {
+        let selected = select(ToolSelection {
+            tools: Some("read,compact"),
+            compact,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(selected.iter().any(|name| name == "compact"), compact);
+    }
     assert_eq!(
         select(ToolSelection {
             access: ion_harness::Access::ReadOnly,
@@ -487,7 +496,7 @@ fn selection_preserves_default_and_read_only_authority() {
         default_tools: vec!["subagent".into()],
         ..Default::default()
     };
-    config.set_subagents(false);
+    config.set_optional_tools(&["subagent"], false);
     let disabled = config.default_tools.join(",");
     assert!(
         select(ToolSelection {
@@ -539,7 +548,7 @@ fn selection_preserves_default_and_read_only_authority() {
         assert_eq!(
             select(ToolSelection {
                 access: ion_harness::Access::ReadOnly,
-                tools: Some("code_exec,codemode,read"),
+                tools: Some("codemode,codemode,read"),
                 ..ToolSelection::default()
             })
             .unwrap(),
@@ -547,7 +556,7 @@ fn selection_preserves_default_and_read_only_authority() {
         );
         assert_eq!(
             select(ToolSelection {
-                tools: Some("-code_exec"),
+                tools: Some("-codemode"),
                 ..ToolSelection::default()
             })
             .unwrap(),

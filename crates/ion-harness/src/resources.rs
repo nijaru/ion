@@ -53,8 +53,8 @@ impl ToolScope {
         &self.current
     }
 
-    pub fn set_default_tools(&mut self, tools: Vec<String>) {
-        Arc::make_mut(&mut self.current.cfg).default_tools = tools;
+    pub fn set_optional_tools(&mut self, names: &[&str], enabled: bool) {
+        Arc::make_mut(&mut self.current.cfg).set_optional_tools(names, enabled);
     }
 
     pub fn saved_effort(&mut self, route: &Route) {

@@ -21,13 +21,15 @@ impl Host<'_> {
         if self.tool_locked(setting) {
             return Err(format!("{} is fixed by launch options", setting.label()));
         }
-        // A toggle must not load routes or tools from an unaccepted disk profile.
-        let mut setup = self.setup.clone();
-        setup.cfg = self.scope.borrow().current().cfg.clone();
         let tools: Vec<Arc<dyn ion_agent::Tool>> = match setting {
             ToolSetting::WebSearch => vec![Arc::new(ion_harness::WebTool::Search)],
             ToolSetting::WebFetch => vec![Arc::new(ion_harness::WebTool::Fetch)],
-            ToolSetting::Subagents => vec![setup.subagent()],
+            ToolSetting::Subagents => {
+                // Use accepted routes, not an unreviewed disk profile.
+                let mut setup = self.setup.clone();
+                setup.cfg = self.scope.borrow().current().cfg.clone();
+                vec![setup.subagent()]
+            }
             ToolSetting::FileSearch => ion_harness::file_search_tools(),
             ToolSetting::CodeExec => {
                 vec![Arc::new(ion_harness::code_mode::CodeExecTool::default())]
@@ -37,22 +39,12 @@ impl Host<'_> {
             .set_tools_enabled(tools, enabled)
             .await
             .map_err(|e| e.to_string())?;
-        let edit = |cfg: &mut Config| match setting {
-            ToolSetting::Subagents => cfg.set_subagents(enabled),
-            ToolSetting::CodeExec => cfg.set_code_exec(enabled),
-            ToolSetting::FileSearch => cfg.set_file_search(enabled),
-            ToolSetting::WebSearch | ToolSetting::WebFetch => {
-                cfg.set_optional_tools(setting.names(), enabled)
-            }
-        };
-        edit(Arc::make_mut(&mut setup.cfg));
-        self.scope
-            .borrow_mut()
-            .set_default_tools(setup.cfg.default_tools.clone());
-        setup
+        let names = setting.names();
+        self.scope.borrow_mut().set_optional_tools(names, enabled);
+        self.setup
             .home
             .update_config::<_, ConfigError>(|cfg| {
-                edit(cfg);
+                cfg.set_optional_tools(names, enabled);
                 Ok(())
             })
             .map_err(|err| {

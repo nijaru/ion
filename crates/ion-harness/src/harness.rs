@@ -31,9 +31,6 @@ impl CodingHarness {
             (!restricted && selection.tools.is_none() && selection.exclude_tools.is_none())
                 .then(|| subagent.spec());
         let mut tools = select_tools(env, selection, vec![Arc::new(subagent)])?;
-        if !selection.compact {
-            tools.retain(|tool| tool.spec().name != "compact");
-        }
         let mcp = mcp.filter(|_| !restricted);
         if let Some(manager) = &mcp {
             tools.push(manager.search_tool());

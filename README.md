@@ -359,11 +359,7 @@ call and `api(name)` returns the argument schema.
 Set `default_tools` in `config.json` or pass `--tools` with a comma-separated allowlist or
 signed changes (`+ls,-bash`). An allowlist replaces the previous selection; signed
 changes modify it. Ion applies saved settings first, then CLI options.
-`--exclude-tools` removes built-ins by name. Existing presets and flags using `code_exec` still select `codemode`.
-
-If an interrupted turn started with the previous stock tools, restore that selection
-with `--tools +grep,+find,+codemode,+compact` when recovering it. For the previous
-read-only preset, use `--read-only --tools +codemode,+compact`.
+`--exclude-tools` removes built-ins by name.
 
 | Option | Effect |
 | --- | --- |

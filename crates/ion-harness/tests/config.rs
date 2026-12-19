@@ -152,12 +152,12 @@ fn saved_tool_errors_locate_the_exact_entry_on_load_and_save() {
 
 #[cfg(feature = "code-mode")]
 #[test]
-fn editing_legacy_code_mode_presets_preserves_other_choices() {
+fn editing_code_mode_presets_preserves_other_choices() {
     let mut cfg = Config {
-        default_tools: vec!["-code_exec,+subagent".into()],
+        default_tools: vec!["-codemode,+subagent".into()],
         ..Config::default()
     };
-    cfg.set_code_exec(true);
+    cfg.set_optional_tools(&["codemode"], true);
     assert_eq!(cfg.default_tools, ["+subagent", "+codemode"]);
 }
 
@@ -167,14 +167,14 @@ fn file_search_preserves_other_tools_in_both_preset_forms() {
         default_tools: vec!["-grep,+subagent".into()],
         ..Default::default()
     };
-    cfg.set_file_search(true);
+    cfg.set_optional_tools(ion_harness::FILE_SEARCH, true);
     assert_eq!(cfg.default_tools, ["+subagent", "+grep", "+find", "+ls"]);
-    cfg.set_file_search(false);
+    cfg.set_optional_tools(ion_harness::FILE_SEARCH, false);
     assert_eq!(cfg.default_tools, ["+subagent"]);
     cfg.default_tools = vec!["read,ls".into()];
-    cfg.set_file_search(true);
+    cfg.set_optional_tools(ion_harness::FILE_SEARCH, true);
     assert_eq!(cfg.default_tools, ["read", "grep", "find", "ls"]);
-    cfg.set_file_search(false);
+    cfg.set_optional_tools(ion_harness::FILE_SEARCH, false);
     assert_eq!(cfg.default_tools, ["read"]);
 }
 
@@ -199,7 +199,7 @@ fn codemode_is_selectable_and_an_explicit_empty_preset_stays_empty() {
         default_tools: vec!["subagent".into()],
         ..Config::default()
     };
-    cfg.set_subagents(false);
+    cfg.set_optional_tools(&["subagent"], false);
     assert_eq!(
         cfg.default_tools,
         [
