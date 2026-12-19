@@ -6,11 +6,7 @@ impl Composer {
     pub(super) fn word_left(&self) -> usize {
         // A folded block is a word boundary regardless of its hidden bytes.
         let start = self.line_start();
-        let fold = self
-            .folds
-            .iter()
-            .rev()
-            .find(|f| f.raw.end <= self.caret && f.raw.end >= start);
+        let fold = self.neighbors(self.caret).0.filter(|f| f.raw.end >= start);
         let line = &self.text[fold.map_or(start, |f| f.raw.end)..self.caret];
         if let Some(fold) = fold
             && line.trim_end().is_empty()
@@ -27,10 +23,7 @@ impl Composer {
 
     pub(super) fn word_right(&self) -> usize {
         let end = self.line_end();
-        let fold = self
-            .folds
-            .iter()
-            .find(|f| f.raw.start >= self.caret && f.raw.start <= end);
+        let fold = self.neighbors(self.caret).1.filter(|f| f.raw.start <= end);
         let line = &self.text[self.caret..fold.map_or(end, |f| f.raw.start)];
         if let Some(fold) = fold
             && line.trim_start().is_empty()

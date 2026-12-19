@@ -90,6 +90,7 @@ impl Composer {
             format!("[Paste · {} chars]", text.chars().count())
         };
         self.insert_folds(start, [Fold { raw, label }]);
+        self.caret = start + text.len();
     }
 
     pub(super) fn command_at(&self, at: usize) -> bool {
@@ -105,15 +106,14 @@ impl Composer {
     /// Raw byte range around the caret, excluding the neighboring pastes.
     /// A caret at a fold edge belongs to the editable side of that edge.
     pub fn unfolded_range(&self) -> Range<usize> {
-        let i = self
-            .folds
-            .partition_point(|fold| fold.raw.end <= self.caret);
-        let start = i.checked_sub(1).map_or(0, |j| self.folds[j].raw.end);
-        let end = self
-            .folds
-            .get(i)
-            .map_or(self.text.len(), |fold| fold.raw.start);
-        start..end
+        let (left, right) = self.neighbors(self.caret);
+        left.map_or(0, |f| f.raw.end)..right.map_or(self.text.len(), |f| f.raw.start)
+    }
+
+    pub(super) fn neighbors(&self, at: usize) -> (Option<&Fold>, Option<&Fold>) {
+        let i = self.folds.partition_point(|fold| fold.raw.end <= at);
+        let (left, right) = self.folds.split_at(i);
+        (left.last(), right.first())
     }
 
     /// Only visible text may participate in completion or line continuation.
@@ -136,14 +136,15 @@ impl Composer {
     }
 
     pub(super) fn snap(&self, at: usize, right: bool) -> usize {
-        for fold in &self.folds {
-            if fold.raw.start >= at {
-                break;
+        match self.neighbors(at).1 {
+            Some(fold) if fold.raw.start < at => {
+                if right {
+                    fold.raw.end
+                } else {
+                    fold.raw.start
+                }
             }
-            if at < fold.raw.end {
-                return if right { fold.raw.end } else { fold.raw.start };
-            }
+            _ => at,
         }
-        at
     }
 }

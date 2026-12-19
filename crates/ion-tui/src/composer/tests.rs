@@ -37,6 +37,33 @@ fn pasted_blocks_survive_cursor_motion_edits_undo_and_history() {
 }
 
 #[test]
+fn folded_paste_cannot_merge_with_a_neighboring_grapheme() {
+    let mut c = Composer::default();
+    c.insert("keep");
+    let marks = "\u{301}".repeat(1001);
+    c.paste(&marks);
+    c.key(Key::Backspace);
+    assert_eq!(c.text(), "keep");
+    c.key(Key::Ctrl('-'));
+    c.key(Key::Left);
+    assert_eq!(c.caret(), 4);
+    c.insert("!");
+    assert_eq!(c.caret(), 5);
+    c.key(Key::Delete);
+    assert_eq!(c.text(), "keep!");
+
+    let mut c = Composer::default();
+    c.insert("💻");
+    c.key(Key::Ctrl('a'));
+    let block = format!("{}👩\u{200d}", "x".repeat(1001));
+    c.paste(&block);
+    assert_eq!(c.caret(), block.len());
+    c.key(Key::Ctrl('a'));
+    c.key(Key::Delete);
+    assert_eq!(c.text(), "💻");
+}
+
+#[test]
 fn folded_text_cannot_turn_into_commands_or_forge_another_paste() {
     let mut c = Composer::default();
     let paste = format!("!echo {}", "x".repeat(1001));

@@ -101,6 +101,7 @@ impl Composer {
                     f
                 }),
             );
+            self.caret = self.boundary(inserted.end);
         }
         if entry.literal {
             self.protect_prompt();

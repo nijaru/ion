@@ -411,23 +411,24 @@ impl Composer {
     }
 
     fn prev(&self) -> usize {
-        self.snap(
-            self.text[..self.caret]
-                .grapheme_indices(true)
-                .next_back()
-                .map_or(0, |(i, _)| i),
-            false,
-        )
+        let (left, _) = self.neighbors(self.caret);
+        let start = left.map_or(0, |f| f.raw.end);
+        self.text[start..self.caret]
+            .grapheme_indices(true)
+            .next_back()
+            .map_or_else(|| left.map_or(0, |f| f.raw.start), |(i, _)| start + i)
     }
 
     fn next(&self) -> usize {
-        self.snap(
-            self.text[self.caret..]
-                .graphemes(true)
-                .next()
-                .map_or(self.caret, |g| self.caret + g.len()),
-            true,
-        )
+        let (_, right) = self.neighbors(self.caret);
+        let end = right.map_or(self.text.len(), |f| f.raw.start);
+        self.text[self.caret..end]
+            .graphemes(true)
+            .next()
+            .map_or_else(
+                || right.map_or(end, |f| f.raw.end),
+                |g| self.caret + g.len(),
+            )
     }
 
     fn line_start(&self) -> usize {
@@ -450,15 +451,25 @@ impl Composer {
     }
 
     fn boundary(&self, at: usize) -> usize {
-        let mut cursor = unicode_segmentation::GraphemeCursor::new(at, self.text.len(), true);
-        if cursor.is_boundary(&self.text, 0) == Ok(true) {
+        // Folded pastes are atomic even when their hidden bytes would
+        // combine with an adjacent grapheme in the raw prompt.
+        let (left, right) = self.neighbors(at);
+        let start = left.map_or(0, |f| f.raw.end);
+        let end = right.map_or(self.text.len(), |f| f.raw.start);
+        if at >= end || at == start {
+            return at;
+        }
+        let text = &self.text[start..end];
+        let mut cursor = unicode_segmentation::GraphemeCursor::new(at - start, text.len(), true);
+        if cursor.is_boundary(text, 0) == Ok(true) {
             at
         } else {
-            cursor
-                .next_boundary(&self.text, 0)
-                .ok()
-                .flatten()
-                .unwrap_or(self.text.len())
+            start
+                + cursor
+                    .next_boundary(text, 0)
+                    .ok()
+                    .flatten()
+                    .unwrap_or(text.len())
         }
     }
 
