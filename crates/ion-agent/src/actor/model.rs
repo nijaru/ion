@@ -24,7 +24,7 @@ pub(super) async fn attempt(
     cancel: &CancellationToken,
 ) -> Result<Model, WireError> {
     let sink = Some((port, delivery.turn()));
-    let (sent, resp) = delivery
+    let delivered = delivery
         .execute(
             |req| stream(p.provider.as_ref(), req, sink, cancel),
             |progress, delay| async move {
@@ -40,20 +40,20 @@ pub(super) async fn attempt(
             || cancel.is_cancelled(),
         )
         .await?;
-    sent.prepare(
-        resp,
-        cancel.is_cancelled(),
-        |name| p.tools.toolbox().is_some() && p.tools.spec(name).is_some(),
-        |call| async move {
-            authorize(p, call, cancel, ToolArgs::Fresh)
-                .await
-                .map_err(|err| match err {
-                    ToolError::Cancelled => Refusal::Cancelled,
-                    other => Refusal::Denied(other.to_string()),
-                })
-        },
-    )
-    .await
+    delivered
+        .prepare(
+            cancel.is_cancelled(),
+            |name| p.tools.toolbox().is_some() && p.tools.spec(name).is_some(),
+            |call| async move {
+                authorize(p, call, cancel, ToolArgs::Fresh)
+                    .await
+                    .map_err(|err| match err {
+                        ToolError::Cancelled => Refusal::Cancelled,
+                        other => Refusal::Denied(other.to_string()),
+                    })
+            },
+        )
+        .await
 }
 
 pub(super) async fn check_request(

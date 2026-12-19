@@ -235,13 +235,29 @@ impl<T> From<T> for Update<T> {
 impl Update<Event> {
     pub(super) fn model(
         attempt: &super::driver::Attempt,
-        now: WallMs,
+        wall_ms: WallMs,
         result: Result<super::Model, ion_ai::WireError>,
-        room: Option<Room>,
     ) -> Self {
-        Self {
-            value: super::model_event(now, attempt.turn, attempt.id, result),
-            room,
+        match result {
+            // Let the machine check the original attempt against the journal,
+            // even if the host returned a delayed result during another send.
+            Ok(model) => Self {
+                value: Event::ModelDone {
+                    turn: model.origin.turn,
+                    attempt: model.origin.attempt,
+                    resp: model.response,
+                    rejected: model.rejected,
+                    wall_ms,
+                },
+                room: Some(model.room),
+            },
+            Err(err) => Event::ModelFailed {
+                turn: attempt.turn,
+                attempt: attempt.id,
+                err,
+                wall_ms,
+            }
+            .into(),
         }
     }
 

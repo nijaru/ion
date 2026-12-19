@@ -122,6 +122,7 @@ enum Cut {
 
 struct Activation<'a> {
     local: &'a mut Local,
+    foreign: Option<Model>,
     owner: owner::Owner,
     cleanup_failed: bool,
     completed: Option<(Call, Observation)>,
@@ -134,6 +135,7 @@ impl Local {
     fn activate(&mut self) -> Activation<'_> {
         Activation {
             local: self,
+            foreign: None,
             owner: Default::default(),
             cleanup_failed: false,
             completed: None,
@@ -662,6 +664,13 @@ impl Host for Activation<'_> {
     ) -> Result<Result<Model, WireError>, JournalError> {
         let head = self.local.journal.head().unwrap();
         assert!(head.model_context.is_some());
+        if let Some(reply) = self.foreign.take() {
+            assert_eq!(
+                (reply.origin.turn, reply.origin.attempt),
+                (delivery.turn(), delivery.origin().attempt)
+            );
+            return Ok(Ok(reply));
+        }
         let transient = self.cut == Some(Cut::Backoff);
         let stop = &self.stop;
         let local = &mut self.local;
@@ -689,14 +698,13 @@ impl Host for Activation<'_> {
         if transient {
             self.observe_stop()?;
         }
-        let (sent, resp) = match result {
-            Ok(pair) => pair,
+        let delivered = match result {
+            Ok(delivered) => delivered,
             Err(err) => return Ok(Err(err)),
         };
         let pending = &self.local.pending;
-        let model = sent
+        let model = delivered
             .prepare(
-                resp,
                 false,
                 |_| false,
                 |mut call| {
@@ -1093,22 +1101,67 @@ fn run_with_cleanup(writable: bool, cleanup_failed: bool) -> Local {
     host
 }
 
+fn preflight(attempt: &Attempt) -> Model {
+    let (req, response) = run_local(true).trace.remove(0);
+    let model = async {
+        driver::Delivery::new(attempt, req, Room::new(512))
+            .execute(
+                |_| std::future::ready(Ok(response.clone())),
+                |_, _| std::future::ready(Ok(())),
+                || false,
+            )
+            .await?
+            .prepare(false, |_| false, |call| async move { Ok(call.args) })
+            .await
+    };
+    let Poll::Ready(Ok(model)) = pin!(model).poll(&mut Context::from_waker(Waker::noop())) else {
+        panic!("expected authorized response")
+    };
+    model
+}
+
+#[test]
+fn matching_turn_and_attempt_numbers_do_not_authorize_a_foreign_reply() {
+    let mut first = local(true);
+    let mut second = local(false);
+    second.journal = MemJournal::new(SessionId("second".into()));
+    let a = first.start().take_attempt();
+    {
+        let mut host = second.start();
+        host.foreign = Some(preflight(&a));
+        let mut run = pin!(driver::run(host));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(matches!(run.as_mut().poll(&mut cx), Poll::Ready(Ok(()))));
+    }
+    assert!(second.executed.is_empty());
+    assert!(!second.release.unwrap().allow_follow_ups);
+    assert!(second.journal.all_records().unwrap().iter().any(|r| matches!(
+        &r.entry, Entry::TurnEnded { outcome: ion_session::TurnOutcome::Failed(message), .. }
+        if message.contains("different delivery")
+    )));
+}
+
+#[test]
+fn delayed_preflight_cannot_be_relabelled_as_the_next_attempt() {
+    let mut host = local(true);
+    let mut attempt = host.start().take_attempt();
+    let delayed = preflight(&attempt);
+    attempt.id.0 += 1;
+    let mut head = host.journal.head().unwrap();
+    std::sync::Arc::make_mut(head.active.as_mut().unwrap()).in_flight_attempt = Some(attempt.id);
+    let update = owner::Update::model(&attempt, WallMs(2), Ok(delayed));
+    assert!(matches!(
+        update.step(&head),
+        Err(ion_session::MachineError::StaleAttempt)
+    ));
+}
+
 #[test]
 fn portable_commit_keeps_preflight_across_a_pending_ack() {
-    let (req, response) = run_local(true).trace.remove(0);
     let mut host = local(true);
     let attempt = host.start().take_attempt();
     let mut cx = Context::from_waker(Waker::noop());
-    let model = SentRequest::new(attempt.turn, &req, None).prepare(
-        response,
-        false,
-        |_| false,
-        |call| async move { Ok(call.args) },
-    );
-    let Poll::Ready(Ok(model)) = pin!(model).poll(&mut cx) else {
-        panic!("expected authorized response")
-    };
-    let update = owner::Update::model(&attempt, WallMs(2), Ok(model), Some(Room::new(512)))
+    let update = owner::Update::model(&attempt, WallMs(2), Ok(preflight(&attempt)))
         .step(&host.journal.head().unwrap())
         .unwrap();
     let mut commit = pin!(update.commit_with(host.journal, async |journal, plan| {

@@ -1,10 +1,10 @@
 //! Drive committed work until the host closes. Hosts own waits, not retry or delivery order.
 use super::{
-    Batch, Call, Group, Model, Observation, Projection, RetryPolicy, Room, SentRequest,
+    Batch, Call, Group, Model, Observation, Projection, RetryPolicy, Room,
     batch::Dispatch,
     owner::{Owner, Pending, Update},
 };
-use ion_ai::{CacheRetention, ContextChange, Request, Response, WireError};
+use ion_ai::{CacheRetention, ContextChange, Request, WireError};
 use ion_session::{AttemptId, CommitPlan, ContextConfig, Entry, JournalHead, TurnId, WallMs};
 
 pub enum Summary {
@@ -36,32 +36,7 @@ pub struct AttemptConfig {
     pub max_steps: u64,
 }
 
-/// Only successful transport releases the matching preflight snapshot.
-pub struct Delivery {
-    req: Request,
-    sent: SentRequest,
-    retry: RetryPolicy,
-}
-
-impl Delivery {
-    pub fn turn(&self) -> TurnId {
-        self.sent.turn()
-    }
-
-    pub async fn execute<S, W>(
-        self,
-        send: impl FnMut(Request) -> S,
-        wait: impl FnMut(ion_session::transcript::RetryProgress, std::time::Duration) -> W,
-        cancelled: impl Fn() -> bool,
-    ) -> Result<(SentRequest, Response), WireError>
-    where
-        S: Future<Output = Result<Response, WireError>>,
-        W: Future<Output = Result<(), WireError>>,
-    {
-        let response = self.retry.request(self.req, send, wait, cancelled).await?;
-        Ok((self.sent, response))
-    }
-}
+pub use super::response::Delivery;
 
 /// Hooks may inspect a prepared request, not replace what was budgeted and
 /// recorded. Ownership lets a host move the review to a worker without copying.
@@ -145,8 +120,8 @@ pub async fn run<H: Host>(mut host: H) -> Result<(), H::Error> {
                     id,
                     config: host.attempt_config(turn)?,
                 };
-                let (out, room) = infer(&mut host, &attempt, instructions).await?;
-                host.advance(Update::model(&attempt, host.now(), out, room))
+                let out = infer(&mut host, &attempt, instructions).await?;
+                host.advance(Update::model(&attempt, host.now(), out))
                     .await?;
             }
             Pending::Batch(batch) => dispatch(&mut host, batch).await?,
@@ -234,22 +209,16 @@ async fn infer<H: Host>(
     host: &mut H,
     attempt: &Attempt,
     instructions: Option<String>,
-) -> Result<(Result<Model, WireError>, Option<Room>), H::Error> {
-    let cancelled = || {
-        (
-            Err(WireError::Transport("model work cancelled".into())),
-            None,
-        )
-    };
+) -> Result<Result<Model, WireError>, H::Error> {
+    let cancelled = || Err(WireError::Transport("model work cancelled".into()));
     if host.cancelled() {
         return Ok(cancelled());
     }
     let config = &attempt.config;
     if attempt.id.0 > config.max_steps {
-        return Ok((
-            Err(WireError::InvalidRequest("turn step limit reached".into())),
-            None,
-        ));
+        return Ok(Err(WireError::InvalidRequest(
+            "turn step limit reached".into(),
+        )));
     }
     host.activate(attempt).await?;
     let mut projection = prepare(host, attempt, instructions).await?;
@@ -283,7 +252,7 @@ async fn infer<H: Host>(
         if config.hooks {
             req = match host.check(Review(req)).await? {
                 Ok(Review(req)) => req,
-                Err(err) => return Ok((Err(err), None)),
+                Err(err) => return Ok(Err(err)),
             };
             // Reentrant steering invalidates approval only before first delivery.
             if !frozen && apply_steering(host, attempt).await? {
@@ -303,23 +272,21 @@ async fn infer<H: Host>(
         frozen = true;
         overflow_retried |= pruned;
         let model = req.model.clone();
-        let sent = SentRequest::new(attempt.turn, &req, config.window);
+        let delivery = Delivery::new(attempt, req, room);
+        let origin = delivery.origin();
         let out = host
-            .send(Delivery {
-                req,
-                sent,
-                retry: config.retry,
-            })
-            .await?;
+            .send(delivery)
+            .await?
+            .and_then(|model| origin.accept(model));
         if host.cancelled() {
-            return Ok((out, None));
+            return Ok(out);
         }
         match &out {
             Ok(_) => {
                 if let Some(hint) = hint {
                     hint.sent();
                 }
-                return Ok((out, Some(room)));
+                return Ok(out);
             }
             Err(WireError::UnsupportedImage(_)) if sent_images => {
                 host.owner().requests.images_unsupported = Some(model);
@@ -330,16 +297,16 @@ async fn infer<H: Host>(
                 host.clear_live(attempt.turn).await?;
                 let summary = host.summarize(Summary::Overflow(attempt.id)).await?;
                 if host.cancelled() {
-                    return Ok((out, None));
+                    return Ok(out);
                 }
                 if !matches!(summary, SummaryResult::Saved) {
                     projection = host.prune(attempt.id).await?;
                     if projection.is_none() {
-                        return Ok((out, None));
+                        return Ok(out);
                     }
                 }
             }
-            Err(_) => return Ok((out, None)),
+            Err(_) => return Ok(out),
         }
     }
 }

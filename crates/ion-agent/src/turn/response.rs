@@ -1,6 +1,26 @@
+use super::{RetryPolicy, Room, driver::Attempt};
 use ion_ai::{ContentPart, Request, Response, WireError};
-use ion_session::{AttemptId, Event, OccurrenceId, RejectedCall, TurnId, TurnMachine, WallMs};
+use ion_session::{AttemptId, OccurrenceId, RejectedCall, TurnId, TurnMachine};
 use serde_json::Value;
+use std::sync::Arc;
+
+// Turn and attempt numbers can coincide across sessions and redeliveries.
+// Keep this allocation alive until the worker returns, even on local hosts.
+pub(super) struct Origin {
+    pub turn: TurnId,
+    pub attempt: AttemptId,
+}
+
+impl Origin {
+    pub(super) fn accept(self: &Arc<Self>, model: Model) -> Result<Model, WireError> {
+        if !Arc::ptr_eq(self, &model.origin) {
+            return Err(WireError::Protocol(
+                "response belongs to a different delivery".into(),
+            ));
+        }
+        Ok(model)
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct PreToolCall {
@@ -37,66 +57,92 @@ pub enum Refusal {
     Denied(String),
 }
 
-/// A response that passed preflight against the declarations captured at delivery.
-/// Only a sent request can produce one, and its decisions cannot be edited.
+/// Only successful preflight releases the allowance for this attempt.
 pub struct Model {
-    response: Response,
-    rejected: Vec<RejectedCall>,
+    pub(super) origin: Arc<Origin>,
+    pub(super) response: Response,
+    pub(super) rejected: Vec<RejectedCall>,
+    pub(super) room: Room,
 }
 
-pub(super) fn model_event(
-    wall_ms: WallMs,
-    turn: TurnId,
-    attempt: AttemptId,
-    out: Result<Model, WireError>,
-) -> Event {
-    match out {
-        Ok(model) => Event::ModelDone {
-            turn,
-            attempt,
-            resp: model.response,
-            rejected: model.rejected,
-            wall_ms,
-        },
-        Err(err) => Event::ModelFailed {
-            turn,
-            attempt,
-            err,
-            wall_ms,
-        },
-    }
-}
-
-/// Frozen before transport. Catalog changes while waiting for a response
-/// cannot make an undeclared direct call executable.
-pub struct SentRequest {
-    turn: TurnId,
-    direct: std::collections::BTreeSet<String>,
+/// Only successful transport releases the matching preflight snapshot.
+pub struct Delivery {
+    req: Request,
+    origin: Arc<Origin>,
     window: Option<u64>,
+    room: Room,
+    retry: RetryPolicy,
 }
 
-impl SentRequest {
-    pub fn turn(&self) -> TurnId {
-        self.turn
-    }
-
-    pub(super) fn new(turn: TurnId, req: &Request, window: Option<u64>) -> Self {
+impl Delivery {
+    pub(super) fn new(attempt: &Attempt, req: Request, room: Room) -> Self {
         Self {
-            turn,
-            direct: req.tools.iter().map(|tool| tool.name.clone()).collect(),
-            window,
+            req,
+            origin: Arc::new(Origin {
+                turn: attempt.turn,
+                attempt: attempt.id,
+            }),
+            window: attempt.config.window,
+            room,
+            retry: attempt.config.retry,
         }
     }
 
+    pub fn turn(&self) -> TurnId {
+        self.origin.turn
+    }
+
+    pub(super) fn origin(&self) -> Arc<Origin> {
+        self.origin.clone()
+    }
+
+    pub async fn execute<S, W>(
+        self,
+        send: impl FnMut(Request) -> S,
+        wait: impl FnMut(ion_session::transcript::RetryProgress, std::time::Duration) -> W,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Delivered, WireError>
+    where
+        S: Future<Output = Result<Response, WireError>>,
+        W: Future<Output = Result<(), WireError>>,
+    {
+        // Freeze direct declarations before handing the request to transport.
+        let direct = self
+            .req
+            .tools
+            .iter()
+            .map(|tool| tool.name.clone())
+            .collect();
+        let response = self.retry.request(self.req, send, wait, cancelled).await?;
+        Ok(Delivered {
+            origin: self.origin,
+            window: self.window,
+            room: self.room,
+            direct,
+            response,
+        })
+    }
+}
+
+/// The transport reply and the declarations actually offered to the provider.
+pub struct Delivered {
+    origin: Arc<Origin>,
+    window: Option<u64>,
+    room: Room,
+    direct: std::collections::BTreeSet<String>,
+    response: Response,
+}
+
+impl Delivered {
     /// Check the actual direct declarations before consulting policy or invoking hooks.
     /// Hosted authorizers may borrow local state across waits; no executor is required.
     pub async fn prepare<F: Future<Output = Result<Value, Refusal>>>(
         self,
-        mut resp: Response,
         cancelled: bool,
         nested: impl Fn(&str) -> bool,
         mut authorize: impl FnMut(PreToolCall) -> F,
     ) -> Result<Model, WireError> {
+        let mut resp = self.response;
         if self
             .window
             .is_some_and(|n| ion_ai::is_silent_overflow(&resp, n))
@@ -139,8 +185,14 @@ impl SentRequest {
                     });
                     continue;
                 }
-                let call =
-                    PreToolCall::new(self.turn, idx, id.clone(), None, name.clone(), args.clone());
+                let call = PreToolCall::new(
+                    self.origin.turn,
+                    idx,
+                    id.clone(),
+                    None,
+                    name.clone(),
+                    args.clone(),
+                );
                 match authorize(call).await {
                     Err(Refusal::Cancelled) => {
                         return Err(WireError::Transport("model work cancelled".into()));
@@ -164,6 +216,8 @@ impl SentRequest {
             }
         }
         Ok(Model {
+            origin: self.origin,
+            room: self.room,
             response: resp,
             rejected,
         })
