@@ -355,6 +355,12 @@ async fn host_rediscovers_unscheduled_admission() {
                 input: input("be brief"),
                 wall_ms: WallMs(2),
             },
+            Event::Steer {
+                turn: head.next_turn,
+                key: Some(RequestKey("correction".into())),
+                input: input("include the full diff"),
+                wall_ms: WallMs(3),
+            },
         ] {
             let step = TurnMachine::step(&db.head().unwrap(), None, event).unwrap();
             db.commit(step.into_plan().unwrap()).unwrap();
@@ -421,7 +427,15 @@ async fn host_rediscovers_unscheduled_admission() {
 
         let requests = script.requests();
         assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0].messages, [input("begin"), input("be brief")]);
+        // Retrying the older receipt must not move it after the correction.
+        assert_eq!(
+            requests[0].messages,
+            [
+                input("begin"),
+                input("be brief"),
+                input("include the full diff")
+            ]
+        );
         let settled = history.rev().unwrap();
         assert_eq!(scan(&path), None);
         assert_eq!(history.rev().unwrap(), settled);
