@@ -24,7 +24,7 @@ use crate::{
 
 pub use read::{ForkCut, Lineage, ReopenState, SessionHeader, SessionPreview, SqliteHistory};
 
-const FORMAT: i64 = 260;
+const FORMAT: i64 = 261;
 const FORK_PENDING: i64 = 0;
 const SCHEMA: &str = "
     CREATE TABLE meta (

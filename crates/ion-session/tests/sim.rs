@@ -46,6 +46,7 @@ fn auth_with(name: &str, schema_hash: [u8; 32], replay: ReplayPolicy) -> Authori
         vec![ToolFingerprint {
             name: "tool".into(),
             schema_hash,
+            implementation_hash: [0; 32],
             replay,
         }],
         [0; 32],

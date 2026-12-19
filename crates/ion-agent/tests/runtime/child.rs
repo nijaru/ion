@@ -155,6 +155,64 @@ async fn implicit_child_tools_do_not_promote_nested_reservations() {
 }
 
 #[tokio::test]
+async fn inherited_child_tools_require_the_saved_implementation() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("parent.db");
+    let run = |identity: &'static str, resume: Option<String>, allowed: bool| {
+        let path = &path;
+        async move {
+            let parent = fn_tool(spec("parent"), move |_: Value, ctx: ToolContext| {
+                let resume = resume.clone();
+                async move {
+                    let child = ctx
+                        .spawn_child(ChildSession {
+                            resume,
+                            ..ChildSession::new("work")
+                        })
+                        .await
+                        .map_err(|e| ToolError::Failed(e.to_string()))?;
+                    Ok(ToolOutput {
+                        model_view: child.child_id,
+                        ..Default::default()
+                    })
+                }
+            })
+            .with_execution_identity(identity);
+            let mut script = vec![calls(vec![call("delegate", "parent", json!({}))])];
+            if allowed {
+                script.push(say("child done"));
+            }
+            script.push(say("parent done"));
+            let provider = Arc::new(ScriptedProvider::new(script));
+            let session = Runtime::builder(provider.clone(), model())
+                .tools(vec![Arc::new(parent)])
+                .build()
+                .unwrap()
+                .open_or_create(path)
+                .await
+                .unwrap();
+            assert_eq!(
+                session.prompt("delegate").await.unwrap().text,
+                "parent done"
+            );
+            session.close().await.unwrap();
+            let requests = provider.requests();
+            assert_eq!(requests.len(), if allowed { 3 } else { 2 });
+            let last = requests.last().unwrap().messages.last().unwrap();
+            let [ContentPart::ToolResult { text, is_error, .. }] = last.parts.as_slice() else {
+                panic!("expected the latest delegation result: {last:?}");
+            };
+            assert_eq!(*is_error, !allowed);
+            text.clone()
+        }
+    };
+    let id = run("first", None, true).await;
+    let err = run("second", Some(id.clone()), false).await;
+    assert!(err.contains("specify tools explicitly"), "{err}");
+    assert_eq!(run("first", Some(id.clone()), true).await, id);
+}
+
+#[tokio::test]
 async fn reopening_a_passive_child_settles_unsafe_intent_before_follow_up() {
     resume_child(StopReason::EndTurn).await;
 }

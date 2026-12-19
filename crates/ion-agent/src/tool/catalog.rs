@@ -39,6 +39,7 @@ impl Registered {
             schema_hash: spec
                 .schema_hash()
                 .map_err(|err| RuntimeError::InvalidConfig(err.to_string()))?,
+            implementation_hash: Sha256::digest(identity.as_bytes()).into(),
             replay: tool.replay(),
         };
         let validator = jsonschema::validator_for(&spec.schema)
@@ -179,16 +180,7 @@ impl ToolCatalog {
     }
 
     pub fn authority(&self, model: ModelRef) -> Authority {
-        self.scoped_authority(model, self.implementation_hash())
-    }
-
-    pub(crate) fn implementation_hash(&self) -> [u8; 32] {
-        let ids: Vec<_> = self
-            .0
-            .values()
-            .map(|e| (&e.spec.name, &e.identity))
-            .collect();
-        Sha256::digest(serde_json::json!(ids).to_string()).into()
+        self.scoped_authority(model, [0; 32])
     }
 
     pub fn specs(&self) -> impl ExactSizeIterator<Item = &ToolSpec> {
@@ -230,8 +222,8 @@ impl ToolCatalog {
 }
 
 #[test]
-fn child_inheritance_checks_the_registered_schema_and_replay_policy() {
-    let catalog = |kind: &str, replay| {
+fn child_inheritance_checks_the_registered_implementation_schema_and_replay_policy() {
+    let catalog = |identity: &str, kind: &str, replay| {
         let spec = ToolSpec {
             name: "lookup".into(),
             description: String::new(),
@@ -240,16 +232,18 @@ fn child_inheritance_checks_the_registered_schema_and_replay_policy() {
         let tool = crate::fn_tool(spec, |_: Value, _| async {
             Ok(crate::ToolOutput::default())
         })
+        .with_execution_identity(identity)
         .with_replay(replay);
         ToolCatalog::new([Arc::new(tool) as Arc<dyn Tool>]).unwrap()
     };
-    let original = catalog("string", ReplayPolicy::Idempotent);
+    let original = catalog("first", "string", ReplayPolicy::Idempotent);
     let saved = original.authority(ModelRef {
         provider: ion_ai::ProviderId("test".into()),
         model: ion_ai::ModelId("test".into()),
     });
     assert!(original.covered_by(&saved));
+    assert!(!catalog("second", "string", ReplayPolicy::Idempotent).covered_by(&saved));
     assert!(ToolCatalog::default().covered_by(&saved));
-    assert!(!catalog("number", ReplayPolicy::Idempotent).covered_by(&saved));
-    assert!(!catalog("string", ReplayPolicy::Unsafe).covered_by(&saved));
+    assert!(!catalog("first", "number", ReplayPolicy::Idempotent).covered_by(&saved));
+    assert!(!catalog("first", "string", ReplayPolicy::Unsafe).covered_by(&saved));
 }

@@ -165,18 +165,12 @@ impl RuntimeProfile {
         use sha2::{Digest, Sha256};
 
         let mut scope = serde_json::json!([
-            "ion execution scope v1",
+            "ion execution scope v2",
             self.cwd.as_os_str().as_encoded_bytes(),
             self.provider.execution_identity(),
-            tools.implementation_hash(),
             self.hooks.identities(),
             self.approval.as_ref().map(|a| a.execution_identity()),
-            if self.policy == Policy::default() {
-                // Preserve the authority of existing default-policy journals.
-                serde_json::Value::String(String::new())
-            } else {
-                serde_json::json!(self.policy.execution_identity())
-            },
+            self.policy.execution_identity(),
         ]);
         if let Some((provider, model)) = &self.compaction.summarizer
             && let Some(scope) = scope.as_array_mut()

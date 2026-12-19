@@ -369,6 +369,7 @@ fn compaction_plan_merges_file_lists_and_summarizes_only_the_new_prefix() {
             .map(|name| ToolFingerprint {
                 name: name.into(),
                 schema_hash: [0; 32],
+                implementation_hash: [0; 32],
                 replay: ReplayPolicy::Unsafe,
             })
             .to_vec(),

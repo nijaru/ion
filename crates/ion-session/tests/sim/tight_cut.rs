@@ -95,6 +95,7 @@ fn a_tight_cut_keeps_a_long_tool_name_without_clipping_its_status() {
         vec![ToolFingerprint {
             name: name.clone(),
             schema_hash: [0; 32],
+            implementation_hash: [0; 32],
             replay: ReplayPolicy::Unsafe,
         }],
         [0; 32],

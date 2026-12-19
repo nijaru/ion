@@ -69,6 +69,7 @@ fn local_with_tools(names: impl IntoIterator<Item = &'static str>) -> Local {
             .map(|t| ToolFingerprint {
                 name: t.name.clone(),
                 schema_hash: t.schema_hash().unwrap(),
+                implementation_hash: [0; 32],
                 replay: ReplayPolicy::Unsafe,
             })
             .collect(),

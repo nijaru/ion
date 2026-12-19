@@ -98,6 +98,7 @@ fn command_evidence_survives_repeated_cuts_without_private_output_or_unbounded_g
         vec![ToolFingerprint {
             name: "bash".into(),
             schema_hash: [0; 32],
+            implementation_hash: [0; 32],
             replay: ReplayPolicy::Unsafe,
         }],
         [0; 32],

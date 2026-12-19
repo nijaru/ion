@@ -28,6 +28,7 @@ fn recovery_checks_session_and_execution_scope_and_marks_nested_custody_unknown(
     let spec = ToolFingerprint {
         name: "tool".into(),
         schema_hash: [0; 32],
+        implementation_hash: [0; 32],
         replay: ReplayPolicy::Idempotent,
     };
     let auth = |scope| {

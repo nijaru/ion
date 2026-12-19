@@ -398,7 +398,7 @@ fn sqlite_reopen_validates_key_and_hash_including_unkeyed_rows() {
 #[test]
 fn unsupported_formats_are_rejected_before_enabling_wal() {
     let dir = tempfile::tempdir().unwrap();
-    for version in [2, 3, 4, 258, 259, FORMAT + 1, 516] {
+    for version in [2, 3, 4, 258, 259, 260, FORMAT + 1, 516] {
         let path = dir.path().join(format!("{version}.db"));
         let id = SessionId("unsupported".into());
         let j = SqliteJournal::open_new(&path, id.clone()).unwrap();

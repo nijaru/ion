@@ -8,6 +8,9 @@ use crate::ReplayPolicy;
 pub struct ToolFingerprint {
     pub name: String,
     pub schema_hash: [u8; 32],
+    /// Bind each tool separately so a resumed child can inherit a subset
+    /// without accepting a different implementation of the same schema.
+    pub implementation_hash: [u8; 32],
     pub replay: ReplayPolicy,
 }
 
@@ -52,7 +55,7 @@ impl Authority {
     pub fn hash(&self) -> [u8; 32] {
         // Runtime scope already binds the cwd; display metadata must preserve existing proofs.
         let mut hash = Sha256::new();
-        hash.update(b"ion authority v3\0");
+        hash.update(b"ion authority v4\0");
         hash.update(serde_json::json!([self.model, self.tools, self.scope]).to_string());
         hash.finalize().into()
     }

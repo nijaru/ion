@@ -84,7 +84,7 @@ async fn resume_child(
             && !tools.covered_by(&previous)
         {
             return Err(RuntimeError::InvalidConfig(
-                "inheriting parent tools would expand child access; specify tools explicitly to resume".into(),
+                "inheriting parent tools would add or change child tools; specify tools explicitly to resume".into(),
             ));
         }
     }
