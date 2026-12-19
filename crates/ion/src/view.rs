@@ -390,7 +390,13 @@ impl Viewport {
                     first -= 1;
                 }
             }
-            let mut remaining = limit;
+            // Look back one sibling, not through the entire batch. Keep
+            // enough room for the latest heading, clipping cue and tail.
+            let omitted = limit > EVIDENCE_ROWS
+                && first > 0
+                && project::batch_member(&items[first])
+                && project::batch_member(&items[first - 1]);
+            let mut remaining = limit - usize::from(omitted);
             let previews = (first..=i).map(|index| {
                 let item = &items[index];
                 if let Some(req) = Detail::Preview.request(item) {
@@ -401,7 +407,15 @@ impl Viewport {
                 remaining -= layout.rows.len();
                 (layout, 0)
             });
-            window.held.splice(..0, previews);
+            let hint = omitted.then(|| {
+                let mut rows = Rows::default();
+                rows.push(
+                    Row::plain("… Earlier results hidden · F10 fullscreen", style::DIM),
+                    0,
+                );
+                (Arc::new(Layout::from_rows(rows)), 0)
+            });
+            window.held.splice(..0, hint.into_iter().chain(previews));
             window.height += limit - remaining;
         }
     }

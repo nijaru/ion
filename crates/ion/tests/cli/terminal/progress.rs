@@ -379,9 +379,9 @@ async fn inline_tool_disclosure_is_reversible_even_after_a_long_reply() {
         tty.ready().await;
         tty.send("inspect both\r").await;
         let (mut first, _) = request(&sock).await;
-        bash_batch(&mut first, &["seq 101 145", "seq 201 245"]).await;
+        bash_batch(&mut first, &["echo earlier", "seq 101 145", "seq 201 245"]).await;
         let (mut last, _) = request(&sock).await;
-        tty.until_visible("• 2 commands").await;
+        tty.until_visible("• 3 commands").await;
         let body = if long_reply {
             "answer line\n".repeat(60)
         } else {
@@ -395,7 +395,7 @@ async fn inline_tool_disclosure_is_reversible_even_after_a_long_reply() {
         ]).await;
         tty.until_idle("answer complete").await;
         assert_eq!(
-            tty.parser.screen().contents().contains("2 commands"),
+            tty.parser.screen().contents().contains("3 commands"),
             !long_reply
         );
         tty.send("kept draft").await;
@@ -407,12 +407,13 @@ async fn inline_tool_disclosure_is_reversible_even_after_a_long_reply() {
                     && s.contains("rows hidden · F10 fullscreen")
                     && s.contains("Preview · Bash") == long_reply
                     && s.contains("kept draft")
-                    && !s.contains("2 commands")
+                    && !s.contains("3 commands")
             })
             .await;
             assert!(!tty.parser.screen().alternate_screen());
             if long_reply {
                 let frame = tty.parser.screen().contents();
+                assert!(frame.contains("Earlier results hidden"), "{frame}");
                 let (first, second) = frame.split_once("Preview · Bash seq 201 245").unwrap();
                 assert!(first.contains("Preview · Bash seq 101 145"), "{frame}");
                 assert!(
@@ -437,7 +438,7 @@ async fn inline_tool_disclosure_is_reversible_even_after_a_long_reply() {
                     && !s.contains("│ 245")
                     && s.matches("answer complete").count() == 1
                     && s.contains("kept draft")
-                    && s.contains("2 commands") == !long_reply
+                    && s.contains("3 commands") == !long_reply
             })
             .await;
             assert!(!tty.parser.screen().alternate_screen());
@@ -453,7 +454,8 @@ async fn inline_tool_disclosure_is_reversible_even_after_a_long_reply() {
         tty.parser.screen_mut().set_scrollback(0);
         history.push_str(&tty.parser.screen().contents());
         for label in [
-            "• 2 commands",
+            "• 3 commands",
+            "├ Bash echo earlier",
             "├ Bash seq 101 145",
             "└ Bash seq 201 245",
             "answer complete",
@@ -464,6 +466,7 @@ async fn inline_tool_disclosure_is_reversible_even_after_a_long_reply() {
             !history.contains("│ 2")
                 && !history.contains("│ 1")
                 && !history.contains("rows hidden")
+                && !history.contains("Earlier results hidden")
                 && !history.contains("checking evidence"),
             "{history}"
         );
