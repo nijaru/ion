@@ -116,6 +116,7 @@ enum Cut {
     BeforeIntent,
     LostIntentAck,
     LostResultAck,
+    LostEndAck,
     AfterIntent,
     AfterEdit,
     AfterEstimate,
@@ -151,27 +152,46 @@ impl Local {
         }
     }
 
+    fn submit(&self, key: Option<ion_session::RequestKey>) -> Event {
+        Event::Submit {
+            key,
+            input: Message {
+                role: Role::User,
+                parts: vec![ContentPart::Text("fix".into())],
+            },
+            authority: self.authority.clone(),
+            wall_ms: WallMs(1),
+        }
+    }
+
+    fn retry(&mut self) {
+        let key = ion_session::RequestKey("fix".into());
+        let receipt = self.journal.lookup_key(&key).unwrap().unwrap();
+        assert_eq!(receipt.turn, TurnId(1));
+        assert_eq!(receipt.key, key);
+        assert_eq!(receipt.ended, Some(ion_session::TurnOutcome::Completed));
+        let head = self.journal.head().unwrap();
+        let event = self.submit(Some(key));
+        let activation = self.activate();
+        let (turn, step) = activation
+            .owner
+            .admit(&head, Some(&receipt), event, false, false, || panic!())
+            .unwrap();
+        assert_eq!(turn, receipt.turn);
+        assert!(matches!(step, ion_session::Step::Existing(r) if r == receipt));
+    }
+
     fn start(&mut self) -> Activation<'_> {
+        self.start_with(None)
+    }
+
+    fn start_with(&mut self, key: Option<ion_session::RequestKey>) -> Activation<'_> {
+        let event = self.submit(key);
         let mut activation = self.activate();
         let head = activation.local.journal.head().unwrap();
         let (_, step) = activation
             .owner
-            .admit(
-                &head,
-                None,
-                Event::Submit {
-                    key: None,
-                    input: Message {
-                        role: Role::User,
-                        parts: vec![ContentPart::Text("fix".into())],
-                    },
-                    authority: activation.local.authority.clone(),
-                    wall_ms: WallMs(1),
-                },
-                false,
-                false,
-                || true,
-            )
+            .admit(&head, None, event, false, false, || true)
             .unwrap();
         activation.commit(step).unwrap();
         activation
@@ -766,7 +786,17 @@ impl Host for Activation<'_> {
         let out = update
             .step(&self.local.journal.head()?)
             .unwrap()
-            .commit(|plan| self.local.journal.commit(plan))?;
+            .commit(|plan| {
+                if self.cut == Some(Cut::LostEndAck)
+                    && plan
+                        .entries
+                        .iter()
+                        .any(|e| matches!(e, Entry::TurnEnded { .. }))
+                {
+                    self.local.journal.fail_next_uncertain();
+                }
+                self.local.journal.commit(plan)
+            })?;
         self.install(out, false);
         if intent {
             self.checkpoint(Cut::AfterIntent).await?;
@@ -1234,6 +1264,136 @@ fn dropped_activation_recovers_only_committed_work() {
         );
         assert!(local.journal.head().unwrap().active.is_none());
     }
+}
+
+fn lose_end_ack(host: &mut Local) -> ExecutionId {
+    host.pending.set(false);
+    let target = {
+        let mut activation = host.start_with(Some(ion_session::RequestKey("fix".into())));
+        let target = ExecutionId::current(&activation.local.journal.head().unwrap()).unwrap();
+        activation.cut = Some(Cut::LostEndAck);
+        assert!(matches!(
+            pin!(driver::run(activation)).poll(&mut Context::from_waker(Waker::noop())),
+            Poll::Ready(Err(JournalError::CommitUncertain(_)))
+        ));
+        target
+    };
+    assert!(host.settled.is_empty() && host.release.is_none());
+    host.journal = host.journal.reopen();
+    host.retry();
+    target
+}
+
+#[test]
+fn lost_settlement_ack_replays_the_saved_answer() {
+    let mut host = local(true);
+    let target = lose_end_ack(&mut host);
+    let head = host.journal.head().unwrap();
+    assert!(ExecutionId::current(&head).is_none());
+    let records = host.journal.all_records().unwrap();
+    let entries: Vec<_> = records.iter().map(|r| &r.entry).collect();
+    assert!(matches!(
+        &entries[..],
+        [
+            ..,
+            Entry::AssistantCommitted {
+                turn: TurnId(1),
+                ..
+            },
+            Entry::TurnEnded {
+                turn: TurnId(1),
+                ..
+            }
+        ]
+    ));
+    let mut output = lifecycle::Output::default();
+    let mut answers = Vec::new();
+    host.journal
+        .visit_turn_output(target.turn, |r| answers.extend(output.push(r)))
+        .unwrap();
+    assert_eq!(
+        answers,
+        [lifecycle::TurnSummary {
+            turn: TurnId(1),
+            rev: head.rev,
+            text: "verified".into(),
+            usage: ion_ai::Usage {
+                output: 4,
+                ..Default::default()
+            },
+            outcome: ion_session::TurnOutcome::Completed,
+        }]
+    );
+    assert_eq!(host.executed, ["read", "edit", "check"]);
+    assert_eq!(host.file, "fixed");
+    assert_eq!(host.sends.len(), 4);
+}
+
+#[test]
+fn lost_continuation_ack_resumes_only_the_successor() {
+    let mut host = local_with_tools(["compact"]);
+    let target = lose_end_ack(&mut host);
+    assert_eq!(host.sends.len(), 1);
+    assert!(host.summaries.is_empty());
+    let records = host.journal.all_records().unwrap();
+    let entries: Vec<_> = records.iter().map(|r| &r.entry).collect();
+    assert!(matches!(
+        &entries[..],
+        [
+            ..,
+            Entry::TurnEnded {
+                turn: TurnId(1),
+                ..
+            },
+            Entry::TurnStarted {
+                turn: TurnId(2),
+                origin: ion_session::PromptOrigin::Continuation,
+                ..
+            },
+            Entry::TurnResumed {
+                turn: TurnId(2),
+                generation: 1,
+                ..
+            }
+        ]
+    ));
+    let head = host.journal.head().unwrap();
+    let successor = ExecutionId::current(&head).unwrap();
+    let mut output = lifecycle::Output::default();
+    let first = records.iter().find_map(|r| output.push(r)).unwrap();
+    assert_eq!(first.turn, target.turn);
+    let next = records.iter().find(|r| r.seq > first.rev).unwrap();
+    assert_eq!(
+        lifecycle::continuation(&first, &next.entry),
+        Some(successor.turn)
+    );
+    assert!(matches!(
+        TurnMachine::step(
+            &head,
+            None,
+            Event::StopRequested {
+                target,
+                wall_ms: WallMs(2)
+            }
+        ),
+        Err(ion_session::MachineError::StaleTurn {
+            expected: TurnId(1),
+            active: Some(TurnId(2))
+        })
+    ));
+    let mut recovered = host.activate();
+    recovered.resume(successor);
+    assert!(matches!(
+        pin!(driver::run(recovered)).poll(&mut Context::from_waker(Waker::noop())),
+        Poll::Ready(Ok(()))
+    ));
+    assert_eq!(host.executed, ["compact"]);
+    assert_eq!(host.sends.len(), 2);
+    assert!(host.summaries.is_empty());
+    assert!(
+        matches!(&host.settled[..], [end] if end.turn == TurnId(2) && end.text == "resumed" && end.outcome == ion_session::TurnOutcome::Completed)
+    );
+    assert!(host.journal.head().unwrap().active.is_none());
 }
 
 #[test]

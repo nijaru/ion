@@ -64,6 +64,8 @@ const MEMORY_CAPTURE: usize = MemJournal::ARTIFACT_LIMIT;
 const DISK_CAPTURE: usize = 32 * 1024 * 1024;
 
 pub(super) struct Owner {
+    #[cfg(test)]
+    lose_end_ack: bool,
     db: JournalStore,
     index: Index,
     notices: broadcast::Sender<Notice>,
@@ -265,6 +267,8 @@ impl Owner {
         let output = Output::recover(&index.context);
         Ok((
             Self {
+                #[cfg(test)]
+                lose_end_ack: false,
                 db,
                 index,
                 notices,
@@ -312,6 +316,18 @@ impl Owner {
     pub(super) fn commit(&mut self, plan: CommitPlan) -> Result<CommitOutcome, RuntimeError> {
         let mut out = self.db.commit(plan)?;
         if let CommitOutcome::Applied(records) = &mut out {
+            // SQLite committed, but neither the projection nor observers have seen it.
+            #[cfg(test)]
+            if self.lose_end_ack
+                && records
+                    .iter()
+                    .any(|r| matches!(r.entry, Entry::TurnEnded { .. }))
+            {
+                return Err(ion_session::JournalError::CommitUncertain(
+                    "lost end acknowledgement".into(),
+                )
+                .into());
+            }
             for rec in records {
                 self.index.apply(Cow::Borrowed(rec));
                 self.rev = rec.seq;
@@ -591,6 +607,10 @@ impl Index {
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod recovery;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
