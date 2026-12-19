@@ -1,11 +1,11 @@
 //! Decisions at the journal boundary. No executor, writer or resource handles.
 use super::{
     Admission, Batch, Requests, Room, VIEW_LIMIT,
-    lifecycle::{Change, Lifecycle},
+    lifecycle::{Change, Lifecycle, Output},
 };
 use ion_session::{
-    Authority, Committed, Effect, Event, ExecutionId, JournalHead, KeyReceipt, MachineError,
-    Record, Step, TurnId, TurnMachine, WallMs,
+    Authority, Committed, Effect, Event, ExecutionId, JournalHead, KeyReceipt, MachineError, Step,
+    TurnId, TurnMachine, WallMs,
 };
 
 #[derive(Debug)]
@@ -323,13 +323,20 @@ pub enum Signal {
 }
 
 pub struct Installed {
-    pub records: Vec<(Record, Change)>,
+    pub changes: Vec<Change>,
     pub continuation: Option<TurnId>,
     pub stop: bool,
     pub signal: Option<Signal>,
 }
 
 impl Owner {
+    pub fn recovered(output: Output) -> Self {
+        Self {
+            lifecycle: Lifecycle::recovered(output),
+            ..Self::default()
+        }
+    }
+
     pub fn ready(&self) -> bool {
         self.pending.is_some()
     }
@@ -343,7 +350,7 @@ impl Owner {
         self.pending = Some(work);
     }
 
-    /// Publish records in order before servicing the guard and host signal.
+    /// Publish changes in order before servicing the guard and host signal.
     /// A duplicate or no-op returns its receipt without activating a profile.
     pub fn install(&mut self, commit: Update<Committed>, cancelled: bool) -> Installation {
         let applied = match commit.value {
@@ -351,17 +358,16 @@ impl Owner {
             Committed::Noop => return Installation::Noop,
             Committed::Applied(applied) => applied,
         };
-        let records = applied
+        let changes = applied
             .records
             .into_iter()
-            .map(|record| {
+            .filter_map(|record| {
                 self.requests.committed(&record.entry);
-                let change = self.lifecycle.committed(&record.entry);
-                (record, change)
+                self.lifecycle.committed(&record)
             })
             .collect();
         let mut installed = Installed {
-            records,
+            changes,
             continuation: None,
             // Recovery can settle a lost turn without starting another worker.
             stop: cancelled && self.lifecycle.active(),

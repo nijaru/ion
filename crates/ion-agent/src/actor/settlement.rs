@@ -1,43 +1,9 @@
 use super::{ResultSlot, SessionActor, Settlement};
 use crate::turn::lifecycle::{Change, Join, continuation};
 use crate::{RuntimeError, ToolError};
-use ion_ai::Usage;
-use ion_session::{Entry, MachineError, Record, TurnId};
+use ion_session::{MachineError, TurnId};
 use std::sync::Arc;
 use tokio::sync::{mpsc, watch};
-
-#[derive(Default)]
-pub(super) struct Output {
-    text: String,
-    usage: Usage,
-}
-
-impl Output {
-    pub fn push(&mut self, rec: &Record) -> Option<super::TurnSummary> {
-        match &rec.entry {
-            Entry::AssistantCommitted { msg, usage, .. } => {
-                self.text
-                    .extend(msg.parts.iter().filter_map(ion_ai::ContentPart::text));
-                if let Some(u) = usage {
-                    let total = &mut self.usage;
-                    total.input = total.input.saturating_add(u.input);
-                    total.output = total.output.saturating_add(u.output);
-                    total.cache_read = total.cache_read.saturating_add(u.cache_read);
-                    total.cache_write = total.cache_write.saturating_add(u.cache_write);
-                }
-                None
-            }
-            Entry::TurnEnded { turn, outcome, .. } => Some(super::TurnSummary {
-                turn: *turn,
-                rev: rec.seq,
-                outcome: outcome.clone(),
-                text: std::mem::take(&mut self.text),
-                usage: std::mem::take(&mut self.usage),
-            }),
-            _ => None,
-        }
-    }
-}
 
 pub(super) struct Task {
     pub(super) scheduled: Option<tokio_util::sync::CancellationToken>,
@@ -93,14 +59,22 @@ impl SessionActor {
         ))
     }
 
-    pub(super) fn track(&mut self, change: Change) {
+    pub(super) fn track(&mut self, change: Change, continuation: Option<TurnId>) {
         let turn = match change {
             Change::Start(turn) | Change::Continue(turn) => turn,
-            Change::End => {
+            Change::End(summary) => {
                 self.active.send_replace(None);
+                self.cancel = None;
+                let notice = crate::Notice::TurnSettled {
+                    turn: summary.turn,
+                    outcome: summary.outcome.clone(),
+                    rev: summary.rev,
+                    continuation,
+                };
+                self.settled.send_replace(Some(Ok(Arc::new(summary))));
+                self.publish(notice);
                 return;
             }
-            Change::None => return,
         };
         // Start and recovery are the only transitions that acquire turn custody.
         self.cancel = Some(self.root.child_token());

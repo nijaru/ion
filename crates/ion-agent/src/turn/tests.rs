@@ -20,6 +20,7 @@ use std::{
 struct Local {
     journal: MemJournal,
     release: Option<lifecycle::Release>,
+    settled: Vec<lifecycle::TurnSummary>,
     summaries: Vec<String>,
     desired: ModelContext,
     authority: Authority,
@@ -75,6 +76,7 @@ fn local_with_tools(names: impl IntoIterator<Item = &'static str>) -> Local {
     );
     Local {
         release: None,
+        settled: vec![],
         summaries: vec![],
         journal: MemJournal::new(SessionId("local".into())),
         desired: ModelContext {
@@ -104,7 +106,7 @@ fn local_with_tools(names: impl IntoIterator<Item = &'static str>) -> Local {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Cut {
     AfterAdmission,
     DuringApproval,
@@ -134,10 +136,11 @@ struct Activation<'a> {
 
 impl Local {
     fn activate(&mut self) -> Activation<'_> {
+        let output = lifecycle::Output::recover(&self.journal.all_records().unwrap());
         Activation {
             local: self,
             foreign: None,
-            owner: Default::default(),
+            owner: owner::Owner::recovered(output),
             cleanup_failed: false,
             completed: vec![],
             foreign_completion: None,
@@ -411,6 +414,11 @@ impl Activation<'_> {
             owner::Installation::Existing(receipt) => return Some(receipt),
             owner::Installation::Noop => return None,
         };
+        for change in installed.changes {
+            if let lifecycle::Change::End(summary) = change {
+                self.local.settled.push(summary);
+            }
+        }
         self.stopping |= installed.stop;
         match installed.signal {
             Some(owner::Signal::Cancel(_)) => self.stopping = true,
@@ -483,7 +491,10 @@ fn scripted_response(req: &Request) -> Response {
     Response {
         parts: vec![part],
         stop,
-        usage: None,
+        usage: Some(ion_ai::Usage {
+            output: 1,
+            ..Default::default()
+        }),
         response_id: Some("raw".into()),
     }
 }
@@ -534,7 +545,8 @@ impl Host for Activation<'_> {
                 self.cut,
                 Some(Cut::DuringApproval | Cut::LostSteeringAck | Cut::Backoff)
             ),
-            max_steps: 4,
+            // Recovery can consume an attempt without committing a response.
+            max_steps: 5,
         })
     }
     async fn estimate(&mut self) -> Result<Room, JournalError> {
@@ -1157,6 +1169,19 @@ fn dropped_activation_recovers_only_committed_work() {
             Poll::Ready(Ok(()))
         ));
         let unknown = matches!(cut, Cut::LostIntentAck | Cut::AfterIntent | Cut::AfterEdit);
+        let [summary] = local.settled.as_slice() else {
+            panic!("expected one settlement at {cut:?}")
+        };
+        assert_eq!(
+            summary.outcome,
+            ion_session::TurnOutcome::Completed,
+            "{cut:?}"
+        );
+        assert_eq!(summary.usage.output, if unknown { 3 } else { 4 }, "{cut:?}");
+        assert_eq!(
+            summary.text,
+            if unknown { "cannot edit" } else { "verified" }
+        );
         let records = local.journal.all_records().unwrap();
         let statuses: Vec<_> = records
             .iter()
@@ -1191,6 +1216,11 @@ fn compact_and_continue_releases_once_after_the_final_turn() {
     ));
     assert_eq!(host.executed, ["compact"]);
     assert_eq!(host.trace.len(), 2);
+    let [first, last] = host.settled.as_slice() else {
+        panic!("expected two physical settlements")
+    };
+    assert_eq!((first.usage.output, last.usage.output), (1, 1));
+    assert_eq!(last.text, "resumed");
     let [instructions] = host.summaries.as_slice() else {
         panic!("expected one summary")
     };
@@ -1466,7 +1496,7 @@ fn operator_waits_for_cleanup_after_turn_end() {
     assert!(head.active.is_none());
     let mut owner = owner::Owner::default();
     for record in local.journal.all_records().unwrap() {
-        owner.lifecycle.committed(&record.entry);
+        owner.lifecycle.committed(&record);
     }
     let previous = local.release.unwrap();
     let operator = || Event::Operator {

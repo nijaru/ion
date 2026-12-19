@@ -75,7 +75,6 @@ pub(crate) struct SessionActor {
     terminal: watch::Sender<Option<RuntimeError>>,
     notices: broadcast::Sender<Notice>,
     settled: watch::Sender<ResultSlot>,
-    output: settlement::Output,
     owner: owner::Owner,
     task: Option<settlement::Task>,
     follow_ups: Arc<crate::session::FollowUps>,
@@ -147,8 +146,7 @@ impl SessionActor {
             profile,
             notices,
             settled,
-            output,
-            owner: Default::default(),
+            owner: owner::Owner::recovered(output),
             task: None,
             active,
             cancel: None,
@@ -372,20 +370,8 @@ impl SessionActor {
         if let Some(next) = next {
             self.install(next);
         }
-        for (rec, change) in installed.records {
-            self.track(change);
-            if let Some(out) = self.output.push(&rec) {
-                self.cancel = None;
-                let turn = out.turn;
-                let outcome = out.outcome.clone();
-                self.settled.send_replace(Some(Ok(Arc::new(out))));
-                self.publish(Notice::TurnSettled {
-                    turn,
-                    outcome,
-                    rev: rec.seq,
-                    continuation: installed.continuation,
-                });
-            }
+        for change in installed.changes {
+            self.track(change, installed.continuation);
         }
         if installed.stop {
             self.token()?.cancel();

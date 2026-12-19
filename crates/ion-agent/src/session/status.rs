@@ -1,4 +1,4 @@
-use ion_ai::{Effort, ModelRef, Usage};
+use ion_ai::{Effort, ModelRef};
 use ion_session::{ExecutionId, KeyReceipt, LiveTail, Seq, TurnId, TurnOutcome};
 use std::{path::PathBuf, sync::Arc};
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,14 +129,7 @@ impl Admission {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TurnSummary {
-    pub turn: TurnId,
-    pub rev: Seq,
-    pub outcome: TurnOutcome,
-    pub text: String,
-    pub usage: Usage,
-}
+pub use crate::turn::lifecycle::TurnSummary;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum CloseMode {

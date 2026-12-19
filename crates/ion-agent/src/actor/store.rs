@@ -6,7 +6,7 @@ use std::{
     thread,
 };
 
-use super::settlement::Output;
+use crate::turn::lifecycle::Output;
 use crate::turn::{Envelope, Timeline};
 use ion_session::sqlite::HistoryBinding;
 use ion_session::{
@@ -262,18 +262,7 @@ impl Owner {
             None => (JournalStore::memory(), None),
         };
         let head = db.journal().head()?;
-        let mut output = Output::default();
-        if head.active.is_some() {
-            // A recovered turn may already have committed answers before a tool call.
-            let tail = index
-                .context
-                .rsplit(|r| matches!(r.entry, Entry::TurnEnded { .. }))
-                .next()
-                .unwrap_or_default();
-            for rec in tail {
-                output.push(rec);
-            }
-        }
+        let output = Output::recover(&index.context);
         Ok((
             Self {
                 db,
