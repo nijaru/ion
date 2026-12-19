@@ -216,11 +216,15 @@ impl AuthStore {
 
     pub fn api_key(&self, provider: &str) -> Result<Option<String>, AuthError> {
         check_provider(provider)?;
-        Ok(self.read()?.api_keys.remove(provider))
+        Ok(self.api_keys()?.remove(provider))
+    }
+
+    pub(crate) fn api_keys(&self) -> Result<BTreeMap<String, String>, AuthError> {
+        Ok(self.read()?.api_keys)
     }
 
     pub fn saved_api_keys(&self) -> Result<Vec<String>, AuthError> {
-        Ok(self.read()?.api_keys.into_keys().collect())
+        Ok(self.api_keys()?.into_keys().collect())
     }
 
     pub fn has_codex_record(&self) -> Result<bool, AuthError> {

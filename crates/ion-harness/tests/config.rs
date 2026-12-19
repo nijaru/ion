@@ -362,6 +362,25 @@ fn route_metadata_rejects_invalid_windows_and_every_invalid_rate() {
     }
 }
 
+#[tokio::test]
+async fn picker_checks_each_route_but_never_binds_a_request_to_old_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = IonHome::new(dir.path().into());
+    let store = ion_harness::auth::AuthStore::new(home.clone());
+    let local = Route::new("lab", "one", "http://localhost/v1");
+    let lan = Route::new("lab", "two", "http://192.168.1.2/v1");
+    store.save_api_key("lab", "fixture".into()).await.unwrap();
+    let available = home.route_availability();
+    assert!(available(&local));
+    assert!(!available(&lan));
+    assert!(!available(&local.for_model("", None)));
+
+    store.remove_api_key("lab").await.unwrap();
+    assert!(!available(&lan));
+    assert!(home.resolve_endpoint(&lan).unwrap().api_key.is_none());
+    assert!(home.route_availability()(&lan));
+}
+
 #[test]
 fn api_key_login_checks_every_route_that_would_receive_the_key() {
     let dir = tempfile::tempdir().unwrap();

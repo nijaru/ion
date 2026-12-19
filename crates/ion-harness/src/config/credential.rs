@@ -68,24 +68,43 @@ impl IonHome {
     }
 
     pub fn resolve_endpoint(&self, route: &Route) -> Result<Endpoint, ConfigError> {
-        let mut ep = route.endpoint()?;
-        if route.provider != CODEX_PROVIDER_ID {
-            let env = route.credential_env();
-            ep.api_key = match env.and_then(key) {
-                Some(key) => Some(key),
-                None => self.saved_key(&route.provider)?,
-            };
-            if let Some(env) = env.filter(|_| ep.api_key.is_none()) {
-                return Err(ConfigError::Credential(env.into()));
-            }
+        resolve(route, || self.saved_key(&route.provider))
+    }
+
+    /// For one catalog render only. Actual requests always resolve credentials afresh.
+    pub fn route_availability(&self) -> impl Fn(&Route) -> bool + use<> {
+        let saved = AuthStore::new(self.clone()).api_keys();
+        move |route| {
+            resolve(route, || match &saved {
+                Ok(keys) => Ok(keys.get(&route.provider).cloned()),
+                Err(_) => Err(ConfigError::Route("cannot read saved credentials".into())),
+            })
+            .is_ok()
         }
-        ep.validate()?;
-        Ok(ep)
     }
 
     fn saved_key(&self, provider: &str) -> Result<Option<String>, ConfigError> {
         Ok(AuthStore::new(self.clone()).api_key(provider)?)
     }
+}
+
+fn resolve(
+    route: &Route,
+    saved: impl FnOnce() -> Result<Option<String>, ConfigError>,
+) -> Result<Endpoint, ConfigError> {
+    let mut ep = route.endpoint()?;
+    if route.provider != CODEX_PROVIDER_ID {
+        let env = route.credential_env();
+        ep.api_key = match env.and_then(key) {
+            Some(key) => Some(key),
+            None => saved()?,
+        };
+        if let Some(env) = env.filter(|_| ep.api_key.is_none()) {
+            return Err(ConfigError::Credential(env.into()));
+        }
+    }
+    ep.validate()?;
+    Ok(ep)
 }
 
 fn key(name: &str) -> Option<String> {
