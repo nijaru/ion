@@ -40,6 +40,14 @@ Preventing a replaced owner from committing history cannot recall a command it w
 
 An unattended host must also cover a crash between saving work and scheduling a wake. Use an atomic scheduling guarantee or a durable way to rediscover unfinished work, including expired claims. Handle duplicate wakes and signals arriving before a wait is registered. A journal alone cannot promise progress.
 
+## What owns a decision today
+
+The [turn machine](../crates/ion-session/src/machine.rs) decides whether a journal transition is legal. Only a new applied commit carries the effect forward; an existing receipt or a no-op does not. The [portable owner](../crates/ion-agent/src/turn/owner.rs) carries request and tool state across that acknowledgement. The [native actor](../crates/ion-agent/src/actor.rs) holds the writer lease, installs the result and supervises running work. Combining those roles in a caller-owned future would let a disconnect destroy the owner while a write or command was still running.
+
+The [coding harness](../crates/ion-harness/src/harness.rs) binds workspace permissions, the tool catalog and its recovery source. A client can request a change, but a picker row or a stored tool name does not grant permission to run it.
+
+Model discovery is advisory. A provider and model name can identify a saved binding, but they cannot choose between two discovered connections. The API format, credential source and Chat token field matter even at the same URL. A reported context limit belongs to that connection; an explicit user override takes precedence. The application resolves credentials again when building a client.
+
 ## Three views of the same work
 
 - **Model:** Prefer familiar operations with precise inputs and compact results. Return useful diagnostics, changed lines and exit status. Make omitted evidence retrievable within current permissions. State when it expired. Direct tools, code mode and children must obey the same authority and recovery rules.
@@ -50,7 +58,7 @@ A fresh terminal should show recent state first, with older evidence available o
 
 ## Trade-offs and open decisions
 
-A borrowed async loop is attractive for embedding, but the caller can drop it while a write is completing. A resident Tokio task gives native callers a convenient owner, but a host may evict it. A persistent workflow scheduler can support arbitrary nested waits at the cost of task migration, retry and cleanup machinery. Start with explicit boundaries only where losing the current stack changes the next legal action.
+A resident Tokio task can outlive an individual caller, but a host may evict it. A persistent workflow scheduler can support arbitrary nested waits at the cost of task migration, retry and cleanup machinery. Start with explicit boundaries only where losing the current stack changes the next legal action.
 
 The [portable driver](../crates/ion-agent/src/turn/driver.rs) leaves native task supervision and SQLite to the host. Exercise the same scripted operation on native and constrained hosts, including interruption. Compiling the data types for Wasm isn't sufficient.
 

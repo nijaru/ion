@@ -181,6 +181,38 @@ async fn rejects_mode_flags_across_subcommand_boundary() {
 }
 
 #[tokio::test]
+async fn reported_limits_belong_to_the_connection_not_the_model_id() {
+    let cli = Cli::new();
+    success(
+        cli.run(&[
+            "use",
+            "lab",
+            "one",
+            "--endpoint",
+            "http://localhost/v1",
+            "--context-window",
+            "8192",
+        ])
+        .await,
+    );
+    let path = cli.home().join("config.json");
+    let mut cfg = decode(&fs::read_to_string(&path).unwrap());
+    cfg["active"]["reported_context_window"] = json!(65536);
+    for (flag, value, expected) in [
+        ("--endpoint", "http://localhost/v1", json!(65536)),
+        ("--api-key-env", "OTHER_ACCOUNT", json!(null)),
+        ("--chat-token-field", "max_tokens", json!(null)),
+    ] {
+        fs::write(&path, cfg.to_string()).unwrap();
+        let route = decode(&success(
+            cli.run(&["use", "lab", "one", flag, value, "--json"]).await,
+        ));
+        assert_eq!(route["reported_context_window"], expected, "{flag}");
+        assert_eq!(route["context_window"], 8192);
+    }
+}
+
+#[tokio::test]
 async fn custom_models_share_only_an_unambiguous_connection() {
     let cli = Cli::new();
     let base = "http://127.0.0.1:8080/v1";

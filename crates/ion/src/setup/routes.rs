@@ -24,8 +24,12 @@ pub(super) fn model_ref(route: &Route) -> ModelRef {
 }
 
 // A model ID alone cannot choose an API or a credential source at a shared URL.
-pub(super) fn same_api(a: &Route, b: &Route) -> bool {
-    a.wire == b.wire && a.api_key_env == b.api_key_env && a.chat_token_field == b.chat_token_field
+pub(super) fn api(route: &Route) -> impl PartialEq + serde::Serialize + '_ {
+    (route.wire, &route.api_key_env, &route.chat_token_field)
+}
+
+pub(super) fn connection(route: &Route) -> impl PartialEq + serde::Serialize + '_ {
+    (&route.provider, &route.endpoint, api(route))
 }
 
 fn custom_model(cfg: &Config, provider: &str, model: &str) -> Result<Route> {
@@ -36,7 +40,7 @@ fn custom_model(cfg: &Config, provider: &str, model: &str) -> Result<Route> {
         ).into());
     };
     // Never pick a server or credential source based on the active model.
-    if saved.any(|r| r.endpoint != seed.endpoint || !same_api(r, seed)) {
+    if saved.any(|r| connection(r) != connection(seed)) {
         return Err(input(format!(
             "{provider} has multiple connection settings. Specify --endpoint and any required --wire or --api-key-env options."
         )).into());
@@ -46,7 +50,8 @@ fn custom_model(cfg: &Config, provider: &str, model: &str) -> Result<Route> {
 
 pub fn set_route(home: &IonHome, args: RouteArgs, context_window: Option<u64>) -> Result<Route> {
     home.update_config(|cfg| {
-        let mut route = if let Some(saved) = cfg.route(&args.provider, &args.model) {
+        let saved = cfg.route(&args.provider, &args.model);
+        let mut route = if let Some(saved) = saved {
             saved.clone()
         } else if let Some(provider) = Provider::find(&args.provider) {
             provider.route(args.model)
@@ -59,7 +64,6 @@ pub fn set_route(home: &IonHome, args: RouteArgs, context_window: Option<u64>) -
             let wire = wire.into();
             if route.wire != wire {
                 route.chat_token_field = None;
-                route.reported_context_window = None;
             }
             route.wire = wire;
         }
@@ -67,7 +71,6 @@ pub fn set_route(home: &IonHome, args: RouteArgs, context_window: Option<u64>) -
             && route.endpoint != url
         {
             route.endpoint = url;
-            route.reported_context_window = None;
             route.api_key_env = None;
         }
         if args.api_key_env.is_some() {
@@ -75,6 +78,9 @@ pub fn set_route(home: &IonHome, args: RouteArgs, context_window: Option<u64>) -
         }
         if args.chat_token_field.is_some() {
             route.chat_token_field = args.chat_token_field;
+        }
+        if saved.is_some_and(|prev| connection(prev) != connection(&route)) {
+            route.reported_context_window = None;
         }
         if context_window.is_some() {
             route.context_window = context_window;
