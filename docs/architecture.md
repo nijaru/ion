@@ -2,11 +2,11 @@
 
 Ion should let a developer start a task, redirect it, inspect what happened and resume later without guessing which changes took effect. The terminal, headless CLI and Rust library should give the model the same instructions, tools and feedback when configured alike.
 
-**Design proposal.** The [README](../README.md#workspace) describes the current implementation. Shared terminal attachment, a portable end-to-end harness and unattended recovery are targets, not available features. This design specifies behavior rather than a crate layout. Internal APIs and entire subsystems can change.
+**Design proposal.** The [workspace map](../README.md#workspace) describes what ships. The shared execution loop already runs on native and scripted WASI hosts. That does not supply a portable filesystem sandbox, shared terminal attachment or unattended recovery.
 
 ## Where execution lives
 
-The harness constructs model requests, validates calls, schedules work, interprets outcomes and decides how to continue. A host supplies storage, clocks, transport and access to an execution environment. A client supplies input and presents a view. These roles can share a process.
+The agent drives requests and tool calls. The session decides which transitions are legal. The workspace harness supplies instructions, tools and policy. A host supplies storage, clocks, transport and an execution environment. A client supplies input and presents a view. These roles can share a process.
 
 Portability means Ion itself makes those decisions inside the host. A sandbox might run the native binary. A constrained host might run the same orchestration with a local, single-threaded executor and dispatch commands to a separate workspace. Connecting a terminal to a remote Ion process is a different capability.
 
@@ -14,7 +14,7 @@ Portability means Ion itself makes those decisions inside the host. A sandbox mi
 |---|---|
 | Ephemeral | Ordered execution while the owner lives. No restart guarantee. |
 | Saved | Accepted work and evidence survive shutdown. A new owner can reconcile the session on explicit resume. |
-| Unattended | The host additionally guarantees a future activation for unfinished work and registered waits. |
+| Unattended (proposed) | The host additionally guarantees a future activation for unfinished work and registered waits. |
 
 Sharing a live session is independent of these modes. An embedded caller should not have to start a service, open a database or create a terminal to run a prompt.
 
@@ -52,6 +52,6 @@ A fresh terminal should show recent state first, with older evidence available o
 
 A borrowed async loop is attractive for embedding, but the caller can drop it while a write is completing. A resident Tokio task gives native callers a convenient owner, but a host may evict it. A persistent workflow scheduler can support arbitrary nested waits at the cost of task migration, retry and cleanup machinery. Start with explicit boundaries only where losing the current stack changes the next legal action.
 
-Keep native task supervision and SQLite out of the portable decision layer. Require neither a multithreaded executor nor a background service in the common API. Prove the boundary with the same scripted model, tool and interrupted operation on native and constrained hosts. Compiling the data types for Wasm isn't sufficient.
+The [portable driver](../crates/ion-agent/src/turn/driver.rs) leaves native task supervision and SQLite to the host. Exercise the same scripted operation on native and constrained hosts, including interruption. Compiling the data types for Wasm isn't sufficient.
 
 Local host placement and last-client behavior remain open. Test two terminals joining a noisy build, one falling behind, the initiating terminal closing and a stop racing the next turn. Compare startup, input latency, evidence recovery and orphan cleanup. Neither a fixed wait nor silently forking the conversation implements attachment.
