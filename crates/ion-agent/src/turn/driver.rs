@@ -1,6 +1,6 @@
 //! Drive committed work until the host closes. Hosts own waits, not retry or delivery order.
 use super::{
-    Batch, Call, Group, Model, Observation, Projection, RetryPolicy, Room,
+    Batch, Completion, Group, Model, Projection, RetryPolicy, Room,
     batch::Dispatch,
     owner::{Owner, Pending, Update},
 };
@@ -53,7 +53,7 @@ impl Review {
 /// model outcomes. Local executors need not make their futures Send.
 #[allow(async_fn_in_trait)]
 pub trait Host {
-    type Error;
+    type Error: From<ion_session::JournalError>;
     fn owner(&mut self) -> &mut Owner;
     /// Service controls until the owner is ready or the host closes.
     async fn wait(&mut self) -> Result<(), Self::Error>;
@@ -68,7 +68,7 @@ pub trait Host {
     }
     async fn launch(&mut self, group: Group) -> Result<(), Self::Error>;
     /// Return one completion per launched call. Join the group before the last.
-    async fn complete(&mut self) -> Result<(Call, Observation), Self::Error>;
+    async fn complete(&mut self) -> Result<Completion, Self::Error>;
     fn context_tokens(&self, _tokens: u64) {}
     fn cancelled(&self) -> bool;
     fn now(&self) -> WallMs;
@@ -150,7 +150,7 @@ async fn dispatch<H: Host>(host: &mut H, mut batch: Batch) -> Result<(), H::Erro
                 let count = group.calls.len();
                 host.launch(group).await?;
                 for _ in 0..count {
-                    let (call, result) = host.complete().await?;
+                    let (call, result) = host.complete().await?.accept(&slot)?;
                     let event = batch.room.observe(&slot, call, result, host.now());
                     host.advance(event.into()).await?;
                 }

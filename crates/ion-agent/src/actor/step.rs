@@ -76,7 +76,7 @@ impl Host for Native<'_, '_> {
     async fn launch(&mut self, group: turn::Group) -> Result<(), RuntimeError> {
         self.actor.launch(group).await
     }
-    async fn complete(&mut self) -> Result<(turn::Call, turn::Observation), RuntimeError> {
+    async fn complete(&mut self) -> Result<turn::Completion, RuntimeError> {
         let Some(Next::Tool(result)) = self.actor.next_work(self.inbox).await? else {
             return Err(MachineError::InvalidEvent("missing tool completion".into()).into());
         };
@@ -90,7 +90,7 @@ impl Host for Native<'_, '_> {
                 &mut self.actor.report.cleanup_errors,
             )
             .await?;
-        Ok((call, observed))
+        Ok(call.complete(observed))
     }
     fn owner(&mut self) -> &mut turn::owner::Owner {
         &mut self.actor.owner

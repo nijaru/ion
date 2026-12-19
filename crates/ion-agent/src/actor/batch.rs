@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use super::{
     EffectTracker, Progress, SessionActor,
     drive::{Next, Work},
-    execution::{self, Call, ToolDone},
+    execution::{self, CallInfo, ToolDone},
     progress,
     store::Port,
 };
@@ -74,7 +74,9 @@ impl SessionActor {
             && self.profile.summarizer_available();
         let active_tools = calls
             .iter()
-            .map(|(call, args)| {
+            .map(|job| {
+                let call = job.info();
+                let args = job.args();
                 let label =
                     ion_session::transcript::tool_target(&call.tool, args, Some(&self.profile.cwd))
                         .map_or_else(
@@ -98,9 +100,9 @@ impl SessionActor {
         let mut jobs: FuturesUnordered<_> = calls
             .into_iter()
             .enumerate()
-            .map(|(i, (call, args))| {
+            .map(|(i, mut call)| {
                 let mut ctx = self.tool_context(
-                    &call,
+                    call.info(),
                     turn,
                     compact,
                     cancel.child_token(),
@@ -111,9 +113,10 @@ impl SessionActor {
                 let p = self.profile.clone();
                 async move {
                     let done = if ctx.cancel.is_cancelled() {
-                        ToolDone::not_started(&call, crate::ToolError::Cancelled)
+                        ToolDone::not_started(call.info(), crate::ToolError::Cancelled)
                     } else {
-                        execution::run_scoped(p, &call, args, turn, ctx).await
+                        let args = call.take_args();
+                        execution::run_scoped(p, call.info(), args, turn, ctx).await
                     };
                     (call, done)
                 }
@@ -142,7 +145,7 @@ impl SessionActor {
 
     fn tool_context(
         &self,
-        call: &Call,
+        call: &CallInfo,
         turn: TurnId,
         compact: bool,
         cancel: CancellationToken,

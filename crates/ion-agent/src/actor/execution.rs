@@ -1,4 +1,4 @@
-pub(super) use crate::turn::{Admission, Call};
+pub(super) use crate::turn::{Admission, Call, CallInfo};
 use crate::{
     PostToolCall, PreToolCall, RuntimeProfile, ToolContext, ToolError, ToolOutcome, ToolOutput,
     hook::ToolArgs,
@@ -47,7 +47,7 @@ pub(super) async fn authorize(
 
 pub(super) async fn run_scoped(
     p: Arc<RuntimeProfile>,
-    call: &Call,
+    call: &CallInfo,
     args: serde_json::Value,
     turn: TurnId,
     ctx: ToolContext,
@@ -98,7 +98,7 @@ pub(super) async fn run_scoped(
 
 async fn tool(
     p: &RuntimeProfile,
-    call: &Call,
+    call: &CallInfo,
     args: serde_json::Value,
     turn: TurnId,
     ctx: ToolContext,
@@ -183,7 +183,7 @@ fn failed(err: ToolError) -> ToolDone {
 }
 
 impl ToolDone {
-    pub(super) fn not_started(call: &Call, err: ToolError) -> Self {
+    pub(super) fn not_started(call: &CallInfo, err: ToolError) -> Self {
         let failure =
             (!matches!(err, ToolError::Cancelled)).then(|| (failure_status(&err), err.to_string()));
         let observed = call.not_started(failure);

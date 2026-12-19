@@ -1,7 +1,7 @@
 use ion_session::{
     ArtifactRef, CompactRequest, DispatchedCall, Event, ToolStatus, WallMs, batch_allowance,
 };
-use std::collections::VecDeque;
+use std::{collections::VecDeque, sync::Arc};
 
 // Bound worker fan-out even when a provider emits a long run of tool calls.
 const MAX_PARALLEL: usize = 16;
@@ -65,7 +65,7 @@ impl Room {
     pub(super) fn observe(
         &mut self,
         slot: &Room,
-        call: Call,
+        call: CallInfo,
         mut result: Observation,
         wall_ms: WallMs,
     ) -> Event {
@@ -115,7 +115,58 @@ pub struct Observation {
     pub artifact: Option<ArtifactRef>,
 }
 
+/// A single launch. Only the driver can issue calls for a group.
 pub struct Call {
+    info: CallInfo,
+    args: serde_json::Value,
+    slot: Arc<Room>,
+}
+
+impl Call {
+    pub fn info(&self) -> &CallInfo {
+        &self.info
+    }
+
+    pub fn args(&self) -> &serde_json::Value {
+        &self.args
+    }
+
+    #[cfg(feature = "native")]
+    pub(crate) fn take_args(&mut self) -> serde_json::Value {
+        self.args.take()
+    }
+
+    pub fn complete(self, result: Observation) -> Completion {
+        Completion {
+            info: self.info,
+            slot: self.slot,
+            result,
+        }
+    }
+}
+
+pub struct Completion {
+    info: CallInfo,
+    slot: Arc<Room>,
+    result: Observation,
+}
+
+impl Completion {
+    pub(super) fn accept(
+        self,
+        slot: &Arc<Room>,
+    ) -> Result<(CallInfo, Observation), ion_session::JournalError> {
+        // A fresh reservation per group distinguishes even identical replayed intents.
+        if !Arc::ptr_eq(slot, &self.slot) {
+            return Err(ion_session::JournalError::InvalidTransition(
+                "tool completion belongs to another group".into(),
+            ));
+        }
+        Ok((self.info, self.result))
+    }
+}
+
+pub struct CallInfo {
     pub generation: u64,
     pub occ: ion_session::OccurrenceId,
     pub call_id: String,
@@ -131,7 +182,7 @@ pub enum Admission {
     Retry,
 }
 
-impl Call {
+impl CallInfo {
     /// None means cancelled before execution. A refusal or cancellation of
     /// a retry tells us nothing about the effect of the original invocation.
     pub fn not_started(&self, failure: Option<(ToolStatus, String)>) -> Observation {
@@ -157,13 +208,13 @@ impl Call {
 }
 
 pub struct Group {
-    pub calls: Vec<(Call, serde_json::Value)>,
+    pub calls: Vec<Call>,
     pub budget: usize,
 }
 
 pub(super) enum Dispatch {
-    Skip(Call),
-    Run(Group, Room),
+    Skip(CallInfo),
+    Run(Group, Arc<Room>),
 }
 
 impl Batch {
@@ -200,7 +251,7 @@ impl Batch {
         let slots = self.calls.len();
         let (first, key) = self.calls.pop_front()?;
         if stopping {
-            return Some(Dispatch::Skip(describe(first, self.admission).0));
+            return Some(Dispatch::Skip(CallInfo::new(first, self.admission)));
         }
         let n = key.map_or(0, |key| {
             self.calls
@@ -209,22 +260,26 @@ impl Batch {
                 .take_while(|(_, other)| *other == Some(key))
                 .count()
         });
-        let calls = std::iter::once(first)
-            .chain(self.calls.drain(..n).map(|(call, _)| call))
-            .map(|call| describe(call, self.admission))
-            .collect();
-        let slot = Room {
+        let slot = Arc::new(Room {
             bytes: self.room.bytes / slots,
             images: self.room.images / slots,
-        };
+        });
+        let calls = std::iter::once(first)
+            .chain(self.calls.drain(..n).map(|(call, _)| call))
+            .map(|mut call| Call {
+                args: call.args.take(),
+                info: CallInfo::new(call, self.admission),
+                slot: slot.clone(),
+            })
+            .collect();
         let budget = batch_allowance(self.room.bytes, slots, super::VIEW_LIMIT);
         Some(Dispatch::Run(Group { calls, budget }, slot))
     }
 }
 
-fn describe(call: DispatchedCall, admission: Admission) -> (Call, serde_json::Value) {
-    (
-        Call {
+impl CallInfo {
+    fn new(call: DispatchedCall, admission: Admission) -> Self {
+        Self {
             generation: call.generation,
             occ: call.occ,
             call_id: call.call_id,
@@ -234,7 +289,6 @@ fn describe(call: DispatchedCall, admission: Admission) -> (Call, serde_json::Va
             } else {
                 admission
             },
-        },
-        call.args,
-    )
+        }
+    }
 }

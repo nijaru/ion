@@ -273,7 +273,7 @@ impl Scope {
             .catalog
             .scoped(self.profile.tools.clone(), self.tracker.clone());
         ctx.scope = Some(self.clone());
-        let call = execution::Call {
+        let call = execution::CallInfo {
             generation,
             occ,
             call_id,

@@ -125,7 +125,8 @@ struct Activation<'a> {
     foreign: Option<Model>,
     owner: owner::Owner,
     cleanup_failed: bool,
-    completed: Vec<(Call, Observation)>,
+    completed: Vec<Completion>,
+    foreign_completion: Option<Completion>,
     cut: Option<Cut>,
     stop: Rc<Cell<bool>>,
     stopping: bool,
@@ -139,6 +140,7 @@ impl Local {
             owner: Default::default(),
             cleanup_failed: false,
             completed: vec![],
+            foreign_completion: None,
             cut: None,
             stop: Rc::default(),
             stopping: false,
@@ -762,31 +764,30 @@ impl Host for Activation<'_> {
         assert!(!self.cancelled());
         if group.calls.len() > 1 {
             assert_eq!(group.budget, VIEW_LIMIT / 2);
-            for (call, _) in group.calls {
+            for call in group.calls {
                 // LIFO completion: the oversized image leaves most of its
                 // share unused, but the first call must not borrow that space.
-                let size = if call.call_id == "second" {
+                let size = if call.info().call_id == "second" {
                     group.budget
                 } else {
                     4
                 };
-                self.completed.push((
-                    call,
-                    Observation {
-                        status: ToolStatus::Ok,
-                        model_view: "é".repeat(VIEW_LIMIT),
-                        images: vec![ion_ai::ImageData {
-                            media_type: "image/png".into(),
-                            data_b64: "A".repeat(size),
-                        }],
-                        compact: None,
-                        artifact: None,
-                    },
-                ));
+                self.completed.push(call.complete(Observation {
+                    status: ToolStatus::Ok,
+                    model_view: "é".repeat(VIEW_LIMIT),
+                    images: vec![ion_ai::ImageData {
+                        media_type: "image/png".into(),
+                        data_b64: "A".repeat(size),
+                    }],
+                    compact: None,
+                    artifact: None,
+                }));
             }
             return Ok(());
         }
-        let [(call, args)] = <[_; 1]>::try_from(group.calls).ok().unwrap();
+        let [job] = <[_; 1]>::try_from(group.calls).ok().unwrap();
+        let call = job.info();
+        let args = job.args();
         let compact = if call.tool == "compact" {
             Some(serde_json::from_value(args.clone()).unwrap())
         } else {
@@ -810,20 +811,21 @@ impl Host for Activation<'_> {
             }
             _ => panic!(),
         };
-        self.completed.push((
-            call,
-            Observation {
-                status: ToolStatus::Ok,
-                model_view,
-                images: vec![],
-                compact,
-                artifact: None,
-            },
-        ));
+        self.completed.push(job.complete(Observation {
+            status: ToolStatus::Ok,
+            model_view,
+            images: vec![],
+            compact,
+            artifact: None,
+        }));
         Ok(())
     }
-    async fn complete(&mut self) -> Result<(Call, Observation), JournalError> {
-        Ok(self.completed.pop().unwrap())
+    async fn complete(&mut self) -> Result<Completion, JournalError> {
+        Ok(self
+            .foreign_completion
+            .take()
+            .or_else(|| self.completed.pop())
+            .unwrap())
     }
 }
 
@@ -854,7 +856,7 @@ fn record_pair(activation: &mut Activation<'_>, tool: &str) {
 #[test]
 fn rejected_attachments_cannot_schedule_a_continuation() {
     let mut room = Room::new(8);
-    let call = Call {
+    let call = CallInfo {
         generation: 1,
         occ: ion_session::OccurrenceId {
             seq: Seq(2),
@@ -885,6 +887,37 @@ fn rejected_attachments_cannot_schedule_a_continuation() {
             ..
         }
     ));
+}
+
+#[test]
+fn identical_intent_from_another_activation_cannot_complete_this_group() {
+    let mut other = local_with_tools(["preview"]);
+    let mut source = other.start();
+    record_pair(&mut source, "preview");
+    let Some(owner::Pending::Recorded(calls)) = source.owner.take() else {
+        panic!()
+    };
+    let mut batch = Batch::recorded(calls, Room::new(VIEW_LIMIT));
+    batch.group_by(|tool| source.parallel_group(tool));
+    let Some(batch::Dispatch::Run(group, _)) = batch.next_group(false) else {
+        panic!()
+    };
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(matches!(
+        pin!(source.launch(group)).poll(&mut cx),
+        Poll::Ready(Ok(()))
+    ));
+
+    let mut local = local_with_tools(["preview"]);
+    let mut host = local.start();
+    record_pair(&mut host, "preview");
+    let rev = host.local.journal.head().unwrap().rev;
+    host.foreign_completion = Some(source.completed.pop().unwrap());
+    assert!(matches!(
+        pin!(driver::run(host)).poll(&mut cx),
+        Poll::Ready(Err(JournalError::InvalidTransition(reason))) if reason.contains("another group")
+    ));
+    assert_eq!(local.journal.reopen().head().unwrap().rev, rev);
 }
 
 #[test]
