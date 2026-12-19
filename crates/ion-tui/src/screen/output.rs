@@ -535,7 +535,8 @@ impl<W: Write> ShadowDiff<W> {
         }
         let old = self.shadow.as_ref().filter(|_| !resized);
         buf.extend_from_slice(b"\x1b[?25l\x1b[?7l");
-        let mut style = Style::default();
+        let reset = self.reset_style();
+        let mut style = reset;
         for y in top..h {
             let row = usize::from(y) * usize::from(w);
             let mut painted = 0;
@@ -568,9 +569,9 @@ impl<W: Write> ShadowDiff<W> {
                             entered = buf.len();
                         }
                     }
-                    if style != cell.style {
-                        style = cell.style;
-                        attributes(&mut buf, style, self.palette.as_ref())?;
+                    if style != Some(cell.style) {
+                        style = Some(cell.style);
+                        attributes(&mut buf, cell.style, self.palette.as_ref())?;
                     }
                     if let Some(s) = frame.extra.get(&i) {
                         buf.extend_from_slice(s.as_bytes());
@@ -589,7 +590,7 @@ impl<W: Write> ShadowDiff<W> {
                 });
             }
         }
-        if style != Style::default() {
+        if style != reset {
             buf.extend_from_slice(b"\x1b[0m");
         }
         if let Some((x, y)) = frame.cursor() {
@@ -632,6 +633,17 @@ impl<W: Write> ShadowDiff<W> {
             Vec::new(),
             None,
         )
+    }
+
+    // SGR reset is not the application's plain style when the terminal
+    // foreground needs correction. Emit it even for a leading plain run,
+    // and restore terminal defaults after the last run.
+    fn reset_style(&self) -> Option<Style> {
+        let plain = Style::default();
+        self.palette
+            .as_ref()
+            .is_none_or(|p| p.resolve(plain) == plain)
+            .then_some(plain)
     }
 
     fn update(&mut self) -> Vec<u8> {

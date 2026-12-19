@@ -1,7 +1,10 @@
 use std::io::{self, Write};
 
+#[cfg(test)]
+use crate::Style;
+
 use super::{
-    super::{Span, Style, geometry, glyphs},
+    super::{Span, geometry, glyphs},
     Dock, END, ROW_BYTES, RowWrite, ShadowDiff, Surface, WriteStatus, attributes, position,
 };
 
@@ -269,7 +272,8 @@ impl<W: Write> ShadowDiff<W> {
             buf.extend_from_slice(b"\x1b[J");
         }
         let mut at = Some(pad);
-        let mut style = Style::default();
+        let reset = self.reset_style();
+        let mut style = reset;
         position(&mut buf, pad, top)?;
         let anchor = anchor.unwrap_or(buf.len());
         glyphs(line, w.saturating_sub(2 * pad), |x, g, n, next| {
@@ -277,15 +281,15 @@ impl<W: Write> ShadowDiff<W> {
             if at != Some(x) {
                 position(&mut buf, x, top)?;
             }
-            if style != next {
-                style = next;
-                attributes(&mut buf, style, self.palette.as_ref())?;
+            if style != Some(next) {
+                style = Some(next);
+                attributes(&mut buf, next, self.palette.as_ref())?;
             }
             buf.extend_from_slice(g.as_bytes());
             at = g.is_ascii().then_some(x + n as u16);
             Ok::<_, io::Error>(())
         })?;
-        if style != Style::default() {
+        if style != reset {
             buf.extend_from_slice(b"\x1b[0m");
         }
         dock.lines.clear();
@@ -357,6 +361,34 @@ mod tests {
         assert!(body.contains("\x1b[3;1Hnew popup"));
         assert!(body.ends_with("\x1b[4;3H\x1b[?25h\x1b[?7h"));
         assert!(!body.contains("\x1b[?2026"));
+    }
+
+    #[test]
+    fn leading_plain_text_gets_contrast_and_resets_on_both_surfaces() {
+        if crossterm::style::Colored::ansi_color_disabled_memoized()
+            || std::env::var_os("CLICOLOR").is_some_and(|v| v == "0")
+        {
+            return;
+        }
+        let mut decoder = crate::Decoder::default();
+        decoder.expect_colors();
+        decoder.feed(b"\x1b]10;rgb:68/68/68\x07\x1b]11;rgb:60/60/60\x07");
+        for inline in [false, true] {
+            let mut out = ShadowDiff::new(Vec::new()).with_palette(decoder.palette());
+            if inline {
+                out.set_geometry((48, 17));
+                out.enter_inline(2).unwrap();
+                out.commit_row(&[Span::new("plain", Style::default())], 0)
+                    .unwrap();
+            } else {
+                let mut frame = Frame::new(48, 17);
+                frame.put_str(0, 0, "plain", Style::default());
+                out.paint(frame).unwrap();
+            }
+            let ansi = String::from_utf8(out.into_inner()).unwrap();
+            let (_, rest) = ansi.split_once("\x1b[38;2;255;255;255mplain").unwrap();
+            assert!(rest.contains("\x1b[0m"), "{ansi:?}");
+        }
     }
 
     #[test]

@@ -74,6 +74,9 @@ impl Reports {
             let end = if ratio(fg, bg) >= target { fg } else { ink(bg) };
             readable(bg, end, bg, target)
         };
+        // Keep a readable terminal foreground verbatim. If it disappears
+        // into the background, restore some headroom over quiet metadata.
+        let body = (ratio(fg, bg) < 4.5).then(|| contrast_color(fg, bg, 7.0));
         let quiet = muted(4.5);
         let border = muted(2.0);
         let slots = self
@@ -86,6 +89,7 @@ impl Reports {
             })
         });
         Some(Palette {
+            body,
             quiet,
             border,
             slots,
@@ -96,6 +100,7 @@ impl Reports {
 
 /// Resolved once per terminal, not per glyph or cached transcript row.
 pub struct Palette {
+    body: Option<Color>,
     quiet: Color,
     border: Color,
     slots: [Option<Color>; 6],
@@ -104,7 +109,8 @@ pub struct Palette {
 
 impl Palette {
     pub(crate) fn resolve(&self, mut style: Style) -> Style {
-        if style.bg.is_some() || style.reverse {
+        // Reverse video swaps the resolved pair, preserving its contrast.
+        if style.bg.is_some() {
             return style;
         }
         if let Surface::Removal | Surface::Addition = style.surface
@@ -123,6 +129,7 @@ impl Palette {
                     self.quiet
                 })
             }
+            None => self.body,
             Some(Color::DarkRed) => self.slots[0],
             Some(Color::DarkGreen) => self.slots[1],
             Some(Color::DarkYellow) => self.slots[2],
@@ -193,7 +200,7 @@ mod tests {
             Color::Rgb { r, g, b } => [r, g, b],
             _ => panic!("expected truecolor"),
         };
-        for (bg, fg) in [(255, 24), (16, 230), (119, 120), (0, 0)] {
+        for (bg, fg) in [(255, 24), (16, 230), (119, 120), (96, 104), (0, 0)] {
             let base = [bg; 3];
             let p = Reports {
                 background: Some(base),
@@ -210,21 +217,51 @@ mod tests {
             .palette()
             .unwrap();
             for style in [
-                ACCENT, LINK, CODE, PROMPT, ERR, OK, WARN, SELECT, DIM, THINK, ADD, REMOVE, BORDER,
+                Style::default(),
+                BOLD,
+                ACCENT,
+                LINK,
+                CODE,
+                PROMPT,
+                ERR,
+                OK,
+                WARN,
+                SELECT,
+                DIM,
+                THINK,
+                ADD,
+                REMOVE,
+                BORDER,
             ] {
                 let resolved = p.resolve(style);
                 let surface = resolved.bg.map(rgb).unwrap_or(base);
+                let text = resolved.fg.map(rgb).unwrap_or([fg; 3]);
                 assert_eq!(resolved.bg.is_some(), matches!(style, ADD | REMOVE));
                 assert!(!resolved.dim);
-                assert!(
-                    ratio(rgb(resolved.fg.unwrap()), surface)
-                        >= if style == BORDER { 2.0 } else { 4.5 }
+                assert!(ratio(text, surface) >= if style == BORDER { 2.0 } else { 4.5 });
+                // A selection must invert the same readable pair, even on a tinted diff.
+                assert_eq!(
+                    p.resolve(Style {
+                        reverse: true,
+                        ..style
+                    }),
+                    Style {
+                        reverse: true,
+                        ..resolved
+                    }
                 );
             }
             let prompt = p.resolve(PROMPT);
             assert!(!prompt.bold);
             assert_eq!(prompt.bg, None);
-            assert_eq!(p.resolve(Style::default()), Style::default());
+            if ratio([fg; 3], base) >= 4.5 {
+                assert_eq!(p.resolve(Style::default()), Style::default());
+                assert_eq!(p.resolve(BOLD), BOLD);
+            } else {
+                let body = rgb(p.resolve(Style::default()).fg.unwrap());
+                assert!(ratio(body, base) >= ratio(ink(base), base).min(7.0));
+                assert!(ratio(body, base) > ratio(rgb(p.quiet), base));
+            }
         }
     }
 
