@@ -446,6 +446,17 @@ async fn settled(history: &ion_session::SqliteHistory) {
     .unwrap();
 }
 
+fn assert_read_only_tools(req: &Value) {
+    let mut names = req["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["function"]["name"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    names.sort_unstable();
+    assert_eq!(names, ["find", "grep", "ls", "read"]);
+}
+
 fn model_row(frame: &str, name: &str, provider: &str) -> bool {
     frame.lines().any(|line| {
         let mut words = line.split_whitespace();

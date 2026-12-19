@@ -222,10 +222,7 @@ async fn providers_add_a_route_then_switch_without_changing_the_draft_or_default
                 .count(),
             1
         );
-        assert!(req["tools"].as_array().unwrap().iter().all(|t| !matches!(
-            t["function"]["name"].as_str(),
-            Some("bash" | "edit" | "write")
-        )));
+        assert_read_only_tools(&req);
         super::sessions::say(&mut conn, reply).await;
         tty.until_idle(reply).await;
         tty.send("/quit\r").await;

@@ -37,11 +37,7 @@ async fn reload_does_not_widen_saved_access_and_overrides_are_temporary() {
     tty.until_visible("Execution: Read only").await;
     tty.send("\x1b[27ucheck access\r").await;
     let (mut conn, req) = request(&sock).await;
-    let tools = req["tools"].as_array().unwrap();
-    assert!(tools.iter().all(|t| !matches!(
-        t["function"]["name"].as_str(),
-        Some("bash" | "edit" | "write")
-    )));
+    assert_read_only_tools(&req);
     say(&mut conn, "checked").await;
     tty.until_idle("checked").await;
     tty.send("/quit\r").await;
