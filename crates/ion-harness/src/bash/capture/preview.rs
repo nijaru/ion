@@ -249,11 +249,7 @@ impl Preview {
                 }
                 // Promoted diagnostics need not form a contiguous line range.
                 if diagnostics.is_empty() {
-                    let limit = if cap == crate::CAP {
-                        "50.0KB".to_owned()
-                    } else {
-                        format!("{cap} byte")
-                    };
+                    let limit = format!("{cap} byte");
                     let range = format!("[Showing lines {0}-{0}", self.total);
                     let tail = format!("[Showing tail of line {}", self.total);
                     let bytes = format!(" of {} ({limit} limit). {location}", self.total);

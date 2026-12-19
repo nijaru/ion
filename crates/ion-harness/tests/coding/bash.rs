@@ -378,7 +378,7 @@ async fn bash_spills_full_output_on_line_or_byte_truncation() {
         ),
         (
             "awk 'BEGIN { for (i=1;i<=200;i++) for (j=0;j<100;j++) printf \"🦀\"; print \"\" }'; printf 'tail\n'",
-            "[Showing lines 2-2 of 2 (50.0KB limit).",
+            "[Showing lines 2-2 of 2 (16384 byte limit).",
             "tail\n",
         ),
     ] {
@@ -395,6 +395,36 @@ async fn bash_spills_full_output_on_line_or_byte_truncation() {
         assert!(view.len() <= 50 * 1024 && view.lines().count() <= 2001);
         assert!(!view.contains('\u{fffd}'));
         assert!(raw.len() > view.len() || raw.lines().count() > view.lines().count());
+    }
+}
+
+#[tokio::test]
+async fn successful_checks_only_shrink_when_the_full_output_already_spills() {
+    let dir = tempdir().unwrap();
+    for count in [700, 9000] {
+        let line = "allocation: checked all service levels";
+        let command =
+            format!("awk 'BEGIN {{ for(i=0;i<{count};i++) print \"{line}\"; print \"PASS\" }}'");
+        let out = BashTool::default()
+            .execute(json!({"command":command}), ctx(dir.path(), 50 * 1024))
+            .await
+            .unwrap();
+        let full = format!("{}PASS\n", format!("{line}\n").repeat(count));
+        if count == 700 {
+            assert_eq!(out.model_view, full);
+            assert!(!out.truncated);
+        } else {
+            assert!(out.truncated && out.model_view.ends_with("PASS\n"));
+            let path = spill(&out.model_view).unwrap();
+            let raw = std::fs::read_to_string(path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            assert_eq!(raw, full);
+            assert!(
+                out.model_view.len() <= 16 * 1024,
+                "{}",
+                out.model_view.len()
+            );
+        }
     }
 }
 

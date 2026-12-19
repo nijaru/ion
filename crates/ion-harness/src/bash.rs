@@ -65,7 +65,7 @@ impl Tool for BashTool {
     fn spec(&self) -> ToolSpec {
         spec(
             "bash",
-            "Run command to completion, or set yield_ms (0–60000) to return a session command_id if still running. To wait, send only {\"command_id\":\"<id>\"} (default 1000ms). Add yield_ms:0 to poll, stdin to send input (include newline; empty closes input), or stop:true to request cancellation. Omit command and timeout_secs on all follow-ups. Running/Stopping are not exit verdicts. Collect the final result. At most eight outstanding; session close stops them.",
+            "Run a command. Nonzero exit status is reported as failure. Run checks directly; appending echo $? masks failure. Set yield_ms (0–60000) to get a command_id if still running. Wait with {\"command_id\":\"<id>\"} (default 1000ms); add yield_ms:0 to poll, stdin for input (include newline; empty closes), or stop:true to request cancellation. Omit command and timeout_secs on follow-ups. Collect the final result; Running/Stopping are not verdicts. Up to eight outstanding; session close stops them.",
             json!({
                 "command": {"type": ["string","null"]},
                 "command_id": {"type": ["string","null"]},
