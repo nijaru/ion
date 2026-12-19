@@ -162,7 +162,10 @@ pub async fn run_terminal_with_host(
         next.set_mode(app.mode);
         next.header_lead_blank = app.header_consumed && app.next_item > 0;
         next.apply_ui_prefs(app.ui_prefs());
+        // The terminal may have resized while this draft was parked.
+        app.composer.set_wrap_width(next.composer.wrap_width());
         next.composer = std::mem::take(&mut app.composer);
+        next.drafts = std::mem::take(&mut app.drafts);
         next.status = app.status.take();
         app = next;
     }

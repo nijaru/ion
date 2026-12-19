@@ -1,4 +1,8 @@
-use std::{collections::VecDeque, io::Write, time::Instant};
+use std::{
+    collections::{HashMap, VecDeque},
+    io::Write,
+    time::Instant,
+};
 
 use ion_agent::{Notice, RuntimeError};
 use ion_ai::Effort;
@@ -130,6 +134,7 @@ struct Cursor {
 pub struct TuiApp {
     transcript: Transcript,
     composer: Composer,
+    drafts: HashMap<(ion_session::SessionId, std::path::PathBuf), Composer>,
     recall: Option<recall::Store>,
     draft_window: crate::list::Window,
     viewport: Viewport,
@@ -208,6 +213,7 @@ impl TuiApp {
         let mut app = Self {
             transcript: Transcript::new(),
             composer: Composer::default(),
+            drafts: HashMap::new(),
             recall: None,
             draft_window: crate::list::Window::default(),
             viewport: Viewport::default(),

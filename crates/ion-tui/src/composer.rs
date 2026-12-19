@@ -100,6 +100,11 @@ impl Composer {
         &self.text
     }
 
+    /// Even an empty editor can have a parked draft or an undoable deletion.
+    pub fn has_draft(&self) -> bool {
+        !self.text.is_empty() || self.browsing.is_some() || !self.undo.is_empty()
+    }
+
     pub fn caret(&self) -> usize {
         self.caret
     }

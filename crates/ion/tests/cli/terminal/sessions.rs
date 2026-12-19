@@ -797,41 +797,65 @@ async fn unavailable_paused_route_reopens_passively_and_recovers_after_login() {
 
 #[tokio::test]
 async fn new_moves_queued_follow_ups_into_the_draft_without_sending() {
-    let Some(sock) = listen().await else { return };
-    let cli = Cli::new();
-    save(&cli, vec![route("first", sock.local_addr().unwrap())]);
-    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--read-only"]));
-    tty.ready().await;
-    tty.send("keep running\r").await;
-    let (mut conn, _) = request(&sock).await;
-    for i in 0..3 {
-        tty.send(&format!("first-{i}\x1b[13;3usecond-{i}\x1b[13;3u/new\r"))
-            .await;
-        tty.until_visible("Moved 2 queued prompts to draft").await;
-        let frame = tty.parser.screen().contents();
-        assert!(frame.contains(&format!("first-{i}")), "{frame}");
-        assert!(frame.contains(&format!("second-{i}")), "{frame}");
+    for saved in [false, true] {
+        let Some(sock) = listen().await else { return };
+        let cli = Cli::new();
+        let home = save(&cli, vec![route("first", sock.local_addr().unwrap())]);
+        let mut cmd = cli.cmd(["--read-only"]);
+        if !saved {
+            cmd.arg("--no-session");
+        }
+        let mut tty = Pty::open(&mut cmd);
+        tty.ready().await;
+        tty.send("keep running\r").await;
+        let (mut conn, _) = request(&sock).await;
+        for i in 0..3 {
+            tty.send(&format!("first-{i}\x1b[13;3usecond-{i}\x1b[13;3u/new\r"))
+                .await;
+            tty.until_visible("Moved 2 queued prompts to draft").await;
+            let frame = tty.parser.screen().contents();
+            assert!(frame.contains(&format!("first-{i}")), "{frame}");
+            assert!(frame.contains(&format!("second-{i}")), "{frame}");
 
-        tty.send(" edited\r").await;
-        let req;
-        (conn, req) = request(&sock).await;
-        let prompts: Vec<_> = req["messages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|m| m["role"] == "user")
-            .map(|m| m["content"].as_str().unwrap())
-            .collect();
-        assert_eq!(prompts, [format!("first-{i}\n\nsecond-{i} edited")]);
+            tty.send(" edited\r").await;
+            let req;
+            (conn, req) = request(&sock).await;
+            let prompts: Vec<_> = req["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|m| m["role"] == "user")
+                .map(|m| m["content"].as_str().unwrap())
+                .collect();
+            assert_eq!(prompts, [format!("first-{i}\n\nsecond-{i} edited")]);
+        }
+        say(&mut conn, "switch complete").await;
+        tty.until_visible("switch complete").await;
+        tty.send("/quit\r").await;
+        tty.done().await;
+        assert_eq!(
+            sock.into_std().unwrap().accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        if saved {
+            let mut inputs: Vec<_> = fs::read_dir(home.sessions())
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path.extension().is_some_and(|ext| ext == "db"))
+                .map(|path| journal_inputs(&path))
+                .collect();
+            inputs.sort();
+            assert_eq!(
+                inputs,
+                [
+                    ["first-0\n\nsecond-0 edited"],
+                    ["first-1\n\nsecond-1 edited"],
+                    ["first-2\n\nsecond-2 edited"],
+                    ["keep running"],
+                ]
+            );
+        }
     }
-    say(&mut conn, "switch complete").await;
-    tty.until_visible("switch complete").await;
-    tty.send("/quit\r").await;
-    tty.done().await;
-    assert_eq!(
-        sock.into_std().unwrap().accept().unwrap_err().kind(),
-        io::ErrorKind::WouldBlock
-    );
 }
 
 #[tokio::test]
@@ -1181,18 +1205,155 @@ async fn fork_checks_the_prefix_workspace_before_publication() {
     assert!(SqliteHistory::open(src).unwrap().rev().unwrap().0 > 0);
 }
 
+fn conversation(req: &Value) -> Vec<(&str, &str)> {
+    req["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] != "system")
+        .map(|m| (m["role"].as_str().unwrap(), m["content"].as_str().unwrap()))
+        .collect()
+}
+
+async fn recall_command(tty: &mut Pty, command: &str) {
+    tty.send(&format!("\x12{command}")).await;
+    tty.until_frame("command in history", |s| {
+        s.contains("Prompt history (1/1)") && s.contains(&format!("› {command}"))
+    })
+    .await;
+    tty.send("\r").await;
+    tty.until_frame("recalled command", |s| {
+        s.contains(command) && !s.contains("Enter recall")
+    })
+    .await;
+    tty.send("\r").await;
+}
+
+async fn select_session(tty: &mut Pty, name: &str) {
+    tty.until_visible("Sessions · folder (1/").await;
+    tty.send(name).await;
+    tty.until_visible("Sessions · folder (1/1)").await;
+    tty.send("\r").await;
+}
+
+fn journal_inputs(path: &Path) -> Vec<String> {
+    SqliteHistory::open(path)
+        .unwrap()
+        .page(ion_session::Seq(0), 64)
+        .unwrap()
+        .into_iter()
+        .filter_map(|r| match r.entry {
+            ion_session::Entry::TurnStarted { input, .. } => {
+                let [ContentPart::Text(text)] = input.parts.as_slice() else {
+                    panic!("unexpected input: {input:?}")
+                };
+                Some(text.to_string())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn resume_keeps_unsent_input_with_its_journal() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("test", sock.local_addr().unwrap())]);
+    let dir = home.sessions();
+    fs::create_dir_all(&dir).unwrap();
+    let a = seeded(
+        cli.path(),
+        &dir,
+        "alpha",
+        "alpha question",
+        "alpha reply",
+        SystemClock::default(),
+    )
+    .await;
+    let b = dir.join("beta.db");
+    fs::copy(&a, &b).unwrap();
+    seeded(
+        cli.path(),
+        &dir,
+        "beta",
+        "beta question",
+        "beta reply",
+        SystemClock::default(),
+    )
+    .await;
+    let mut tty = Pty::open(&mut cli.cmd(["--session", a.to_str().unwrap()]));
+    tty.ready().await;
+    tty.until_visible("alpha reply").await;
+    tty.send("/resume\r").await;
+    select_session(&mut tty, "alpha.db").await;
+    tty.until_frame("back to alpha", |s| !s.contains("Sessions · folder"))
+        .await;
+
+    let log = "private log 界\n".repeat(24);
+    tty.send(&format!("inspect \x1b[200~{log}\x1b[201~end\x1b[D!"))
+        .await;
+    tty.until_visible("inspect [Paste · 24 lines]en!d").await;
+    let writer = SqliteJournal::open_existing(&b).unwrap();
+    recall_command(&mut tty, "/resume").await;
+    select_session(&mut tty, "beta.db").await;
+    tty.until_visible("Session already open").await;
+    assert!(
+        tty.parser
+            .screen()
+            .contents()
+            .contains("inspect [Paste · 24 lines]en!d")
+    );
+    drop(writer);
+
+    recall_command(&mut tty, "/resume").await;
+    select_session(&mut tty, "beta.db").await;
+    tty.until_visible("beta reply").await;
+    tty.send("beta work\r").await;
+    let (_running, req) = request(&sock).await;
+    assert_eq!(conversation(&req).last(), Some(&("user", "beta work")));
+    tty.send("beta correction\x1b[13;3u/resume\r").await;
+    select_session(&mut tty, "alpha.db").await;
+    tty.until_visible("inspect [Paste · 24 lines]en!d").await;
+    tty.send("\x1b[45;5uX\r").await;
+    let (mut conn, req) = request(&sock).await;
+    let draft = format!("inspect {log}enXd");
+    assert_eq!(
+        conversation(&req),
+        [
+            ("user", "alpha question"),
+            ("assistant", "alpha reply"),
+            ("user", draft.as_str())
+        ]
+    );
+    say(&mut conn, "alpha done").await;
+    tty.until_idle("alpha done").await;
+    tty.send("/resume\r").await;
+    select_session(&mut tty, "beta.db").await;
+    tty.until_visible("beta correction").await;
+    tty.send(" edited\r").await;
+    let (mut conn, req) = request(&sock).await;
+    assert_eq!(
+        conversation(&req).last(),
+        Some(&("user", "beta correction edited"))
+    );
+    say(&mut conn, "beta done").await;
+    tty.until_idle("beta done").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+    assert_eq!(journal_inputs(&a), ["alpha question", draft.as_str()]);
+    assert_eq!(
+        journal_inputs(&b),
+        [
+            "alpha question",
+            "beta question",
+            "beta work",
+            "beta correction edited"
+        ]
+    );
+}
+
 #[tokio::test]
 async fn fork_clone_and_tree_switch_branches() {
-    fn conversation(req: &Value) -> Vec<(&str, &str)> {
-        req["messages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|m| m["role"] != "system")
-            .map(|m| (m["role"].as_str().unwrap(), m["content"].as_str().unwrap()))
-            .collect()
-    }
-
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();
     let home = save(&cli, vec![route("fork", sock.local_addr().unwrap())]);
@@ -1206,6 +1367,10 @@ async fn fork_clone_and_tree_switch_branches() {
         tty.until_idle(answer).await;
     }
     tty.send("/fork\r").await;
+    tty.until_visible("Fork session (1/2)").await;
+    tty.send("\x1b[27usource only").await;
+    tty.until_visible("source only").await;
+    recall_command(&mut tty, "/fork").await;
     tty.until_visible("Fork session (1/2)").await;
     let db_count = |dir: &std::path::Path| {
         fs::read_dir(dir)
@@ -1298,9 +1463,13 @@ async fn fork_clone_and_tree_switch_branches() {
     say(&mut conn, "tip-answer").await;
     tty.until_idle("tip-answer").await;
 
-    tty.send("/quit\r").await;
+    tty.send("/resume\r").await;
+    select_session(&mut tty, "fork-src.db").await;
+    tty.until_visible("source only").await;
+    tty.send("\x15/quit\r").await;
     tty.done().await;
 
+    assert_eq!(journal_inputs(&db), ["one", "two"]);
     let forks: Vec<_> = fs::read_dir(home.sessions())
         .unwrap()
         .filter_map(|entry| {
