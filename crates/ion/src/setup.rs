@@ -203,15 +203,6 @@ impl Setup {
         open: Open,
         mcp: Option<&Arc<McpManager>>,
     ) -> Result<(Session, Vec<SkillCommand>)> {
-        self.open_with_retry(open, mcp, async || false).await
-    }
-
-    pub async fn open_with_retry(
-        &self,
-        open: Open,
-        mcp: Option<&Arc<McpManager>>,
-        retry: impl AsyncFnMut() -> bool,
-    ) -> Result<(Session, Vec<SkillCommand>)> {
         let setup = self.clone();
         let mcp = mcp.cloned();
         let ((rt, skills), target, worktree) = tokio::task::spawn_blocking(move || -> Result<_> {
@@ -252,7 +243,7 @@ impl Setup {
             Ok((rt, target, Some(path)))
         })
         .await??;
-        let session = self.open_target(rt, target, worktree, retry).await?;
+        let session = self.open_target(rt, target, worktree).await?;
         Ok((session, skills))
     }
 
@@ -261,7 +252,6 @@ impl Setup {
         rt: ion_agent::Runtime,
         target: Target,
         worktree: Option<PathBuf>,
-        mut retry: impl AsyncFnMut() -> bool,
     ) -> Result<Session> {
         let opened = |err: RuntimeError| -> Box<dyn std::error::Error + Send + Sync> {
             match &worktree {
@@ -291,18 +281,12 @@ impl Setup {
                 (path, saved)
             }
         };
-        // Retry only a refused lease, never setup, a fork or any session
-        // action. Recheck the exact selected revision after acquiring it.
-        let out = loop {
-            match rt.open_existing(&path).await {
-                Ok(session) => break Self::verify_saved(session, saved).await,
-                Err(RuntimeError::Journal(ion_session::JournalError::LeaseHeld)) => {
-                    if forking || !retry().await {
-                        break Err(crate::session_in_use());
-                    }
-                }
-                Err(err) => break Err(err.into()),
+        let out = match rt.open_existing(&path).await {
+            Ok(session) => Self::verify_saved(session, saved).await,
+            Err(RuntimeError::Journal(ion_session::JournalError::LeaseHeld)) => {
+                Err(crate::session_in_use())
             }
+            Err(err) => Err(err.into()),
         };
         if forking {
             out.map_err(|err| {

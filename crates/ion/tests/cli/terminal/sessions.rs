@@ -918,7 +918,7 @@ async fn seeded(
 }
 
 #[tokio::test]
-async fn continue_waits_for_a_closing_terminal_without_stealing_its_session() {
+async fn continue_refuses_a_busy_writer_until_explicit_relaunch() {
     let cli = Cli::new();
     let home = save(&cli, vec![route("test", "127.0.0.1:1")]);
     let dir = home.sessions();
@@ -937,31 +937,6 @@ async fn continue_waits_for_a_closing_terminal_without_stealing_its_session() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("Session already open"));
 
-    let mut cancelled = waiting_continue(&cli).await;
-    use nix::{
-        sys::signal::{Signal, kill},
-        unistd::Pid,
-    };
-    kill(
-        Pid::from_raw(cancelled.child.id().unwrap() as i32),
-        Signal::SIGINT,
-    )
-    .unwrap();
-    let status = timeout(WAIT, cancelled.child.wait())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(status.code(), Some(130));
-
-    let mut tty = waiting_continue(&cli).await;
-    drop(writer);
-    tty.ready().await;
-    tty.until_visible("original reply").await;
-    tty.send("/quit\r").await;
-    tty.done().await;
-}
-
-async fn waiting_continue(cli: &Cli) -> Pty {
     let mut cmd = cli.cmd(["--continue"]);
     cmd.stderr(Stdio::piped());
     let mut tty = Pty::open(&mut cmd);
@@ -974,12 +949,28 @@ async fn waiting_continue(cli: &Cli) -> Pty {
     .await
     .unwrap()
     .unwrap();
+    assert!(line.contains("Session already open"), "{line}");
     assert!(
-        line.contains("Waiting") && line.contains("Ctrl+C"),
-        "{line}"
+        !timeout(WAIT, tty.child.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success()
     );
-    assert!(tty.child.try_wait().unwrap().is_none());
-    tty
+    drop(tty);
+    let journals: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|ext| ext == "db"))
+        .collect();
+    assert_eq!(journals, [path]);
+
+    drop(writer);
+    let mut tty = Pty::open(&mut cli.cmd(["--continue"]));
+    tty.ready().await;
+    tty.until_visible("original reply").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
 }
 
 #[tokio::test]

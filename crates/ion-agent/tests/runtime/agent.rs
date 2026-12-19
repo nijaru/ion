@@ -540,6 +540,66 @@ async fn failed_work_withdraws_the_entire_dependent_queue_but_not_new_input() {
 }
 
 #[tokio::test]
+async fn competing_open_refuses_one_writer_and_shared_clients_survive_detach() {
+    use futures_util::stream;
+    let (entered, ready) = tokio::sync::oneshot::channel();
+    let (release, wait) = tokio::sync::oneshot::channel();
+    let first: EventStream = Box::pin(stream::once(async {
+        entered.send(()).unwrap();
+        wait.await.unwrap();
+        Ok(StreamEvent::Done(say("initial")))
+    }));
+    let next: EventStream = Box::pin(stream::iter([Ok(StreamEvent::Done(say("updated")))]));
+    let script = Arc::new(ScriptedProvider::from_streams([Ok(first), Ok(next)]));
+    let rt = Runtime::builder(script.clone(), model()).build().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shared.db");
+    rt.open_new(&path).await.unwrap().close().await.unwrap();
+    timeout(Duration::from_secs(5), async {
+        let session = match tokio::join!(rt.open_existing(&path), rt.open_existing(&path)) {
+            (Ok(s), Err(RuntimeError::Journal(JournalError::LeaseHeld)))
+            | (Err(RuntimeError::Journal(JournalError::LeaseHeld)), Ok(s)) => Arc::new(s),
+            _ => panic!("expected one writer and one lease refusal"),
+        };
+        let peer = session.clone();
+        let mut feed = session.follow(Seq(0));
+        let run = session.submit(input("original")).await.unwrap();
+        let turn = run.turn();
+        assert!(matches!(feed.next().await.unwrap(), Notice::Committed(_)));
+        let cursor = feed.revision();
+        ready.await.unwrap();
+        drop((feed, run, session));
+
+        assert_eq!(
+            peer.steer(turn, None, input("correction")).await.unwrap(),
+            Admission::Steered(turn)
+        );
+        release.send(()).unwrap();
+        let end = peer.wait_task(turn).await.unwrap();
+        assert_eq!(end.text, "initialupdated");
+        let requests = script.requests();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[1].messages.contains(&input("correction")));
+
+        let mut reconnect = peer.follow(cursor);
+        let mut replay = peer.replay(cursor).await.unwrap();
+        let mut corrections = 0;
+        while let Some(row) = replay.next().await.unwrap() {
+            corrections += usize::from(matches!(row.entry, Entry::SteerAdmitted { .. }));
+            assert_eq!(reconnect.next().await.unwrap(), Notice::Committed(row));
+        }
+        assert_eq!(corrections, 1);
+        Arc::into_inner(peer).unwrap().close().await.unwrap();
+        let reopened = rt.open_existing(&path).await.unwrap();
+        assert_eq!(reopened.revision().await.unwrap(), reconnect.revision());
+        assert_eq!(reopened.wait_task(turn).await.unwrap(), end);
+        reopened.close().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn run_stops_are_scoped_and_waits_do_not_own_execution() {
     let provider = ScriptedProvider::from_streams(
         (0..2).map(|_| Ok(Box::pin(futures_util::stream::pending()) as EventStream)),

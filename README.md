@@ -258,10 +258,9 @@ An explicit `/model provider/model` still selects a route outside the scope.
 suffix of at least eight characters. Use `id:ID` to force ID lookup or `./filename`
 to create a path that resembles an ID. Duplicate IDs require a journal path.
 
-Only one process can write a session. Interactive `ion -c` without a prompt
-waits up to 60 seconds for the current writer to close; it doesn't attach to
-the running agent. Press `Ctrl+C` to cancel. If the session changed while
-you waited, run `ion -c` again to review the latest state.
+A saved session has one writer. If another writer holds it, `ion -c` reports
+“Session already open” instead of waiting, attaching or branching. Retry after
+the writer closes. Use `ion inspect` for a read-only snapshot.
 
 The picker shows the 50 most recent sessions first. Choose **Load more sessions…** or search all sessions by name, first prompt preview, ID, or journal path.
 `Tab` switches between this folder and all folders. `Ctrl+N` filters to named sessions.
@@ -453,6 +452,25 @@ for err in report.cleanup_errors {
 }
 print_answer(result?)?;
 ```
+
+For multiple clients in one process, share one `Arc<Session>`. No service is
+required. A second `open_existing` competes for the writer lease. Dropping one
+client leaves the turn running while another owner remains. Dropping an
+`Observer`, a `Feed`, a `Run` receipt or a pending wait only detaches that
+reader or waiter. None keeps the writer alive.
+
+Reconnect with `session.follow(last_seq)` using the last committed sequence
+you processed. On attach or lag, the feed catches up in bounded pages and
+refreshes provisional output. For a fixed head, use `session.replay(last_seq)`.
+A raw observer can report lag. Don't advance the cursor for live text.
+
+`run.request_stop()` targets only that run. Await `run.wait()` for settlement,
+including continuations and cleanup. To shut down, reclaim the owned session
+and await `close()` to drain or `close_with(CloseMode::StopAndJoin)` to stop
+and join. Dropping the last owner instead signals shutdown without waiting:
+keep Tokio running while the actor stops work, joins cleanup and releases
+the writer. A transport that owns the session can explicitly stop it on
+disconnect; that's different from dropping an observer.
 
 For custom storage below the SDK, see the [adapter test](crates/ion-session/tests/sim/host.rs).
 `ion_session::journal::prepare_commit` validates batches and detects duplicate
