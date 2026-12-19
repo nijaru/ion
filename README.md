@@ -144,8 +144,10 @@ or with `bash` disabled. Ion shows the tail of the output while the command runs
 The model’s `bash` tool normally waits for exit. With `yield_ms`, it can return
 a command ID and the latest output while work continues. The model can use
 that ID across turns to poll, wait, write to stdin, close stdin or request a
-stop. A yielded result is not a successful exit. Interrupting a later wait
-leaves the command running. The original `timeout_secs` still applies.
+stop. `Yielded` and `StopRequested` describe what happened at the time of
+the call, not how the command exited. Collect the final result to see the
+exit status. Interrupting a launch stops and joins the command; interrupting
+a later wait leaves it running. The original `timeout_secs` still applies.
 
 Each open session holds up to eight such commands, including finished commands
 awaiting collection. They use pipes, not a terminal. Closing the session stops
