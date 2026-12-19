@@ -11,7 +11,10 @@ use crate::{
     },
 };
 
-use super::{FIND_KEY, TuiApp, direction};
+use super::{
+    TuiApp,
+    shortcuts::{self, Shortcut},
+};
 
 mod find;
 mod selection;
@@ -165,10 +168,10 @@ impl Log {
         Some(text)
     }
 
-    fn key(&mut self, key: Key, h: usize) {
+    fn key(&mut self, key: Key, action: Option<Shortcut>, h: usize) {
         self.feedback = None;
         if let Some(find) = &mut self.find {
-            if let Some(by) = direction(key) {
+            if let Some(by) = Shortcut::direction(key) {
                 if let Some(hit) = find.step(by) {
                     self.go_to(hit);
                 }
@@ -179,27 +182,22 @@ impl Log {
             }
         }
         let last = (self.req.artifact.bytes - 1) / PAGE * PAGE;
-        let start = match key {
-            Key::Left => self.req.start.saturating_sub(PAGE),
-            Key::Right => self.req.start.saturating_add(PAGE).min(last),
-            Key::CtrlHome => 0,
-            Key::CtrlEnd => last,
-            Key::Up | Key::Down | Key::PageUp | Key::PageDown => {
-                let by = match key {
-                    Key::Up => -1,
-                    Key::Down => 1,
-                    Key::PageUp => -(h as isize),
-                    _ => h as isize,
-                };
-                self.scroll(by, h);
-                return;
-            }
+        use Shortcut::*;
+        let start = match action {
+            Some(Left) => self.req.start.saturating_sub(PAGE),
+            Some(Right) => self.req.start.saturating_add(PAGE).min(last),
+            Some(Top) => 0,
+            Some(End) => last,
+            Some(Up) => return self.scroll(-1, h),
+            Some(Down) => return self.scroll(1, h),
+            Some(PageUp) => return self.scroll(-(h as isize), h),
+            Some(PageDown) => return self.scroll(h as isize, h),
             _ => return,
         };
         self.go_to_page(start);
-        self.jump = match key {
-            Key::CtrlHome => Some(0),
-            Key::CtrlEnd => Some(usize::MAX),
+        self.jump = match action {
+            Some(Top) => Some(0),
+            Some(End) => Some(usize::MAX),
             _ => None,
         };
         self.selection = None;
@@ -250,7 +248,7 @@ impl Log {
             } else if let Some(find) = &self.find {
                 find.footer(w)
             } else {
-                clip("Ctrl+Shift+F find · Drag to copy · Esc back", w)
+                shortcuts::footer(w)
             };
             frame.put_str(0, h - 1, &footer, DIM);
         }
@@ -356,7 +354,10 @@ impl TuiApp {
                 .find_map(|item| Log::from_item(item, &self.transcript));
         }
         if self.log.is_none() {
-            self.feedback("No captured output here · Esc then Alt+E for commands");
+            self.feedback(format!(
+                "No captured output here · {} then Alt+E for commands",
+                Shortcut::Back.primary()
+            ));
         }
     }
 
@@ -364,18 +365,19 @@ impl TuiApp {
         let Some(log) = &mut self.log else {
             return false;
         };
-        match key {
-            FIND_KEY if log.find.is_none() => {
+        let action = Shortcut::log(key);
+        match action {
+            Some(Shortcut::Find) if log.find.is_none() => {
                 log.find = Some(Find::default());
                 log.feedback = None;
             }
-            FIND_KEY | Key::Escape | Key::Ctrl('c') if log.find.is_some() => {
+            Some(Shortcut::Find | Shortcut::Back | Shortcut::Cancel) if log.find.is_some() => {
                 log.find = None;
                 log.jump = None;
                 log.feedback = None;
             }
-            Key::Escape | Key::Ctrl('c' | 'o') => self.log = None,
-            _ => log.key(key, usize::from(self.size.1.saturating_sub(2))),
+            Some(Shortcut::Back | Shortcut::Cancel | Shortcut::Close) => self.log = None,
+            _ => log.key(key, action, usize::from(self.size.1.saturating_sub(2))),
         }
         true
     }

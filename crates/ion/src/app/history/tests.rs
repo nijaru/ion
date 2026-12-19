@@ -617,11 +617,8 @@ fn stopping_a_stream_keeps_the_remaining_search_hit_in_view() {
     assert_eq!(app.search.as_ref().unwrap().len(), 1);
 }
 
-#[test]
-fn history_search_refreshes_when_an_artifact_arrives() {
+fn capture(app: &mut TuiApp, bytes: u64) -> ion_session::ArtifactId {
     use ion_session::{ArtifactId, ArtifactRef};
-
-    let mut app = TuiApp::new(80, 8);
     let id = ArtifactId("capture".into());
     app.notice(Notice::Committed(Record {
         seq: Seq(1),
@@ -637,7 +634,7 @@ fn history_search_refreshes_when_an_artifact_arrives() {
             model_view: "ordinary output".into(),
             artifact: Some(ArtifactRef {
                 id: id.clone(),
-                bytes: 16,
+                bytes,
                 sha256: [0; 32],
                 complete: true,
             }),
@@ -646,6 +643,107 @@ fn history_search_refreshes_when_an_artifact_arrives() {
         },
     }))
     .unwrap();
+    id
+}
+
+fn screen(app: &mut TuiApp) -> String {
+    let layout = app.dock_layout();
+    app.frame(&layout).cells().iter().map(|c| c.ch).collect()
+}
+
+#[test]
+fn history_and_output_keep_focus_over_a_busy_draft() {
+    let mut app = TuiApp::new(80, 8);
+    capture(&mut app, 2 * log::PAGE + 1);
+    keys(&mut app, b"parked");
+    app.activate(TurnId(2));
+    app.set_mode(Mode::Viewer);
+    let header = screen(&mut app);
+    assert!(
+        header.contains("History · Esc back · y copy · o output · r revise · Ctrl+Shift+F find")
+    );
+    keys(&mut app, b"r");
+    assert!(screen(&mut app).contains("Scroll to an edit or write"));
+    keys(&mut app, b"y");
+    assert_eq!(app.copy.take().as_deref(), Some("ordinary output"));
+    keys(&mut app, b"o");
+    let output = screen(&mut app);
+    assert!(output.contains("Output 1/3"));
+    assert!(output.contains("Esc back · Ctrl+Shift+F find · Drag to copy · Left/Right blocks"));
+    keys(&mut app, b"yor\x1b[C");
+    assert!(screen(&mut app).contains("Output 2/3"));
+    keys(&mut app, b"\x1b[1;5F");
+    assert!(screen(&mut app).contains("Output 3/3"));
+    keys(&mut app, b"\x1b[D");
+    assert!(screen(&mut app).contains("Output 2/3"));
+    keys(&mut app, b"\x1b[1;5H\x1b[102;6uyor");
+    assert!(screen(&mut app).contains("Search: yor_"));
+    keys(&mut app, b"\x03");
+    app.resize(24, 3);
+    let output = screen(&mut app);
+    assert!(output.contains("Output 1/3"));
+    assert!(output.ends_with("Esc back · Drag to copy "), "{output:?}");
+    keys(&mut app, b"\x1b");
+    assert!(screen(&mut app).starts_with("History · Esc back      "));
+    keys(&mut app, b"\x1b[102;6uyor");
+    assert!(screen(&mut app).contains("yor"));
+    keys(&mut app, b"\x1b");
+    assert_eq!(app.mode, Mode::Viewer);
+    keys(&mut app, b"\x0f");
+    assert_eq!(app.mode, Mode::Inline);
+    assert_eq!(app.composer.text(), "parked");
+    assert!(app.copy.is_none());
+    assert!(app.actions.is_empty());
+    assert!(app.busy());
+}
+
+#[test]
+fn output_and_history_return_one_view_at_a_time() {
+    for back in [b"\x03", b"\x0f"] {
+        let mut app = TuiApp::new(80, 8);
+        capture(&mut app, 16);
+        app.set_mode(Mode::Fullscreen);
+        keys(&mut app, b"draft");
+        app.set_mode(Mode::Viewer);
+        keys(&mut app, b"o\x1b[102;6uquery");
+        keys(&mut app, back);
+        if back == b"\x03" {
+            assert!(screen(&mut app).contains("Output 1/1"));
+            keys(&mut app, back);
+        }
+        assert!(screen(&mut app).starts_with("History ·"));
+        keys(&mut app, b"\x1b[102;6uquery");
+        keys(&mut app, back);
+        assert_eq!(app.mode, Mode::Fullscreen);
+        assert_eq!(app.composer.text(), "draft");
+        assert!(!app.expanded);
+        assert!(app.actions.is_empty());
+    }
+}
+
+#[test]
+fn hotkeys_renders_history_and_output_actions() {
+    for (filter, expected) in [
+        ("top item", "History: y · Copy top item"),
+        ("revision if", "History: r · Draft a revision"),
+        ("capture block", "Output: Right · Next capture block"),
+        (
+            "previous match",
+            "Find: Shift+Enter / Ctrl+Shift+G · Previous match",
+        ),
+    ] {
+        let mut app = TuiApp::new(96, 16);
+        keys(&mut app, b"/hotkeys\r");
+        keys(&mut app, filter.as_bytes());
+        let frame = screen(&mut app);
+        assert!(frame.contains(expected), "{frame}");
+    }
+}
+
+#[test]
+fn history_search_refreshes_when_an_artifact_arrives() {
+    let mut app = TuiApp::new(80, 8);
+    let id = capture(&mut app, 16);
     app.set_mode(Mode::Viewer);
     keys(&mut app, b"\x1b[102;6uneedle\r");
     assert_eq!(app.search.as_ref().unwrap().len(), 0);

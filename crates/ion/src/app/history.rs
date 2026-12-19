@@ -15,15 +15,8 @@ mod reader;
 pub(super) mod selection;
 pub(super) use reader::Reader;
 
-pub(super) const FIND_KEY: Key = Key::CtrlShift('f');
-
-fn direction(key: Key) -> Option<isize> {
-    match key {
-        Key::Enter | Key::Ctrl('g') => Some(1),
-        Key::ShiftEnter | Key::CtrlShift('g') => Some(-1),
-        _ => None,
-    }
-}
+pub(super) mod shortcuts;
+use shortcuts::Shortcut;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Committed {
@@ -35,7 +28,7 @@ struct Committed {
 #[derive(Default)]
 pub(super) struct Search {
     // History has one transient header slot; feedback yields to the next input.
-    feedback: Option<&'static str>,
+    feedback: Option<String>,
     query: String,
     jump: bool,
     steps: isize,
@@ -112,7 +105,7 @@ impl Search {
     }
 
     pub fn header(&self, w: u16) -> String {
-        if let Some(msg) = self.feedback {
+        if let Some(msg) = &self.feedback {
             return crate::display::clip(msg, w);
         }
         let at = self.hit().map_or(0, |_| self.selected + 1);
@@ -282,9 +275,9 @@ impl TuiApp {
         }
     }
 
-    fn feedback(&mut self, msg: &'static str) {
+    fn feedback(&mut self, msg: impl Into<String>) {
         self.search = Some(Search {
-            feedback: Some(msg),
+            feedback: Some(msg.into()),
             ..Search::default()
         });
     }
@@ -467,7 +460,7 @@ impl TuiApp {
     }
 
     pub(super) fn search_key(&mut self, key: Key) -> bool {
-        if key == FIND_KEY {
+        if Shortcut::Find.matches(key) {
             if self.search.is_some() {
                 self.close_search();
             } else {
@@ -479,19 +472,19 @@ impl TuiApp {
             return false;
         };
         match key {
-            Key::Escape => self.close_search(),
+            key if Shortcut::Back.matches(key) => self.close_search(),
             Key::Backspace => {
                 if let Some((i, _)) = search.query.grapheme_indices(true).next_back() {
                     search.query.truncate(i);
                     search.query_changed();
                 }
             }
-            Key::Ctrl('u') => {
+            key if Shortcut::Clear.matches(key) => {
                 search.query.clear();
                 search.query_changed();
             }
             Key::Char(c) => search.insert(c.encode_utf8(&mut [0; 4])),
-            key if let Some(by) = direction(key) => {
+            key if let Some(by) = Shortcut::direction(key) => {
                 if search.jump && search.scanned.is_none() {
                     self.update_search();
                 }

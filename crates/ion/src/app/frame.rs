@@ -143,17 +143,11 @@ impl TuiApp {
         );
     }
 
-    fn viewer_header(&self) -> &str {
-        self.workspace_notice.as_deref().unwrap_or(
-            "History · Ctrl+Shift+F find · o output · r revise · Esc back · Ctrl+End follows",
-        )
-    }
-
     pub(super) fn viewer_header_rows(&self) -> u16 {
         let search = u16::from(self.search.is_some());
         let available = self.size.1.saturating_sub(search);
-        let header = if self.workspace_notice.is_some() {
-            spans(self.viewer_header(), self.size.0)
+        let header = if let Some(notice) = &self.workspace_notice {
+            spans(notice, self.size.0)
                 .take(usize::from(available.min(6)))
                 .count() as u16
         } else {
@@ -164,15 +158,14 @@ impl TuiApp {
 
     fn paint_viewer_header(&self, frame: &mut Frame, rows: u16) {
         let w = frame.size().0;
-        let text = self.viewer_header();
+
         let header = rows - u16::from(self.search.is_some());
-        let style = if self.workspace_notice.is_some() {
-            WARN
-        } else {
-            DIM
-        };
-        for (y, r) in (0..header).zip(spans(text, w)) {
-            frame.put_str(0, y, &text[r], style);
+        if let Some(text) = &self.workspace_notice {
+            for (y, r) in (0..header).zip(spans(text, w)) {
+                frame.put_str(0, y, &text[r], WARN);
+            }
+        } else if header > 0 {
+            frame.put_str(0, 0, &super::history::shortcuts::header(w), DIM);
         }
         if let Some(search) = &self.search {
             frame.put_str(0, header, &search.header(w), BRAND);

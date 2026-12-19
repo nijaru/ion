@@ -40,19 +40,14 @@ const KEYS: &[&str] = &[
     "Ctrl+U / Ctrl+K · Cut to start or end of line",
     "Ctrl+W / Alt+D · Cut previous or next word",
     "Ctrl+Y / Alt+Y · Restore cut text or cycle earlier cuts",
-    "Ctrl+Shift+F · Find in the transcript",
-    "Find: Enter / Ctrl+G · Next match",
-    "Find: Shift+Enter / Ctrl+Shift+G · Previous match",
-    "History: o · Open captured output",
-    "History / Fullscreen / Captured output: Drag over text · Copy selection (terminal clipboard)",
-    "History / Fullscreen: Ctrl+Up / Ctrl+Down · Previous / next message (also with Shift)",
-    "History / Fullscreen: Ctrl+Home / Ctrl+End · Top / follow latest output",
+    "History / Fullscreen / Output: Drag over text · Copy selection (terminal clipboard)",
     "// · Send a literal leading slash",
 ];
 
 pub(super) fn rows() -> Vec<PickerRow<Choice>> {
     KEYS.iter()
         .map(|&s| s.into())
+        .chain(super::super::history::shortcuts::help())
         .chain(
             Command::ALL
                 .iter()

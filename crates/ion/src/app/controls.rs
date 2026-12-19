@@ -8,6 +8,7 @@ use ion_agent::Notice;
 use super::{
     Action, Mode, TuiApp, TuiError,
     commands::{SKILL, Setting},
+    history::shortcuts::Shortcut,
 };
 use crate::{FrameScheduler, Key, TermEvent};
 
@@ -270,7 +271,7 @@ impl TuiApp {
         let surface = self.surface();
         let toggle_thinking = match surface {
             Surface::Log => false,
-            Surface::Viewer => self.search.is_none(),
+            Surface::Viewer => false,
             Surface::Picker => self
                 .menu
                 .as_ref()
@@ -329,7 +330,7 @@ impl TuiApp {
                     self.actions.push_front(Action::Exit);
                 }
             }
-            super::history::FIND_KEY => self.open_find(),
+            key if Shortcut::Find.matches(key) => self.open_find(),
             Key::Ctrl('o') => {
                 self.expanded = !self.expanded;
                 self.live_dirty = true;
@@ -366,38 +367,44 @@ impl TuiApp {
         if self.search_key(key) || self.viewport_key(key) {
             return true;
         }
-        match key {
-            Key::Escape | Key::Ctrl('c' | 'o') => self.set_mode(self.previous),
-            Key::ToggleFullscreen => self.set_mode(Mode::Fullscreen),
-            Key::Char('o') => self.open_log(),
-            Key::Char('y') => self.copy_item(),
-            Key::Char('r') => self.revise_visible(),
-            Key::Up | Key::Down => self.scroll(if key == Key::Up { -1 } else { 1 }),
+        use Shortcut::*;
+        match Shortcut::viewer(key) {
+            Some(Back | Cancel | Close) => self.set_mode(self.previous),
+            Some(Fullscreen) => self.set_mode(Mode::Fullscreen),
+            Some(Thinking) if self.search.is_none() => {
+                self.change_setting(Setting::ShowThinking, None)
+            }
+            Some(Output) => self.open_log(),
+            Some(Copy) => self.copy_item(),
+            Some(Revise) => self.revise_visible(),
+            Some(Up) => self.scroll(-1),
+            Some(Down) => self.scroll(1),
             _ => return false,
         }
         true
     }
 
     fn viewport_key(&mut self, key: Key) -> bool {
-        match key {
-            Key::PageUp | Key::PageDown => {
+        use Shortcut::*;
+        match Shortcut::viewport(key) {
+            Some(action @ (PageUp | PageDown)) => {
                 let h = self.history_height();
                 let n = isize::try_from(h.max(1)).unwrap_or(isize::MAX);
-                self.scroll(if key == Key::PageUp { -n } else { n });
+                self.scroll(if action == PageUp { -n } else { n });
             }
-            Key::CtrlHome | Key::CtrlUp | Key::CtrlDown => {
+            Some(action @ (Top | Previous | Next)) => {
                 self.set_view_geometry();
                 let h = self.history_height();
                 let items = self.transcript.items();
-                if key == Key::CtrlHome {
+                if action == Top {
                     let n = self.live_rows.len();
                     self.viewport.top(items, n, h);
                 } else {
                     self.viewport
-                        .prompt(items, &self.live_rows, h, key == Key::CtrlUp);
+                        .prompt(items, &self.live_rows, h, action == Previous);
                 }
             }
-            Key::CtrlEnd => self.viewport.follow(),
+            Some(Follow) => self.viewport.follow(),
             _ => return false,
         }
         true

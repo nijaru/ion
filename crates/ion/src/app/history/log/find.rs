@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use ion_session::transcript::search_case;
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::super::query;
+use super::super::{query, shortcuts::Shortcut};
 use crate::Key;
 
 const MAX_HITS: usize = 4096;
@@ -54,7 +54,7 @@ impl Find {
                     self.query.truncate(start);
                 }
             }
-            Key::Ctrl('u') => self.query.clear(),
+            key if Shortcut::Clear.matches(key) => self.query.clear(),
             _ => return false,
         }
         self.edited();
@@ -120,7 +120,10 @@ impl Find {
 
     pub fn footer(&self, w: u16) -> String {
         match &self.state {
-            State::Empty => crate::display::clip("Search: _ · Esc close", w),
+            State::Empty => crate::display::clip(
+                &format!("Search: _ · {} close", Shortcut::Back.primary()),
+                w,
+            ),
             State::Scan { .. } => query::bar(&self.query, "Searching…", "…", w),
             State::Error(e) => crate::display::clip(&format!("Search failed: {e}"), w),
             State::Done { found, i } if !found.hits.is_empty() => {

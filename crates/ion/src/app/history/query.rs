@@ -1,5 +1,6 @@
 use unicode_segmentation::UnicodeSegmentation;
 
+use super::shortcuts::Shortcut;
 use crate::display::{clip_left, width};
 
 pub(super) fn insert(query: &mut String, text: &str) -> bool {
@@ -18,7 +19,13 @@ pub(super) fn insert(query: &mut String, text: &str) -> bool {
 pub(super) fn bar(query: &str, status: &str, compact: &str, w: u16) -> String {
     let cols = width(query, w);
     let room = usize::from(w);
-    for hint in [" · Enter/Shift+Enter · Esc close", " · Esc", ""] {
+    let esc = Shortcut::Back.primary();
+    let full = format!(
+        " · {}/{} · {esc} close",
+        Shortcut::NextMatch.primary(),
+        Shortcut::PreviousMatch.primary()
+    );
+    for hint in [full, format!(" · {esc}"), String::new()] {
         let suffix = format!("_ · {status}{hint}");
         if "Search: ".len() + cols + width(&suffix, w) <= room {
             return format!("Search: {query}{suffix}");
@@ -35,7 +42,7 @@ pub(super) fn bar(query: &str, status: &str, compact: &str, w: u16) -> String {
             .map_or(0, |g| width(g, w))
             .max(2)
     };
-    for hint in [" Esc", ""] {
+    for hint in [format!(" {esc}"), String::new()] {
         let suffix = format!(" {compact}{hint}");
         let used = 1 + width(&suffix, w);
         if used + min_query <= room {

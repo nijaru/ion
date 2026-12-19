@@ -191,8 +191,7 @@ fn pump_confirms_only_the_file_shown_after_returning_from_find() {
         app.files_loaded(id, vec!["Run.rs".into()]);
         app.pump(&mut Default::default(), Instant::now(), &mut out)
             .unwrap();
-        app.step(TermEvent::Key(crate::app::history::FIND_KEY), None)
-            .unwrap();
+        app.step(TermEvent::Key(Key::CtrlShift('f')), None).unwrap();
         let mut tab = [TermEvent::Key(Key::Tab)].into();
         assert!(!app.confirming(&tab), "Find cannot confirm a parked file");
         app.step(TermEvent::Resize(48, 17), None).unwrap();

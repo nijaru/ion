@@ -715,6 +715,7 @@ async fn interrupted_repair_reopens_on_responses_with_paired_results() {
     tty.send("\r").await;
     tty.until_frame("recorded hunk", |frame| {
         frame.contains("History ·")
+            && frame.contains("r revise")
             && frame.contains("+echo hello")
             && !frame.contains("unrelated.txt")
     })
