@@ -489,6 +489,35 @@ impl SessionActor {
                 let out = self.admit(ev, next, guard).await;
                 tx.send(self, out, Ok)?;
             }
+            Command::Image { model, input, tx } => {
+                let out = async {
+                    if self.profile.model != model {
+                        return Err(RuntimeError::InvalidConfig(
+                            "Model changed; review the image again".into(),
+                        ));
+                    }
+                    if self.owner.requests.images_unsupported.as_ref() == Some(&model) {
+                        return Err(ion_ai::WireError::UnsupportedImage(
+                            "Choose another model".into(),
+                        )
+                        .into());
+                    }
+                    let next = self.prepare_tools();
+                    let authority = self.profile.authority_with(&next.tools);
+                    let event = Event::Submit {
+                        key: None,
+                        input,
+                        authority,
+                        wall_ms,
+                    };
+                    let run = self.admit(event, Some(next), None).await?.into_run()?;
+                    // The actor cannot drive the first attempt until this handler returns.
+                    self.owner.requests.image_required = Some(run.turn());
+                    Ok(run)
+                }
+                .await;
+                reply(tx, out)?;
+            }
             Command::Operator { call, tx } => {
                 let out = async {
                     self.idle().await?;

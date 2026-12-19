@@ -146,6 +146,21 @@ impl Session {
         self.admit(None, None, input, None).await?.into_run()
     }
 
+    /// Bind an explicit image to the reviewed route. Unlike ordinary replay
+    /// or tool images, do not retry this turn as a text-only request.
+    pub async fn submit_image(
+        &self,
+        model: ModelRef,
+        text: String,
+        image: ion_ai::ImageData,
+    ) -> Result<Run, RuntimeError> {
+        let input = Message {
+            role: Role::User,
+            parts: vec![ContentPart::Text(text), ContentPart::Image(image)],
+        };
+        self.ask(|tx| Command::Image { model, input, tx }).await
+    }
+
     pub async fn submit_keyed(
         &self,
         key: RequestKey,

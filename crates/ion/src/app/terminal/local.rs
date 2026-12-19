@@ -193,6 +193,16 @@ pub(super) async fn drive<W: Write>(
                     recovery = (action == Action::Resume).then(|| cancel.clone());
                     command = Some(Box::pin(execute(session, host, action, cancel)));
                 }
+                Action::AttachImage => app.attach_image().await,
+                Action::SendImage => {
+                    // Physical settlement is not permission to replace the prior task wait.
+                    if task.is_some() || app.busy() {
+                        app.status = Some("Task still settling · retry Alt+S when idle".into());
+                    } else if let Some(run) = app.send_image(session).await? {
+                        task = Some(run.wait().boxed());
+                    }
+                    app.scheduler.immediate();
+                }
                 Action::Compact(instructions) => {
                     app.scheduler.immediate();
                     match session.start_compact(instructions).await {

@@ -93,13 +93,20 @@ impl TuiApp {
     fn measure_dock(&mut self) -> (BottomDock, Vec<Row>) {
         let (w, h) = self.size;
         let w = content_width(w);
-        let footer_rows = match &self.menu {
+        let mut footer_rows = match &self.menu {
             _ if h <= 1 => Vec::new(),
             Some(menu) => shortcuts::rows(menu, w, h),
             None => self
                 .session
                 .lines(w, h, &self.usage, self.status_options, self.queued()),
         };
+        if h > 1
+            && self.menu.is_none()
+            && let Some(image) = &self.attachment
+        {
+            footer_rows.truncate(usize::from(h.saturating_sub(5)));
+            footer_rows.insert(0, Row::plain(clip(&image.label(w), w), BOLD));
+        }
 
         let space = plan::Space {
             width: w,
@@ -228,6 +235,16 @@ impl TuiApp {
                     paint_rule(frame, y, None);
                 }
                 self.complete.paint(frame, popup.clone());
+                match &mut self.attachment {
+                    // The path has its own caret in the footer.
+                    Some(super::attachment::Attachment::Path(_)) => frame.set_cursor(None),
+                    Some(super::attachment::Attachment::Ready { review, .. })
+                        if !layout.footer.is_empty() && w >= 32 =>
+                    {
+                        review.stage(frame, ())
+                    }
+                    _ => {}
+                }
             }
             Body::Picker {
                 filter,

@@ -289,7 +289,11 @@ async fn infer<H: Host>(
                 return Ok(out);
             }
             Err(WireError::UnsupportedImage(_)) if sent_images => {
-                host.owner().requests.images_unsupported = Some(model);
+                let requests = &mut host.owner().requests;
+                requests.images_unsupported = Some(model);
+                if requests.image_required == Some(attempt.turn) {
+                    return Ok(out);
+                }
                 host.clear_live(attempt.turn).await?;
             }
             Err(WireError::ContextOverflow(_)) if config.compact && !overflow_retried => {

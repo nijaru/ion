@@ -42,6 +42,37 @@ impl ModelProvider for Models {
 }
 
 #[tokio::test]
+async fn explicit_image_refuses_a_changed_model_before_admission() {
+    let models = Arc::new(Models::default());
+    let rt = Runtime::builder(models.clone(), model()).build().unwrap();
+    let s = rt.open_memory().await.unwrap();
+    let mut vision = model();
+    vision.model = ModelId("vision".into());
+    s.set_model(models.clone(), vision.clone(), None, None, None)
+        .await
+        .unwrap();
+    let before = s.revision().await.unwrap();
+    let image = ImageData {
+        media_type: "image/gif".into(),
+        data_b64: "R0lGODlh".into(),
+    };
+    assert!(matches!(
+        s.submit_image(model(), "inspect".into(), image.clone())
+            .await,
+        Err(RuntimeError::InvalidConfig(_))
+    ));
+    assert_eq!(s.revision().await.unwrap(), before);
+    assert!(models.requests.lock().unwrap().is_empty());
+    let run = s
+        .submit_image(vision, "inspect".into(), image)
+        .await
+        .unwrap();
+    assert_eq!(run.wait().await.unwrap().outcome, TurnOutcome::Completed);
+    assert_eq!(models.requests.lock().unwrap().len(), 1);
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn retries_with_text_and_keeps_images_for_a_different_model() {
     let img = ImageData {
         media_type: "image/png".into(),

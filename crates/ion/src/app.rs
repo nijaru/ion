@@ -15,6 +15,7 @@ use crate::{
 };
 
 mod activity;
+mod attachment;
 mod commands;
 mod complete;
 mod controls;
@@ -101,6 +102,8 @@ pub enum Action {
     },
     Logout(String),
     EditDraft,
+    AttachImage,
+    SendImage,
     #[cfg(unix)]
     Suspend,
     Think(Option<Effort>),
@@ -134,6 +137,7 @@ struct Cursor {
 pub struct TuiApp {
     transcript: Transcript,
     composer: Composer,
+    attachment: Option<attachment::Attachment>,
     drafts: HashMap<(ion_session::SessionId, std::path::PathBuf), Composer>,
     recall: Option<recall::Store>,
     draft_window: crate::list::Window,
@@ -213,6 +217,7 @@ impl TuiApp {
         let mut app = Self {
             transcript: Transcript::new(),
             composer: Composer::default(),
+            attachment: None,
             drafts: HashMap::new(),
             recall: None,
             draft_window: crate::list::Window::default(),

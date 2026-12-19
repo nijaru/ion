@@ -45,6 +45,7 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 | `Ctrl+C` | Clear the draft. Press twice quickly to quit. |
 | `Ctrl+-` | Undo a draft edit. |
 | `Ctrl+G` | Inspect or edit the full draft in an external editor. |
+| `Alt+I` | Attach or remove a local image. `Alt+S` sends the reviewed image and text together. |
 | `Alt+E` | Filter shell commands by status, command or output preview. `Enter` inspects the result without rerunning it. |
 | `Alt+C` | Filter recorded edits and writes. `Enter` opens the result in History. `Ctrl+R` drafts a revision without sending it. |
 | `Ctrl+R` | Search recent prompts and shell commands. Type to filter, press `Ctrl+R` again for an older match, then `Enter` to edit without sending. |
@@ -57,6 +58,18 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 | `Ctrl+X`, `/copy` | Request a clipboard copy of the latest committed assistant text via OSC 52. |
 | `/settings` | Change display options, tools and compaction preferences. |
 | `/hotkeys`, `/help` | List shortcuts. |
+
+**Attach an image.** With the session idle, press `Alt+I` before or after
+typing your prompt. Enter a local path (relative to the session workspace or
+absolute, without quotes) and press `Enter`. Ion reads one PNG, JPEG, GIF or
+WebP up to 2 MiB and shows the attachment below your draft. It doesn't read
+the clipboard. Edit the text and press `Alt+S` to send, or `Alt+I` to remove
+the image without clearing the text.
+
+Image sends require plain text and can't be queued. Remove the attachment
+before recalling a prompt, running a command, or changing models or sessions.
+Prompt recall restores text only. Accepted images stay in the session history,
+even if the provider rejects them. Ion won't retry that send as text alone.
 
 `Ctrl+T` and `Ctrl+O` change what you see without switching terminal modes.
 Collapsed reasoning appears as `Thinking…`.

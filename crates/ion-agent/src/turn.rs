@@ -30,7 +30,8 @@ pub const VIEW_LIMIT: usize = 50 * 1024;
 /// Ephemeral provider state. A prefix becomes reusable only after commit.
 #[derive(Default)]
 pub struct Requests {
-    images_unsupported: Option<ModelRef>,
+    pub(crate) images_unsupported: Option<ModelRef>,
+    pub(crate) image_required: Option<ion_session::TurnId>,
     sent: Option<ion_ai::ResponsePrefix>,
     anchor: Option<ion_ai::Continuation>,
 }

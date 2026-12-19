@@ -59,6 +59,11 @@ pub(crate) enum Command {
         input: Message,
         tx: AdmissionReply<Admission>,
     },
+    Image {
+        model: ModelRef,
+        input: Message,
+        tx: Reply<crate::Run>,
+    },
     Operator {
         call: OperatorCall,
         tx: Reply<Admission>,

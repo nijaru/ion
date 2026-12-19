@@ -428,7 +428,11 @@ impl TuiApp {
         if self.surface() != super::Surface::Draft {
             return;
         }
-        if self.composer.previewing() || self.composer.literal() || self.shell_draft().is_some() {
+        if self.attachment.is_some()
+            || self.composer.previewing()
+            || self.composer.literal()
+            || self.shell_draft().is_some()
+        {
             self.dismiss_complete();
             return;
         }

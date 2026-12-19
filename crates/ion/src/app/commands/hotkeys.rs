@@ -16,6 +16,7 @@ const KEYS: &[&str] = &[
     "Alt+C · Review recorded edits and writes; Ctrl+R drafts a revision",
     "Ctrl+R · Search prompt history; Enter recalls without sending",
     "Ctrl+G · Edit draft externally",
+    "Alt+I · Attach or remove a local image; Alt+S sends with text",
     "Ctrl+- · Undo",
     #[cfg(unix)]
     "Ctrl+Z · Suspend Ion; run fg to resume",

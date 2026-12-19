@@ -21,6 +21,8 @@ mod compaction;
 mod editor;
 #[path = "terminal/find.rs"]
 mod find;
+#[path = "terminal/images.rs"]
+mod images;
 #[path = "terminal/mcp.rs"]
 mod mcp;
 #[path = "terminal/progress.rs"]

@@ -41,6 +41,9 @@ impl TuiApp {
 
     pub(super) fn invalidate_selection(&mut self) {
         self.complete.invalidate_paint();
+        if let Some(super::attachment::Attachment::Ready { review, .. }) = &mut self.attachment {
+            review.invalidate();
+        }
         if let Some(menu) = &mut self.menu {
             menu.picker.invalidate_paint();
         }
@@ -53,7 +56,14 @@ impl TuiApp {
                     menu.picker.acknowledge(out);
                 }
             }
-            Surface::Draft => self.complete.acknowledge(out),
+            Surface::Draft => {
+                self.complete.acknowledge(out);
+                if let Some(super::attachment::Attachment::Ready { review, .. }) =
+                    &mut self.attachment
+                {
+                    review.acknowledge(out);
+                }
+            }
             Surface::Log | Surface::Viewer => {}
         }
     }
@@ -92,7 +102,14 @@ impl TuiApp {
                     true
                 }
                 Surface::Draft => {
-                    self.composer.paste(&text);
+                    if matches!(
+                        self.attachment,
+                        Some(super::attachment::Attachment::Path(_))
+                    ) {
+                        self.image_path(&text);
+                    } else {
+                        self.composer.paste(&text);
+                    }
                     true
                 }
             },
@@ -269,6 +286,10 @@ impl TuiApp {
             self.last_clear = None;
         }
         let surface = self.surface();
+        if surface == Surface::Draft && self.attachment.is_some() {
+            self.image_key(key);
+            return true;
+        }
         let toggle_thinking = match surface {
             Surface::Log => false,
             Surface::Viewer => false,
@@ -301,6 +322,7 @@ impl TuiApp {
             self.dismiss_complete();
         }
         match key {
+            Key::AltChar('i') => self.begin_image(),
             Key::AltChar('c') => self.review_changes(),
             Key::AltChar('e') => self.review_commands(),
             Key::Ctrl('r') => self.search_prompts(),

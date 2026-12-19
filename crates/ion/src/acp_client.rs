@@ -1,6 +1,5 @@
 mod output;
 use crate::{Result, args::AcpConnectArgs, headless, setup::workspace, shutdown};
-use base64::{Engine, engine::general_purpose::STANDARD};
 use ion::proto::{
     acp::client::{AcpClient, AgentInfo, ClientConfig, PromptBlock},
     stdio,
@@ -9,54 +8,25 @@ use ion_agent::CancellationToken;
 use output::{Event, OUTPUT_TIMEOUT, Updates};
 use serde_json::{Value, json};
 use std::{
-    io::{self, IsTerminal, Read},
+    io::{self, IsTerminal},
     path::{Path, PathBuf},
 };
 use tokio::time::timeout;
 
 const MODE: &str = "ACP connect";
 
-// Leave room for stdin and JSON framing in ACP's 4 MiB line after base64 expansion.
-const IMAGE_BYTES: usize = 2 * 1024 * 1024;
-
 fn images(paths: &[PathBuf]) -> io::Result<Vec<PromptBlock>> {
-    let mut room = IMAGE_BYTES;
-    let mut blocks = Vec::new();
-    for path in paths {
-        if !path.is_file() {
-            return Err(io::Error::other(format!(
-                "--image {}: expected a regular file",
-                path.display()
-            )));
-        }
-        let mut buf = Vec::new();
-        std::fs::File::open(path)?
-            .take(room as u64 + 1)
-            .read_to_end(&mut buf)?;
-        if buf.len() > room {
-            return Err(io::Error::other("--image exceeds 2 MiB total"));
-        }
-        room -= buf.len();
-        let mime = match buf.as_slice() {
-            bytes if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => "image/png",
-            [0xff, 0xd8, 0xff, ..] => "image/jpeg",
-            bytes if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") => "image/gif",
-            bytes if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") => {
-                "image/webp"
-            }
-            _ => {
-                return Err(io::Error::other(format!(
-                    "--image {}: unsupported image format",
-                    path.display()
-                )));
-            }
-        };
-        blocks.push(PromptBlock::Image {
-            media_type: mime.into(),
-            data_b64: STANDARD.encode(&buf),
-        });
-    }
-    Ok(blocks)
+    let mut images = ion::PromptImages::default();
+    paths
+        .iter()
+        .map(|path| {
+            let image = images.read(path)?;
+            Ok(PromptBlock::Image {
+                media_type: image.media_type,
+                data_b64: image.data_b64,
+            })
+        })
+        .collect()
 }
 
 pub async fn run(mut args: AcpConnectArgs, cwd: Option<PathBuf>, json: bool) -> Result<u8> {

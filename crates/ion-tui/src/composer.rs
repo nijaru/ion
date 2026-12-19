@@ -505,6 +505,10 @@ impl Composer {
         self.history.iter().rev()
     }
 
+    pub fn browsing(&self) -> bool {
+        self.browsing.is_some()
+    }
+
     pub fn previewing(&self) -> bool {
         self.browsing
             .as_ref()
