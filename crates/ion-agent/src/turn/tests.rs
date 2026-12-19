@@ -115,6 +115,7 @@ enum Cut {
     AfterContext,
     BeforeIntent,
     LostIntentAck,
+    LostResultAck,
     AfterIntent,
     AfterEdit,
     AfterEstimate,
@@ -757,7 +758,9 @@ impl Host for Activation<'_> {
         if intent {
             self.checkpoint(Cut::BeforeIntent).await?;
         }
-        if intent && self.cut == Some(Cut::LostIntentAck) {
+        if (intent && self.cut == Some(Cut::LostIntentAck))
+            || (observed && self.cut == Some(Cut::LostResultAck))
+        {
             self.local.journal.fail_next_uncertain();
         }
         let out = update
@@ -1148,6 +1151,7 @@ fn dropped_activation_recovers_only_committed_work() {
         Cut::LostIntentAck,
         Cut::AfterIntent,
         Cut::AfterEdit,
+        Cut::LostResultAck,
         Cut::AfterResult,
     ] {
         let mut local = local(true);
@@ -1158,7 +1162,7 @@ fn dropped_activation_recovers_only_committed_work() {
             activation.cut = Some(cut);
             let mut driver = pin!(driver::run(activation));
             let result = driver.as_mut().poll(&mut cx);
-            if cut == Cut::LostIntentAck {
+            if matches!(cut, Cut::LostIntentAck | Cut::LostResultAck) {
                 assert!(matches!(
                     result,
                     Poll::Ready(Err(JournalError::CommitUncertain(_)))
@@ -1168,7 +1172,18 @@ fn dropped_activation_recovers_only_committed_work() {
             }
         }
         local.journal = local.journal.reopen();
-        let edited = matches!(cut, Cut::AfterEdit | Cut::AfterResult);
+        let edited = matches!(cut, Cut::AfterEdit | Cut::LostResultAck | Cut::AfterResult);
+        if cut == Cut::LostResultAck {
+            // The old activation cannot start the check or publish settlement.
+            assert_eq!(local.executed, ["read", "edit"]);
+            assert_eq!(local.sends.len(), 2);
+            assert!(local.settled.is_empty());
+            assert!(local.release.is_none());
+            let records = local.journal.all_records().unwrap();
+            assert!(matches!(&records.last().unwrap().entry,
+                Entry::ToolResult { tool, status: ToolStatus::Ok, model_view, .. }
+                if tool == "edit" && model_view == "edited"));
+        }
         assert_eq!(local.file, if edited { "fixed" } else { "broken" });
         let target = ExecutionId::current(&local.journal.head().unwrap()).unwrap();
         let mut next = local.activate();
@@ -1179,6 +1194,10 @@ fn dropped_activation_recovers_only_committed_work() {
             pin!(driver::run(next)).poll(&mut cx),
             Poll::Ready(Ok(()))
         ));
+        if cut == Cut::LostResultAck {
+            assert_eq!(local.executed, ["read", "edit", "check"]);
+            assert_eq!(local.sends.len(), 4);
+        }
         let unknown = matches!(cut, Cut::LostIntentAck | Cut::AfterIntent | Cut::AfterEdit);
         let [summary] = local.settled.as_slice() else {
             panic!("expected one settlement at {cut:?}")
