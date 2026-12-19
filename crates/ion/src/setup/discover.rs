@@ -14,6 +14,8 @@ use reqwest::{
 };
 use serde_json::Value;
 
+use super::routes::same_api;
+
 mod disk;
 
 const BODY_LIMIT: usize = 256 * 1024;
@@ -30,11 +32,8 @@ struct Snapshot {
 impl Snapshot {
     fn backed_by(&self, cfg: &Config) -> bool {
         let seed = &self.seed;
-        cfg.route(&seed.provider, &seed.model).is_some_and(|r| {
-            same_endpoint(r, seed)
-                && r.api_key_env == seed.api_key_env
-                && r.chat_token_field == seed.chat_token_field
-        })
+        cfg.route(&seed.provider, &seed.model)
+            .is_some_and(|r| same_endpoint(r, seed))
     }
 }
 
@@ -94,12 +93,12 @@ impl Cache {
             if !snapshot.backed_by(cfg) {
                 continue;
             }
-            // /models identifies models, not which inference API they accept.
-            // Recheck even cached lists when a second wire is configured.
+            // Even a cached catalog becomes ambiguous when a second account
+            // or API is configured at the same URL.
             let mixed = cfg.routes().any(|r| {
                 &r.provider == provider
                     && discoverable(r.wire)
-                    && r.wire != snapshot.seed.wire
+                    && !same_api(r, &snapshot.seed)
                     && catalog_url(r).as_ref() == Some(url)
             });
             for row in &snapshot.rows {
@@ -230,7 +229,7 @@ fn catalog_url(route: &Route) -> Option<Url> {
 }
 
 fn same_endpoint(saved: &Route, found: &Route) -> bool {
-    saved.wire == found.wire
+    same_api(saved, found)
         && (saved.endpoint == found.endpoint
             || catalog_url(saved).is_some_and(|saved| Some(saved) == catalog_url(found)))
 }
@@ -362,6 +361,22 @@ fn refresh_replaces_only_its_endpoint_and_rejects_retired_sources() {
         Some(&None)
     );
     assert!(visible(&cfg).contains(&(b.model.clone(), b.endpoint.clone())));
+    // A catalog cannot identify which account or token field a new model needs.
+    for other in [
+        Route {
+            api_key_env: Some("SECOND_KEY".into()),
+            ..route("second", 8000)
+        },
+        Route {
+            chat_token_field: Some("max_tokens".into()),
+            ..route("second", 8000)
+        },
+    ] {
+        cfg.routes.push(other);
+        assert_eq!(cache.candidates(&cfg).get(&("local", "old")), Some(&None));
+        assert!(visible(&cfg).contains(&("other".into(), b.endpoint.clone())));
+        cfg.routes.pop();
+    }
     let mut responses = route("responses", 8000);
     responses.wire = WireFormat::Responses;
     responses.endpoint.push('/');

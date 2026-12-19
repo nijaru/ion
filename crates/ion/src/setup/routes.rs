@@ -23,6 +23,11 @@ pub(super) fn model_ref(route: &Route) -> ModelRef {
     }
 }
 
+// A model ID alone cannot choose an API or a credential source at a shared URL.
+pub(super) fn same_api(a: &Route, b: &Route) -> bool {
+    a.wire == b.wire && a.api_key_env == b.api_key_env && a.chat_token_field == b.chat_token_field
+}
+
 fn custom_model(cfg: &Config, provider: &str, model: &str) -> Result<Route> {
     let mut saved = cfg.routes().filter(|r| r.provider == provider);
     let Some(seed) = saved.next() else {
@@ -31,12 +36,7 @@ fn custom_model(cfg: &Config, provider: &str, model: &str) -> Result<Route> {
         ).into());
     };
     // Never pick a server or credential source based on the active model.
-    if saved.any(|r| {
-        r.endpoint != seed.endpoint
-            || r.wire != seed.wire
-            || r.api_key_env != seed.api_key_env
-            || r.chat_token_field != seed.chat_token_field
-    }) {
+    if saved.any(|r| r.endpoint != seed.endpoint || !same_api(r, seed)) {
         return Err(input(format!(
             "{provider} has multiple connection settings. Specify --endpoint and any required --wire or --api-key-env options."
         )).into());

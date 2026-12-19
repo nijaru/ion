@@ -673,7 +673,12 @@ async fn picker_keeps_cached_selection_when_catalog_refresh_fails() {
 }
 
 #[tokio::test]
-async fn conflicting_endpoints_require_a_binding_before_selection() {
+async fn conflicting_connections_require_a_binding_before_selection() {
+    check_connection_conflict(false).await;
+    check_connection_conflict(true).await;
+}
+
+async fn check_connection_conflict(same_server: bool) {
     let Some(a) = listen().await else { return };
     let Some(b) = listen().await else { return };
     let cli = Cli::new();
@@ -682,14 +687,22 @@ async fn conflicting_endpoints_require_a_binding_before_selection() {
         ..route(model, sock.local_addr().unwrap())
     };
     let first = seed("first", &a);
-    let home = save(&cli, vec![first.clone(), seed("second", &b)]);
+    let second = if same_server {
+        Route {
+            api_key_env: Some("ION_TEST_OTHER_KEY".into()),
+            ..seed("second", &a)
+        }
+    } else {
+        seed("second", &b)
+    };
+    let home = save(&cli, vec![first.clone(), second]);
     let mut tty = Pty::open(
         cli.cmd(["--no-session", "--models", "shared"])
             .env("ION_TEST_LIST_KEY", "fixture-key"),
     );
     tty.ready().await;
     tty.send("/model shared\r").await;
-    for sock in [&a, &b] {
+    for sock in std::iter::once(&a).chain((!same_server).then_some(&b)) {
         let mut conn = models_request(sock).await;
         let body = r#"{"data":[{"id":"shared"}]}"#;
         conn.write_all(

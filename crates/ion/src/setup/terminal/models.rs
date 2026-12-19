@@ -61,7 +61,7 @@ impl Host<'_> {
         for id in conflicts {
             seen.insert(id.clone());
             rows.push(PickerRow {
-                label: format!("{id} · endpoint conflict: ion use"),
+                label: format!("{id} · connection conflict: ion use"),
                 id,
                 available: false,
             });
