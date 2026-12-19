@@ -309,7 +309,14 @@ impl Viewport {
         // A separator, a label and at least one row of output.
         const EVIDENCE_ROWS: usize = 3;
         let latest = if expanded {
-            items.iter().rposition(evidence)
+            // A detached preview appears below the newest prompt. Never
+            // put an earlier task's result there, even while waiting for tools.
+            items
+                .iter()
+                .rposition(|item| {
+                    evidence(item) || matches!(item.kind, ItemKind::User(_) | ItemKind::Operator(_))
+                })
+                .filter(|&i| evidence(&items[i]))
         } else {
             None
         };
