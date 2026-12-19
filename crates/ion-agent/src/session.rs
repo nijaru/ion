@@ -455,7 +455,9 @@ impl Session {
         Ok(binding.open()?)
     }
 
-    /// Reads captured bytes through detached history for saved sessions.
+    /// Reads operator evidence, not a workspace path or a model tool grant.
+    /// Saved sessions use detached history. In memory, eviction returns
+    /// `Io(NotFound)` even though the journal retains the artifact reference.
     pub async fn artifact_slice(
         &self,
         id: ion_session::ArtifactId,

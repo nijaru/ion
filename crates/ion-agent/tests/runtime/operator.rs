@@ -107,6 +107,69 @@ async fn detached_history_and_reopen_recover_a_lost_operator_without_execution_a
 }
 
 #[tokio::test]
+async fn memory_artifact_eviction_is_distinct_from_end_of_capture() {
+    let tool = fn_tool(spec(), |args: Value, _| async move {
+        Ok(ToolOutput {
+            raw: Some(vec![
+                args["byte"].as_u64().unwrap() as u8;
+                ion_session::MemJournal::ARTIFACT_LIMIT
+            ]),
+            ..Default::default()
+        })
+    });
+    let s = Runtime::builder(ScriptedProvider::default(), model())
+        .tools(vec![Arc::new(tool)])
+        .build()
+        .unwrap()
+        .open_memory()
+        .await
+        .unwrap();
+    // Cross the 32 MiB retention budget with individually complete captures.
+    for byte in 0..17 {
+        let turn = s
+            .run_tool(OperatorCall {
+                args: json!({"byte":byte}),
+                ..call()
+            })
+            .await
+            .unwrap()
+            .turn();
+        s.wait(turn).await.unwrap();
+    }
+    let spans: Vec<_> = s
+        .page(Seq(0), 256)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter_map(|r| match r.entry {
+            Entry::ToolResult {
+                artifact: Some(span),
+                ..
+            } => Some(span),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(spans.len(), 17);
+    assert!(spans.iter().all(|span| span.complete));
+    let last = spans.last().unwrap();
+    assert_eq!(
+        s.artifact_slice(last.id.clone(), last.bytes - 3, 8)
+            .await
+            .unwrap(),
+        [16; 3]
+    );
+    assert!(
+        s.artifact_slice(last.id.clone(), last.bytes, 8)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(matches!(s.artifact_slice(spans[0].id.clone(), 0, 8).await,
+        Err(ion_agent::RuntimeError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound && e.to_string().contains("evicted")));
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn operator_wait_does_not_return_the_previous_turn() {
     let gate = Arc::new(Notify::new());
     let tool = fn_tool(spec(), {

@@ -232,6 +232,116 @@ fn spill(view: &str) -> Option<&std::path::Path> {
 }
 
 #[tokio::test]
+async fn reopened_spill_requires_current_read_access_and_a_live_file() {
+    use std::sync::Arc;
+
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("session.db");
+    let script = ScriptedProvider::new([
+        calls(vec![call(
+            "capture",
+            "bash",
+            json!({
+                "command":"printf '%080000d\\n' 0; printf 'buried evidence\\n'; printf '%080000d\\n' 0"
+            }),
+        )]),
+        say("captured"),
+    ]);
+    let s = Runtime::builder(script, model())
+        .cwd(dir.path())
+        .tools(ion_harness::tools())
+        .build()
+        .unwrap()
+        .open_or_create(&db)
+        .await
+        .unwrap();
+    s.prompt("capture").await.unwrap();
+    let (path, span) = s
+        .page(Seq(0), 64)
+        .await
+        .unwrap()
+        .into_iter()
+        .find_map(|r| match r.entry {
+            Entry::ToolResult {
+                model_view,
+                artifact: Some(span),
+                ..
+            } => {
+                assert!(!model_view.contains("buried evidence"));
+                Some((
+                    tempfile::TempPath::try_from_path(spill(&model_view).unwrap()).unwrap(),
+                    span,
+                ))
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(span.complete);
+    s.close().await.unwrap();
+
+    // Read-only presets still allow host reads. Remove read itself, then
+    // restore it after the temporary copy has expired.
+    for allowed in [false, true] {
+        if allowed {
+            std::fs::remove_file(&path).unwrap();
+        } else {
+            assert_eq!(
+                &std::fs::read(&path).unwrap()[80001..80017],
+                b"buried evidence\n"
+            );
+        }
+        let script = Arc::new(ScriptedProvider::new([
+            calls(vec![call(
+                if allowed { "expired" } else { "denied" },
+                "read",
+                json!({"path":path.to_str().unwrap(),"offset":2,"limit":1}),
+            )]),
+            say("done"),
+        ]));
+        let tool: Arc<dyn Tool> = if allowed {
+            Arc::new(ReadTool::default())
+        } else {
+            Arc::new(ion_harness::LsTool::default())
+        };
+        let s = Runtime::builder(script.clone(), model())
+            .cwd(dir.path())
+            .tools(vec![tool])
+            .build()
+            .unwrap()
+            .open_existing(&db)
+            .await
+            .unwrap();
+        assert_eq!(s.prompt("retrieve").await.unwrap().text, "done");
+        let reqs = script.requests();
+        assert_eq!(reqs[0].tools.iter().any(|t| t.name == "read"), allowed);
+        let [
+            ContentPart::ToolResult {
+                is_error: true,
+                text,
+                ..
+            },
+        ] = &reqs[1].messages.last().unwrap().parts[..]
+        else {
+            panic!("expected failed read");
+        };
+        assert!(!text.contains("buried evidence"));
+        assert!(
+            text.contains(if allowed {
+                "os error 2"
+            } else {
+                "unknown tool"
+            }),
+            "{text}"
+        );
+        assert_eq!(
+            s.artifact_slice(span.id.clone(), 80001, 16).await.unwrap(),
+            b"buried evidence\n"
+        );
+        s.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn bash_accepts_bashisms_and_reports_missing_cwd_and_empty_output() {
     let dir = tempdir().unwrap();
     let cwd = dir.path();

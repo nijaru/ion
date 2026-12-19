@@ -497,9 +497,12 @@ impl Owner {
                 "memory artifact requires an in-memory session".into(),
             ));
         };
-        let bytes = db
-            .artifact(id)
-            .ok_or_else(|| RuntimeError::InvalidConfig("artifact missing".into()))?;
+        let bytes = db.artifact(id).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "memory artifact unavailable (missing or evicted)",
+            )
+        })?;
         let start = usize::try_from(offset)
             .unwrap_or(usize::MAX)
             .min(bytes.len());
