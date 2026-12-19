@@ -184,7 +184,7 @@ fn encodes_both_token_fields_and_tools() {
 #[test]
 fn puts_images_after_parallel_tool_replies() {
     let mut req = fixture::request("openai");
-    for id in ["a", "b"] {
+    for (id, data) in [("a", "AA=="), ("b", "AQ==")] {
         req.messages.push(Message {
             role: Role::Tool,
             parts: vec![ContentPart::ToolResult {
@@ -193,7 +193,7 @@ fn puts_images_after_parallel_tool_replies() {
                 text: "result".into(),
                 images: vec![ImageData {
                     media_type: "image/png".into(),
-                    data_b64: "AA==".into(),
+                    data_b64: data.into(),
                 }],
                 is_error: false,
             }],
@@ -203,7 +203,11 @@ fn puts_images_after_parallel_tool_replies() {
     assert_eq!(val["messages"][2]["tool_call_id"], "a");
     assert_eq!(val["messages"][3]["tool_call_id"], "b");
     assert_eq!(val["messages"][4]["role"], "user");
-    assert_eq!(val["messages"][4]["content"].as_array().unwrap().len(), 2);
+    let media = &val["messages"][4]["content"];
+    assert_eq!(media[0]["text"], "Images from tool call a:");
+    assert_eq!(media[1]["image_url"]["url"], "data:image/png;base64,AA==");
+    assert_eq!(media[2]["text"], "Images from tool call b:");
+    assert_eq!(media[3]["image_url"]["url"], "data:image/png;base64,AQ==");
 }
 
 #[test]

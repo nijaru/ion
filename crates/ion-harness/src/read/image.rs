@@ -12,6 +12,7 @@ use crate::{file, text};
 pub(super) fn read(
     f: &mut File,
     len: u64,
+    path: &str,
     cancel: &CancellationToken,
 ) -> Result<Option<ToolOutput>, ToolError> {
     let mut head = [0; 12];
@@ -41,7 +42,10 @@ pub(super) fn read(
             media_type: mime.into(),
             data_b64: STANDARD.encode(&buf),
         }],
-        ..text(format!("Read image file [{mime}] ({} bytes)", buf.len()))
+        ..text(format!(
+            "Read image {path:?} [{mime}] ({} bytes)",
+            buf.len()
+        ))
     }))
 }
 

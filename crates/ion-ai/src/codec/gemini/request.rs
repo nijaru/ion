@@ -52,12 +52,13 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
         }
         let mut images = Vec::new();
         let media = legacy.then_some(&mut images);
-        let mut parts = encode_parts(msg, req, |v, id| call_id(index, v, id), media);
+        let mut parts = Vec::new();
+        encode_parts(&mut parts, msg, req, |v, id| call_id(index, v, id), media);
         if msg.role == Role::Tool {
             // Gemini validates parallel function responses as a single user turn.
             while let Some((index, msg)) = msgs.next_if(|(_, msg)| msg.role == Role::Tool) {
                 let media = legacy.then_some(&mut images);
-                parts.extend(encode_parts(msg, req, |v, id| call_id(index, v, id), media));
+                encode_parts(&mut parts, msg, req, |v, id| call_id(index, v, id), media);
             }
         }
         if !parts.is_empty() {
@@ -147,12 +148,12 @@ fn inline(img: &ImageData) -> Value {
 }
 
 fn encode_parts(
+    out: &mut Vec<Value>,
     msg: &Message,
     req: &Request,
     call_id: impl Fn(&mut Value, &str),
     mut media: Option<&mut Vec<Value>>,
-) -> Vec<Value> {
-    let mut out = Vec::new();
+) {
     let mut attached = None;
     for part in &msg.parts {
         let sig = attached.take();
@@ -224,7 +225,14 @@ fn encode_parts(
                 let mut result = json!({"name":name,"response":response});
                 call_id(&mut result, id);
                 if let Some(media) = media.as_deref_mut() {
-                    media.extend(images.iter().map(inline));
+                    // Legacy Gemini omits call IDs and moves all images to a
+                    // separate turn. Number results across the entire batch.
+                    if !images.is_empty() {
+                        media.push(
+                            json!({"text": format!("Images from tool result {}:", out.len() + 1)}),
+                        );
+                        media.extend(images.iter().map(inline));
+                    }
                 } else if !images.is_empty() {
                     result["parts"] = json!(images.iter().map(inline).collect::<Vec<_>>());
                 }
@@ -236,5 +244,4 @@ fn encode_parts(
         }
         out.push(val);
     }
-    out
 }

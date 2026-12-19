@@ -56,8 +56,12 @@ pub fn encode_request(req: &Request, token_field: &str) -> Result<Value, WireErr
                     ..
                 } => {
                     let s = if s.is_empty() && images.is_empty() { "(no output)" } else { s };
-                    msgs.push(json!({"role":"tool","tool_call_id":ids.get(index, call_id),"content":s}));
-                    content.extend(images.iter().map(image));
+                    let id = ids.get(index, call_id);
+                    msgs.push(json!({"role":"tool","tool_call_id":id,"content":s}));
+                    if !images.is_empty() {
+                        content.push(text(&format!("Images from tool call {id}:")));
+                        content.extend(images.iter().map(image));
+                    }
                 }
             }
         }

@@ -129,7 +129,7 @@ fn read(
     let mut f = file::open_regular(&path)?;
     let opened = f.metadata()?;
     let stamp = FileStamp::new(&path, &opened)?;
-    if let Some(out) = image::read(&mut f, opened.len(), &ctx.cancel)? {
+    if let Some(out) = image::read(&mut f, opened.len(), &a.path, &ctx.cancel)? {
         unchanged(&f, &opened, &path)?;
         return Ok(out);
     }

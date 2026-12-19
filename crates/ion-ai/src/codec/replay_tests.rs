@@ -479,7 +479,17 @@ fn gemini_25_uses_budgets_and_sends_images_after_parallel_results() {
             ],
         ),
         msg(Role::Tool, vec![result("a", "", vec![png()])]),
-        msg(Role::Tool, vec![result("b", "ok", vec![])]),
+        msg(
+            Role::Tool,
+            vec![result(
+                "b",
+                "ok",
+                vec![ImageData {
+                    data_b64: "AQ==".into(),
+                    ..png()
+                }],
+            )],
+        ),
     ];
     for (level, budget) in [
         (Effort::Low, 2048),
@@ -520,9 +530,15 @@ fn gemini_25_uses_budgets_and_sends_images_after_parallel_results() {
         );
         assert_eq!(out["contents"][2]["role"], "user");
         assert_eq!(
-            out["contents"][2]["parts"][0]["inlineData"]["mimeType"],
-            "image/png"
+            out["contents"][2]["parts"][0]["text"],
+            "Images from tool result 1:"
         );
+        assert_eq!(out["contents"][2]["parts"][1]["inlineData"]["data"], "AA==");
+        assert_eq!(
+            out["contents"][2]["parts"][2]["text"],
+            "Images from tool result 2:"
+        );
+        assert_eq!(out["contents"][2]["parts"][3]["inlineData"]["data"], "AQ==");
     }
     req.model.model.0 = "gemini-3-pro-preview".into();
     let out = gemini::encode_request(&req).unwrap();

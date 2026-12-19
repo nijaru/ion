@@ -713,7 +713,7 @@ async fn read_classifies_images_and_rejects_binary_outside_the_page() {
             .unwrap();
         assert_eq!(
             out.model_view,
-            format!("Read image file [{mime}] ({} bytes)", buf.len())
+            format!("Read image \"no-extension\" [{mime}] ({} bytes)", buf.len())
         );
         let first = read
             .execute(

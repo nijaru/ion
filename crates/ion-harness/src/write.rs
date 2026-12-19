@@ -58,7 +58,11 @@ impl Tool for WriteTool {
             file::mutate(path, create_dirs, ctx, move |f, ctx| {
                 let base = a.base_digest.as_deref();
                 f.publish(a.content.as_bytes(), base, &ctx.cancel)?;
-                Ok(text(format!("Wrote {} bytes.", a.content.len())))
+                Ok(text(format!(
+                    "Wrote {} bytes to {:?}.",
+                    a.content.len(),
+                    a.path
+                )))
             })
             .await
         })

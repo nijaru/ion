@@ -127,13 +127,13 @@ async fn read_sends_large_pngs_and_rejects_oversized_attachments() {
     else {
         panic!("expected attached PNG");
     };
-    assert!(text.contains("Read image file"));
+    assert!(text.contains("Read image \"shot.png\""));
     assert_eq!(images.len(), 1);
     assert_eq!(images[0].media_type, "image/png");
     assert_eq!(STANDARD.decode(&images[0].data_b64).unwrap(), png);
     assert!(
         matches!(&req.messages[3].parts[..], [ContentPart::ToolResult { text, images, is_error: true, .. }]
-        if images.is_empty() && text.contains("encoded attachment limit") && text.contains("Resize or compress") && !text.contains("Read image file"))
+        if images.is_empty() && text.contains("encoded attachment limit") && text.contains("Resize or compress") && !text.contains("Read image "))
     );
     s.close().await.unwrap();
 }
@@ -264,7 +264,10 @@ async fn write_creates_and_replaces_files_with_optional_digest_guard() {
     assert!(write.execute(guarded, ctx(cwd, 1024)).await.is_err());
     assert!(!cwd.join("nested").exists());
     let put = |content| write.execute(json!({"path":name,"content":content}), ctx(cwd, 1024));
-    put("first").await.unwrap();
+    assert_eq!(
+        put("first").await.unwrap().model_view,
+        "Wrote 5 bytes to \"nested/parent/file\"."
+    );
     assert_eq!(std::fs::read(&path).unwrap(), b"first");
     #[cfg(unix)]
     let old = std::fs::File::open(&path).unwrap();
