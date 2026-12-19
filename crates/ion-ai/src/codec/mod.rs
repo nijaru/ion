@@ -118,8 +118,7 @@ fn packet(ev: &SseEvent) -> Result<Value, WireError> {
     if val["error"].is_object()
         || val["error"].is_string()
         || ev.event.as_deref() == Some("error")
-        || val["type"] == "error"
-        || val["type"] == "response.failed"
+        || matches!(tag(ev, &val), "error" | "response.failed")
     {
         let err = [val.get("error"), val.pointer("/response/error")]
             .into_iter()
@@ -217,6 +216,10 @@ pub(crate) enum Frame {
 }
 
 impl Frame {
+    pub(crate) fn done(&self) -> bool {
+        matches!(self, Self::Progress(events) if matches!(events.last(), Some(StreamEvent::Done(_))))
+    }
+
     // Only for continuations: starting a block or binding a call ID is
     // progress even when the initial payload is empty.
     fn continuation(event: StreamEvent) -> Self {
@@ -260,9 +263,7 @@ impl Terminal {
     fn record(&mut self, out: &Result<Frame, WireError>) {
         match out {
             Err(err) => *self = Self::Failed(err.clone()),
-            Ok(Frame::Progress(events)) if matches!(events.last(), Some(StreamEvent::Done(_))) => {
-                *self = Self::Done
-            }
+            Ok(frame) if frame.done() => *self = Self::Done,
             _ => {}
         }
     }

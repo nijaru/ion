@@ -70,11 +70,11 @@ impl Incoming {
                 if ev.data.len() + ev.event.as_ref().map_or(0, String::len) > SSE_BYTES {
                     return Err(frame_limit());
                 }
-                if let Frame::Progress(out) = codec.frame(&ev)? {
+                let frame = codec.frame(&ev)?;
+                let done = frame.done();
+                if let Frame::Progress(out) = frame {
                     deadline = Instant::now() + self.idle;
-                    if matches!(out.last(), Some(StreamEvent::Done(_)))
-                        && let Some((body, _)) = self.active.take()
-                    {
+                    if done && let Some((body, _)) = self.active.take() {
                         self.frames.clear();
                         if !self.eof {
                             drain(body, std::mem::take(&mut self.chunk).len()).await;

@@ -411,6 +411,24 @@ fn stream_error(error: Value) -> WireError {
 }
 
 #[test]
+fn event_only_failure_survives_completion_and_eof() {
+    let mut dec = ResponsesDecoder::new(ProviderId("test".into()));
+    let failed = SseEvent {
+        event: Some("response.failed".into()),
+        data: json!({"response":{"error":{"code":"rate_limit_exceeded","message":"slow down"}}})
+            .to_string(),
+    };
+    let err = dec.feed(&failed).unwrap_err();
+    assert!(matches!(err, WireError::RateLimit { .. }));
+    let completed = SseEvent {
+        event: Some("response.completed".into()),
+        data: json!({"response":{"status":"completed","output":[]}}).to_string(),
+    };
+    assert_eq!(dec.feed(&completed).unwrap_err(), err);
+    assert_eq!(dec.finish().unwrap_err(), err);
+}
+
+#[test]
 fn stream_errors_prefer_structured_codes() {
     for code in [
         "overloaded_error",
