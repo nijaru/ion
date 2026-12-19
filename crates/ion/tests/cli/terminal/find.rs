@@ -33,6 +33,8 @@ async fn history_copies_top_prompt_as_osc52() {
     let h = SqliteHistory::open(&db).unwrap();
     tty.send("!echo copy\r").await;
     ended(&h, 1).await;
+    // The journal can settle before the terminal has projected the result.
+    tty.until_idle("│ copy").await;
     tty.send("\x1be").await;
     tty.until_visible("Command history").await;
     tty.send("\r").await;
