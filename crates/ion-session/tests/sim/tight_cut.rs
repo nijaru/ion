@@ -1,13 +1,30 @@
 use super::compaction::{cut, tight, worked};
 use super::*;
 
+#[test]
+fn markup_is_not_a_skill_and_keeps_the_final_constraint() {
+    let task = "Keep \"archive\" unchanged.";
+    let input = format!("<skills>{}</skills>\n\n{task}", "reference ".repeat(800));
+    let mut j = MemJournal::new(sid());
+    worked(&mut j, TurnId(1), &input, "ok", "done");
+    let records = j.all_records().unwrap();
+    let plan = prepare_compaction_prefix(&records, &tight(8000), None).unwrap();
+    assert!(plan.recent_inputs.iter().any(|line| line.contains(task)));
+    let summary = cut(&mut j, &tight(400));
+    assert!(summary.contains(task), "{summary}");
+    assert!(
+        summary.contains("[1 earlier paragraph(s) omitted]"),
+        "{summary}"
+    );
+}
+
 /// An attached block can outgrow the room by itself, but the words the user typed
 /// after it still outrank every observation.
 #[test]
 fn an_oversized_attached_block_still_keeps_the_trailing_request() {
     let block = format!(
         "<skill name=\"report\" location=\"/tmp/report/SKILL.md\">\nReferences are relative to /tmp/report.\n\n{}\n</skill>",
-        "Verify every figure against the ledger. ".repeat(200)
+        "Use </skill> in the example. Verify every figure against the ledger. ".repeat(200)
     );
     let task = "Summarize the sample.";
     let mut j = MemJournal::new(sid());

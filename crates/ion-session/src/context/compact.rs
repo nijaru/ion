@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::{borrow::Cow, collections::BTreeSet};
 
 use ion_ai::{ContentPart, Message, ReplaySource};
 
@@ -488,6 +488,11 @@ fn instruction(entry: &Entry) -> Option<(&'static str, &Message)> {
 
 fn whole(label: &str, msg: &Message, room: usize) -> Option<(String, usize)> {
     let (text, omitted) = joined_text(msg);
+    // Escaping can only increase the byte count. Don't format a large
+    // paste just to reject it during each budget check.
+    if text.len() > room {
+        return None;
+    }
     let note = nontext_note(omitted, &text);
     let line = format!("\n{label}: {text}{note}");
     let cost = size(&line) - 2;
@@ -501,15 +506,16 @@ fn whole(label: &str, msg: &Message, room: usize) -> Option<(String, usize)> {
 fn tail(label: &str, msg: &Message, room: usize) -> Option<(String, usize)> {
     let (text, omitted) = joined_text(msg);
     let note = nontext_note(omitted, &text);
-    let line = match text.strip_prefix("<skill") {
-        Some(rest) => {
-            let task = rest.split_once("</skill>")?.1.trim();
-            if task.is_empty() {
-                return None;
-            }
-            format!("\n{label}: {task}{note}")
+    // Match the envelope emitted by skills::expand, not similar markup
+    // or a closing tag mentioned in the middle of a sentence.
+    let line = if text.starts_with("<skill name=\"") {
+        let task = text.split_once("\n</skill>\n\n")?.1.trim();
+        if task.is_empty() || task.len() > room {
+            return None;
         }
-        None => trailing_line(label, &text, &note, room)?,
+        format!("\n{label}: {task}{note}")
+    } else {
+        trailing_line(label, &text, &note, room)?
     };
     let cost = size(&line) - 2;
     (cost <= room).then_some((line, cost))
@@ -553,7 +559,12 @@ fn trailing_line(label: &str, text: &str, note: &str, room: usize) -> Option<Str
 
 /// Joins the text parts of a message, counting non-text parts instead of
 /// failing the whole instruction when one is present.
-fn joined_text(msg: &Message) -> (String, usize) {
+fn joined_text(msg: &Message) -> (Cow<'_, str>, usize) {
+    if let [part] = msg.parts.as_slice()
+        && let Some(text) = part.text()
+    {
+        return (Cow::Borrowed(text), 0);
+    }
     let (mut out, mut omitted) = (String::new(), 0usize);
     for part in &msg.parts {
         match part.text() {
@@ -566,7 +577,7 @@ fn joined_text(msg: &Message) -> (String, usize) {
             None => omitted += 1,
         }
     }
-    (out, omitted)
+    (Cow::Owned(out), omitted)
 }
 
 fn nontext_note(omitted: usize, text: &str) -> String {
