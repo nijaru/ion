@@ -33,7 +33,7 @@ async fn due_refresh_is_fenced_coalesced_and_preserves_old_refresh_token() {
             );
             assert_eq!(home.record()["refresh_in_flight"]["generation"], 2);
             assert_eq!(b.api_key("openai").unwrap().as_deref(), Some(KEY));
-            assert!(matches!(b.status(), AuthStatus::ReLoginRequired(_)));
+            assert!(matches!(b.status(), AuthStatus::RefreshDue { .. }));
             let mut second = std::pin::pin!(b.ensure_fresh(Some(&old), Some(ACCOUNT), &oauth));
             poll_fn(|cx| {
                 assert!(second.as_mut().poll(cx).is_pending());
@@ -60,6 +60,40 @@ async fn due_refresh_is_fenced_coalesced_and_preserves_old_refresh_token() {
     assert_eq!(row["generation"], 2);
     assert_eq!(b.api_key("openai").unwrap().as_deref(), Some(KEY));
     assert!(matches!(b.status(), AuthStatus::Ready { .. }));
+}
+
+#[test]
+fn cancelling_a_lock_waiter_releases_the_blocking_pool() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let home = Home::new();
+        let store = home.store();
+        store.save_api_key("openai", KEY.into()).await.unwrap();
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(home.path().parent().unwrap().join("auth.lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        assert!(
+            timeout(std::time::Duration::from_millis(100), store.logout())
+                .await
+                .is_err()
+        );
+        let barrier = timeout(
+            std::time::Duration::from_secs(1),
+            tokio::task::spawn_blocking(|| ()),
+        )
+        .await;
+        drop(lock);
+        barrier
+            .expect("cancelled auth waiter still holds the only blocking thread")
+            .unwrap();
+    });
 }
 
 #[tokio::test]

@@ -51,34 +51,47 @@ impl AuthStore {
         Ok(doc)
     }
 
+    fn lock_file(&self, create: bool) -> Result<File, AuthError> {
+        let path = self.home.path().join("auth.lock");
+        match path.symlink_metadata() {
+            Ok(meta) => check_file(&meta)?,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err.into()),
+        }
+        let mut opts = open_options();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let file = opts.read(true).write(true).create(create).open(path)?;
+        check_file(&file.metadata()?)?;
+        Ok(file)
+    }
+
+    // Status must not wait on a network redemption or create files.
+    pub(super) fn refresh_busy(&self) -> Result<bool, AuthError> {
+        match self.lock_file(false) {
+            Ok(file) => Ok(!try_lock(&file)?),
+            Err(AuthError::Storage(err)) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(err) => Err(err),
+        }
+    }
+
     pub(super) async fn lock(&self) -> Result<File, AuthError> {
-        let home = self.home.clone();
-        tokio::task::spawn_blocking(move || {
-            ion_session::sqlite::create_private_dir_all(home.path())?;
-            let path = home.path().join("auth.lock");
-            match path.symlink_metadata() {
-                Ok(meta) => check_file(&meta)?,
-                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-                Err(err) => return Err(err.into()),
-            }
-            let mut opts = open_options();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                opts.mode(0o600);
-            }
-            let file = opts
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(path)?;
-            check_file(&file.metadata()?)?;
-            file.lock()?;
-            Ok(file)
+        let store = self.clone();
+        let file = tokio::task::spawn_blocking(move || {
+            ion_session::sqlite::create_private_dir_all(store.home.path())?;
+            store.lock_file(true)
         })
         .await
-        .map_err(|_| io::Error::other("auth lock task failed"))?
+        .map_err(|_| io::Error::other("auth lock task failed"))??;
+        // A blocking lock cannot be cancelled and can pin a runtime worker
+        // even after the caller has stopped waiting for another process.
+        while !try_lock(&file)? {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        Ok(file)
     }
 
     pub(super) fn save(&self, doc: &Document) -> Result<(), AuthError> {
@@ -122,6 +135,14 @@ fn sync_dir(path: &Path) -> io::Result<()> {
     }
     #[cfg(not(windows))]
     std::fs::File::open(path)?.sync_all()
+}
+
+fn try_lock(file: &File) -> io::Result<bool> {
+    match file.try_lock() {
+        Ok(()) => Ok(true),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(false),
+        Err(std::fs::TryLockError::Error(err)) => Err(err),
+    }
 }
 
 fn open_options() -> OpenOptions {

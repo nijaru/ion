@@ -81,6 +81,9 @@ async fn retries_pre_stream_401_once_without_changing_identity() {
             .await;
             let (conn, req) = server.accept("/oauth/token").await;
             assert_eq!(req.form()["refresh_token"], REFRESH);
+            let joining =
+                CodexProvider::new(home.store(), server.oauth(), endpoint(&server)).unwrap();
+            assert_eq!(joining.execution_identity(), p.execution_identity());
             respond(
                 conn,
                 "200 OK",

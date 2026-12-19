@@ -127,6 +127,13 @@ impl fmt::Debug for CodexRecord {
 }
 
 impl CodexRecord {
+    fn refresh_due(self) -> AuthStatus {
+        AuthStatus::RefreshDue {
+            account_id: self.account_id,
+            expires_at: self.expires_at,
+        }
+    }
+
     fn new(tok: LoginTokens, generation: u64) -> Self {
         Self {
             access_token: tok.access_token,
@@ -149,28 +156,40 @@ impl AuthStore {
     }
 
     pub fn status(&self) -> AuthStatus {
-        match self.read().map(|doc| doc.openai_codex) {
-            Ok(Some(rec)) => {
-                if let Some(reason) = rec.relogin() {
-                    AuthStatus::ReLoginRequired(reason.into())
-                } else if rec.is_fresh() {
-                    AuthStatus::Ready {
-                        account_id: rec.account_id,
-                        expires_at: rec.expires_at,
-                    }
-                } else if rec.refresh_token.is_empty() {
-                    AuthStatus::ReLoginRequired(NO_REFRESH.into())
-                } else {
-                    AuthStatus::RefreshDue {
-                        account_id: rec.account_id,
-                        expires_at: rec.expires_at,
-                    }
-                }
+        self.check_status().unwrap_or_else(|err| match err {
+            AuthError::UnsafeStorage(reason) => AuthStatus::UnsafeStorage(reason.into()),
+            _ => AuthStatus::UnsafeStorage("cannot read auth.json".into()),
+        })
+    }
+
+    fn check_status(&self) -> Result<AuthStatus, AuthError> {
+        let Some(mut rec) = self.read()?.openai_codex else {
+            return Ok(AuthStatus::SignedOut);
+        };
+        if rec.refresh_in_flight.is_some() {
+            // A provider may bind the account while another writer is busy.
+            // ensure_fresh rechecks the fence under the lock before use.
+            if self.refresh_busy()? {
+                return Ok(rec.refresh_due());
             }
-            Ok(None) => AuthStatus::SignedOut,
-            Err(AuthError::UnsafeStorage(reason)) => AuthStatus::UnsafeStorage(reason.into()),
-            Err(_) => AuthStatus::UnsafeStorage("cannot read auth.json".into()),
+            // The writer may have finished since the first read.
+            let Some(latest) = self.read()?.openai_codex else {
+                return Ok(AuthStatus::SignedOut);
+            };
+            rec = latest;
         }
+        Ok(if let Some(reason) = rec.relogin() {
+            AuthStatus::ReLoginRequired(reason.into())
+        } else if rec.is_fresh() {
+            AuthStatus::Ready {
+                account_id: rec.account_id,
+                expires_at: rec.expires_at,
+            }
+        } else if rec.refresh_token.is_empty() {
+            AuthStatus::ReLoginRequired(NO_REFRESH.into())
+        } else {
+            rec.refresh_due()
+        })
     }
 
     pub async fn save_login(&self, tok: LoginTokens) -> Result<(), AuthError> {
