@@ -490,8 +490,17 @@ fn scripted_response(req: &Request) -> Response {
         [_, ("edit", _, true)] => (ContentPart::Text("cannot edit".into()), StopReason::EndTurn),
         other => panic!("unexpected history {other:?}"),
     };
+    let mut parts = vec![part];
+    if matches!(&parts[0], ContentPart::ToolCall { name, .. } if name == "compact")
+        && req.tools.iter().any(|tool| tool.name == "edit")
+    {
+        parts.push(call(
+            "edit",
+            json!({"path":"a","old":"broken","new":"fixed"}),
+        ));
+    }
     Response {
-        parts: vec![part],
+        parts,
         stop,
         usage: Some(ion_ai::Usage {
             output: 1,
@@ -1206,6 +1215,64 @@ fn dropped_activation_recovers_only_committed_work() {
         );
         assert!(local.journal.head().unwrap().active.is_none());
     }
+}
+
+#[test]
+fn lost_edit_after_compact_recovers_one_continuation() {
+    let mut host = local_with_tools(["compact", "edit"]);
+    host.pending.set(false);
+    let mut cx = Context::from_waker(Waker::noop());
+    {
+        let mut activation = host.start();
+        activation.cut = Some(Cut::AfterEdit);
+        assert!(pin!(driver::run(activation)).poll(&mut cx).is_pending());
+    }
+    assert_eq!(host.file, "fixed");
+    assert!(host.release.is_none());
+    host.journal = host.journal.reopen();
+    let before = host.journal.all_records().unwrap();
+    assert!(matches!(&before.last().unwrap().entry,
+        Entry::ToolResult { tool, status: ToolStatus::Ok, compact: Some(req), .. }
+        if tool == "compact" && req.continue_after_compaction));
+    let head = host.journal.head().unwrap();
+    let pending = &head.active.as_ref().unwrap().pending_intents;
+    assert_eq!(pending.len(), 1);
+    assert!(before.iter().any(|r| matches!(&r.entry,
+        Entry::ToolIntent { tool, occ, replay: ReplayPolicy::Unsafe, .. }
+        if tool == "edit" && pending.contains_key(occ))));
+    let mut recovered = host.activate();
+    recovered.resume(ExecutionId::current(&head).unwrap());
+    // One recovery commit, before either summary or model I/O.
+    let records = recovered.local.journal.all_records().unwrap();
+    let entries: Vec<_> = records[before.len()..].iter().map(|r| &r.entry).collect();
+    assert!(matches!(entries.as_slice(), [
+        Entry::TurnResumed { turn: TurnId(1), .. },
+        Entry::ToolResult { occ, status: ToolStatus::Unknown, .. },
+        Entry::TurnEnded { turn: TurnId(1), outcome: ion_session::TurnOutcome::Completed, .. },
+        Entry::TurnStarted { turn: TurnId(2), origin: ion_session::PromptOrigin::Continuation, .. },
+        Entry::TurnResumed { turn: TurnId(2), .. },
+    ] if pending.contains_key(occ)));
+    assert!(recovered.local.release.is_none());
+    assert!(matches!(
+        pin!(driver::run(recovered)).poll(&mut cx),
+        Poll::Ready(Ok(()))
+    ));
+    assert_eq!(host.executed, ["compact", "edit"]);
+    assert_eq!(host.sends.len(), 2);
+    let prompt = host.sends[1].messages.last().unwrap();
+    assert_eq!(prompt.role, Role::User);
+    assert!(prompt.parts.iter().any(|p| matches!(p, ContentPart::Text(t)
+        if t.contains("Tool outcome unknown") && t.contains("Verify"))));
+    assert_eq!(host.settled.len(), 2);
+    assert_eq!(host.summaries.len(), 1);
+    assert_eq!(
+        host.release,
+        Some(lifecycle::Release {
+            first: TurnId(1),
+            last: TurnId(2),
+            allow_follow_ups: true
+        })
+    );
 }
 
 #[test]

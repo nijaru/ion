@@ -258,24 +258,73 @@ async fn interrupt_joins_active_tool_and_skips_remaining_calls() {
     s.close().await.unwrap();
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Finish {
+    Success,
+    Failure,
+    Stop,
+}
+
+#[derive(Default)]
+struct Cleanup {
+    entered: Notify,
+    release: Notify,
+}
+
+impl ion_agent::Hook for Cleanup {
+    fn on_stop(&self, turn: TurnId) -> ion_agent::HookFuture<'_> {
+        Box::pin(async move {
+            assert_eq!(turn, TurnId(2));
+            self.entered.notify_one();
+            self.release.notified().await;
+            Ok(())
+        })
+    }
+}
+
 #[tokio::test]
 async fn process_loss_during_unsafe_tool_preserves_receipt_and_evidence() {
-    const CHILD: &str = "ION_TEST_CRASH_WORKSPACE";
-    let child = std::env::var_os(CHILD);
-    let dir;
-    let root = match &child {
-        Some(path) => std::path::Path::new(path),
-        None => {
-            dir = tempdir().unwrap();
-            dir.path()
+    for finish in [Finish::Success, Finish::Failure, Finish::Stop] {
+        tokio::time::timeout(Duration::from_secs(15), recover_edit(finish))
+            .await
+            .unwrap_or_else(|_| panic!("recovery timed out: {finish:?}"));
+    }
+}
+
+const CHILD: &str = "ION_TEST_CRASH_WORKSPACE";
+
+async fn crash_child(root: &std::path::Path) {
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "custody::process_loss_during_unsafe_tool_preserves_receipt_and_evidence",
+        ])
+        .env(CHILD, root)
+        .spawn()
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert_eq!(status.code(), Some(73));
+            return;
         }
-    };
-    let db = root.join("session.db");
-    let workspace = root.join("workspace");
-    let key = RequestKey("once".into());
-    let crashing = child.is_some();
+        if tokio::time::Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("child did not reach the edit");
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+fn edit_runtime(
+    root: &std::path::Path,
+    crashing: bool,
+    cleanup: Arc<Cleanup>,
+    script: Arc<ScriptedProvider>,
+) -> Runtime {
     let effect = root.join("effect");
-    let tool = fn_tool(spec("once"), move |_: Value, _| {
+    let tool = fn_tool(spec("edit"), move |_: Value, _| {
         use std::io::Write;
         let mut file = std::fs::OpenOptions::new()
             .create(true)
@@ -289,19 +338,47 @@ async fn process_loss_during_unsafe_tool_preserves_receipt_and_evidence() {
         }
         async { Ok(ToolOutput::default()) }
     });
-    let runtime = |script| {
-        Runtime::builder(script, model())
-            .cwd(&workspace)
-            .tools(vec![Arc::new(tool)])
-            .build()
-            .unwrap()
+    Runtime::builder(script, model())
+        .hooks(ion_agent::HookPipeline::new(vec![cleanup]))
+        .cwd(root.join("workspace"))
+        .compaction(ion_agent::CompactionPolicy {
+            enabled: false,
+            summarizer: Some((
+                Arc::new(ScriptedProvider::new([say("Check the file.")])),
+                model(),
+            )),
+            ..Default::default()
+        })
+        .tools(vec![Arc::new(ion_agent::CompactTool), Arc::new(tool)])
+        .build()
+        .unwrap()
+}
+
+async fn recover_edit(finish: Finish) {
+    let child = std::env::var_os(CHILD);
+    let dir;
+    let root = match &child {
+        Some(path) => std::path::Path::new(path),
+        None => {
+            dir = tempdir().unwrap();
+            dir.path()
+        }
     };
+    let db = root.join("session.db");
+    let workspace = root.join("workspace");
+    let key = RequestKey("once".into());
+    let crashing = child.is_some();
+    let cleanup = Arc::new(Cleanup::default());
+    let runtime = |script| edit_runtime(root, crashing, cleanup.clone(), script);
     if crashing {
-        let rt = runtime(Arc::new(ScriptedProvider::new([calls(vec![call(
-            "a",
-            "once",
-            json!({}),
-        )])])));
+        let rt = runtime(Arc::new(ScriptedProvider::new([calls(vec![
+            call(
+                "schedule",
+                "compact",
+                json!({"continue_after_compaction":true}),
+            ),
+            call("change", "edit", json!({})),
+        ])])));
         let session = rt.open_new(&db).await.unwrap();
         let turn = session
             .submit_keyed(key, input("run"))
@@ -315,22 +392,35 @@ async fn process_loss_during_unsafe_tool_preserves_receipt_and_evidence() {
     }
 
     std::fs::create_dir(&workspace).unwrap();
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "custody::process_loss_during_unsafe_tool_preserves_receipt_and_evidence",
-        ])
-        .env(CHILD, root)
-        .status()
-        .unwrap();
-    assert_eq!(status.code(), Some(73));
+    crash_child(root).await;
     std::fs::remove_dir(&workspace).unwrap();
     let history = ion_session::SqliteHistory::open(&db).unwrap();
     let active = history.unfinished_turn().unwrap().unwrap();
     assert_eq!(active.pending_intents.len(), 1);
     let rev = history.rev().unwrap();
+    let before = history.page(Seq(0), 32).unwrap();
+    assert!(matches!(&before.last().unwrap().entry,
+        Entry::ToolResult { tool, status: ToolStatus::Ok, compact: Some(req), .. }
+        if tool == "compact" && req.continue_after_compaction));
+    assert!(before.iter().any(|r| matches!(&r.entry,
+        Entry::ToolIntent { tool, occ, replay: ion_session::ReplayPolicy::Unsafe, .. }
+        if tool == "edit" && active.pending_intents.contains_key(occ))));
+    assert_eq!(std::fs::read(root.join("effect")).unwrap(), b"x");
     std::fs::create_dir(&workspace).unwrap();
-    let script = Arc::new(ScriptedProvider::new([say("inspect before retrying")]));
+    let (entered, started) = oneshot::channel();
+    let (release, gate) = oneshot::channel();
+    let response = stream::once(async move {
+        entered.send(()).unwrap();
+        gate.await.unwrap();
+        let mut response = say("inspect before retrying");
+        if finish == Finish::Failure {
+            response.stop = ion_agent::StopReason::ContentFilter;
+        }
+        Ok(StreamEvent::Done(response))
+    });
+    let script = Arc::new(ScriptedProvider::from_streams([Ok(
+        Box::pin(response) as EventStream
+    )]));
     let session = runtime(script.clone()).open_existing(&db).await.unwrap();
     let duplicate = session.submit_keyed(key, input("run")).await.unwrap();
     assert!(
@@ -339,17 +429,128 @@ async fn process_loss_during_unsafe_tool_preserves_receipt_and_evidence() {
     assert_eq!(history.rev().unwrap(), rev);
     assert!(script.requests().is_empty());
     let proof = session.recovery().await.unwrap().unwrap();
+    let observer = session.observe();
     let run = session
-        .resume(proof, Default::default())
+        .resume(proof.clone(), Default::default())
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(run.wait().await.unwrap().outcome, TurnOutcome::Completed);
+    assert_eq!(run.turn(), active.turn);
+    started.await.unwrap();
+    drop(observer);
+    assert!(matches!(
+        TurnMachine::step(
+            &history.head().unwrap(),
+            None,
+            Event::StopRequested {
+                target: proof,
+                wall_ms: WallMs(3)
+            }
+        ),
+        Err(MachineError::StaleTurn { .. })
+    ));
+    let mut settlements = session.observe();
+    let outcome = finish_successor(finish, &session, &run, &cleanup, release).await;
     session.close().await.unwrap();
+    let mut ended = Vec::new();
+    while let Some(notice) = settlements.recv().await {
+        if let Notice::TurnSettled {
+            turn,
+            outcome,
+            continuation,
+            ..
+        } = notice
+        {
+            ended.push((turn, outcome, continuation));
+        }
+    }
+    assert_eq!(ended, [(TurnId(2), outcome, None)]);
     assert_eq!(std::fs::read(root.join("effect")).unwrap(), b"x");
-    assert_eq!(script.requests().len(), 1);
-    assert!(history.page(rev,32).unwrap().iter().any(|r|matches!(&r.entry,
-        Entry::ToolResult{occ,status:ToolStatus::Unknown,..} if active.pending_intents.contains_key(occ))));
+    let requests = script.requests();
+    assert_eq!(requests.len(), 1);
+    let after = history.page(rev, 32).unwrap();
+    let entries: Vec<_> = after.iter().map(|r| &r.entry).collect();
+    assert!(matches!(entries.as_slice(), [
+        Entry::TurnResumed { turn: TurnId(1), .. },
+        Entry::ToolResult { occ, status: ToolStatus::Unknown, .. },
+        Entry::TurnEnded { turn: TurnId(1), outcome: TurnOutcome::Completed, .. },
+        Entry::TurnStarted { turn: TurnId(2), origin: ion_session::PromptOrigin::Continuation, input, .. },
+        Entry::TurnResumed { turn: TurnId(2), .. }, ..
+    ] if active.pending_intents.contains_key(occ) && requests[0].messages.last() == Some(input)));
+    let prompt = requests[0].messages.last().unwrap();
+    assert!(prompt.parts.iter().any(|p| matches!(p, ContentPart::Text(t)
+        if t.contains("Tool outcome unknown") && t.contains("Verify"))));
+    let tail = &entries[5..];
+    assert!(tail.iter().any(|e| matches!(e, Entry::Compaction { .. })));
+    assert!(matches!(
+        tail.last(),
+        Some(Entry::TurnEnded {
+            turn: TurnId(2),
+            ..
+        })
+    ));
+    assert!(!tail[..tail.len() - 1].iter().any(|e| matches!(
+        e,
+        Entry::TurnStarted { .. }
+            | Entry::TurnEnded { .. }
+            | Entry::ToolIntent { .. }
+            | Entry::ToolResult { .. }
+    )));
+}
+
+async fn finish_successor(
+    finish: Finish,
+    session: &ion_agent::Session,
+    run: &ion_agent::Run,
+    cleanup: &Cleanup,
+    release: oneshot::Sender<()>,
+) -> TurnOutcome {
+    let mut join = Box::pin(run.wait());
+    assert!(futures_util::poll!(&mut join).is_pending());
+    let mut queued = Box::pin(session.follow_up(input("dependent")));
+    if finish != Finish::Success {
+        assert!(futures_util::poll!(&mut queued).is_pending());
+    }
+    if finish == Finish::Stop {
+        // On this current-thread runtime the first poll queues the request,
+        // but the actor cannot acknowledge it until we yield. Abandon the reply.
+        let mut stop = Box::pin(run.request_stop());
+        assert!(futures_util::poll!(&mut stop).is_pending());
+        drop(stop);
+        cleanup.entered.notified().await;
+        // Model completion itself can wait behind the stop hook.
+        let stopping = session
+            .history()
+            .unwrap()
+            .unfinished_turn()
+            .unwrap()
+            .unwrap();
+        assert_eq!(stopping.turn, TurnId(2));
+        assert!(stopping.stopping);
+        assert!(!run.request_stop().await.unwrap());
+        assert!(futures_util::poll!(&mut join).is_pending());
+        assert!(futures_util::poll!(&mut queued).is_pending());
+        cleanup.release.notify_one();
+    } else {
+        release.send(()).unwrap();
+    }
+    let out = join.await.unwrap();
+    assert_eq!(out.turn, TurnId(2));
+    match finish {
+        Finish::Success => {
+            assert_eq!(out.outcome, TurnOutcome::Completed);
+            assert_eq!(out.text, "inspect before retrying");
+        }
+        Finish::Failure => assert!(matches!(out.outcome, TurnOutcome::Failed(_))),
+        Finish::Stop => assert_eq!(out.outcome, TurnOutcome::Stopped),
+    }
+    if finish != Finish::Success {
+        assert!(matches!(
+            queued.await,
+            Err(RuntimeError::AdmissionCancelled)
+        ));
+    }
+    out.outcome
 }
 
 #[tokio::test]
