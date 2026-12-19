@@ -168,9 +168,13 @@ async fn tui_login_refuses_plain_http_lan_without_prompting_for_a_key() {
 #[tokio::test]
 async fn providers_add_a_route_then_switch_without_changing_the_draft_or_default() {
     let cli = Cli::new();
+    let Some(sock) = listen().await else { return };
     let first = route("first", "127.0.0.1:1");
     let home = save(&cli, vec![first.clone()]);
-    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    let db = home.sessions().join("switch.db");
+    let args = ["--session", db.to_str().unwrap(), "--read-only"];
+    let open = || Pty::open(cli.cmd(args).env("ION_TEST_LIST_KEY", "fixture-key"));
+    let mut tty = open();
     tty.ready().await;
     tty.send("pending draft\x0c").await;
     tty.until_visible("Ctrl+L providers").await;
@@ -178,8 +182,11 @@ async fn providers_add_a_route_then_switch_without_changing_the_draft_or_default
     tty.until_visible("+ Add custom provider").await;
     tty.send("add custom\r").await;
     tty.until("Provider name: ").await;
-    tty.send("lab\rhttp://127.0.0.1:1/v1\rresponses\r\rsecond\r64000\r")
-        .await;
+    tty.send(&format!(
+        "lab\rhttp://{}/v1\rchat\rION_TEST_LIST_KEY\rsecond\r64000\r",
+        sock.local_addr().unwrap()
+    ))
+    .await;
     tty.until("Save provider lab?").await;
     tty.send("y\r").await;
     tty.reply_cursor().await;
@@ -187,6 +194,8 @@ async fn providers_add_a_route_then_switch_without_changing_the_draft_or_default
     tty.send("\r").await;
     tty.until_visible("Browse and refresh models").await;
     tty.send("\r").await;
+    // Discovery may fail; the explicitly configured model must still work.
+    drop(models_request(&sock).await);
     tty.until_frame("only lab is shown", |s| {
         s.contains("64k context")
             && model_row(s, "second", "lab")
@@ -198,9 +207,37 @@ async fn providers_add_a_route_then_switch_without_changing_the_draft_or_default
         s.contains("Model: lab/second") && s.contains("pending draft")
     })
     .await;
-    assert_eq!(active(&home), first);
-    tty.send("\x15/quit\r").await;
-    tty.done().await;
+    let submit = async |tty: &mut Pty, prompt: &str, reply: &str| {
+        tty.send("\r").await;
+        let (mut conn, hdr, body) = crate::auth::request(&sock, "/v1/chat/completions").await;
+        assert_eq!(hdr["authorization"], "Bearer fixture-key");
+        let req = decode(&body);
+        assert_eq!(req["model"], "second");
+        let messages = req["messages"].as_array().unwrap();
+        assert_eq!(messages.last().unwrap()["content"], prompt);
+        assert_eq!(
+            messages
+                .iter()
+                .filter(|m| m["role"] == "user" && m["content"] == "pending draft")
+                .count(),
+            1
+        );
+        assert!(req["tools"].as_array().unwrap().iter().all(|t| !matches!(
+            t["function"]["name"].as_str(),
+            Some("bash" | "edit" | "write")
+        )));
+        super::sessions::say(&mut conn, reply).await;
+        tty.until_idle(reply).await;
+        tty.send("/quit\r").await;
+        tty.done().await;
+        assert_eq!(active(&home), first);
+    };
+    submit(&mut tty, "pending draft", "first review").await;
+
+    let mut reopened = open();
+    reopened.ready().await;
+    reopened.send("continue review").await;
+    submit(&mut reopened, "continue review", "second review").await;
 }
 
 #[tokio::test]
