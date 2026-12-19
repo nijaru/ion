@@ -1,17 +1,30 @@
 use super::ToolCapture;
 use ion_ai::ImageData;
+use ion_session::ToolStatus;
 
-/// A tool can report only settled outcomes. The actor owns skipped and
-/// unknown results, which depend on dispatch and custody.
+/// The actor owns skipped and unknown results. A managed command can
+/// outlive a completed launch or poll call.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ToolOutcome {
     #[default]
     Success,
+    Yielded,
+    StopRequested,
     Failure,
     Interrupted,
 }
 
 impl ToolOutcome {
+    pub(crate) fn status(self) -> ToolStatus {
+        match self {
+            Self::Success => ToolStatus::Ok,
+            Self::Yielded => ToolStatus::Yielded,
+            Self::StopRequested => ToolStatus::StopRequested,
+            Self::Failure => ToolStatus::Error,
+            Self::Interrupted => ToolStatus::Interrupted,
+        }
+    }
+
     pub fn from_error(is_error: bool) -> Self {
         if is_error {
             Self::Failure
@@ -35,7 +48,7 @@ pub struct ToolOutput {
 
 impl ToolOutput {
     pub fn is_error(&self) -> bool {
-        self.outcome != ToolOutcome::Success
+        self.outcome.status().is_error()
     }
 
     pub(crate) fn bytes(&self) -> usize {

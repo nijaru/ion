@@ -41,7 +41,7 @@ async fn execute(s: &Session, args: Value) -> (ToolStatus, String) {
 
 async fn start(s: &Session, command: &str) -> String {
     let (status, view) = execute(s, json!({"command":command, "yield_ms":0})).await;
-    assert_eq!(status, ToolStatus::Ok, "{view}");
+    assert_eq!(status, ToolStatus::Yielded, "{view}");
     view.lines()
         .next()
         .unwrap()
@@ -68,7 +68,7 @@ async fn managed_input_and_collection_are_scoped_to_the_open_session() {
             "{view}"
         );
     }
-    assert_eq!(execute(&s, poll.clone()).await.0, ToolStatus::Ok);
+    assert_eq!(execute(&s, poll.clone()).await.0, ToolStatus::Yielded);
     let (_, view) = execute(
         &s,
         json!({"command_id":id, "stdin":"hello\n", "yield_ms":50}),

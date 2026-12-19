@@ -114,7 +114,7 @@ fn render_bounded(
                 ToolStatus::Unknown => "? ",
                 ToolStatus::Skipped | ToolStatus::Interrupted => "– ",
                 ToolStatus::Ok if tool == "subagent" => "✓ ",
-                ToolStatus::Ok => "• ",
+                ToolStatus::Ok | ToolStatus::Yielded | ToolStatus::StopRequested => "• ",
             },
             status_style(*status),
         ),
@@ -311,7 +311,7 @@ fn render_bounded(
         }
     } else if matches!(detail, Detail::Inline(_))
         && tool == "bash"
-        && *status == ToolStatus::Ok
+        && !status.is_error()
         && (captured.is_some() || preview != "[output omitted]")
     {
         let tail_text = tail.unwrap_or(text);
@@ -364,7 +364,7 @@ fn compact_children(calls: &[ChildTool], limit: usize) -> Vec<usize> {
     }
     let mut picked = Vec::with_capacity(limit);
     for (i, call) in calls.iter().enumerate() {
-        if call.status != ToolStatus::Ok {
+        if call.status.is_error() {
             picked.push(i);
             if picked.len() == limit {
                 break;
@@ -405,7 +405,7 @@ fn nested(
     for (pos, &i) in shown.iter().enumerate() {
         let call = &children[i];
         let last = pos + 1 == shown.len() && more == 0;
-        let marker = if call.status == ToolStatus::Ok {
+        let marker = if !call.status.is_error() {
             BORDER
         } else {
             status_style(call.status)
@@ -545,6 +545,8 @@ fn status_labels(status: ToolStatus, partial: bool) -> &'static [&'static str] {
         ToolStatus::Interrupted => &[" · interrupted", " · stop", "stop", "I"],
         ToolStatus::Skipped => &[" · skipped", " · skip", "skipped", "skip", "S"],
         ToolStatus::Unknown => &[" · outcome unknown", " · unknown", "unknown", "unk", "U"],
+        ToolStatus::Yielded => &[" · yielded", "yielded", "Y"],
+        ToolStatus::StopRequested => &[" · stop requested", " · stopping", "stopping", "S"],
         ToolStatus::Ok if partial => &[" · partial output", " · partial", "partial", "P"],
         ToolStatus::Ok => &[],
     }
@@ -552,7 +554,11 @@ fn status_labels(status: ToolStatus, partial: bool) -> &'static [&'static str] {
 
 fn status_style(status: ToolStatus) -> Style {
     match status {
-        ToolStatus::Ok | ToolStatus::Skipped | ToolStatus::Interrupted => DIM,
+        ToolStatus::Ok
+        | ToolStatus::Yielded
+        | ToolStatus::StopRequested
+        | ToolStatus::Skipped
+        | ToolStatus::Interrupted => DIM,
         ToolStatus::Error => ERR,
         ToolStatus::Unknown => WARN,
     }
@@ -754,7 +760,7 @@ pub(super) fn group_head(items: &[Item], w: u16, open: Option<&OpenBatch>) -> Ro
             unreachable!()
         };
         match status {
-            ToolStatus::Ok => {}
+            ToolStatus::Ok | ToolStatus::Yielded | ToolStatus::StopRequested => {}
             ToolStatus::Error => failed += 1,
             ToolStatus::Unknown => unknown += 1,
             ToolStatus::Skipped => skipped += 1,

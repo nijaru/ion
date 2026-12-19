@@ -1,6 +1,6 @@
 //! Live shell commands belong to one open session, never to a shared tool
 //! catalog or a journal PID. Only the process driver can report settlement.
-use crate::{Policy, ToolContext, ToolError, ToolOutput};
+use crate::{Policy, ToolContext, ToolError, ToolOutcome, ToolOutput};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -218,10 +218,14 @@ impl ToolContext {
                 (&mut *task).await
             }
             () = tokio::time::sleep(wait), if can_yield => {
-                let state = if cmd.stop.is_cancelled() { "Stopping" } else { "Running" };
+                let (state, outcome) = if cmd.stop.is_cancelled() {
+                    ("Stopping", ToolOutcome::StopRequested)
+                } else {
+                    ("Running", ToolOutcome::Yielded)
+                };
                 let tail = cmd.tail.lock().unwrap_or_else(|e| e.into_inner());
                 let model_view = format!("{state}: command_id={id}\nLatest output:\n{tail}");
-                return Ok(ToolOutput { model_view, ..Default::default() });
+                return Ok(ToolOutput { model_view, outcome, ..Default::default() });
             }
         };
         slot.take();

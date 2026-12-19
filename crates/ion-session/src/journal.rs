@@ -28,6 +28,10 @@ pub enum ReplayPolicy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToolStatus {
     Ok,
+    /// The call returned a handle, not the command's exit status.
+    Yielded,
+    /// Cancellation was requested but termination has not been observed.
+    StopRequested,
     Error,
     Skipped,
     Unknown,
@@ -60,6 +64,11 @@ pub struct ExecutionNote {
 }
 
 impl ToolStatus {
+    /// A provisional command receipt is a valid response to the tool call.
+    pub fn is_error(self) -> bool {
+        !matches!(self, Self::Ok | Self::Yielded | Self::StopRequested)
+    }
+
     /// Preserve uncertainty on protocols with only success and failure outcomes.
     pub fn result_text(self, text: Cow<'_, str>) -> Cow<'_, str> {
         if self == Self::Unknown {

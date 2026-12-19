@@ -142,11 +142,7 @@ async fn tool(
         Err(err) => ToolDone::not_started(call, err),
         Ok((tool, args)) => match tool.execute(args, ctx).await {
             Ok(out) => ToolDone {
-                status: match out.outcome {
-                    ToolOutcome::Success => ToolStatus::Ok,
-                    ToolOutcome::Failure => ToolStatus::Error,
-                    ToolOutcome::Interrupted => ToolStatus::Interrupted,
-                },
+                status: out.outcome.status(),
                 out,
                 cleanup: None,
                 compact: None,

@@ -46,13 +46,13 @@ impl Room {
             n = 0;
             *view = "Tool attachments omitted: image budget exceeded. Retry with smaller images."
                 .into();
-            if *status == ToolStatus::Ok {
+            if !status.is_error() {
                 *status = ToolStatus::Error;
             }
         }
         let mut limit = (self.bytes - n).min(super::VIEW_LIMIT);
         if *status != ToolStatus::Ok {
-            // Preserve failure and cancellation evidence even in an exhausted batch.
+            // Preserve diagnostics and command handles even in an exhausted batch.
             limit = limit.max(512);
             if view.trim().is_empty() {
                 *view = "Tool failed without a diagnostic.".into();

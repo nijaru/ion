@@ -583,6 +583,28 @@ async fn model_can_yield_and_finish_a_command_on_the_next_turn() {
     );
     say(&mut conn, "Reader finished").await;
     tty.until_idle("Reader finished").await;
+    // The launch receipt is not an exit verdict, even after the later
+    // collection succeeds and both calls are folded into one checkpoint.
+    let history = SqliteHistory::open(cli.path().join("managed.db")).unwrap();
+    let records = history.page(Seq(0), 100).unwrap();
+    let cfg = ion_session::ContextConfig {
+        max_input_bytes: 8192,
+        reply_reserve_bytes: 1024,
+        keep_recent_turns: 0,
+    };
+    let plan = ion_session::prepare_compaction_prefix(&records, &cfg, None).unwrap();
+    let receipts: Vec<_> = plan
+        .recent
+        .iter()
+        .map(|n| (n.target.as_str(), n.status))
+        .collect();
+    assert_eq!(
+        receipts,
+        [
+            ("read x; echo reply-$x", ToolStatus::Yielded),
+            (id, ToolStatus::Ok)
+        ]
+    );
     tty.send("\x1be").await;
     tty.until_frame("command receipts", |frame| {
         frame.contains("yielded")

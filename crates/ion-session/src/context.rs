@@ -17,7 +17,7 @@ use ion_ai::{ContentPart, ImageData, Message, ReplaySource, Role};
 use serde::Serialize;
 
 use crate::journal::tool_calls;
-use crate::{ArtifactRef, AttemptId, Entry, Record, Seq, ToolStatus, TurnId};
+use crate::{ArtifactRef, AttemptId, Entry, Record, Seq, TurnId};
 
 #[derive(Clone, Copy)]
 enum Prune {
@@ -469,7 +469,7 @@ impl<'a> Projection<'a> {
                 name: tool,
                 text: status.result_text(text),
                 images,
-                is_error: *status != ToolStatus::Ok,
+                is_error: status.is_error(),
             };
             let mut part = result(Cow::Borrowed(model_view.as_str()), images.as_slice());
             if !matches!(prune, Prune::None) {

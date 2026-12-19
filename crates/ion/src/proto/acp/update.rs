@@ -157,7 +157,7 @@ fn bounded_tool_result(
     images: &[ion_ai::ImageData],
 ) -> Value {
     let mut text = status.result_text(model_view.into());
-    let status = if status == ToolStatus::Ok {
+    let status = if !status.is_error() {
         "completed"
     } else {
         "failed"
