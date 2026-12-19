@@ -1,5 +1,6 @@
 use std::io::Write;
 
+use clap::ValueEnum;
 use ion_ai::http::WireFormat;
 use ion_harness::{
     auth::{AuthStore, valid_provider_id},
@@ -8,7 +9,7 @@ use ion_harness::{
 use tokio::io::{AsyncBufRead, BufReader};
 
 use super::input::{self, Line};
-use crate::setup::input as invalid;
+use crate::{args::Wire, setup::input as invalid};
 
 pub async fn add_provider(home: &IonHome) -> crate::Result<String> {
     let mut src = BufReader::new(ion::proto::stdio::stdin()?);
@@ -48,12 +49,8 @@ impl<R: AsyncBufRead + Unpin, W: Write> Prompt<'_, R, W> {
     ) -> crate::Result<()> {
         loop {
             let raw = self.line(prompt).await?;
-            let mut next = route.clone();
-            match parse(&mut next, raw.trim()) {
-                Ok(()) => {
-                    *route = next;
-                    return Ok(());
-                }
+            match parse(route, raw.trim()) {
+                Ok(()) => return Ok(()),
                 Err(msg) => self.say(&msg)?,
             }
         }
@@ -66,34 +63,27 @@ async fn run<R: AsyncBufRead + Unpin, W: Write>(
     out: &mut W,
 ) -> crate::Result<String> {
     let mut ui = Prompt { src, out };
-    ui.say("Create a custom provider. No API key is requested here; use /login after saving.")?;
+    ui.say("Add a provider and its first model. Do not paste an API key here.")?;
     let cfg = home.load()?;
     let keys = AuthStore::new(home.clone()).saved_api_keys()?;
-    let mut route = Route {
-        provider: String::new(),
-        model: "model".into(),
-        wire: WireFormat::ChatCompletions,
-        endpoint: String::new(),
-        api_key_env: None,
-        chat_token_field: None,
-        context_window: None,
-        reported_context_window: None,
-        pricing: None,
-        default_effort: None,
-    };
+    let mut route = Route::new("", "model", "");
     ui.fill("Provider name: ", &mut route, |r, raw| {
         check_name(&cfg, &keys, raw)?;
         r.provider = raw.into();
         Ok(())
     })
     .await?;
-    ui.fill("Endpoint URL (no credentials): ", &mut route, |r, raw| {
-        r.endpoint = raw.into();
-        check_route(r)
-    })
+    ui.fill(
+        "Base URL (e.g. http://localhost:8080/v1, no credentials): ",
+        &mut route,
+        |r, raw| {
+            r.endpoint = raw.into();
+            check_route(r)
+        },
+    )
     .await?;
     ui.fill(
-        "Wire format [chat] (chat, responses, anthropic, gemini): ",
+        "API format [chat] (chat, responses, anthropic, gemini): ",
         &mut route,
         |r, raw| {
             r.wire = parse_wire(raw)?;
@@ -102,7 +92,7 @@ async fn run<R: AsyncBufRead + Unpin, W: Write>(
     )
     .await?;
     ui.fill(
-        "API key env var (optional; leave blank to use /login): ",
+        "API key variable name (blank for no key or /login later): ",
         &mut route,
         |r, raw| {
             r.api_key_env = (!raw.is_empty()).then(|| raw.to_owned());
@@ -110,10 +100,14 @@ async fn run<R: AsyncBufRead + Unpin, W: Write>(
         },
     )
     .await?;
-    ui.fill("Model ID: ", &mut route, |r, raw| {
-        r.model = raw.into();
-        check_route(r)
-    })
+    ui.fill(
+        "Model ID (exact name from the server): ",
+        &mut route,
+        |r, raw| {
+            r.model = raw.into();
+            check_route(r)
+        },
+    )
     .await?;
     ui.fill(
         "Context window in tokens (optional): ",
@@ -125,10 +119,15 @@ async fn run<R: AsyncBufRead + Unpin, W: Write>(
     )
     .await?;
 
-    let wire = serde_json::to_value(route.wire)?;
-    let wire = wire.as_str().unwrap_or_default();
+    let wire = match route.wire {
+        WireFormat::ChatCompletions => "OpenAI Chat Completions",
+        WireFormat::Responses => "OpenAI Responses",
+        WireFormat::Gemini => "Gemini",
+        WireFormat::Anthropic => "Anthropic Messages",
+        WireFormat::CodexResponses => "Codex",
+    };
     let mut summary = format!(
-        "Provider: {}\nEndpoint: {}\nWire: {wire}\nModel: {}",
+        "Provider: {}\nBase URL: {}\nAPI: {wire}\nModel: {}",
         route.provider, route.endpoint, route.model
     );
     if let Some(env) = &route.api_key_env {
@@ -190,13 +189,13 @@ fn check_name(cfg: &Config, keys: &[String], id: &str) -> Result<(), String> {
 }
 
 fn parse_wire(raw: &str) -> Result<WireFormat, String> {
-    match raw.to_ascii_lowercase().as_str() {
-        "" | "chat" => Ok(WireFormat::ChatCompletions),
-        "responses" => Ok(WireFormat::Responses),
-        "anthropic" => Ok(WireFormat::Anthropic),
-        "gemini" => Ok(WireFormat::Gemini),
-        "codex" => Err("Codex wire format is reserved for openai-codex.".into()),
-        _ => Err("Choose chat, responses, anthropic, or gemini.".into()),
+    if raw.is_empty() {
+        return Ok(WireFormat::ChatCompletions);
+    }
+    match Wire::from_str(raw, true) {
+        Ok(Wire::Codex) => Err("Codex wire format is reserved for openai-codex.".into()),
+        Ok(wire) => Ok(wire.into()),
+        Err(_) => Err("Choose chat, responses, anthropic, or gemini.".into()),
     }
 }
 
@@ -234,9 +233,7 @@ mod tests {
     }
 
     fn route(provider: &str, model: &str) -> Route {
-        let mut route = PROVIDERS[0].route(model);
-        route.provider = provider.into();
-        route
+        Route::new(provider, model, "https://example.test/v1")
     }
 
     #[tokio::test]
@@ -259,7 +256,8 @@ mod tests {
         )
         .await;
         assert_eq!(result.unwrap(), "acme");
-        assert!(output.contains("use /login after saving"));
+        assert!(output.contains("Do not paste an API key"));
+        assert!(output.contains("API: OpenAI Chat Completions"));
         let cfg = home.load().unwrap();
         assert_eq!(cfg.active.as_ref(), Some(&before));
         assert_eq!(cfg.routes[0], before);
@@ -289,7 +287,7 @@ mod tests {
         let input = concat!(
             "openai\ntaken\norphan\nbad name\nacme\n",
             "http://user:pass@example.test/v1\nhttps://example.test/v1?key=secret\n",
-            "https://example.test/v1\n",
+            "https://example.test/v1/chat/completions/\nhttps://example.test/v1\n",
             "codex\nnope\nchat\n",
             "OPENAI_API_KEY\n1BAD\nACME_KEY\n",
             "\nbad\tmodel\nacme-model\n",
@@ -304,6 +302,7 @@ mod tests {
             "Use only letters, digits, _ and -",
             "userinfo",
             "cannot contain a query or fragment",
+            "base URL without /chat/completions",
             "reserved for openai-codex",
             "Choose chat, responses, anthropic, or gemini.",
             "reserved for their built-in providers",

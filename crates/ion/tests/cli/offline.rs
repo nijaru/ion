@@ -181,6 +181,59 @@ async fn rejects_mode_flags_across_subcommand_boundary() {
 }
 
 #[tokio::test]
+async fn custom_models_share_only_an_unambiguous_connection() {
+    let cli = Cli::new();
+    let base = "http://127.0.0.1:8080/v1";
+    let first = decode(&success(
+        cli.run(&[
+            "use",
+            "lab",
+            "one",
+            "--endpoint",
+            base,
+            "--api-key-env",
+            "LAB_KEY",
+            "--context-window",
+            "64000",
+            "--json",
+        ])
+        .await,
+    ));
+    let next = decode(&success(
+        cli.run(&["use", "lab", "vendor/two", "--json"]).await,
+    ));
+    assert_eq!(next["endpoint"], base);
+    assert_eq!(next["api_key_env"], "LAB_KEY");
+    assert_eq!(first["wire"], "chat");
+    assert_eq!(next["wire"], first["wire"]);
+    assert_eq!(next["model"], "vendor/two");
+    assert!(next["context_window"].is_null());
+
+    let other = decode(&success(
+        cli.run(&[
+            "use",
+            "lab",
+            "three",
+            "--endpoint",
+            "http://127.0.0.1:9999/v1",
+            "--json",
+        ])
+        .await,
+    ));
+    assert!(other["api_key_env"].is_null());
+    let path = cli.home().join("config.json");
+    let before = fs::read(&path).unwrap();
+    let failed = cli.run(&["use", "lab", "four"]).await;
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("--endpoint"));
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(
+        decode(&success(cli.run(&["use", "lab", "one", "--json"]).await)),
+        first
+    );
+}
+
+#[tokio::test]
 async fn use_saves_context_window_and_preserves_pricing_when_reselecting() {
     let cli = Cli::new();
     let out = cli

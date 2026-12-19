@@ -472,12 +472,16 @@ pub struct LogoutArgs {
 pub struct RouteArgs {
     pub provider: String,
     pub model: String,
+    /// API format. New custom connections default to OpenAI Chat.
     #[arg(long, value_enum)]
     pub wire: Option<Wire>,
+    /// API base URL, e.g. http://localhost:8080/v1. Omit to reuse a saved connection.
     #[arg(long, value_name = "URL", value_parser = endpoint)]
     pub endpoint: Option<String>,
+    /// Environment variable name, not the key itself.
     #[arg(long, value_name = "VAR")]
     pub api_key_env: Option<String>,
+    /// Override the output token limit field for Chat APIs.
     #[arg(long, value_name = "FIELD")]
     pub chat_token_field: Option<String>,
 }
@@ -494,6 +498,7 @@ fn endpoint(s: &str) -> Result<String, &'static str> {
 #[derive(Clone, Copy, ValueEnum)]
 pub enum Wire {
     Responses,
+    #[value(hide = true)]
     Codex,
     Anthropic,
     Gemini,

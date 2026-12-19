@@ -4,7 +4,7 @@ use std::{fs, sync::Arc};
 
 use clap::Parser;
 use ion_agent::ScriptedProvider;
-use ion_ai::{ContentPart, Effort, Response, StopReason, http::WireFormat};
+use ion_ai::{ContentPart, Effort, Response, StopReason};
 use ion_harness::{
     ChildEnv,
     config::{Config, IonHome, Provider, Route, UiSettings},
@@ -57,18 +57,7 @@ async fn tree_does_not_restore_a_prompt_before_an_intervening_model_change() {
 async fn model_changes_keep_the_idle_loadout_until_resource_reload() {
     let dir = tempfile::tempdir().unwrap();
     let home = IonHome::new(dir.path().join("ion"));
-    let route = Route {
-        provider: "local".into(),
-        model: "first".into(),
-        wire: WireFormat::ChatCompletions,
-        endpoint: "http://127.0.0.1:8000/v1".into(),
-        api_key_env: None,
-        chat_token_field: None,
-        context_window: None,
-        reported_context_window: None,
-        pricing: None,
-        default_effort: None,
-    };
+    let route = Route::new("local", "first", "http://127.0.0.1:8000/v1");
     let alt = Route {
         model: "second".into(),
         ..route.clone()
@@ -601,28 +590,13 @@ async fn open_rejects_a_same_revision_copy_with_a_different_model() {
 async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     let dir = tempfile::tempdir().unwrap();
     let route = Route {
-        provider: "desktop".into(),
-        model: "local-model".into(),
-        wire: WireFormat::ChatCompletions,
-        endpoint: "http://127.0.0.1:8000/v1".into(),
-        api_key_env: None,
-        chat_token_field: None,
         context_window: Some(262_144),
-        reported_context_window: None,
-        pricing: None,
-        default_effort: None,
+        ..Route::new("desktop", "local-model", "http://127.0.0.1:8000/v1")
     };
     let alt = Route {
-        provider: "desktop".into(),
-        model: "alt-model".into(),
-        wire: WireFormat::ChatCompletions,
-        endpoint: "http://127.0.0.1:8001/v1".into(),
-        api_key_env: None,
-        chat_token_field: None,
         context_window: Some(128_000),
-        reported_context_window: None,
-        pricing: None,
         default_effort: Some(Effort::Low),
+        ..Route::new("desktop", "alt-model", "http://127.0.0.1:8001/v1")
     };
     let cli =
         Cli::try_parse_from(["ion", "--read-only", "--no-instructions", "--no-skills"]).unwrap();

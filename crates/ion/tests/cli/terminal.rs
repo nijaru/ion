@@ -418,18 +418,7 @@ impl Pty {
 }
 
 fn route(model: &str, addr: impl std::fmt::Display) -> Route {
-    Route {
-        provider: "local".into(),
-        model: model.into(),
-        wire: WireFormat::ChatCompletions,
-        endpoint: format!("http://{addr}/v1/"),
-        api_key_env: None,
-        chat_token_field: None,
-        context_window: None,
-        reported_context_window: None,
-        pricing: None,
-        default_effort: None,
-    }
+    Route::new("local", model, format!("http://{addr}/v1/"))
 }
 
 fn save(cli: &Cli, routes: Vec<Route>) -> IonHome {

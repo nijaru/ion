@@ -193,6 +193,25 @@ instructions, skills, and MCP definitions but doesn't merge project settings.
 While idle, `/reload` rereads
 configuration and those resources without changing the model or working directory.
 
+**Custom models.** For an OpenAI-compatible server, use the API base URL
+without `/chat/completions` and the exact model ID the server advertises:
+
+```sh
+ion use local my-model --endpoint http://localhost:8080/v1
+ion use local vendor/another-model
+```
+
+The first command saves and selects the model. The second adds a model on the
+same connection. Ion reuses the server, API format and key variable only when
+they agree across the provider’s saved models. Context limits, pricing and
+thinking defaults stay with each model. Use separate provider names for
+different servers.
+
+New connections default to Chat Completions. For another API, pass
+`--wire responses`, `--wire anthropic` or `--wire gemini`. For a keyless
+local server, omit `--api-key-env`. Otherwise pass a variable name such as
+`--api-key-env LAB_API_KEY`, or run `ion login local` to enter a key privately.
+
 **Providers.** Run `/providers` to browse models by provider, check which
 credential source is in use, sign in, or remove a saved key. Choose **Add custom
 provider** to save an endpoint and an initial model without changing the active

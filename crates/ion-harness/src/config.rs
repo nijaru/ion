@@ -281,16 +281,9 @@ impl Provider {
 
     pub fn route(&self, model: impl Into<String>) -> Route {
         Route {
-            provider: self.id.into(),
-            model: model.into(),
             wire: self.wire,
-            endpoint: self.endpoint.into(),
-            api_key_env: None,
             chat_token_field: self.chat_token_field.map(str::to_owned),
-            context_window: None,
-            reported_context_window: None,
-            pricing: None,
-            default_effort: None,
+            ..Route::new(self.id, model, self.endpoint)
         }
     }
 
@@ -300,6 +293,41 @@ impl Provider {
 }
 
 impl Route {
+    /// Start with an OpenAI-compatible Chat connection and no model overrides.
+    pub fn new(
+        provider: impl Into<String>,
+        model: impl Into<String>,
+        endpoint: impl Into<String>,
+    ) -> Self {
+        Self {
+            provider: provider.into(),
+            model: model.into(),
+            wire: WireFormat::ChatCompletions,
+            endpoint: endpoint.into(),
+            api_key_env: None,
+            chat_token_field: None,
+            context_window: None,
+            reported_context_window: None,
+            pricing: None,
+            default_effort: None,
+        }
+    }
+
+    /// Reuse the connection, never another model's limits, pricing or effort.
+    pub fn for_model(
+        &self,
+        model: impl Into<String>,
+        reported_context_window: Option<u64>,
+    ) -> Self {
+        Self {
+            wire: self.wire,
+            api_key_env: self.api_key_env.clone(),
+            chat_token_field: self.chat_token_field.clone(),
+            reported_context_window,
+            ..Self::new(&self.provider, model, &self.endpoint)
+        }
+    }
+
     pub fn credential_env(&self) -> Option<&str> {
         self.api_key_env
             .as_deref()
@@ -369,6 +397,15 @@ impl Route {
         if base_url.query().is_some() || base_url.fragment().is_some() {
             return Err(ConfigError::Route(
                 "endpoint URLs cannot contain a query or fragment".into(),
+            ));
+        }
+        if base_url
+            .path()
+            .trim_end_matches('/')
+            .ends_with("/chat/completions")
+        {
+            return Err(ConfigError::Route(
+                "use the API base URL without /chat/completions (for example, http://localhost:8080/v1)".into(),
             ));
         }
         if self.chat_token_field.is_some() && self.wire != WireFormat::ChatCompletions {

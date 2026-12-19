@@ -249,17 +249,12 @@ async fn routes_prefer_literal_ids_then_suffixes_then_explicit_thinking() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();
     let url = format!("http://{}/v1", sock.local_addr().unwrap());
-    for model in [
-        "vendor/model:free",
-        "vendor/model:high",
-        "vendor/model",
-        "Test",
-        "test",
-    ] {
-        success(
-            cli.run(&["use", "local", model, "--wire", "chat", "--endpoint", &url])
-                .await,
-        );
+    success(
+        cli.run(&["use", "local", "vendor/model:free", "--endpoint", &url])
+            .await,
+    );
+    for model in ["vendor/model:high", "vendor/model", "Test", "test"] {
+        success(cli.run(&["use", "local", model]).await);
     }
     for (spec, thinking, model, effort) in [
         ("vendor/model:high", None, "vendor/model:high", None),

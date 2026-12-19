@@ -6,7 +6,7 @@ use std::{
 
 use sha2::{Digest, Sha256};
 
-use super::{BODY_LIMIT, Endpoint, IonHome, MODEL_LIMIT, Route, Snapshot, discovered};
+use super::{BODY_LIMIT, Endpoint, IonHome, MODEL_LIMIT, Route, Snapshot};
 
 // The cache supplies only IDs and windows. Rebuild routes from current config,
 // never from a stored URL, credential or protocol.
@@ -46,7 +46,7 @@ pub(super) fn load(home: &IonHome, seed: &Route, ep: &Endpoint) -> Option<Vec<Ro
             if id.len() > 1024 || ep.validate_model(&id).is_err() || window == Some(0) {
                 return None;
             }
-            Some(discovered(seed, id, window))
+            Some(seed.for_model(id, window))
         })
         .collect()
 }

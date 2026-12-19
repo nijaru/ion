@@ -23,31 +23,37 @@ pub(super) fn model_ref(route: &Route) -> ModelRef {
     }
 }
 
+fn custom_model(cfg: &Config, provider: &str, model: &str) -> Result<Route> {
+    let mut saved = cfg.routes().filter(|r| r.provider == provider);
+    let Some(seed) = saved.next() else {
+        return Err(input(
+            "A new provider needs an API base URL. Add --endpoint http://localhost:8080/v1 or use /providers in the terminal."
+        ).into());
+    };
+    // Never pick a server or credential source based on the active model.
+    if saved.any(|r| {
+        r.endpoint != seed.endpoint
+            || r.wire != seed.wire
+            || r.api_key_env != seed.api_key_env
+            || r.chat_token_field != seed.chat_token_field
+    }) {
+        return Err(input(format!(
+            "{provider} has multiple connection settings. Specify --endpoint and any required --wire or --api-key-env options."
+        )).into());
+    }
+    Ok(seed.for_model(model, None))
+}
+
 pub fn set_route(home: &IonHome, args: RouteArgs, context_window: Option<u64>) -> Result<Route> {
     home.update_config(|cfg| {
-        let mut route = match cfg.route(&args.provider, &args.model).cloned() {
-            Some(route) => route,
-            None => match Provider::find(&args.provider) {
-                Some(p) => p.route(args.model),
-                None => Route {
-                    provider: args.provider,
-                    model: args.model,
-                    wire: args
-                        .wire
-                        .ok_or_else(|| input("custom routes require --wire"))?
-                        .into(),
-                    endpoint: args
-                        .endpoint
-                        .clone()
-                        .ok_or_else(|| input("custom routes require --endpoint"))?,
-                    api_key_env: None,
-                    chat_token_field: None,
-                    context_window: None,
-                    reported_context_window: None,
-                    pricing: None,
-                    default_effort: None,
-                },
-            },
+        let mut route = if let Some(saved) = cfg.route(&args.provider, &args.model) {
+            saved.clone()
+        } else if let Some(provider) = Provider::find(&args.provider) {
+            provider.route(args.model)
+        } else if let Some(url) = &args.endpoint {
+            Route::new(args.provider, args.model, url)
+        } else {
+            custom_model(cfg, &args.provider, &args.model)?
         };
         if let Some(wire) = args.wire {
             let wire = wire.into();

@@ -296,37 +296,16 @@ async fn probe(client: &Client, ep: Endpoint, url: Url, route: &Route) -> Option
     Some(
         models
             .into_iter()
-            .map(|(id, window)| discovered(route, id.into(), window))
+            .map(|(id, window)| route.for_model(id, window))
             .collect(),
     )
-}
-
-fn discovered(seed: &Route, model: String, context_window: Option<u64>) -> Route {
-    Route {
-        model,
-        context_window: None,
-        reported_context_window: context_window,
-        pricing: None,
-        default_effort: None,
-        ..seed.clone()
-    }
 }
 
 #[cfg(test)]
 #[test]
 fn refresh_replaces_only_its_endpoint_and_rejects_retired_sources() {
-    let route = |model: &str, port| Route {
-        provider: "local".into(),
-        model: model.into(),
-        endpoint: format!("http://localhost:{port}/v1"),
-        wire: WireFormat::ChatCompletions,
-        api_key_env: None,
-        chat_token_field: None,
-        context_window: None,
-        reported_context_window: None,
-        pricing: None,
-        default_effort: None,
-    };
+    let route =
+        |model: &str, port| Route::new("local", model, format!("http://localhost:{port}/v1"));
     let a = route("seed-a", 8000);
     let b = route("seed-b", 8001);
     let found = |seed: &Route, rows| {
