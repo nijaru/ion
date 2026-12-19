@@ -370,15 +370,15 @@ async fn picker_checks_each_route_but_never_binds_a_request_to_old_credentials()
     let local = Route::new("lab", "one", "http://localhost/v1");
     let lan = Route::new("lab", "two", "http://192.168.1.2/v1");
     store.save_api_key("lab", "fixture".into()).await.unwrap();
-    let available = home.route_availability();
-    assert!(available(&local));
-    assert!(!available(&lan));
-    assert!(!available(&local.for_model("", None)));
+    let resolve = home.catalog_resolver();
+    assert_eq!(resolve(&local).unwrap().api_key.as_deref(), Some("fixture"));
+    assert!(resolve(&lan).is_none());
+    assert!(resolve(&local.for_model("", None)).is_none());
 
     store.remove_api_key("lab").await.unwrap();
-    assert!(!available(&lan));
+    assert!(resolve(&lan).is_none());
     assert!(home.resolve_endpoint(&lan).unwrap().api_key.is_none());
-    assert!(home.route_availability()(&lan));
+    assert!(home.catalog_resolver()(&lan).is_some());
 }
 
 #[test]

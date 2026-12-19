@@ -36,7 +36,7 @@ impl Host<'_> {
             }
         }
         let codex = AuthStore::new(s.home.clone()).status().is_usable();
-        let available = s.home.route_availability();
+        let resolve = s.home.catalog_resolver();
         let mut rows: Vec<_> = cfg
             .routes()
             .chain(&cached)
@@ -52,7 +52,8 @@ impl Host<'_> {
                 PickerRow {
                     label: id.clone(),
                     id,
-                    available: (route.provider != CODEX_PROVIDER_ID || codex) && available(route),
+                    available: (route.provider != CODEX_PROVIDER_ID || codex)
+                        && resolve(route).is_some(),
                 }
             })
             .collect();

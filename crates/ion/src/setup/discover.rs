@@ -187,12 +187,13 @@ fn endpoints(home: &IonHome, routes: Vec<Route>) -> BTreeMap<Key, (Route, Endpoi
         .filter_map(|p| Url::parse(p.endpoint).ok())
         .filter_map(|url| url.host_str().map(str::to_owned))
         .collect();
+    let resolve = home.catalog_resolver();
     let mut endpoints = BTreeMap::new();
     for route in routes {
         if !discoverable(route.wire) || PROVIDERS.iter().any(|p| p.id == route.provider) {
             continue;
         }
-        let Ok(ep) = home.resolve_endpoint(&route) else {
+        let Some(ep) = resolve(&route) else {
             continue;
         };
         if ep

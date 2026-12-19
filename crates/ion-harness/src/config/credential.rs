@@ -71,15 +71,18 @@ impl IonHome {
         resolve(route, || self.saved_key(&route.provider))
     }
 
-    /// For one catalog render only. Actual requests always resolve credentials afresh.
-    pub fn route_availability(&self) -> impl Fn(&Route) -> bool + use<> {
-        let saved = AuthStore::new(self.clone()).api_keys();
+    /// Share saved keys within one catalog render or discovery pass only.
+    /// Model requests must use resolve_endpoint for current credentials.
+    pub fn catalog_resolver(&self) -> impl Fn(&Route) -> Option<Endpoint> + '_ {
+        let saved = std::cell::OnceCell::new();
         move |route| {
-            resolve(route, || match &saved {
-                Ok(keys) => Ok(keys.get(&route.provider).cloned()),
-                Err(_) => Err(ConfigError::Route("cannot read saved credentials".into())),
+            resolve(route, || {
+                match saved.get_or_init(|| AuthStore::new(self.clone()).api_keys()) {
+                    Ok(keys) => Ok(keys.get(&route.provider).cloned()),
+                    Err(_) => Err(ConfigError::Route("cannot read saved credentials".into())),
+                }
             })
-            .is_ok()
+            .ok()
         }
     }
 
