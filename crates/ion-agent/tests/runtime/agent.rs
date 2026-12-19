@@ -240,7 +240,15 @@ async fn lagged_feed_catches_up_once_without_retaining_writer_or_stopping_work()
     while feed.revision() < agent.revision().await.unwrap() {
         feed.next().await.unwrap();
     }
-    for _ in 1..72 {
+    // The first settlement notice is still queued before the second admission.
+    assert_eq!(agent.prompt("second").await.unwrap().text, "ok");
+    while feed.revision() < agent.revision().await.unwrap() {
+        assert!(matches!(
+            feed.next().await.unwrap(),
+            Notice::Committed(_) | Notice::Live { .. }
+        ));
+    }
+    for _ in 2..72 {
         assert_eq!(agent.prompt("more").await.unwrap().text, "ok");
     }
     let end = agent.revision().await.unwrap();

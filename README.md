@@ -501,7 +501,9 @@ reader or waiter. None keeps the writer alive.
 Reconnect with `session.follow(last_seq)` using the last committed sequence
 you processed. On attach or lag, the feed catches up in bounded pages and
 refreshes provisional output. For a fixed head, use `session.replay(last_seq)`.
-A raw observer can report lag. Don't advance the cursor for live text.
+The feed returns only committed records and live snapshots. Don't advance the
+cursor for live text. Use a raw observer for transient notices such as compaction
+progress and refresh status after lag.
 
 `run.request_stop()` targets only that run. Await `run.wait()` for settlement,
 including continuations and cleanup. To shut down, reclaim the owned session

@@ -37,7 +37,8 @@ impl Replay {
 
 /// A disposable cursor. On attach or lag, replay commits, then replace the
 /// active turn's provisional state with a Live snapshot. Only commits advance
-/// the cursor. A slow reader never stalls dispatch or owns a lease.
+/// the cursor. Only Committed and Live are returned: transient observer
+/// notices cannot be reconstructed after lag. A slow reader owns no lease.
 pub struct Feed {
     port: Port,
     observer: Option<Observer>,
@@ -78,8 +79,11 @@ impl Feed {
                     return Ok(Notice::Committed(rec));
                 }
                 Notice::Lagged { .. } | Notice::Committed(_) => self.observer = None,
-                Notice::Live { rev, .. } if rev != self.after => {}
-                note => return Ok(note),
+                note @ Notice::Live { rev, .. } if rev == self.after => return Ok(note),
+                Notice::Live { .. }
+                | Notice::Compacting(_)
+                | Notice::ContextTokens(_)
+                | Notice::TurnSettled { .. } => {}
             }
         }
     }
