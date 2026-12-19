@@ -100,7 +100,7 @@ async fn fixture() {
     };
     let dir = std::env::temp_dir().join(format!("ion-tui-mismatch-{}", std::process::id()));
     match scenario.as_str() {
-        "shipping" | "sdk" => return repair::fixture(scenario == "shipping").await,
+        "shipping" | "sdk" | "review" => return repair::fixture(&scenario).await,
         "workflow" => return workflow::fixture(&dir).await,
         "skills" => return skills::fixture().await,
         _ => {}

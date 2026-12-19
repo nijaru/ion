@@ -5,6 +5,7 @@ use crate::{Key, Picker, PickerRow};
 
 mod changes;
 mod executions;
+pub(super) use executions::bash_result;
 mod hotkeys;
 mod menu;
 pub(super) mod models;

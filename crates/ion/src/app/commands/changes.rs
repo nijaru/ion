@@ -10,6 +10,16 @@ impl TuiApp {
         }
         // Keep repeated edits distinct: each result owns its own captured diff.
         // Neither the current worktree nor a shell command proves authorship.
+        // Bracket each change by journal result order. A command may have
+        // started earlier or be unrelated; its status is not a verdict on the edit.
+        let mut commands = self
+            .transcript
+            .items()
+            .iter()
+            .rev()
+            .filter_map(|item| super::bash_result(item).map(|label| (item.id, label)))
+            .peekable();
+        let mut after = None;
         let rows: Vec<_> = self
             .transcript
             .items()
@@ -28,9 +38,25 @@ impl TuiApp {
                         path.push('…');
                     }
                 }
+                while commands.peek().is_some_and(|(id, _)| *id > item.id) {
+                    after = commands.next();
+                }
+                let mut label = format!("#{:<4} {tool}  {}", item.id.seq.0, path.escape_debug());
+                match (commands.peek(), &after) {
+                    (Some((_, prev)), Some((_, next))) => {
+                        label.push_str(&format!("  ·  bash results: {prev} before · {next} after"));
+                    }
+                    (Some((_, prev)), None) => {
+                        label.push_str(&format!("  ·  bash result: {prev} before"))
+                    }
+                    (None, Some((_, next))) => {
+                        label.push_str(&format!("  ·  bash result: {next} after"))
+                    }
+                    (None, None) => {}
+                }
                 Some(PickerRow {
                     id: Choice::Change(item.id),
-                    label: format!("#{:<4} {tool}  {}", item.id.seq.0, path.escape_debug()),
+                    label,
                     available: true,
                 })
             })

@@ -73,7 +73,11 @@ impl Log {
         if a.bytes == 0 {
             return None;
         }
-        let mut label = format!("#{} ", item.id.seq.0);
+        let mut label = crate::app::commands::bash_result(item).unwrap_or_else(|| {
+            let flag = if a.complete { "" } else { " · partial" };
+            format!("#{}{flag}", item.id.seq.0)
+        });
+        label.push(' ');
         let command = transcript.operator_input(item.id.seq);
         if command.is_none() {
             label.push_str(tool);
@@ -230,13 +234,8 @@ impl Log {
 
     pub fn paint(&mut self, frame: &mut Frame) {
         let (w, h) = frame.size();
-        let flag = if self.req.artifact.complete {
-            ""
-        } else {
-            " · partial"
-        };
         let title = format!(
-            "Output {}/{}{flag} · {}",
+            "Output {}/{} · {}",
             self.req.start / PAGE + 1,
             self.req.artifact.bytes.div_ceil(PAGE),
             self.label
