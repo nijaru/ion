@@ -192,10 +192,9 @@ impl ToolContext {
         // Claim the sole collector before touching stdin. Cancellation of a
         // poll releases the slot, not the command. An interrupted launch has
         // not returned an ID yet, so it must stop and join instead.
-        let launching = matches!(action, Action::Launch(_));
-        let mut can_yield = true;
+        let mut ready = None;
         match action {
-            Action::Launch(started) => can_yield = started.await.is_ok(),
+            Action::Launch(started) => ready = Some(started),
             Action::Wait => {}
             Action::Stop => cmd.stop.cancel(),
             Action::Input(text) => {
@@ -209,6 +208,7 @@ impl ToolContext {
                 }
             }
         }
+        let launching = ready.is_some();
         let result = tokio::select! {
             biased;
             result = &mut *task => result,
@@ -217,7 +217,15 @@ impl ToolContext {
                 cmd.stop.cancel();
                 (&mut *task).await
             }
-            () = tokio::time::sleep(wait), if can_yield => {
+            // Readiness gates only the yield timer. A worker may need the
+            // stop signal to finish startup, and a failed launch has no ID to yield.
+            true = async {
+                if let Some(started) = ready && started.await.is_err() {
+                    return false;
+                }
+                tokio::time::sleep(wait).await;
+                true
+            } => {
                 let (state, outcome) = if cmd.stop.is_cancelled() {
                     ("Stopping", ToolOutcome::StopRequested)
                 } else {

@@ -838,6 +838,53 @@ fn spec(name: &str) -> ToolSpec {
 }
 
 #[tokio::test]
+async fn interrupt_reaches_a_command_before_it_signals_ready_and_joins_it() {
+    let entered = Arc::new(Notify::new());
+    let stopping = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let tool = fn_tool(spec("unit"), {
+        let gates = (entered.clone(), stopping.clone(), release.clone());
+        move |_: Value, ctx| {
+            let (entered, stopping, release) = gates.clone();
+            async move {
+                ctx.start_command(Duration::ZERO, move |io| async move {
+                    entered.notify_one();
+                    io.stop.cancelled().await;
+                    stopping.notify_one();
+                    release.notified().await;
+                    drop(io);
+                    Err(ToolError::Cancelled)
+                })
+                .await
+            }
+        }
+    });
+    let rt = Runtime::builder(
+        ScriptedProvider::new([calls(vec![call("a", "unit", json!({}))]), say("next")]),
+        model(),
+    )
+    .tools(vec![Arc::new(tool)])
+    .build()
+    .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let run = s.submit(input("launch")).await.unwrap();
+        entered.notified().await;
+        assert!(run.request_stop().await.unwrap());
+        stopping.notified().await;
+        let wait = run.wait();
+        tokio::pin!(wait);
+        assert!(futures_util::poll!(&mut wait).is_pending());
+        release.notify_one();
+        assert_eq!(wait.await.unwrap().outcome, TurnOutcome::Stopped);
+        assert_eq!(s.prompt("again").await.unwrap().text, "next");
+        s.close().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn tool_can_only_cancel_its_own_token() {
     let count = Arc::new(AtomicUsize::new(0));
     let tool = fn_tool(spec("unit"), {
