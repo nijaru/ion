@@ -761,6 +761,88 @@ async fn copy_replays_the_committed_answer_after_stopping_a_tool_batch() {
 }
 
 #[tokio::test]
+async fn checkpoint_dates_a_correction_between_a_pass_and_an_unchecked_write() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    save(&cli, vec![route("local", sock.local_addr().unwrap())]);
+    let args = ["--session", "correction.db"];
+    let mut tty = Pty::open(&mut cli.cmd(args));
+    tty.ready().await;
+    tty.send("Check the default limit\r").await;
+    let (mut conn, _) = request(&sock).await;
+    bash_batch(
+        &mut conn,
+        &["printf '%60000s\\n' noise; test ! -e limit.txt && echo 'PASS limit=8'"],
+    )
+    .await;
+    let (mut conn, _) = request(&sock).await;
+    say(&mut conn, "Limit checked").await;
+    tty.until_idle("Limit checked").await;
+    tty.send("Correction: set limit to 12\r").await;
+    let (mut conn, _) = request(&sock).await;
+    let write = json!({"path":"limit.txt","content":"12"});
+    respond(&mut conn, &[
+        json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"change","function":{"name":"write","arguments":write.to_string()}}]}}]}),
+        json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
+    ]).await;
+    let (mut conn, _) = request(&sock).await;
+    say(&mut conn, "Limit changed").await;
+    tty.until_idle("Limit changed").await;
+    assert_eq!(
+        fs::read_to_string(cli.path().join("limit.txt")).unwrap(),
+        "12"
+    );
+    tty.send("/compact\r").await;
+    let (mut conn, _) = request(&sock).await;
+    say(&mut conn, "The check passed.").await;
+    tty.until_visible("Context compacted").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+
+    let history = SqliteHistory::open(cli.path().join("correction.db")).unwrap();
+    let records = history.page(Seq(0), 64).unwrap();
+    let order: Vec<_> = records
+        .iter()
+        .filter_map(|r| match r.entry {
+            Entry::ToolResult {
+                status: ToolStatus::Ok,
+                ..
+            }
+            | Entry::TurnStarted { .. } => Some(r.seq.0),
+            _ => None,
+        })
+        .collect();
+    let [_, check, correction, write] = order[..] else {
+        panic!("{order:?}")
+    };
+    let mut tty = Pty::open(&mut cli.cmd(args));
+    tty.ready().await;
+    tty.send("Was the new limit checked?\r").await;
+    let (mut conn, req) = request(&sock).await;
+    let context = req["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|m| {
+            m["content"]
+                .as_str()
+                .filter(|s| s.contains("The check passed."))
+        })
+        .expect("resumed checkpoint");
+    for label in [
+        format!("#{check} Ok bash"),
+        format!("#{correction} User: Correction: set limit to 12"),
+        format!("#{write} Ok write"),
+    ] {
+        assert!(context.contains(&label), "missing {label}: {context}");
+    }
+    say(&mut conn, "Not since the correction.").await;
+    tty.until_idle("Not since the correction.").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn interrupted_repair_reopens_on_responses_with_paired_results() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();

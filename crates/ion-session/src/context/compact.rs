@@ -328,13 +328,16 @@ fn recent_inputs(records: &[Record], previous: Option<&Record>) -> Vec<String> {
     const LIMIT: usize = 4;
     let mut room = 1024;
     let mut lines = Vec::new();
-    for (label, input) in records
+    for (seq, (role, input)) in records
         .iter()
         .rev()
-        .filter_map(|r| instruction(&r.entry))
+        .filter_map(|r| Some((r.seq, instruction(&r.entry)?)))
         .take(LIMIT)
     {
-        let (line, cost) = if let Some(whole) = whole(label, input, room) {
+        // Inputs and execution notes have separate budgets. Use the same
+        // journal positions so a correction can be dated against a check.
+        let label = format!("#{} {role}", seq.0);
+        let (line, cost) = if let Some(whole) = whole(&label, input, room) {
             whole
         } else {
             // Keep the notice attached if budget fitting later drops older inputs.
@@ -343,7 +346,7 @@ fn recent_inputs(records: &[Record], previous: Option<&Record>) -> Vec<String> {
             if cost > room {
                 return lines.into_iter().rev().collect();
             }
-            if let Some((suffix, extra)) = tail(label, input, room - cost) {
+            if let Some((suffix, extra)) = tail(&label, input, room - cost) {
                 line.push_str(&suffix);
                 cost += extra;
             }

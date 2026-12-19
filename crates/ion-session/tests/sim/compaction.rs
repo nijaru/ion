@@ -140,10 +140,10 @@ fn model_cuts_keep_only_recent_original_inputs_after_index_eviction() {
             assert_eq!(
                 plan.recent_inputs,
                 [
-                    "\nUser: first",
-                    "\nSteering: keep names",
-                    "\nUser: second",
-                    "\nUser: third"
+                    "\n#6 User: first",
+                    "\n#8 Steering: keep names",
+                    "\n#15 User: second",
+                    "\n#20 User: third"
                 ]
             );
         }
