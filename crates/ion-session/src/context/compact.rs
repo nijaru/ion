@@ -14,12 +14,14 @@ use super::{ContextConfig, Destination, latest_compaction, project, size, stub, 
 const SUMMARY_BYTES: usize = 4096;
 const EXCERPT_BYTES: usize = 160;
 const MIN_LINE: usize = 16;
+const OMITTED: &str = "\n[instruction omitted]";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompactionPlan {
     pub covered_through: Seq,
     pub prior_summary: Option<String>,
     pub recent: Vec<ExecutionNote>,
+    pub recent_inputs: Vec<String>,
     pub pinned: Vec<String>,
     pub messages_to_summarize: Vec<Message>,
     pub files: CheckpointFiles,
@@ -60,12 +62,16 @@ fn prepare_prefix(
     // File paths are sent once in the structured fields, not as prior prose.
     let prior_summary = latest_compaction(records).and_then(|r| {
         let Entry::Compaction {
-            summary, recent, ..
+            summary,
+            recent,
+            recent_inputs,
+            ..
         } = &r.entry
         else {
             return None;
         };
         let mut text = summary.clone();
+        evidence::append_inputs(&mut text, recent_inputs);
         ExecutionNote::append(&mut text, recent);
         Some(text)
     });
@@ -92,6 +98,11 @@ fn prepare_prefix(
     Some(CompactionPlan {
         covered_through,
         prior_summary,
+        recent_inputs: if replay.is_none() {
+            recent_inputs(&records[a..b], latest_compaction(records))
+        } else {
+            Vec::new()
+        },
         recent: evidence::recent(&records[a..b], latest_compaction(records)),
         pinned: pins(&records[a..b], prev),
         messages_to_summarize,
@@ -120,6 +131,7 @@ pub fn plan_compaction(
             covered_through: cut,
             summary: String::new(),
             recent: Vec::new(),
+            recent_inputs: Vec::new(),
             files: CheckpointFiles::default(),
             local_fallback: true,
             proof: None,
@@ -310,6 +322,50 @@ fn summarize(
     Some((summary, files))
 }
 
+// The index evicts covered records. Carry only original input lines, never
+// re-parse a summary (which can quote arbitrary tool output) as user input.
+fn recent_inputs(records: &[Record], previous: Option<&Record>) -> Vec<String> {
+    const LIMIT: usize = 4;
+    let mut room = 1024;
+    let mut lines = Vec::new();
+    for (label, input) in records
+        .iter()
+        .rev()
+        .filter_map(|r| instruction(&r.entry))
+        .take(LIMIT)
+    {
+        let (line, cost) = if let Some(whole) = whole(label, input, room) {
+            whole
+        } else {
+            // Keep the notice attached if budget fitting later drops older inputs.
+            let mut line = String::from(OMITTED);
+            let mut cost = size(OMITTED) - 2;
+            if cost > room {
+                return lines.into_iter().rev().collect();
+            }
+            if let Some((suffix, extra)) = tail(label, input, room - cost) {
+                line.push_str(&suffix);
+                cost += extra;
+            }
+            (line, cost)
+        };
+        room -= cost;
+        lines.push(line);
+    }
+    if let Some(Entry::Compaction { recent_inputs, .. }) = previous.map(|r| &r.entry) {
+        for line in recent_inputs.iter().rev().take(LIMIT - lines.len()) {
+            let cost = size(line) - 2;
+            if cost > room {
+                break;
+            }
+            room -= cost;
+            lines.push(line.clone());
+        }
+    }
+    lines.reverse();
+    lines
+}
+
 // Reserve complete user instructions before observations; emit the selected lines in journal order.
 fn instructions(records: &[Record], mut room: usize) -> Option<(Vec<(Seq, String)>, usize)> {
     // Reserve the omission notice before selecting partial instructions.
@@ -327,7 +383,6 @@ fn instructions(records: &[Record], mut room: usize) -> Option<(Vec<(Seq, String
             }
         }
     }
-    const OMITTED: &str = "\n[instruction omitted]";
     if !all_fit {
         room = room.checked_sub(size(OMITTED) - 2)?;
     }

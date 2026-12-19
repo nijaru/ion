@@ -216,6 +216,7 @@ pub(super) async fn summarize(
             proof: Some(Box::new(ion_ai::CheckpointProof::Signed(signed.proof))),
             pinned: plan.pinned,
             recent: plan.recent,
+            recent_inputs: plan.recent_inputs,
             files: plan.files,
         }));
     }
@@ -286,6 +287,7 @@ pub(super) async fn summarize(
         summary,
         pinned: plan.pinned,
         recent: plan.recent,
+        recent_inputs: plan.recent_inputs,
         files: plan.files,
         local_fallback: false,
         proof: None,

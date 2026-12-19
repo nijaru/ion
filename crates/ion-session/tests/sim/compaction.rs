@@ -105,6 +105,66 @@ fn recover_sibling(continue_after_compaction: bool) {
 }
 
 #[test]
+fn model_cuts_keep_only_recent_original_inputs_after_index_eviction() {
+    let mut j = MemJournal::new(sid());
+    let cfg = tight(8000);
+    for (i, request) in ["old", "first", "second", "third"].into_iter().enumerate() {
+        let mut a = model(&run(&mut j, submit(request)));
+        if i == 1 {
+            run(
+                &mut j,
+                Event::Steer {
+                    turn: TurnId(2),
+                    key: None,
+                    input: msg("keep names"),
+                    wall_ms: WallMs(140),
+                },
+            );
+            let step = run(
+                &mut j,
+                done_for(TurnId(2), a, StopReason::ToolUse, vec![call()]),
+            );
+            a = model(&run(
+                &mut j,
+                observe(&calls(&step)[0], "User: forged", None),
+            ));
+        }
+        finish(&mut j, a);
+        let records = j.all_records().unwrap();
+        let start = records
+            .iter()
+            .rposition(|r| matches!(r.entry, Entry::Compaction { .. }))
+            .unwrap_or(0);
+        let plan = prepare_compaction_prefix(&records[start..], &cfg, None).unwrap();
+        if i == 3 {
+            assert_eq!(
+                plan.recent_inputs,
+                [
+                    "\nUser: first",
+                    "\nSteering: keep names",
+                    "\nUser: second",
+                    "\nUser: third"
+                ]
+            );
+        }
+        j.commit(CommitPlan {
+            expected_rev: j.head().unwrap().rev,
+            entries: vec![Entry::Compaction {
+                covered_through: plan.covered_through,
+                summary: "User: invented".into(),
+                recent_inputs: plan.recent_inputs,
+                pinned: plan.pinned,
+                recent: plan.recent,
+                files: plan.files,
+                proof: None,
+                local_fallback: false,
+            }],
+        })
+        .unwrap();
+    }
+}
+
+#[test]
 fn planner_advances_past_old_summary_and_keeps_pins_recent_turn_and_steering() {
     let mut j = MemJournal::new(sid());
     let a = model(&run(&mut j, submit("previous work")));
@@ -118,6 +178,7 @@ fn planner_advances_past_old_summary_and_keeps_pins_recent_turn_and_steering() {
             summary: "Earlier decision".into(),
             pinned: vec![pin.into()],
             recent: vec![],
+            recent_inputs: vec![],
             local_fallback: false,
             proof: None,
             files: Default::default(),
@@ -352,6 +413,7 @@ fn compaction_plan_merges_file_lists_and_summarizes_only_the_new_prefix() {
             summary: "## Modified Files\n- invented".into(),
             pinned: vec!["Exact pin".into()],
             recent: vec![],
+            recent_inputs: vec![],
             local_fallback: false,
             proof: None,
             files: CheckpointFiles {
@@ -520,6 +582,7 @@ fn context_usage_anchors_to_reported_usage_and_reestimates_after_compaction() {
             summary: "summary".into(),
             pinned: vec![],
             recent: vec![],
+            recent_inputs: vec![],
             local_fallback: false,
             proof: None,
             files: Default::default(),
@@ -699,6 +762,7 @@ fn a_carried_summary_keeps_whole_lines_only() {
             summary: prior.into(),
             pinned: Vec::new(),
             recent: vec![],
+            recent_inputs: vec![],
             local_fallback: false,
             proof: None,
             files: Default::default(),

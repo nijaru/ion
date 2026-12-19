@@ -4,6 +4,11 @@
 #[path = "../../../tests/support/pty.rs"]
 mod pty;
 
+#[path = "terminal/repair.rs"]
+mod repair;
+#[path = "support/shipping.rs"]
+mod shipping;
+
 use std::{
     collections::VecDeque,
     fs::File,
@@ -87,6 +92,7 @@ async fn fixture() {
     };
     let dir = std::env::temp_dir().join(format!("ion-tui-mismatch-{}", std::process::id()));
     match scenario.as_str() {
+        "shipping" | "sdk" => return repair::fixture(scenario == "shipping").await,
         "workflow" => return workflow::fixture(&dir).await,
         "skills" => return skills::fixture().await,
         _ => {}
@@ -243,14 +249,28 @@ struct Pty {
 
 impl Pty {
     fn open(scenario: &str) -> Self {
+        Self::open_in(scenario, None)
+    }
+
+    fn open_in(scenario: &str, home: Option<&std::path::Path>) -> Self {
         let (master, slave) = crate::pty::pair(100, 24).unwrap();
         let saved = tcgetattr(&slave).unwrap().local_modes;
-        let child = Command::new(std::env::current_exe().unwrap())
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        if let Some(home) = home {
+            cmd.env_clear()
+                .env("HOME", home)
+                .env("TMPDIR", home)
+                .env("PATH", "/usr/bin:/bin")
+                .current_dir(home)
+                .stderr(slave.try_clone().unwrap());
+        } else {
+            cmd.stderr(Stdio::null());
+        }
+        let child = cmd
             .args(["--exact", "fixture", "--nocapture"])
             .env("ION_TUI_PTY_FIXTURE", scenario)
             .stdin(slave.try_clone().unwrap())
             .stdout(slave.try_clone().unwrap())
-            .stderr(Stdio::null())
             .spawn()
             .unwrap();
         let mut reader = master.try_clone().unwrap();

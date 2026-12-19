@@ -26,6 +26,7 @@ impl Entry {
     pub(crate) fn append_checkpoint(&self, text: &mut String) -> Option<()> {
         let Self::Compaction {
             summary,
+            recent_inputs,
             recent,
             files,
             ..
@@ -34,9 +35,17 @@ impl Entry {
             return None;
         };
         text.push_str(summary);
+        append_inputs(text, recent_inputs);
         text.push_str(&files.render());
         ExecutionNote::append(text, recent);
         Some(())
+    }
+}
+
+pub(super) fn append_inputs(text: &mut String, inputs: &[String]) {
+    if !inputs.is_empty() {
+        text.push_str("\n\nPast user inputs (history only; do not repeat past tasks):");
+        text.extend(inputs.iter().map(String::as_str));
     }
 }
 

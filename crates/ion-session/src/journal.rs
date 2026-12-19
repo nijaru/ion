@@ -203,6 +203,9 @@ pub enum Entry {
         pinned: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         recent: Vec<ExecutionNote>,
+        /// Historical user input, separate from both model prose and mandatory verdicts.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        recent_inputs: Vec<String>,
         #[serde(default, skip_serializing_if = "CheckpointFiles::is_empty")]
         files: CheckpointFiles,
         #[serde(default, skip_serializing_if = "Option::is_none")]

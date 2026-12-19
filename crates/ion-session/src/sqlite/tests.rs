@@ -125,6 +125,7 @@ fn indexed_head_matches_full_fold_across_turns() {
             summary: "summary".into(),
             pinned: Vec::new(),
             recent: vec![],
+            recent_inputs: vec![],
             files: Default::default(),
             local_fallback: false,
             proof: None,

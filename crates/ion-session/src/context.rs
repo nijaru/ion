@@ -199,7 +199,7 @@ fn finish_sized(
 /// the same borrowed tail without cloning the journal or its tool results.
 pub fn fit_checkpoint(
     records: &[Record],
-    checkpoint: Record,
+    mut checkpoint: Record,
     target: &ReplaySource,
     cfg: &ContextConfig,
     room: usize,
@@ -212,15 +212,26 @@ pub fn fit_checkpoint(
         return None;
     };
     let tail = &records[records.partition_point(|r| r.seq <= *covered_through)..];
-    let view = project(
-        tail,
-        Destination::Replay(target),
-        cfg.keep_recent_turns,
-        Some(&checkpoint),
-        None,
-    );
-    if size(&view.messages) <= room {
-        return Some(vec![checkpoint.entry]);
+    // Historical inputs are optional: never trade a verdict, retained turn
+    // or a strictly smaller overflow retry for an older quote.
+    loop {
+        let view = project(
+            tail,
+            Destination::Replay(target),
+            cfg.keep_recent_turns,
+            Some(&checkpoint),
+            None,
+        );
+        if size(&view.messages) <= room {
+            return Some(vec![checkpoint.entry]);
+        }
+        let Entry::Compaction { recent_inputs, .. } = &mut checkpoint.entry else {
+            unreachable!()
+        };
+        if recent_inputs.is_empty() {
+            break;
+        }
+        recent_inputs.remove(0);
     }
     let (split, view) = pruned_view(tail, overflow?, target, cfg, Some(&checkpoint))?;
     (size(&view.messages) <= room).then(|| vec![checkpoint.entry, split])

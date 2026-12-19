@@ -6,6 +6,10 @@
 mod pty;
 
 #[cfg(unix)]
+#[path = "support/shipping.rs"]
+mod shipping;
+
+#[cfg(unix)]
 #[path = "cli/acp_connect.rs"]
 mod acp_connect;
 #[path = "cli/auth.rs"]
