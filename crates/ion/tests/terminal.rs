@@ -40,15 +40,19 @@ struct Provider(ScriptedProvider);
 
 impl ModelProvider for Provider {
     fn stream(&self, req: Request) -> StreamFuture<'_> {
-        if req.system.iter().any(|s| s.starts_with("Summarize the settled transcript"))
-            || req.messages.last().is_some_and(|msg| {
-            matches!(msg.parts.as_slice(), [ContentPart::Text(text)] if text == "BLOCKPROMPT")
-        }) {
+        let prompt = match req.messages.last().map(|m| m.parts.as_slice()) {
+            Some([ContentPart::Text(text)]) => text.as_str(),
+            _ => "",
+        };
+        if req
+            .system
+            .iter()
+            .any(|s| s.starts_with("Summarize the settled transcript"))
+            || prompt == "BLOCKPROMPT"
+        {
             Box::pin(std::future::pending())
-        } else if req.messages.last().is_some_and(|msg| {
-            matches!(msg.parts.as_slice(), [ContentPart::Text(text)] if text.starts_with("GATE"))
-        }) {
-            Box::pin(gated())
+        } else if prompt.starts_with("GATE") {
+            Box::pin(gated(prompt == "GATELOAD"))
         } else {
             self.0.stream(req)
         }
@@ -57,13 +61,17 @@ impl ModelProvider for Provider {
 
 /// Streams a gated tail so resize tests can pause a turn at an observable point:
 /// the test waits for HEAD-LIVE, then releases TAIL-LIVE with SIGUSR2.
-async fn gated() -> Result<EventStream, WireError> {
+async fn gated(load: bool) -> Result<EventStream, WireError> {
     use futures_util::stream;
     use tokio::signal::unix::{SignalKind, signal};
     let gate =
         signal(SignalKind::user_defined2()).map_err(|err| WireError::Transport(err.to_string()))?;
-    let stream = stream::unfold((0, gate), |(step, mut gate)| async move {
+    let stream = stream::unfold((0, gate), move |(step, mut gate)| async move {
         let event = match step {
+            0 if load => StreamEvent::TextDelta(format!(
+                "{}HEAD-LIVE",
+                "- **check** a long streamed result\n".repeat(2500)
+            )),
             0 => StreamEvent::TextDelta("HEAD-LIVE".into()),
             1 => {
                 gate.recv().await;
@@ -444,6 +452,45 @@ fn input_drained_after_settlement_cannot_overtake_a_follow_up() {
             text: "newer".into()
         })
     );
+}
+
+/// Measure through the synchronized frame containing each new character,
+/// including PTY round trip and parser, not emulator paint or display latency.
+#[test]
+#[ignore = "manual PTY latency measurement; run with --release --ignored --nocapture"]
+fn typing_with_a_large_live_answer() {
+    let home = tempfile::tempdir().unwrap();
+    let mut pty = Pty::open_in("latency", Some(home.path()));
+    pty.wait_visible("fixture");
+    pty.send("GATELOAD\r");
+    // The provisional display is a bounded prefix of the full delta.
+    pty.wait_visible("check a long streamed");
+    let mut draft = String::from("draft-");
+    pty.send(&draft);
+    pty.wait_visible(&draft);
+    let mut samples = Vec::new();
+    let mut bytes = 0;
+    for i in 0..60 {
+        let ch = char::from(b'a' + i % 26);
+        draft.push(ch);
+        let start = Instant::now();
+        pty.send(&ch.to_string());
+        bytes += pty.wait_visible(&draft).len();
+        samples.push(start.elapsed().as_micros());
+    }
+    samples.sort_unstable();
+    eprintln!(
+        "key-to-frame us: p50={} p95={} max={} output_bytes={bytes}",
+        samples[29], samples[56], samples[59]
+    );
+    pty.resize(80, 20);
+    pty.wait_visible(&draft);
+    pty.send("\x1b[27u");
+    pty.wait_visible("Turn stopped");
+    assert!(pty.parser.screen().contents().contains(&draft));
+    pty.signal("-TERM");
+    pty.wait_for("ION_FIXTURE_OK");
+    pty.finish();
 }
 
 #[test]

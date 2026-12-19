@@ -15,6 +15,8 @@ mod compaction_lifecycle;
 mod continuation;
 #[path = "runtime/custody.rs"]
 mod custody;
+#[path = "runtime/endurance.rs"]
+mod endurance;
 #[path = "runtime/extensions.rs"]
 mod extensions;
 #[path = "runtime/hardening.rs"]
