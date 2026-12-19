@@ -362,19 +362,6 @@ impl Session {
         .await
     }
 
-    pub async fn set_compaction_provider(
-        &self,
-        summarizer: Option<(Arc<dyn ModelProvider>, ModelRef)>,
-        tools: Option<ToolUpdate>,
-    ) -> Result<(), RuntimeError> {
-        self.ask(|tx| Command::SetCompactionProvider {
-            summarizer,
-            tools,
-            tx,
-        })
-        .await
-    }
-
     /// Replace a root session's idle runtime configuration without rebinding its model or cwd.
     pub async fn reload_profile(&self, profile: Arc<RuntimeProfile>) -> Result<(), RuntimeError> {
         let profile = Arc::new(Arc::unwrap_or_clone(profile).bind_tools());

@@ -812,15 +812,17 @@ async fn in_flight_manual_compaction_cancels_before_cut_and_allows_route_replace
     let rev = s.status().await.unwrap().0;
     let mut job = s.start_compact(None).await.unwrap();
     old.0.notified().await;
+    let new = Arc::new(ScriptedProvider::new([say("replacement summary")]));
     assert!(matches!(
-        s.set_compaction_provider(None, None).await,
+        s.refresh_providers(None, Some((new.clone(), model())))
+            .await,
         Err(RuntimeError::Compacting)
     ));
     job.cancel();
     assert_eq!(job.wait().await.unwrap(), CompactOutcome::Cancelled);
     assert_eq!(s.status().await.unwrap().0, rev);
-    let new = Arc::new(ScriptedProvider::new([say("replacement summary")]));
-    s.set_compaction_provider(Some((new.clone(), model())), None)
+    assert!(new.requests().is_empty());
+    s.refresh_providers(None, Some((new.clone(), model())))
         .await
         .unwrap();
     assert_eq!(s.compact(None).await.unwrap(), CompactOutcome::Compacted);

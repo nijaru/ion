@@ -348,24 +348,6 @@ impl SessionActor {
                 .await;
                 reply(tx, out)?;
             }
-            Command::SetCompactionProvider {
-                summarizer,
-                tools,
-                tx,
-            } => {
-                let out = if self.work.restoring() {
-                    Err(RuntimeError::RecoveryInProgress)
-                } else if self.work.compacting() {
-                    Err(RuntimeError::Compacting)
-                } else if self.owner.running() {
-                    self.idle().await
-                } else {
-                    Arc::make_mut(&mut self.profile).compaction.summarizer = summarizer;
-                    self.update_tools(tools);
-                    Ok(())
-                };
-                reply(tx, out)?;
-            }
             Command::ReloadProfile { profile, tx } => {
                 let out = async {
                     self.idle().await?;
