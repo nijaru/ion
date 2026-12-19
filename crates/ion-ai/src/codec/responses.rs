@@ -12,6 +12,7 @@ use crate::{ModelId, ProviderId, ResponsesMessage};
 #[derive(Debug)]
 pub struct ResponsesDecoder {
     provider: ProviderId,
+    response_id: Option<String>,
     model: Option<ModelId>,
     api: WireFormat,
     slots: BTreeMap<u64, Slot>,
@@ -97,6 +98,7 @@ impl ResponsesDecoder {
     pub fn new(provider: ProviderId) -> Self {
         Self {
             provider,
+            response_id: None,
             model: None,
             api: WireFormat::Responses,
             slots: BTreeMap::new(),
@@ -140,6 +142,8 @@ impl ResponsesDecoder {
         let val = packet(ev)?;
         let item = &val["item"];
         let kind = tag(ev, &val);
+        self.draft
+            .bind(&mut self.response_id, &val["response"], "id")?;
         // A terminal snapshot can omit earlier content. It must not turn a
         // refusal observed anywhere in the stream into an executable call.
         self.refused |= match kind {

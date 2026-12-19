@@ -222,24 +222,8 @@ impl ChatDecoder {
         let val = packet(ev)?;
         // An alias may resolve to a different model, but fragments of a
         // single call must all come from the same response and model.
-        for (key, slot) in [("id", &mut self.id), ("model", &mut self.response_model)] {
-            if val[key].is_null() || val[key] == "" {
-                continue;
-            }
-            let value = field(&val, key)?;
-            match slot {
-                Some(prior) if prior != value => {
-                    return Err(protocol(format!(
-                        "Chat Completions {key} changed during stream"
-                    )));
-                }
-                Some(_) => {}
-                None => {
-                    self.budget.metadata(value.len())?;
-                    *slot = Some(value.into());
-                }
-            }
-        }
+        self.budget.bind(&mut self.id, &val, "id")?;
+        self.budget.bind(&mut self.response_model, &val, "model")?;
         let choice = selected_choice(array(&val["choices"]))?;
         let usage = if val["usage"].is_object() {
             &val["usage"]

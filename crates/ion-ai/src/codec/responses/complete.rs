@@ -81,7 +81,7 @@ impl ResponsesDecoder {
         Ok(items)
     }
 
-    pub(super) fn complete(&self, val: &Value, event: &str) -> Result<Response, WireError> {
+    pub(super) fn complete(&mut self, val: &Value, event: &str) -> Result<Response, WireError> {
         if !val.is_object() {
             return Err(protocol("missing Responses terminal response"));
         }
@@ -273,7 +273,12 @@ impl ResponsesDecoder {
         Ok(Response {
             parts,
             stop,
-            response_id: val["id"].as_str().map(str::to_owned),
+            // An early identity constrains the stream, but only a terminal
+            // snapshot with an ID can authorize a provider continuation.
+            response_id: val["id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .and(self.response_id.take()),
             usage: usage.is_object().then(|| Usage {
                 input: num(&usage["input_tokens"]),
                 output: num(&usage["output_tokens"]),

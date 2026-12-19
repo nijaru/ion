@@ -122,7 +122,7 @@ impl AnthropicDecoder {
                     return Err(protocol("duplicate Claude message start"));
                 }
                 self.started = true;
-                self.id = val["message"]["id"].as_str().map(str::to_owned);
+                self.budget.bind(&mut self.id, &val["message"], "id")?;
                 self.usage(&val["message"]["usage"]);
             }
             "content_block_start" => return self.start(&val),

@@ -112,9 +112,7 @@ impl GeminiDecoder {
 
     fn decode(&mut self, ev: &SseEvent) -> Result<Frame, WireError> {
         let val = packet(ev)?;
-        if self.id.is_none() {
-            self.id = val["responseId"].as_str().map(str::to_owned);
-        }
+        self.budget.bind(&mut self.id, &val, "responseId")?;
         let u = &val["usageMetadata"];
         let mut progress = false;
         if u.is_object() {

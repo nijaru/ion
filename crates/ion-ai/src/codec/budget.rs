@@ -28,6 +28,30 @@ impl Budget {
         Ok(())
     }
 
+    /// Optional identity fields may arrive late or repeat, but never change.
+    pub(super) fn bind(
+        &mut self,
+        slot: &mut Option<String>,
+        packet: &serde_json::Value,
+        key: &str,
+    ) -> Result<(), WireError> {
+        if packet[key].is_null() || packet[key] == "" {
+            return Ok(());
+        }
+        let value = super::field(packet, key)?;
+        match slot {
+            Some(prior) if prior != value => {
+                return Err(protocol(format!("{key} changed during stream")));
+            }
+            Some(_) => {}
+            None => {
+                self.metadata(value.len())?;
+                *slot = Some(value.into());
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn release_bytes(&mut self, bytes: usize) {
         self.bytes -= bytes;
     }

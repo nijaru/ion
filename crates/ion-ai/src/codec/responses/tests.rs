@@ -411,6 +411,46 @@ fn stream_error(error: Value) -> WireError {
 }
 
 #[test]
+fn early_response_id_alone_does_not_authorize_continuation() {
+    for id in [Value::Null, json!(""), json!("resp_a")] {
+        let mut dec = ResponsesDecoder::default();
+        dec.feed(&fixture::event(
+            json!({"type":"response.created","response":{"id":"resp_a"}}),
+        ))
+        .unwrap();
+        let events = dec
+            .feed(&fixture::event(json!({
+                "type":"response.completed","response":{"id":id,"status":"completed","output":[]}
+            })))
+            .unwrap();
+        let [StreamEvent::Done(resp)] = events.as_slice() else {
+            panic!("missing completion")
+        };
+        assert_eq!(
+            resp.response_id.as_deref(),
+            id.as_str().filter(|s| !s.is_empty())
+        );
+    }
+}
+
+#[test]
+fn completion_cannot_attach_another_response_to_streamed_calls() {
+    let mut dec = ResponsesDecoder::default();
+    for event in [
+        json!({"type":"response.created","response":{"id":"resp_a"}}),
+        json!({"type":"response.output_item.done","output_index":0,"item":{
+            "type":"function_call","call_id":"call_a","name":"read","arguments":"{}"
+        }}),
+    ] {
+        dec.feed(&fixture::event(event)).unwrap();
+    }
+    let completed = fixture::event(json!({
+        "type":"response.completed","response":{"id":"resp_b","status":"completed"}
+    }));
+    assert!(matches!(dec.feed(&completed), Err(WireError::Protocol(_))));
+}
+
+#[test]
 fn event_only_failure_survives_completion_and_eof() {
     let mut dec = ResponsesDecoder::new(ProviderId("test".into()));
     let failed = SseEvent {
