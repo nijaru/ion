@@ -17,6 +17,10 @@ pub(super) struct Models {
 }
 
 impl Models {
+    pub fn conflict(&self, id: &str) -> bool {
+        self.facts.get(id).is_some_and(|f| f.connection_conflict)
+    }
+
     pub fn detail(&self, id: &str) -> Option<String> {
         let facts = self.facts.get(id)?;
         let mut text = format!("{} context", super::usage::count(facts.context?));
@@ -120,10 +124,11 @@ pub(super) fn paint(frame: &mut Frame, menu: &mut Menu, list: Range<u16>) {
                     "  "
                 };
                 let note = if !row.available {
-                    row.label
-                        .strip_prefix(id)
-                        .and_then(|s| s.strip_prefix(" · "))
-                        .unwrap_or("unavailable")
+                    if menu.models.conflict(id) {
+                        "conflict"
+                    } else {
+                        "unavailable"
+                    }
                 } else if !current && menu.default_model.as_ref() == Some(&row.id) {
                     "default"
                 } else {

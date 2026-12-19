@@ -715,7 +715,8 @@ async fn check_connection_conflict(same_server: bool) {
         .await
         .unwrap();
     }
-    tty.until_visible("conflict: ion use").await;
+    tty.until_visible("conflict: ion use PROVIDER MODEL --endpoint URL")
+        .await;
     tty.send("\x13\x1b[27u\x10").await;
     tty.until("No other model route available").await;
     assert_eq!(active(&home), first);

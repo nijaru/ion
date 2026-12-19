@@ -24,6 +24,8 @@ pub enum ProviderAccess {
 
 #[derive(Default, Clone)]
 pub struct ModelFacts {
+    /// Discovery found the ID but cannot determine which connection to use.
+    pub connection_conflict: bool,
     pub context: Option<u64>,
     pub released: Option<String>,
 }

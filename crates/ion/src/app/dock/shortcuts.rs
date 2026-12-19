@@ -31,6 +31,8 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
         (true, true) => &hint(SCOPE, "selected"),
         (true, false) => &hint(SCOPE, "all"),
     };
+    let conflict =
+        matches!(selected.map(|r| &r.id), Some(Choice::Model(id)) if menu.models.conflict(id));
     let choice = selected.filter(|row| row.available).map(|row| &row.id);
     let clear: &str = if filtered { &hint(CLEAR, "clear") } else { "" };
     let actions: &[&str] = match menu.kind {
@@ -52,6 +54,11 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
                 &hint(SAVE, "save as default"),
                 &hint(EDIT_LIST, "edit list"),
                 &hint(PROVIDERS, "providers"),
+                exit,
+            ],
+            Some(false) if conflict => &[
+                scope,
+                "Connection conflict: ion use PROVIDER MODEL --endpoint URL",
                 exit,
             ],
             Some(false) if w >= 48 => &[
@@ -125,6 +132,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
     };
     let compact: &[&str] = match menu.kind {
         MenuKind::Settings if choice.is_some() => &["↑↓ move", &hint(ACCEPT, "toggle"), exit],
+        MenuKind::Model if conflict => &["Conflict: ion use", exit],
         MenuKind::Model if choice.is_some() => &[
             scope,
             &label(ACCEPT),
@@ -143,6 +151,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
         _ => actions,
     };
     let minimal: &[&str] = match menu.kind {
+        MenuKind::Model if conflict => &["ion use", esc],
         MenuKind::Model if w >= 22 => &[&hint(PROVIDERS, "providers"), esc],
         MenuKind::Model => &[&label(PROVIDERS), esc],
         MenuKind::Thinking if choice.is_none() => &[esc],

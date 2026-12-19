@@ -58,8 +58,9 @@ impl Host<'_> {
             .collect();
         for id in conflicts {
             seen.insert(id.clone());
+            facts.entry(id.clone()).or_default().connection_conflict = true;
             rows.push(PickerRow {
-                label: format!("{id} · connection conflict: ion use"),
+                label: id.clone(),
                 id,
                 available: false,
             });

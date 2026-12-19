@@ -193,6 +193,20 @@ fn phone_picker_shortcuts_wrap_without_cutting_off_actions() {
         .join(" ");
     assert!(hint.contains("Unavailable") && hint.contains("Ctrl+L providers"));
     assert!(!hint.contains("Enter select"));
+
+    app.menu
+        .as_mut()
+        .unwrap()
+        .models
+        .facts
+        .entry("local/test".into())
+        .or_default()
+        .connection_conflict = true;
+    let layout = app.dock_layout();
+    let frame = app.frame(&layout);
+    let hint = layout.footer.map(|y| row(&frame, y)).collect::<String>();
+    assert!(hint.contains("Conflict: ion use"), "{hint}");
+    assert!(!hint.contains("/login"));
 }
 
 #[test]
