@@ -307,7 +307,7 @@ async fn use_saves_context_window_and_preserves_pricing_when_reselecting() {
         assert_eq!(r["pricing"], pricing);
         let cfg = decode(&fs::read_to_string(&path).unwrap());
         assert_eq!(cfg["active"], r);
-        assert_eq!(cfg["routes"][0], r);
+        assert_eq!(cfg["routes"], json!([]));
     }
 }
 

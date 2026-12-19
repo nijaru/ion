@@ -54,7 +54,7 @@ pub fn login_providers(home: &IonHome) -> Vec<ProviderItem> {
     }
     if let Ok(cfg) = home.load() {
         let mut seen = BTreeSet::new();
-        for r in cfg.active.iter().chain(&cfg.routes) {
+        for r in cfg.routes() {
             let id = r.provider.as_str();
             if valid_provider_id(id) && Provider::find(id).is_none() && seen.insert(id) {
                 rows.push(item(id, "API key", &login_label(home.route_credential(r))));

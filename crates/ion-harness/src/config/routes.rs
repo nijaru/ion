@@ -4,18 +4,12 @@ use super::{Config, PROVIDERS, Route, catalog_models};
 
 impl Config {
     pub fn route(&self, provider: &str, model: &str) -> Option<&Route> {
-        self.active
-            .iter()
-            .chain(&self.routes)
+        self.routes()
             .find(|r| r.provider == provider && r.model == model)
     }
 
     pub fn routes(&self) -> impl Iterator<Item = &Route> {
-        let mut seen = HashSet::new();
-        self.active
-            .iter()
-            .chain(&self.routes)
-            .filter(move |r| seen.insert((&r.provider, &r.model)))
+        self.active.iter().chain(&self.routes)
     }
 
     /// Saved routes take precedence over the built-in catalog.
@@ -38,9 +32,8 @@ impl Config {
                 format!("enabled_models[{i}]: expected a non-empty model pattern"),
             ));
         }
-        // The active binding may shadow a saved copy, but the saved list must be unique.
         let mut seen = HashSet::new();
-        for route in &self.routes {
+        for route in self.routes() {
             if !seen.insert((&route.provider, &route.model)) {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
@@ -55,37 +48,31 @@ impl Config {
     }
 
     pub fn select_route(&mut self, route: Route) {
-        // Older or hand-written configs may only have an active entry. Keep that
-        // binding when switching away, even if routes holds an older copy.
-        if let Some(prev) = self.active.take()
-            && (prev.provider != route.provider || prev.model != route.model)
+        self.routes.retain(|r| !r.same_model(&route));
+        if let Some(previous) = self.active.take()
+            && !previous.same_model(&route)
         {
-            self.store_route(prev);
+            self.routes.push(previous);
         }
-        self.active = Some(route.clone());
-        self.store_route(route);
+        self.active = Some(route);
     }
 
     pub fn update_route(&mut self, route: Route) {
-        if self
+        if let Some(saved) = self
             .active
-            .as_ref()
-            .is_some_and(|r| r.provider == route.provider && r.model == route.model)
-        {
-            self.active = Some(route.clone());
-        }
-        self.store_route(route);
-    }
-
-    fn store_route(&mut self, route: Route) {
-        if let Some(prev) = self
-            .routes
             .iter_mut()
-            .find(|r| r.provider == route.provider && r.model == route.model)
+            .chain(&mut self.routes)
+            .find(|r| r.same_model(&route))
         {
-            *prev = route;
+            *saved = route;
         } else {
             self.routes.push(route);
         }
+    }
+}
+
+impl Route {
+    fn same_model(&self, other: &Self) -> bool {
+        self.provider == other.provider && self.model == other.model
     }
 }

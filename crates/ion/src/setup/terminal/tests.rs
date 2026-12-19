@@ -64,7 +64,7 @@ async fn model_changes_keep_the_idle_loadout_until_resource_reload() {
     };
     home.update_config::<_, ConfigError>(|cfg| {
         cfg.active = Some(route.clone());
-        cfg.routes = vec![route.clone(), alt.clone()];
+        cfg.routes = vec![alt.clone()];
         cfg.default_tools = vec!["read".into()];
         Ok(())
     })
@@ -611,7 +611,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         model: model_ref(&route),
         cfg: Arc::new(Config {
             active: Some(route.clone()),
-            routes: vec![route.clone(), alt.clone()],
+            routes: vec![alt.clone()],
             ui: UiSettings {
                 group_tools: false,
                 ..UiSettings::default()

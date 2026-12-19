@@ -278,7 +278,8 @@ fn duplicate_saved_routes_never_select_an_endpoint_by_list_order() {
             .contains("duplicate route local/vendor/test")
     );
     let mut cfg = home.load().unwrap();
-    assert_eq!(cfg.routes, [a]);
+    assert_eq!(cfg.active, Some(a));
+    assert!(cfg.routes.is_empty());
     cfg.routes.insert(0, b);
     std::fs::write(&path, serde_json::to_vec(&cfg).unwrap()).unwrap();
     let err = home.load().unwrap_err().to_string();
@@ -405,7 +406,7 @@ fn api_key_login_checks_every_route_that_would_receive_the_key() {
             ..lan.clone()
         })
         .collect();
-        cfg.active = cfg.routes.first().cloned();
+        cfg.active = cfg.routes.pop();
         Ok(())
     })
     .unwrap();

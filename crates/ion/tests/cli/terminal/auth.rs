@@ -439,12 +439,12 @@ async fn first_run_never_retries_a_saved_default_with_catalog_credentials() {
         .unwrap()
         .route(ion_harness::config::default_model("anthropic").unwrap());
     saved.api_key_env = Some(KEY_ENV.into());
-    let home = save(&cli, vec![saved]);
-    home.update_config::<_, ConfigError>(|cfg| {
-        cfg.active = None;
-        Ok(())
-    })
-    .unwrap();
+    IonHome::new(cli.home())
+        .update_config::<_, ConfigError>(|cfg| {
+            cfg.update_route(saved);
+            Ok(())
+        })
+        .unwrap();
     let mut tty = Pty::open(
         cli.cmd(["--no-session"])
             .env_remove(KEY_ENV)
@@ -574,9 +574,9 @@ async fn unavailable_active_route_holds_the_initial_prompt_without_falling_back(
 async fn first_run_holds_the_initial_prompt_until_confirmation() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();
-    let home = save(&cli, vec![route("ready", sock.local_addr().unwrap())]);
+    let home = IonHome::new(cli.home());
     home.update_config::<_, ConfigError>(|cfg| {
-        cfg.active = None;
+        cfg.update_route(route("ready", sock.local_addr().unwrap()));
         Ok(())
     })
     .unwrap();

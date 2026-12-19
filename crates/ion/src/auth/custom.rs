@@ -170,12 +170,7 @@ fn check_name(cfg: &Config, keys: &[String], id: &str) -> Result<(), String> {
     if PROVIDERS.iter().any(|p| p.id.eq_ignore_ascii_case(id)) {
         return Err(format!("{id} is a built-in provider; choose a new name."));
     }
-    if cfg
-        .active
-        .iter()
-        .chain(&cfg.routes)
-        .any(|r| r.provider.eq_ignore_ascii_case(id))
-    {
+    if cfg.routes().any(|r| r.provider.eq_ignore_ascii_case(id)) {
         return Err(format!(
             "Provider {id} already exists in config.json; choose a new name."
         ));
@@ -242,7 +237,6 @@ mod tests {
         let before = route("existing", "first");
         home.update_config::<_, ConfigError>(|cfg| {
             cfg.active = Some(before.clone());
-            cfg.routes = vec![before.clone()];
             cfg.ui = UiSettings {
                 show_tokens: true,
                 ..UiSettings::default()
@@ -260,8 +254,8 @@ mod tests {
         assert!(output.contains("API: OpenAI Chat Completions"));
         let cfg = home.load().unwrap();
         assert_eq!(cfg.active.as_ref(), Some(&before));
-        assert_eq!(cfg.routes[0], before);
-        let added = &cfg.routes[1];
+        assert_eq!(cfg.routes.len(), 1);
+        let added = &cfg.routes[0];
         assert_eq!(added.provider, "acme");
         assert_eq!(added.endpoint, "https://api.acme.test/v1");
         assert_eq!(added.wire, WireFormat::ChatCompletions);

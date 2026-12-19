@@ -424,9 +424,10 @@ fn route(model: &str, addr: impl std::fmt::Display) -> Route {
 fn save(cli: &Cli, routes: Vec<Route>) -> IonHome {
     let home = IonHome::new(cli.home());
     home.update_config::<_, ConfigError>(|cfg| {
+        let mut routes = routes.into_iter();
         *cfg = Config {
-            active: routes.first().cloned(),
-            routes,
+            active: routes.next(),
+            routes: routes.collect(),
             ..Config::default()
         };
         Ok(())

@@ -132,9 +132,7 @@ pub fn credential_names<'a>(
     cfg: &'a Config,
     route: Option<&'a Route>,
 ) -> impl Iterator<Item = String> + 'a {
-    cfg.active
-        .iter()
-        .chain(&cfg.routes)
+    cfg.routes()
         .chain(route)
         .filter_map(|r| r.api_key_env.clone())
 }

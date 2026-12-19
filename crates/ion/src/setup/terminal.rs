@@ -330,9 +330,7 @@ impl TuiHost for Host<'_> {
             return Some(format!("{provider}/{model}"));
         }
         let cfg = self.setup.home.load().ok()?;
-        cfg.active
-            .iter()
-            .chain(&cfg.routes)
+        cfg.routes()
             .find(|r| r.provider == provider)
             .map(models::route_key)
     }

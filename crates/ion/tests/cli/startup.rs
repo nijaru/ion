@@ -142,25 +142,24 @@ async fn compaction_does_not_guess_a_route_from_a_partial_or_proxy_id() {
 }
 
 #[tokio::test]
-async fn switching_defaults_keeps_active_only_and_hand_edited_routes_resolvable() {
+async fn switching_defaults_moves_the_binding_without_copying_or_losing_edits() {
     let cli = Cli::new();
     cli.use_local("http://127.0.0.1:1/v1").await;
     let path = cli.home().join("config.json");
-    for routes in [
-        json!([]),
-        decode(&fs::read_to_string(&path).unwrap())["routes"].clone(),
-    ] {
-        let mut cfg = decode(&fs::read_to_string(&path).unwrap());
-        cfg["routes"] = routes;
-        cfg["active"]["endpoint"] = json!("http://127.0.0.1:2/v1");
-        fs::write(&path, serde_json::to_vec(&cfg).unwrap()).unwrap();
-        let models = decode(&success(cli.run(&["models", "--json"]).await));
-        let rows = models["routes"].as_array().unwrap();
-        assert_eq!(rows.len(), 1);
+    let mut cfg = decode(&fs::read_to_string(&path).unwrap());
+    cfg["active"]["endpoint"] = json!("http://127.0.0.1:2/v1");
+    let local = cfg["active"].clone();
+    fs::write(&path, serde_json::to_vec(&cfg).unwrap()).unwrap();
+    for _ in 0..2 {
         success(cli.run(&["use", "openai", "other"]).await);
+        let away = decode(&fs::read_to_string(&path).unwrap());
+        assert_eq!(away["routes"], json!([local]));
         success(cli.run(&["use", "local", "test"]).await);
         let saved = decode(&fs::read_to_string(&path).unwrap());
-        assert_eq!(saved["active"]["endpoint"], "http://127.0.0.1:2/v1");
+        assert_eq!(saved["active"], local);
+        assert_eq!(saved["routes"], json!([away["active"]]));
+        let models = decode(&success(cli.run(&["models", "--json"]).await));
+        assert_eq!(models["routes"].as_array().unwrap().len(), 2);
     }
 }
 

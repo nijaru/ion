@@ -86,6 +86,7 @@ pub struct Route {
 pub struct Config {
     pub cache_retention: ion_ai::CacheRetention,
     pub active: Option<Route>,
+    /// Additional saved bindings, excluding the active route.
     pub routes: Vec<Route>,
     pub enabled_models: Vec<String>,
     pub default_tools: Vec<String>,

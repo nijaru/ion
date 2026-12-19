@@ -24,12 +24,7 @@ impl IonHome {
     pub fn validate_api_key_login(&self, provider: &str) -> Result<(), ConfigError> {
         let cfg = self.load()?;
         // A provider-scoped key applies to every route with that provider ID.
-        for route in cfg
-            .active
-            .iter()
-            .chain(&cfg.routes)
-            .filter(|r| r.provider == provider)
-        {
+        for route in cfg.routes().filter(|r| r.provider == provider) {
             route
                 .endpoint()?
                 .validate_authenticated_url()
