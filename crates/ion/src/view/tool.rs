@@ -32,18 +32,25 @@ impl Default for ToolDisplay {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum Detail {
     Expanded,
+    Preview,
     Inline(bool),
     Single { diffs: bool },
     Branch { last: bool, diffs: bool },
 }
 
 impl Detail {
+    pub(super) fn expanded(self) -> bool {
+        matches!(self, Self::Expanded | Self::Preview)
+    }
+
     pub(crate) fn request(self, item: &Item) -> Option<Request> {
         let ItemKind::Tool { tool, status, .. } = &item.kind else {
             return None;
         };
         let needed = match (self, status) {
-            (Self::Expanded, _) | (_, ToolStatus::Error | ToolStatus::Unknown) => true,
+            (Self::Expanded | Self::Preview, _) | (_, ToolStatus::Error | ToolStatus::Unknown) => {
+                true
+            }
             (Self::Inline(_), ToolStatus::Ok) if tool == "bash" => true,
             (
                 Self::Inline(true)
@@ -100,6 +107,7 @@ fn render_bounded(
     };
     let mut head = match branch {
         Some(last) => Row::plain(if last { "└ " } else { "├ " }, BORDER),
+        None if detail == Detail::Preview => Row::plain("Preview · ", DIM),
         None => Row::plain(
             match status {
                 ToolStatus::Error => "× ",
@@ -121,7 +129,7 @@ fn render_bounded(
         target.as_deref(),
         labels,
         w,
-        detail == Detail::Expanded,
+        detail.expanded(),
     );
     if !children.is_empty() {
         let n = children.len();
@@ -172,7 +180,12 @@ fn render_bounded(
     );
     // The recorded !/!! input already heads an operator command. Only
     // add a result heading when it carries a warning or other new detail.
-    if !*operator || tool != "bash" || !labels.is_empty() || !children.is_empty() {
+    if detail == Detail::Preview
+        || !*operator
+        || tool != "bash"
+        || !labels.is_empty()
+        || !children.is_empty()
+    {
         out.push(suffix(head, w, labels, status_style(*status)), 0);
     }
     let error = *status == ToolStatus::Error;
@@ -183,7 +196,7 @@ fn render_bounded(
         let indent = " ".repeat(width(&rail.text(), w));
         target_rows(&mut out, target, w, &Row::plain(indent, DIM));
     }
-    if detail == Detail::Expanded {
+    if detail.expanded() {
         let mut hunk = false;
         let header_rows = out.rows.len();
         let mut at = 1;
@@ -379,7 +392,7 @@ fn nested(
     room: usize,
 ) {
     let base = if branch == Some(false) { "│ " } else { "  " };
-    let expanded = detail == Detail::Expanded;
+    let expanded = detail.expanded();
     let total = children.len();
     let shown = if expanded {
         (0..children.len()).collect::<Vec<_>>()

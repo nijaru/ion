@@ -192,11 +192,11 @@ impl TuiApp {
         let (live, preview) = if self.inline() {
             let cap = usize::from(y.saturating_sub(1));
             let mut preview = self.inline_window(cap);
-            if self.thinking && self.next_item < self.transcript.items().len() {
+            if self.expanded || self.thinking && self.next_item < self.transcript.items().len() {
                 self.set_view_geometry();
                 let floor = self.publication.as_ref().map_or(self.next_item, |p| p.end);
                 self.viewport
-                    .hold_reasoning(self.transcript.items(), floor, cap, &mut preview);
+                    .hold_inline(self.transcript.items(), floor, cap, &mut preview);
             }
             (y - preview.height as u16..y, preview)
         } else {

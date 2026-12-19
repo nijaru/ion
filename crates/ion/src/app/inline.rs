@@ -97,19 +97,21 @@ impl TuiApp {
         for (index, cut) in self.recent.cuts.iter().enumerate() {
             let affected = match &self.transcript.items()[cut.start].kind {
                 ItemKind::Assistant(_) => reasoning && self.thinking,
-                ItemKind::Compaction { .. } => disclosure,
-                ItemKind::Tool { .. } if disclosure => true,
-                ItemKind::Tool { .. } if !self.expanded => {
-                    grouping || diffs && self.batch_has_diff(cut.start)
+                ItemKind::Compaction { .. } => disclosure && self.expanded,
+                ItemKind::Tool { .. } => {
+                    disclosure && self.expanded
+                        || grouping
+                        || diffs && self.batch_has_diff(cut.start)
                 }
                 _ => false,
             };
-            // Once a collapsed marker is offscreen, never replay a partial
-            // answer just to reveal the thought that preceded it.
-            let height = if matches!(
-                self.transcript.items()[cut.start].kind,
-                ItemKind::Assistant(_)
-            ) {
+            // Disclosure can borrow a whole visible block, never a suffix of
+            // one whose heading is already in scrollback.
+            let height = if disclosure
+                || matches!(
+                    self.transcript.items()[cut.start].kind,
+                    ItemKind::Assistant(_)
+                ) {
                 0
             } else {
                 cut.height
@@ -258,58 +260,54 @@ impl TuiApp {
         let w = content_width(self.size.0);
         let lead = group.lead_blank(Some(self.prev_visible_group));
         let diffs = self.tool_display.inline_diffs;
-        let (mut rows, end) =
-            if group == ItemGroup::Tool && self.tool_display.grouped && !self.expanded {
-                let batch = tool_batch(items, self.next_item);
-                let end = self.next_item + batch.len();
-                let mut waiting = false;
-                // A large batch must not evict its own previews while loading.
-                let detail = Detail::Branch { last: false, diffs };
-                for req in batch
-                    .iter()
-                    .filter_map(|item| detail.request(item))
-                    .take(32)
-                {
-                    waiting |= self.viewport.artifacts.request(req);
-                }
-                if self.pending_batch(batch) || waiting {
-                    return false;
-                }
-                (
-                    Compact::from_rows(
-                        render_group(
-                            batch,
-                            w,
-                            lead,
-                            diffs,
-                            &self.viewport.artifacts,
-                            usize::MAX,
-                            None,
-                        ),
+        let (mut rows, end) = if group == ItemGroup::Tool && self.tool_display.grouped {
+            let batch = tool_batch(items, self.next_item);
+            let end = self.next_item + batch.len();
+            let mut waiting = false;
+            // A large batch must not evict its own previews while loading.
+            let detail = Detail::Branch { last: false, diffs };
+            for req in batch
+                .iter()
+                .filter_map(|item| detail.request(item))
+                .take(32)
+            {
+                waiting |= self.viewport.artifacts.request(req);
+            }
+            if self.pending_batch(batch) || waiting {
+                return false;
+            }
+            (
+                Compact::from_rows(
+                    render_group(
+                        batch,
                         w,
+                        lead,
+                        diffs,
+                        &self.viewport.artifacts,
+                        usize::MAX,
+                        None,
                     ),
-                    end,
-                )
-            } else {
-                let detail = if self.expanded {
-                    Detail::Expanded
-                } else {
-                    Detail::Inline(diffs)
-                };
-                let req = detail.request(item);
-                if let Some(req) = &req
-                    && self.viewport.artifacts.request(req.clone())
-                {
-                    return false;
-                }
-                let preview = req
-                    .as_ref()
-                    .and_then(|req| self.viewport.artifacts.get(&req.artifact.id));
-                (
-                    Compact::new(item, w, lead, detail, preview),
-                    self.next_item + 1,
-                )
-            };
+                    w,
+                ),
+                end,
+            )
+        } else {
+            // Only the dock may contain temporary disclosure.
+            let detail = Detail::Inline(diffs);
+            let req = detail.request(item);
+            if let Some(req) = &req
+                && self.viewport.artifacts.request(req.clone())
+            {
+                return false;
+            }
+            let preview = req
+                .as_ref()
+                .and_then(|req| self.viewport.artifacts.get(&req.artifact.id));
+            (
+                Compact::new(item, w, lead, detail, preview),
+                self.next_item + 1,
+            )
+        };
         if let Some(limit) = self.recent.partial.take() {
             rows.keep_tail(limit);
         }

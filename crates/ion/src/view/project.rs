@@ -347,14 +347,14 @@ impl Layout {
                     "summarized"
                 };
                 let mut title = format!("Compaction · {label} through #{}", covered_through.0);
-                if detail != Detail::Expanded {
+                if !detail.expanded() {
                     title.push_str(" (Ctrl+O for summary)");
                 }
                 out.push(Row::plain(title, BRAND).clipped(w), 0);
-                if detail == Detail::Expanded {
+                if detail.expanded() {
                     prose(&mut out, summary, w, 1);
                 }
-                if detail == Detail::Expanded && !pinned.is_empty() {
+                if detail.expanded() && !pinned.is_empty() {
                     plain(
                         &mut out,
                         &format!("Pinned\n{}", pinned.join("\n")),

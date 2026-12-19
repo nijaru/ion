@@ -369,6 +369,100 @@ async fn regrouping_visible_tools_keeps_the_whole_batch_and_answer_in_frame() {
 }
 
 #[tokio::test]
+async fn inline_tool_disclosure_is_reversible_even_after_a_long_reply() {
+    for long_reply in [false, true] {
+        let Some(sock) = listen().await else { return };
+        let cli = Cli::new();
+        save(&cli, vec![route("local", sock.local_addr().unwrap())]);
+        let mut tty = Pty::open(&mut cli.cmd(["--inline", "--no-session"]));
+        tty.parser = vt100::Parser::new(30, 100, 500);
+        tty.ready().await;
+        tty.send("inspect both\r").await;
+        let (mut first, _) = request(&sock).await;
+        bash_batch(&mut first, &["seq 101 145", "seq 201 245"]).await;
+        let (mut last, _) = request(&sock).await;
+        tty.until_visible("• 2 commands").await;
+        let body = if long_reply {
+            "answer line\n".repeat(60)
+        } else {
+            String::new()
+        };
+        let [answer, stop] = done(&format!("{body}answer complete"));
+        respond(&mut last, &[
+            json!({"choices":[{"index":0,"delta":{"reasoning_content":"checking evidence\n".repeat(48)}}]}),
+            answer,
+            stop,
+        ]).await;
+        tty.until_idle("answer complete").await;
+        assert_eq!(
+            tty.parser.screen().contents().contains("2 commands"),
+            !long_reply
+        );
+        tty.send("kept draft").await;
+        for _ in 0..3 {
+            tty.send("\x0f").await;
+            tty.until_frame("latest tool label and tail above the draft", |s| {
+                s.matches("Bash seq 201 245").count() == 1
+                    && s.matches("│ 245").count() == 1
+                    && s.contains("Preview · Bash") == long_reply
+                    && s.contains("kept draft")
+                    && !s.contains("2 commands")
+            })
+            .await;
+            assert!(!tty.parser.screen().alternate_screen());
+            if !long_reply {
+                for shown in [true, false] {
+                    tty.send("\x14").await;
+                    tty.until_frame("reasoning leaves evidence and reply intact", |s| {
+                        s.contains("checking evidence") == shown
+                            && s.contains("Thinking…") != shown
+                            && s.contains("│ 245")
+                            && s.contains("answer complete")
+                    })
+                    .await;
+                }
+            }
+            tty.send("\x0f").await;
+            tty.until_frame("compact transcript restored", |s| {
+                s.contains("Tool output collapsed")
+                    && !s.contains("│ 245")
+                    && s.matches("answer complete").count() == 1
+                    && s.contains("kept draft")
+                    && s.contains("2 commands") == !long_reply
+            })
+            .await;
+            assert!(!tty.parser.screen().alternate_screen());
+        }
+        // Count each physical row once, including rows above the viewport.
+        tty.parser.screen_mut().set_scrollback(500);
+        let mut history = String::new();
+        for offset in (1..=tty.parser.screen().scrollback()).rev() {
+            tty.parser.screen_mut().set_scrollback(offset);
+            history.push_str(&tty.parser.screen().rows(0, 100).next().unwrap());
+            history.push('\n');
+        }
+        tty.parser.screen_mut().set_scrollback(0);
+        history.push_str(&tty.parser.screen().contents());
+        for label in [
+            "• 2 commands",
+            "├ Bash seq 101 145",
+            "└ Bash seq 201 245",
+            "answer complete",
+        ] {
+            assert_eq!(history.matches(label).count(), 1, "{history}");
+        }
+        assert!(
+            !history.contains("│ 2")
+                && !history.contains("│ 1")
+                && !history.contains("checking evidence"),
+            "{history}"
+        );
+        tty.send("\x15/quit\r").await;
+        tty.done().await;
+    }
+}
+
+#[tokio::test]
 async fn long_tool_runs_publish_before_the_reply_without_repeating_rows() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();

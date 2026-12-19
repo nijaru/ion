@@ -13,7 +13,7 @@ use std::{
     sync::Arc,
 };
 
-use ion_session::{Item, ItemId, SessionId};
+use ion_session::{Item, ItemId, ItemKind, SessionId};
 
 pub use project::{LiveProjection, Projector};
 pub use tool::ToolDisplay;
@@ -290,43 +290,73 @@ impl Viewport {
         rows
     }
 
-    // Native scrollback cannot be edited. Keep the suffix starting at a
-    // visible thought in the redrawable dock, including any replies or tools
-    // that follow it. Older items are published with collapsed markers.
-    pub(crate) fn hold_reasoning(
+    // Borrow a contiguous suffix from compact publication. Once an item
+    // leaves this window it must still be published in its original order.
+    pub(crate) fn hold_inline(
         &mut self,
         items: &[Item],
         floor: usize,
         cap: usize,
         window: &mut LiveWindow,
     ) {
+        let (_, expanded, thinking) = self.geometry;
+        let evidence = |item: &Item| {
+            matches!(
+                item.kind,
+                ItemKind::Tool { .. } | ItemKind::Compaction { .. }
+            )
+        };
+        // A separator, a label and at least one row of output.
+        const EVIDENCE_ROWS: usize = 3;
+        let latest = if expanded {
+            items.iter().rposition(evidence)
+        } else {
+            None
+        };
         let mut room = cap.saturating_sub(window.height);
         let mut held = Vec::new();
         for i in (floor..items.len()).rev() {
             if room == 0 {
                 break;
             }
-            let layout = self.layout(items, i);
+            let mut layout = self.layout(items, i);
+            if expanded && evidence(&items[i]) {
+                if room < EVIDENCE_ROWS && latest == Some(i) && layout.rows.len() > room {
+                    break;
+                }
+                window.hold = Some(i);
+                layout = Self::preview_tail(layout, room);
+            }
             let len = layout.rows.len();
-            if has_reasoning(&items[i]) {
+            let mut available = room;
+            if thinking && has_reasoning(&items[i]) {
+                if latest.is_some_and(|tool| tool < i) {
+                    available = room.saturating_sub(EVIDENCE_ROWS);
+                }
                 // Never clip a permanent answer to make room for reasoning.
-                if len > room {
-                    let w = self.geometry.0;
+                if len > available {
                     let detail = self.detail(items, i);
-                    let key = (items[i].id, w, detail, false, true, None);
-                    let compact = self
-                        .cache
-                        .get(key, || Layout::new(&items[i], w, detail, false, true, None));
-                    if compact.rows.len() > room {
+                    let compact = self.single_layout(&items[i], detail, false, true);
+                    if compact.rows.len() > available {
                         break;
                     }
                 }
                 window.hold = Some(i);
             }
-            held.push((i, layout, len.saturating_sub(room)));
-            room = room.saturating_sub(len);
+            let shown = len.min(available);
+            held.push((i, layout, len - shown));
+            room -= shown;
         }
-        let Some(start) = window.hold else { return };
+
+        let mut start = window.hold.unwrap_or(items.len());
+        // A compact group is one publication. Never split it at the first
+        // visible expanded child, even if earlier children don't fit.
+        if self.tool_display.grouped && items.get(start).is_some_and(project::batch_member) {
+            while start > floor && project::batch_member(&items[start - 1]) {
+                start -= 1;
+            }
+            window.hold = Some(start);
+        }
         for (i, layout, skip) in held.into_iter().rev().filter(|(i, _, _)| *i >= start) {
             if let Some(req) = self.detail(items, i).request(&items[i]) {
                 self.artifacts.request(req);
@@ -334,6 +364,37 @@ impl Viewport {
             window.height += layout.rows.len() - skip;
             window.held.push((layout, skip));
         }
+
+        // A result can be entirely above the terminal after a long reply.
+        // Show a detached preview without replaying the intervening answer.
+        let limit = (cap - window.height).min(cap.div_ceil(2));
+        if let Some(i) = latest
+            && i < start
+            && limit > 0
+        {
+            let item = &items[i];
+            if let Some(req) = Detail::Preview.request(item) {
+                self.artifacts.request(req);
+            }
+            let layout = self.single_layout(item, Detail::Preview, false, false);
+            let layout = Self::preview_tail(layout, limit);
+            window.height += layout.rows.len();
+            window.held.insert(0, (layout, 0));
+        }
+    }
+
+    fn preview_tail(layout: Arc<Layout>, limit: usize) -> Arc<Layout> {
+        if layout.rows.len() <= limit {
+            return layout;
+        }
+        let mut rows = Rows::default();
+        // Keep the label even when the first row is a separator.
+        let head = usize::from(layout.rows[0].spans.is_empty());
+        rows.push(layout.rows[head].clone(), layout.starts[head]);
+        for i in layout.rows.len() + 1 - limit..layout.rows.len() {
+            rows.push(layout.rows[i].clone(), layout.starts[i]);
+        }
+        Arc::new(Layout::from_rows(rows))
     }
 
     /// A following screen may abbreviate the active batch. Scrolling and
@@ -474,33 +535,46 @@ impl Viewport {
         let detail = self.detail(items, i);
         let head = matches!(detail, Detail::Branch { .. })
             && (i == 0 || !project::batch_member(&items[i - 1]));
-        let batch = head.then(|| tool_batch(items, i));
+        if !head {
+            return self.single_layout(item, detail, thinking, lead_blank);
+        }
+        let batch = tool_batch(items, i);
         // Later turns cannot change the header of a completed batch.
-        let tail = batch.and_then(|run| run.last()).map(|item| item.id);
+        let tail = batch.last().map(|item| item.id);
         self.cache
             .get((item.id, w, detail, thinking, lead_blank, tail), || {
-                if let Some(batch) = batch {
-                    let mut out = Rows::default();
-                    let open = self.open_batch.as_ref().filter(|b| b.start == i);
-                    if lead_blank {
-                        out.push(Row::default(), 0);
-                    }
-                    out.push(tool::group_head(batch, w, open), 0);
-                    out.append(tool::group_child(
-                        item,
-                        w,
-                        detail,
-                        &self.artifacts,
-                        usize::MAX,
-                    ));
-                    Layout::from_rows(out)
-                } else {
-                    let req = detail.request(item);
-                    let artifact = req
-                        .as_ref()
-                        .and_then(|r| self.artifacts.get(&r.artifact.id));
-                    Layout::new(item, w, detail, thinking, lead_blank, artifact)
+                let mut out = Rows::default();
+                let open = self.open_batch.as_ref().filter(|b| b.start == i);
+                if lead_blank {
+                    out.push(Row::default(), 0);
                 }
+                out.push(tool::group_head(batch, w, open), 0);
+                out.append(tool::group_child(
+                    item,
+                    w,
+                    detail,
+                    &self.artifacts,
+                    usize::MAX,
+                ));
+                Layout::from_rows(out)
+            })
+    }
+
+    fn single_layout(
+        &mut self,
+        item: &Item,
+        detail: Detail,
+        thinking: bool,
+        lead_blank: bool,
+    ) -> Arc<Layout> {
+        let w = self.geometry.0;
+        self.cache
+            .get((item.id, w, detail, thinking, lead_blank, None), || {
+                let req = detail.request(item);
+                let artifact = req
+                    .as_ref()
+                    .and_then(|r| self.artifacts.get(&r.artifact.id));
+                Layout::new(item, w, detail, thinking, lead_blank, artifact)
             })
     }
 
