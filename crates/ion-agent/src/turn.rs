@@ -13,8 +13,6 @@ mod retry;
 mod tests;
 
 use batch::Batch;
-#[cfg(feature = "native")]
-pub(crate) use batch::image_bytes;
 pub use batch::{Admission, Call, Group, Observation, Room};
 pub use context::{ContextPolicy, Projection, attempt_context, native_summary};
 pub use envelope::{Envelope, Timeline};

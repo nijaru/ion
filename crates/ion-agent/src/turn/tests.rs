@@ -125,7 +125,7 @@ struct Activation<'a> {
     foreign: Option<Model>,
     owner: owner::Owner,
     cleanup_failed: bool,
-    completed: Option<(Call, Observation)>,
+    completed: Vec<(Call, Observation)>,
     cut: Option<Cut>,
     stop: Rc<Cell<bool>>,
     stopping: bool,
@@ -138,7 +138,7 @@ impl Local {
             foreign: None,
             owner: Default::default(),
             cleanup_failed: false,
-            completed: None,
+            completed: vec![],
             cut: None,
             stop: Rc::default(),
             stopping: false,
@@ -728,7 +728,7 @@ impl Host for Activation<'_> {
         let event = update.event();
         let intent = matches!(&event, Event::ModelDone { resp, .. } if resp.parts.iter()
             .any(|p| matches!(p, ContentPart::ToolCall { name, .. } if name == "edit")));
-        let observed = matches!(&event, Event::ToolObserved { tool, .. } if tool == "edit");
+        let observed = matches!(&event, Event::ToolObserved { tool, .. } if tool == "edit" || (tool == "preview" && self.completed.is_empty()));
         if intent {
             self.checkpoint(Cut::BeforeIntent).await?;
         }
@@ -755,8 +755,37 @@ impl Host for Activation<'_> {
         };
         self.checkpoint(cut).await
     }
+    fn parallel_group(&self, tool: &str) -> Option<&'static str> {
+        (tool == "preview").then_some("preview")
+    }
     async fn launch(&mut self, group: Group) -> Result<(), JournalError> {
         assert!(!self.cancelled());
+        if group.calls.len() > 1 {
+            assert_eq!(group.budget, VIEW_LIMIT / 2);
+            for (call, _) in group.calls {
+                // LIFO completion: the oversized image leaves most of its
+                // share unused, but the first call must not borrow that space.
+                let size = if call.call_id == "second" {
+                    group.budget
+                } else {
+                    4
+                };
+                self.completed.push((
+                    call,
+                    Observation {
+                        status: ToolStatus::Ok,
+                        model_view: "é".repeat(VIEW_LIMIT),
+                        images: vec![ion_ai::ImageData {
+                            media_type: "image/png".into(),
+                            data_b64: "A".repeat(size),
+                        }],
+                        compact: None,
+                        artifact: None,
+                    },
+                ));
+            }
+            return Ok(());
+        }
         let [(call, args)] = <[_; 1]>::try_from(group.calls).ok().unwrap();
         let compact = if call.tool == "compact" {
             Some(serde_json::from_value(args.clone()).unwrap())
@@ -781,7 +810,7 @@ impl Host for Activation<'_> {
             }
             _ => panic!(),
         };
-        self.completed = Some((
+        self.completed.push((
             call,
             Observation {
                 status: ToolStatus::Ok,
@@ -794,7 +823,110 @@ impl Host for Activation<'_> {
         Ok(())
     }
     async fn complete(&mut self) -> Result<(Call, Observation), JournalError> {
-        Ok(self.completed.take().unwrap())
+        Ok(self.completed.pop().unwrap())
+    }
+}
+
+fn record_pair(activation: &mut Activation<'_>, tool: &str) {
+    let attempt = activation.take_attempt();
+    let parts = ["first", "second"].map(|id| ContentPart::ToolCall {
+        id: id.into(),
+        name: tool.into(),
+        args: json!({"path":"a"}),
+        replay: None,
+    });
+    let event = Event::ModelDone {
+        turn: attempt.turn,
+        attempt: attempt.id,
+        rejected: vec![],
+        wall_ms: WallMs(2),
+        resp: Response {
+            parts: parts.into(),
+            stop: StopReason::ToolUse,
+            usage: None,
+            response_id: None,
+        },
+    };
+    let step = TurnMachine::step(&activation.local.journal.head().unwrap(), None, event).unwrap();
+    activation.commit(step).unwrap();
+}
+
+#[test]
+fn rejected_attachments_cannot_schedule_a_continuation() {
+    let mut room = Room::new(8);
+    let call = Call {
+        generation: 1,
+        occ: ion_session::OccurrenceId {
+            seq: Seq(2),
+            idx: 0,
+        },
+        call_id: "summary".into(),
+        tool: "compact".into(),
+        admission: Admission::Approved,
+    };
+    let result = Observation {
+        status: ToolStatus::Ok,
+        model_view: "scheduled".into(),
+        images: vec![ion_ai::ImageData {
+            media_type: "image/png".into(),
+            data_b64: "AAAA".into(),
+        }],
+        compact: Some(ion_session::CompactRequest {
+            instructions: None,
+            continue_after_compaction: true,
+        }),
+        artifact: None,
+    };
+    assert!(matches!(
+        room.observe(&Room::new(8), call, result, WallMs(1)),
+        Event::ToolObserved {
+            status: ToolStatus::Error,
+            compact: None,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn parallel_views_are_bounded_before_commit_even_when_last_call_finishes_first() {
+    let mut local = local_with_tools(["preview"]);
+    {
+        let mut host = local.start();
+        record_pair(&mut host, "preview");
+        host.cut = Some(Cut::AfterResult);
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(pin!(driver::run(host)).poll(&mut cx).is_pending());
+    }
+    let results: Vec<_> = local
+        .journal
+        .reopen()
+        .all_records()
+        .unwrap()
+        .into_iter()
+        .filter_map(|r| match r.entry {
+            Entry::ToolResult {
+                call_id,
+                status,
+                model_view,
+                images,
+                ..
+            } => Some((call_id, status, model_view, images)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(results.len(), 2);
+    for (id, status, text, images) in results {
+        if id == "second" {
+            assert_eq!(status, ToolStatus::Error);
+            assert!(images.is_empty());
+            assert!(text.contains("image budget exceeded"));
+        } else {
+            assert_eq!(id, "first");
+            assert_eq!(status, ToolStatus::Ok);
+            assert_eq!(images.len(), 1);
+            let remaining = VIEW_LIMIT / 2 - "image/png".len() - 4;
+            assert_eq!(text, "é".repeat(remaining / 2));
+        }
     }
 }
 
@@ -811,28 +943,7 @@ fn stop_before_dispatch_preserves_completed_results_and_retry_uncertainty() {
         local.authority = Authority::new(local.authority.model().clone(), tools, [0; 32]);
         {
             let mut activation = local.start();
-            let attempt = activation.take_attempt();
-            let parts = ["first", "second"].map(|id| ContentPart::ToolCall {
-                id: id.into(),
-                name: "read".into(),
-                args: json!({"path":"a"}),
-                replay: None,
-            });
-            let event = Event::ModelDone {
-                turn: attempt.turn,
-                attempt: attempt.id,
-                rejected: vec![],
-                wall_ms: WallMs(2),
-                resp: Response {
-                    parts: parts.into(),
-                    stop: StopReason::ToolUse,
-                    usage: None,
-                    response_id: None,
-                },
-            };
-            let step =
-                TurnMachine::step(&activation.local.journal.head().unwrap(), None, event).unwrap();
-            activation.commit(step).unwrap();
+            record_pair(&mut activation, "read");
             if retry {
                 let target =
                     ExecutionId::current(&activation.local.journal.head().unwrap()).unwrap();

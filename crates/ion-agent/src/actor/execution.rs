@@ -1,7 +1,7 @@
 pub(super) use crate::turn::{Admission, Call};
 use crate::{
-    PostToolCall, PreToolCall, RuntimeProfile, TOOL_IMAGE_BYTES, ToolContext, ToolError,
-    ToolOutcome, ToolOutput, hook::ToolArgs,
+    PostToolCall, PreToolCall, RuntimeProfile, ToolContext, ToolError, ToolOutcome, ToolOutput,
+    hook::ToolArgs,
 };
 use futures_util::FutureExt;
 use ion_session::{ToolStatus, TurnId};
@@ -103,7 +103,6 @@ async fn tool(
     turn: TurnId,
     ctx: ToolContext,
 ) -> ToolDone {
-    let budget = ctx.byte_budget;
     let prepare = async {
         let tool = p
             .tools
@@ -156,8 +155,6 @@ async fn tool(
         },
     };
     done.out.bound_raw(crate::capture_limit());
-    done.admit_images(TOOL_IMAGE_BYTES);
-    done.out.bound_text(budget);
     done
 }
 
@@ -200,17 +197,5 @@ impl ToolDone {
             cleanup: matches!(err, ToolError::Cleanup(_)).then(|| err.to_string()),
             compact: None,
         }
-    }
-
-    pub(super) fn admit_images(&mut self, room: usize) -> usize {
-        let n = self.out.image_bytes();
-        if n <= room {
-            return n;
-        }
-        self.out.omit_images();
-        if self.status == ToolStatus::Ok {
-            self.status = ToolStatus::Error;
-        }
-        0
     }
 }

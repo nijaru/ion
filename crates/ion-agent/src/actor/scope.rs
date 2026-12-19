@@ -283,9 +283,20 @@ impl Scope {
         let mut done = execution::run_scoped(self.profile.clone(), &call, args, turn, ctx).await;
         {
             let mut room = self.budget.lock().unwrap_or_else(|err| err.into_inner());
-            let n = done.admit_images((*room).min(crate::TOOL_IMAGE_BYTES));
-            done.out.bound_text(room.saturating_sub(n));
-            *room = room.saturating_sub(done.out.view_bytes());
+            let out = &mut done.out;
+            let len = out.model_view.len();
+            let attached = !out.images.is_empty();
+            let n = crate::turn::Room::new(*room).admit(
+                &mut done.status,
+                &mut out.model_view,
+                &mut out.images,
+            );
+            if attached && out.images.is_empty() {
+                out.outcome = crate::ToolOutcome::Failure;
+                out.truncated = true;
+            }
+            out.truncated |= out.model_view.len() < len;
+            *room = room.saturating_sub(n).saturating_sub(out.model_view.len());
         }
         let raw = done.out.raw.take();
         let capture = done.out.capture.take();

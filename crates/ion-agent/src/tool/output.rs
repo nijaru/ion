@@ -1,8 +1,6 @@
 use super::ToolCapture;
 use ion_ai::ImageData;
 
-const DIAGNOSTIC_BYTES: usize = 512;
-
 /// A tool can report only settled outcomes. The actor owns skipped and
 /// unknown results, which depend on dispatch and custody.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -55,43 +53,6 @@ impl ToolOutput {
             raw.truncate(limit);
             raw.shrink_to_fit();
             self.raw_truncated = true;
-        }
-    }
-
-    pub(crate) fn omit_images(&mut self) {
-        self.images.clear();
-        self.truncated = true;
-        self.model_view =
-            "Tool attachments omitted: image budget exceeded. Retry with smaller images.".into();
-        self.outcome = ToolOutcome::Failure;
-    }
-
-    pub(crate) fn bound_view(&mut self, limit: usize) {
-        let len = self.model_view.len();
-        self.bound_text(limit);
-        self.truncated |= self.model_view.len() < len;
-    }
-
-    pub(crate) fn view_bytes(&self) -> usize {
-        self.model_view.len().saturating_add(self.image_bytes())
-    }
-
-    pub(crate) fn image_bytes(&self) -> usize {
-        crate::turn::image_bytes(&self.images)
-    }
-
-    pub(crate) fn bound_text(&mut self, mut remaining: usize) {
-        if self.is_error() {
-            // Diagnostics must survive even when successful tool views have exhausted the budget.
-            remaining = remaining.max(DIAGNOSTIC_BYTES);
-            if self.model_view.trim().is_empty() {
-                self.model_view = "Tool failed without a diagnostic.".into();
-            }
-        }
-        if self.model_view.len() > remaining {
-            self.model_view
-                .truncate(self.model_view.floor_char_boundary(remaining));
-            self.truncated = true;
         }
     }
 }

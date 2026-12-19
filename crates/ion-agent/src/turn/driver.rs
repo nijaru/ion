@@ -143,15 +143,15 @@ async fn dispatch<H: Host>(host: &mut H, mut batch: Batch) -> Result<(), H::Erro
         match next {
             Dispatch::Skip(call) => {
                 let result = call.not_started(None);
-                let event = batch.room.observe(call, result, host.now());
+                let event = batch.room.observe(&Room::new(0), call, result, host.now());
                 host.advance(event.into()).await?;
             }
-            Dispatch::Run(group) => {
+            Dispatch::Run(group, slot) => {
                 let count = group.calls.len();
                 host.launch(group).await?;
                 for _ in 0..count {
                     let (call, result) = host.complete().await?;
-                    let event = batch.room.observe(call, result, host.now());
+                    let event = batch.room.observe(&slot, call, result, host.now());
                     host.advance(event.into()).await?;
                 }
             }

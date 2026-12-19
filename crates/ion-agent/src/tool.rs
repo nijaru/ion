@@ -300,17 +300,7 @@ where
 
     fn execute(&self, args: Value, ctx: ToolContext) -> ToolFuture<'_> {
         match serde_json::from_value(args) {
-            Ok(args) => {
-                let budget = ctx.scope.as_ref().map(|_| ctx.byte_budget);
-                let run = (self.exec)(args, ctx);
-                Box::pin(async move {
-                    let mut out = run.await?;
-                    if let Some(limit) = budget {
-                        out.bound_view(limit);
-                    }
-                    Ok(out)
-                })
-            }
+            Ok(args) => Box::pin((self.exec)(args, ctx)),
             Err(err) => Box::pin(std::future::ready(Err(ToolError::InvalidArgs(format!(
                 "arguments do not match the tool input type: {err}"
             ))))),

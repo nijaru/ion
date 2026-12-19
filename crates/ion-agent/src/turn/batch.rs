@@ -34,8 +34,51 @@ impl Room {
         )
     }
 
-    pub fn observe(&mut self, call: Call, result: Observation, wall_ms: WallMs) -> Event {
-        let images = image_bytes(&result.images);
+    pub(crate) fn admit(
+        &self,
+        status: &mut ToolStatus,
+        view: &mut String,
+        images: &mut Vec<ion_ai::ImageData>,
+    ) -> usize {
+        let mut n = image_bytes(images);
+        if n > self.images.min(self.bytes) {
+            images.clear();
+            n = 0;
+            *view = "Tool attachments omitted: image budget exceeded. Retry with smaller images."
+                .into();
+            if *status == ToolStatus::Ok {
+                *status = ToolStatus::Error;
+            }
+        }
+        let mut limit = (self.bytes - n).min(super::VIEW_LIMIT);
+        if *status != ToolStatus::Ok {
+            // Preserve failure and cancellation evidence even in an exhausted batch.
+            limit = limit.max(512);
+            if view.trim().is_empty() {
+                *view = "Tool failed without a diagnostic.".into();
+            }
+        }
+        view.truncate(view.floor_char_boundary(limit.min(view.len())));
+        n
+    }
+
+    pub(super) fn observe(
+        &mut self,
+        slot: &Room,
+        call: Call,
+        mut result: Observation,
+        wall_ms: WallMs,
+    ) -> Event {
+        let images = slot.admit(
+            &mut result.status,
+            &mut result.model_view,
+            &mut result.images,
+        );
+        // Image admission can turn a successful result into a failure. The
+        // journal only accepts a compaction request on a successful result.
+        if result.status != ToolStatus::Ok {
+            result.compact = None;
+        }
         self.bytes = self
             .bytes
             .saturating_sub(result.model_view.len())
@@ -56,7 +99,7 @@ impl Room {
     }
 }
 
-pub(crate) fn image_bytes(images: &[ion_ai::ImageData]) -> usize {
+fn image_bytes(images: &[ion_ai::ImageData]) -> usize {
     images.iter().fold(0usize, |total, image| {
         total
             .saturating_add(image.media_type.len())
@@ -116,13 +159,11 @@ impl Call {
 pub struct Group {
     pub calls: Vec<(Call, serde_json::Value)>,
     pub budget: usize,
-    pub bytes: usize,
-    pub images: usize,
 }
 
 pub(super) enum Dispatch {
     Skip(Call),
-    Run(Group),
+    Run(Group, Room),
 }
 
 impl Batch {
@@ -172,13 +213,12 @@ impl Batch {
             .chain(self.calls.drain(..n).map(|(call, _)| call))
             .map(|call| describe(call, self.admission))
             .collect();
-        let bytes = self.room.bytes / slots;
-        Some(Dispatch::Run(Group {
-            calls,
-            budget: batch_allowance(self.room.bytes, slots, super::VIEW_LIMIT),
-            bytes,
-            images: (self.room.images / slots).min(bytes),
-        }))
+        let slot = Room {
+            bytes: self.room.bytes / slots,
+            images: self.room.images / slots,
+        };
+        let budget = batch_allowance(self.room.bytes, slots, super::VIEW_LIMIT);
+        Some(Dispatch::Run(Group { calls, budget }, slot))
     }
 }
 

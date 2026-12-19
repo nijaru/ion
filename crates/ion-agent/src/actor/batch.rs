@@ -67,12 +67,7 @@ impl SessionActor {
         let head = self.head().await?;
         let active = head.active.as_ref().ok_or(MachineError::NoActiveTurn)?;
         let cancel = self.token()?;
-        let Group {
-            calls,
-            budget,
-            bytes,
-            images,
-        } = group;
+        let Group { calls, budget } = group;
         let turn = active.turn;
         let compact = active.prompt == Some(PromptOrigin::User)
             && !active.compaction_scheduled()
@@ -115,13 +110,11 @@ impl SessionActor {
                 ctx.progress = Progress::new(&tx, i);
                 let p = self.profile.clone();
                 async move {
-                    let mut done = if ctx.cancel.is_cancelled() {
+                    let done = if ctx.cancel.is_cancelled() {
                         ToolDone::not_started(&call, crate::ToolError::Cancelled)
                     } else {
                         execution::run_scoped(p, &call, args, turn, ctx).await
                     };
-                    let n = done.admit_images(images);
-                    done.out.bound_view(bytes.saturating_sub(n));
                     (call, done)
                 }
             })
