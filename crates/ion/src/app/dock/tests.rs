@@ -196,6 +196,57 @@ fn phone_picker_shortcuts_wrap_without_cutting_off_actions() {
 }
 
 #[test]
+fn model_save_requires_a_painted_enabled_match_and_hints_follow_the_filter() {
+    let mut app = TuiApp::new(24, 40);
+    let mut out = ShadowDiff::new(Vec::new());
+    let mut decoder = crate::Decoder::default();
+    let mut feed = |app: &mut TuiApp, bytes: &[u8]| {
+        for event in decoder.feed(bytes) {
+            app.step(event, None).unwrap();
+        }
+    };
+    let mut hints = |app: &mut TuiApp| {
+        app.render(Instant::now(), &mut out).unwrap();
+        app.dock_layout()
+            .footer
+            .map(|y| row(out.shadow().unwrap(), y))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    app.open_menu(
+        MenuKind::Model,
+        ["one", "two", "offline"]
+            .into_iter()
+            .map(|name| crate::PickerRow {
+                id: Choice::Model(format!("local/{name}")),
+                label: format!("local/{name}"),
+                available: name != "offline",
+            })
+            .collect(),
+        None,
+    );
+    assert!(hints(&mut app).contains("Ctrl+S save as default"));
+    feed(&mut app, b"offline");
+    let disabled = hints(&mut app);
+    assert!(disabled.contains("Unavailable") && !disabled.contains("Ctrl+S"));
+    feed(&mut app, b"\x13\x05\rzzz");
+    let empty = hints(&mut app);
+    assert!(!empty.contains("Enter") && !empty.contains("Ctrl+S"));
+    feed(&mut app, b"\x13\x15two\x13");
+    assert_eq!(app.next_action(), None);
+    assert!(hints(&mut app).contains("Ctrl+S save as default"));
+    feed(&mut app, b"\x13");
+    assert_eq!(
+        app.next_action(),
+        Some(crate::Action::Model {
+            id: "local/two".into(),
+            effort: None,
+            save: true,
+        })
+    );
+}
+
+#[test]
 fn menus_preserve_the_inline_screen_and_caret() {
     let run = |opens| {
         let mut app = TuiApp::new(42, 35);

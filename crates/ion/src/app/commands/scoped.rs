@@ -1,3 +1,4 @@
+use crate::app::keys::*;
 use std::collections::{HashMap, HashSet};
 
 use super::{Action, Choice, Key, Menu, MenuKind, PickerRow, TuiApp};
@@ -263,8 +264,8 @@ impl Menu {
     pub(in crate::app) fn edits_scope(&self, key: &Key) -> bool {
         self.scope.is_some()
             && matches!(
-                key,
-                Key::Enter | Key::Ctrl('a' | 'x' | 'p') | Key::AltUp | Key::AltDown
+                *key,
+                ACCEPT | ALL | CLEAR_LIST | PROVIDER | MOVE_UP | MOVE_DOWN
             )
     }
 
@@ -280,15 +281,15 @@ impl Menu {
         let selected = self.picker.selected().map(|row| row.id.clone());
         let confirmed = std::mem::take(&mut draft.confirm);
         let len = draft.enabled.len();
-        let reset = key == Key::Ctrl('a') && self.query.is_empty();
+        let reset = key == ALL && self.query.is_empty();
         match key {
-            Key::Ctrl('s') => {
+            SAVE => {
                 if draft.enabled.is_empty() {
-                    self.warning = Some("Choose a model or Ctrl+A for all".into());
+                    self.warning = Some(format!("Choose a model or {} for all", label(ALL)));
                     return None;
                 }
                 if !confirmed && let Some(pattern) = draft.split_group() {
-                    self.warning = Some(format!("Ctrl+S again: {pattern} → fixed IDs"));
+                    self.warning = Some(format!("{} again: {pattern} → fixed IDs", label(SAVE)));
                     draft.confirm = true;
                     return None;
                 }
@@ -297,13 +298,13 @@ impl Menu {
                     models: draft.patterns.clone()?,
                 });
             }
-            Key::Ctrl('a') if reset => {
+            ALL if reset => {
                 draft.enabled.clone_from(&draft.all);
                 for group in &mut draft.groups {
                     group.active = false;
                 }
             }
-            Key::Ctrl('a' | 'x') => {
+            ALL | CLEAR_LIST => {
                 let ids = self
                     .picker
                     .rows()
@@ -313,10 +314,10 @@ impl Menu {
                 if ids.is_empty() {
                     return None;
                 }
-                draft.toggle(&ids, Some(key == Key::Ctrl('a')));
+                draft.toggle(&ids, Some(key == ALL));
             }
-            Key::Enter => draft.toggle(&HashSet::from([model(selected.as_ref()?)?]), None),
-            Key::Ctrl('p') => {
+            ACCEPT => draft.toggle(&HashSet::from([model(selected.as_ref()?)?]), None),
+            PROVIDER => {
                 let (provider, _) = model(selected.as_ref()?)?.split_once('/')?;
                 let ids = self
                     .all_rows
@@ -326,20 +327,21 @@ impl Menu {
                     .collect();
                 draft.toggle(&ids, None);
             }
-            Key::AltUp | Key::AltDown => {
-                draft.move_model(model(selected.as_ref()?)?, key == Key::AltUp)?
-            }
+            MOVE_UP | MOVE_DOWN => draft.move_model(model(selected.as_ref()?)?, key == MOVE_UP)?,
             _ => {
                 self.key(key);
                 return None;
             }
         }
-        if !reset && len == draft.enabled.len() && !matches!(key, Key::AltUp | Key::AltDown) {
+        if !reset && len == draft.enabled.len() && !matches!(key, MOVE_UP | MOVE_DOWN) {
             return None;
         }
         if draft.enabled.is_empty() {
             draft.patterns = None;
-            self.warning = Some("Choose a model · Esc keeps the previous list".into());
+            self.warning = Some(format!(
+                "Choose a model · {} keeps the previous list",
+                label(BACK)
+            ));
         } else {
             draft.patterns = Some(if reset {
                 Vec::new()

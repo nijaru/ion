@@ -1,4 +1,5 @@
 use super::{Choice, MenuKind, Row, clip, width};
+use crate::app::keys::*;
 use crate::{
     app::commands::Menu,
     view::style::{BOLD, DIM},
@@ -7,116 +8,148 @@ use crate::{
 // Prefer one line. On phones, wrap whole actions rather than clipping the
 // action or hiding the way out. A short terminal needs the rows for choices.
 pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
+    let hint = |key, verb: &str| match key {
+        crate::Key::Left => format!("← {verb}"),
+        crate::Key::Right => format!("→ {verb}"),
+        _ => format!("{} {verb}", label(key)),
+    };
+    let esc: &str = &label(BACK);
+    let select: &str = &hint(ACCEPT, "select");
+    let more: &str = &hint(ACCEPT, "load more");
+    let path_hint: &str = &hint(PATH, "path");
     let selected = menu.picker.selected();
     let filtered = !menu.query.is_empty();
-    let exit = if filtered && menu.kind == MenuKind::Settings {
-        "Esc clear"
+    let exit: &str = if filtered && menu.kind == MenuKind::Settings {
+        &hint(BACK, "clear")
     } else if menu.parent.is_some() {
-        "Esc back"
+        &hint(BACK, "back")
     } else {
-        "Esc close"
+        &hint(BACK, "close")
     };
-    let scope = match (menu.scoped_rows.is_some(), menu.show_all_models) {
+    let scope: &str = match (menu.scoped_rows.is_some(), menu.show_all_models) {
         (false, _) => "",
-        (true, true) => "Tab selected",
-        (true, false) => "Tab all",
+        (true, true) => &hint(SCOPE, "selected"),
+        (true, false) => &hint(SCOPE, "all"),
     };
     let choice = selected.filter(|row| row.available).map(|row| &row.id);
-    let clear = if filtered { "Ctrl+U clear" } else { "" };
+    let clear: &str = if filtered { &hint(CLEAR, "clear") } else { "" };
     let actions: &[&str] = match menu.kind {
         MenuKind::Settings if selected.is_none() => &[exit],
         MenuKind::Settings if selected.is_some_and(|r| !r.available) => {
             &["↑↓ move", "Locked", exit]
         }
-        MenuKind::Settings => &["↑↓ move", "← off", "→ on", "Enter toggle", exit],
+        MenuKind::Settings => &[
+            "↑↓ move",
+            &hint(OFF, "off"),
+            &hint(ON, "on"),
+            &hint(ACCEPT, "toggle"),
+            exit,
+        ],
         MenuKind::Model => match selected.map(|r| r.available) {
             Some(true) => &[
                 scope,
-                "Enter select",
-                "Ctrl+S save as default",
-                "Ctrl+E edit list",
-                "Ctrl+L providers",
+                select,
+                &hint(SAVE, "save as default"),
+                &hint(EDIT_LIST, "edit list"),
+                &hint(PROVIDERS, "providers"),
                 exit,
             ],
             Some(false) if w >= 48 => &[
                 scope,
                 "Unavailable: check /login or route configuration",
-                "Ctrl+L providers",
+                &hint(PROVIDERS, "providers"),
                 exit,
             ],
-            Some(false) => &[scope, "Unavailable", "Ctrl+L providers", exit],
-            None => &[scope, "Ctrl+E edit list", "Ctrl+L providers", exit],
+            Some(false) => &[scope, "Unavailable", &hint(PROVIDERS, "providers"), exit],
+            None => &[
+                scope,
+                &hint(EDIT_LIST, "edit list"),
+                &hint(PROVIDERS, "providers"),
+                exit,
+            ],
         },
+        // Offline models can still be edited in a saved list, not selected for inference.
+        MenuKind::Scoped if selected.is_none() => &[clear, &hint(SAVE, "save"), exit],
         MenuKind::Scoped => &[
-            "Enter toggle",
-            "Ctrl+A all",
-            "Ctrl+X clear",
-            "Ctrl+P provider",
-            "Alt+↑↓ reorder",
-            "Ctrl+S save",
+            &hint(ACCEPT, "toggle"),
+            &hint(ALL, "all"),
+            &hint(CLEAR_LIST, "clear"),
+            &hint(PROVIDER, "provider"),
+            &format!("{}/{} reorder", label(MOVE_UP), label(MOVE_DOWN)),
+            &hint(SAVE, "save"),
             exit,
         ],
-        MenuKind::Thinking => &["Enter select", "Ctrl+S save as default", exit],
-        MenuKind::Manage => &["Enter choose", "Esc back"],
-        MenuKind::Providers => match selected.map(|r| &r.id) {
-            None => &[exit],
-            Some(Choice::AddProvider) => &["Enter add", exit],
-            _ => &["Enter manage", exit],
+        MenuKind::Thinking | MenuKind::Manage if choice.is_none() => &[clear, exit],
+        MenuKind::Thinking => &[select, &hint(SAVE, "save as default"), exit],
+        MenuKind::Manage => &[&hint(ACCEPT, "choose"), &hint(BACK, "back")],
+        MenuKind::Providers => match choice {
+            None => &[clear, exit],
+            Some(Choice::AddProvider) => &[&hint(ACCEPT, "add"), exit],
+            _ => &[&hint(ACCEPT, "manage"), exit],
         },
         MenuKind::Sessions => {
-            let (path, action) = match choice {
-                Some(Choice::Session(_)) => ("Ctrl+P path", "Enter select"),
-                Some(Choice::MoreSessions) => ("", "Enter load more"),
+            let (path, action): (&str, &str) = match choice {
+                Some(Choice::Session(_)) => (path_hint, select),
+                Some(Choice::MoreSessions) => ("", more),
                 _ => ("", clear),
             };
             &[
-                "Ctrl+S sort",
-                "Tab scope",
-                "Ctrl+N named",
+                &hint(SORT, "sort"),
+                &hint(SCOPE, "scope"),
+                &hint(NAMED, "named"),
                 path,
                 action,
                 exit,
             ]
         }
-        MenuKind::Commands | MenuKind::Changes if choice.is_none() => &[clear, "Esc back"],
-        MenuKind::Commands => &["Enter inspect", "Esc back"],
-        MenuKind::Changes => &["Enter inspect", "Ctrl+R revise", "Esc back"],
-        MenuKind::Prompts => match menu.picker.position() {
-            None => &[clear, "Esc cancel"],
-            Some((_, 1)) => &["Enter recall", "Esc cancel"],
-            Some((i, n)) if i == n => &["↑ newer", "Enter recall", "Esc cancel"],
-            _ => &["Ctrl+R older", "Enter recall", "Esc cancel"],
+        MenuKind::Commands | MenuKind::Changes if choice.is_none() => &[clear, &hint(BACK, "back")],
+        MenuKind::Commands => &[&hint(ACCEPT, "inspect"), &hint(BACK, "back")],
+        MenuKind::Changes => &[
+            &hint(ACCEPT, "inspect"),
+            &hint(REVISE, "revise"),
+            &hint(BACK, "back"),
+        ],
+        MenuKind::Prompts => match choice.and(menu.picker.position()) {
+            None => &[clear, &hint(BACK, "cancel")],
+            Some((_, 1)) => &[&hint(ACCEPT, "recall"), &hint(BACK, "cancel")],
+            Some((i, n)) if i == n => &["↑ newer", &hint(ACCEPT, "recall"), &hint(BACK, "cancel")],
+            _ => &[
+                &hint(OLDER, "older"),
+                &hint(ACCEPT, "recall"),
+                &hint(BACK, "cancel"),
+            ],
         },
         MenuKind::Help | MenuKind::SessionInfo => &["↑↓ navigate", "PgUp/PgDn scroll", exit],
-        _ if selected.is_none() => &[exit],
-        _ => &["↑↓ navigate", "Enter select", exit],
+        _ if choice.is_none() => &[exit],
+        _ => &["↑↓ navigate", select, exit],
     };
     let compact: &[&str] = match menu.kind {
-        MenuKind::Settings if selected.is_some_and(|r| r.available) => {
-            &["↑↓ move", "Enter toggle", exit]
-        }
-        MenuKind::Model if selected.is_some_and(|r| r.available) => &[
+        MenuKind::Settings if choice.is_some() => &["↑↓ move", &hint(ACCEPT, "toggle"), exit],
+        MenuKind::Model if choice.is_some() => &[
             scope,
-            "Enter",
-            "Ctrl+S set default",
-            "Ctrl+E edit list",
-            "Ctrl+L providers",
+            &label(ACCEPT),
+            &hint(SAVE, "set default"),
+            &hint(EDIT_LIST, "edit list"),
+            &hint(PROVIDERS, "providers"),
             exit,
         ],
-        MenuKind::Scoped => &["Enter toggle", "Ctrl+S save", "Esc"],
-        MenuKind::Thinking => &["Enter", "Ctrl+S save", exit],
-        MenuKind::Sessions if choice == Some(&Choice::MoreSessions) => &["Enter load more", "Esc"],
-        MenuKind::Sessions if choice.is_none() && filtered => &[clear, "Tab scope", "Esc"],
-        MenuKind::Sessions => &["Tab scope", "Ctrl+S sort", "Esc"],
+        MenuKind::Scoped if selected.is_some() => {
+            &[&hint(ACCEPT, "toggle"), &hint(SAVE, "save"), esc]
+        }
+        MenuKind::Thinking if choice.is_some() => &[&label(ACCEPT), &hint(SAVE, "save"), exit],
+        MenuKind::Sessions if choice == Some(&Choice::MoreSessions) => &[more, esc],
+        MenuKind::Sessions if choice.is_none() && filtered => &[clear, &hint(SCOPE, "scope"), esc],
+        MenuKind::Sessions => &[&hint(SCOPE, "scope"), &hint(SORT, "sort"), esc],
         _ => actions,
     };
     let minimal: &[&str] = match menu.kind {
-        MenuKind::Model if w >= 22 => &["Ctrl+L providers", "Esc"],
-        MenuKind::Model => &["Ctrl+L", "Esc"],
-        MenuKind::Scoped | MenuKind::Thinking => &["Ctrl+S", "Esc"],
-        MenuKind::Settings if selected.is_some_and(|r| r.available) => &["Enter toggle", "Esc"],
-        MenuKind::Sessions => &["Tab scope", "Esc"],
-        _ => &["Esc"],
+        MenuKind::Model if w >= 22 => &[&hint(PROVIDERS, "providers"), esc],
+        MenuKind::Model => &[&label(PROVIDERS), esc],
+        MenuKind::Thinking if choice.is_none() => &[esc],
+        MenuKind::Scoped | MenuKind::Thinking => &[&label(SAVE), esc],
+        MenuKind::Settings if choice.is_some() => &[&hint(ACCEPT, "toggle"), esc],
+        MenuKind::Sessions => &[&hint(SCOPE, "scope"), esc],
+        _ => &[esc],
     };
     // A changing hint must not move the Settings filter or the focused row.
     let lines = if menu.kind == MenuKind::Settings {
@@ -141,7 +174,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
             return rows;
         }
     }
-    vec![Row::plain(clip("Esc", w), DIM)]
+    vec![Row::plain(clip(esc, w), DIM)]
 }
 
 fn layout(fields: &[&str], w: u16, limit: u16, gap: &str) -> Option<Vec<Row>> {

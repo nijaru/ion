@@ -239,7 +239,7 @@ impl TuiApp {
                     // The path has its own caret in the footer.
                     Some(super::attachment::Attachment::Path(_)) => frame.set_cursor(None),
                     Some(super::attachment::Attachment::Ready { review, .. })
-                        if !layout.footer.is_empty() && w >= 32 =>
+                        if !layout.footer.is_empty() && w >= super::attachment::REVIEW_WIDTH =>
                     {
                         review.stage(frame, ())
                     }

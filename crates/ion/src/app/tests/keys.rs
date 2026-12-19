@@ -350,6 +350,58 @@ fn reasoning_picker_cycle_and_direct_input_share_route_efforts() {
 }
 
 #[test]
+fn hotkeys_show_draft_aliases_and_contextual_actions() {
+    let mut app = TuiApp::new(100, 24);
+    feed(&mut app, b"/hotkeys\r");
+    let rows = app.menu.as_ref().unwrap().picker.rows();
+    for hint in [
+        "Ctrl+Shift+P / Alt+P · Previous model",
+        "Ctrl+L again for providers, Ctrl+E to edit the list",
+        "Alt+I · Attach or remove a local image; Alt+S sends with text",
+        "/resume: Ctrl+S · Sort",
+        "Ctrl+S · Save the selection",
+    ] {
+        assert!(rows.iter().any(|row| row.label.contains(hint)), "{hint}");
+    }
+}
+
+#[test]
+fn image_keys_own_the_draft_until_removal_and_require_visible_review() {
+    use crate::app::attachment::Attachment;
+    let mut app = TuiApp::new(24, 12);
+    feed(&mut app, b"draft\x1biwrong\x15photo.png\r");
+    assert_eq!(app.next_action(), Some(Action::AttachImage));
+    assert!(matches!(&app.attachment, Some(Attachment::Path(p)) if p == "photo.png"));
+    app.attachment = Some(Attachment::Ready {
+        path: "photo.png".into(),
+        image: ion_ai::ImageData {
+            media_type: "image/png".into(),
+            data_b64: String::new(),
+        },
+        model: ion_ai::ModelRef {
+            provider: ion_ai::ProviderId("fixture".into()),
+            model: ion_ai::ModelId("model".into()),
+        },
+        review: Default::default(),
+    });
+    let mut out = crate::ShadowDiff::new(Vec::new());
+    app.render(std::time::Instant::now(), &mut out).unwrap();
+    let image = app.attachment.as_ref().unwrap();
+    assert!(!image.label(24).contains("Alt+S"));
+    assert!(image.label(32).contains("photo.png · Alt+S · Alt+I remove"));
+    feed(&mut app, b"\r\x1bs\x0c");
+    assert_eq!(app.next_action(), None);
+    assert!(app.menu.is_none());
+    app.step(TermEvent::Resize(32, 12), None).unwrap();
+    app.render(std::time::Instant::now(), &mut out).unwrap();
+    feed(&mut app, b"\x1bs");
+    assert_eq!(app.next_action(), Some(Action::SendImage));
+    feed(&mut app, b"\x1bi");
+    assert!(app.attachment.is_none());
+    assert_eq!(app.composer.text(), "draft");
+}
+
+#[test]
 fn model_keys_keep_draft_and_distinguish_directions() {
     let mut app = TuiApp::new(80, 24);
     feed(&mut app, b"original\x0c");

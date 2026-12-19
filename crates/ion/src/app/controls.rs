@@ -1,3 +1,4 @@
+use crate::app::keys::*;
 use std::{
     collections::VecDeque,
     time::{Duration, Instant},
@@ -176,12 +177,12 @@ impl TuiApp {
         if self.surface() == Surface::Picker
             && let Some(menu) = &self.menu
         {
-            return matches!(key, Key::Enter | Key::Ctrl('s'))
-                || (menu.kind == super::commands::MenuKind::Changes && *key == Key::Ctrl('r'))
-                || menu.edits_scope(key);
+            return menu.confirms(*key)
+                || menu.edits_scope(key)
+                || (menu.kind == super::commands::MenuKind::Scoped && *key == SAVE);
         }
         self.surface() == Surface::Draft
-            && matches!(key, Key::Enter | Key::AltEnter | Key::Tab)
+            && matches!(*key, SEND | QUEUE | COMPLETE)
             && self.complete.selected_file().is_some()
     }
 
@@ -220,10 +221,7 @@ impl TuiApp {
                 // A screen switch can block before the first selection frame.
                 // Let an adjacent cancellation withdraw the unseen confirmation,
                 // then dispatch it normally without reordering other input.
-                if matches!(
-                    input.get(1),
-                    Some(TermEvent::Key(Key::Escape | Key::Ctrl('c')))
-                ) {
+                if matches!(input.get(1), Some(TermEvent::Key(BACK | CANCEL))) {
                     input.pop_front();
                 } else {
                     self.queued_confirmation = Some((key, id));
@@ -261,7 +259,7 @@ impl TuiApp {
                 && self.complete.needs_arguments()
                 && matches!(
                     input.front(),
-                    Some(TermEvent::Key(Key::Tab | Key::Down | Key::Up))
+                    Some(TermEvent::Key(COMPLETE | Key::Down | Key::Up))
                 );
             if self.confirming(input)
                 || needs_arguments
@@ -282,7 +280,7 @@ impl TuiApp {
         if !matches!(key, Key::Char(_) | Key::Ctrl(']') | Key::JumpBack) {
             self.composer.cancel_jump();
         }
-        if key != Key::Ctrl('c') {
+        if key != CANCEL {
             self.last_clear = None;
         }
         let surface = self.surface();
@@ -299,7 +297,7 @@ impl TuiApp {
                 .is_some_and(|m| m.kind == super::commands::MenuKind::Settings),
             Surface::Draft => true,
         };
-        if key == Key::Ctrl('t') && toggle_thinking {
+        if key == THINKING && toggle_thinking {
             self.change_setting(Setting::ShowThinking, None);
             return true;
         }
@@ -312,48 +310,48 @@ impl TuiApp {
     }
 
     fn draft_key(&mut self, key: Key) -> bool {
-        if key == Key::Escape && self.cancel_skill() {
+        if key == BACK && self.cancel_skill() {
             return true;
         }
         if self.complete_key(key) {
             return true;
         }
-        if key == Key::Escape && self.file_scan().is_some() {
+        if key == BACK && self.file_scan().is_some() {
             self.dismiss_complete();
         }
         match key {
-            Key::AltChar('i') => self.begin_image(),
-            Key::AltChar('c') => self.review_changes(),
-            Key::AltChar('e') => self.review_commands(),
-            Key::Ctrl('r') => self.search_prompts(),
-            Key::Ctrl('l') => self.start_models(""),
-            Key::Ctrl('p') | Key::CtrlShift('p') | Key::AltChar('p') => {
+            IMAGE => self.begin_image(),
+            CHANGES => self.review_changes(),
+            COMMANDS => self.review_commands(),
+            PROMPTS => self.search_prompts(),
+            MODELS => self.start_models(""),
+            NEXT_MODEL | PREV_MODEL | ALT_PREV_MODEL => {
                 self.actions.push_back(Action::CycleModel {
-                    backward: key != Key::Ctrl('p'),
+                    backward: key != NEXT_MODEL,
                 });
             }
-            Key::AltUp => self.dequeue(),
-            Key::Ctrl('g') => self.actions.push_back(Action::EditDraft),
-            Key::Ctrl('x') => self.copy_answer(),
-            Key::ShiftTab => self.cycle_thinking(),
-            Key::Escape if self.busy() => self.request_stop(),
-            Key::Escape if self.composer.cancel_preview() => {}
-            Key::Ctrl('c') => self.clear_or_exit(Instant::now()),
+            DEQUEUE => self.dequeue(),
+            EDIT => self.actions.push_back(Action::EditDraft),
+            COPY_REPLY => self.copy_answer(),
+            EFFORT => self.cycle_thinking(),
+            BACK if self.busy() => self.request_stop(),
+            BACK if self.composer.cancel_preview() => {}
+            CANCEL => self.clear_or_exit(Instant::now()),
             #[cfg(unix)]
-            Key::Ctrl('z') => self.actions.push_back(Action::Suspend),
+            SUSPEND => self.actions.push_back(Action::Suspend),
             Key::Ctrl('-') => {
                 if !self.composer.key(key) {
                     return false;
                 }
                 self.status = None;
             }
-            Key::Ctrl('d') if self.composer.text().is_empty() => {
+            EXIT if self.composer.text().is_empty() => {
                 if !self.busy() {
                     self.actions.push_front(Action::Exit);
                 }
             }
             key if Shortcut::Find.matches(key) => self.open_find(),
-            Key::Ctrl('o') => {
+            TOOLS => {
                 self.expanded = !self.expanded;
                 self.live_dirty = true;
                 self.drag = None;
@@ -366,7 +364,7 @@ impl TuiApp {
                     .into(),
                 );
             }
-            Key::ToggleFullscreen => {
+            FULLSCREEN => {
                 let mode = if self.mode == Mode::Fullscreen {
                     Mode::Inline
                 } else {
@@ -374,7 +372,7 @@ impl TuiApp {
                 };
                 self.set_mode(mode);
             }
-            Key::Enter | Key::AltEnter => self.submit(key),
+            SEND | QUEUE => self.submit(key),
             key if !self.inline() && self.viewport_key(key) => {}
             Key::PageUp | Key::PageDown => {
                 let (rows, _) = self.draft_page();
@@ -460,7 +458,7 @@ impl TuiApp {
 
     fn submit(&mut self, key: Key) {
         let at = self.composer.caret();
-        if key == Key::Enter
+        if key == SEND
             && self.composer.text()[..at].ends_with('\\')
             && !self.composer.is_folded(at - 1..at)
         {
@@ -480,10 +478,10 @@ impl TuiApp {
             return;
         }
         if self.shell_draft().is_some() {
-            self.submit_shell(key == Key::Enter);
+            self.submit_shell(key == SEND);
             return;
         }
-        let follow_up = key == Key::AltEnter;
+        let follow_up = key == QUEUE;
         if !self.can_submit_prompt(follow_up) {
             return;
         }

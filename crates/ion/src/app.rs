@@ -26,6 +26,7 @@ mod frame;
 mod history;
 mod host;
 mod inline;
+mod keys;
 mod model_list;
 mod recall;
 mod session;

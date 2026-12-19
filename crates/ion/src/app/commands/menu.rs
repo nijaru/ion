@@ -1,3 +1,4 @@
+use crate::app::keys::*;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{Choice, Key, Menu, MenuKind, models};
@@ -221,19 +222,31 @@ impl Menu {
         }
     }
 
+    // A secondary confirmation needs the same painted row as Enter.
+    pub(in crate::app) fn confirms(&self, key: Key) -> bool {
+        matches!(
+            (self.kind, key),
+            (_, ACCEPT)
+                | (MenuKind::Model | MenuKind::Thinking, SAVE)
+                | (MenuKind::Changes, REVISE)
+        )
+    }
+
     pub(super) fn key(&mut self, key: Key) -> Option<Choice> {
-        if self.kind == MenuKind::Prompts && matches!(key, Key::Ctrl('r') | Key::CtrlShift('r')) {
-            self.picker
-                .scroll_by(if key == Key::Ctrl('r') { 1 } else { -1 });
+        if self.kind == MenuKind::Prompts && matches!(key, OLDER | NEWER) {
+            self.picker.scroll_by(if key == OLDER { 1 } else { -1 });
             return None;
         }
         // Never interpret the space in a filter like "web search" as
         // permission to change a tool. Enter toggles with or without a filter.
         if self.kind == MenuKind::Settings
-            && (matches!(key, Key::Enter | Key::Left | Key::Right)
+            && (matches!(key, ACCEPT | OFF | ON)
                 || (self.query.is_empty() && key == Key::Char(' ')))
         {
             return Some(self.picker.selected()?.id.clone());
+        }
+        if self.confirms(key) {
+            return self.picker.key(Key::Enter);
         }
         if self.filterable() {
             let before = self.query.len();
@@ -247,7 +260,7 @@ impl Menu {
                         self.query.truncate(i);
                     }
                 }
-                Key::Ctrl('u') => self.query.clear(),
+                CLEAR => self.query.clear(),
                 Key::Ctrl('w') => {
                     let text = self.query.trim_end();
                     let n = text

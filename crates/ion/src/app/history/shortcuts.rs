@@ -1,4 +1,5 @@
 use crate::Key;
+use crate::app::keys::label;
 use crate::display::width;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -104,22 +105,6 @@ impl Shortcut {
 
     pub(super) fn primary(self) -> String {
         label(self.binding().0[0])
-    }
-}
-
-fn label(key: Key) -> String {
-    match key {
-        Key::Char(c) => c.to_string(),
-        Key::Ctrl(c) => format!("Ctrl+{}", c.to_ascii_uppercase()),
-        Key::CtrlShift(c) => format!("Ctrl+Shift+{}", c.to_ascii_uppercase()),
-        Key::Escape => "Esc".into(),
-        Key::ToggleFullscreen => "F10".into(),
-        Key::ShiftEnter => "Shift+Enter".into(),
-        Key::CtrlHome => "Ctrl+Home".into(),
-        Key::CtrlEnd => "Ctrl+End".into(),
-        Key::CtrlUp => "Ctrl+Up".into(),
-        Key::CtrlDown => "Ctrl+Down".into(),
-        _ => format!("{key:?}"),
     }
 }
 

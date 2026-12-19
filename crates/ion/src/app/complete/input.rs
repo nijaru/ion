@@ -1,5 +1,6 @@
 use super::{Choice, Command, Complete, Key, SKILL, Token};
 use crate::Composer;
+use crate::app::keys::{BACK, COMPLETE, QUEUE, SEND};
 
 pub(super) enum Response {
     Pass,
@@ -25,7 +26,7 @@ impl Complete {
         }
         let visible = self.visible(visible);
         match key {
-            Key::Escape => self.dismiss(editor),
+            BACK => self.dismiss(editor),
             _ if self.choices.is_empty() => return Response::Pass,
             Key::Up | Key::Down | Key::PageUp | Key::PageDown => {
                 self.window
@@ -47,26 +48,26 @@ impl Complete {
                 self.window
                     .reveal(self.selected, self.choices.len(), visible);
             }
-            Key::Tab | Key::Enter | Key::AltEnter => match self.choices[self.selected] {
+            COMPLETE | SEND | QUEUE => match self.choices[self.selected] {
                 Choice::Argument(i) => {
-                    if key == Key::Enter && !self.args.moved {
+                    if key == SEND && !self.args.moved {
                         return Response::Pass;
                     }
                     let Some(Token::Argument(command, _)) = self.token else {
                         return Response::Pass;
                     };
                     let mut text = self.args.matches[i].clone();
-                    if key == Key::Tab {
+                    if key == COMPLETE {
                         text.push(' ');
                     }
                     editor.replace(command.len() + 1..editor.text().len(), &text);
                     self.dismiss(editor);
                 }
                 Choice::Command(cmd) => {
-                    if key == Key::Enter {
+                    if key == SEND {
                         return Response::Run(cmd);
                     } else {
-                        let text = if key == Key::Tab || cmd.args {
+                        let text = if key == COMPLETE || cmd.args {
                             format!("{} ", cmd.name)
                         } else {
                             cmd.name.into()
@@ -78,7 +79,7 @@ impl Complete {
                     }
                 }
                 Choice::Skill(i) => {
-                    if key != Key::Tab {
+                    if key != COMPLETE {
                         // Only the typed name may submit. Tab accepts a suggestion.
                         return Response::Pass;
                     }

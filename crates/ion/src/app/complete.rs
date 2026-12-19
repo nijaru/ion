@@ -1,3 +1,4 @@
+use crate::app::keys::{BACK, COMPLETE, QUEUE, SEND};
 use std::{
     borrow::Cow,
     io::Write,
@@ -501,14 +502,7 @@ impl TuiApp {
     pub(super) fn complete_key(&mut self, key: Key) -> bool {
         if !matches!(
             key,
-            Key::Escape
-                | Key::Up
-                | Key::Down
-                | Key::PageUp
-                | Key::PageDown
-                | Key::Tab
-                | Key::Enter
-                | Key::AltEnter
+            BACK | Key::Up | Key::Down | Key::PageUp | Key::PageDown | COMPLETE | SEND | QUEUE
         ) || self.complete.len() == 0
         {
             return false;

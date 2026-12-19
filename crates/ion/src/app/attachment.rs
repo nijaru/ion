@@ -1,4 +1,5 @@
 use super::{Action, TuiApp};
+use crate::app::keys::*;
 use crate::{
     Key,
     display::{clip_left, clip_middle},
@@ -17,18 +18,40 @@ pub(super) enum Attachment {
     },
 }
 
+pub(super) const REVIEW_WIDTH: u16 = 32;
+
 impl Attachment {
-    pub(super) fn label(&self, width: u16) -> String {
+    pub(super) fn label(&self, w: u16) -> String {
+        let room = |fixed: &str| w.saturating_sub(crate::display::width(fixed, w) as u16);
         match self {
-            Self::Path(path) => format!(
-                "Image path: {}▏ · Enter attach · Esc cancel",
-                clip_left(path, width.saturating_sub(41).max(8))
-            ),
-            Self::Ready { path, image, .. } => format!(
-                "Attached: {} · {} · Alt+S send · Alt+I remove",
-                clip_middle(path, width.saturating_sub(51).max(8)),
-                image.media_type
-            ),
+            Self::Path(path) => {
+                let mut tail = format!("▏ · {} attach · {} cancel", label(ACCEPT), label(BACK));
+                if room(&tail) < 20 {
+                    tail = format!("▏ · {}", label(BACK));
+                }
+                let prefix = if room(&tail) >= 20 || path.is_empty() {
+                    "Image path: "
+                } else {
+                    ""
+                };
+                let left = room(&tail).saturating_sub(prefix.len() as u16);
+                format!("{prefix}{}{tail}", clip_left(path, left))
+            }
+            Self::Ready { .. } if w < REVIEW_WIDTH => format!("{} remove · widen", label(IMAGE)),
+            Self::Ready { path, image, .. } => {
+                // Leave enough of the reviewed name visible even on a phone.
+                let mut tail = format!(" · {} send · {} remove", label(SEND_IMAGE), label(IMAGE));
+                if room(&tail) < 9 {
+                    tail = format!(" · {} · {} remove", label(SEND_IMAGE), label(IMAGE));
+                }
+                let detail = format!(" · {}{tail}", image.media_type);
+                let name = room(&detail).saturating_sub("Attached: ".len() as u16);
+                if name >= 9 {
+                    format!("Attached: {}{detail}", clip_middle(path, name))
+                } else {
+                    format!("{}{tail}", clip_middle(path, room(&tail)))
+                }
+            }
         }
     }
 }
@@ -67,7 +90,7 @@ impl TuiApp {
     // Enter after a failed load must never submit the underlying text alone.
     pub(super) fn image_key(&mut self, key: Key) {
         self.status = None;
-        if matches!(key, Key::Escape | Key::Ctrl('c') | Key::AltChar('i')) {
+        if matches!(key, BACK | CANCEL | IMAGE) {
             self.status = Some(
                 match self.attachment.take() {
                     Some(Attachment::Ready { .. }) => "Image removed · draft unchanged",
@@ -83,22 +106,27 @@ impl TuiApp {
                 Key::Backspace => {
                     path.pop();
                 }
-                Key::Ctrl('u') => path.clear(),
-                Key::Enter if !path.is_empty() => self.actions.push_back(Action::AttachImage),
+                CLEAR => path.clear(),
+                ACCEPT if !path.is_empty() => self.actions.push_back(Action::AttachImage),
                 _ => {
-                    self.status =
-                        Some("Enter a local image path · Ctrl+U clear · Esc cancel".into())
+                    self.status = Some(format!(
+                        "Enter a local image path · {} clear · {} cancel",
+                        label(CLEAR),
+                        label(BACK)
+                    ))
                 }
             },
             Some(Attachment::Ready { review, .. }) => match key {
-                Key::AltChar('s') => {
+                SEND_IMAGE => {
                     let text = self.composer.text().trim_start();
                     if review.visible().is_none() {
                         self.status =
                             Some("Wait for the image label or enlarge the terminal".into());
                     } else if text.is_empty() || text.starts_with(['/', '!']) {
-                        self.status =
-                            Some("Add a plain text prompt · Alt+I removes the image".into());
+                        self.status = Some(format!(
+                            "Add a plain text prompt · {} removes the image",
+                            label(IMAGE)
+                        ));
                     } else if self.can_submit_prompt(false) {
                         self.actions.push_back(Action::SendImage);
                     }
@@ -112,8 +140,11 @@ impl TuiApp {
     }
 
     fn remove_image_hint(&mut self) {
-        self.status =
-            Some("Image attached · Alt+S to send · Alt+I to remove before other actions".into());
+        self.status = Some(format!(
+            "Image attached · {} to send · {} to remove before other actions",
+            label(SEND_IMAGE),
+            label(IMAGE)
+        ));
     }
 
     // Keep the editor intact until the actor accepts the exact reviewed
@@ -146,7 +177,10 @@ impl TuiApp {
                 | RuntimeError::Wire(_)
                 | RuntimeError::PassiveTurn(_)),
             ) => {
-                self.status = Some(format!("Image not sent: {err} · Alt+I to remove"));
+                self.status = Some(format!(
+                    "Image not sent: {err} · {} to remove",
+                    label(IMAGE)
+                ));
                 Ok(None)
             }
             Err(err) => Err(err),
@@ -172,7 +206,9 @@ impl TuiApp {
                     review: Presentation::default(),
                 });
             }
-            Ok(Err(err)) => self.status = Some(format!("Cannot attach: {err} · Ctrl+U clear")),
+            Ok(Err(err)) => {
+                self.status = Some(format!("Cannot attach: {err} · {} clear", label(CLEAR)))
+            }
             Err(err) => self.status = Some(format!("Cannot attach: {err}")),
         }
         self.scheduler.immediate();

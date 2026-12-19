@@ -1,3 +1,4 @@
+use crate::app::keys::*;
 use ion_ai::Effort;
 
 use super::{Action, TuiApp};
@@ -545,13 +546,13 @@ impl TuiApp {
         }
         if !menu.query.is_empty()
             && matches!(
-                (menu.kind, &key),
-                (MenuKind::Settings, Key::Escape) | (MenuKind::Scoped, Key::Ctrl('c'))
+                (menu.kind, key),
+                (MenuKind::Settings, BACK) | (MenuKind::Scoped, CANCEL)
             )
         {
             menu.query.clear();
             menu.query_changed();
-        } else if matches!(key, Key::Escape | Key::Ctrl('c')) {
+        } else if matches!(key, BACK | CANCEL) {
             self.menu = menu.parent.take().map(|m| *m);
             if let Some(parent) = self.menu.as_mut().filter(|m| m.kind == MenuKind::Model) {
                 // Rebuild from the cache on return. Only restart an interrupted discovery.
@@ -561,11 +562,11 @@ impl TuiApp {
             if let Some(action) = menu.scope_key(key, &mut self.model_scope) {
                 self.actions.push_back(action);
             }
-        } else if key == Key::Ctrl('e') && menu.kind == MenuKind::Model {
+        } else if key == EDIT_LIST && menu.kind == MenuKind::Model {
             if menu.picker.selected().is_none_or(|row| row.available) {
                 self.actions.push_back(Action::ScopedModels);
             }
-        } else if key == Key::Ctrl('l') && menu.kind == MenuKind::Model {
+        } else if key == PROVIDERS && menu.kind == MenuKind::Model {
             // Browsing a provider already has a provider list above it. Reuse
             // that list rather than nesting another copy of the same flow.
             if let Some(mut manage) = menu.parent.take() {
@@ -584,17 +585,17 @@ impl TuiApp {
                 menu.provider_id()
             };
             self.actions.push_back(Action::Providers(preferred));
-        } else if key == Key::Ctrl('s') && menu.kind == MenuKind::Sessions {
+        } else if key == SORT && menu.kind == MenuKind::Sessions {
             menu.sessions.newest = !menu.sessions.newest;
             menu.filter(None);
-        } else if key == Key::Ctrl('n') && menu.kind == MenuKind::Sessions {
+        } else if key == NAMED && menu.kind == MenuKind::Sessions {
             menu.named_only = !menu.named_only;
             menu.query_changed();
-        } else if key == Key::Ctrl('p') && menu.kind == MenuKind::Sessions {
+        } else if key == PATH && menu.kind == MenuKind::Sessions {
             menu.show_path = !menu.show_path;
-        } else if key == Key::Tab && menu.kind == MenuKind::Model {
+        } else if key == SCOPE && menu.kind == MenuKind::Model {
             menu.toggle_model_scope();
-        } else if key == Key::Tab && menu.kind == MenuKind::Sessions {
+        } else if key == SCOPE && menu.kind == MenuKind::Sessions {
             self.menu_token += 1;
             menu.token = self.menu_token;
             menu.all_folders = !menu.all_folders;
@@ -607,12 +608,10 @@ impl TuiApp {
                 menu.key(key);
                 return true;
             }
-            let save =
-                matches!(menu.kind, MenuKind::Thinking | MenuKind::Model) && key == Key::Ctrl('s');
-            let revise = menu.kind == MenuKind::Changes && key == Key::Ctrl('r');
-            let Some(choice) = menu.key(if save || revise { Key::Enter } else { key }) else {
+            let Some(choice) = menu.key(key) else {
                 return true;
             };
+            let save = key == SAVE;
             let action = match choice {
                 Choice::Model(id) => Action::Model {
                     id,
@@ -654,7 +653,7 @@ impl TuiApp {
                     return true;
                 }
                 Choice::Change(id) => {
-                    self.open_change(id, revise);
+                    self.open_change(id, key == REVISE);
                     return true;
                 }
                 Choice::Recall(entry) => {
@@ -666,8 +665,8 @@ impl TuiApp {
                 Choice::Shortcut(_) => return true,
                 Choice::Setting(setting) => {
                     let requested = match key {
-                        Key::Left => Some(false),
-                        Key::Right => Some(true),
+                        OFF => Some(false),
+                        ON => Some(true),
                         _ => None,
                     };
                     self.change_setting(setting, requested);
