@@ -379,14 +379,30 @@ impl Viewport {
             && i < start
             && limit > 0
         {
-            let item = &items[i];
-            if let Some(req) = Detail::Preview.request(item) {
-                self.artifacts.request(req);
+            // Share space among recent siblings, leaving each a heading,
+            // an omission marker and at least three rows of output.
+            let mut first = i;
+            if project::batch_member(&items[i]) {
+                while first > 0
+                    && i - first + 1 < limit / 5
+                    && project::batch_member(&items[first - 1])
+                {
+                    first -= 1;
+                }
             }
-            let layout = self.single_layout(item, Detail::Preview, false, false);
-            let layout = Self::preview_tail(layout, limit);
-            window.height += layout.rows.len();
-            window.held.insert(0, (layout, 0));
+            let mut remaining = limit;
+            let previews = (first..=i).map(|index| {
+                let item = &items[index];
+                if let Some(req) = Detail::Preview.request(item) {
+                    self.artifacts.request(req);
+                }
+                let layout = self.single_layout(item, Detail::Preview, false, false);
+                let layout = Self::preview_tail(layout, remaining / (i - index + 1));
+                remaining -= layout.rows.len();
+                (layout, 0)
+            });
+            window.held.splice(..0, previews);
+            window.height += limit - remaining;
         }
     }
 

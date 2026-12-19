@@ -411,7 +411,15 @@ async fn inline_tool_disclosure_is_reversible_even_after_a_long_reply() {
             })
             .await;
             assert!(!tty.parser.screen().alternate_screen());
-            if !long_reply {
+            if long_reply {
+                let frame = tty.parser.screen().contents();
+                let (first, second) = frame.split_once("Preview · Bash seq 201 245").unwrap();
+                assert!(first.contains("Preview · Bash seq 101 145"), "{frame}");
+                assert!(
+                    first.contains("│ 145") && second.contains("│ 245"),
+                    "{frame}"
+                );
+            } else {
                 for shown in [true, false] {
                     tty.send("\x14").await;
                     tty.until_frame("reasoning leaves evidence and reply intact", |s| {
