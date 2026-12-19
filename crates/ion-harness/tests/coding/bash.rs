@@ -103,13 +103,17 @@ async fn bash_capture_keeps_exact_bytes_and_prioritizes_stderr() {
     use std::io::{Read, Seek};
 
     let mut capture = out.capture.unwrap();
-    assert!(capture.complete);
     capture.file.rewind().unwrap();
     let mut raw = Vec::new();
     capture.file.read_to_end(&mut raw).unwrap();
     assert_eq!(capture.bytes, raw.len());
     assert_eq!(raw.len(), 100_029);
     assert_eq!(raw.iter().filter(|&&b| b == 0).count(), 100_000);
+    assert!(
+        capture.complete,
+        "all bytes captured but EOF not observed: {:?}",
+        out.model_view
+    );
 }
 
 #[tokio::test]
