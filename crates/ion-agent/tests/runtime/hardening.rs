@@ -313,6 +313,115 @@ async fn custom_raw_output_obeys_the_memory_capture_limit() {
     s.close().await.unwrap();
 }
 
+#[tokio::test]
+async fn parent_joins_workspace_loading_after_child_waiter_is_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("sub")).unwrap();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let dropped = Arc::new(tokio::sync::Notify::new());
+    let (release, blocked) = std::sync::mpsc::channel();
+    let blocked = std::sync::Mutex::new(blocked);
+    let probe = fn_tool(spec("child"), {
+        let (entered, dropped) = (entered.clone(), dropped.clone());
+        move |_: Value, ctx: ToolContext| {
+            let (entered, dropped) = (entered.clone(), dropped.clone());
+            async move {
+                let mut child = ChildSession::new("child");
+                child.cwd = Some("sub".into());
+                tokio::select! {
+                    _ = entered.notified() => {},
+                    result = ctx.spawn_child(child) => panic!("unexpected child completion: {result:?}"),
+                }
+                dropped.notify_one();
+                Ok(ToolOutput::default())
+            }
+        }
+    });
+    let provider = Arc::new(ScriptedProvider::new([
+        calls(vec![call("child", "child", json!({}))]),
+        say("done"),
+    ]));
+    let profile = Runtime::builder(provider.clone(), model())
+        .cwd(dir.path())
+        .tools(vec![Arc::new(probe)])
+        .build_profile()
+        .unwrap()
+        .with_workspace_prompt(move |cwd| {
+            if cwd.ends_with("sub") {
+                entered.notify_one();
+                blocked
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap();
+            }
+            Ok(|_: &ToolCatalog| String::new())
+        })
+        .unwrap();
+    let s = Runtime::new(profile).open_memory().await.unwrap();
+    let mut run = Box::pin(s.prompt("child"));
+    tokio::select! {
+        _ = dropped.notified() => {},
+        result = &mut run => panic!("tool did not drop its waiter: {result:?}"),
+    }
+    let early = timeout(Duration::from_millis(100), &mut run).await;
+    release.send(()).unwrap();
+    assert!(
+        early.is_err(),
+        "parent settled while workspace loader was blocked"
+    );
+    run.await.unwrap();
+    assert_eq!(provider.requests().len(), 2);
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn rejected_child_workspace_never_loads_resources() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("parent");
+    std::fs::create_dir(&root).unwrap();
+    let policy = Policy {
+        permissions: HostPermissions::Seatbelt,
+        ..Default::default()
+    };
+    let probe = fn_tool(spec("child"), |_: Value, ctx: ToolContext| async move {
+        let mut child = ChildSession::new("child");
+        child.cwd = Some("..".into());
+        assert!(matches!(
+            ctx.spawn_child(child).await,
+            Err(RuntimeError::InvalidConfig(_))
+        ));
+        Ok(ToolOutput {
+            model_view: "rejected".into(),
+            ..Default::default()
+        })
+    })
+    .with_execution_policy(policy.clone());
+    let loaded = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = loaded.clone();
+    let profile = Runtime::builder(
+        ScriptedProvider::new([calls(vec![call("child", "child", json!({}))]), say("done")]),
+        model(),
+    )
+    .cwd(&root)
+    .policy(policy)
+    .tools(vec![Arc::new(probe)])
+    .build_profile()
+    .unwrap()
+    .with_workspace_prompt(move |cwd| {
+        log.lock().unwrap().push(cwd.to_owned());
+        Ok(|_: &ToolCatalog| String::new())
+    })
+    .unwrap();
+    let s = Runtime::new(profile).open_memory().await.unwrap();
+    s.prompt("child").await.unwrap();
+    assert!(s.page(Seq(0), 32).await.unwrap().iter().any(
+        |r| matches!(&r.entry, Entry::ToolResult { model_view, .. } if model_view == "rejected")
+    ));
+    s.close().await.unwrap();
+    assert_eq!(*loaded.lock().unwrap(), [root.canonicalize().unwrap()]);
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn child_cwd_and_step_limits_follow_the_parent() {
     let dir = tempfile::tempdir().unwrap();

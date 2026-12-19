@@ -94,8 +94,25 @@ impl RuntimeProfile {
         &self.cwd
     }
 
-    pub fn with_cwd(mut self, cwd: impl AsRef<Path>) -> Result<Self, RuntimeError> {
-        self.cwd = canonical_cwd(cwd.as_ref(), &self.policy)?;
+    pub fn with_cwd(self, cwd: impl AsRef<Path>) -> Result<Self, RuntimeError> {
+        let cwd = canonical_cwd(cwd.as_ref(), &self.policy)?;
+        self.bind_workspace(cwd)
+    }
+
+    pub(crate) fn with_child_cwd(self, cwd: PathBuf) -> Result<Self, RuntimeError> {
+        let cwd = canonical_cwd(&self.cwd.join(cwd), &self.policy)?;
+        if self.policy.permissions != crate::HostPermissions::Unsandboxed
+            && !cwd.starts_with(&self.cwd)
+        {
+            return Err(RuntimeError::InvalidConfig(
+                "child workspace exceeds its parent policy".into(),
+            ));
+        }
+        self.bind_workspace(cwd)
+    }
+
+    fn bind_workspace(mut self, cwd: PathBuf) -> Result<Self, RuntimeError> {
+        self.cwd = cwd;
         if let Some(prompt) = &mut self.workspace_prompt {
             prompt.render = (prompt.load)(&self.cwd)?;
         }

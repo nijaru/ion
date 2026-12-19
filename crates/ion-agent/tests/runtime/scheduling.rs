@@ -506,7 +506,10 @@ async fn nested_child_fanout_shares_the_root_capacity() {
                 })
                 .collect();
             entered.acquire_many(15).await.unwrap().forget();
-            let excess = cx.spawn_child(child()).await;
+            // Capacity must be reserved before starting workspace I/O.
+            let mut extra = child();
+            extra.cwd = Some("nonexistent-child-workspace".into());
+            let excess = cx.spawn_child(extra).await;
             release.add_permits(15);
             for job in jobs {
                 assert_eq!(job.await.unwrap().unwrap().summary.text, "released");

@@ -169,19 +169,6 @@ impl Scope {
                 .reserved
                 .retain(|name, _| profile.tools.spec(name).is_some());
         }
-        if let Some(cwd) = spec.cwd {
-            let path = profile.cwd.join(cwd);
-            profile = tokio::task::spawn_blocking(move || profile.with_cwd(path))
-                .await
-                .map_err(join_error)??;
-        }
-        if profile.policy.permissions != crate::HostPermissions::Unsandboxed
-            && !profile.cwd.starts_with(&self.profile.cwd)
-        {
-            return Err(RuntimeError::InvalidConfig(
-                "child workspace exceeds its parent policy".into(),
-            ));
-        }
         if let Some(prefix) = spec.system_prefix {
             profile.system.insert(0, prefix);
         }
@@ -228,13 +215,27 @@ impl Scope {
         let permit = children.clone().try_acquire_owned().map_err(|_| {
             RuntimeError::InvalidConfig("active child session limit reached".into())
         })?;
-        let guard = self.tracker.register()?;
+        let mut custody = (permit, self.tracker.register()?);
+        // Dropping a JoinHandle cannot stop a blocking workspace loader.
+        // Keep both the child slot and the parent's lease until it returns,
+        // without starting a child if the caller abandons the wait.
+        if let Some(cwd) = spec.cwd {
+            (profile, custody) = tokio::task::spawn_blocking(move || {
+                profile
+                    .with_child_cwd(cwd)
+                    .map(|profile| (profile, custody))
+            })
+            .await
+            .map_err(join_error)??;
+        }
+        if self.cancel.is_cancelled() {
+            return Err(ToolError::Cancelled.into());
+        }
         let cancel = self.cancel.child_token();
         let depth = self.session_depth + 1;
         let signal = cancel.clone();
         let task = tokio::spawn(async move {
-            let _guard = guard;
-            let _permit = permit;
+            let _custody = custody;
             let profile = Arc::new(profile);
             let child =
                 SessionActor::open_scoped(profile.clone(), path, cancel, children, depth).await?;
