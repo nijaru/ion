@@ -81,7 +81,7 @@ enum Phase {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Change {
     Start(TurnId),
-    Continue(TurnId),
+    Continue { ended: TurnSummary, next: TurnId },
     End(TurnSummary),
 }
 
@@ -99,13 +99,17 @@ pub struct Release {
     pub allow_follow_ups: bool,
 }
 
-pub(crate) fn continuation(previous: TurnId, entry: &Entry) -> Option<TurnId> {
+pub(crate) fn continuation(ended: &TurnSummary, entry: &Entry) -> Option<TurnId> {
     match entry {
         Entry::TurnStarted {
             turn,
             origin: PromptOrigin::Continuation,
             ..
-        } if previous.0.checked_add(1) == Some(turn.0) => Some(*turn),
+        } if ended.outcome == TurnOutcome::Completed
+            && ended.turn.0.checked_add(1) == Some(turn.0) =>
+        {
+            Some(*turn)
+        }
         _ => None,
     }
 }
@@ -115,44 +119,57 @@ impl Lifecycle {
         Self { run: None, output }
     }
 
-    /// Feed committed records in order, never proposed or uncertain writes.
-    pub fn committed(&mut self, record: &Record) -> Option<Change> {
-        if let Some(summary) = self.output.push(record) {
-            if let Some(run) = &mut self.run
-                && run.last == summary.turn
-                && run.phase == Phase::Active
-            {
-                run.phase = Phase::Ended {
-                    completed: summary.outcome == TurnOutcome::Completed,
-                };
+    /// Install exactly one acknowledged commit. A later start cannot extend it.
+    pub fn committed(&mut self, records: &[Record]) -> Vec<Change> {
+        let mut changes = Vec::new();
+        let mut records = records.iter().peekable();
+        while let Some(record) = records.next() {
+            if let Some(ended) = self.output.push(record) {
+                let active = self
+                    .run
+                    .as_mut()
+                    .filter(|run| run.last == ended.turn && run.phase == Phase::Active);
+                if let Some(next) = records.peek().and_then(|r| continuation(&ended, &r.entry)) {
+                    records.next();
+                    if let Some(run) = active {
+                        run.last = next;
+                    } else {
+                        // Passive recovery owns only the newly admitted work.
+                        self.start(next);
+                    }
+                    changes.push(Change::Continue { ended, next });
+                } else {
+                    if let Some(run) = active {
+                        run.phase = Phase::Ended {
+                            completed: ended.outcome == TurnOutcome::Completed,
+                        };
+                    }
+                    changes.push(Change::End(ended));
+                }
+                continue;
             }
-            return Some(Change::End(summary));
+            let turn = match record.entry {
+                Entry::TurnStarted { turn, .. }
+                | Entry::OperatorStarted { turn, .. }
+                | Entry::TurnResumed {
+                    turn,
+                    generation: 2..,
+                    ..
+                } => turn,
+                _ => continue,
+            };
+            self.start(turn);
+            changes.push(Change::Start(turn));
         }
-        let entry = &record.entry;
-        let turn = match *entry {
-            Entry::TurnStarted { turn, .. }
-            | Entry::OperatorStarted { turn, .. }
-            | Entry::TurnResumed {
-                turn,
-                generation: 2..,
-                ..
-            } => turn,
-            _ => return None,
-        };
-        if let Some(run) = &mut self.run
-            && matches!(run.phase, Phase::Ended { completed: true })
-            && continuation(run.last, entry).is_some()
-        {
-            run.last = turn;
-            run.phase = Phase::Active;
-            return Some(Change::Continue(turn));
-        }
+        changes
+    }
+
+    fn start(&mut self, turn: TurnId) {
         self.run = Some(Run {
             first: turn,
             last: turn,
             phase: Phase::Active,
         });
-        Some(Change::Start(turn))
     }
 
     pub(super) fn active(&self) -> bool {
@@ -228,32 +245,94 @@ mod tests {
     }
 
     #[test]
+    fn only_adjacent_completed_successors_in_one_commit_continue() {
+        let mut runs = Lifecycle::default();
+        runs.committed(&[record(start(1, PromptOrigin::User))]);
+        let ended = record(end(1, TurnOutcome::Completed));
+        let next = record(start(2, PromptOrigin::Continuation));
+        assert!(matches!(
+            runs.committed(std::slice::from_ref(&ended)).as_slice(),
+            [Change::End(_)]
+        ));
+        assert_eq!(runs.idle(Join::Pending), None);
+        assert_eq!(
+            runs.committed(std::slice::from_ref(&next)),
+            [Change::Start(TurnId(2))]
+        );
+        assert_eq!(runs.unsettled(), Some(TurnId(2)));
+
+        for records in [
+            vec![record(end(1, TurnOutcome::Stopped)), next.clone()],
+            vec![ended.clone(), record(start(2, PromptOrigin::User))],
+            vec![ended.clone(), record(start(3, PromptOrigin::Continuation))],
+            vec![
+                ended,
+                record(Entry::ModelSelected {
+                    model: ModelRef {
+                        provider: ProviderId("offline".into()),
+                        model: ModelId("script".into()),
+                    },
+                }),
+                next,
+            ],
+        ] {
+            let mut runs = Lifecycle::default();
+            runs.committed(&[record(start(1, PromptOrigin::User))]);
+            assert!(matches!(
+                runs.committed(&records).as_slice(),
+                [Change::End(_), Change::Start(_)]
+            ));
+        }
+    }
+
+    #[test]
+    fn passive_continuation_acquires_the_successor() {
+        let mut runs = Lifecycle::recovered(Output::default());
+        let changes = runs.committed(&[
+            record(end(7, TurnOutcome::Completed)),
+            record(start(8, PromptOrigin::Continuation)),
+        ]);
+        assert!(matches!(
+            changes.as_slice(),
+            [Change::Continue {
+                next: TurnId(8),
+                ..
+            }]
+        ));
+        assert_eq!(runs.unsettled(), Some(TurnId(8)));
+        runs.committed(&[record(end(8, TurnOutcome::Completed))]);
+        assert_eq!(runs.idle(Join::Clean).unwrap().first, TurnId(8));
+    }
+
+    #[test]
     fn cleanup_failure_spans_continuations_and_releases_once() {
         let mut runs = Lifecycle::default();
         assert_eq!(
-            runs.committed(&record(start(1, PromptOrigin::User))),
-            Some(Change::Start(TurnId(1)))
+            runs.committed(&[record(start(1, PromptOrigin::User))]),
+            [Change::Start(TurnId(1))]
         );
         for id in 1..=2 {
+            let changes = runs.committed(&[
+                record(end(id, TurnOutcome::Completed)),
+                record(start(id + 1, PromptOrigin::Continuation)),
+            ]);
             assert_eq!(
-                runs.committed(&record(end(id, TurnOutcome::Completed))),
-                Some(Change::End(TurnSummary {
-                    turn: TurnId(id),
-                    rev: Seq(1),
-                    outcome: TurnOutcome::Completed,
-                    text: String::new(),
-                    usage: Usage::default()
-                }))
-            );
-            assert_eq!(runs.idle(Join::Pending), None);
-            assert_eq!(
-                runs.committed(&record(start(id + 1, PromptOrigin::Continuation))),
-                Some(Change::Continue(TurnId(id + 1)))
+                changes,
+                [Change::Continue {
+                    ended: TurnSummary {
+                        turn: TurnId(id),
+                        rev: Seq(1),
+                        outcome: TurnOutcome::Completed,
+                        text: String::new(),
+                        usage: Usage::default(),
+                    },
+                    next: TurnId(id + 1),
+                }]
             );
             assert_eq!(runs.idle(Join::Clean), None);
             assert_eq!(runs.unsettled(), Some(TurnId(1)));
         }
-        runs.committed(&record(end(3, TurnOutcome::Completed)));
+        runs.committed(&[record(end(3, TurnOutcome::Completed))]);
         assert_eq!(
             runs.idle(Join::CleanupFailed),
             Some(Release {
@@ -265,7 +344,7 @@ mod tests {
         assert_eq!(runs.unsettled(), None);
         assert_eq!(runs.idle(Join::Clean), None);
         assert!((1..=3).all(|id| runs.contains(TurnId(id))));
-        runs.committed(&record(start(4, PromptOrigin::User)));
+        runs.committed(&[record(start(4, PromptOrigin::User))]);
         assert!(!runs.contains(TurnId(3)));
     }
 
@@ -282,8 +361,8 @@ mod tests {
         .enumerate()
         {
             let id = i as u64 + 1;
-            runs.committed(&record(start(id, PromptOrigin::User)));
-            runs.committed(&record(end(id, outcome)));
+            runs.committed(&[record(start(id, PromptOrigin::User))]);
+            runs.committed(&[record(end(id, outcome))]);
             assert_eq!(runs.idle(Join::Clean).unwrap().allow_follow_ups, i == 0);
         }
     }
@@ -317,22 +396,22 @@ mod tests {
         let mut runs = Lifecycle::recovered(output);
         assert_eq!(runs.unsettled(), None);
         assert_eq!(
-            runs.committed(&Record {
+            runs.committed(&[Record {
                 seq: Seq(9),
                 entry: end(7, TurnOutcome::Stopped)
-            }),
-            Some(Change::End(TurnSummary {
+            }]),
+            [Change::End(TurnSummary {
                 turn: TurnId(7),
                 rev: Seq(9),
                 outcome: TurnOutcome::Stopped,
                 text: "partial".into(),
                 usage,
-            }))
+            })]
         );
         assert_eq!(runs.idle(Join::Clean), None);
-        runs.committed(&record(start(8, PromptOrigin::User)));
-        let Some(Change::End(next)) = runs.committed(&record(end(8, TurnOutcome::Completed)))
-        else {
+        runs.committed(&[record(start(8, PromptOrigin::User))]);
+        let changes = runs.committed(&[record(end(8, TurnOutcome::Completed))]);
+        let [Change::End(next)] = changes.as_slice() else {
             panic!("missing second summary");
         };
         assert!(next.text.is_empty());
@@ -355,14 +434,29 @@ mod tests {
             ),
         };
         let mut runs = Lifecycle::default();
-        assert_eq!(runs.committed(&record(resume(1))), None);
+        assert!(runs.committed(&[record(resume(1))]).is_empty());
         assert_eq!(runs.unsettled(), None);
-        assert_eq!(
-            runs.committed(&record(resume(2))),
-            Some(Change::Start(TurnId(7)))
-        );
+        // Resume can resolve the last pending tool and admit its promised
+        // continuation in the same commit. The recovery receipt targets 7.
+        let changes = runs.committed(&[
+            record(resume(2)),
+            record(end(7, TurnOutcome::Completed)),
+            record(start(8, PromptOrigin::Continuation)),
+        ]);
+        assert!(matches!(
+            changes.as_slice(),
+            [
+                Change::Start(TurnId(7)),
+                Change::Continue {
+                    next: TurnId(8),
+                    ..
+                }
+            ]
+        ));
+        assert_eq!(runs.unsettled(), Some(TurnId(7)));
         assert_eq!(runs.idle(Join::Clean), None);
-        runs.committed(&record(end(7, TurnOutcome::Completed)));
-        assert_eq!(runs.idle(Join::Clean).unwrap().first, TurnId(7));
+        runs.committed(&[record(end(8, TurnOutcome::Completed))]);
+        let release = runs.idle(Join::Clean).unwrap();
+        assert_eq!((release.first, release.last), (TurnId(7), TurnId(8)));
     }
 }

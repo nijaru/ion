@@ -339,6 +339,7 @@ async fn compact_tool_waits_for_settlement_and_continues_once() {
         .await
         .unwrap();
     let history = s.history().unwrap();
+    let mut observer = s.observe();
     let turn = s
         .submit(input("Verify the public API."))
         .await
@@ -350,6 +351,26 @@ async fn compact_tool_waits_for_settlement_and_continues_once() {
     assert_eq!(final_turn.text, "finished work");
     assert!(final_turn.rev > out.rev);
     s.close().await.unwrap();
+
+    let mut settlements = Vec::new();
+    while let Some(notice) = observer.recv().await {
+        if let Notice::TurnSettled {
+            turn,
+            rev,
+            continuation,
+            ..
+        } = notice
+        {
+            settlements.push((turn, rev, continuation));
+        }
+    }
+    assert_eq!(
+        settlements,
+        [
+            (turn, out.rev, Some(final_turn.turn)),
+            (final_turn.turn, final_turn.rev, None),
+        ]
+    );
 
     let req = script.requests();
     assert_eq!(req.len(), 3);

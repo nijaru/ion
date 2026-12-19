@@ -59,29 +59,32 @@ impl SessionActor {
         ))
     }
 
-    pub(super) fn track(&mut self, change: Change, continuation: Option<TurnId>) {
-        let turn = match change {
-            Change::Start(turn) | Change::Continue(turn) => turn,
-            Change::End(summary) => {
-                self.active.send_replace(None);
-                self.cancel = None;
-                let notice = crate::Notice::TurnSettled {
-                    turn: summary.turn,
-                    outcome: summary.outcome.clone(),
-                    rev: summary.rev,
-                    continuation,
-                };
-                self.settled.send_replace(Some(Ok(Arc::new(summary))));
-                self.publish(notice);
+    pub(super) fn track(&mut self, change: Change) {
+        let (ended, active) = match change {
+            Change::Start(turn) => (None, Some(turn)),
+            Change::Continue { ended, next } => (Some(ended), Some(next)),
+            Change::End(summary) => (Some(summary), None),
+        };
+        self.cancel = active.map(|_| self.root.child_token());
+        self.active.send_replace(active);
+        let start = ended.is_none();
+        if let Some(summary) = ended {
+            let notice = crate::Notice::TurnSettled {
+                turn: summary.turn,
+                outcome: summary.outcome.clone(),
+                rev: summary.rev,
+                continuation: active,
+            };
+            self.settled.send_replace(Some(Ok(Arc::new(summary))));
+            self.publish(notice);
+            if active.is_none() {
                 return;
             }
-        };
-        // Start and recovery are the only transitions that acquire turn custody.
-        self.cancel = Some(self.root.child_token());
-        self.active.send_replace(Some(turn));
+        }
         self.settled = watch::channel(None).0;
         self.cleanup_start = self.report.cleanup_errors.len();
-        if matches!(change, Change::Start(_)) {
+        // Passive recovery can continue without an admitted task to inherit.
+        if start || self.task.is_none() {
             let (request, stop) = mpsc::channel(1);
             self.task = Some(Task {
                 scheduled: None,
@@ -147,10 +150,9 @@ impl SessionActor {
                     let summary = s.summary(turn)?;
                     let next = if logical
                         && let Some(end) = &summary
-                        && end.outcome == ion_session::TurnOutcome::Completed
                         && let Some(rec) = s.journal().records_from(end.rev, 1)?.first()
                     {
-                        continuation(turn, &rec.entry)
+                        continuation(end, &rec.entry)
                     } else {
                         None
                     };

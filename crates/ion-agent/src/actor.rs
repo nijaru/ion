@@ -371,7 +371,7 @@ impl SessionActor {
             self.install(next);
         }
         for change in installed.changes {
-            self.track(change, installed.continuation);
+            self.track(change);
         }
         if installed.stop {
             self.token()?.cancel();

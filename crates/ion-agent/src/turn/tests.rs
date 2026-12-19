@@ -415,7 +415,9 @@ impl Activation<'_> {
             owner::Installation::Noop => return None,
         };
         for change in installed.changes {
-            if let lifecycle::Change::End(summary) = change {
+            if let lifecycle::Change::End(summary)
+            | lifecycle::Change::Continue { ended: summary, .. } = change
+            {
                 self.local.settled.push(summary);
             }
         }
@@ -1496,7 +1498,7 @@ fn operator_waits_for_cleanup_after_turn_end() {
     assert!(head.active.is_none());
     let mut owner = owner::Owner::default();
     for record in local.journal.all_records().unwrap() {
-        owner.lifecycle.committed(&record);
+        owner.lifecycle.committed(&[record]);
     }
     let previous = local.release.unwrap();
     let operator = || Event::Operator {

@@ -324,7 +324,6 @@ pub enum Signal {
 
 pub struct Installed {
     pub changes: Vec<Change>,
-    pub continuation: Option<TurnId>,
     pub stop: bool,
     pub signal: Option<Signal>,
 }
@@ -358,17 +357,11 @@ impl Owner {
             Committed::Noop => return Installation::Noop,
             Committed::Applied(applied) => applied,
         };
-        let changes = applied
-            .records
-            .into_iter()
-            .filter_map(|record| {
-                self.requests.committed(&record.entry);
-                self.lifecycle.committed(&record)
-            })
-            .collect();
+        for record in &applied.records {
+            self.requests.committed(&record.entry);
+        }
         let mut installed = Installed {
-            changes,
-            continuation: None,
+            changes: self.lifecycle.committed(&applied.records),
             // Recovery can settle a lost turn without starting another worker.
             stop: cancelled && self.lifecycle.active(),
             signal: None,
@@ -388,7 +381,6 @@ impl Owner {
                 instructions,
                 continuation: Some(turn),
             }) => {
-                installed.continuation = Some(turn);
                 self.schedule(Pending::Request(
                     turn,
                     ion_session::AttemptId(1),
