@@ -373,6 +373,18 @@ impl TuiApp {
                 self.set_mode(mode);
             }
             SEND | QUEUE => self.submit(key),
+            key if self.inline()
+                && self.expanded
+                && matches!(
+                    Shortcut::viewport(key),
+                    Some(Shortcut::Previous | Shortcut::Top)
+                ) =>
+            {
+                // Native scrollback has no addressable message positions.
+                // Only an explicit navigation key should open History.
+                self.set_mode(Mode::Viewer);
+                self.viewport_key(key);
+            }
             key if !self.inline() && self.viewport_key(key) => {}
             Key::PageUp | Key::PageDown => {
                 let (rows, _) = self.draft_page();

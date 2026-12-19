@@ -470,6 +470,20 @@ async fn inline_tool_disclosure_is_reversible_even_after_a_long_reply() {
         if long_reply {
             tty.send("\x0f").await;
             tty.until_visible("Preview · Bash").await;
+            for jump in ["\x1b[1;5A", "\x1b[1;5H"] {
+                tty.send(jump).await;
+                tty.until_visible("History · Esc back").await;
+                assert!(tty.parser.screen().alternate_screen());
+                if jump == "\x1b[1;5H" {
+                    assert!(tty.parser.screen().contents().contains("inspect both"));
+                }
+                tty.send("\x1b[27u").await;
+                tty.until_frame("return to expanded draft", |frame| {
+                    frame.contains("Preview · Bash") && frame.contains("kept draft")
+                })
+                .await;
+                assert!(!tty.parser.screen().alternate_screen());
+            }
             tty.send("\x15unrelated question\r").await;
             let (mut next, _) = request(&sock).await;
             tty.until_visible("unrelated question").await;

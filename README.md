@@ -168,7 +168,8 @@ to `false` in `$ION_HOME/config.json` before starting Ion. Disabling recall
 doesn't erase saved entries.
 
 Ion highlights fenced Markdown code blocks as replies stream and in History.
-With tools expanded, in History or in fullscreen, `Ctrl+Up` and `Ctrl+Down` jump between messages without
+With tools expanded inline, `Ctrl+Up` or `Ctrl+Home` opens History at the previous message or the top. `Esc` returns to your expanded draft.
+In History or fullscreen, `Ctrl+Up` and `Ctrl+Down` jump between messages without
 recalling or changing your draft. `Ctrl+Home` goes to the top; `Ctrl+End` follows new output.
 
 - **Copy:** In History, `y` copies the first visible item. Drag to copy in History, fullscreen, or the output viewer (requires OSC 52).
