@@ -34,7 +34,14 @@ impl RetryPolicy {
         S: Future<Output = Result<Response, WireError>>,
         W: Future<Output = Result<(), WireError>>,
     {
-        for retry in 0..self.max_retries {
+        let mut retry = 0;
+        loop {
+            if cancelled() {
+                return Err(WireError::Transport("model work cancelled".into()));
+            }
+            if retry == self.max_retries {
+                return send(req).await;
+            }
             let out = send(req.clone()).await;
             let Err(err) = out else { return out };
             if !err.is_retryable() || cancelled() {
@@ -54,8 +61,8 @@ impl RetryPolicy {
                 delay,
             )
             .await?;
+            retry += 1;
         }
-        send(req).await
     }
 }
 

@@ -264,7 +264,7 @@ pub(super) async fn summarize(
     };
     p.identify(&req.model, &mut req.system);
     model::check_request(p, &req, cancel).await?;
-    let resp = model::request(p, provider.as_ref(), req, None, cancel).await?;
+    let resp = model::summarize(p, provider.as_ref(), req, cancel).await?;
     if resp.stop != StopReason::EndTurn {
         return Err(WireError::Protocol(format!(
             "summarizer stopped with {:?}",

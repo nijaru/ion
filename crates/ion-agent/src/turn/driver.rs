@@ -1,10 +1,10 @@
 //! Drive committed work until the host closes. Hosts own waits, not retry or delivery order.
 use super::{
-    Batch, Call, Group, Model, Observation, Projection, Room, SentRequest,
+    Batch, Call, Group, Model, Observation, Projection, RetryPolicy, Room, SentRequest,
     batch::Dispatch,
     owner::{Owner, Pending, Update},
 };
-use ion_ai::{CacheRetention, ContextChange, Request, WireError};
+use ion_ai::{CacheRetention, ContextChange, Request, Response, WireError};
 use ion_session::{AttemptId, CommitPlan, ContextConfig, Entry, JournalHead, TurnId, WallMs};
 
 pub enum Summary {
@@ -27,12 +27,40 @@ pub struct Attempt {
 
 pub struct AttemptConfig {
     pub context: ContextConfig,
+    pub retry: RetryPolicy,
     pub window: Option<u64>,
     pub cache: CacheRetention,
     pub store: bool,
     pub compact: bool,
     pub hooks: bool,
     pub max_steps: u64,
+}
+
+/// Only successful transport releases the matching preflight snapshot.
+pub struct Delivery {
+    req: Request,
+    sent: SentRequest,
+    retry: RetryPolicy,
+}
+
+impl Delivery {
+    pub fn turn(&self) -> TurnId {
+        self.sent.turn()
+    }
+
+    pub async fn execute<S, W>(
+        self,
+        send: impl FnMut(Request) -> S,
+        wait: impl FnMut(ion_session::transcript::RetryProgress, std::time::Duration) -> W,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<(SentRequest, Response), WireError>
+    where
+        S: Future<Output = Result<Response, WireError>>,
+        W: Future<Output = Result<(), WireError>>,
+    {
+        let response = self.retry.request(self.req, send, wait, cancelled).await?;
+        Ok((self.sent, response))
+    }
 }
 
 /// Hooks may inspect a prepared request, not replace what was budgeted and
@@ -92,11 +120,7 @@ pub trait Host {
         change: ContextChange,
     ) -> Result<(), Self::Error>;
     /// Deliver the request and use its matching snapshot to preflight the reply.
-    async fn send(
-        &mut self,
-        req: Request,
-        sent: SentRequest,
-    ) -> Result<Result<Model, WireError>, Self::Error>;
+    async fn send(&mut self, delivery: Delivery) -> Result<Result<Model, WireError>, Self::Error>;
     async fn clear_live(&mut self, turn: TurnId) -> Result<(), Self::Error>;
     async fn advance(&mut self, update: Update) -> Result<(), Self::Error>;
 }
@@ -280,7 +304,13 @@ async fn infer<H: Host>(
         overflow_retried |= pruned;
         let model = req.model.clone();
         let sent = SentRequest::new(attempt.turn, &req, config.window);
-        let out = host.send(req, sent).await?;
+        let out = host
+            .send(Delivery {
+                req,
+                sent,
+                retry: config.retry,
+            })
+            .await?;
         if host.cancelled() {
             return Ok((out, None));
         }

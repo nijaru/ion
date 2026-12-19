@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     ModelProvider, RuntimeProfile, ToolError,
     hook::ToolArgs,
-    turn::{Model, Refusal, SentRequest},
+    turn::{Model, Refusal, driver::Delivery},
 };
 
 use super::store::Port;
@@ -19,19 +19,27 @@ use super::execution::authorize;
 
 pub(super) async fn attempt(
     p: &RuntimeProfile,
-    req: Request,
-    sent: SentRequest,
+    delivery: Delivery,
     port: &Port,
     cancel: &CancellationToken,
 ) -> Result<Model, WireError> {
-    let resp = request(
-        p,
-        p.provider.as_ref(),
-        req,
-        Some((port, sent.turn())),
-        cancel,
-    )
-    .await?;
+    let sink = Some((port, delivery.turn()));
+    let (sent, resp) = delivery
+        .execute(
+            |req| stream(p.provider.as_ref(), req, sink, cancel),
+            |progress, delay| async move {
+                publish(
+                    sink,
+                    &LiveTail {
+                        retry: Some(progress),
+                        ..Default::default()
+                    },
+                )?;
+                cancelled(cancel, sleep(delay)).await
+            },
+            || cancel.is_cancelled(),
+        )
+        .await?;
     sent.prepare(
         resp,
         cancel.is_cancelled(),
@@ -58,27 +66,17 @@ pub(super) async fn check_request(
         .map_err(|err| WireError::InvalidRequest(err.to_string()))
 }
 
-pub(super) async fn request(
+pub(super) async fn summarize(
     p: &RuntimeProfile,
     provider: &dyn ModelProvider,
     req: Request,
-    sink: Option<(&Port, TurnId)>,
     cancel: &CancellationToken,
 ) -> Result<Response, WireError> {
     p.retry
         .request(
             req,
-            |req| stream(provider, req, sink, cancel),
-            |progress, delay| async move {
-                publish(
-                    sink,
-                    &LiveTail {
-                        retry: Some(progress),
-                        ..Default::default()
-                    },
-                )?;
-                cancelled(cancel, sleep(delay)).await
-            },
+            |req| stream(provider, req, None, cancel),
+            |_, delay| cancelled(cancel, sleep(delay)),
             || cancel.is_cancelled(),
         )
         .await
@@ -152,7 +150,7 @@ async fn stream(
 fn publish(sink: Option<(&Port, TurnId)>, live: &LiveTail) -> Result<(), WireError> {
     if let Some((port, turn)) = sink {
         port.try_live(turn, live)
-            .map_err(|err| WireError::Transport(err.to_string()))?;
+            .map_err(|err| WireError::Protocol(err.to_string()))?;
     }
     Ok(())
 }

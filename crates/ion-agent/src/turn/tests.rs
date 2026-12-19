@@ -27,6 +27,7 @@ struct Local {
     executed: Vec<String>,
     admissions: Vec<Admission>,
     approvals: Vec<Vec<Message>>,
+    sends: Vec<Request>,
     trace: Vec<(Request, Response)>,
     pending: Rc<Cell<bool>>,
 }
@@ -97,6 +98,7 @@ fn local_with_tools(names: impl IntoIterator<Item = &'static str>) -> Local {
         executed: vec![],
         admissions: vec![],
         approvals: vec![],
+        sends: vec![],
         trace: vec![],
         pending: Rc::new(Cell::new(true)),
     }
@@ -106,6 +108,7 @@ fn local_with_tools(names: impl IntoIterator<Item = &'static str>) -> Local {
 enum Cut {
     AfterAdmission,
     DuringApproval,
+    Backoff,
     LostSteeringAck,
     AfterContext,
     BeforeIntent,
@@ -369,6 +372,10 @@ impl Activation<'_> {
         }
         self.cut = None;
         yield_once().await;
+        self.observe_stop()
+    }
+
+    fn observe_stop(&mut self) -> Result<(), JournalError> {
         if self.stop.take() {
             let head = self.local.journal.head()?;
             let owner::Stop::Record(step) = self
@@ -421,17 +428,108 @@ impl Activation<'_> {
     }
 }
 
+fn scripted_response(req: &Request) -> Response {
+    let results: Vec<_> = req
+        .messages
+        .iter()
+        .flat_map(|m| &m.parts)
+        .filter_map(|part| match part {
+            ContentPart::ToolResult {
+                name,
+                text,
+                is_error,
+                ..
+            } => Some((name.as_str(), text.as_str(), *is_error)),
+            _ => None,
+        })
+        .collect();
+    let call = |name: &str, args| ContentPart::ToolCall {
+        id: name.into(),
+        name: name.into(),
+        args,
+        replay: None,
+    };
+    let (part, stop) = match results.as_slice() {
+        [] if req.tools.is_empty() => (ContentPart::Text("done".into()), StopReason::EndTurn),
+        [] if req.tools.iter().any(|tool| tool.name == "compact") => (
+            call(
+                "compact",
+                json!(ion_session::CompactRequest {
+                    instructions: Some("Keep evidence.".into()),
+                    continue_after_compaction: true
+                }),
+            ),
+            StopReason::ToolUse,
+        ),
+        [("compact", "scheduled", false)] => {
+            (ContentPart::Text("resumed".into()), StopReason::EndTurn)
+        }
+        [] => (call("read", json!({"path":"./a"})), StopReason::ToolUse),
+        [("read", "broken", false)] => (
+            call("edit", json!({"path":"a","old":"broken","new":"fixed"})),
+            StopReason::ToolUse,
+        ),
+        [_, ("edit", "edited", false)] => (call("check", json!({"path":"a"})), StopReason::ToolUse),
+        [_, _, ("check", "passed", false)] => {
+            (ContentPart::Text("verified".into()), StopReason::EndTurn)
+        }
+        [_, ("edit", _, true)] => (ContentPart::Text("cannot edit".into()), StopReason::EndTurn),
+        other => panic!("unexpected history {other:?}"),
+    };
+    Response {
+        parts: vec![part],
+        stop,
+        usage: None,
+        response_id: Some("raw".into()),
+    }
+}
+
+#[test]
+fn backoff_preserves_approval_and_checks_stop_after_a_successful_wait() {
+    for cancel in [false, true] {
+        let mut local = local_with_tools([]);
+        {
+            let mut host = local.start();
+            host.cut = Some(Cut::Backoff);
+            let stop = host.stop.clone();
+            let mut run = pin!(driver::run(host));
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(run.as_mut().poll(&mut cx).is_pending()); // approval
+            assert!(run.as_mut().poll(&mut cx).is_pending()); // backoff
+            stop.set(cancel);
+            if cancel {
+                assert!(run.as_mut().poll(&mut cx).is_pending()); // cleanup
+            }
+            assert!(matches!(run.as_mut().poll(&mut cx), Poll::Ready(Ok(()))));
+        }
+        assert_eq!(local.approvals.len(), 2);
+        assert_eq!(local.sends[0].messages, local.approvals[1]);
+        assert_eq!(local.sends.len(), if cancel { 1 } else { 2 });
+        assert_eq!(local.trace.len(), usize::from(!cancel));
+        if !cancel {
+            assert_eq!(local.sends[0], local.sends[1]);
+        }
+    }
+}
+
 impl Host for Activation<'_> {
     type Error = JournalError;
 
     fn attempt_config(&self, _turn: TurnId) -> Result<AttemptConfig, JournalError> {
         Ok(AttemptConfig {
             context: context(),
+            retry: RetryPolicy {
+                max_retries: 1,
+                ..Default::default()
+            },
             window: None,
             cache: CacheRetention::default(),
             store: false,
             compact: false,
-            hooks: matches!(self.cut, Some(Cut::DuringApproval | Cut::LostSteeringAck)),
+            hooks: matches!(
+                self.cut,
+                Some(Cut::DuringApproval | Cut::LostSteeringAck | Cut::Backoff)
+            ),
             max_steps: 4,
         })
     }
@@ -560,71 +658,42 @@ impl Host for Activation<'_> {
     }
     async fn send(
         &mut self,
-        req: Request,
-        sent: SentRequest,
+        delivery: driver::Delivery,
     ) -> Result<Result<Model, WireError>, JournalError> {
         let head = self.local.journal.head().unwrap();
         assert!(head.model_context.is_some());
-        assert_eq!(req.tools, self.local.desired.tools);
-        let results: Vec<_> = req
-            .messages
-            .iter()
-            .flat_map(|m| &m.parts)
-            .filter_map(|part| match part {
-                ContentPart::ToolResult {
-                    name,
-                    text,
-                    is_error,
-                    ..
-                } => Some((name.as_str(), text.as_str(), *is_error)),
-                _ => None,
-            })
-            .collect();
-        let call = |name: &str, args| ContentPart::ToolCall {
-            id: name.into(),
-            name: name.into(),
-            args,
-            replay: None,
-        };
-        let (part, stop) = match results.as_slice() {
-            [] if req.tools.is_empty() => (ContentPart::Text("done".into()), StopReason::EndTurn),
-            [] if req.tools.iter().any(|tool| tool.name == "compact") => (
-                call(
-                    "compact",
-                    json!(ion_session::CompactRequest {
-                        instructions: Some("Keep evidence.".into()),
-                        continue_after_compaction: true
-                    }),
-                ),
-                StopReason::ToolUse,
-            ),
-            [("compact", "scheduled", false)] => {
-                (ContentPart::Text("resumed".into()), StopReason::EndTurn)
-            }
-            [] => (call("read", json!({"path":"./a"})), StopReason::ToolUse),
-            [("read", "broken", false)] => (
-                call("edit", json!({"path":"a","old":"broken","new":"fixed"})),
-                StopReason::ToolUse,
-            ),
-            [_, ("edit", "edited", false)] => {
-                (call("check", json!({"path":"a"})), StopReason::ToolUse)
-            }
-            [_, _, ("check", "passed", false)] => {
-                (ContentPart::Text("verified".into()), StopReason::EndTurn)
-            }
-            [_, ("edit", _, true)] => {
-                (ContentPart::Text("cannot edit".into()), StopReason::EndTurn)
-            }
-            other => panic!("unexpected history {other:?}"),
-        };
-        let resp = Response {
-            parts: vec![part],
-            stop,
-            usage: None,
-            response_id: Some("raw".into()),
+        let transient = self.cut == Some(Cut::Backoff);
+        let stop = &self.stop;
+        let local = &mut self.local;
+        let result = delivery
+            .execute(
+                |req| {
+                    assert_eq!(req.tools, local.desired.tools);
+                    local.sends.push(req.clone());
+                    std::future::ready(if transient && local.sends.len() == 1 {
+                        Err(WireError::Transport("offline".into()))
+                    } else {
+                        let resp = scripted_response(&req);
+                        local.trace.push((req, resp.clone()));
+                        Ok(resp)
+                    })
+                },
+                |progress, _| async move {
+                    assert_eq!((progress.number, progress.limit), (1, 1));
+                    yield_once().await;
+                    Ok(())
+                },
+                || stop.get(),
+            )
+            .await;
+        if transient {
+            self.observe_stop()?;
+        }
+        let (sent, resp) = match result {
+            Ok(pair) => pair,
+            Err(err) => return Ok(Err(err)),
         };
         let pending = &self.local.pending;
-        self.local.trace.push((req, resp.clone()));
         let model = sent
             .prepare(
                 resp,

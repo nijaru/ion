@@ -2,11 +2,11 @@ use super::{SessionActor, compact::Mode, control::Inbox, drive::Next, model};
 use crate::{
     Notice, RuntimeError,
     turn::{
-        self, Projection, SentRequest,
-        driver::{self, Attempt, AttemptConfig, Host, Review, Summary, SummaryResult},
+        self, Projection,
+        driver::{self, Attempt, AttemptConfig, Delivery, Host, Review, Summary, SummaryResult},
     },
 };
-use ion_ai::{Request, WireError};
+use ion_ai::WireError;
 use ion_session::{AttemptId, CommitPlan, Entry, JournalHead, LiveTail, MachineError, TurnId};
 
 struct Native<'a, 'b> {
@@ -50,6 +50,7 @@ impl Host for Native<'_, '_> {
         let p = &self.actor.profile;
         Ok(AttemptConfig {
             context: p.context.clone(),
+            retry: p.retry,
             window: p.compaction.context_window,
             cache: p.cache_retention,
             store: p.provider.store_responses(),
@@ -183,14 +184,13 @@ impl Host for Native<'_, '_> {
     }
     async fn send(
         &mut self,
-        req: Request,
-        sent: SentRequest,
+        delivery: Delivery,
     ) -> Result<Result<turn::Model, WireError>, RuntimeError> {
         let p = self.actor.profile.clone();
         let port = self.actor.store.port();
         let cancel = self.actor.token()?;
         let worker =
-            tokio::spawn(async move { model::attempt(&p, req, sent, &port, &cancel).await });
+            tokio::spawn(async move { model::attempt(&p, delivery, &port, &cancel).await });
         self.actor.join_step(self.inbox, worker).await
     }
     async fn clear_live(&mut self, turn: TurnId) -> Result<(), RuntimeError> {
