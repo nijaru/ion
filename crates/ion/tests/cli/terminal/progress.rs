@@ -1213,6 +1213,44 @@ async fn running_command_keeps_its_place_until_the_queued_steer_is_delivered() {
 }
 
 #[tokio::test]
+async fn progress_redraws_preserve_draft_and_final_update() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let _home = save(&cli, vec![route("build", sock.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    tty.send("check\r").await;
+    let (mut conn, _) = request(&sock).await;
+    bash_batch(
+        &mut conn,
+        &[
+            "awk 'BEGIN { for(i=0;i<8000;i++) printf \"building 50%%\\r\" }'; \
+        printf '%s%s 99%%' WAIT_ HERE; while [ ! -f release ]; do sleep 0.02; done; \
+        printf '\\rfinished 100%%\\n'",
+        ],
+    )
+    .await;
+    tty.until_visible("WAIT_HERE").await;
+    tty.send("draft-message").await;
+    tty.until_visible("draft-message").await;
+    fs::write(cli.path().join("release"), "").unwrap();
+    let (mut conn, req) = request(&sock).await;
+    let result = req["messages"].as_array().unwrap().last().unwrap()["content"]
+        .as_str()
+        .unwrap();
+    assert!(result.contains("Full output:"));
+    assert!(result.ends_with("finished 100%\n"));
+    assert!(!result.contains("building 50%"));
+    say(&mut conn, "BUILD_SETTLED").await;
+    tty.until_frame("settled draft", |frame| {
+        frame.contains("BUILD_SETTLED") && frame.contains("draft-message")
+    })
+    .await;
+    tty.send("\x15/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn running_bash_output_previews_then_commits_once() {
     let Some(sock) = listen().await else { return };
     for stop in [false, true] {

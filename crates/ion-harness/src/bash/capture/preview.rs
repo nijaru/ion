@@ -29,6 +29,7 @@ struct Pending {
 
 #[derive(Clone)]
 struct Row {
+    stderr: bool,
     n: usize,
     text: String,
 }
@@ -100,6 +101,7 @@ impl Preview {
         pending.buf.clear();
         pending.clipped = false;
         let row = Row {
+            stderr: err,
             n: self.total,
             text,
         };
@@ -291,7 +293,15 @@ impl Preview {
                     let i = row.text.ceil_char_boundary(row.text.len() - n);
                     if i < row.text.len() {
                         partial = true;
-                        suffix.push((row.n, &row.text[i..]));
+                        let tail = &row.text[i..];
+                        // Only discard redraws from an already partial line.
+                        // Keep arbitrary CR-delimited data and diagnostics intact.
+                        let tail = if used_path && complete && !error && !row.stderr {
+                            progress_tail(tail)
+                        } else {
+                            tail
+                        };
+                        suffix.push((row.n, tail));
                     }
                 }
                 break;
@@ -372,6 +382,22 @@ impl Focus {
         self.start = start;
         self.rows.clear();
         self.rows.push(row.clone());
+    }
+}
+
+fn progress_tail(s: &str) -> &str {
+    let body = s.trim_end_matches(['\n', '\r']);
+    if let Some((updates, last)) = body.rsplit_once('\r')
+        && last.ends_with('%')
+        && updates.contains('\r')
+        && updates
+            .trim_start_matches('\r')
+            .split('\r')
+            .all(|u| u.ends_with('%'))
+    {
+        &s[body.len() - last.len()..]
+    } else {
+        s
     }
 }
 
@@ -467,6 +493,33 @@ mod tests {
         let (view, _) = p.render(4096, "", true, Some("log"), true);
         assert!(view.ends_with("error: cannot find crate\n"));
         assert!(!view.contains("noise"));
+    }
+
+    #[test]
+    fn only_shorten_spilled_successful_stdout_progress() {
+        let data = "early diagnostic\r50%\r100%\r\n";
+        assert_eq!(progress_tail(data), data);
+        for stderr in [false, true] {
+            let mut p = Preview::new(4096);
+            p.push(&b"checking 50%\r".repeat(500), stderr);
+            p.push(b"\x1b[32mchecked 100%\x1b[0m\r", stderr);
+            p.push(b"\n", stderr);
+            p.end();
+            let view = p.render(2048, "", false, Some("log"), true).0;
+            assert!(view.ends_with("checked 100%\r\n"));
+            assert_eq!(view.contains("50%"), stderr);
+            assert!(
+                p.render(2048, "", true, Some("log"), true)
+                    .0
+                    .contains("50%")
+            );
+            assert!(p.render(2048, "", false, None, true).0.contains("50%"));
+            assert!(
+                p.render(2048, "", false, Some("log"), false)
+                    .0
+                    .contains("50%")
+            );
+        }
     }
 
     #[test]
