@@ -293,12 +293,12 @@ async fn process_loss_during_unsafe_tool_preserves_receipt_and_evidence() {
 
 const CHILD: &str = "ION_TEST_CRASH_WORKSPACE";
 
-async fn crash_child(root: &std::path::Path) {
+async fn crash_child(root: &std::path::Path, test: &str) {
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "custody::process_loss_during_unsafe_tool_preserves_receipt_and_evidence",
-        ])
+        .args(["--exact", test])
+        .current_dir(root)
+        .env_clear()
+        .env("HOME", root)
         .env(CHILD, root)
         .spawn()
         .unwrap();
@@ -311,10 +311,134 @@ async fn crash_child(root: &std::path::Path) {
         if tokio::time::Instant::now() >= deadline {
             child.kill().unwrap();
             child.wait().unwrap();
-            panic!("child did not reach the edit");
+            panic!("child did not reach the crash point: {test}");
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+}
+
+// A host with one registered database. A scan is only a wake hint; resume
+// checks the identity again under writer custody.
+fn scan(path: &std::path::Path) -> Option<ExecutionId> {
+    let head = ion_session::SqliteHistory::open(path)
+        .unwrap()
+        .head()
+        .unwrap();
+    ExecutionId::current(&head)
+}
+
+#[tokio::test]
+async fn host_rediscovers_unscheduled_admission() {
+    let key = RequestKey("job".into());
+    let steer = RequestKey("guidance".into());
+    if let Some(path) = std::env::var_os(CHILD) {
+        // No actor exists to race the crash cut. Exit with the writer live.
+        let rt = Runtime::builder(ScriptedProvider::default(), model())
+            .build()
+            .unwrap();
+        let mut db = SqliteJournal::open_new(
+            std::path::Path::new(&path).join("session.db"),
+            SessionId("job-session".into()),
+        )
+        .unwrap();
+        let head = db.head().unwrap();
+        for event in [
+            Event::Submit {
+                key: Some(key),
+                input: input("begin"),
+                authority: rt.profile().authority(),
+                wall_ms: WallMs(1),
+            },
+            Event::Steer {
+                turn: head.next_turn,
+                key: Some(steer),
+                input: input("be brief"),
+                wall_ms: WallMs(2),
+            },
+        ] {
+            let step = TurnMachine::step(&db.head().unwrap(), None, event).unwrap();
+            db.commit(step.into_plan().unwrap()).unwrap();
+        }
+        std::process::exit(73);
+    }
+
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("session.db");
+    crash_child(
+        dir.path(),
+        "custody::host_rediscovers_unscheduled_admission",
+    )
+    .await;
+    let supervise = async {
+        let wake = scan(&path).unwrap();
+        let duplicate = scan(&path).unwrap();
+        let turn = wake.turn;
+        let history = ion_session::SqliteHistory::open(&path).unwrap();
+        let rev = history.rev().unwrap();
+        assert!(history.unfinished_turn().unwrap().unwrap().steer_pending);
+
+        let (release, gate) = oneshot::channel();
+        let response = stream::once(async move {
+            gate.await.unwrap();
+            Ok(StreamEvent::Done(say("done")))
+        });
+        let script = Arc::new(ScriptedProvider::from_streams([Ok(
+            Box::pin(response) as EventStream
+        )]));
+        let rt = Runtime::builder(script.clone(), model())
+            .cwd(dir.path())
+            .build()
+            .unwrap();
+        let s = rt.open_existing(&path).await.unwrap();
+        assert!(matches!(
+            rt.open_existing(&path).await,
+            Err(RuntimeError::Journal(ion_session::JournalError::LeaseHeld))
+        ));
+        assert!(matches!(s.submit_keyed(key, input("begin")).await.unwrap(),
+            Admission::Existing { receipt, status: ReceiptStatus::PassiveNeedsRecovery } if receipt.turn == turn));
+        assert_eq!(history.rev().unwrap(), rev);
+        let stale = ExecutionId {
+            generation: wake.generation - 1,
+            ..wake.clone()
+        };
+        assert!(matches!(
+            s.resume(stale, Default::default()).await,
+            Err(RuntimeError::Machine(MachineError::StaleGeneration))
+        ));
+        assert_eq!(history.rev().unwrap(), rev);
+        let run = s.resume(wake, Default::default()).await.unwrap().unwrap();
+        assert_eq!(run.turn(), turn);
+        assert_eq!(scan(&path).unwrap().generation, duplicate.generation + 1);
+        assert!(matches!(s.resume(duplicate, Default::default()).await,
+            Err(RuntimeError::Machine(MachineError::TurnActive(t))) if t == turn));
+        assert!(
+            matches!(s.steer(turn, Some(steer), input("be brief")).await.unwrap(),
+            Admission::Existing { receipt, .. } if receipt.turn == turn)
+        );
+        release.send(()).unwrap();
+        assert_eq!(run.wait().await.unwrap().outcome, TurnOutcome::Completed);
+        s.close().await.unwrap();
+
+        let requests = script.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].messages, [input("begin"), input("be brief")]);
+        let settled = history.rev().unwrap();
+        assert_eq!(scan(&path), None);
+        assert_eq!(history.rev().unwrap(), settled);
+        let records = history.page(Seq(0), 32).unwrap();
+        assert_eq!(records.last().unwrap().seq, settled);
+        let ends: Vec<_> = records
+            .iter()
+            .filter_map(|r| match &r.entry {
+                Entry::TurnEnded { turn, outcome, .. } => Some((*turn, outcome.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ends, [(turn, TurnOutcome::Completed)]);
+    };
+    tokio::time::timeout(Duration::from_secs(5), supervise)
+        .await
+        .expect("host wake timed out");
 }
 
 fn edit_runtime(
@@ -392,7 +516,11 @@ async fn recover_edit(finish: Finish) {
     }
 
     std::fs::create_dir(&workspace).unwrap();
-    crash_child(root).await;
+    crash_child(
+        root,
+        "custody::process_loss_during_unsafe_tool_preserves_receipt_and_evidence",
+    )
+    .await;
     std::fs::remove_dir(&workspace).unwrap();
     let history = ion_session::SqliteHistory::open(&db).unwrap();
     let active = history.unfinished_turn().unwrap().unwrap();

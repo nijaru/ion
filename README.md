@@ -472,6 +472,20 @@ keep Tokio running while the actor stops work, joins cleanup and releases
 the writer. A transport that owns the session can explicitly stop it on
 disconnect; that's different from dropping an observer.
 
+**Restart after process loss requires a host.** The CLI doesn't automatically
+rediscover or restart work. An embedding host must retain the journal locations,
+arrange a new worker and rescan for unfinished turns. Treat a scan as a hint:
+open the saved session with a compatible runtime, respect the writer lease and
+pass the scanned session, turn and generation to `Session::resume`.
+
+Run the [offline host test](crates/ion-agent/tests/runtime/custody.rs) with
+`cargo test --locked -p ion-agent --test runtime host_rediscovers_unscheduled_admission`.
+A child exits after committing keyed input and steering to native SQLite, before
+scheduling. The parent scans one known journal and verifies that duplicate wakes
+and key retries yield one scripted request with the guidance, one outcome and
+an idle rescan. This tests recovery before dispatch, not exactly-once execution
+of external effects.
+
 For custom storage below the SDK, see the [adapter test](crates/ion-session/tests/sim/host.rs).
 `ion_session::journal::prepare_commit` validates batches and detects duplicate
 requests. The host owns atomic writes, writer exclusion and recovery after an
