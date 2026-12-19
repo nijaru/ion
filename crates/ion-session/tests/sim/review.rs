@@ -204,14 +204,14 @@ fn nested_only_authority_cannot_plan_or_commit_a_direct_call() {
         effort: None,
         max_output: 512,
     };
-    j.commit(CommitPlan {
-        expected_rev: j.head().unwrap().rev,
-        entries: vec![Entry::ModelContext {
+    j.commit(CommitPlan::new(
+        &j.head().unwrap(),
+        vec![Entry::ModelContext {
             turn: TurnId(1),
             attempt,
             change: Some(Box::new(ion_ai::ContextChange::Checkpoint(ctx))),
         }],
-    })
+    ))
     .unwrap();
     let mut direct = j.head().unwrap();
     direct.model_context = None;
@@ -329,6 +329,13 @@ fn journal_transitions_and_key_scope_match_on_both_backends() {
 
 fn check_journal(mut j: impl Journal) {
     let before = j.head().unwrap();
+    let other = MemJournal::new(SessionId("another-session".into()));
+    let foreign = plan(&other, submit("first")).unwrap();
+    assert!(matches!(
+        foreign.commit(&mut j),
+        Err(JournalError::InvalidTransition(_))
+    ));
+    assert_eq!(j.head().unwrap(), before);
     let step = plan(&j, submit("first")).unwrap();
     let start = step.into_plan().unwrap();
     let mut illegal = start.clone();
@@ -382,15 +389,15 @@ fn check_journal(mut j: impl Journal) {
     );
     let before = j.head().unwrap();
     assert_eq!(
-        j.commit(CommitPlan {
-            expected_rev: before.rev,
-            entries: vec![Entry::SteerAdmitted {
+        j.commit(CommitPlan::new(
+            &before,
+            vec![Entry::SteerAdmitted {
                 turn,
                 key: Some(key.clone()),
                 input,
                 wall_ms
-            }],
-        }),
+            }]
+        )),
         Err(JournalError::KeyConflict { key })
     );
     assert_eq!(j.head().unwrap(), before);

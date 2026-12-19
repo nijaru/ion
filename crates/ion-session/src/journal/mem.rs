@@ -49,12 +49,12 @@ impl MemJournal {
             sha256: Sha256::digest(&raw).into(),
             complete,
         };
-        self.artifacts.insert(id, raw.into_boxed_slice());
+        self.artifacts.insert(span.clone(), raw.into_boxed_slice());
         Ok(span)
     }
 
     pub fn artifact(&self, id: &ArtifactId) -> Option<&[u8]> {
-        self.artifacts.blobs.get(id).map(|raw| raw.as_ref())
+        self.artifacts.blobs.get(id).map(|(_, raw)| raw.as_ref())
     }
 
     pub fn new(session: SessionId) -> Self {
@@ -151,6 +151,12 @@ impl Journal for MemJournal {
             PreparedCommit::Existing(old) => return Ok(CommitOutcome::Existing(old)),
         };
 
+        // Validate the entire batch before updating any receipt or outcome.
+        for span in records.iter().filter_map(|rec| rec.entry.artifact()) {
+            if self.artifacts.blobs.get(&span.id).map(|(sealed, _)| sealed) != Some(span) {
+                return Err(storage("tool result references an unsealed artifact"));
+            }
+        }
         let fault = self.fault.take();
         if matches!(fault, Some(Fault::Clean)) {
             return Err(storage("simulated clean failure"));
@@ -193,23 +199,24 @@ impl Journal for MemJournal {
 #[derive(Clone, Default)]
 struct Artifacts {
     // Keyed lookup for reads/writes; `order` is the FIFO eviction queue.
-    blobs: HashMap<ArtifactId, Box<[u8]>>,
+    blobs: HashMap<ArtifactId, (ArtifactRef, Box<[u8]>)>,
     order: VecDeque<ArtifactId>,
     bytes: usize,
 }
 
 impl Artifacts {
-    fn insert(&mut self, id: ArtifactId, raw: Box<[u8]>) {
+    fn insert(&mut self, span: ArtifactRef, raw: Box<[u8]>) {
         // Charge metadata even for empty captures.
         let n = raw.len() + 1024;
         while self.bytes + n > ARTIFACT_BUDGET
             && let Some(old) = self.order.pop_front()
         {
-            let evicted = self.blobs.remove(&old).unwrap_or_default();
-            self.bytes -= evicted.len() + 1024;
+            if let Some((_, evicted)) = self.blobs.remove(&old) {
+                self.bytes -= evicted.len() + 1024;
+            }
         }
         self.bytes += n;
-        self.order.push_back(id.clone());
-        self.blobs.insert(id, raw);
+        self.order.push_back(span.id.clone());
+        self.blobs.insert(span.id.clone(), (span, raw));
     }
 }

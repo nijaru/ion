@@ -694,14 +694,14 @@ impl Host for Activation<'_> {
         attempt: &Attempt,
         change: ion_ai::ContextChange,
     ) -> Result<(), JournalError> {
-        self.local.journal.commit(CommitPlan {
-            expected_rev: self.local.journal.head().unwrap().rev,
-            entries: vec![Entry::ModelContext {
+        self.local.journal.commit(CommitPlan::new(
+            &self.local.journal.head().unwrap(),
+            vec![Entry::ModelContext {
                 turn: attempt.turn,
                 attempt: attempt.id,
                 change: Some(Box::new(change)),
             }],
-        })?;
+        ))?;
         self.checkpoint(Cut::AfterContext).await
     }
     async fn send(

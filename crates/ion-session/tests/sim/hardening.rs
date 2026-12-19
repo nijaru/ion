@@ -50,6 +50,7 @@ fn recovery_checks_session_and_execution_scope_and_marks_nested_custody_unknown(
     let root = calls(&step)[0].occ;
     let rev = j.head().unwrap().rev;
     j.commit(CommitPlan {
+        session: j.head().unwrap().session,
         expected_rev: rev,
         entries: vec![Entry::ChildToolIntent {
             turn: TurnId(1),
@@ -107,9 +108,9 @@ fn compaction_only_advances_across_settled_turns() {
     finish(&mut j, model(&next));
     let cut = j.head().unwrap().rev;
     let mut compact = |covered_through| {
-        j.commit(CommitPlan {
-            expected_rev: j.head().unwrap().rev,
-            entries: vec![Entry::Compaction {
+        j.commit(CommitPlan::new(
+            &j.head().unwrap(),
+            vec![Entry::Compaction {
                 covered_through,
                 summary: "previous".into(),
                 pinned: vec![],
@@ -119,7 +120,7 @@ fn compaction_only_advances_across_settled_turns() {
                 local_fallback: false,
                 proof: None,
             }],
-        })
+        ))
     };
     assert!(compact(call.occ.seq).is_err());
     compact(cut).unwrap();
@@ -184,9 +185,9 @@ fn compaction_keeps_tool_prefix_before_surviving_provider_signature() {
         &mut j,
         done_for(TurnId(2), model(&b), StopReason::EndTurn, vec![reasoning()]),
     );
-    j.commit(CommitPlan {
-        expected_rev: j.head().unwrap().rev,
-        entries: vec![Entry::Compaction {
+    j.commit(CommitPlan::new(
+        &j.head().unwrap(),
+        vec![Entry::Compaction {
             covered_through: cut,
             summary: "summary".into(),
             pinned: vec![],
@@ -196,7 +197,7 @@ fn compaction_keeps_tool_prefix_before_surviving_provider_signature() {
             local_fallback: false,
             proof: None,
         }],
-    })
+    ))
     .unwrap();
     let records = j.all_records().unwrap();
     let cfg = ContextConfig {

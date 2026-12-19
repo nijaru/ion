@@ -197,7 +197,7 @@ impl SessionActor {
             return Err(MachineError::TurnActive(turn).into());
         }
         if let Some(a) = self.head().await?.active {
-            if !self.has_active_worker() {
+            if !self.owner.running() {
                 return Err(RuntimeError::PassiveTurn(a.turn));
             }
             return Err(MachineError::TurnActive(a.turn).into());
@@ -223,7 +223,7 @@ impl SessionActor {
         &self,
         read: impl FnOnce(&super::store::Owner, crate::SessionStatus) -> T + Send + 'static,
     ) -> Result<T, RuntimeError> {
-        let (working, compacting) = (self.has_active_worker(), self.work.compacting());
+        let (working, compacting) = (self.owner.running(), self.work.compacting());
         let model = self.profile.model.clone();
         let effort = self.profile.effort;
         // Subscribe at the same store cut so buffered snapshots cannot precede status.
@@ -291,11 +291,8 @@ impl SessionActor {
                     };
                     self.store
                         .commit(move |s| {
-                            let expected_rev = s.journal().head()?.rev;
-                            s.commit(ion_session::CommitPlan {
-                                expected_rev,
-                                entries: vec![entry],
-                            })?;
+                            let head = s.journal().head()?;
+                            s.commit(ion_session::CommitPlan::new(&head, vec![entry]))?;
                             Ok(())
                         })
                         .await?;
@@ -360,7 +357,7 @@ impl SessionActor {
                     Err(RuntimeError::RecoveryInProgress)
                 } else if self.work.compacting() {
                     Err(RuntimeError::Compacting)
-                } else if self.has_active_worker() {
+                } else if self.owner.running() {
                     self.idle().await
                 } else {
                     Arc::make_mut(&mut self.profile).compaction.summarizer = summarizer;

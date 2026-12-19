@@ -103,6 +103,30 @@ fn clean_failure_and_commit_uncertain() {
 }
 
 #[test]
+fn memory_observations_require_sealed_artifacts_before_publication() {
+    let mut j = MemJournal::new(sid());
+    let attempt = model(&run(&mut j, submit("start")));
+    let step = run(&mut j, batch(attempt, 1));
+    let span = j
+        .write_artifact(ArtifactId("capture".into()), vec![1], true)
+        .unwrap();
+    let before = j.head().unwrap();
+    let mut missing = span.clone();
+    missing.id = ArtifactId("missing".into());
+    let mut forged = span.clone();
+    forged.complete = false;
+    for invalid in [missing, forged] {
+        let proposed = plan(&j, observe(&calls(&step)[0], "done", Some(invalid))).unwrap();
+        assert!(matches!(
+            proposed.commit(&mut j),
+            Err(JournalError::Storage(_))
+        ));
+        assert_eq!(j.head().unwrap(), before);
+    }
+    run(&mut j, observe(&calls(&step)[0], "done", Some(span)));
+}
+
+#[test]
 fn mem_journal_bounds_artifacts_and_indexes_keys() {
     let mut j = MemJournal::new(sid());
     let id = |i| ArtifactId(format!("capture-{i}"));

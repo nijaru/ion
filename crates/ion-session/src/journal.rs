@@ -241,7 +241,6 @@ pub enum Entry {
 }
 
 impl Entry {
-    #[cfg(feature = "sqlite")]
     pub(crate) fn artifact(&self) -> Option<&ArtifactRef> {
         match self {
             Self::ToolResult { artifact, .. } | Self::ChildToolObserved { artifact, .. } => {
@@ -390,8 +389,19 @@ pub(crate) enum AdmissionKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitPlan {
+    pub session: SessionId,
     pub expected_rev: Seq,
     pub entries: Vec<Entry>,
+}
+
+impl CommitPlan {
+    pub fn new(head: &JournalHead, entries: Vec<Entry>) -> Self {
+        Self {
+            session: head.session.clone(),
+            expected_rev: head.rev,
+            entries,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -549,6 +559,9 @@ pub fn prepare_commit(
     mut lookup: impl FnMut(&RequestKey) -> Result<Option<KeyReceipt>, JournalError>,
     mut boundary: impl FnMut(Seq) -> Result<bool, JournalError>,
 ) -> Result<PreparedCommit, JournalError> {
+    if plan.session != head.session {
+        return Err(transition("commit plan belongs to another session"));
+    }
     let mut keys = std::collections::HashSet::new();
     let mut existing = None;
     for (key, kind, input, _) in plan.entries.iter().filter_map(Entry::admission) {

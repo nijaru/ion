@@ -42,7 +42,7 @@ impl Context<'_> {
         self.port
             .call(move |s| {
                 let (head, env) = s.envelope(desired, &cfg)?;
-                let a = head.active.ok_or(MachineError::NoActiveTurn)?;
+                let a = head.active.as_ref().ok_or(MachineError::NoActiveTurn)?;
                 let policy = ContextPolicy {
                     context: &cfg.context,
                     enabled: cfg.compaction.enabled,
@@ -52,15 +52,12 @@ impl Context<'_> {
                 };
                 let usage_since = s.usage_since(&env);
                 let Some((projection, pruning)) =
-                    env.project(s.context(), &a, &policy, usage_since, prune, &hint)
+                    env.project(s.context(), a, &policy, usage_since, prune, &hint)
                 else {
                     return Ok(None);
                 };
                 if let Some(entry) = pruning {
-                    s.commit(CommitPlan {
-                        expected_rev: head.rev,
-                        entries: vec![entry],
-                    })?;
+                    s.commit(CommitPlan::new(&head, vec![entry]))?;
                 }
                 Ok(Some(projection))
             })
@@ -194,6 +191,7 @@ impl Context<'_> {
                     return Ok(None);
                 };
                 s.commit(CommitPlan {
+                    session: budget.session,
                     expected_rev: rev,
                     entries,
                 })?;

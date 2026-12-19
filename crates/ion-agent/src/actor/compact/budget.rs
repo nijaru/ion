@@ -13,6 +13,7 @@ pub(super) struct Budget<'a> {
     pub source: ReplaySource,
     pub limit: usize,
     pub checkpoint: usize,
+    pub session: ion_session::SessionId,
     pub rev: Seq,
     cfg: &'a ContextConfig,
     overflow: Option<AttemptId>,
@@ -64,6 +65,7 @@ impl<'a> Budget<'a> {
             source: env.source,
             limit,
             checkpoint,
+            session: head.session,
             rev: head.rev,
         })
     }

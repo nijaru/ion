@@ -502,6 +502,7 @@ async fn recovering_a_continuation_does_not_reenable_recursive_compaction() {
         .unwrap();
     let mut db = SqliteJournal::open_new(&path, id).unwrap();
     db.commit(CommitPlan {
+        session: db.head().unwrap().session,
         expected_rev: Seq(0),
         entries: records.into_iter().take(cut + 1).map(|r| r.entry).collect(),
     })

@@ -952,6 +952,7 @@ async fn compacted_context_retains_uncovered_turns_before_the_summary_record() {
     let mut db = SqliteJournal::open_existing(&path).unwrap();
     let rev = db.head().unwrap().rev;
     db.commit(CommitPlan {
+        session: db.head().unwrap().session,
         expected_rev: rev,
         entries: vec![Entry::Compaction {
             covered_through: covered,

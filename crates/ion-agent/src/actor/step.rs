@@ -170,14 +170,14 @@ impl Host for Native<'_, '_> {
         self.actor
             .store
             .commit(move |s| {
-                s.commit(CommitPlan {
-                    expected_rev: s.journal().head()?.rev,
-                    entries: vec![Entry::ModelContext {
+                s.commit(CommitPlan::new(
+                    &s.journal().head()?,
+                    vec![Entry::ModelContext {
                         turn,
                         attempt,
                         change: Some(Box::new(change)),
                     }],
-                })?;
+                ))?;
                 Ok(())
             })
             .await

@@ -10,8 +10,7 @@ pub use authority::{Authority, ToolFingerprint};
 use crate::journal::{AdmissionKind, input_hash};
 use crate::{
     ActiveTurnSummary, ArtifactRef, AttemptId, CommitPlan, Entry, JournalHead, KeyReceipt,
-    OccurrenceId, OperatorCall, ReplayPolicy, RequestKey, Seq, ToolStatus, TurnId, TurnOutcome,
-    WallMs,
+    OccurrenceId, OperatorCall, ReplayPolicy, RequestKey, ToolStatus, TurnId, TurnOutcome, WallMs,
 };
 
 /// Identifies one activation of a physical turn. This is a target, not a
@@ -324,7 +323,7 @@ impl TurnMachine {
                     return Err(MachineError::TurnStopping(turn));
                 }
                 let mut step = Proposal::new(
-                    head.rev,
+                    head,
                     vec![Entry::SteerAdmitted {
                         turn,
                         key,
@@ -355,7 +354,7 @@ impl TurnMachine {
         if let Some(active) = &head.active {
             return Err(MachineError::TurnActive(active.turn));
         }
-        let mut step = Proposal::new(head.rev, Vec::new());
+        let mut step = Proposal::new(head, Vec::new());
         let turn = head.next_turn;
         step.start(
             turn,
@@ -376,7 +375,7 @@ impl TurnMachine {
         ev: Event,
     ) -> Result<Step, MachineError> {
         let turn = active.turn;
-        let mut step = Proposal::new(head.rev, Vec::new());
+        let mut step = Proposal::new(head, Vec::new());
         match ev {
             Event::ModelDone {
                 attempt,
@@ -412,7 +411,7 @@ impl TurnMachine {
             }
             Event::StopRequested { target, wall_ms } => {
                 target.check(head)?;
-                return Ok(tools::stop(head.rev, active, wall_ms));
+                return Ok(tools::stop(head, active, wall_ms));
             }
             Event::ToolObserved {
                 generation,
@@ -513,12 +512,9 @@ pub struct Proposal {
 }
 
 impl Proposal {
-    fn new(rev: Seq, entries: Vec<Entry>) -> Self {
+    fn new(head: &JournalHead, entries: Vec<Entry>) -> Self {
         Self {
-            plan: CommitPlan {
-                expected_rev: rev,
-                entries,
-            },
+            plan: CommitPlan::new(head, entries),
             effect: None,
             settled: None,
             receipt: None,

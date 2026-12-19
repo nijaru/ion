@@ -140,11 +140,8 @@ fn indexed_head_matches_full_fold_across_turns() {
             vec![aborted, end],
             vec![compaction],
         ] {
-            j.commit(CommitPlan {
-                expected_rev: j.head().unwrap().rev,
-                entries,
-            })
-            .unwrap();
+            j.commit(CommitPlan::new(&j.head().unwrap(), entries))
+                .unwrap();
             check(&j);
         }
     }
@@ -458,7 +455,7 @@ fn current_format_round_trips_context_after_lost_ack() {
     let mut j = SqliteJournal::open_new(&path, SessionId("context".into())).unwrap();
     j.commit(keyed_plan(&j)).unwrap();
     let head = j.head().unwrap();
-    let active = head.active.unwrap();
+    let active = head.active.as_ref().unwrap();
     let ctx = ModelContext {
         source: ReplaySource {
             model: active.authority().unwrap().model().clone(),
@@ -475,14 +472,14 @@ fn current_format_round_trips_context_after_lost_ack() {
         validated_tools: false,
         max_output: 512,
     };
-    let plan = CommitPlan {
-        expected_rev: head.rev,
-        entries: vec![Entry::ModelContext {
+    let plan = CommitPlan::new(
+        &head,
+        vec![Entry::ModelContext {
             turn: active.turn,
             attempt: active.in_flight_attempt.unwrap(),
             change: Some(Box::new(ContextChange::Checkpoint(ctx.clone()))),
         }],
-    };
+    );
     j.db.execute_batch(
         "CREATE TEMP TRIGGER ignored BEFORE INSERT ON entries BEGIN SELECT raise(IGNORE); END;",
     )
@@ -503,21 +500,22 @@ fn current_format_round_trips_context_after_lost_ack() {
 }
 
 #[test]
-fn sqlite_commit_rolls_back_when_insert_is_ignored() {
+fn sqlite_commit_rolls_back_when_a_write_is_ignored() {
     let mut j = SqliteJournal::in_memory(SessionId("indexed".into())).unwrap();
     let plan = keyed_plan(&j);
-    j.db.execute_batch(
-        "CREATE TEMP TRIGGER ignored BEFORE INSERT ON entries
-         WHEN new.seq = 2 BEGIN SELECT raise(IGNORE); END;",
-    )
-    .unwrap();
-    assert!(matches!(
-        j.commit(plan.clone()),
-        Err(JournalError::Storage(_))
-    ));
-    assert!(j.all_records().unwrap().is_empty());
-    assert_eq!(j.head().unwrap().rev, Seq(0));
-    j.db.execute_batch("DROP TRIGGER ignored").unwrap();
+    for event in ["INSERT ON entries WHEN new.seq = 2", "UPDATE ON meta"] {
+        j.db.execute_batch(&format!(
+            "CREATE TEMP TRIGGER ignored BEFORE {event} BEGIN SELECT raise(IGNORE); END;",
+        ))
+        .unwrap();
+        assert!(matches!(
+            j.commit(plan.clone()),
+            Err(JournalError::Storage(_))
+        ));
+        assert!(j.all_records().unwrap().is_empty());
+        assert_eq!(j.head().unwrap().rev, Seq(0));
+        j.db.execute_batch("DROP TRIGGER ignored").unwrap();
+    }
     j.commit(plan).unwrap();
 }
 
@@ -626,11 +624,8 @@ fn fork_copies_the_settled_prefix_and_rejects_a_mid_turn_cut() {
                 },
             ],
         ] {
-            j.commit(CommitPlan {
-                expected_rev: j.head().unwrap().rev,
-                entries,
-            })
-            .unwrap();
+            j.commit(CommitPlan::new(&j.head().unwrap(), entries))
+                .unwrap();
         }
     };
     turn(&mut j, 1, "first");
@@ -854,11 +849,8 @@ fn fork_rejects_a_tampered_source_row() {
             },
         ],
     ] {
-        j.commit(CommitPlan {
-            expected_rev: j.head().unwrap().rev,
-            entries,
-        })
-        .unwrap();
+        j.commit(CommitPlan::new(&j.head().unwrap(), entries))
+            .unwrap();
     }
     drop(j);
 

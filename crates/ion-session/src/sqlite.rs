@@ -396,14 +396,18 @@ impl Journal for SqliteJournal {
         if self.head.last_activity_ms != head.last_activity_ms
             || self.head.next_turn != head.next_turn
         {
-            tx.execute(
-                "UPDATE meta SET last_turn = ?1, last_activity_ms = ?2 WHERE id = 1",
-                params![
-                    int(head.next_turn.0 - 1)?,
-                    head.last_activity_ms.map(|ms| int(ms.0)).transpose()?
-                ],
-            )
-            .map_err(sqlite)?;
+            let changed = tx
+                .execute(
+                    "UPDATE meta SET last_turn = ?1, last_activity_ms = ?2 WHERE id = 1",
+                    params![
+                        int(head.next_turn.0 - 1)?,
+                        head.last_activity_ms.map(|ms| int(ms.0)).transpose()?
+                    ],
+                )
+                .map_err(sqlite)?;
+            if changed != 1 {
+                return Err(storage("journal metadata update did not affect one row"));
+            }
         }
         let ack = tx.commit();
         #[cfg(test)]

@@ -252,10 +252,7 @@ impl Scope {
                     return Err(ToolError::Cancelled.into());
                 }
                 let head = s.journal().head()?;
-                let out = s.commit(CommitPlan {
-                    expected_rev: head.rev,
-                    entries: vec![entry],
-                })?;
+                let out = s.commit(CommitPlan::new(&head, vec![entry]))?;
                 let seq = match out {
                     CommitOutcome::Applied(records) => records.first().map(|r| r.seq),
                     CommitOutcome::Existing(_) => None,
@@ -308,16 +305,16 @@ impl Scope {
             .call(move |s| {
                 let artifact = s.seal(raw, capture, complete)?;
                 let head = s.journal().head()?;
-                s.commit(CommitPlan {
-                    expected_rev: head.rev,
-                    entries: vec![Entry::ChildToolObserved {
+                s.commit(CommitPlan::new(
+                    &head,
+                    vec![Entry::ChildToolObserved {
                         turn,
                         occ,
                         status,
                         model_view,
                         artifact,
                     }],
-                })?;
+                ))?;
                 Ok(())
             })
             .await;

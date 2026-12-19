@@ -167,10 +167,8 @@ async fn apply_steering<H: Host>(host: &mut H, attempt: &Attempt) -> Result<bool
     let (turn, attempt) = (attempt.turn, attempt.id);
     host.commit_if(move |head| {
         let active = head.active.as_ref()?;
-        (active.steer_pending && !active.stopping).then(|| CommitPlan {
-            expected_rev: head.rev,
-            entries: vec![Entry::SteeringApplied { turn, attempt }],
-        })
+        (active.steer_pending && !active.stopping)
+            .then(|| CommitPlan::new(head, vec![Entry::SteeringApplied { turn, attempt }]))
     })
     .await
 }

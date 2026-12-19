@@ -446,6 +446,7 @@ fn key_receipt(mut j: impl Journal) {
     );
     let rev = j.head().unwrap().rev;
     let mut plan = CommitPlan {
+        session: j.head().unwrap().session,
         expected_rev: rev,
         entries: vec![Entry::TurnStarted {
             origin: Default::default(),

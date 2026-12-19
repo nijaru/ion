@@ -106,9 +106,9 @@ fn context(j: &mut impl Journal, span: ArtifactRef) {
     );
     assert_eq!(out.messages.last(), Some(&msg("  active\n")));
 
-    j.commit(CommitPlan {
-        expected_rev: j.head().unwrap().rev,
-        entries: vec![Entry::Compaction {
+    j.commit(CommitPlan::new(
+        &j.head().unwrap(),
+        vec![Entry::Compaction {
             covered_through: cut,
             summary: "prior work".into(),
             pinned: vec!["keep me".into()],
@@ -118,7 +118,7 @@ fn context(j: &mut impl Journal, span: ArtifactRef) {
             proof: None,
             files: Default::default(),
         }],
-    })
+    ))
     .unwrap();
     let records = j.all_records().unwrap();
     assert_size(&records);
@@ -152,15 +152,11 @@ fn context(j: &mut impl Journal, span: ArtifactRef) {
 
 #[test]
 fn memory_context() {
-    context(
-        &mut MemJournal::new(sid()),
-        ArtifactRef {
-            id: ArtifactId("retained".into()),
-            bytes: 10_000,
-            sha256: [0; 32],
-            complete: true,
-        },
-    );
+    let mut j = MemJournal::new(sid());
+    let artifact = j
+        .write_artifact(ArtifactId("retained".into()), vec![b'A'; 10_000], true)
+        .unwrap();
+    context(&mut j, artifact);
 }
 
 #[cfg(feature = "sqlite")]
@@ -361,11 +357,8 @@ fn split_requires_every_sibling_and_replays_the_same_checkpoint_after_recovery()
         }
     }
     assert!(project_pruned(&signed, attempt, &target, &cfg, 0).is_none());
-    j.commit(CommitPlan {
-        expected_rev: j.head().unwrap().rev,
-        entries: vec![entry],
-    })
-    .unwrap();
+    j.commit(CommitPlan::new(&j.head().unwrap(), vec![entry]))
+        .unwrap();
     let mut j = j.reopen();
     let resumed = run(&mut j, resume("model"));
     model(&resumed);
@@ -399,11 +392,8 @@ fn a_settled_checkpoint_revisits_the_evidence_behind_an_active_split() {
         [large]
     );
     let (cut, frozen) = project_pruned(&records, attempt, &target, &cfg, 0).unwrap();
-    j.commit(CommitPlan {
-        expected_rev: j.head().unwrap().rev,
-        entries: vec![cut],
-    })
-    .unwrap();
+    j.commit(CommitPlan::new(&j.head().unwrap(), vec![cut]))
+        .unwrap();
     finish(&mut j, attempt);
     let records = j.reopen().all_records().unwrap();
     let plan = prepare_compaction_prefix(&records, &cfg, None).unwrap();
@@ -458,11 +448,8 @@ fn legacy_prune_preserves_the_excerpt_prefix_of_a_signed_reply() {
         panic!()
     };
     *text = format!("[Tool output omitted]\n{}", "x".repeat(160));
-    j.commit(CommitPlan {
-        expected_rev: j.head().unwrap().rev,
-        entries: vec![entry],
-    })
-    .unwrap();
+    j.commit(CommitPlan::new(&j.head().unwrap(), vec![entry]))
+        .unwrap();
     run(
         &mut j,
         done(
@@ -561,15 +548,15 @@ fn successive_splits_replay_and_reject_duplicate_or_regressive_cuts() {
         assert!(keep_from > prev);
         if i == 2 {
             for keep_from in [prev, Seq(prev.0 - 1)] {
-                let plan = CommitPlan {
-                    expected_rev: j.head().unwrap().rev,
-                    entries: vec![Entry::ContextPruned {
+                let plan = CommitPlan::new(
+                    &j.head().unwrap(),
+                    vec![Entry::ContextPruned {
                         turn,
                         attempt,
                         keep_from,
                         summarize: true,
                     }],
-                };
+                );
                 assert!(matches!(
                     j.commit(plan),
                     Err(JournalError::InvalidTransition(_))
@@ -579,11 +566,8 @@ fn successive_splits_replay_and_reject_duplicate_or_regressive_cuts() {
         prev = keep_from;
         assert_eq!(view.messages[0], msg("never deploy"));
         assert_eq!(view.messages.len(), 4);
-        j.commit(CommitPlan {
-            expected_rev: j.head().unwrap().rev,
-            entries: vec![entry],
-        })
-        .unwrap();
+        j.commit(CommitPlan::new(&j.head().unwrap(), vec![entry]))
+            .unwrap();
         j = j.reopen();
         if i == 2 {
             attempt = model(&run(&mut j, resume("model")));
@@ -665,11 +649,8 @@ fn overflow_projection_prunes_only_older_active_results() {
         matches!(&a.parts[..], [ContentPart::ToolResult { text, .. }] if text.starts_with("[Artifact saved"))
     );
     assert_eq!(j.all_records().unwrap(), records);
-    j.commit(CommitPlan {
-        expected_rev: j.head().unwrap().rev,
-        entries: vec![entry],
-    })
-    .unwrap();
+    j.commit(CommitPlan::new(&j.head().unwrap(), vec![entry]))
+        .unwrap();
     let saved = j.all_records().unwrap();
     assert_eq!(project_messages(&saved, &provider, &cfg), out);
     assert!(

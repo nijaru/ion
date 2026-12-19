@@ -180,7 +180,7 @@ impl SessionActor {
         mut rx: mpsc::Receiver<Command>,
         mut urgent: mpsc::Receiver<Control>,
     ) -> Result<CloseReport, RuntimeError> {
-        if let Err(err) = self.drive(&mut rx, &mut urgent).await {
+        let result = if let Err(err) = self.drive(&mut rx, &mut urgent).await {
             let err = self.terminal.borrow().clone().unwrap_or(err);
             self.terminal.send_replace(Some(err.clone()));
             drop(rx);
@@ -202,15 +202,18 @@ impl SessionActor {
             if let Some(tx) = self.interrupt {
                 tx.send_replace(Some(Err(err.clone())));
             }
-            self.commands.close(&mut self.report.cleanup_errors).await;
-            let _ = self.store.close().await;
-            return Err(err);
-        }
+            Err(err)
+        } else {
+            Ok(())
+        };
+        // Join commands before releasing writer custody, even on failure.
+        // A store shutdown error must not replace the original terminal error.
         self.commands.close(&mut self.report.cleanup_errors).await;
-        if let Err(err) = self.store.close().await {
+        let closed = self.store.close().await;
+        result?;
+        closed.inspect_err(|err| {
             self.terminal.send_replace(Some(err.clone()));
-            return Err(err);
-        }
+        })?;
         Ok(self.report)
     }
 
@@ -276,7 +279,7 @@ impl SessionActor {
         if let Some(outcome) = &rec.ended {
             return ReceiptStatus::Settled(outcome.clone());
         }
-        if head.active.as_ref().is_some_and(|a| a.turn == rec.turn) && self.has_active_worker() {
+        if head.active.as_ref().is_some_and(|a| a.turn == rec.turn) && self.owner.running() {
             ReceiptStatus::Active
         } else {
             ReceiptStatus::PassiveNeedsRecovery
@@ -311,12 +314,8 @@ impl SessionActor {
         Ok(true)
     }
 
-    fn has_active_worker(&self) -> bool {
-        self.owner.running()
-    }
-
     fn require_worker(&self, turn: TurnId) -> Result<(), RuntimeError> {
-        if self.has_active_worker() {
+        if self.owner.running() {
             Ok(())
         } else {
             Err(RuntimeError::PassiveTurn(turn))

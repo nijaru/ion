@@ -147,9 +147,9 @@ fn model_cuts_keep_only_recent_original_inputs_after_index_eviction() {
                 ]
             );
         }
-        j.commit(CommitPlan {
-            expected_rev: j.head().unwrap().rev,
-            entries: vec![Entry::Compaction {
+        j.commit(CommitPlan::new(
+            &j.head().unwrap(),
+            vec![Entry::Compaction {
                 covered_through: plan.covered_through,
                 summary: "User: invented".into(),
                 recent_inputs: plan.recent_inputs,
@@ -159,7 +159,7 @@ fn model_cuts_keep_only_recent_original_inputs_after_index_eviction() {
                 proof: None,
                 local_fallback: false,
             }],
-        })
+        ))
         .unwrap();
     }
 }
@@ -172,6 +172,7 @@ fn planner_advances_past_old_summary_and_keeps_pins_recent_turn_and_steering() {
     let prior = j.head().unwrap().rev;
     let pin = "Keep API names exactly as written.\n";
     j.commit(CommitPlan {
+        session: j.head().unwrap().session,
         expected_rev: prior,
         entries: vec![Entry::Compaction {
             covered_through: prior,
@@ -193,12 +194,9 @@ fn planner_advances_past_old_summary_and_keeps_pins_recent_turn_and_steering() {
         &mut j,
         done_for(TurnId(2), a, StopReason::ToolUse, vec![call()]),
     );
-    let span = ArtifactRef {
-        id: ArtifactId("files".into()),
-        bytes: 6,
-        sha256: [0; 32],
-        complete: true,
-    };
+    let span = j
+        .write_artifact(ArtifactId("files".into()), b"files\n".to_vec(), true)
+        .unwrap();
     let next = run(
         &mut j,
         observe(&calls(&step)[0], "Found files.", Some(span)),
@@ -279,11 +277,8 @@ fn planner_advances_past_old_summary_and_keeps_pins_recent_turn_and_steering() {
     }
     // The 6 kB prompt cannot stay whole in this window, so it is named as left out.
     assert!(summary.contains("[instruction omitted"), "{summary}");
-    j.commit(CommitPlan {
-        expected_rev: j.head().unwrap().rev,
-        entries: vec![entry],
-    })
-    .unwrap();
+    j.commit(CommitPlan::new(&j.head().unwrap(), vec![entry]))
+        .unwrap();
     let records = j.all_records().unwrap();
     let after = project_with_envelope(&records, &provider, &cfg, 37);
     assert!(!after.needs_compaction);
@@ -332,11 +327,8 @@ fn settled_signed_turn_can_be_covered_and_active_signed_turn_cannot() {
         ));
     }
     let entry = plan_compaction(&records, &provider, &cfg, 0).unwrap();
-    j.commit(CommitPlan {
-        expected_rev: j.head().unwrap().rev,
-        entries: vec![entry],
-    })
-    .unwrap();
+    j.commit(CommitPlan::new(&j.head().unwrap(), vec![entry]))
+        .unwrap();
     let records = j.all_records().unwrap();
     let own = project_messages(&records, &provider, &cfg);
     assert_eq!(own.messages[1], msg("now"));
@@ -406,9 +398,9 @@ fn compaction_plan_merges_file_lists_and_summarizes_only_the_new_prefix() {
         })
         .collect();
     let step = run(&mut j, done_for(TurnId(2), a, StopReason::ToolUse, tools));
-    j.commit(CommitPlan {
-        expected_rev: j.head().unwrap().rev,
-        entries: vec![Entry::Compaction {
+    j.commit(CommitPlan::new(
+        &j.head().unwrap(),
+        vec![Entry::Compaction {
             covered_through: prior,
             summary: "## Modified Files\n- invented".into(),
             pinned: vec!["Exact pin".into()],
@@ -421,7 +413,7 @@ fn compaction_plan_merges_file_lists_and_summarizes_only_the_new_prefix() {
                 modified: vec!["written".into()],
             },
         }],
-    })
+    ))
     .unwrap();
     let mut next = None;
     for call in calls(&step) {
@@ -575,9 +567,9 @@ fn context_usage_anchors_to_reported_usage_and_reestimates_after_compaction() {
     assert_eq!(out.estimated_bytes, bytes);
     assert_eq!(out.tokens, 120 + (bytes as u64 * 2).div_ceil(7));
     assert!(!estimate_context_tokens(&records, &route("foreign"), &cfg, 500, Seq(0)).from_usage);
-    j.commit(CommitPlan {
-        expected_rev: j.head().unwrap().rev,
-        entries: vec![Entry::Compaction {
+    j.commit(CommitPlan::new(
+        &j.head().unwrap(),
+        vec![Entry::Compaction {
             covered_through: cut,
             summary: "summary".into(),
             pinned: vec![],
@@ -587,7 +579,7 @@ fn context_usage_anchors_to_reported_usage_and_reestimates_after_compaction() {
             proof: None,
             files: Default::default(),
         }],
-    })
+    ))
     .unwrap();
     let records = j.all_records().unwrap();
     let out = estimate_context_tokens(&records, &provider, &cfg, 500, Seq(0));
@@ -622,11 +614,8 @@ pub(super) fn cut(j: &mut MemJournal, cfg: &ContextConfig) -> String {
         panic!("expected a local fallback summary");
     };
     let summary = summary.clone();
-    j.commit(CommitPlan {
-        expected_rev: j.head().unwrap().rev,
-        entries: vec![entry],
-    })
-    .unwrap();
+    j.commit(CommitPlan::new(&j.head().unwrap(), vec![entry]))
+        .unwrap();
     let after = project_with_envelope(&j.all_records().unwrap(), &route("provider"), cfg, 0);
     assert!(!after.needs_compaction, "{}", after.estimated_bytes);
     summary
@@ -756,6 +745,7 @@ fn a_carried_summary_keeps_whole_lines_only() {
     worked(&mut j, TurnId(1), "first", "ok", "done");
     let end = j.head().unwrap().rev;
     j.commit(CommitPlan {
+        session: j.head().unwrap().session,
         expected_rev: end,
         entries: vec![Entry::Compaction {
             covered_through: end,

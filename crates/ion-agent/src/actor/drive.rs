@@ -90,14 +90,14 @@ impl SessionActor {
             self.store
                 .commit(move |s| {
                     let head = s.journal().head()?;
-                    s.commit(CommitPlan {
-                        expected_rev: head.rev,
-                        entries: vec![Entry::AuthorityUpdated {
+                    s.commit(CommitPlan::new(
+                        &head,
+                        vec![Entry::AuthorityUpdated {
                             turn,
                             attempt,
                             authority,
                         }],
-                    })?;
+                    ))?;
                     Ok(())
                 })
                 .await?;

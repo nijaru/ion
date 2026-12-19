@@ -81,7 +81,7 @@ pub(super) fn done(
     } else {
         Vec::new()
     };
-    let mut step = Proposal::new(head.rev, Vec::new());
+    let mut step = Proposal::new(head, Vec::new());
     next(attempt)?;
     if !msg.parts.is_empty() || (!active.stopping && resp.stop != StopReason::MaxTokens) {
         step.push(Entry::AssistantCommitted {

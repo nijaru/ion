@@ -3,7 +3,7 @@ use super::{
 };
 use crate::{
     ActiveTurnSummary, Entry, JournalHead, OccurrenceId, OperatorCall, QueuedCall, ReplayPolicy,
-    Seq, ToolStatus, TurnId, TurnOutcome, WallMs,
+    ToolStatus, TurnId, TurnOutcome, WallMs,
 };
 
 pub(super) fn operator(
@@ -25,7 +25,7 @@ pub(super) fn operator(
     let seq = crate::journal::next_seq(head.rev).map_err(|_| invalid("revision exhausted"))?;
     let queued = call.queued(seq);
     let mut step = Proposal::new(
-        head.rev,
+        head,
         vec![
             Entry::OperatorStarted {
                 turn,
@@ -67,7 +67,7 @@ pub(super) fn resume(
         return Err(MachineError::AuthorityMismatch);
     }
     let mut step = Proposal::new(
-        head.rev,
+        head,
         vec![Entry::TurnResumed {
             turn,
             authority: auth,
@@ -139,12 +139,12 @@ pub(super) fn resume(
     Ok(step.build())
 }
 
-pub(super) fn stop(rev: Seq, active: &ActiveTurnSummary, wall_ms: WallMs) -> Step {
+pub(super) fn stop(head: &JournalHead, active: &ActiveTurnSummary, wall_ms: WallMs) -> Step {
     if active.stopping {
         return Step::Noop;
     }
     let turn = active.turn;
-    let mut step = Proposal::new(rev, vec![Entry::TurnStopRequested { turn, wall_ms }]);
+    let mut step = Proposal::new(head, vec![Entry::TurnStopRequested { turn, wall_ms }]);
     step.effect = Some(Effect::CancelActive { turn });
     skip(&mut step, active);
     if active.pending_intents.is_empty() && active.in_flight_attempt.is_none() {
