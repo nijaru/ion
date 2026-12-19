@@ -155,11 +155,6 @@ pub(super) fn completed(
         (Action::Resume, Ok(None)) => {
             app.status = Some("No paused turn to recover".into());
         }
-        (Action::Resume, Err(RuntimeError::Machine(MachineError::AuthorityMismatch))) => {
-            app.status = Some(
-                "Resume refused: authority mismatch. Reopen with the original profile.".into(),
-            );
-        }
         (
             Action::Resume,
             Err(

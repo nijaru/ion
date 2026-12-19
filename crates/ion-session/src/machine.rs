@@ -256,7 +256,7 @@ pub enum MachineError {
     StaleAttempt,
     #[error("stale execution generation")]
     StaleGeneration,
-    #[error("authority does not match the active turn")]
+    #[error("authority mismatch: restore the original model, endpoint, tools and permissions")]
     AuthorityMismatch,
     #[error("request key already used for different input: {0:?}")]
     KeyConflict(RequestKey),

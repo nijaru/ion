@@ -233,8 +233,16 @@ async fn paused_mcp_catalog_is_restored_only_on_explicit_recovery() {
     assert_eq!(h.rev().unwrap(), rev);
     tty.send("/quit\r").await;
     tty.done().await;
-    fs::write(&schema, mcp::SCHEMA).unwrap();
     let args = ["--session", file, "--recover-turn", "-p"];
+    let refused = cli.run(&args).await;
+    assert!(!refused.status.success());
+    let error = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        error.contains("original model, endpoint, tools and permissions"),
+        "{error}"
+    );
+    assert_eq!(h.rev().unwrap(), rev);
+    fs::write(&schema, mcp::SCHEMA).unwrap();
     let (out, ()) = tokio::join!(cli.run(&args), async {
         let req = extensions::call(&sock, mcp::ECHO, json!({})).await;
         assert!(req["tools"].to_string().contains(mcp::ECHO));
@@ -244,7 +252,7 @@ async fn paused_mcp_catalog_is_restored_only_on_explicit_recovery() {
         say(&mut conn, "recovered").await;
     });
     assert_eq!(success(out), "recovered\n");
-    assert_eq!(starts(), "xxxx");
+    assert_eq!(starts(), "xxxxx");
     assert!(h.unfinished_turn().unwrap().is_none());
 }
 
