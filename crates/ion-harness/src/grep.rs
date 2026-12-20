@@ -205,7 +205,11 @@ impl Hits {
                 self.left -= 1;
                 let row = self.row(path, n, ':', line, m.range());
                 // Keep the match ahead of optional context when space is tight.
-                let mut room = self.out.grep_room().saturating_sub(row.len());
+                let mut room = self
+                    .out
+                    .remaining()
+                    .min(self.out.grep_room())
+                    .saturating_sub(row.len());
                 let mut rows = Vec::new();
                 for (n, line) in before.drain(..).rev() {
                     let prev = self.row(path, n, '-', line, 0..0);

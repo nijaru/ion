@@ -308,6 +308,33 @@ async fn search_pages_count_results_not_context_and_resume_after_byte_clipping()
 }
 
 #[tokio::test]
+async fn grep_does_not_hide_matches_that_fit_on_the_page() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("log"), "needle\n".repeat(9)).unwrap();
+    let out = GrepTool::default()
+        .execute(json!({"pattern":"needle"}), ctx(dir.path(), 120))
+        .await
+        .unwrap();
+    assert_eq!(
+        out.model_view.matches("needle").count(),
+        9,
+        "{}",
+        out.model_view
+    );
+    assert!(!out.truncated);
+
+    // With only room for the line number and an ellipsis, defer the hit.
+    let out = GrepTool::default()
+        .execute(json!({"pattern":"needle"}), ctx(dir.path(), 113))
+        .await
+        .unwrap();
+    let (rows, note) = out.model_view.split_once("\n[Results truncated: ").unwrap();
+    let count = rows.lines().count();
+    assert_eq!(rows.matches("needle").count(), count);
+    assert!(note.ends_with(&format!("next_offset={count}]")));
+}
+
+#[tokio::test]
 async fn grep_keeps_the_hit_and_its_trailing_context_at_the_limit() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path();

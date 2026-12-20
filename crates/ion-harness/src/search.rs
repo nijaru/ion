@@ -426,16 +426,21 @@ impl Output {
         })
     }
 
-    // A later match can still require a footer. Don't let it displace
-    // the only result in a small grep response.
     pub(crate) fn grep_room(&self) -> usize {
-        let room = self.remaining();
+        // Reserve space for a continuation after the first result. Never
+        // shrink later matches to fit a page tail: push will defer them and
+        // finish_page can roll back whole results to make room for the footer.
         const DIGITS: usize = usize::MAX.ilog10() as usize + 1;
         let footer = "\n[Results truncated: match limit; next_offset=]".len() + DIGITS;
-        room.saturating_sub(footer.min(room / 2))
+        let first = self.cap - footer.min(self.cap / 2);
+        if self.ends.is_empty() {
+            first
+        } else {
+            first.max(self.remaining())
+        }
     }
 
-    fn remaining(&self) -> usize {
+    pub(crate) fn remaining(&self) -> usize {
         self.cap
             .saturating_sub(self.text.len() + usize::from(self.count != 0))
     }
