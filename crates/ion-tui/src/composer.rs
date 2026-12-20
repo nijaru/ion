@@ -116,8 +116,16 @@ impl Composer {
     }
 
     pub fn literal(&self) -> bool {
-        !matches!(self.literal, Literal::No)
-            || (!self.folds.is_empty() && command_prefix(&self.text).is_some())
+        !matches!(self.effective_literal(), Literal::No)
+    }
+
+    fn effective_literal(&self) -> Literal {
+        if !self.folds.is_empty()
+            && let Some(prefix) = command_prefix(&self.text)
+        {
+            return Literal::Prefix(prefix);
+        }
+        self.literal
     }
 
     pub fn hold_prompt(&mut self, text: &str) {
@@ -257,6 +265,9 @@ impl Composer {
         if typing {
             self.last = Edit::Typing;
         }
+        // A full-buffer edit (Ctrl+G) unfolds pasted text. Preserve its
+        // literal prefix just as we would for an edited history entry.
+        self.literal = self.effective_literal();
         self.shift_folds(range.clone(), text.len());
         self.text.replace_range(range, text);
         self.projection.rebuild(&self.text, &self.folds);

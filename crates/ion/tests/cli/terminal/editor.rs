@@ -1,3 +1,4 @@
+use super::sessions::{request, say};
 use super::*;
 use nix::{
     sys::signal::{Signal, kill},
@@ -34,6 +35,32 @@ async fn gone(pid: Pid) {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn external_edit_keeps_a_folded_shell_example_literal() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    save(&cli, vec![route("first", sock.local_addr().unwrap())]);
+    let editor = cli.path().join("append.sh");
+    fs::write(&editor, "#!/bin/sh\nprintf ' edited' >> \"$1\"\n").unwrap();
+    fs::set_permissions(&editor, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut tty = Pty::open(cli.cmd(["--no-session"]).env("VISUAL", editor));
+    tty.ready().await;
+    let text = format!("!echo {}", "x".repeat(1001));
+    tty.send(&format!("\x1b[200~{text}\x1b[201~")).await;
+    tty.until_visible("[Paste").await;
+    tty.send("\x07").await;
+    tty.until_visible(" edited").await;
+    assert!(tty.parser.screen().contents().contains("Literal text"));
+    tty.send("\r").await;
+    let (mut conn, req) = request(&sock).await;
+    let msg = req["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!(msg["content"], format!("{text} edited"));
+    say(&mut conn, "received").await;
+    tty.until_idle("received").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
 }
 
 #[tokio::test]

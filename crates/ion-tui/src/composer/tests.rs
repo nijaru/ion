@@ -87,6 +87,25 @@ fn folded_paste_cannot_merge_with_a_neighboring_grapheme() {
 }
 
 #[test]
+fn replacing_a_folded_prompt_keeps_the_same_prefix_literal_through_undo() {
+    for prefix in ["!echo", "/skill:report", "  /new"] {
+        let mut c = Composer::default();
+        let prompt = format!("{prefix} {}", "x".repeat(1001));
+        c.paste(&prompt);
+        assert!(c.literal());
+        c.replace(0..prompt.len(), &format!("{prefix} edited"));
+        assert!(c.literal(), "{prefix}");
+        c.key(Key::Ctrl('-'));
+        assert_eq!(c.text(), prompt);
+        assert!(c.literal());
+        assert!(c.layout().text.starts_with("[Paste"));
+        c.clear();
+        c.insert("!echo explicit");
+        assert!(!c.literal());
+    }
+}
+
+#[test]
 fn folded_text_cannot_turn_into_commands_or_forge_another_paste() {
     let mut c = Composer::default();
     let paste = format!("!echo {}", "x".repeat(1001));
