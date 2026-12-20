@@ -52,7 +52,9 @@ pub(super) fn filter(rows: &[PickerRow<Choice>], query: &str) -> Vec<PickerRow<C
 fn row(entry: &HistoryEntry, start: usize) -> PickerRow<Choice> {
     let text = entry.text().trim();
     let mut label = String::new();
-    if !entry.literal() && text.starts_with('!') {
+    if entry.literal() {
+        label.push_str("Literal · ");
+    } else if text.starts_with('!') {
         label.push_str("Shell · ");
     }
     let offset = text.floor_char_boundary(start.saturating_sub(18));

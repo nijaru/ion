@@ -234,7 +234,11 @@ impl TuiApp {
                     paint_rule(frame, y, self.activity_row(w));
                 }
                 if let Some(y) = dock.bottom {
-                    paint_rule(frame, y, None);
+                    let literal = self
+                        .composer
+                        .literal()
+                        .then(|| Row::plain("Literal text", DIM));
+                    paint_rule(frame, y, literal);
                 }
                 self.complete.paint(frame, popup.clone());
                 match &mut self.attachment {

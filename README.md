@@ -167,6 +167,10 @@ per directory in `$ION_HOME/input-history/history.db`. This includes submitted
 prompts, skill invocations, shell commands (including `!!`) and ordinary slash
 commands. New conversations don't send this history to the model.
 
+History marks command-like prompts with `Literal` when Enter sends the text
+instead of running the command. The editor shows `Literal text` below the draft
+while that protection is active.
+
 Use `/clear-history` to clear recall for this directory without deleting
 conversations. Other open terminals keep their in-memory copies. To skip reading
 and writing the recall database, use `--no-session` or set `ui.input_history`

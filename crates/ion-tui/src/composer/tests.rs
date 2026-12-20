@@ -402,6 +402,20 @@ fn yanks_keep_literal_commands_safe_and_explicit_arguments_visible() {
 }
 
 #[test]
+fn yanking_a_word_from_literal_text_does_not_change_an_explicit_command() {
+    for command in ["!echo ", "/skill:report "] {
+        let mut c = Composer::default();
+        c.hold_prompt("!literal argument");
+        c.key(Key::Ctrl('w'));
+        assert_eq!(c.take(), "!literal ");
+        c.insert(command);
+        c.key(Key::Ctrl('y'));
+        assert_eq!(c.text(), format!("{command}argument"));
+        assert!(!c.literal(), "{command}");
+    }
+}
+
+#[test]
 fn oversized_kill_sequences_never_yank_a_partial_or_stale_entry() {
     let mut c = Composer::default();
     c.insert("older");

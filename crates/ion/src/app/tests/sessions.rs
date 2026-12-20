@@ -12,6 +12,21 @@ fn cycling_cut_prompts_preserves_literal_submission() {
 }
 
 #[test]
+fn a_recalled_literal_argument_does_not_redirect_a_shell_command_to_the_model() {
+    let mut app = TuiApp::new(80, 24);
+    app.composer
+        .remember_prompt("/skill:report weekly".into())
+        .unwrap();
+    burst(&mut app, b"\x1b[A\x05\x17\x03");
+    assert!(app.composer.text().is_empty());
+    burst(&mut app, b"!echo \x19\r");
+    assert_eq!(
+        app.next_action(),
+        Some(Action::Shell("!echo weekly".into()))
+    );
+}
+
+#[test]
 fn copy_uses_committed_reply_boundaries_not_live_or_tool_only_output() {
     use ion_ai::{ContentPart, Message, Role, StopReason};
     use ion_session::{AttemptId, Entry, Record};

@@ -295,6 +295,56 @@ async fn fresh_recall_keeps_the_invocation_not_the_expansion_or_conversation() {
 }
 
 #[tokio::test]
+async fn history_distinguishes_a_skill_from_the_same_text_sent_literally() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    save(&cli, vec![route("first", sock.local_addr().unwrap())]);
+    skill(&cli, "private-report", true, BODY);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    tty.send(&format!("{SKILL}\r")).await;
+    let (mut conn, req) = request(&sock).await;
+    assert!(req.to_string().contains(BODY));
+    say(&mut conn, "expanded").await;
+    tty.until_idle("expanded").await;
+    tty.send(&format!("/{SKILL}\r")).await;
+    let (mut conn, req) = request(&sock).await;
+    assert_eq!(
+        req["messages"].as_array().unwrap().last().unwrap()["content"],
+        SKILL
+    );
+    say(&mut conn, "literal").await;
+    tty.until_idle("literal").await;
+    tty.send("\x12private-report").await;
+    tty.until_frame("literal and command", |frame| {
+        frame.contains(&format!("› Literal · {SKILL}"))
+            && frame.lines().any(|line| line.trim() == SKILL)
+    })
+    .await;
+    tty.send("\r").await;
+    tty.until_visible("Literal text").await;
+    tty.send("\r").await;
+    let (mut conn, req) = request(&sock).await;
+    assert_eq!(
+        req["messages"].as_array().unwrap().last().unwrap()["content"],
+        SKILL
+    );
+    say(&mut conn, "recalled").await;
+    tty.until_idle("recalled").await;
+
+    // Cut a word from the literal recall and yank it into a local command.
+    tty.send("\x1b[A\x05 weekly\x17\x03!!echo \x19 > result; echo FIN'ISHED'\r")
+        .await;
+    tty.until_visible("FINISHED").await;
+    assert_eq!(
+        fs::read_to_string(cli.path().join("result")).unwrap(),
+        "weekly\n"
+    );
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn escaped_skills_stay_literal_in_history_and_after_reopen() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();

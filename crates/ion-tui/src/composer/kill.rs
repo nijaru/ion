@@ -103,7 +103,9 @@ impl Composer {
             );
             self.caret = self.boundary(inserted.end);
         }
-        if entry.literal {
+        // Literal protection belongs to the restored prefix, not to an
+        // argument yanked into a command the user already typed.
+        if entry.literal && inserted.contains(&(self.text.len() - self.text.trim_start().len())) {
             self.protect_prompt();
         }
         self.kills.entries.push_back(entry);

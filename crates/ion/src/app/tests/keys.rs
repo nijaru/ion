@@ -49,6 +49,21 @@ fn reordering_recall_keeps_the_preview_and_literal_intent() {
 }
 
 #[test]
+fn history_search_distinguishes_commands_from_identical_literal_prompts() {
+    for command in ["/skill:report now", "/new", "!echo hello"] {
+        let mut app = TuiApp::new(80, 24);
+        app.composer.remember(command.into()).unwrap();
+        app.composer.remember_prompt(command.into()).unwrap();
+        feed(&mut app, b"\x12");
+        feed(&mut app, command.as_bytes());
+        let rows = app.menu.as_ref().unwrap().picker.rows();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].label, format!("Literal · {command}"));
+        assert_ne!(rows[0].label, rows[1].label);
+    }
+}
+
+#[test]
 fn history_search_previews_without_dispatch_and_restores_the_parked_draft() {
     let mut app = TuiApp::new(80, 24);
     let mut out = crate::ShadowDiff::new(Vec::new());
