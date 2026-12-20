@@ -310,12 +310,12 @@ fn mandatory_thinking_never_offers_or_cycles_to_off() {
         app.status
             .as_deref()
             .unwrap()
-            .ends_with("Available: low, high")
+            .ends_with("Available: default, low, high")
     );
     app.key(Key::ShiftTab);
     assert_eq!(app.next_action(), Some(Action::Think(Some(Effort::Low))));
     feed(&mut app, b"/thinking\r");
-    assert_eq!(app.menu.as_ref().unwrap().picker.len(), 2);
+    assert_eq!(app.menu.as_ref().unwrap().picker.len(), 3);
 }
 
 #[test]
@@ -334,7 +334,7 @@ fn reasoning_picker_cycle_and_direct_input_share_route_efforts() {
         let status = app.status.as_deref().unwrap();
         assert!(status.contains("unsupported"), "{status}");
         assert!(
-            status.ends_with("off, low, medium, high, xhigh"),
+            status.ends_with("default, off, low, medium, high, xhigh"),
             "{status}"
         );
     }
@@ -342,13 +342,13 @@ fn reasoning_picker_cycle_and_direct_input_share_route_efforts() {
     assert_eq!(app.next_action(), Some(Action::Think(Some(Effort::Low))));
     app.composer.insert("keep draft");
     app.key(Key::AltChar('t'));
-    assert_eq!(app.menu.as_ref().unwrap().picker.len(), 5);
+    assert_eq!(app.menu.as_ref().unwrap().picker.len(), 6);
     app.key(Key::Escape);
     assert_eq!(app.composer.text(), "keep draft");
     app.key(Key::Ctrl('u'));
     feed(&mut app, b"/thinking\r");
-    assert_eq!(app.menu.as_ref().unwrap().picker.len(), 5);
-    for label in ["off", "low", "medium", "high", "xhigh"] {
+    assert_eq!(app.menu.as_ref().unwrap().picker.len(), 6);
+    for label in ["default", "off", "low", "medium", "high", "xhigh"] {
         let row = app.menu.as_ref().unwrap().picker.selected().unwrap();
         assert_eq!(row.label, label);
         app.key(Key::Down);

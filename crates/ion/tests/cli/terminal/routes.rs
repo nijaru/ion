@@ -383,6 +383,39 @@ async fn discovered_literal_effort_suffix_is_the_same_request_on_cli_and_termina
 }
 
 #[tokio::test]
+async fn thinking_default_clears_the_session_then_the_saved_override() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let mut base = route("base", sock.local_addr().unwrap());
+    base.default_effort = Some(Effort::High);
+    let home = save(&cli, vec![base.clone()]);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    tty.send("/thinking default\rcheck\r").await;
+    let (mut conn, req) = request(&sock).await;
+    assert!(req.get("reasoning_effort").is_none());
+    say(&mut conn, "checked").await;
+    tty.until("checked").await;
+    assert_eq!(active(&home), base);
+    tty.send("/thinking\r").await;
+    tty.until_visible("Ctrl+S save as default").await;
+    tty.send("\x13").await;
+    tty.until("Cleared default thinking level").await;
+    assert_eq!(active(&home).default_effort, None);
+    tty.send("/quit\r").await;
+    tty.done().await;
+
+    let serve = async {
+        let (mut conn, req) = request(&sock).await;
+        say(&mut conn, "checked").await;
+        req
+    };
+    let (out, req) = tokio::join!(cli.run(&["--no-session", "-p", "fresh"]), serve);
+    success(out);
+    assert!(req.get("reasoning_effort").is_none());
+}
+
+#[tokio::test]
 async fn model_suffix_switches_effort_without_overriding_literal_ids_or_defaults() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();

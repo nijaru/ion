@@ -74,7 +74,7 @@ impl TuiApp {
             "/thinking" => self
                 .session
                 .meta
-                .levels()
+                .thinking_choices()
                 .map(|level| PickerRow {
                     label: commands::effort(level).into(),
                     id: Item::Thinking(level),

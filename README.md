@@ -281,7 +281,7 @@ in the editor. Sign in or switch models, then press `Enter` to send it.
 - **Speed:** On supported Codex models, Fast requests priority service and may increase usage. It lasts until a model switch, reload or session restart. Saving a default never opts future sessions into Fast.
 - **CLI:** `--model PROVIDER/MODEL` overrides one launch. Unique substrings and unqualified IDs (even `vendor/model`) work. Known provider prefixes take precedence. Qualify ambiguous names.
 - **Effort:** Both forms accept `model:effort` (for example, `provider/model:high`). Literal IDs containing colons win first. Qualify discovered IDs such as `local/next:high` with the provider. To request high effort on `local/next` instead, use `--model local/next --thinking high`. An explicit `--thinking` overrides the suffix.
-- **Thinking level:** `Shift+Tab` cycles levels without changing the default. In `/thinking`, `Enter` applies a level and `Ctrl+S` also saves it as that model's default.
+- **Thinking level:** `Shift+Tab` cycles levels without changing the default. In `/thinking`, `Enter` applies a level and `Ctrl+S` also saves it as that model's default. `/thinking default` removes the session override. To clear the saved level too, select `default` in `/thinking` and press `Ctrl+S`.
 
 `--thinking` (`--effort`) accepts `off`, `minimal`, `low`, `medium`, `high`, or
 `xhigh`, subject to model support. `off` requests no reasoning where supported. On Gemini

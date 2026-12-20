@@ -186,6 +186,10 @@ pub struct ModelMeta {
 }
 
 impl ModelMeta {
+    pub(super) fn thinking_choices(self) -> impl Iterator<Item = Option<Effort>> + Clone {
+        std::iter::once(None).chain(self.levels())
+    }
+
     pub(super) fn levels(self) -> impl Iterator<Item = Option<Effort>> + Clone {
         let enabled = Effort::ALL
             .iter()

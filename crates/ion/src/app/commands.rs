@@ -22,7 +22,7 @@ pub(super) use settings::Setting;
 pub(super) const SKILL: &str = "/skill:";
 
 pub(super) fn effort(level: Option<Effort>) -> &'static str {
-    level.map_or("off", Effort::label)
+    level.map_or("default", Effort::label)
 }
 
 #[derive(Clone, Copy)]
@@ -345,7 +345,7 @@ impl TuiApp {
             Kind::Thinking if args.is_empty() => return self.thinking_menu(),
             Kind::Thinking if !self.can_think() => return,
             Kind::Thinking => {
-                let levels = self.session.meta.levels();
+                let levels = self.session.meta.thinking_choices();
                 let Some(level) = levels
                     .clone()
                     .find(|&l| effort(l).eq_ignore_ascii_case(&args))
@@ -464,7 +464,7 @@ impl TuiApp {
         let rows = self
             .session
             .meta
-            .levels()
+            .thinking_choices()
             .map(|level| PickerRow {
                 id: Choice::Thinking(level),
                 label: effort(level).into(),

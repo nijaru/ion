@@ -221,7 +221,11 @@ async fn change(
                         format!("Thinking set to {label}, but could not save the default: {err}")
                     })?;
                 app.session.meta.default_effort = effort;
-                app.status = Some(format!("Default thinking level: {label}"));
+                app.status = Some(if effort.is_none() {
+                    "Cleared default thinking level".into()
+                } else {
+                    format!("Default thinking level: {label}")
+                });
             } else {
                 app.status = Some(format!("Thinking level: {label}"));
             }
