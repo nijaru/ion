@@ -1,71 +1,53 @@
 # Ion architecture
 
-Ion should let a developer start a task, redirect it, inspect what happened and resume later without guessing which changes took effect. The terminal, headless CLI and Rust library should give the model the same instructions, tools and feedback when configured alike.
-
-**Design proposal.** The [workspace map](../README.md#workspace) describes what ships. The shared execution loop already runs on native and scripted WASI hosts. That does not supply a portable filesystem sandbox, shared terminal attachment or unattended recovery.
+Ion runs a coding conversation through the same execution core whether the caller is the terminal, headless CLI or Rust SDK. The central constraint is that a model response, a request to run a tool and evidence that the tool ran are three different facts.
 
 ## Where execution lives
 
-The agent drives requests and tool calls. The session decides which transitions are legal. The workspace harness supplies instructions, tools and policy. A host supplies storage, clocks, transport and an execution environment. A client supplies input and presents a view. These roles can share a process.
+The [workspace map](../README.md#workspace) lists the crates. These boundaries explain why they are separate:
 
-Portability means Ion itself makes those decisions inside the host. A sandbox might run the native binary. A constrained host might run the same orchestration with a local, single-threaded executor and dispatch commands to a separate workspace. Connecting a terminal to a remote Ion process is a different capability.
+- The [turn machine](../crates/ion-session/src/machine.rs) decides which transitions are legal without doing I/O. The journal records those transitions in memory or in SQLite.
+- The [portable driver](../crates/ion-agent/src/turn/driver.rs) coordinates model attempts and tool calls. The [owner](../crates/ion-agent/src/turn/owner.rs) carries prepared work across a commit acknowledgement. The [native actor](../crates/ion-agent/src/actor.rs) holds the writer lease and supervises work independently of a caller waiting for a reply.
+- The [coding harness](../crates/ion-harness/src/harness.rs) binds workspace instructions, permissions, tools and their recovery source. Provider codecs translate requests and streaming responses; they do not decide whether to run tools.
+- The application selects a workspace, model and session. The terminal renders a view and owns local editing state. An embedded caller needs neither a terminal nor a database to run an in-memory session.
 
-| Mode | What the caller can rely on |
-|---|---|
-| Ephemeral | Ordered execution while the owner lives. No restart guarantee. |
-| Saved | Accepted work and evidence survive shutdown. A new owner can reconcile the session on explicit resume. |
-| Unattended (proposed) | The host additionally guarantees a future activation for unfinished work and registered waits. |
-
-Sharing a live session is independent of these modes. An embedded caller should not have to start a service, open a database or create a terminal to run a prompt.
+The shared driver runs in native and scripted WASI tests. A constrained host supplies its own execution environment. This does not make the native filesystem tools, process supervision or SQLite portable to Wasm.
 
 ## One place decides what happens next
 
-Use one logical decision owner per active conversation. Keep the rules for what may happen next independent of I/O. Use ordinary asynchronous Rust for model streams, tool calls and storage. The same rules apply immediately after a successful write and after reopening at that revision. Do not serialize Rust futures or build a second agent loop for recovery.
+A request to fix a failing test follows the same decision path during normal execution and after reopening at a committed revision:
 
-For a request to fix a failing test:
+1. **Accept the input.** Commit it before acknowledging acceptance. For keyed submissions, the same key and content return the original receipt; conflicting reuse fails.
+2. **Request a response.** Assemble instructions, available tools and relevant history. Streaming progress is provisional until the response commits.
+3. **Authorize each call.** Validate the proposed call against current authority and record the authorized attempt before dispatch. Only a newly applied commit releases work. An existing receipt or a no-op cannot do so.
+4. **Record the outcome.** Publish observed results after commit. Independent operations can finish out of order; the model receives results in call order. A passing check before an edit says nothing about the edited file.
+5. **Continue or settle.** Steering addresses a particular turn. A follow-up starts separately after success. A stale stop cannot target a later execution. A stop request is not proof that a process exited or cleanup finished.
 
-1. Admit the input once. In saved mode, commit its identity and content before acknowledging acceptance. A retry with the same key and content returns the original receipt. Reusing a key for different content is an error.
-2. Assemble a request from applicable instructions, available capabilities and relevant history. Stream provisional progress separately from the committed answer. Preserve outstanding constraints when the model context is shortened.
-3. Commit the response. Validate proposed calls against current authority. Before a side effect, record the specific authorized attempt. Only a confirmed new authorization permits first dispatch. Finding an old authorization on reopen is not permission to run it again.
-4. Record observed outcomes. Show completed operations promptly to people; preserve call order in the model conversation. If an edit failed, a green test of the unchanged file does not verify the proposed fix. Report skipped work separately from failure.
-5. Continue from the new facts or settle the turn. A later correction targets the intended turn; a follow-up waits for a new one. Never redirect a stale stop to a different turn.
-
-A commit can group related facts. No database transaction should span a model request or tool execution. Canceling a caller's wait must not allow a stale owner to continue after an uncertain commit. Either the owner keeps supervising that operation or the next activation reconciles storage first.
+No database transaction spans inference or tool execution. If a commit acknowledgement is lost, the writer cannot assume the commit failed. The next owner must reconcile storage before proceeding.
 
 ### A crash during an edit
 
-Suppose the host dies after modifying a file and before saving the result. The next owner knows the edit **may have run**. It can inspect the file and report whether the expected text is present. That alone cannot prove authorship. Preserve intervening changes. For an arbitrary shell command, there may be no reliable check; report uncertainty and block conflicting automatic retries.
+Suppose Ion records an edit attempt, modifies a file and dies before recording the result. On recovery the outcome is **unknown**. Ion does not repeat the unsafe edit. Inspecting the file can show whether the expected text is present, but cannot establish who wrote it. A command that was already launched can also outlive its owner; preventing another journal write cannot recall that command.
 
-Preventing a replaced owner from committing history cannot recall a command it was already authorized to launch. Stronger revocation needs enforcement at the executor. A stop request and an observed termination are distinct facts.
+## Reopen, reload and recovery
 
-An unattended host must also cover a crash between saving work and scheduling a wake. Use an atomic scheduling guarantee or a durable way to rediscover unfinished work, including expired claims. Handle duplicate wakes and signals arriving before a wait is registered. A journal alone cannot promise progress.
+| Operation | What changes | What stays fixed |
+|---|---|---|
+| Reopen a settled session | Current launch settings, credentials and tool implementations apply to new work. | Committed history remains intact. The previous model is preferred unless explicitly overridden. |
+| `/reload` while idle | Reread configuration, instructions, skills and MCP definitions. | The active model, working directory and launch access boundary stay in place. |
+| Resume a settled child | Resolve its previous tool names against the parent's current tools. An explicit selection can change that subset. | The parent remains the permission ceiling. A different inherited model or workspace requires an explicit choice. |
+| Recover an interrupted model turn | Reconstruct the execution environment and compare it with the journal before continuing. | The recorded execution authority must match, including declared tool identities, schemas and replay policies. Old intent never grants a second dispatch. |
 
-## What owns a decision today
-
-The [turn machine](../crates/ion-session/src/machine.rs) decides whether a journal transition is legal. Only a new applied commit carries the effect forward; an existing receipt or a no-op does not. The [portable owner](../crates/ion-agent/src/turn/owner.rs) carries request and tool state across that acknowledgement. The [native actor](../crates/ion-agent/src/actor.rs) holds the writer lease, installs the result and supervises running work. Combining those roles in a caller-owned future would let a disconnect destroy the owner while a write or command was still running.
-
-The [coding harness](../crates/ion-harness/src/harness.rs) binds workspace permissions, the tool catalog and its recovery source. A client can request a change, but a picker row or a stored tool name does not grant permission to run it.
-
-Model discovery is advisory. A provider and model name can identify a saved binding, but they cannot choose between two discovered connections. The API format, credential source and Chat token field matter even at the same URL. A reported context limit belongs to that connection; an explicit user override takes precedence. The application resolves credentials again when building a client.
-
-### Reopening a conversation versus recovering a turn
-
-A new turn uses current implementations. An ordinary session reopen applies the launch configuration; a child with no explicit tool selection keeps the names from its last turn that are still available to the parent. This preserves a restricted child without requiring the caller to repeat its tool list. An explicit selection can change that list within the parent's current permissions.
-
-An unfinished model turn is different. Before continuing it, Ion checks the reconstructed execution authority against the journal, including tool implementations, schemas and replay policies. Reopening the conversation does not authorize repeating an effect.
+A saved model binding identifies a connection. Two discoveries with the same provider and model name cannot disambiguate different endpoints, API formats, credential sources or Chat token fields. A reported context limit belongs to the connection; a user override takes precedence. Picker availability is advisory. The application resolves credentials again when building a client.
 
 ## Three views of the same work
 
-- **Model:** Prefer familiar operations with precise inputs and compact results. Return useful diagnostics, changed lines and exit status. Make omitted evidence retrievable within current permissions. State when it expired. Direct tools, code mode and children must obey the same authority and recovery rules.
-- **Developer:** Keep the draft, selection, scrolling and disclosure local to each client. Share accepted messages, tools, pending decisions and answers. On attachment, take a consistent snapshot and continue with later updates. Reconcile optimistic input by identity, not text. A slow viewer can skip transient progress and refresh; it must not lose access to a committed result.
-- **Storage:** Retain history and evidence independently of model context and terminal layout. Page history and keep large output outside per-view queues. A reference to a vanished sandbox path is not a retained artifact. Bound output, queues and concurrency across children as well as individual calls.
+- **Model:** Compaction shortens working context. Tool results can be clipped; retrieving more evidence still requires current permissions.
+- **Developer:** Drafts, selection, scrolling and disclosure belong to the client. A slow observer can miss transient progress and resynchronize from committed history. Dropping the observer does not stop the run.
+- **Storage:** In-memory history lasts only as long as its owner. Saved sessions use SQLite WAL. Detached readers can page a snapshot without taking the writer lease. Compaction does not delete the original conversation.
 
-A fresh terminal should show recent state first, with older evidence available on demand. Recovering the logical conversation cannot repair arbitrary bytes already printed into native scrollback. Rendering and historical catch-up must leave time for keyboard input.
+## Not implemented
 
-## Trade-offs and open decisions
+**Unattended restart.** A saved journal lets a host reopen known work. It does not schedule a wake after a crash. A host promising automatic progress would need to rediscover unfinished work even if it died between admission and scheduling, and handle duplicate wakes safely.
 
-A resident Tokio task can outlive an individual caller, but a host may evict it. A persistent workflow scheduler can support arbitrary nested waits at the cost of task migration, retry and cleanup machinery. Start with explicit boundaries only where losing the current stack changes the next legal action.
-
-The [portable driver](../crates/ion-agent/src/turn/driver.rs) leaves native task supervision and SQLite to the host. Exercise the same scripted operation on native and constrained hosts, including interruption. Compiling the data types for Wasm isn't sufficient.
-
-Local host placement and last-client behavior remain open. Test two terminals joining a noisy build, one falling behind, the initiating terminal closing and a stop racing the next turn. Compare startup, input latency, evidence recovery and orphan cleanup. Neither a fixed wait nor silently forking the conversation implements attachment.
+**Shared live terminal attachment.** An SDK observer and a detached history reader do not let another terminal take control of a running session. Supporting that would require decisions about who owns the live process, who can stop work and what happens when the last client leaves.

@@ -6,7 +6,7 @@ Before changing or reviewing an agent workflow, terminal interaction, provider p
 
 ## Current boundaries
 
-The [architecture proposal](docs/architecture.md) is a target, not shipped behavior. Preserve the guarantees below, not the current crate layout.
+Preserve the [execution guarantees](docs/architecture.md), not the current crate layout.
 
 - Keep application workflows in `ion`, workspace policy in `ion-harness`, and generic execution in `ion-agent`. `ion-tui` is independent of the model and session crates. Keep `TurnMachine` sans-I/O. Isolate native storage behind `ion-session`’s `sqlite` feature. Both `ion-session` and `ion-ai` must build for Wasm without default features.
 - Only `SessionActor` holds the journal writer lease. Saved sessions use SQLite WAL; in-memory sessions use `MemJournal`. Commit accepted input, assistant output, tool intent and observed outcomes before publication. A lost commit acknowledgement is `CommitUncertain`, not permission to repeat an effect.
