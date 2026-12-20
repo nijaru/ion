@@ -28,7 +28,7 @@ impl Report {
         }
         let bytes: Vec<_> = self.stderr.bytes.iter().copied().collect();
         let mut bytes = bytes.as_slice();
-        if self.stderr.truncated {
+        if bytes.len() > STDERR_LIMIT {
             // Drop any partial UTF-8 sequence or line fragment after ring eviction.
             bytes = bytes
                 .iter()
@@ -52,25 +52,34 @@ impl Report {
 #[derive(Default)]
 pub(super) struct Tail {
     bytes: VecDeque<u8>,
-    truncated: bool,
 }
 
 impl Tail {
     fn push(&mut self, data: &[u8]) {
-        if data.is_empty() {
-            return;
-        }
-        let n = data.len();
-        if n >= STDERR_LIMIT {
-            self.truncated = true;
-            self.bytes.clear();
-            self.bytes.extend(&data[n - STDERR_LIMIT..]);
-        } else {
-            let discard = (self.bytes.len() + n).saturating_sub(STDERR_LIMIT);
-            self.truncated |= discard != 0;
-            self.bytes.drain(..discard);
-            self.bytes.extend(data);
-        }
+        // Keep the byte preceding the window. A newline there means the
+        // first retained line is complete and must not be discarded.
+        const WINDOW: usize = STDERR_LIMIT + 1;
+        let data = &data[data.len().saturating_sub(WINDOW)..];
+        let discard = (self.bytes.len() + data.len()).saturating_sub(WINDOW);
+        self.bytes.drain(..discard);
+        self.bytes.extend(data);
+    }
+}
+
+#[test]
+fn stderr_tail_preserves_a_complete_line_exactly_at_the_limit() {
+    for prefix in [b"".as_slice(), b"discarded\n", b"fragment"] {
+        let mut stderr = Tail::default();
+        stderr.push(prefix);
+        stderr.push(b"diagnostic: ");
+        stderr.push(&vec![b'x'; STDERR_LIMIT - b"diagnostic: ".len()]);
+        let report = Report {
+            status: None,
+            err: None,
+            stderr,
+        };
+        let msg = report.describe("failed", &Secrets::default());
+        assert_eq!(msg.contains("diagnostic:"), prefix != b"fragment");
     }
 }
 
