@@ -137,7 +137,7 @@ pub async fn run_terminal_with_host(
     }
     if start.pick_session {
         // Inline rows cannot be retracted. Only the selected session owns a header.
-        app.header_consumed = true;
+        app.inline_start = super::inline::Start::Picker;
         app.start_sessions();
     } else if start.pick_login {
         app.providers(host, None);
@@ -160,7 +160,7 @@ pub async fn run_terminal_with_host(
         switch_session(session, next, &mut app.status).await?;
         let mut next = TuiApp::new(app.terminal_size.0, app.terminal_size.1);
         next.set_mode(app.mode);
-        next.header_lead_blank = app.header_consumed && app.next_item > 0;
+        next.inline_start = app.inline_start.next_session();
         next.apply_ui_prefs(app.ui_prefs());
         // The terminal may have resized while this draft was parked.
         app.composer.set_wrap_width(next.composer.wrap_width());

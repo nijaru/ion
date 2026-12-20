@@ -8,6 +8,27 @@ use crate::view::{Compact, Detail, ItemGroup, Row, item_group, render_group, too
 
 use super::{RowStatus, ShadowDiff, TuiApp, TuiError, WriteStatus, footer};
 
+// Track what actually reached scrollback, not how many journal items
+// were visited: some items are invisible, others span multiple rows.
+#[derive(Clone, Copy)]
+pub(super) enum Start {
+    Picker,
+    LeadBlank,
+    Header,
+    HeaderOnly,
+    Transcript,
+}
+
+impl Start {
+    pub(super) fn next_session(self) -> Self {
+        match self {
+            Self::Picker => Self::Header,
+            Self::Transcript => Self::LeadBlank,
+            other => other,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum PendingRow {
     LeadBlank,
@@ -126,9 +147,10 @@ impl TuiApp {
         {
             // A row may already be in history even if the terminal resized during the write.
             match kind {
-                PendingRow::LeadBlank => self.header_lead_blank = false,
-                PendingRow::Header => self.header_consumed = true,
+                PendingRow::LeadBlank => self.inline_start = Start::Header,
+                PendingRow::Header => self.inline_start = Start::HeaderOnly,
                 PendingRow::Item => {
+                    self.inline_start = Start::Transcript;
                     if let Some(publication) = &mut self.publication {
                         publication.rows.advance();
                     }
@@ -147,12 +169,10 @@ impl TuiApp {
             return Ok(true);
         }
         for _ in 0..out.remaining_rows() {
-            let kind = if self.header_lead_blank {
-                PendingRow::LeadBlank
-            } else if !self.header_consumed {
-                PendingRow::Header
-            } else {
-                PendingRow::Item
+            let kind = match self.inline_start {
+                Start::LeadBlank => PendingRow::LeadBlank,
+                Start::Header => PendingRow::Header,
+                Start::Picker | Start::HeaderOnly | Start::Transcript => PendingRow::Item,
             };
             if matches!(kind, PendingRow::Item) {
                 if self.publication.as_ref().is_some_and(|p| p.rows.done())

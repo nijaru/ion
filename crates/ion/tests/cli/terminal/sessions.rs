@@ -167,6 +167,26 @@ async fn startup_picker_does_not_create_a_journal_or_worktree() {
 }
 
 #[tokio::test]
+async fn inline_session_headers_separate_content_not_empty_sessions() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    save(&cli, vec![route("first", sock.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    let header = concat!("ion v", env!("CARGO_PKG_VERSION"));
+    for (count, answer) in [(1, "first answer"), (2, "second answer")] {
+        tty.send("/new\r/new\rhello\r").await;
+        let (mut conn, _) = request(&sock).await;
+        say(&mut conn, answer).await;
+        tty.until_idle(answer).await;
+        let frame = tty.parser.screen().contents();
+        assert_eq!(frame.matches(header).count(), count, "{frame}");
+    }
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn new_session_keeps_reloaded_prompt_files() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();
