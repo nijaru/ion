@@ -13,7 +13,7 @@ impl TuiApp {
     }
 
     pub(super) fn restore_shell(&mut self, text: String, reason: &str) {
-        let detail = match self.composer.restore_shell(text) {
+        let detail = match self.composer.restore_command(text) {
             Ok(()) => "Shell draft restored",
             Err(text) => match self.composer.remember(text) {
                 Ok(()) => "Shell draft saved in history (↑ to recall)",

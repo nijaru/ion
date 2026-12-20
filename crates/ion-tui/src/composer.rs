@@ -275,7 +275,7 @@ impl Composer {
         self.caret = self.boundary(caret);
     }
 
-    pub fn restore_shell(&mut self, text: String) -> Result<(), String> {
+    pub fn restore_command(&mut self, text: String) -> Result<(), String> {
         // An empty edited history entry can still hide an unrelated draft.
         if !self.text.is_empty() || self.browsing.is_some() {
             return Err(text);

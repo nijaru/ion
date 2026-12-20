@@ -51,6 +51,10 @@ struct Prompt {
 }
 
 impl Prompt {
+    fn preview(&self) -> &str {
+        self.invocation.as_deref().unwrap_or(&self.text)
+    }
+
     fn submit(self, intent: Intent, pending: &mut Pending) -> Action {
         pending.invocation = self.invocation;
         Action::Submit {
@@ -90,12 +94,8 @@ impl Pending {
     pub(super) fn previews(&self) -> impl Iterator<Item = (&'static str, &str)> {
         self.steers
             .iter()
-            .map(|s| ("Steer", s.text.as_str()))
-            .chain(
-                self.follow_ups
-                    .iter()
-                    .map(|s| ("Follow-up", s.text.as_str())),
-            )
+            .map(|s| ("Steer", s.preview()))
+            .chain(self.follow_ups.iter().map(|s| ("Follow-up", s.preview())))
     }
 
     fn defer_steers(&mut self) {
@@ -351,17 +351,29 @@ impl TuiApp {
 
     fn recall_queue(&mut self) -> usize {
         let n = self.pending.len();
-        if n != 0 {
-            let text = self
-                .pending
-                .steers
-                .drain(..)
-                .chain(self.pending.follow_ups.drain(..))
-                .map(|p| p.text)
-                .collect::<Vec<_>>()
-                .join("\n\n");
+        if n == 0 {
+            return 0;
+        }
+        self.dismiss_complete();
+        let mut prompts = self
+            .pending
+            .steers
+            .drain(..)
+            .chain(self.pending.follow_ups.drain(..));
+        if n == 1
+            && let Some(prompt) = prompts.next()
+        {
+            // Only a standalone invocation can be re-edited as a command.
+            // Otherwise unrelated text would become part of the skill's task.
+            if let Some(command) = prompt.invocation
+                && self.composer.restore_command(command).is_ok()
+            {
+                return 1;
+            }
+            self.composer.prepend_prompt(prompt.text);
+        } else {
+            let text = prompts.map(|p| p.text).collect::<Vec<_>>().join("\n\n");
             self.composer.prepend_prompt(text);
-            self.dismiss_complete();
         }
         n
     }

@@ -452,6 +452,23 @@ fn unsent_steers_count_as_queued_until_dispatch_or_recall() {
 }
 
 #[test]
+fn mixed_skill_queue_restores_literal_text_not_a_command_with_extra_arguments() {
+    for queued in [true, false] {
+        let mut app = TuiApp::new(80, 24);
+        app.activate(TurnId(7));
+        app.queue_input("expanded".into(), true, Some("/skill:report task".into()));
+        if queued {
+            app.queue_prompt("other".into(), true);
+        } else {
+            app.composer.insert("other");
+        }
+        key(&mut app, Key::AltUp);
+        assert_eq!(app.composer.text(), "expanded\n\nother");
+        assert_eq!(app.queued(), 0);
+    }
+}
+
+#[test]
 fn queue_recall_does_not_duplicate_a_history_preview_or_lose_the_draft() {
     let mut app = TuiApp::new(80, 24);
     app.activate(TurnId(7));

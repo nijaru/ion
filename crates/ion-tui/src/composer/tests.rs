@@ -179,7 +179,7 @@ fn restoring_over_an_edited_history_entry_keeps_the_underlying_draft() {
     c.key(Key::Up);
     c.key(Key::Up);
     c.clear();
-    assert_eq!(c.restore_shell("!pwd".into()), Err("!pwd".into()));
+    assert_eq!(c.restore_command("!pwd".into()), Err("!pwd".into()));
     c.insert("edited");
     c.prepend_prompt("queued".into());
     assert_eq!(c.text(), "queued\n\nedited");

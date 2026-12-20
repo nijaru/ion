@@ -175,6 +175,39 @@ fn assert_literal(req: &Value) {
 }
 
 #[tokio::test]
+async fn queued_skill_previews_and_restores_the_editable_invocation() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    save(&cli, vec![route("first", sock.local_addr().unwrap())]);
+    skill(&cli, "private-report", true, BODY);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    tty.send("first\r").await;
+    let (mut conn, _) = request(&sock).await;
+    tty.send(&format!("{SKILL} weekly\x1b[13;3u")).await;
+    tty.until_visible(&format!("Follow-up: {SKILL} weekly"))
+        .await;
+    tty.send("\x1b[1;3A").await;
+    tty.until_visible("Queued prompt restored").await;
+    say(&mut conn, "done").await;
+    tty.until_idle("done").await;
+    skill(&cli, "private-report", true, "Updated procedure");
+    tty.send(" edited\r").await;
+    let (mut conn, req) = request(&sock).await;
+    let text = req["messages"].as_array().unwrap().last().unwrap()["content"]
+        .as_str()
+        .unwrap();
+    assert!(
+        text.contains("Updated procedure") && text.ends_with("weekly edited"),
+        "{text}"
+    );
+    say(&mut conn, "finished").await;
+    tty.until_idle("finished").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn memory_recall_rereads_the_skill_instead_of_resending_its_expansion() {
     let Some(sock) = listen().await else { return };
     for flag in ["--no-session", "--inline"] {
