@@ -899,6 +899,63 @@ async fn interrupt_reaches_a_command_before_it_signals_ready_and_joins_it() {
 }
 
 #[tokio::test]
+async fn abandoning_launch_before_receiving_an_id_stops_and_joins_the_worker() {
+    let stopping = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let tool = fn_tool(spec("unit"), {
+        let gates = (stopping.clone(), release.clone());
+        move |_: Value, ctx| {
+            let (stopping, release) = gates.clone();
+            async move {
+                let (tx, rx) = oneshot::channel();
+                let launch = ctx.start_command(Duration::from_secs(60), move |io| async move {
+                    let stop = io.stop.clone();
+                    let _pipes = io.started();
+                    tx.send(()).unwrap();
+                    stop.cancelled().await;
+                    stopping.notify_one();
+                    release.notified().await;
+                    Err(ToolError::Cleanup("worker cleanup failed".into()))
+                });
+                tokio::select! {
+                    ready = rx => ready.unwrap(),
+                    result = launch => panic!("unexpected launch result: {result:?}"),
+                }
+                Ok(ToolOutput::default())
+            }
+        }
+    });
+    let rt = Runtime::builder(
+        ScriptedProvider::new([calls(vec![call("a", "unit", json!({}))]), say("done")]),
+        model(),
+    )
+    .tools(vec![Arc::new(tool)])
+    .build()
+    .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let run = s.submit(input("launch")).await.unwrap();
+        tokio::select! {
+            _ = stopping.notified() => {},
+            result = run.wait() => panic!("settled before stopping the orphan: {result:?}"),
+        }
+        let mut wait = Box::pin(run.wait());
+        assert!(futures_util::poll!(&mut wait).is_pending());
+        release.notify_one();
+        assert!(matches!(
+            wait.await,
+            Err(RuntimeError::Tool(ToolError::Cleanup(_)))
+        ));
+        assert_eq!(
+            s.close().await.unwrap().cleanup_errors,
+            ["worker cleanup failed"]
+        );
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn tool_can_only_cancel_its_own_token() {
     let count = Arc::new(AtomicUsize::new(0));
     let tool = fn_tool(spec("unit"), {

@@ -39,6 +39,46 @@ struct Command {
     task: tokio::sync::Mutex<Option<JoinHandle<Outcome>>>,
 }
 
+impl Command {
+    async fn join(&self) -> Option<String> {
+        let task = self.task.lock().await.take()?;
+        match task.await {
+            Err(e) => Some(e.to_string()),
+            Ok(Err(ToolError::Cleanup(e))) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+// Until the caller receives a command ID there is no later collector.
+// A dropped launch must retain tool custody through process settlement.
+struct Launch<'a> {
+    commands: &'a Commands,
+    id: &'a str,
+    guard: Option<super::EffectGuard>,
+    runtime: tokio::runtime::Handle,
+}
+
+impl Drop for Launch<'_> {
+    fn drop(&mut self) {
+        let Some(guard) = self.guard.take() else {
+            return;
+        };
+        let cmd = self.commands.lock().entries.get(self.id).cloned();
+        if let Some(cmd) = cmd {
+            cmd.stop.cancel();
+            let commands = self.commands.clone();
+            let id = self.id.to_owned();
+            self.runtime.spawn(async move {
+                if let Some(err) = cmd.join().await {
+                    guard.record_cleanup(err);
+                }
+                commands.lock().entries.remove(&id);
+            });
+        }
+    }
+}
+
 impl Drop for Command {
     fn drop(&mut self) {
         self.stop.cancel();
@@ -78,23 +118,17 @@ impl Commands {
             cmd.stop.cancel();
         }
         for cmd in commands.into_values() {
-            let Some(task) = cmd.task.lock().await.take() else {
-                continue;
-            };
-            match task.await {
-                Err(e) => errors.push(e.to_string()),
-                Ok(Err(ToolError::Cleanup(e))) => errors.push(e),
-                _ => {}
+            if let Some(err) = cmd.join().await {
+                errors.push(err);
             }
         }
     }
 }
 
 impl ToolContext {
-    fn commands(&self) -> Result<&Commands, ToolError> {
+    fn command_scope(&self) -> Result<&super::Scope, ToolError> {
         self.scope
             .as_ref()
-            .map(|s| &s.commands)
             .ok_or_else(|| ToolError::Denied("managed commands require an open session".into()))
     }
 
@@ -103,7 +137,9 @@ impl ToolContext {
         F: FnOnce(CommandIo) -> Fut + Send + 'static,
         Fut: Future<Output = Outcome> + Send + 'static,
     {
-        let commands = self.commands()?;
+        let scope = self.command_scope()?;
+        let guard = scope.tracker.register()?;
+        let commands = &scope.commands;
         let id = uuid::Uuid::now_v7().to_string();
         let (ready, started) = oneshot::channel();
         let cmd = {
@@ -139,7 +175,17 @@ impl ToolContext {
             table.entries.insert(id.clone(), cmd.clone());
             cmd
         };
-        self.collect(&id, cmd, wait, Action::Launch(started)).await
+        let mut launch = Launch {
+            commands,
+            id: &id,
+            guard: Some(guard),
+            runtime: tokio::runtime::Handle::current(),
+        };
+        let result = self.collect(&id, cmd, wait, Action::Launch(started)).await;
+        if let Some(guard) = launch.guard.take() {
+            guard.observe(&result);
+        }
+        result
     }
 
     pub async fn interact_command(
@@ -150,7 +196,8 @@ impl ToolContext {
         wait: Duration,
     ) -> Outcome {
         let cmd = self
-            .commands()?
+            .command_scope()?
+            .commands
             .lock()
             .entries
             .get(id)
@@ -237,7 +284,7 @@ impl ToolContext {
             }
         };
         slot.take();
-        self.commands()?.lock().entries.remove(id);
+        self.command_scope()?.commands.lock().entries.remove(id);
         result.map_err(|e| ToolError::Cleanup(e.to_string()))?
     }
 }

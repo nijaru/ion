@@ -102,7 +102,7 @@ impl EffectGuard {
         }
     }
 
-    fn record_cleanup(&self, message: String) {
+    pub(super) fn record_cleanup(&self, message: String) {
         self.tracker.lock().cleanup.push(message);
     }
 }
