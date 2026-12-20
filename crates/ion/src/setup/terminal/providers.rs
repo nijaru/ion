@@ -67,7 +67,7 @@ pub(super) fn list(home: &IonHome) -> Result<Vec<ProviderInfo>, String> {
         .routes()
         .filter(|r| !r.provider.is_empty() && r.provider != CODEX_PROVIDER_ID)
     {
-        add(&r.provider, home.route_credential(r));
+        add(&r.provider, home.route_credential(&r));
     }
     // Keys outlive routes, including routes that can no longer be parsed.
     for id in store.saved_api_keys().map_err(|e| e.to_string())? {

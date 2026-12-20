@@ -230,10 +230,10 @@ async fn settled_reopen_prefers_the_recorded_model_except_for_an_explicit_overri
     success(cli.run(&["use", "local", "test"]).await);
     let cfg_path = cli.home().join("config.json");
     let mut cfg = decode(&fs::read_to_string(&cfg_path).unwrap());
-    cfg["routes"]
+    cfg["providers"]
         .as_array_mut()
         .unwrap()
-        .retain(|r| r["provider"] != "peer");
+        .retain(|p| p["id"] != "peer");
     fs::write(cfg_path, serde_json::to_vec(&cfg).unwrap()).unwrap();
     let out = cli.run(&["-c", "-p", "do not silently reroute"]).await;
     assert!(!out.status.success());
@@ -263,8 +263,10 @@ async fn custom_launch_binds_only_for_saved_sessions_and_never_rebinds_on_resume
         }
     }
     let cfg = decode(&fs::read_to_string(&path).unwrap());
-    assert_eq!(cfg["active"]["model"], "test");
-    assert_eq!(cfg["routes"][0]["model"], "vendor/new:free");
+    assert_eq!(cfg["default_model"], "local/test");
+    let models = &cfg["providers"][0]["models"];
+    assert_eq!(models[0]["id"], "test");
+    assert_eq!(models[1]["id"], "vendor/new:free");
     let resume = ["--session", "custom.db", "-p", "again"];
     let (_, req) = capture(&cli, &sock, &resume, "").await;
     assert_eq!(req["model"], "vendor/new:free");
@@ -361,11 +363,11 @@ async fn model_selection_accepts_literal_slashes_without_rebinding_saved_routes(
     assert_eq!(req["model"], "model");
     let path = cli.home().join("config.json");
     let mut cfg = decode(&fs::read_to_string(&path).unwrap());
-    cfg["active"] = Value::Null;
-    cfg["routes"]
+    cfg["default_model"] = Value::Null;
+    cfg["providers"]
         .as_array_mut()
         .unwrap()
-        .retain(|r| r["provider"] != "vendor");
+        .retain(|p| p["id"] != "vendor");
     fs::write(path, cfg.to_string()).unwrap();
     let out = cli.run(&["-c", "-p", "must not rebind"]).await;
     assert!(!out.status.success());

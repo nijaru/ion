@@ -11,7 +11,7 @@ use super::{BODY_LIMIT, Endpoint, IonHome, MODEL_LIMIT, Route, Snapshot};
 // The cache supplies only IDs and windows. Rebuild routes from current config,
 // never from a stored URL, credential or protocol.
 fn path(home: &IonHome, seed: &Route) -> io::Result<PathBuf> {
-    let identity = serde_json::to_vec(&crate::setup::routes::connection(seed))?;
+    let identity = serde_json::to_vec(&seed.connection())?;
     Ok(home
         .path()
         .join("model-cache")

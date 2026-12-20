@@ -281,7 +281,7 @@ async fn model_picker_returns_from_providers_and_list_edits_with_its_filter_and_
     tty.done().await;
     let cfg = home.load().unwrap();
     assert!(cfg.enabled_models.is_empty());
-    assert_eq!(cfg.active.unwrap().model, "alpha");
+    assert_eq!(cfg.active().unwrap().model, "alpha");
 }
 
 #[tokio::test]
@@ -377,7 +377,7 @@ async fn first_run_opens_providers_and_direct_login_selects_the_default() {
     tty.until("1.0M").await;
     let home = IonHome::new(cli.home());
     let cfg = home.load().unwrap();
-    let active = cfg.active.unwrap();
+    let active = cfg.active().unwrap();
     assert_eq!(active.provider, "anthropic");
     assert_eq!(active.model, "claude-opus-4-8");
     assert_eq!(active.effective_context_window(), Some(1_000_000));
@@ -600,7 +600,7 @@ async fn first_run_holds_the_initial_prompt_until_confirmation() {
     );
     tty.send("/quit\r").await;
     tty.done().await;
-    assert!(home.load().unwrap().active.is_none());
+    assert!(home.load().unwrap().active().is_none());
 }
 
 #[tokio::test]

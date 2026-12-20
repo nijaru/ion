@@ -39,16 +39,16 @@ impl Host<'_> {
         let resolve = s.home.catalog_resolver();
         let mut rows: Vec<_> = cfg
             .routes()
-            .chain(&cached)
+            .chain(cached)
             .filter(|r| !r.provider.is_empty())
-            .map(|route| (route_key(route), route))
+            .map(|route| (route_key(&route), route))
             .filter(|(id, _)| seen.insert(id.clone()))
             .map(|(id, route)| {
                 let info = facts.entry(id.clone()).or_default();
                 if ion_harness::config::Provider::find(&route.provider).is_some()
                     || route.default_effort.is_some()
                 {
-                    info.controls = Some(self.meta(cfg, Some(route)));
+                    info.controls = Some(self.meta(cfg, Some(&route)));
                 }
                 info.priority = route.supports_priority();
                 info.context = route
@@ -59,7 +59,7 @@ impl Host<'_> {
                     label: id.clone(),
                     id,
                     available: (route.provider != CODEX_PROVIDER_ID || codex)
-                        && resolve(route).is_some(),
+                        && resolve(&route).is_some(),
                 }
             })
             .collect();

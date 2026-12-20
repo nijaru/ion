@@ -116,9 +116,10 @@ async fn compaction_does_not_guess_a_route_from_a_partial_or_proxy_id() {
     cli.use_local("http://127.0.0.1:1/v1").await;
     let path = cli.home().join("config.json");
     let mut cfg = decode(&fs::read_to_string(&path).unwrap());
-    let mut proxy = cfg["active"].clone();
-    proxy["model"] = json!("retired/summary");
-    cfg["routes"].as_array_mut().unwrap().push(proxy);
+    cfg["providers"][0]["models"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "retired/summary"}));
     fs::write(&path, cfg.to_string()).unwrap();
 
     for (spec, why) in [
@@ -142,22 +143,25 @@ async fn compaction_does_not_guess_a_route_from_a_partial_or_proxy_id() {
 }
 
 #[tokio::test]
-async fn switching_defaults_moves_the_binding_without_copying_or_losing_edits() {
+async fn switching_defaults_preserves_connection_order_and_edits() {
     let cli = Cli::new();
     cli.use_local("http://127.0.0.1:1/v1").await;
     let path = cli.home().join("config.json");
     let mut cfg = decode(&fs::read_to_string(&path).unwrap());
-    cfg["active"]["endpoint"] = json!("http://127.0.0.1:2/v1");
-    let local = cfg["active"].clone();
+    cfg["providers"][0]["endpoint"] = json!("http://127.0.0.1:2/v1");
+    let local = &cfg["providers"][0];
     fs::write(&path, serde_json::to_vec(&cfg).unwrap()).unwrap();
     for _ in 0..2 {
         success(cli.run(&["use", "openai", "other"]).await);
         let away = decode(&fs::read_to_string(&path).unwrap());
-        assert_eq!(away["routes"], json!([local]));
+        assert_eq!(away["default_model"], "openai/other");
+        assert_eq!(away["providers"].as_array().unwrap().len(), 2);
+        assert_eq!(&away["providers"][0], local);
+        assert_eq!(away["providers"][1]["id"], "openai");
         success(cli.run(&["use", "local", "test"]).await);
         let saved = decode(&fs::read_to_string(&path).unwrap());
-        assert_eq!(saved["active"], local);
-        assert_eq!(saved["routes"], json!([away["active"]]));
+        assert_eq!(saved["default_model"], "local/test");
+        assert_eq!(saved["providers"], away["providers"]);
         let models = decode(&success(cli.run(&["models", "--json"]).await));
         assert_eq!(models["routes"].as_array().unwrap().len(), 2);
     }
@@ -196,8 +200,8 @@ async fn config_shows_defaults_and_saved_settings_without_credentials() {
 
     cli.use_local("http://127.0.0.1:1/v1").await;
     let mut cfg = decode(&fs::read_to_string(&path).unwrap());
-    cfg["active"]["endpoint"] = json!("http://localhost/v1?token=endpoint-secret");
-    cfg["active"]["api_key_env"] = json!("FIXTURE_KEY");
+    cfg["providers"][0]["endpoint"] = json!("http://localhost/v1?token=endpoint-secret");
+    cfg["providers"][0]["api_key_env"] = json!("FIXTURE_KEY");
     cfg["ui"]["show_thinking"] = json!(true);
     cfg["compaction"]["enabled"] = json!(false);
     fs::write(&path, cfg.to_string()).unwrap();
@@ -205,7 +209,8 @@ async fn config_shows_defaults_and_saved_settings_without_credentials() {
         let out = success(run(cli.cmd(args).env("FIXTURE_KEY", "credential-secret")).await);
         assert!(!out.contains("secret") && !out.contains("FIXTURE_KEY"));
         assert!(
-            out.contains("config.json: active:") && out.contains("query or fragment"),
+            out.contains("config.json: providers[0].models[0]:")
+                && out.contains("query or fragment"),
             "{out}"
         );
         assert!(out.contains("local/test"));

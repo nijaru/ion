@@ -23,6 +23,7 @@ mod metadata;
 mod routes;
 pub use credential::Credential;
 pub use metadata::{CatalogModel, catalog_models, default_model};
+pub use routes::{Connection, ConnectionKey, SavedModel};
 
 const CONFIG_LIMIT: u64 = 1024 * 1024;
 
@@ -85,9 +86,9 @@ pub struct Route {
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub cache_retention: ion_ai::CacheRetention,
-    pub active: Option<Route>,
-    /// Additional saved bindings, excluding the active route.
-    pub routes: Vec<Route>,
+    /// Literal provider/model reference, never a query or effort suffix.
+    pub default_model: Option<String>,
+    pub providers: Vec<Connection>,
     pub enabled_models: Vec<String>,
     pub default_tools: Vec<String>,
     pub access: crate::Access,
@@ -307,11 +308,8 @@ impl Route {
         reported_context_window: Option<u64>,
     ) -> Self {
         Self {
-            wire: self.wire,
-            api_key_env: self.api_key_env.clone(),
-            chat_token_field: self.chat_token_field.clone(),
             reported_context_window,
-            ..Self::new(&self.provider, model, &self.endpoint)
+            ..self.connection().route(model)
         }
     }
 
@@ -472,13 +470,13 @@ impl IonHome {
                 io::Error::new(io::ErrorKind::InvalidData, format!("{field}: {err}")),
             )
         };
-        if let Some(route) = &cfg.active {
-            route.endpoint().map_err(|err| invalid("active", err))?;
-        }
-        for (i, route) in cfg.routes.iter().enumerate() {
-            route
-                .endpoint()
-                .map_err(|err| invalid(&format!("routes[{i}]"), err))?;
+        for (i, provider) in cfg.providers.iter().enumerate() {
+            for (j, model) in provider.models.iter().enumerate() {
+                provider
+                    .resolve(model)
+                    .validate()
+                    .map_err(|err| invalid(&format!("providers[{i}].models[{j}]"), err))?;
+            }
         }
         Ok(())
     }

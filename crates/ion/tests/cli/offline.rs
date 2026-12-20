@@ -28,7 +28,8 @@ async fn saved_access_is_explicit_and_invalid_values_never_fall_back() {
             .success()
     );
     let mut saved = decode(&fs::read_to_string(&path).unwrap());
-    assert_eq!(saved["active"], before["active"]);
+    assert_eq!(saved["default_model"], before["default_model"]);
+    assert_eq!(saved["providers"], before["providers"]);
     assert_eq!(saved["access"], "read-only");
     saved["access"] = json!("unknown");
     fs::write(path, saved.to_string()).unwrap();
@@ -58,7 +59,7 @@ async fn config_distinguishes_saved_and_effective_context_window() {
     cli.use_local("http://127.0.0.1:1/v1").await;
     let path = cli.home().join("config.json");
     let mut cfg = decode(&fs::read_to_string(&path).unwrap());
-    cfg["active"]["context_window"] = json!(262_144);
+    cfg["providers"][0]["models"][0]["context_window"] = json!(262_144);
     cfg["compaction"]["context_window"] = json!(131_072);
     cfg["compaction"]["hints"] = json!(true);
     fs::write(&path, cfg.to_string()).unwrap();
@@ -74,7 +75,7 @@ async fn config_distinguishes_saved_and_effective_context_window() {
     assert!(text.contains("Context window: 262144 (route)"), "{text}");
     assert!(text.contains("Saved context window: 131072"), "{text}");
 
-    cfg["active"]
+    cfg["providers"][0]["models"][0]
         .as_object_mut()
         .unwrap()
         .remove("context_window");
@@ -197,7 +198,7 @@ async fn reported_limits_belong_to_the_connection_not_the_model_id() {
     );
     let path = cli.home().join("config.json");
     let mut cfg = decode(&fs::read_to_string(&path).unwrap());
-    cfg["active"]["reported_context_window"] = json!(65536);
+    cfg["providers"][0]["models"][0]["reported_context_window"] = json!(65536);
     for (flag, value, expected) in [
         ("--endpoint", "http://localhost/v1", json!(65536)),
         ("--api-key-env", "OTHER_ACCOUNT", json!(null)),
@@ -291,7 +292,7 @@ async fn use_saves_context_window_and_preserves_pricing_when_reselecting() {
     let path = cli.home().join("config.json");
     let mut cfg = decode(&fs::read_to_string(&path).unwrap());
     let pricing = json!({"input": 0.0, "output": 0.0, "cache_read": 0.0, "cache_write": 0.0});
-    cfg["active"]["pricing"] = pricing.clone();
+    cfg["providers"][0]["models"][0]["pricing"] = pricing.clone();
     fs::write(&path, cfg.to_string()).unwrap();
     for (args, win) in [
         (&["use", "local", "test", "--json"][..], 262_144),
@@ -311,8 +312,13 @@ async fn use_saves_context_window_and_preserves_pricing_when_reselecting() {
         assert_eq!(r["context_window"], win);
         assert_eq!(r["pricing"], pricing);
         let cfg = decode(&fs::read_to_string(&path).unwrap());
-        assert_eq!(cfg["active"], r);
-        assert_eq!(cfg["routes"], json!([]));
+        assert_eq!(cfg["default_model"], "local/test");
+        assert_eq!(cfg["providers"].as_array().unwrap().len(), 1);
+        let models = cfg["providers"][0]["models"].as_array().unwrap();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0]["id"], "test");
+        assert_eq!(models[0]["context_window"], win);
+        assert_eq!(models[0]["pricing"], pricing);
     }
 }
 
@@ -370,7 +376,9 @@ async fn startup_rejects_invalid_api_key_header_and_model() {
     success(cli.run(&["use", "google", "models/fixture"]).await);
     let path = cli.home().join("config.json");
     let mut cfg = decode(&fs::read_to_string(&path).unwrap());
-    cfg["active"]["model"] = json!("invalid/model");
+    assert_eq!(cfg["providers"][1]["id"], "google");
+    cfg["providers"][1]["models"][0]["id"] = json!("invalid/model");
+    cfg["default_model"] = json!("google/invalid/model");
     fs::write(path, cfg.to_string()).unwrap();
     let out = run(cli
         .cmd(["--no-session", "-p", "fix"])
@@ -388,7 +396,7 @@ async fn inspection_and_save_locate_invalid_routes_without_blocking_repair() {
     success(cli.run(&["use", "openai", "second"]).await);
     let path = cli.home().join("config.json");
     let mut cfg = decode(&fs::read_to_string(&path).unwrap());
-    cfg["routes"][0]["context_window"] = json!(0);
+    cfg["providers"][0]["models"][0]["context_window"] = json!(0);
     let invalid = cfg.to_string();
     fs::write(&path, &invalid).unwrap();
     let report = decode(&success(cli.run(&["config", "--json"]).await));
@@ -397,7 +405,7 @@ async fn inspection_and_save_locate_invalid_routes_without_blocking_repair() {
         report["route_error"]
             .as_str()
             .unwrap()
-            .contains("routes[0]")
+            .contains("providers[0].models[0]")
     );
     for args in [&["models"][..], &["use", "openai", "third"]] {
         let out = cli.run(args).await;
@@ -405,7 +413,7 @@ async fn inspection_and_save_locate_invalid_routes_without_blocking_repair() {
         assert!(!out.status.success() && out.stdout.is_empty(), "{args:?}");
         assert!(msg.contains(path.to_str().unwrap()), "{msg}");
         assert!(
-            msg.contains("routes[0]") && msg.contains("context window"),
+            msg.contains("providers[0].models[0]") && msg.contains("context window"),
             "{msg}"
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), invalid);
@@ -650,7 +658,7 @@ async fn interrupted_saved_turn_requires_explicit_resume() {
     let cli = Cli::new();
     cli.use_local("http://127.0.0.1:1/v1").await;
     let home = IonHome::new(cli.home());
-    let route = home.load().unwrap().active.unwrap();
+    let route = home.load().unwrap().active().unwrap();
     let rt = Runtime::builder(
         HttpProvider::new(home.resolve_endpoint(&route).unwrap()).unwrap(),
         ModelRef {

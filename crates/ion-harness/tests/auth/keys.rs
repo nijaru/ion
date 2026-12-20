@@ -117,7 +117,7 @@ async fn saved_keys_resolve_offline_without_exposing_secrets() {
     route.endpoint = "http://127.0.0.1:1/v1".into();
     store.save_api_key("custom", KEY.into()).await.unwrap();
     cfg.update_config::<_, ConfigError>(|cfg| {
-        cfg.active = Some(route.clone());
+        cfg.select_route(route.clone());
         Ok(())
     })
     .unwrap();

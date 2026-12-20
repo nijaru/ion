@@ -34,6 +34,7 @@ pub fn models(json: bool) -> Result<()> {
     let home = IonHome::resolve()?;
     let cfg = home.load()?;
     home.validate_endpoints(&cfg)?;
+    let saved: Vec<_> = cfg.routes().collect();
     let catalog: Vec<_> = cfg.catalog().collect();
     let list = Models {
         providers: PROVIDERS
@@ -45,8 +46,8 @@ pub fn models(json: bool) -> Result<()> {
                 })
             })
             .collect::<Result<_>>()?,
-        routes: cfg
-            .routes()
+        routes: saved
+            .iter()
             .map(|r| {
                 Ok(Model {
                     item: r,
@@ -172,7 +173,8 @@ pub fn config(json: bool) -> Result<()> {
         },
         vec![std::sync::Arc::new(ion_harness::SubagentTool::default())],
     )?;
-    let route = cfg.active.as_ref();
+    let active = cfg.active();
+    let route = active.as_ref();
     let (context_window, context_window_source) =
         if let Some(n) = route.and_then(Route::effective_context_window) {
             (
@@ -198,10 +200,7 @@ pub fn config(json: bool) -> Result<()> {
             .validate_endpoints(&cfg)
             .err()
             .map(|err| err.to_string()),
-        active: cfg
-            .active
-            .as_ref()
-            .map(|r| format!("{}/{}", r.provider, r.model)),
+        active: cfg.default_model,
         compaction: cfg.compaction,
         subagents: tools.iter().any(|name| name == "subagent"),
         agent_compaction: tools.iter().any(|name| name == "compact"),

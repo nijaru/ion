@@ -218,6 +218,33 @@ the server for a model list. For a saved session, Ion records the binding in
 keeps the launch binding in memory. If connections disagree, bind the model
 explicitly with `ion use` and `--endpoint`.
 
+In `config.json`, each entry in `providers` describes one connection. Put model
+limits, prices and thinking defaults on the individual models. For example:
+
+```json
+{
+  "default_model": "local/vendor/another-model",
+  "providers": [
+    {
+      "id": "local",
+      "endpoint": "http://localhost:8080/v1",
+      "wire": "chat",
+      "models": [
+        { "id": "my-model", "context_window": 65536 },
+        { "id": "vendor/another-model", "context_window": 131072 }
+      ]
+    }
+  ]
+}
+```
+
+`default_model` names a saved model exactly. Only the first slash separates
+the provider from the model ID. Changing the default doesn't move the models.
+Use one entry per connection, even if several connections have the same
+provider ID. Each provider/model pair must be unique. To move just one model,
+use `ion use` with `--endpoint`; editing the connection affects all its models.
+Keep keys out of this file: `api_key_env` names an environment variable.
+
 New connections default to Chat Completions. For another API, pass
 `--wire responses`, `--wire anthropic` or `--wire gemini`. For a keyless
 local server, omit `--api-key-env`. Otherwise pass a variable name such as
@@ -249,7 +276,6 @@ in the editor. Sign in or switch models, then press `Enter` to send it.
 ### Select a model
 
 - **TUI:** Use `/model provider/model` or a unique catalog ID. Partial, ambiguous, or unavailable names search across providers, including unconfigured catalog entries. Try `astra openai`.
-- **Saved bindings:** In `config.json`, `active` holds the default route and `routes` holds the other saved routes. Each provider/model pair may appear only once across both.
 - **Picker:** Open with `Ctrl+L`. Filter by provider with `Ctrl+P` or `Shift+Tab` (reverse). `Tab` also advances providers unless it switches between Selected and All. Choose a model, then a thinking level and speed when offered. `Esc` goes back. Nothing changes until the final confirmation.
 - **Defaults:** `Enter` switches this session. `Ctrl+S` also saves the model and any explicit thinking level as defaults after confirmation. Ion saves discovered routes for reuse on resume. An exact `/model provider/model` or `Ctrl+P` from the editor switches directly.
 - **Speed:** On supported Codex models, Fast requests priority service and may increase usage. It lasts until a model switch, reload or session restart. Saving a default never opts future sessions into Fast.

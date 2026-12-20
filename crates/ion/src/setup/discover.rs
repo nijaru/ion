@@ -6,15 +6,13 @@ use std::{
 
 use futures_util::{StreamExt, stream};
 use ion_ai::http::{Endpoint, WireFormat};
-use ion_harness::config::{Config, IonHome, PROVIDERS, Route};
+use ion_harness::config::{Config, Connection, IonHome, PROVIDERS, Route};
 use reqwest::{
     Client, Url,
     header::{ACCEPT, AUTHORIZATION, HeaderValue},
     redirect::Policy,
 };
 use serde_json::Value;
-
-use super::routes::api;
 
 mod disk;
 
@@ -31,16 +29,16 @@ struct Snapshot {
 
 impl Snapshot {
     fn backed_by(&self, cfg: &Config) -> bool {
-        let seed = &self.seed;
-        cfg.route(&seed.provider, &seed.model)
-            .is_some_and(|r| same_endpoint(r, seed))
+        cfg.providers
+            .iter()
+            .any(|p| p.key() == self.seed.connection())
     }
 }
 
 // Only the in-flight refresh needs the configuration it started with.
 struct Refresh {
     generation: u64,
-    routes: Vec<Route>,
+    providers: Vec<Connection>,
 }
 
 #[derive(Default)]
@@ -56,7 +54,7 @@ impl Cache {
             return;
         }
         self.restored = true;
-        for (key, (seed, ep)) in endpoints(home, cfg.routes()) {
+        for (key, (seed, ep)) in endpoints(home, &cfg.providers) {
             if let Some(rows) = disk::load(home, &seed, &ep) {
                 self.snapshots.entry(key).or_insert(Snapshot { seed, rows });
             }
@@ -68,12 +66,12 @@ impl Cache {
         self.generation += 1;
         Refresh {
             generation: self.generation,
-            routes: cfg.routes().cloned().collect(),
+            providers: cfg.providers.clone(),
         }
     }
 
     fn replace(&mut self, home: &IonHome, refresh: Refresh, cfg: &Config, found: Snapshots) {
-        if refresh.generation == self.generation && cfg.routes().eq(&refresh.routes) {
+        if refresh.generation == self.generation && cfg.providers == refresh.providers {
             for snapshot in found.values() {
                 // A read-only home must not disable discovery.
                 let _ = disk::save(home, snapshot);
@@ -92,8 +90,13 @@ impl Cache {
         cfg: &Config,
     ) -> BTreeMap<(&'a str, &'a str), Option<&'a Route>> {
         let configured: BTreeMap<_, _> = cfg
-            .routes()
-            .map(|r| ((r.provider.as_str(), r.model.as_str()), r))
+            .providers
+            .iter()
+            .flat_map(|p| {
+                p.models
+                    .iter()
+                    .map(move |m| ((p.id.as_str(), m.id.as_str()), p.key()))
+            })
             .collect();
         let mut unique = BTreeMap::new();
         for ((provider, url), snapshot) in &self.snapshots {
@@ -102,15 +105,18 @@ impl Cache {
             }
             // Even a cached catalog becomes ambiguous when a second account
             // or API is configured at the same URL.
-            let mixed = configured.values().any(|r| {
-                &r.provider == provider
-                    && discoverable(r.wire)
-                    && api(r) != api(&snapshot.seed)
-                    && catalog_url(r).as_ref() == Some(url)
+            let mixed = cfg.providers.iter().any(|p| {
+                &p.id == provider
+                    && discoverable(p.wire)
+                    && !p.key().same_api(snapshot.seed.connection())
+                    && catalog_url(&p.endpoint).as_ref() == Some(url)
             });
             for row in &snapshot.rows {
                 let key = (row.provider.as_str(), row.model.as_str());
-                if configured.get(&key).is_some_and(|r| !same_endpoint(r, row)) {
+                if configured.get(&key).is_some_and(|saved| {
+                    !saved.same_api(row.connection())
+                        || catalog_url(saved.endpoint).as_ref() != Some(url)
+                }) {
                     continue;
                 }
                 // A provider/model ID must not pick an endpoint by map iteration order.
@@ -155,12 +161,12 @@ pub(super) async fn refresh(
         .build()
         .map_err(|_| "Could not initialize model discovery".to_owned())?;
     let (refresh, endpoints) = tokio::task::spawn_blocking(move || {
-        let routes = refresh.routes.iter().filter(|r| {
+        let providers = refresh.providers.iter().filter(|r| {
             provider
                 .as_ref()
-                .is_none_or(|p| r.provider.eq_ignore_ascii_case(p))
+                .is_none_or(|p| r.id.eq_ignore_ascii_case(p))
         });
-        let endpoints = endpoints(&source, routes);
+        let endpoints = endpoints(&source, providers);
         (refresh, endpoints)
     })
     .await
@@ -196,7 +202,7 @@ pub(super) async fn refresh(
 
 fn endpoints<'a>(
     home: &IonHome,
-    routes: impl Iterator<Item = &'a Route>,
+    providers: impl IntoIterator<Item = &'a Connection>,
 ) -> BTreeMap<Key, (Route, Endpoint)> {
     let cloud: HashSet<_> = PROVIDERS
         .iter()
@@ -205,11 +211,14 @@ fn endpoints<'a>(
         .collect();
     let resolve = home.catalog_resolver();
     let mut endpoints = BTreeMap::new();
-    for route in routes {
-        if !discoverable(route.wire) || PROVIDERS.iter().any(|p| p.id == route.provider) {
+    for provider in providers {
+        if !discoverable(provider.wire) || PROVIDERS.iter().any(|p| p.id == provider.id) {
             continue;
         }
-        let Some(ep) = resolve(route) else {
+        let Some((route, ep)) = provider.models.iter().find_map(|m| {
+            let route = provider.key().route(&m.id);
+            resolve(&route).map(|ep| (route, ep))
+        }) else {
             continue;
         };
         if ep
@@ -224,12 +233,12 @@ fn endpoints<'a>(
         };
         match endpoints.entry((route.provider.clone(), url)) {
             Entry::Vacant(entry) => {
-                entry.insert((route.clone(), ep));
+                entry.insert((route, ep));
             }
             Entry::Occupied(mut entry)
                 if entry.get().1.api_key.is_none() && ep.api_key.is_some() =>
             {
-                entry.insert((route.clone(), ep));
+                entry.insert((route, ep));
             }
             _ => {}
         }
@@ -241,14 +250,8 @@ fn discoverable(wire: WireFormat) -> bool {
     matches!(wire, WireFormat::ChatCompletions | WireFormat::Responses)
 }
 
-fn catalog_url(route: &Route) -> Option<Url> {
-    Url::parse(&route.endpoint).ok().and_then(models_url)
-}
-
-fn same_endpoint(saved: &Route, found: &Route) -> bool {
-    api(saved) == api(found)
-        && (saved.endpoint == found.endpoint
-            || catalog_url(saved).is_some_and(|saved| Some(saved) == catalog_url(found)))
+fn catalog_url(endpoint: &str) -> Option<Url> {
+    Url::parse(endpoint).ok().and_then(models_url)
 }
 
 fn models_url(mut url: Url) -> Option<Url> {
@@ -334,10 +337,9 @@ fn refresh_replaces_only_its_endpoint_and_rejects_retired_sources() {
             },
         )
     };
-    let mut cfg = Config {
-        routes: vec![a.clone(), b.clone()],
-        ..Config::default()
-    };
+    let mut cfg = Config::default();
+    cfg.update_route(a.clone());
+    cfg.update_route(b.clone());
     let dir = tempfile::tempdir().unwrap();
     let home = IonHome::new(dir.path().into());
     let mut cache = Cache::default();
@@ -389,20 +391,20 @@ fn refresh_replaces_only_its_endpoint_and_rejects_retired_sources() {
             ..route("second", 8000)
         },
     ] {
-        cfg.routes.push(other);
+        cfg.update_route(other);
         assert_eq!(cache.candidates(&cfg).get(&("local", "old")), Some(&None));
         assert!(visible(&cfg).contains(&("other".into(), b.endpoint.clone())));
-        cfg.routes.pop();
+        cfg.providers.pop();
     }
     let mut responses = route("responses", 8000);
     responses.wire = WireFormat::Responses;
     responses.endpoint.push('/');
-    cfg.routes.push(responses);
+    cfg.update_route(responses);
     assert_eq!(cache.candidates(&cfg).get(&("local", "old")), Some(&None));
-    cfg.routes.pop();
-    cfg.routes.push(route("shared", 8000));
+    cfg.providers.pop();
+    cfg.update_route(route("shared", 8000));
     assert!(visible(&cfg).contains(&("shared".into(), a.endpoint.clone())));
-    cfg.routes.pop();
+    cfg.providers[0].models.pop();
     // A slower earlier probe must not overwrite the newer listing
     // in memory or on disk, even with identical configuration.
     let stale = cache.begin(&cfg);
@@ -425,7 +427,7 @@ fn refresh_replaces_only_its_endpoint_and_rejects_retired_sources() {
     restarted.restore(&home, &cfg);
     assert_eq!(restarted.routes(&cfg).count(), 3);
     let g = cache.begin(&cfg);
-    cfg.routes[1] = route("seed-b", 8002);
+    cfg.update_route(route("seed-b", 8002));
     cache.replace(
         &home,
         g,

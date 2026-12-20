@@ -170,7 +170,7 @@ fn check_name(cfg: &Config, keys: &[String], id: &str) -> Result<(), String> {
     if PROVIDERS.iter().any(|p| p.id.eq_ignore_ascii_case(id)) {
         return Err(format!("{id} is a built-in provider; choose a new name."));
     }
-    if cfg.routes().any(|r| r.provider.eq_ignore_ascii_case(id)) {
+    if cfg.providers.iter().any(|p| p.id.eq_ignore_ascii_case(id)) {
         return Err(format!(
             "Provider {id} already exists in config.json; choose a new name."
         ));
@@ -236,7 +236,7 @@ mod tests {
         let (_dir, home) = home();
         let before = route("existing", "first");
         home.update_config::<_, ConfigError>(|cfg| {
-            cfg.active = Some(before.clone());
+            cfg.select_route(before.clone());
             cfg.ui = UiSettings {
                 show_tokens: true,
                 ..UiSettings::default()
@@ -253,9 +253,9 @@ mod tests {
         assert!(output.contains("Do not paste an API key"));
         assert!(output.contains("API: OpenAI Chat Completions"));
         let cfg = home.load().unwrap();
-        assert_eq!(cfg.active.as_ref(), Some(&before));
-        assert_eq!(cfg.routes.len(), 1);
-        let added = &cfg.routes[0];
+        assert_eq!(cfg.active().as_ref(), Some(&before));
+        assert_eq!(cfg.routes().count(), 2);
+        let added = cfg.routes().nth(1).unwrap();
         assert_eq!(added.provider, "acme");
         assert_eq!(added.endpoint, "https://api.acme.test/v1");
         assert_eq!(added.wire, WireFormat::ChatCompletions);
@@ -269,7 +269,7 @@ mod tests {
     async fn validates_names_endpoint_wire_env_model_and_context() {
         let (_dir, home) = home();
         home.update_config::<_, ConfigError>(|cfg| {
-            cfg.routes = vec![route("taken", "m")];
+            cfg.update_route(route("taken", "m"));
             Ok(())
         })
         .unwrap();
@@ -308,7 +308,7 @@ mod tests {
             assert!(output.contains(msg), "{msg}");
         }
         let cfg = home.load().unwrap();
-        let added = &cfg.routes[1];
+        let added = cfg.routes().nth(1).unwrap();
         assert_eq!(added.provider, "acme");
         assert_eq!(added.api_key_env.as_deref(), Some("ACME_KEY"));
         assert_eq!(added.model, "acme-model");
@@ -325,7 +325,7 @@ mod tests {
         let (_dir, home) = home();
         let before = route("existing", "first");
         home.update_config::<_, ConfigError>(|cfg| {
-            cfg.active = Some(before);
+            cfg.select_route(before);
             Ok(())
         })
         .unwrap();

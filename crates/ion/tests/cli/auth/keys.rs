@@ -97,12 +97,14 @@ async fn curated_api_key_providers_login_use_and_report_env_credentials_offline(
         );
         checked(cli.run(&["use", provider, model]).await);
         let config = decode(&fs::read_to_string(cli.home().join("config.json")).unwrap());
-        assert_eq!(config["active"]["provider"], provider);
-        assert_eq!(config["active"]["model"], model);
-        assert_eq!(config["active"]["wire"], "chat");
-        assert_eq!(config["active"]["endpoint"], endpoint);
+        assert_eq!(config["default_model"], format!("{provider}/{model}"));
+        let connection = config["providers"].as_array().unwrap().last().unwrap();
+        assert_eq!(connection["id"], provider);
+        assert_eq!(connection["models"][0]["id"], model);
+        assert_eq!(connection["wire"], "chat");
+        assert_eq!(connection["endpoint"], endpoint);
         assert_eq!(
-            config["active"]["chat_token_field"],
+            connection["chat_token_field"],
             if provider == "deepseek" {
                 json!("max_tokens")
             } else {

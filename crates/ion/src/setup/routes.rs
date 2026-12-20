@@ -23,29 +23,20 @@ pub(super) fn model_ref(route: &Route) -> ModelRef {
     }
 }
 
-// A model ID alone cannot choose an API or a credential source at a shared URL.
-pub(super) fn api(route: &Route) -> impl PartialEq + serde::Serialize + '_ {
-    (route.wire, &route.api_key_env, &route.chat_token_field)
-}
-
-pub(super) fn connection(route: &Route) -> impl PartialEq + serde::Serialize + '_ {
-    (&route.provider, &route.endpoint, api(route))
-}
-
 pub(super) fn custom_model(cfg: &Config, provider: &str, model: &str) -> Result<Route> {
-    let mut saved = cfg.routes().filter(|r| r.provider == provider);
+    let mut saved = cfg.providers.iter().filter(|p| p.id == provider);
     let Some(seed) = saved.next() else {
         return Err(input(format!(
             "unknown route {provider}/{model}; configure it with ion use {provider} {model} --endpoint URL"
         )).into());
     };
     // Never pick a server or credential source based on the active model.
-    if saved.any(|r| connection(r) != connection(seed)) {
+    if saved.next().is_some() {
         return Err(input(format!(
             "{provider} has multiple connection settings. Bind the model with ion use {provider} {model} --endpoint URL and any required --wire or --api-key-env options."
         )).into());
     }
-    Ok(seed.for_model(model, None))
+    Ok(seed.key().route(model))
 }
 
 pub fn set_route(home: &IonHome, args: RouteArgs, context_window: Option<u64>) -> Result<Route> {
@@ -76,7 +67,7 @@ pub fn set_route(home: &IonHome, args: RouteArgs, context_window: Option<u64>) -
         if args.chat_token_field.is_some() {
             route.chat_token_field = args.chat_token_field;
         }
-        if saved.is_some_and(|prev| connection(prev) != connection(&route)) {
+        if saved.is_some_and(|prev| prev.connection() != route.connection()) {
             route.reported_context_window = None;
         }
         if context_window.is_some() {
@@ -127,7 +118,7 @@ pub(super) fn known_provider<'a>(provider: &str, ids: impl Iterator<Item = &'a s
 
 pub(super) fn select(cfg: &Config, model: Option<&str>) -> Result<(Route, Option<Effort>)> {
     let Some(spec) = model else {
-        return Ok((cfg.active.clone().ok_or(ConfigError::NoRoute)?, None));
+        return Ok((cfg.active().ok_or(ConfigError::NoRoute)?, None));
     };
     let routes: Vec<_> = cfg.catalog().collect();
     let ids: Vec<_> = routes
@@ -191,11 +182,9 @@ fn explicit_custom_model_requires_one_connection_even_at_a_shared_url() {
             ..second
         },
     ] {
-        let cfg = Config {
-            active: Some(seed.clone()),
-            routes: vec![other.clone()],
-            ..Default::default()
-        };
+        let mut cfg = Config::default();
+        cfg.select_route(seed.clone());
+        cfg.update_route(other.clone());
         assert_eq!(explicit_route(&cfg, "lab", "two").unwrap(), other);
         assert!(explicit_route(&cfg, "lab", "three").is_err());
     }

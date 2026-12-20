@@ -137,7 +137,7 @@ impl Host<'_> {
             (Some(model_ref(&route)), Some(route), effort)
         } else {
             let model = if target.saved().is_none() && !settings.model_available {
-                cfg.active.as_ref().map(model_ref)
+                cfg.active().as_ref().map(model_ref)
             } else {
                 (settings.model.provider.0 != UNCONFIGURED_PROVIDER)
                     .then_some(settings.model.clone())

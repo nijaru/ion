@@ -333,7 +333,7 @@ impl TuiHost for Host<'_> {
 
     fn default_model(&self) -> Option<String> {
         let cfg = self.setup.home.load().ok()?;
-        cfg.active.as_ref().map(models::route_key)
+        cfg.default_model
     }
 
     fn default_model_for(&self, provider: &str) -> Option<String> {
@@ -341,8 +341,10 @@ impl TuiHost for Host<'_> {
             return Some(format!("{provider}/{model}"));
         }
         let cfg = self.setup.home.load().ok()?;
-        cfg.routes()
-            .find(|r| r.provider == provider)
+        cfg.active()
+            .filter(|r| r.provider == provider)
+            .or_else(|| cfg.routes().find(|r| r.provider == provider))
+            .as_ref()
             .map(models::route_key)
     }
 

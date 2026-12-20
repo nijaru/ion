@@ -249,6 +249,95 @@ fn empty_model_scope_is_distinct_from_an_invalid_blank_pattern() {
 }
 
 #[test]
+fn saved_models_group_by_connection_and_selection_preserves_order() {
+    let mut cfg = Config::default();
+    let a = Route::new("local", "first", "http://localhost:8000/v1");
+    let b = Route::new("local", "vendor/second", &a.endpoint);
+    let c = Route::new("local", "third", "http://localhost:8001/v1");
+    for route in [&a, &b, &c] {
+        cfg.update_route(route.clone());
+    }
+    assert!(cfg.active().is_none());
+    assert_eq!(cfg.providers.len(), 2);
+    assert_eq!(cfg.providers[0].models.len(), 2);
+    assert_eq!(cfg.providers[1].models.len(), 1);
+    cfg.select_route(c.clone());
+    cfg.select_route(b.clone());
+    assert_eq!(cfg.default_model.as_deref(), Some("local/vendor/second"));
+    let cfg: Config = serde_json::from_value(serde_json::to_value(cfg).unwrap()).unwrap();
+    assert_eq!(cfg.active(), Some(b.clone()));
+    assert_eq!(cfg.routes().collect::<Vec<_>>(), [a, b, c]);
+}
+
+#[test]
+fn rebinding_moves_only_the_selected_model_and_prunes_empty_connections() {
+    let mut cfg = Config::default();
+    let base = Route::new("lab", "base", "http://localhost:8000/v1");
+    let mut sibling = base.for_model("vendor/sibling:high", None);
+    sibling.context_window = Some(128_000);
+    cfg.select_route(sibling.clone());
+    cfg.update_route(base.clone());
+    sibling.api_key_env = Some("LAB_OTHER".into());
+    cfg.update_route(sibling.clone());
+    assert_eq!(cfg.providers.len(), 2);
+    assert_eq!(cfg.active(), Some(sibling.clone()));
+    assert_eq!(cfg.route("lab", "base"), Some(base.clone()));
+    sibling.api_key_env = None;
+    cfg.update_route(sibling.clone());
+    assert_eq!(cfg.providers.len(), 1);
+    assert_eq!(cfg.active(), Some(sibling.clone()));
+    assert_eq!(cfg.routes().collect::<Vec<_>>(), [base, sibling]);
+}
+
+#[test]
+fn config_rejects_misplaced_metadata_and_invalid_defaults() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let home = IonHome::new(dir.path().into());
+    let path = dir.path().join("config.json");
+    let valid = json!({"providers": [{
+        "id": "local", "wire": "chat", "endpoint": "http://localhost/v1",
+        "models": [{"id": "test"}]
+    }]});
+    std::fs::write(&path, valid.to_string()).unwrap();
+    assert!(home.load().unwrap().active().is_none());
+    for (pointer, value) in [
+        ("/active", json!(null)),
+        ("/routes", json!([])),
+        ("/providers/0/models", json!([])),
+        ("/providers/0/context_window", json!(8192)),
+        ("/providers/0/models/0/api_key_env", json!("LOCAL_KEY")),
+        ("/default_model", json!("test")),
+        ("/default_model", json!("local/missing")),
+        ("/default_model", json!("local/Test")),
+    ] {
+        let mut invalid = valid.clone();
+        let (parent, key) = pointer.rsplit_once('/').unwrap();
+        invalid.pointer_mut(parent).unwrap()[key] = value;
+        std::fs::write(&path, invalid.to_string()).unwrap();
+        assert!(home.load().is_err(), "accepted {invalid}");
+    }
+    let mut duplicate = valid.clone();
+    let mut second = valid["providers"][0].clone();
+    second["models"][0]["id"] = json!("second");
+    duplicate["providers"].as_array_mut().unwrap().push(second);
+    std::fs::write(&path, duplicate.to_string()).unwrap();
+    assert!(
+        home.load()
+            .unwrap_err()
+            .to_string()
+            .contains("duplicate connection")
+    );
+    let mut invalid = valid;
+    invalid["providers"][0]["endpoint"] = json!("not a URL");
+    std::fs::write(&path, invalid.to_string()).unwrap();
+    // Inspect and repair an invalid endpoint without using it.
+    let cfg = home.load().unwrap();
+    let err = home.validate_endpoints(&cfg).unwrap_err().to_string();
+    assert!(err.contains("providers[0].models[0]"), "{err}");
+}
+
+#[test]
 fn duplicate_saved_routes_never_select_an_endpoint_by_list_order() {
     let dir = tempfile::tempdir().unwrap();
     let home = IonHome::new(dir.path().into());
@@ -258,9 +347,10 @@ fn duplicate_saved_routes_never_select_an_endpoint_by_list_order() {
         endpoint: "http://localhost:8000/v1".into(),
         ..Provider::find("openai").unwrap().route("vendor/test")
     };
-    let b = Route {
-        endpoint: "http://localhost:8001/v1".into(),
-        ..a.clone()
+    let duplicate = |cfg: &mut Config| {
+        let mut other = cfg.providers[0].clone();
+        other.endpoint = "http://localhost:8001/v1".into();
+        cfg.providers.push(other);
     };
     home.update_config::<_, ConfigError>(|cfg| {
         cfg.select_route(a.clone());
@@ -269,7 +359,7 @@ fn duplicate_saved_routes_never_select_an_endpoint_by_list_order() {
     .unwrap();
     let err = home
         .update_config::<_, ConfigError>(|cfg| {
-            cfg.routes.push(b.clone());
+            duplicate(cfg);
             Ok(())
         })
         .unwrap_err();
@@ -278,9 +368,10 @@ fn duplicate_saved_routes_never_select_an_endpoint_by_list_order() {
             .contains("duplicate route local/vendor/test")
     );
     let mut cfg = home.load().unwrap();
-    assert_eq!(cfg.active, Some(a));
-    assert!(cfg.routes.is_empty());
-    cfg.routes.insert(0, b);
+    assert_eq!(cfg.active(), Some(a.clone()));
+    assert_eq!(cfg.routes().collect::<Vec<_>>(), [a]);
+    duplicate(&mut cfg);
+    cfg.providers.reverse();
     std::fs::write(&path, serde_json::to_vec(&cfg).unwrap()).unwrap();
     let err = home.load().unwrap_err().to_string();
     assert!(
@@ -291,15 +382,19 @@ fn duplicate_saved_routes_never_select_an_endpoint_by_list_order() {
 
 #[test]
 fn route_metadata_round_trips_and_overrides_cloud_defaults() {
-    let mut route = Provider::find("openai").unwrap().route("gpt-5-mini");
+    let route = Provider::find("openai").unwrap().route("gpt-5-mini");
     assert_eq!(route.effective_context_window(), Some(400_000));
     assert_eq!(route.effective_pricing().unwrap().input, 0.25);
-    let mut json = serde_json::to_value(&route).unwrap();
+    let mut cfg = Config::default();
+    cfg.select_route(route);
+    let mut saved = serde_json::to_value(cfg).unwrap();
+    let json = &mut saved["providers"][0]["models"][0];
     assert!(json.get("context_window").is_none());
     assert!(json.get("pricing").is_none());
     json["context_window"] = 262_144.into();
     json["pricing"] = serde_json::json!({"input": 1.5, "output": 2.0});
-    route = serde_json::from_value(json).unwrap();
+    let cfg: Config = serde_json::from_value(saved).unwrap();
+    let route = cfg.active().unwrap();
     let price = Pricing {
         input: 1.5,
         output: 2.0,
@@ -311,11 +406,11 @@ fn route_metadata_round_trips_and_overrides_cloud_defaults() {
     let dir = tempfile::tempdir().unwrap();
     let home = IonHome::new(dir.path().into());
     home.update_config::<_, ConfigError>(|cfg| {
-        cfg.active = Some(route.clone());
+        cfg.select_route(route.clone());
         Ok(())
     })
     .unwrap();
-    assert_eq!(home.load().unwrap().active, Some(route));
+    assert_eq!(home.load().unwrap().active(), Some(route));
 
     for (provider, model, win) in [
         ("anthropic", "claude-sonnet-4-5", 200_000),
@@ -326,9 +421,7 @@ fn route_metadata_round_trips_and_overrides_cloud_defaults() {
         assert_eq!(r.effective_context_window(), Some(win));
         assert!(r.effective_pricing().is_some());
     }
-    let local: Route = serde_json::from_value(serde_json::json!({
-        "provider": "local", "model": "gpt-5-mini", "wire": "chat", "endpoint": "http://127.0.0.1:8000/v1"
-    })).unwrap();
+    let local = Route::new("local", "gpt-5-mini", "http://127.0.0.1:8000/v1");
     assert_eq!(
         (local.effective_context_window(), local.effective_pricing()),
         (None, None)
@@ -392,7 +485,7 @@ fn api_key_login_checks_every_route_that_would_receive_the_key() {
         ..Provider::find("openai").unwrap().route("test")
     };
     home.update_config::<_, ConfigError>(|cfg| {
-        cfg.routes = [
+        for (i, endpoint) in [
             "http://localhost/v1",
             "http://127.0.0.1/v1",
             "http://[::1]/v1",
@@ -400,19 +493,19 @@ fn api_key_login_checks_every_route_that_would_receive_the_key() {
         ]
         .into_iter()
         .enumerate()
-        .map(|(i, endpoint)| Route {
-            model: format!("test-{i}"),
-            endpoint: endpoint.into(),
-            ..lan.clone()
-        })
-        .collect();
-        cfg.active = cfg.routes.pop();
+        {
+            cfg.select_route(Route {
+                model: format!("test-{i}"),
+                endpoint: endpoint.into(),
+                ..lan.clone()
+            });
+        }
         Ok(())
     })
     .unwrap();
     home.validate_api_key_login("local").unwrap();
     home.update_config::<_, ConfigError>(|cfg| {
-        cfg.routes.push(lan);
+        cfg.update_route(lan);
         Ok(())
     })
     .unwrap();

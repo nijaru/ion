@@ -120,7 +120,7 @@ pub(super) fn resolve(
         }
         Some(p.route(model))
     });
-    for route in cfg.routes.iter().cloned().chain(defaults) {
+    for route in cfg.routes().chain(defaults) {
         if let Ok(client) = build_provider(home, &route) {
             let notice = format!(
                 "Using {}/{} (use /model to switch)",
@@ -158,10 +158,8 @@ fn unavailable_active_route_keeps_its_policy_instead_of_switching() -> Result<()
         .route("fixture");
     route.api_key_env = Some("ION_TEST_MISSING_ROUTE_KEY".into());
     route.context_window = Some(123_456);
-    let cfg = Config {
-        active: Some(route.clone()),
-        ..Config::default()
-    };
+    let mut cfg = Config::default();
+    cfg.select_route(route.clone());
     let selected = resolve(&home, &cfg, None, None, Mode::Terminal)?;
     assert_eq!(selected.provider.1, model_ref(&route));
     assert_eq!(

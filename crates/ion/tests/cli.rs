@@ -197,7 +197,8 @@ async fn rejects_reserved_provider_endpoints_on_save_and_use() {
     cli.use_local(url).await;
     let path = cli.home().join("config.json");
     let mut cfg = decode(&fs::read_to_string(&path).unwrap());
-    cfg["active"]["provider"] = json!("openai");
+    cfg["providers"][0]["id"] = json!("openai");
+    cfg["default_model"] = json!("openai/test");
     fs::write(path, cfg.to_string()).unwrap();
     let out = run(cli
         .cmd(["--no-session", "-p", "fix"])

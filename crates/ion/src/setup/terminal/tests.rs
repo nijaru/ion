@@ -63,8 +63,8 @@ async fn model_changes_keep_the_idle_loadout_until_resource_reload() {
         ..route.clone()
     };
     home.update_config::<_, ConfigError>(|cfg| {
-        cfg.active = Some(route.clone());
-        cfg.routes = vec![alt.clone()];
+        cfg.select_route(route.clone());
+        cfg.update_route(alt.clone());
         cfg.default_tools = vec!["read".into()];
         Ok(())
     })
@@ -103,7 +103,7 @@ async fn model_changes_keep_the_idle_loadout_until_resource_reload() {
             .home
             .update_config::<_, ConfigError>(|cfg| {
                 cfg.default_tools = vec![tool.into()];
-                cfg.routes.push(Route {
+                cfg.update_route(Route {
                     model: key.into(),
                     api_key_env: Some(key.into()),
                     ..route.clone()
@@ -360,7 +360,7 @@ async fn new_session_rotates_the_environment_without_reloading_mcp() {
         .update_config::<_, ConfigError>(|cfg| {
             let mut route = Provider::find("openai").unwrap().route("demo");
             route.api_key_env = Some("ION_TEST_NEW_KEY".into());
-            cfg.routes.push(route);
+            cfg.update_route(route);
             Ok(())
         })
         .unwrap();
@@ -611,14 +611,12 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         }])),
         model: model_ref(&route),
         temporary_model: false,
-        cfg: Arc::new(Config {
-            active: Some(route.clone()),
-            routes: vec![alt.clone()],
-            ui: UiSettings {
-                group_tools: false,
-                ..UiSettings::default()
-            },
-            ..Config::default()
+        cfg: Arc::new({
+            let mut cfg = Config::default();
+            cfg.select_route(route.clone());
+            cfg.update_route(alt.clone());
+            cfg.ui.group_tools = false;
+            cfg
         }),
         opts: Options::new(&cli, Default::default()),
         env: ChildEnv::default(),
@@ -628,8 +626,8 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     setup
         .home
         .update_config::<_, ConfigError>(|cfg| {
-            cfg.active = setup.cfg.active.clone();
-            cfg.routes = setup.cfg.routes.clone();
+            cfg.default_model = setup.cfg.default_model.clone();
+            cfg.providers = setup.cfg.providers.clone();
             Ok(())
         })
         .unwrap();
@@ -674,7 +672,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
             .unwrap_err()
             .contains("route changed")
     );
-    assert_eq!(setup.home.load().unwrap().active.as_ref(), Some(&route));
+    assert_eq!(setup.home.load().unwrap().active().as_ref(), Some(&route));
     host.remember(selected, true, None).unwrap();
     let prefs = UiPrefs {
         inline_diffs: false,
@@ -698,12 +696,12 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
             fullscreen: false,
         }
     );
-    assert_eq!(cfg.active.as_ref().map(|r| &r.model), Some(&alt.model));
+    assert_eq!(cfg.active().as_ref().map(|r| &r.model), Some(&alt.model));
     assert!(!cfg.compaction.enabled);
     setup
         .home
         .update_config::<_, ConfigError>(|cfg| {
-            if let Some(r) = &mut cfg.active {
+            if let Some(mut r) = cfg.active() {
                 r.context_window = Some(150_000);
                 r.pricing = Some(ion_harness::config::Pricing {
                     input: 0.0,
@@ -711,6 +709,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
                     cache_read: 0.0,
                     cache_write: 0.0,
                 });
+                cfg.update_route(r);
             }
             Ok(())
         })

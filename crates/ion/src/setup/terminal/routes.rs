@@ -30,7 +30,7 @@ impl Host<'_> {
         }
         let (p, m) = (&setup.model.provider.0, &setup.model.model.0);
         let route = custom_model(cfg, p, m).ok()?;
-        (setup.cfg.route(p, m) == Some(&route)).then_some(route)
+        (setup.cfg.route(p, m).as_ref() == Some(&route)).then_some(route)
     }
 
     pub(super) fn binding(&self, cfg: &Config, provider: &str, model: &str) -> Option<Route> {

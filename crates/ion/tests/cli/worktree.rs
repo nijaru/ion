@@ -200,8 +200,8 @@ async fn worktree_config_enables_isolation_without_flag() {
     let repo = repo(cli.path());
     let cfg: Value = decode(&fs::read_to_string(cli.home().join("config.json")).unwrap());
     let cfg = json!({
-        "active": cfg["active"],
-        "routes": cfg["routes"],
+        "default_model": cfg["default_model"],
+        "providers": cfg["providers"],
         "worktree": {"enabled": true},
     });
     fs::write(
@@ -240,8 +240,8 @@ async fn worktree_saved_default_can_be_disabled_for_one_launch() {
     let repo = repo(cli.path());
     let cfg: Value = decode(&fs::read_to_string(cli.home().join("config.json")).unwrap());
     let cfg = json!({
-        "active": cfg["active"],
-        "routes": cfg["routes"],
+        "default_model": cfg["default_model"],
+        "providers": cfg["providers"],
         "worktree": {"enabled": true},
     });
     fs::write(

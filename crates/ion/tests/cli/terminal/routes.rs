@@ -32,12 +32,14 @@ async fn reload_applies_new_prices_only_to_subsequent_usage() {
     let home = save(&cli, vec![route("first", sock.local_addr().unwrap())]);
     let price = |input| {
         home.update_config::<_, ConfigError>(|cfg| {
-            cfg.active.as_mut().unwrap().pricing = Some(ion_harness::config::Pricing {
+            let mut route = cfg.active().unwrap();
+            route.pricing = Some(ion_harness::config::Pricing {
                 input,
                 output: 0.,
                 cache_read: 0.,
                 cache_write: 0.,
             });
+            cfg.update_route(route);
             Ok(())
         })
         .unwrap();
@@ -279,7 +281,7 @@ async fn selected_models_keep_dynamic_groups_across_edits_and_new_routes() {
     tty.done().await;
 
     home.update_config::<_, ConfigError>(|cfg| {
-        cfg.routes.push(route("c", "127.0.0.1:1"));
+        cfg.update_route(route("c", "127.0.0.1:1"));
         Ok(())
     })
     .unwrap();
@@ -825,7 +827,7 @@ async fn check_failed_refresh(wire: WireFormat, status: &str, failure: Value) {
     tty.until("Model: local/cached").await;
     base.model = "cached".into();
     base.reported_context_window = Some(65_536);
-    assert_eq!(home.load().unwrap().route("local", "cached"), Some(&base));
+    assert_eq!(home.load().unwrap().route("local", "cached"), Some(base));
     assert_ne!(active(&home).model, "cached");
     tty.send("\x0c").await;
     let mut conn = models_request(&sock).await;

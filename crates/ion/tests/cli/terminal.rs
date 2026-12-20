@@ -424,12 +424,14 @@ fn route(model: &str, addr: impl std::fmt::Display) -> Route {
 fn save(cli: &Cli, routes: Vec<Route>) -> IonHome {
     let home = IonHome::new(cli.home());
     home.update_config::<_, ConfigError>(|cfg| {
+        *cfg = Config::default();
         let mut routes = routes.into_iter();
-        *cfg = Config {
-            active: routes.next(),
-            routes: routes.collect(),
-            ..Config::default()
-        };
+        if let Some(first) = routes.next() {
+            cfg.select_route(first);
+        }
+        for route in routes {
+            cfg.update_route(route);
+        }
         Ok(())
     })
     .unwrap();
@@ -466,7 +468,7 @@ fn model_row(frame: &str, name: &str, provider: &str) -> bool {
 }
 
 fn active(home: &IonHome) -> Route {
-    home.load().unwrap().active.unwrap()
+    home.load().unwrap().active().unwrap()
 }
 
 impl Pty {
