@@ -244,6 +244,13 @@ async fn scoped_models_edit_filtered_matches_and_a_whole_provider_in_place() {
     tty.until_visible("/selected-models").await;
     tty.send("\t\r").await;
     tty.until_visible("4 enabled").await;
+    tty.send("local/loc").await;
+    tty.until_visible("No matches").await;
+    tty.send("\x18\x15").await;
+    tty.until_frame("empty filter cleared no models", |frame| {
+        frame.contains("4 enabled") && frame.contains("beta")
+    })
+    .await;
     tty.send("\x18alpha\x01\x13").await;
     tty.until_visible("saved to config.json").await;
     assert_eq!(
@@ -655,7 +662,7 @@ async fn missing_qualified_model_does_not_silently_select_a_proxy() {
     tty.ready().await;
     tty.send("\x10").await;
     tty.until("No other model route available").await;
-    for id in ["local/test", "openai/test"] {
+    for id in ["local/test", "openai/test", "local/local"] {
         tty.send(&format!("/model {id}\r")).await;
         tty.until_visible("No matches").await;
         tty.send("\r\x13x").await;

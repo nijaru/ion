@@ -343,14 +343,20 @@ pub(in crate::app) fn rank_in(
     let literal = resolved.name;
     let folded = literal.to_lowercase();
     let query = folded.as_str();
-    let terms: Vec<_> = query
+    let qualified = resolved.provider;
+    // Once the provider is fixed, it cannot also satisfy the model query.
+    let search = if qualified.is_some() {
+        query.split_once('/').map_or(query, |(_, model)| model)
+    } else {
+        query
+    };
+    let terms: Vec<_> = search
         .split(|c: char| c.is_whitespace() || c == '/')
         .filter(|s| !s.is_empty())
         .collect();
-    if terms.is_empty() {
+    if terms.is_empty() && qualified.is_none() {
         return rows.to_vec();
     }
-    let qualified = resolved.provider;
     let mut ranked: Vec<_> = rows
         .iter()
         .filter_map(|row| {
@@ -367,7 +373,7 @@ pub(in crate::app) fn rank_in(
             let leaf = model.rsplit('/').next().unwrap_or(model);
             let priority = if id == query || provider == query {
                 0
-            } else if model == query || leaf == query {
+            } else if model == search || leaf == search {
                 1
             } else if terms.contains(&provider) {
                 2
@@ -376,13 +382,15 @@ pub(in crate::app) fn rank_in(
             };
             let mut total = (0, 0, 0);
             for term in &terms {
-                if term == &provider {
+                if qualified.is_none() && term == &provider {
                     continue;
                 }
-                let (kind, distance, pos) = score(&id, term)
+                let (kind, distance, pos) = qualified
+                    .is_none()
+                    .then_some(id.as_str())
                     .into_iter()
-                    .chain(score(model, term))
-                    .chain(score(leaf, term))
+                    .chain([model, leaf])
+                    .filter_map(|field| score(field, term))
                     .min()?;
                 total.0 += kind;
                 total.1 += distance;
@@ -495,6 +503,23 @@ mod tests {
             assert_eq!(ranked[0].label, "openai/gpt-6.3-astra", "{query}");
         }
         assert_eq!(rank(&rows, "astra")[0].label, "local/astra");
+    }
+
+    #[test]
+    fn qualified_search_matches_the_suffix_only_against_the_model() {
+        let rows = Choice::rows(
+            ["local/alpha", "local/vendor/local-mini", "proxy/local"]
+                .map(row)
+                .to_vec(),
+            Choice::Model,
+        );
+        for query in ["local/local", "LOCAL/loc", "local/local:high"] {
+            let ranked = rank(&rows, query);
+            assert_eq!(ranked.len(), 1, "{query}");
+            assert_eq!(ranked[0].label, "local/vendor/local-mini");
+        }
+        assert_eq!(rank(&rows, "local/").len(), 2);
+        assert!(rank(&rows, "local/localalpha").is_empty());
     }
 
     #[test]
