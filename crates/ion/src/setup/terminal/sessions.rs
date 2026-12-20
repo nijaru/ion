@@ -152,7 +152,12 @@ impl Host<'_> {
             .and_then(|r| self.client(r).ok())
             .unwrap_or_else(|| unavailable_route(model));
         let window = route.as_ref().and_then(Route::effective_context_window);
-        setup.opts.effort = if setup.model == settings.model && suffix.is_none() {
+        // New sessions and forks can inherit the current controls. A resumed
+        // journal must resolve effort just as it would on a cold launch.
+        setup.opts.effort = if !matches!(target, Target::Existing(..))
+            && setup.model == settings.model
+            && suffix.is_none()
+        {
             settings.effort
         } else {
             match self.cli.tuning.thinking {

@@ -350,6 +350,9 @@ turn, whichever came later. Shell commands don't change it. Ion resolves the rou
 exactly against current settings, never by fuzzy search. If two local endpoints
 advertise the same provider/model ID, select the intended endpoint with `ion use` first.
 `--model` overrides the choice for a settled session, not an interrupted turn's authority.
+`/resume` resolves thinking effort like a fresh launch: `--thinking`, then an explicit
+model suffix, then the model's saved default. It doesn't carry over a session-only
+thinking level from the conversation you leave.
 
 If the endpoint changes, Ion keeps the public conversation and tool results but
 omits the previous endpoint's private reasoning and native response metadata.

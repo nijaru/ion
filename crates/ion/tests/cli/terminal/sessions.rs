@@ -533,6 +533,44 @@ async fn tty_continuity_and_settings_use_the_saved_config() {
 }
 
 #[tokio::test]
+async fn resume_on_the_same_model_uses_cold_start_effort_not_the_previous_session() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let mut base = route("base", sock.local_addr().unwrap());
+    base.default_effort = Some(Effort::Medium);
+    save(&cli, vec![base]);
+    let serve = async {
+        let (mut conn, req) = request(&sock).await;
+        say(&mut conn, "ready to resume").await;
+        req
+    };
+    let (out, req) = tokio::join!(cli.run(&["-p", "original prompt"]), serve);
+    success(out);
+    assert_eq!(req["reasoning_effort"], "medium");
+
+    for (args, expected) in [
+        (vec!["--no-session"], "medium"),
+        (vec!["--no-session", "--thinking", "high"], "high"),
+    ] {
+        let mut tty = Pty::open(&mut cli.cmd(args));
+        tty.ready().await;
+        tty.send("/thinking low\r").await;
+        tty.until_visible("Thinking level: low").await;
+        tty.send("/resume\r").await;
+        tty.until_visible("original prompt").await;
+        tty.send("\r").await;
+        tty.until_idle("ready to resume").await;
+        tty.send("next turn\r").await;
+        let (mut conn, req) = request(&sock).await;
+        assert_eq!(req["reasoning_effort"], expected);
+        say(&mut conn, "finished").await;
+        tty.until_idle("finished").await;
+        tty.send("/quit\r").await;
+        tty.done().await;
+    }
+}
+
+#[tokio::test]
 async fn resume_picker_checks_cli_thinking_against_the_saved_model() {
     let cli = Cli::new();
     let home = save(&cli, vec![route("first", "127.0.0.1:1")]);
