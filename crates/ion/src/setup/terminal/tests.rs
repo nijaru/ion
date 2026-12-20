@@ -610,6 +610,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
             response_id: None,
         }])),
         model: model_ref(&route),
+        temporary_model: false,
         cfg: Arc::new(Config {
             active: Some(route.clone()),
             routes: vec![alt.clone()],

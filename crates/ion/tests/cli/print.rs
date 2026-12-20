@@ -245,6 +245,42 @@ async fn settled_reopen_prefers_the_recorded_model_except_for_an_explicit_overri
 }
 
 #[tokio::test]
+async fn custom_launch_binds_only_for_saved_sessions_and_never_rebinds_on_resume() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let url = format!("http://{}/v1", sock.local_addr().unwrap());
+    cli.use_local(&url).await;
+    let path = cli.home().join("config.json");
+    let before = fs::read(&path).unwrap();
+    let spec = "local/vendor/new:free";
+    for mode in [&["--no-session"][..], &["--session", "custom.db"]] {
+        let mut args = mode.to_vec();
+        args.extend(["--model", spec, "-p", "hello"]);
+        let (_, req) = capture(&cli, &sock, &args, "").await;
+        assert_eq!(req["model"], "vendor/new:free");
+        if mode[0] == "--no-session" {
+            assert_eq!(fs::read(&path).unwrap(), before);
+        }
+    }
+    let cfg = decode(&fs::read_to_string(&path).unwrap());
+    assert_eq!(cfg["active"]["model"], "test");
+    assert_eq!(cfg["routes"][0]["model"], "vendor/new:free");
+    let resume = ["--session", "custom.db", "-p", "again"];
+    let (_, req) = capture(&cli, &sock, &resume, "").await;
+    assert_eq!(req["model"], "vendor/new:free");
+
+    fs::write(&path, &before).unwrap();
+    let out = cli.run(&resume).await;
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("unknown route local/vendor/new:free"));
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(
+        sock.into_std().unwrap().accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+}
+
+#[tokio::test]
 async fn routes_prefer_literal_ids_then_suffixes_then_explicit_thinking() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();

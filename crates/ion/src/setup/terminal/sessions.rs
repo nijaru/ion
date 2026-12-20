@@ -4,7 +4,7 @@ use crate::{
     setup::{
         Open, Target,
         recent::{self, Listed},
-        routes::{check_effort, model_ref, select},
+        routes::{check_effort, model_ref, remember_binding, select},
     },
 };
 use ion::{SessionRows, SessionSwitch, SessionTarget, UNCONFIGURED_PROVIDER, unavailable_route};
@@ -128,21 +128,25 @@ impl Host<'_> {
         let cfg = setup.home.load()?;
         let explicit = target.saved().and(self.cli.model.as_deref());
         let binding = target.saved().and_then(|s| s.model.as_ref());
-        let mut suffix = None;
-        let model = if let Some(binding) = binding.filter(|b| b.wins(explicit)) {
-            Some(binding.model().clone())
+        let (model, route, suffix) = if let Some(binding) = binding.filter(|b| b.wins(explicit)) {
+            let saved = binding.model();
+            let route = cfg.bound_route(&saved.provider.0, &saved.model.0);
+            (Some(saved.clone()), route, None)
         } else if let Some(spec) = explicit {
             let (route, effort) = select(&cfg, Some(spec))?;
-            suffix = effort;
-            Some(model_ref(&route))
-        } else if target.saved().is_none() && !settings.model_available {
-            cfg.active.as_ref().map(model_ref)
+            (Some(model_ref(&route)), Some(route), effort)
         } else {
-            (settings.model.provider.0 != UNCONFIGURED_PROVIDER).then_some(settings.model.clone())
+            let model = if target.saved().is_none() && !settings.model_available {
+                cfg.active.as_ref().map(model_ref)
+            } else {
+                (settings.model.provider.0 != UNCONFIGURED_PROVIDER)
+                    .then_some(settings.model.clone())
+            };
+            let route = model
+                .as_ref()
+                .and_then(|m| self.binding(&cfg, &m.provider.0, &m.model.0));
+            (model, route, None)
         };
-        let route = model
-            .as_ref()
-            .and_then(|m| self.route_in(&cfg, &m.provider.0, &m.model.0));
         (setup.client, setup.model) = route
             .as_ref()
             .and_then(|r| self.client(r).ok())
@@ -157,6 +161,12 @@ impl Host<'_> {
             }
         };
         check_effort(route.as_ref(), setup.opts.effort)?;
+        if explicit.is_some()
+            && let Some(route) = &route
+            && cfg.bound_route(&route.provider, &route.model).is_none()
+        {
+            remember_binding(&setup.home, route)?;
+        }
         let resources = self.scope.borrow_mut().prepare(cfg, route.as_ref(), None);
         setup.env = resources.env.clone();
         setup.cfg = resources.cfg.clone();

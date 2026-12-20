@@ -4,6 +4,28 @@ use super::{
 };
 
 #[tokio::test]
+async fn temporary_custom_launch_survives_reload_but_not_connection_replacement() {
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("base", "127.0.0.1:1")]);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--model", "local/sibling"]));
+    tty.ready().await;
+    tty.until_visible("sibling").await;
+    tty.send("/reload\r").await;
+    tty.until_visible("Reloaded configuration").await;
+    for id in ["local/base", "local/sibling"] {
+        tty.send("\x10").await;
+        tty.check_model(id).await;
+    }
+    assert!(home.load().unwrap().route("local", "sibling").is_none());
+    save(&cli, vec![route("base", "127.0.0.1:2")]);
+    tty.send("/reload\r").await;
+    tty.until_visible("Current model route is unavailable")
+        .await;
+    tty.send("\x04").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn reload_applies_new_prices_only_to_subsequent_usage() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();

@@ -255,6 +255,11 @@ async fn custom_models_share_only_an_unambiguous_connection() {
     assert!(other["api_key_env"].is_null());
     let path = cli.home().join("config.json");
     let before = fs::read(&path).unwrap();
+    let failed = cli
+        .run(&["--model", "lab/four", "-p", "must not send"])
+        .await;
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("ion use lab four --endpoint"));
     let failed = cli.run(&["use", "lab", "four"]).await;
     assert!(!failed.status.success());
     assert!(String::from_utf8_lossy(&failed.stderr).contains("--endpoint"));

@@ -1,7 +1,7 @@
 use super::input;
 use crate::{Result, args::RouteArgs};
 use ion_ai::{Effort, ModelId, ModelRef, ProviderId};
-use ion_harness::config::{Config, ConfigError, IonHome, PROVIDERS, Provider, Route};
+use ion_harness::config::{Config, ConfigError, IonHome, PROVIDERS, Route};
 use std::io;
 
 pub(super) fn check_effort(route: Option<&Route>, effort: Option<Effort>) -> io::Result<()> {
@@ -32,17 +32,17 @@ pub(super) fn connection(route: &Route) -> impl PartialEq + serde::Serialize + '
     (&route.provider, &route.endpoint, api(route))
 }
 
-fn custom_model(cfg: &Config, provider: &str, model: &str) -> Result<Route> {
+pub(super) fn custom_model(cfg: &Config, provider: &str, model: &str) -> Result<Route> {
     let mut saved = cfg.routes().filter(|r| r.provider == provider);
     let Some(seed) = saved.next() else {
-        return Err(input(
-            "A new provider needs an API base URL. Add --endpoint http://localhost:8080/v1 or use /providers in the terminal."
-        ).into());
+        return Err(input(format!(
+            "unknown route {provider}/{model}; configure it with ion use {provider} {model} --endpoint URL"
+        )).into());
     };
     // Never pick a server or credential source based on the active model.
     if saved.any(|r| connection(r) != connection(seed)) {
         return Err(input(format!(
-            "{provider} has multiple connection settings. Specify --endpoint and any required --wire or --api-key-env options."
+            "{provider} has multiple connection settings. Bind the model with ion use {provider} {model} --endpoint URL and any required --wire or --api-key-env options."
         )).into());
     }
     Ok(seed.for_model(model, None))
@@ -51,14 +51,11 @@ fn custom_model(cfg: &Config, provider: &str, model: &str) -> Result<Route> {
 pub fn set_route(home: &IonHome, args: RouteArgs, context_window: Option<u64>) -> Result<Route> {
     home.update_config(|cfg| {
         let saved = cfg.route(&args.provider, &args.model);
-        let mut route = if let Some(saved) = saved {
-            saved.clone()
-        } else if let Some(provider) = Provider::find(&args.provider) {
-            provider.route(args.model)
-        } else if let Some(url) = &args.endpoint {
-            Route::new(args.provider, args.model, url)
-        } else {
-            custom_model(cfg, &args.provider, &args.model)?
+        let mut route = match &args.endpoint {
+            Some(url) => cfg
+                .bound_route(&args.provider, &args.model)
+                .unwrap_or_else(|| Route::new(args.provider, args.model, url)),
+            None => explicit_route(cfg, &args.provider, &args.model)?,
         };
         if let Some(wire) = args.wire {
             let wire = wire.into();
@@ -90,19 +87,37 @@ pub fn set_route(home: &IonHome, args: RouteArgs, context_window: Option<u64>) -
     })
 }
 
+// Only explicit selections may introduce a model on a custom connection.
+fn explicit_route(cfg: &Config, provider: &str, model: &str) -> Result<Route> {
+    match cfg.bound_route(provider, model) {
+        Some(route) => Ok(route),
+        None => custom_model(cfg, provider, model),
+    }
+}
+
+// The journal records an ID, not the connection. Recheck under the config
+// lock before saving the binding, without changing the default.
+pub(super) fn remember_binding(home: &IonHome, selected: &Route) -> Result<()> {
+    home.update_config(|cfg| {
+        let current = explicit_route(cfg, &selected.provider, &selected.model)?;
+        if &current != selected {
+            return Err(input("route changed during selection").into());
+        }
+        cfg.update_route(current);
+        Ok(())
+    })
+}
+
 pub(super) fn qualified_route(cfg: &Config, provider: &str, model: &str) -> Result<Route> {
     if provider.is_empty() || model.is_empty() {
         return Err(input("model route must be PROVIDER/MODEL").into());
     }
-    cfg.route(provider, model)
-        .cloned()
-        .or_else(|| Provider::find(provider).map(|p| p.route(model)))
-        .ok_or_else(|| {
-            input(format!(
-                "unknown route {provider}/{model}; configure it with ion use"
-            ))
-            .into()
-        })
+    cfg.bound_route(provider, model).ok_or_else(|| {
+        input(format!(
+            "unknown route {provider}/{model}; configure it with ion use"
+        ))
+        .into()
+    })
 }
 
 pub(super) fn known_provider<'a>(provider: &str, ids: impl Iterator<Item = &'a str>) -> bool {
@@ -130,7 +145,7 @@ pub(super) fn select(cfg: &Config, model: Option<&str>) -> Result<(Route, Option
         if provider.is_empty() || model.is_empty() {
             return Err(input("--model must be PROVIDER/MODEL or a model ID").into());
         }
-        qualified_route(cfg, provider, model)?
+        explicit_route(cfg, provider, model)?
     } else {
         let folded = name.to_ascii_lowercase();
         let partial = routes
@@ -150,12 +165,38 @@ fn unique_model(spec: &str, mut matches: Vec<Route>) -> Result<Route> {
         .map(|r| format!("{}/{}", r.provider, r.model))
         .collect();
     ids.sort();
-    Err(input(if ids.is_empty() && spec.contains('/') {
-        format!("unknown route {spec}; configure it with ion use")
-    } else if ids.is_empty() {
+    Err(input(if ids.is_empty() {
         format!("unknown model {spec}; run ion models or ion use")
     } else {
         format!("ambiguous model {spec}; choose {}", ids.join(", "))
     })
     .into())
+}
+
+#[test]
+fn explicit_custom_model_requires_one_connection_even_at_a_shared_url() {
+    let seed = Route::new("lab", "one", "http://127.0.0.1:8000/v1");
+    let second = seed.for_model("two", None);
+    for other in [
+        Route {
+            api_key_env: Some("LAB_KEY".into()),
+            ..second.clone()
+        },
+        Route {
+            wire: ion_ai::http::WireFormat::Responses,
+            ..second.clone()
+        },
+        Route {
+            chat_token_field: Some("max_tokens".into()),
+            ..second
+        },
+    ] {
+        let cfg = Config {
+            active: Some(seed.clone()),
+            routes: vec![other.clone()],
+            ..Default::default()
+        };
+        assert_eq!(explicit_route(&cfg, "lab", "two").unwrap(), other);
+        assert!(explicit_route(&cfg, "lab", "three").is_err());
+    }
 }

@@ -4,13 +4,14 @@ use crate::{
     setup::{
         build_provider, input, profile,
         reopen::route_id,
-        routes::{check_effort, model_ref, qualified_route},
+        routes::{check_effort, custom_model, model_ref},
     },
 };
 use ion::{ModelMeta, ModelPricing, ModelRoute, ModelSwitch};
 use ion_agent::Session;
 use ion_ai::{Effort, ModelRef};
-use ion_harness::config::{Config, Provider, Route};
+use ion_harness::config::{Config, Route};
+
 impl Host<'_> {
     pub(super) fn route(&self, id: &str, summary: bool) -> Option<Route> {
         let (provider, model) = id.split_once('/')?;
@@ -20,13 +21,32 @@ impl Host<'_> {
             .route(provider, model, summary)
     }
 
-    pub(super) fn route_in(&self, cfg: &Config, provider: &str, model: &str) -> Option<Route> {
+    // A memory-only launch has no disk binding. Keep it only while the
+    // original connection is still unambiguous; never follow a replacement.
+    pub(super) fn temporary_route(&self, cfg: &Config) -> Option<Route> {
+        let setup = self.setup;
+        if !setup.temporary_model {
+            return None;
+        }
+        let (p, m) = (&setup.model.provider.0, &setup.model.model.0);
+        let route = custom_model(cfg, p, m).ok()?;
+        (setup.cfg.route(p, m) == Some(&route)).then_some(route)
+    }
+
+    pub(super) fn binding(&self, cfg: &Config, provider: &str, model: &str) -> Option<Route> {
+        cfg.bound_route(provider, model).or_else(|| {
+            self.temporary_route(cfg)
+                .filter(|r| r.provider == provider && r.model == model)
+        })
+    }
+
+    fn route_in(&self, cfg: &Config, provider: &str, model: &str) -> Option<Route> {
         let cache = self.discovered.lock().ok()?;
-        let configured = cfg.route(provider, model);
+        let configured = self.binding(cfg, provider, model);
         let found = cache
             .routes(cfg)
             .find(|r| r.provider == provider && r.model == model);
-        if let Some(mut route) = configured.cloned() {
+        if let Some(mut route) = configured {
             if route.context_window.is_none()
                 && let Some(window) = found.and_then(|r| r.reported_context_window)
             {
@@ -34,9 +54,7 @@ impl Host<'_> {
             }
             return Some(route);
         }
-        found
-            .cloned()
-            .or_else(|| Provider::find(provider).map(|p| p.route(model)))
+        found.cloned()
     }
 
     pub(super) fn client(&self, route: &Route) -> std::result::Result<ModelRoute, String> {
@@ -122,11 +140,8 @@ impl Host<'_> {
         let mut meta = self.meta(&cfg, Some(&route));
         meta.fast = fast;
         // A discovered endpoint must be resolvable on resume without rediscovery.
-        let persist = save
-            || qualified_route(&cfg, &route.provider, &route.model)
-                .ok()
-                .as_ref()
-                != Some(&route);
+        let persist =
+            save || self.binding(&cfg, &route.provider, &route.model).as_ref() != Some(&route);
         let (tools, next) = self
             .prepare_tools(session, cfg, &route)
             .map_err(|e| e.to_string())?;

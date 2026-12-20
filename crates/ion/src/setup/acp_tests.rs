@@ -88,6 +88,7 @@ for line in sys.stdin:
             provider: ProviderId("script".into()),
             model: ModelId("test".into()),
         },
+        temporary_model: false,
         cfg: Arc::new(Config::default()),
         opts: Options::new(&cli, Default::default()),
         env: ChildEnv::default(),

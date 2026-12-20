@@ -1,11 +1,19 @@
 use std::collections::HashSet;
 
-use super::{Config, PROVIDERS, Route, catalog_models};
+use super::{Config, PROVIDERS, Provider, Route, catalog_models};
 
 impl Config {
     pub fn route(&self, provider: &str, model: &str) -> Option<&Route> {
         self.routes()
             .find(|r| r.provider == provider && r.model == model)
+    }
+
+    /// Resolve an existing binding without inferring a custom connection from
+    /// another model. Reopening a session must not recreate a removed binding.
+    pub fn bound_route(&self, provider: &str, model: &str) -> Option<Route> {
+        self.route(provider, model)
+            .cloned()
+            .or_else(|| Provider::find(provider).map(|p| p.route(model)))
     }
 
     pub fn routes(&self) -> impl Iterator<Item = &Route> {

@@ -67,7 +67,7 @@ impl Host<'_> {
         let settings = session.settings().await.map_err(|err| err.to_string())?;
         let mut setup = self.setup.clone();
         let cfg = setup.home.load().map_err(|err| err.to_string())?;
-        let route = self.route_in(&cfg, &settings.model.provider.0, &settings.model.model.0);
+        let route = self.binding(&cfg, &settings.model.provider.0, &settings.model.model.0);
         let meta = self.meta(&cfg, route.as_ref());
         crate::setup::check_effort(route.as_ref(), settings.effort)
             .map_err(|err| format!("{err}; choose /thinking first"))?;

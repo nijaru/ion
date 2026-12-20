@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use crate::{
     ChildEnv,
-    config::{Config, Provider, Route},
+    config::{Config, Route},
     mcp::{McpConfig, McpManager},
 };
 
@@ -28,9 +28,7 @@ impl Resources {
 
     pub fn route(&self, provider: &str, model: &str, summary: bool) -> Option<Route> {
         let cfg = if summary { &self.summary } else { &self.cfg };
-        cfg.route(provider, model)
-            .cloned()
-            .or_else(|| Provider::find(provider).map(|p| p.route(model)))
+        cfg.bound_route(provider, model)
     }
 }
 

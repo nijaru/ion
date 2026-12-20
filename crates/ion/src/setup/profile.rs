@@ -341,6 +341,7 @@ mod tests {
                 provider: ProviderId("local".into()),
                 model: ModelId("test".into()),
             },
+            temporary_model: false,
             cfg: Arc::new(Config::default()),
             opts: Options::new(&cli, Default::default()),
             env: ChildEnv::default(),

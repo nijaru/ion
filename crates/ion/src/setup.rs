@@ -41,6 +41,7 @@ pub struct Setup {
     client: Arc<dyn ModelProvider>,
     model: ModelRef,
     cfg: Arc<Config>,
+    temporary_model: bool,
     opts: Options,
     env: ChildEnv,
     mcp_cfg: McpConfig,
@@ -149,6 +150,7 @@ impl Setup {
             client,
             model,
             cfg: Arc::new(cfg),
+            temporary_model: false,
             opts,
             env,
             mcp_cfg,
@@ -159,6 +161,19 @@ impl Setup {
             route_window,
             setup.resolver(mode != startup::Mode::Headless),
         )?;
+        if let Some(route) = route
+            && setup
+                .cfg
+                .bound_route(&route.provider, &route.model)
+                .is_none()
+        {
+            if cli.no_session {
+                setup.temporary_model = true;
+            } else {
+                routes::remember_binding(&setup.home, route)?;
+            }
+            Arc::make_mut(&mut setup.cfg).update_route(route.clone());
+        }
         Ok((setup, notice))
     }
 

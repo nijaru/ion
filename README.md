@@ -203,6 +203,7 @@ without `/chat/completions` and the exact model ID the server advertises:
 ```sh
 ion use local my-model --endpoint http://localhost:8080/v1
 ion use local vendor/another-model
+ion --model local/vendor/third-model
 ```
 
 The first command saves and selects the model. The second adds a model on the
@@ -210,6 +211,12 @@ same connection. Ion reuses the server, API format and key variable only when
 they agree across the provider’s saved models. Context limits, pricing and
 thinking defaults stay with each model. Use separate provider names for
 different servers.
+
+The third command uses a new model without changing the default or probing
+the server for a model list. For a saved session, Ion records the binding in
+`config.json` so resume doesn’t have to guess the connection. `--no-session`
+keeps the launch binding in memory. If connections disagree, bind the model
+explicitly with `ion use` and `--endpoint`.
 
 New connections default to Chat Completions. For another API, pass
 `--wire responses`, `--wire anthropic` or `--wire gemini`. For a keyless
