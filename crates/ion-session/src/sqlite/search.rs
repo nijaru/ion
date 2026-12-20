@@ -6,12 +6,9 @@ use super::SqliteHistory;
 use crate::transcript::{operator_label, search_case};
 use crate::{Entry, JournalError, Seq};
 
-/// Byte budget for one page of entry text. Mirrors the bounded-scan pattern
-/// proven by the test-only evidence-search probe; that probe stays test-only,
-/// this page budget is the human-facing History API's bound.
+/// Encoded journal bytes per search page, rounded up to a whole record.
 pub const PAGE_BUDGET: usize = 256 * 1024;
 
-const BATCH: usize = 32;
 const MAX_HITS: usize = 4096;
 
 /// Bounded, cancellable substring scan over a detached journal snapshot.
@@ -22,7 +19,9 @@ pub struct SearchQuery<'a> {
     pub text: &'a str,
     /// Exclusive resume point; `Seq(0)` starts from the beginning.
     pub after: Seq,
-    /// Upper bound on entry-text bytes scanned in one page.
+    /// Inclusive revision visible to the caller.
+    pub through: Seq,
+    /// Stop after the record that reaches this many encoded bytes.
     pub budget: usize,
     /// Checked between records. A cancelled or budget-stopped scan resumes
     /// from `SearchPage::next` instead of being lost.
@@ -32,7 +31,7 @@ pub struct SearchQuery<'a> {
 pub struct SearchPage {
     /// First match per matching record, in journal order.
     pub hits: Vec<Seq>,
-    /// Resume cursor; `None` once the journal is fully scanned.
+    /// Resume cursor; `None` once the requested range is fully scanned.
     pub next: Option<Seq>,
     pub complete: bool,
 }
@@ -49,35 +48,48 @@ impl SqliteHistory {
             });
         }
         let query: String = q.text.chars().flat_map(search_case).collect();
-        let mut scanned = 0;
+        // One statement pins the snapshot. Decode only the current record:
+        // even an empty preview can carry a large image or authority payload.
+        let db = self.snapshot()?;
+        let mut stmt = db
+            .prepare_cached(
+                "SELECT seq, body FROM entries WHERE seq > ?1 AND seq <= ?2 ORDER BY seq",
+            )
+            .map_err(super::sqlite)?;
+        let bound = |seq: Seq| i64::try_from(seq.0).unwrap_or(i64::MAX);
+        let mut rows = stmt
+            .query([bound(q.after), bound(q.through)])
+            .map_err(super::sqlite)?;
+        let mut remaining = q.budget;
         let mut after = q.after;
-        loop {
-            let batch = self.page(after, BATCH)?;
-            if batch.is_empty() {
+        while let Some(row) = rows.next().map_err(super::sqlite)? {
+            if q.cancel.load(Ordering::Relaxed) || remaining == 0 || hits.len() >= MAX_HITS {
                 return Ok(SearchPage {
                     hits,
-                    next: None,
-                    complete: true,
+                    next: Some(after),
+                    complete: false,
                 });
             }
-            for rec in batch {
-                if q.cancel.load(Ordering::Relaxed) || scanned >= q.budget || hits.len() >= MAX_HITS
-                {
-                    return Ok(SearchPage {
-                        hits,
-                        next: Some(after),
-                        complete: false,
-                    });
-                }
-                let mut text = String::new();
-                texts(&rec.entry, &mut text);
-                scanned += text.len();
-                if contains(text, &query) {
-                    hits.push(rec.seq);
-                }
-                after = rec.seq;
+            let bytes = row
+                .get_ref(1)
+                .map_err(super::sqlite)?
+                .as_blob()
+                .map_err(super::storage)?
+                .len();
+            remaining = remaining.saturating_sub(bytes);
+            let rec = super::read::record(row)?.into_public();
+            let mut text = String::new();
+            texts(&rec.entry, &mut text);
+            if contains(text, &query) {
+                hits.push(rec.seq);
             }
+            after = rec.seq;
         }
+        Ok(SearchPage {
+            hits,
+            next: None,
+            complete: true,
+        })
     }
 }
 
@@ -207,6 +219,7 @@ mod tests {
         SearchQuery {
             text,
             after,
+            through: Seq(u64::MAX),
             budget,
             cancel,
         }
@@ -235,21 +248,35 @@ mod tests {
     }
 
     #[test]
-    fn scan_visits_every_record_across_sql_batches() {
-        let rows: Vec<_> = (1..=2 * BATCH as u64 + 1)
-            .map(|seq| (seq, "match"))
-            .collect();
+    fn scan_stops_at_the_visible_revision() {
+        let rows: Vec<_> = (1..=65).map(|seq| (seq, "match")).collect();
         let (_t, path) = fixture(&rows);
         let h = SqliteHistory::open(&path).unwrap();
         let cancel = AtomicBool::new(false);
-        let page = h
-            .search(&query("match", Seq(0), PAGE_BUDGET, &cancel))
-            .unwrap();
+        let mut request = query("match", Seq(0), PAGE_BUDGET, &cancel);
+        request.through = Seq(64);
+        let page = h.search(&request).unwrap();
         assert!(page.complete);
         assert_eq!(
             page.hits,
-            rows.iter().map(|&(seq, _)| Seq(seq)).collect::<Vec<_>>()
+            rows[..64]
+                .iter()
+                .map(|&(seq, _)| Seq(seq))
+                .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn empty_previews_still_consume_the_page_budget() {
+        let (_t, path) = fixture(&[(1, ""), (2, "needle")]);
+        let h = SqliteHistory::open(&path).unwrap();
+        let cancel = AtomicBool::new(false);
+        let page = h.search(&query("needle", Seq(0), 1, &cancel)).unwrap();
+        assert_eq!(page.next, Some(Seq(1)));
+        assert!(page.hits.is_empty());
+        let tail = h.search(&query("needle", Seq(1), 1, &cancel)).unwrap();
+        assert_eq!(tail.hits, [Seq(2)]);
+        assert!(tail.complete);
     }
 
     #[test]

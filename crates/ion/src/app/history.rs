@@ -181,13 +181,9 @@ impl Full {
                     self.page = Page::Failed;
                     return;
                 };
-                // The detached reader may already see later commits. Only advance
-                // through the applied revision captured when requesting this page.
-                self.cursor = pending.through;
-                if let Some(next) = page.next {
-                    self.cursor = next.min(self.cursor);
-                }
-                for seq in page.hits.into_iter().take_while(|seq| *seq <= self.cursor) {
+                // New commits since dispatch belong to the next scan.
+                self.cursor = page.next.unwrap_or(pending.through);
+                for seq in page.hits {
                     let Ok(i) = items
                         .binary_search_by_key(&ion_session::ItemId { seq, sub: 0 }, |item| item.id)
                     else {

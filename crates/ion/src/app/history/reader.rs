@@ -14,6 +14,7 @@ pub(in crate::app) struct Reader(mpsc::SyncSender<Request>);
 struct Request {
     query: String,
     after: Seq,
+    through: Seq,
     cancel: Arc<AtomicBool>,
     reply: mpsc::Sender<SearchPage>,
 }
@@ -32,6 +33,7 @@ impl Reader {
                     if let Ok(page) = history.search(&SearchQuery {
                         text: &req.query,
                         after: req.after,
+                        through: req.through,
                         budget: PAGE_BUDGET,
                         cancel: &req.cancel,
                     }) {
@@ -49,6 +51,7 @@ impl Reader {
         let req = Request {
             query: query.into(),
             after,
+            through,
             cancel: cancel.clone(),
             reply,
         };
