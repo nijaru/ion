@@ -135,6 +135,77 @@ fn compare(
 }
 
 #[tokio::test]
+async fn command_reminders_exclude_private_launches_and_expire_on_close() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("commands.db");
+    let bash = fn_tool(spec("bash"), |_: Value, ctx| async move {
+        ctx.start_command(Duration::ZERO, |io| async move {
+            let stop = io.stop.clone();
+            let _pipes = io.started();
+            stop.cancelled().await;
+            Ok(ToolOutput::default())
+        })
+        .await
+    });
+    let provider = Arc::new(ScriptedProvider::new([
+        calls(vec![call("start", "bash", json!({"command":"reader"}))]),
+        say("ready"),
+        say("summary"),
+        say("waiting"),
+        say("reopened"),
+    ]));
+    let rt = Runtime::builder(provider.clone(), model())
+        .tools(vec![Arc::new(bash)])
+        .build()
+        .unwrap();
+    let s = rt.open_or_create(&path).await.unwrap();
+    s.run_tool(OperatorCall {
+        tool: "bash".into(),
+        args: json!({"command":PRIVATE}),
+        include_in_context: false,
+    })
+    .await
+    .unwrap()
+    .wait()
+    .await
+    .unwrap();
+    s.prompt("start").await.unwrap();
+    let page = s.page(Seq(0), 64).await.unwrap();
+    let ids: Vec<_> = page
+        .iter()
+        .filter_map(|r| {
+            let Entry::ToolResult { model_view, .. } = &r.entry else {
+                return None;
+            };
+            model_view
+                .lines()
+                .next()?
+                .strip_prefix("Running: command_id=")
+        })
+        .collect();
+    assert_eq!(ids.len(), 2);
+    assert_eq!(s.compact(None).await.unwrap(), CompactOutcome::Compacted);
+    s.prompt("status").await.unwrap();
+    let requests = provider.requests();
+    let messages = &requests.last().unwrap().messages;
+    assert!(!serde_json::to_string(messages).unwrap().contains(ids[0]));
+    let note = messages.last().unwrap().text();
+    assert!(
+        note.contains("Uncollected bash") && note.contains(ids[1]),
+        "{note}"
+    );
+    s.close().await.unwrap();
+
+    let s = rt.open_or_create(&path).await.unwrap();
+    s.prompt("after reopen").await.unwrap();
+    let requests = provider.requests();
+    let messages = serde_json::to_string(&requests.last().unwrap().messages).unwrap();
+    assert!(!messages.contains("Uncollected bash"), "{messages}");
+    assert!(!messages.contains(ids[0]));
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn script_evidence_matches_the_full_journal_without_revealing_private_calls() {
     let script = fn_tool(
         spec("codemode"),

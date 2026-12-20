@@ -15,6 +15,7 @@ pub(in crate::actor) struct Context<'a> {
     pub port: Port,
     pub profile: &'a Arc<RuntimeProfile>,
     pub hint: Hint,
+    pub commands: &'a crate::actor::commands::Commands,
 }
 
 pub(super) struct Prepared {
@@ -37,7 +38,8 @@ impl Context<'_> {
         prune: Option<AttemptId>,
     ) -> Result<Option<Projection>, RuntimeError> {
         let cfg = self.profile.clone();
-        let hint = self.hint.clone();
+        let mut hint = self.hint.clone();
+        let commands = self.commands.clone();
         let desired = cfg.model_context();
         self.port
             .call(move |s| {
@@ -50,6 +52,9 @@ impl Context<'_> {
                     context_window: cfg.compaction.context_window,
                     input_tokens: cfg.compaction.input_tokens(),
                 };
+                if env.req.tools.iter().any(|t| t.name == "bash") {
+                    hint.reminder = commands.reminder(s.context(), &cfg.policy);
+                }
                 let usage_since = s.usage_since(&env);
                 let Some((projection, pruning)) =
                     env.project(s.context(), a, &policy, usage_since, prune, &hint)

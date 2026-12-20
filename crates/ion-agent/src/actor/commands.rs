@@ -32,6 +32,7 @@ enum Action {
 }
 
 struct Command {
+    model_launch: Option<ion_session::Seq>,
     policy: Policy,
     stop: CancellationToken,
     tail: Arc<Mutex<String>>,
@@ -108,6 +109,35 @@ impl Commands {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    // A checkpoint can drop the launch receipt while the session still owns
+    // the command. Never reconstruct live handles from historical output.
+    pub(super) fn reminder(
+        &self,
+        records: &[ion_session::Record],
+        policy: &Policy,
+    ) -> Option<String> {
+        // The index evicts only a covered prefix. A launch before the
+        // first retained record no longer has its original tool exchange.
+        let first = records.first()?.seq;
+        let table = self.lock();
+        let mut ids: Vec<_> = table
+            .entries
+            .iter()
+            .filter_map(|(id, cmd)| {
+                let launch = cmd.model_launch?;
+                (&cmd.policy == policy && launch < first).then_some(id.as_str())
+            })
+            .collect();
+        if ids.is_empty() {
+            return None;
+        }
+        ids.sort_unstable();
+        Some(format!(
+            "[Uncollected bash command IDs in this session: {}. Poll with command_id before retrying.]",
+            ids.join(", ")
+        ))
+    }
+
     pub(super) async fn close(&self, errors: &mut Vec<String>) {
         let commands = {
             let mut table = self.lock();
@@ -126,12 +156,12 @@ impl Commands {
 }
 
 impl ToolContext {
-    fn command_scope(&self) -> Result<(&Commands, super::EffectGuard), ToolError> {
+    fn command_scope(&self) -> Result<(&super::Scope, super::EffectGuard), ToolError> {
         let scope = self
             .scope
             .as_ref()
             .ok_or_else(|| ToolError::Denied("managed commands require an open session".into()))?;
-        Ok((&scope.commands, scope.tracker.register()?))
+        Ok((scope, scope.tracker.register()?))
     }
 
     pub async fn start_command<F, Fut>(&self, wait: Duration, run: F) -> Outcome
@@ -139,7 +169,8 @@ impl ToolContext {
         F: FnOnce(CommandIo) -> Fut + Send + 'static,
         Fut: Future<Output = Outcome> + Send + 'static,
     {
-        let (commands, guard) = self.command_scope()?;
+        let (scope, guard) = self.command_scope()?;
+        let commands = &scope.commands;
         let id = uuid::Uuid::now_v7().to_string();
         let (ready, started) = oneshot::channel();
         let cmd = {
@@ -166,6 +197,7 @@ impl ToolContext {
             };
             let task = tokio::spawn(async move { run(io).await });
             let cmd = Arc::new(Command {
+                model_launch: (scope.model_bash && scope.tool_depth == 0).then_some(scope.occ.seq),
                 policy: self.policy.clone(),
                 stop,
                 tail,
@@ -197,7 +229,8 @@ impl ToolContext {
         stop: bool,
         wait: Duration,
     ) -> Outcome {
-        let (commands, guard) = self.command_scope()?;
+        let (scope, guard) = self.command_scope()?;
+        let commands = &scope.commands;
         let cmd = commands
             .lock()
             .entries

@@ -532,6 +532,69 @@ async fn long_tool_runs_publish_before_the_reply_without_repeating_rows() {
     tty.done().await;
 }
 
+fn managed_bash(args: Value) -> [Value; 2] {
+    [
+        json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"shell","function":{"name":"bash","arguments":args.to_string()}}]}}]}),
+        json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
+    ]
+}
+
+#[tokio::test]
+async fn compacted_reader_can_be_collected_after_its_receipt_leaves_recent_history() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    save(&cli, vec![route("local", sock.local_addr().unwrap())]);
+    let args = ["--session", "reader.db"];
+    let mut tty = Pty::open(&mut cli.cmd(args));
+    tty.ready().await;
+    tty.send("start a reader and run checks\r").await;
+    let (mut conn, _) = request(&sock).await;
+    respond(&mut conn, &managed_bash(json!({"command":"printf x >> launches; read x && echo \"$x\" > value","yield_ms":0,"timeout_secs":30}))).await;
+    let (mut conn, req) = request(&sock).await;
+    let view = req["messages"].as_array().unwrap().last().unwrap()["content"]
+        .as_str()
+        .unwrap();
+    let id = view
+        .lines()
+        .next()
+        .unwrap()
+        .strip_prefix("Running: command_id=")
+        .unwrap();
+    bash_batch(&mut conn, &["true"; 6]).await;
+    let (mut conn, _) = request(&sock).await;
+    say(&mut conn, "Checks complete").await;
+    tty.until_idle("Checks complete").await;
+    tty.send("/compact\r").await;
+    let (pending, _) = request(&sock).await;
+    tty.until_visible("Esc cancels").await;
+    tty.send("\x1b[27u").await;
+    tty.until_visible("Compaction cancelled").await;
+    drop(pending);
+    tty.send("/compact\r").await;
+    let (mut conn, _) = request(&sock).await;
+    say(&mut conn, "Six checks passed.").await;
+    tty.until_visible("Context compacted").await;
+    tty.send("send mars to the reader\r").await;
+    let (mut conn, req) = request(&sock).await;
+    let messages = req["messages"].to_string();
+    assert!(messages.contains(id), "{messages}");
+    respond(
+        &mut conn,
+        &managed_bash(json!({"command_id":id,"stdin":"mars\n","yield_ms":3000})),
+    )
+    .await;
+    let (mut conn, req) = request(&sock).await;
+    let messages = req["messages"].to_string();
+    assert!(messages.contains("exited successfully"));
+    assert!(!messages.contains("Uncollected bash"), "{messages}");
+    assert_eq!(fs::read(cli.path().join("launches")).unwrap(), b"x");
+    assert_eq!(fs::read(cli.path().join("value")).unwrap(), b"mars\n");
+    say(&mut conn, "Reader finished").await;
+    tty.until_idle("Reader finished").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
 #[tokio::test]
 async fn model_can_yield_and_finish_a_command_on_the_next_turn() {
     let Some(sock) = listen().await else { return };
@@ -539,17 +602,11 @@ async fn model_can_yield_and_finish_a_command_on_the_next_turn() {
     save(&cli, vec![route("local", sock.local_addr().unwrap())]);
     let mut tty = Pty::open(&mut cli.cmd(["--session", "managed.db"]));
     tty.ready().await;
-    let bash = |args: Value| {
-        [
-            json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"shell","function":{"name":"bash","arguments":args.to_string()}}]}}]}),
-            json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
-        ]
-    };
     tty.send("start a reader\r").await;
     let (mut conn, _) = request(&sock).await;
     respond(
         &mut conn,
-        &bash(json!({"command":"read x; echo reply-$x","yield_ms":0,"timeout_secs":20})),
+        &managed_bash(json!({"command":"read x; echo reply-$x","yield_ms":0,"timeout_secs":20})),
     )
     .await;
     let (mut conn, req) = request(&sock).await;
@@ -572,7 +629,7 @@ async fn model_can_yield_and_finish_a_command_on_the_next_turn() {
     let (mut conn, _) = request(&sock).await;
     respond(
         &mut conn,
-        &bash(json!({"command_id":id,"stdin":"mars\n","yield_ms":3000})),
+        &managed_bash(json!({"command_id":id,"stdin":"mars\n","yield_ms":3000})),
     )
     .await;
     let (mut conn, req) = request(&sock).await;

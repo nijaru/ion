@@ -9,7 +9,9 @@ use super::{
 };
 use crate::{RuntimeError, RuntimeProfile, ToolContext};
 use futures_util::{StreamExt, stream::FuturesUnordered};
-use ion_session::{ActiveTool, LiveTail, MachineError, PromptOrigin, ToolStatus, TurnId};
+use ion_session::{
+    ActiveTool, ActiveTurnSummary, LiveTail, MachineError, PromptOrigin, ToolStatus,
+};
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -101,7 +103,7 @@ impl SessionActor {
             .map(|(i, mut call)| {
                 let mut ctx = self.tool_context(
                     call.info(),
-                    turn,
+                    active,
                     compact,
                     cancel.child_token(),
                     budget,
@@ -144,7 +146,7 @@ impl SessionActor {
     fn tool_context(
         &self,
         call: &CallInfo,
-        turn: TurnId,
+        active: &ActiveTurnSummary,
         compact: bool,
         cancel: CancellationToken,
         budget: usize,
@@ -159,6 +161,7 @@ impl SessionActor {
         let tracker = EffectTracker::new(port.clone(), ctx.cancel.clone());
         ctx.scope = Some(super::Scope {
             commands: self.commands.clone(),
+            model_bash: !active.is_operator() && call.tool == "bash",
             context,
             port,
             profile: self.profile.clone(),
@@ -171,7 +174,7 @@ impl SessionActor {
             children: self.children.clone(),
             session_depth: self.depth,
             tool_depth: 0,
-            turn,
+            turn: active.turn,
             generation: call.generation,
             occ: call.occ,
             cancel: ctx.cancel.clone(),

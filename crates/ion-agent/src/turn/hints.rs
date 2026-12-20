@@ -7,6 +7,7 @@ use super::ContextPolicy;
 
 #[derive(Clone, Default)]
 pub struct Hint {
+    pub(crate) reminder: Option<String>,
     last: Arc<Mutex<Option<(u64, u64)>>>,
 }
 
@@ -28,28 +29,48 @@ impl Hint {
         out: &mut ProjectedContext,
         tokens: &mut Option<u64>,
     ) -> Option<Receipt> {
+        if let Some(text) = &self.reminder {
+            let msg = Message {
+                role: Role::User,
+                parts: vec![ContentPart::Text(text.clone())],
+            };
+            Self::append(cfg, out, tokens, msg);
+        }
         let n = (*tokens).filter(|_| cfg.hints)?;
         let window = cfg
             .context_window
             .unwrap_or((cfg.context.max_input_bytes / 4) as u64);
         let (msg, sent) = self.note(n, window)?;
+        Self::append(cfg, out, tokens, msg)?;
+        Some(sent)
+    }
+
+    fn append(
+        cfg: &ContextPolicy<'_>,
+        out: &mut ProjectedContext,
+        tokens: &mut Option<u64>,
+        msg: Message,
+    ) -> Option<()> {
         let bytes = ion_ai::json_len(&msg).ok()? + usize::from(!out.messages.is_empty());
         let total = out.estimated_bytes.checked_add(bytes)?;
-        let count = n.checked_add((bytes as u64 * 2).div_ceil(7))?;
+        let count = tokens.map(|n| n.saturating_add((bytes as u64 * 2).div_ceil(7)));
         // An optional reminder must never force a cut or crowd out the reply.
         if total
             > cfg
                 .context
                 .max_input_bytes
                 .saturating_sub(cfg.context.reply_reserve_bytes)
-            || cfg.input_tokens.is_some_and(|limit| count > limit)
+            || cfg
+                .input_tokens
+                .zip(count)
+                .is_some_and(|(limit, n)| n > limit)
         {
             return None;
         }
         out.messages.push(msg);
         out.estimated_bytes = total;
-        *tokens = Some(count);
-        Some(sent)
+        *tokens = count;
+        Some(())
     }
 
     fn note(&self, tokens: u64, window: u64) -> Option<(Message, Receipt)> {

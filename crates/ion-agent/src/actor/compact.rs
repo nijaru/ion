@@ -48,6 +48,7 @@ impl SessionActor {
             port: self.store.port(),
             profile: &self.profile,
             hint: self.hint.clone(),
+            commands: &self.commands,
         }
     }
 

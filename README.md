@@ -154,8 +154,10 @@ exit status. Interrupting a launch stops and joins the command; interrupting
 a later wait leaves it running. The original `timeout_secs` still applies.
 
 Each open session holds up to eight such commands, including finished commands
-awaiting collection. They use pipes, not a terminal. Closing the session stops
-and joins them. Reopening restores recorded results, not live processes.
+awaiting collection. They use pipes, not a terminal. After compaction, Ion reminds
+the model of uncollected IDs from direct `bash` calls when space permits.
+Closing the session stops and joins them. Reopening restores recorded results,
+not live processes.
 
 ### History, search, and copy
 
