@@ -440,11 +440,8 @@ impl IonHome {
         match read_regular(&path, CONFIG_LIMIT).map_err(|err| at(&path, err))? {
             Some(buf) => {
                 let buf = buf.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&buf);
-                let mut cfg: Config = serde_json::from_slice(buf)
+                let cfg: Config = serde_json::from_slice(buf)
                     .map_err(|err| at(&path, io::Error::new(io::ErrorKind::InvalidData, err)))?;
-                // An exact copy names the same binding. Never choose between
-                // different endpoints or credentials by list order.
-                cfg.routes.retain(|r| Some(r) != cfg.active.as_ref());
                 cfg.check_lists().map_err(|err| at(&path, err))?;
                 Ok(cfg)
             }

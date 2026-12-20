@@ -241,7 +241,7 @@ in the editor. Sign in or switch models, then press `Enter` to send it.
 ### Select a model
 
 - **TUI:** Use `/model provider/model` or a unique catalog ID. Partial, ambiguous, or unavailable names search across providers, including unconfigured catalog entries. Try `astra openai`.
-- **Saved bindings:** In `config.json`, `active` holds the default route and `routes` holds the other saved routes. Ion ignores exact copies of `active` in `routes` when loading. Conflicting bindings for the same provider/model pair are rejected.
+- **Saved bindings:** In `config.json`, `active` holds the default route and `routes` holds the other saved routes. Each provider/model pair may appear only once across both.
 - **Defaults:** `/model`, `Enter` in the picker, and `Ctrl+P` switch only this session. `Ctrl+S` in the picker also saves the default. Ion saves discovered routes for reuse on resume.
 - **CLI:** `--model PROVIDER/MODEL` overrides one launch. Unique substrings and unqualified IDs (even `vendor/model`) work. Known provider prefixes take precedence. Qualify ambiguous names.
 - **Effort:** Both forms accept `model:effort` (for example, `provider/model:high`). Literal IDs containing colons win first. `--thinking` overrides the suffix.
