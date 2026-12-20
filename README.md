@@ -53,6 +53,7 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 | `Ctrl+Z` | Suspend Ion in a Unix shell with job control. Run `fg` to resume. |
 | `Ctrl+L`, `/model` | Open the model picker. Press `Ctrl+L` again to manage providers without losing your draft. |
 | `Ctrl+P`, `Shift+Tab` | Cycle model routes or thinking levels, respectively. |
+| `Alt+T` | Choose a thinking level without changing the model or losing your draft. |
 | `Ctrl+O` | Expand or collapse tool output without leaving the composer. |
 | `Ctrl+T` | Show or hide reasoning without changing the model’s effort. |
 | `Ctrl+X`, `/copy` | Request a clipboard copy of the latest committed assistant text via OSC 52. |
@@ -242,7 +243,9 @@ in the editor. Sign in or switch models, then press `Enter` to send it.
 
 - **TUI:** Use `/model provider/model` or a unique catalog ID. Partial, ambiguous, or unavailable names search across providers, including unconfigured catalog entries. Try `astra openai`.
 - **Saved bindings:** In `config.json`, `active` holds the default route and `routes` holds the other saved routes. Each provider/model pair may appear only once across both.
-- **Defaults:** `/model`, `Enter` in the picker, and `Ctrl+P` switch only this session. `Ctrl+S` in the picker also saves the default. Ion saves discovered routes for reuse on resume.
+- **Picker:** Open with `Ctrl+L`. Filter by provider with `Ctrl+P` or `Shift+Tab` (reverse). `Tab` also advances providers unless it switches between Selected and All. Choose a model, then a thinking level and speed when offered. `Esc` goes back. Nothing changes until the final confirmation.
+- **Defaults:** `Enter` switches this session. `Ctrl+S` also saves the model and any explicit thinking level as defaults after confirmation. Ion saves discovered routes for reuse on resume. An exact `/model provider/model` or `Ctrl+P` from the editor switches directly.
+- **Speed:** On supported Codex models, Fast requests priority service and may increase usage. It lasts until a model switch, reload or session restart. Saving a default never opts future sessions into Fast.
 - **CLI:** `--model PROVIDER/MODEL` overrides one launch. Unique substrings and unqualified IDs (even `vendor/model`) work. Known provider prefixes take precedence. Qualify ambiguous names.
 - **Effort:** Both forms accept `model:effort` (for example, `provider/model:high`). Literal IDs containing colons win first. `--thinking` overrides the suffix.
 - **Thinking level:** `Shift+Tab` cycles levels without changing the default. In `/thinking`, `Enter` applies a level and `Ctrl+S` also saves it as that model's default.

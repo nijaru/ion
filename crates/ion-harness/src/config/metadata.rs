@@ -12,6 +12,14 @@ pub struct CatalogModel {
     pub id: &'static str,
     pub context_window: u64,
     pub release_date: Option<&'static str>,
+    pub priority: bool,
+}
+
+impl CatalogModel {
+    const fn with_priority(mut self) -> Self {
+        self.priority = true;
+        self
+    }
 }
 
 const fn model(
@@ -23,6 +31,7 @@ const fn model(
         id,
         context_window,
         release_date,
+        priority: false,
     }
 }
 
@@ -55,6 +64,14 @@ pub fn default_model(provider: &str) -> Option<&'static str> {
 }
 
 impl Route {
+    pub fn supports_priority(&self) -> bool {
+        self.wire == WireFormat::CodexResponses
+            && self.provider == CODEX_PROVIDER_ID
+            && catalog::OPENAI_CODEX
+                .iter()
+                .any(|m| m.id == self.model && m.priority)
+    }
+
     pub fn supported_efforts(&self) -> &'static [Effort] {
         if self.wire == WireFormat::CodexResponses {
             return &Effort::ALL[1..];

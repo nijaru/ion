@@ -45,6 +45,12 @@ impl Host<'_> {
             .filter(|(id, _)| seen.insert(id.clone()))
             .map(|(id, route)| {
                 let info = facts.entry(id.clone()).or_default();
+                if ion_harness::config::Provider::find(&route.provider).is_some()
+                    || route.default_effort.is_some()
+                {
+                    info.controls = Some(self.meta(cfg, Some(route)));
+                }
+                info.priority = route.supports_priority();
                 info.context = route
                     .context_window
                     .or(info.context)
@@ -83,6 +89,9 @@ impl Host<'_> {
                 if !seen.insert(id.clone()) {
                     continue;
                 }
+                let route = p.route(entry.id);
+                info.controls = Some(self.meta(cfg, Some(&route)));
+                info.priority = route.supports_priority();
                 info.context = Some(entry.context_window);
                 let target = if ready { &mut rows } else { &mut offline };
                 target.push(PickerRow {

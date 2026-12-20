@@ -199,7 +199,8 @@ impl Snapshot {
         }
         let model = single_line(&s.model.model.0);
         let level = s.effort.map_or("default", ion_ai::Effort::label);
-        let right = format!("{model} · {level}");
+        let speed = if self.meta.fast { " · Fast" } else { "" };
+        let right = format!("{model} · {level}{speed}");
         let qualified = (!is_unconfigured(&s.model))
             .then(|| format!("{}/{right}", single_line(&s.model.provider.0)));
         (model, right, qualified)

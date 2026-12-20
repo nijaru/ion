@@ -682,6 +682,9 @@ async fn model_discovery_merges_in_place_and_persists_runtime_windows() {
     tty.send("\x1b[F").await;
     tty.until_visible("›   qwen-variant").await;
     tty.send("\r").await;
+    tty.until_visible("Thinking (").await;
+    assert_eq!(active(&home).model, "qwen-base");
+    tty.send("\r").await;
     tty.until("Model: local/qwen-variant").await;
     assert_eq!(active(&home).model, "qwen-base");
     let sock = sock.into_std().unwrap();
@@ -777,7 +780,18 @@ async fn model_search_explains_offline_routes_and_reflects_login() {
     })
     .await;
     tty.send("\x13").await;
+    tty.until_visible("Thinking (").await;
+    assert_eq!(active(&home).model, "initial");
+    tty.send("\x1b[F\r").await;
+    tty.until_visible("Speed (").await;
+    assert_eq!(active(&home).model, "initial");
+    tty.send("\x1b[27u").await;
+    tty.until_visible("Thinking (").await;
+    tty.send("\r").await;
+    tty.until_visible("Fast · increased usage").await;
+    tty.send("\x1b[B\r").await;
     tty.until("Default model: openai-codex/gpt-6.2-sol").await;
+    assert_eq!(active(&home).default_effort, Some(Effort::XHigh));
     let route = active(&home);
     assert_eq!(route.provider, "openai-codex");
     assert_eq!(route.effective_context_window(), Some(500_000));

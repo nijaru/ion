@@ -66,6 +66,7 @@ impl Host<'_> {
             default_effort: route.and_then(Route::supported_default_effort),
             efforts: route.map(Route::supported_efforts),
             requires_thinking: route.is_some_and(|r| !r.supports_effort(Effort::Off)),
+            fast: false,
             pricing: route
                 .and_then(|r| r.effective_pricing())
                 .map(|p| ModelPricing {
@@ -77,7 +78,12 @@ impl Host<'_> {
         }
     }
 
-    pub(super) fn remember(&self, selected: Route, save: bool) -> std::result::Result<(), String> {
+    pub(super) fn remember(
+        &self,
+        mut selected: Route,
+        save: bool,
+        effort: Option<Effort>,
+    ) -> std::result::Result<(), String> {
         self.setup
             .home
             .update_config(|cfg| -> Result<()> {
@@ -86,25 +92,35 @@ impl Host<'_> {
                     return Err(input("route changed during selection").into());
                 }
                 if save {
-                    cfg.select_route(selected);
+                    selected.default_effort = effort.or(selected.default_effort);
+                    cfg.select_route(selected.clone());
                 } else {
-                    cfg.update_route(selected);
+                    cfg.update_route(selected.clone());
                 }
                 Ok(())
             })
-            .map_err(|err| err.to_string())
+            .map_err(|err| err.to_string())?;
+        if save && effort.is_some() {
+            self.scope.borrow_mut().saved_effort(&selected);
+        }
+        Ok(())
     }
 
     pub(super) async fn switch_route(
         &self,
         session: &Session,
         id: &str,
-        effort: Option<Effort>,
-        save: bool,
+        options: ion::ModelOptions,
     ) -> std::result::Result<ModelSwitch, String> {
+        let ion::ModelOptions { effort, save, fast } = options;
         let (cfg, route) = self.configured(id).map_err(|e| e.to_string())?;
-        let client = self.client(&route)?;
-        let meta = self.meta(&cfg, Some(&route));
+        let client = (
+            super::super::provider_with_speed(&self.setup.home, &route, fast)
+                .map_err(|e| e.to_string())?,
+            model_ref(&route),
+        );
+        let mut meta = self.meta(&cfg, Some(&route));
+        meta.fast = fast;
         // A discovered endpoint must be resolvable on resume without rediscovery.
         let persist = save
             || qualified_route(&cfg, &route.provider, &route.model)
@@ -122,7 +138,10 @@ impl Host<'_> {
         match selected {
             Ok(mut selected) => {
                 if persist {
-                    selected.saved = self.remember(route, save);
+                    selected.saved = self.remember(route, save, effort);
+                    if save && selected.saved.is_ok() {
+                        selected.meta.default_effort = effort.or(selected.meta.default_effort);
+                    }
                 }
                 selected.retired = retired;
                 Ok(selected)

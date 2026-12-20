@@ -27,6 +27,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
         &hint(BACK, "close")
     };
     let scope: &str = match (menu.scoped_rows.is_some(), menu.show_all_models) {
+        (false, _) if menu.kind == MenuKind::Model => &hint(SCOPE, "provider"),
         (false, _) => "",
         (true, true) => &hint(SCOPE, "selected"),
         (true, false) => &hint(SCOPE, "all"),
@@ -88,6 +89,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
         ],
         MenuKind::Thinking | MenuKind::Manage if choice.is_none() => &[clear, exit],
         MenuKind::Thinking => &[select, &hint(SAVE, "save as default"), exit],
+        MenuKind::Speed => &[select, &hint(SAVE, "save model and effort"), exit],
         MenuKind::Manage => &[&hint(ACCEPT, "choose"), &hint(BACK, "back")],
         MenuKind::Providers => match choice {
             None => &[clear, exit],

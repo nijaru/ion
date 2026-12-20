@@ -12,6 +12,7 @@ pub(super) type Facts = BTreeMap<String, crate::ModelFacts>;
 #[derive(Default)]
 pub(super) struct Models {
     pub facts: Facts,
+    pub filter: Option<String>,
     name: u16,
     provider: u16,
 }

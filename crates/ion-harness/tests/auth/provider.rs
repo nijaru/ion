@@ -61,6 +61,29 @@ async fn next(rx: &mut EventStream) -> Result<StreamEvent, ion_ai::WireError> {
 }
 
 #[tokio::test]
+async fn priority_is_opt_in_and_changes_execution_identity() {
+    let server = Server::new().await;
+    let home = Home::new();
+    home.login(&server, "old", 3600).await;
+    let provider = || CodexProvider::new(home.store(), server.oauth(), endpoint(&server)).unwrap();
+    let normal = provider();
+    let fast = provider().with_priority(true);
+    assert_ne!(normal.execution_identity(), fast.execution_identity());
+    for (p, expected) in [(&normal, None), (&fast, Some("priority"))] {
+        let serve = async {
+            let (conn, req) = server.accept("/backend-api/codex/responses").await;
+            let doc: Value = serde_json::from_str(&req.body).unwrap();
+            assert_eq!(doc.get("service_tier").and_then(Value::as_str), expected);
+            respond(conn, "400 Bad Request", "application/json", "{}").await;
+        };
+        let (out, ()) = timeout(WAIT, async { tokio::join!(p.stream(request()), serve) })
+            .await
+            .unwrap();
+        assert!(out.is_err());
+    }
+}
+
+#[tokio::test]
 async fn retries_pre_stream_401_once_without_changing_identity() {
     for retry_succeeds in [true, false] {
         let server = Server::new().await;

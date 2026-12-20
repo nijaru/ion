@@ -167,6 +167,7 @@ impl Command {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum Choice {
     Model(String),
+    Pick(models::Pick),
     Thinking(Option<Effort>),
     Session(crate::SessionTarget),
     Navigate(navigation::Target),
@@ -187,6 +188,7 @@ pub(super) enum Choice {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum MenuKind {
     Model,
+    Speed,
     Scoped,
     Thinking,
     Settings,
@@ -222,7 +224,7 @@ pub(super) struct Menu {
     pub scoped_rows: Option<Vec<PickerRow<Choice>>>,
     pub(super) show_all_models: bool,
     restore_models: bool,
-    browse_len: usize,
+    pub(super) browse_len: usize,
     pub show_path: bool,
     pub warning: Option<String>,
     pub detail: Option<String>,
@@ -340,11 +342,8 @@ impl TuiApp {
                 return;
             }
             Kind::Model => Action::FindModel(args),
+            Kind::Thinking if args.is_empty() => return self.thinking_menu(),
             Kind::Thinking if !self.can_think() => return,
-            Kind::Thinking if args.is_empty() => {
-                self.thinking_menu();
-                return;
-            }
             Kind::Thinking => {
                 let levels = self.session.meta.levels();
                 let Some(level) = levels
@@ -457,7 +456,10 @@ impl TuiApp {
         }
     }
 
-    fn thinking_menu(&mut self) {
+    pub(super) fn thinking_menu(&mut self) {
+        if !self.can_think() {
+            return;
+        }
         let active = self.session.settings.as_ref().and_then(|s| s.effort);
         let rows = self
             .session
@@ -593,6 +595,12 @@ impl TuiApp {
             menu.query_changed();
         } else if key == PATH && menu.kind == MenuKind::Sessions {
             menu.show_path = !menu.show_path;
+        } else if menu.kind == MenuKind::Model
+            && (key == PROVIDER
+                || (key == SCOPE && menu.scoped_rows.is_none())
+                || key == Key::ShiftTab)
+        {
+            menu.cycle_provider(key == Key::ShiftTab);
         } else if key == SCOPE && menu.kind == MenuKind::Model {
             menu.toggle_model_scope();
         } else if key == SCOPE && menu.kind == MenuKind::Sessions {
@@ -613,11 +621,16 @@ impl TuiApp {
             };
             let save = key == SAVE;
             let action = match choice {
-                Choice::Model(id) => Action::Model {
-                    id,
-                    effort: models::resolve(&menu.all_rows, menu.query.trim()).effort,
-                    save,
-                },
+                Choice::Model(id) => {
+                    let level = models::resolve(&menu.all_rows, menu.query.trim()).effort;
+                    self.pick_model(id, level, save);
+                    return true;
+                }
+                Choice::Pick(mut pick) => {
+                    pick.save |= save;
+                    self.finish_pick(pick);
+                    return true;
+                }
                 Choice::Thinking(level) if save => Action::SaveThinking(level),
                 Choice::Thinking(level) => Action::Think(level),
                 Choice::Session(id) => Action::Switch(id),

@@ -334,6 +334,7 @@ impl TuiApp {
             EDIT => self.actions.push_back(Action::EditDraft),
             COPY_REPLY => self.copy_answer(),
             EFFORT => self.cycle_thinking(),
+            PICK_EFFORT => self.thinking_menu(),
             BACK if self.busy() => self.request_stop(),
             BACK if self.composer.cancel_preview() => {}
             CANCEL => self.clear_or_exit(Instant::now()),

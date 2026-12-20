@@ -92,6 +92,7 @@ async fn model_action_refreshes_limits_and_prices_without_resetting_totals() {
             &mut app,
             Action::Model {
                 id: "priced".into(),
+                fast: false,
                 effort: None,
                 save: false
             }
@@ -121,6 +122,7 @@ async fn model_action_refreshes_limits_and_prices_without_resetting_totals() {
         &mut app,
         Action::Model {
             id: "unknown".into(),
+            fast: false,
             effort: None,
             save: false,
         },

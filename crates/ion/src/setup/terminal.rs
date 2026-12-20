@@ -375,10 +375,9 @@ impl TuiHost for Host<'_> {
         &self,
         session: &Session,
         id: &str,
-        effort: Option<Effort>,
-        save: bool,
+        options: ion::ModelOptions,
     ) -> std::result::Result<ModelSwitch, String> {
-        self.switch_route(session, id, effort, save).await
+        self.switch_route(session, id, options).await
     }
     fn save_model_effort(
         &self,

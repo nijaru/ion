@@ -5,7 +5,10 @@ use super::{Choice, Key, Menu, MenuKind, models};
 
 impl Menu {
     pub fn filterable(&self) -> bool {
-        !matches!(self.kind, MenuKind::Thinking | MenuKind::Manage)
+        !matches!(
+            self.kind,
+            MenuKind::Thinking | MenuKind::Speed | MenuKind::Manage
+        )
     }
 
     pub fn placeholder(&self) -> &'static str {
@@ -28,6 +31,7 @@ impl Menu {
             MenuKind::Model => "Model",
             MenuKind::Scoped => "Selected models",
             MenuKind::Thinking => "Thinking",
+            MenuKind::Speed => "Speed",
             MenuKind::Settings => "Settings",
             MenuKind::Providers => "Providers",
             MenuKind::Manage => return self.provider_id().unwrap_or_default(),
@@ -67,6 +71,10 @@ impl Menu {
             } else {
                 " · Recent activity"
             });
+        }
+        if let Some(provider) = &self.models.filter {
+            title.push_str(" · ");
+            title.push_str(provider);
         }
         if self.scoped_rows.is_some() {
             title.push_str(if self.show_all_models {
@@ -123,7 +131,7 @@ impl Menu {
             self.update_sessions(0, preferred);
             return;
         }
-        let rows: Vec<_> = if self.kind == MenuKind::Prompts {
+        let mut rows: Vec<_> = if self.kind == MenuKind::Prompts {
             super::prompts::filter(&self.all_rows, &self.query)
         } else if self.kind == MenuKind::Model {
             let source = self
@@ -161,6 +169,9 @@ impl Menu {
             matches
         };
         if matches!(self.kind, MenuKind::Model | MenuKind::Scoped) {
+            if let Some(provider) = &self.models.filter {
+                rows.retain(|row| matches!(&row.id, Choice::Model(id) if id.split_once('/').is_some_and(|(p,_)| p == provider)));
+            }
             self.models.measure_rows(&rows);
         }
         self.picker
@@ -171,6 +182,7 @@ impl Menu {
     pub(super) fn toggle_model_scope(&mut self) {
         if self.scoped_rows.is_some() {
             self.show_all_models = !self.show_all_models;
+            self.models.filter = None;
             let selected = self.picker.selected().map(|row| row.id.clone());
             self.filter(selected);
         }
@@ -227,7 +239,7 @@ impl Menu {
         matches!(
             (self.kind, key),
             (_, ACCEPT)
-                | (MenuKind::Model | MenuKind::Thinking, SAVE)
+                | (MenuKind::Model | MenuKind::Thinking | MenuKind::Speed, SAVE)
                 | (MenuKind::Changes, REVISE)
         )
     }

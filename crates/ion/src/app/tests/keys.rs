@@ -340,6 +340,12 @@ fn reasoning_picker_cycle_and_direct_input_share_route_efforts() {
     }
     app.key(Key::ShiftTab);
     assert_eq!(app.next_action(), Some(Action::Think(Some(Effort::Low))));
+    app.composer.insert("keep draft");
+    app.key(Key::AltChar('t'));
+    assert_eq!(app.menu.as_ref().unwrap().picker.len(), 5);
+    app.key(Key::Escape);
+    assert_eq!(app.composer.text(), "keep draft");
+    app.key(Key::Ctrl('u'));
     feed(&mut app, b"/thinking\r");
     assert_eq!(app.menu.as_ref().unwrap().picker.len(), 5);
     for label in ["off", "low", "medium", "high", "xhigh"] {

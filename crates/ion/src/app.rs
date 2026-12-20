@@ -40,10 +40,10 @@ mod usage;
 
 use controls::Surface;
 pub use host::{
-    ForkTarget, ModelCatalog, ModelFacts, ModelMeta, ModelPricing, ModelRoute, ModelSwitch,
-    ProviderAccess, ProviderInfo, Reload, SessionRows, SessionSwitch, SessionTarget, SkillCommand,
-    StatusOptions, ToolSetting, TreeSource, TreeTarget, TuiHost, UNCONFIGURED_PROVIDER, UiPrefs,
-    unavailable_route,
+    ForkTarget, ModelCatalog, ModelFacts, ModelMeta, ModelOptions, ModelPricing, ModelRoute,
+    ModelSwitch, ProviderAccess, ProviderInfo, Reload, SessionRows, SessionSwitch, SessionTarget,
+    SkillCommand, StatusOptions, ToolSetting, TreeSource, TreeTarget, TuiHost,
+    UNCONFIGURED_PROVIDER, UiPrefs, unavailable_route,
 };
 #[cfg(windows)]
 pub use terminal::{ConsoleInput, ConsoleOutput};
@@ -89,6 +89,7 @@ pub enum Action {
     },
     FindModel(String),
     Model {
+        fast: bool,
         id: String,
         effort: Option<Effort>,
         save: bool,

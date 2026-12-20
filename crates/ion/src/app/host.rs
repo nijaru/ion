@@ -26,6 +26,8 @@ pub enum ProviderAccess {
 pub struct ModelFacts {
     /// Discovery found the ID but cannot determine which connection to use.
     pub connection_conflict: bool,
+    pub controls: Option<ModelMeta>,
+    pub priority: bool,
     pub context: Option<u64>,
     pub released: Option<String>,
 }
@@ -114,6 +116,14 @@ pub struct Reload {
     pub retired: Result<(), String>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ModelOptions {
+    pub effort: Option<Effort>,
+    /// Save the model and explicit effort, never a premium tier.
+    pub save: bool,
+    pub fast: bool,
+}
+
 pub struct ModelSwitch {
     pub meta: ModelMeta,
     /// A save failure does not undo a switch already accepted by the session.
@@ -172,6 +182,7 @@ pub struct ModelMeta {
     pub default_effort: Option<Effort>,
     pub efforts: Option<&'static [Effort]>,
     pub requires_thinking: bool,
+    pub fast: bool,
 }
 
 impl ModelMeta {
@@ -466,9 +477,12 @@ pub trait TuiHost {
         &self,
         session: &Session,
         id: &str,
-        effort: Option<Effort>,
-        save: bool,
+        options: ModelOptions,
     ) -> Result<ModelSwitch, String> {
+        let ModelOptions { effort, save, fast } = options;
+        if fast {
+            return Err("Fast mode is unavailable".into());
+        }
         if save {
             return Err("Saving model defaults is unavailable".into());
         }

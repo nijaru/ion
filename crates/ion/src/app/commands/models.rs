@@ -1,7 +1,149 @@
 use super::{Choice, MenuKind};
 use crate::{PickerRow, TuiApp};
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(in crate::app) struct Pick {
+    id: String,
+    effort: Option<ion_ai::Effort>,
+    pub(super) save: bool,
+    fast: Option<bool>,
+}
+
+impl Pick {
+    fn row(self, label: &str) -> PickerRow<Choice> {
+        PickerRow {
+            id: Choice::Pick(self),
+            label: label.into(),
+            available: true,
+        }
+    }
+}
+
+impl super::Menu {
+    pub(super) fn cycle_provider(&mut self, reverse: bool) {
+        let source = self
+            .scoped_rows
+            .as_deref()
+            .filter(|_| !self.show_all_models)
+            .unwrap_or(&self.all_rows[..self.browse_len]);
+        let providers: std::collections::BTreeSet<_> = source
+            .iter()
+            .filter_map(|r| match &r.id {
+                Choice::Model(id) => id.split_once('/').map(|(p, _)| p),
+                _ => None,
+            })
+            .collect();
+        if providers.len() < 2 {
+            self.models.filter = None;
+            self.query_changed();
+            return;
+        }
+        let tabs: Vec<_> = std::iter::once(None)
+            .chain(providers.into_iter().map(Some))
+            .collect();
+        let at = tabs
+            .iter()
+            .position(|p| *p == self.models.filter.as_deref())
+            .unwrap_or(0);
+        let next = if reverse { at + tabs.len() - 1 } else { at + 1 };
+        self.models.filter = tabs[next % tabs.len()].map(str::to_owned);
+        self.query_changed();
+    }
+}
+
 impl TuiApp {
+    fn stage(
+        &mut self,
+        kind: MenuKind,
+        rows: Vec<PickerRow<Choice>>,
+        active: Option<Choice>,
+        detail: String,
+    ) {
+        let parent = self.menu.take().map(Box::new);
+        self.open_menu(kind, rows, active);
+        if let Some(menu) = &mut self.menu {
+            menu.parent = parent;
+            menu.detail = Some(detail);
+        }
+    }
+
+    pub(super) fn pick_model(&mut self, id: String, effort: Option<ion_ai::Effort>, save: bool) {
+        let Some(menu) = self.menu.as_ref() else {
+            return;
+        };
+        let facts = menu.models.facts.get(&id);
+        let pick = Pick {
+            id: id.clone(),
+            effort,
+            save,
+            fast: (!facts.is_some_and(|f| f.priority)).then_some(false),
+        };
+        if effort.is_none()
+            && let Some(meta) = facts.and_then(|f| f.controls)
+            && meta.levels().count() > 1
+        {
+            let current = (menu.active.as_ref() == Some(&Choice::Model(id.clone())))
+                .then(|| self.session.settings.as_ref().and_then(|s| s.effort))
+                .flatten();
+            let active = Choice::Pick(Pick {
+                effort: current,
+                ..pick.clone()
+            });
+            let rows = std::iter::once(pick.clone().row("Default"))
+                .chain(meta.levels().map(|level| {
+                    Pick {
+                        effort: level,
+                        ..pick.clone()
+                    }
+                    .row(super::effort(level))
+                }))
+                .collect();
+            let label = if save {
+                format!("{id} · will save default")
+            } else {
+                id
+            };
+            self.stage(MenuKind::Thinking, rows, Some(active), label);
+        } else {
+            self.finish_pick(pick);
+        }
+    }
+
+    pub(super) fn finish_pick(&mut self, pick: Pick) {
+        if let Some(fast) = pick.fast {
+            self.menu = None;
+            self.actions.push_back(super::Action::Model {
+                id: pick.id,
+                effort: pick.effort,
+                save: pick.save,
+                fast,
+            });
+            return;
+        }
+        let rows = [(false, "Default"), (true, "Fast · increased usage")]
+            .into_iter()
+            .map(|(fast, label)| {
+                Pick {
+                    fast: Some(fast),
+                    ..pick.clone()
+                }
+                .row(label)
+            })
+            .collect();
+        let effort = pick.effort.map_or("default", ion_ai::Effort::label);
+        let saving = if pick.save {
+            " · will save model and effort"
+        } else {
+            ""
+        };
+        self.stage(
+            MenuKind::Speed,
+            rows,
+            None,
+            format!("{} · {effort}{saving} · speed not saved", pick.id),
+        );
+    }
+
     pub(in crate::app) fn start_models(&mut self, query: &str) {
         let active = self.current_model();
         self.status = None;
@@ -356,6 +498,53 @@ mod tests {
     }
 
     #[test]
+    fn staged_selection_keeps_the_draft_and_commits_only_on_final_confirmation() {
+        let mut app = TuiApp::new(80, 24);
+        app.composer.insert("draft");
+        app.start_models("");
+        let token = app.models_request().unwrap();
+        let mut catalog = crate::ModelCatalog::from(vec![row("a/local"), row("b/model")]);
+        catalog.facts.insert(
+            "b/model".into(),
+            crate::ModelFacts {
+                controls: Some(crate::ModelMeta {
+                    efforts: Some(&[ion_ai::Effort::High]),
+                    ..Default::default()
+                }),
+                priority: true,
+                ..Default::default()
+            },
+        );
+        app.model_rows(&(), token, Ok(catalog), Some(Ok(())));
+        let mut out = crate::ShadowDiff::new(Vec::new());
+        for key in [
+            Key::ShiftTab,
+            Key::Enter,
+            Key::End,
+            Key::Enter,
+            Key::Escape,
+            Key::Enter,
+            Key::Down,
+        ] {
+            app.render(std::time::Instant::now(), &mut out).unwrap();
+            app.step(crate::TermEvent::Key(key), None).unwrap();
+            assert_eq!(app.next_action(), None, "{key:?}");
+        }
+        app.render(std::time::Instant::now(), &mut out).unwrap();
+        app.key(Key::Ctrl('s'));
+        assert_eq!(
+            app.next_action(),
+            Some(crate::Action::Model {
+                id: "b/model".into(),
+                effort: Some(ion_ai::Effort::High),
+                save: true,
+                fast: true
+            })
+        );
+        assert_eq!(app.composer.text(), "draft");
+    }
+
+    #[test]
     fn confirmation_preserves_effort_but_refresh_can_reveal_a_literal_id() {
         for literal in [false, true] {
             let mut app = TuiApp::new(80, 24);
@@ -382,6 +571,7 @@ mod tests {
                         "local/same"
                     }
                     .into(),
+                    fast: false,
                     effort: (!literal).then_some(ion_ai::Effort::Low),
                     save: false,
                 })

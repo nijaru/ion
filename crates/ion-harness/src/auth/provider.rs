@@ -63,6 +63,15 @@ impl CodexProvider {
         })
     }
 
+    /// Fast changes the cost of execution. Recovery must not cross this boundary.
+    pub fn with_priority(mut self, fast: bool) -> Self {
+        if fast {
+            self.client = self.client.with_codex_priority();
+            self.identity.push_str(":priority");
+        }
+        self
+    }
+
     fn request_auth(tok: &FreshToken) -> RequestAuth {
         RequestAuth {
             bearer: Some(tok.access_token.clone()),

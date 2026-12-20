@@ -29,6 +29,7 @@ impl Space {
         ) || (matches!(menu.kind, MenuKind::Model | MenuKind::Scoped)
             && !menu.models.facts.is_empty()
             && room >= 4)
+            || menu.detail.is_some()
             || menu.warning.is_some()
             || (menu.kind == MenuKind::Scoped && has_status))
             && room > 0;
@@ -40,10 +41,10 @@ impl Space {
         let limit = Picker::<Choice>::MAX_VISIBLE;
         // Keep the filter, list origin and help stationary while typing.
         // Settings has a fixed catalog, even when the filter matches nothing.
-        let count = if menu.kind == MenuKind::Settings {
-            menu.all_rows.len()
-        } else {
-            menu.picker.len()
+        let count = match menu.kind {
+            MenuKind::Settings => menu.all_rows.len(),
+            MenuKind::Model => menu.browse_len.max(menu.picker.len()),
+            _ => menu.picker.len(),
         };
         let n = (count + extra).clamp(1, limit) as u16;
         let available = cap.saturating_sub(reserve).max(1);

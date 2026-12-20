@@ -134,8 +134,8 @@ def openrouter_rates(data):
 
 
 def generate(data, codex, openrouter):
-    windows = {
-        m["slug"]: m["context_window"]
+    codex_models = {
+        m["slug"]: m
         for m in codex["models"]
         if m["visibility"] == "list"
     }
@@ -152,7 +152,7 @@ def generate(data, codex, openrouter):
         for model in ids:
             # Codex shares public release dates, not API context limits.
             source = "openai" if provider == "openai-codex" else provider
-            if provider == "openai-codex" and model not in windows:
+            if provider == "openai-codex" and model not in codex_models:
                 raise SystemExit(f"Not listed in the Codex catalog: {model}")
             item = data[source]["models"].get(model)
             if item is None:
@@ -166,7 +166,7 @@ def generate(data, codex, openrouter):
                 raise ValueError(f"not a tool-capable chat model: {provider}/{model}")
             date = datetime.date.fromisoformat(item["release_date"])
             window = (
-                windows[model]
+                codex_models[model]["context_window"]
                 if provider == "openai-codex"
                 else item["limit"]["context"]
             )
@@ -180,7 +180,13 @@ def generate(data, codex, openrouter):
                 )
             elif provider == "deepseek":
                 window = min(window, 1_000_000)
-            lines.append(f'    model("{model}", {window:_}, Some("{date}")),')
+            row = f'    model("{model}", {window:_}, Some("{date}"))'
+            if provider == "openai-codex" and any(
+                tier["id"] == "priority"
+                for tier in codex_models[model].get("service_tiers", [])
+            ):
+                row += ".with_priority()"
+            lines.append(row + ",")
         lines.append("];")
     lines.extend(openrouter_rates(openrouter))
     return subprocess.run(

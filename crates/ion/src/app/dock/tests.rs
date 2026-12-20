@@ -254,6 +254,7 @@ fn model_save_requires_a_painted_enabled_match_and_hints_follow_the_filter() {
         app.next_action(),
         Some(crate::Action::Model {
             id: "local/two".into(),
+            fast: false,
             effort: None,
             save: true,
         })
@@ -1332,6 +1333,7 @@ fn modal_picker_filters_isolates_paste_and_wheel_and_invalidates_paint_on_resize
         app.next_action(),
         Some(Action::Model {
             id: "beta/two".into(),
+            fast: false,
             effort: None,
             save: false
         })

@@ -121,6 +121,7 @@ async fn change(
             {
                 Action::Model {
                     id: rows[*i].id.clone(),
+                    fast: false,
                     effort: found.effort,
                     save: false,
                 }
@@ -131,6 +132,7 @@ async fn change(
         }
         Action::CycleModel { backward } => Action::Model {
             id: cycle(app, host, backward)?,
+            fast: false,
             effort: None,
             save: false,
         },
@@ -148,8 +150,20 @@ async fn change(
                 "Selection saved to config.json · --models still overrides at startup".into()
             });
         }
-        Action::Model { id, effort, save } => {
-            select_model(session, host, app, &id, effort, save).await?
+        Action::Model {
+            id,
+            effort,
+            save,
+            fast,
+        } => {
+            select_model(
+                session,
+                host,
+                app,
+                &id,
+                crate::ModelOptions { effort, save, fast },
+            )
+            .await?
         }
         Action::SessionInfo => session_info(session, host, app).await?,
         Action::SessionName(name) => {
@@ -349,10 +363,10 @@ pub(super) async fn select_model(
     host: &impl TuiHost,
     app: &mut TuiApp,
     id: &str,
-    effort: Option<ion_ai::Effort>,
-    save: bool,
+    options: crate::ModelOptions,
 ) -> Result<(), String> {
-    let selected = host.switch_model(session, id, effort, save).await?;
+    let selected = host.switch_model(session, id, options).await?;
+    let crate::ModelOptions { save, fast, .. } = options;
     let settings = session.settings().await.map_err(notice)?;
     apply_model(app, settings, selected.meta);
     app.sync_tools(session);
@@ -374,11 +388,13 @@ pub(super) async fn select_model(
     .flatten()
     .collect::<Vec<_>>();
     if errors.is_empty() {
-        app.status = Some(if save {
-            format!("Default model: {id}")
+        let label = if save { "Default model" } else { "Model" };
+        let speed = if fast {
+            " · Fast for this session"
         } else {
-            format!("Model: {id}")
-        });
+            ""
+        };
+        app.status = Some(format!("{label}: {id}{speed}"));
         Ok(())
     } else {
         Err(format!("Switched to {id}, but {}", errors.join("; ")))

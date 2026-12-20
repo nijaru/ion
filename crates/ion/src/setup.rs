@@ -437,16 +437,30 @@ impl Setup {
 }
 
 pub(crate) fn build_provider(home: &IonHome, route: &Route) -> Result<Arc<dyn ModelProvider>> {
+    provider_with_speed(home, route, false)
+}
+
+fn provider_with_speed(
+    home: &IonHome,
+    route: &Route,
+    fast: bool,
+) -> Result<Arc<dyn ModelProvider>> {
+    if fast && !route.supports_priority() {
+        return Err(input("Fast mode is unavailable for this route").into());
+    }
     let mut ep = home.resolve_endpoint(route)?;
     if ep.wire == WireFormat::CodexResponses {
         if let Some(url) = codex_endpoint_override()? {
             ep.base_url = url;
         }
-        return Ok(Arc::new(CodexProvider::new(
-            AuthStore::new(home.clone()),
-            OAuthEndpoints::from_env()?,
-            ep,
-        )?));
+        return Ok(Arc::new(
+            CodexProvider::new(
+                AuthStore::new(home.clone()),
+                OAuthEndpoints::from_env()?,
+                ep,
+            )?
+            .with_priority(fast),
+        ));
     }
     Ok(Arc::new(HttpProvider::new(ep)?))
 }

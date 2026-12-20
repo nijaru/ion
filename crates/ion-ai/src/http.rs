@@ -68,6 +68,7 @@ pub struct HttpClient {
     headers: HeaderMap,
     chat_token_field: Option<String>,
     scope_headers: Vec<HeaderName>,
+    codex_priority: bool,
 }
 
 impl HttpClient {
@@ -113,7 +114,13 @@ impl HttpClient {
             headers,
             chat_token_field,
             scope_headers: headers::default_scope_headers(),
+            codex_priority: false,
         })
+    }
+
+    pub fn with_codex_priority(mut self) -> Self {
+        self.codex_priority = true;
+        self
     }
 
     pub fn with_retry(mut self, retry: HttpRetryConfig) -> Self {
@@ -144,7 +151,13 @@ impl HttpClient {
         let url = self.url(&req.model.model.0)?;
         let body = match self.wire {
             WireFormat::Responses => responses::encode_request(req)?,
-            WireFormat::CodexResponses => responses::encode_codex_request(req),
+            WireFormat::CodexResponses => {
+                let mut body = responses::encode_codex_request(req);
+                if self.codex_priority {
+                    body["service_tier"] = "priority".into();
+                }
+                body
+            }
             WireFormat::Anthropic => anthropic::encode_request(req)?,
             WireFormat::Gemini => gemini::encode_request(req)?,
             WireFormat::ChatCompletions => chat::encode_request(

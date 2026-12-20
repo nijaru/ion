@@ -14,11 +14,11 @@ use ion_tui::{
 };
 
 pub use app::{
-    Action, ForkTarget, Intent, Mode, ModelCatalog, ModelFacts, ModelMeta, ModelPricing,
-    ModelRoute, ModelSwitch, ProviderAccess, ProviderInfo, Reload, SessionRows, SessionSwitch,
-    SessionTarget, SkillCommand, StatusOptions, TerminalStart, ToolSetting, TreeSource, TreeTarget,
-    TuiApp, TuiError, TuiHost, UNCONFIGURED_PROVIDER, UiPrefs, run_terminal,
-    run_terminal_with_host, run_terminal_with_mode, unavailable_route,
+    Action, ForkTarget, Intent, Mode, ModelCatalog, ModelFacts, ModelMeta, ModelOptions,
+    ModelPricing, ModelRoute, ModelSwitch, ProviderAccess, ProviderInfo, Reload, SessionRows,
+    SessionSwitch, SessionTarget, SkillCommand, StatusOptions, TerminalStart, ToolSetting,
+    TreeSource, TreeTarget, TuiApp, TuiError, TuiHost, UNCONFIGURED_PROVIDER, UiPrefs,
+    run_terminal, run_terminal_with_host, run_terminal_with_mode, unavailable_route,
 };
 #[cfg(windows)]
 pub use app::{ConsoleInput, ConsoleOutput};

@@ -13,6 +13,7 @@ pub(super) fn rows() -> Vec<PickerRow<Choice>> {
             label(EDIT_LIST)
         ),
         help(NEXT_MODEL, "Next model"),
+        "/model · Ctrl+P filter provider · Shift+Tab previous provider · Esc back".into(),
         format!(
             "/selected-models · {} toggle · {} / {} reorder · {} save",
             label(ACCEPT),
@@ -32,6 +33,7 @@ pub(super) fn rows() -> Vec<PickerRow<Choice>> {
             label(ALT_PREV_MODEL)
         ),
         help(EFFORT, "Cycle thinking effort"),
+        help(PICK_EFFORT, "Choose thinking effort"),
         help(SAVE, "Save the selection in /model or /thinking as default"),
         help(COPY_REPLY, "Copy the last assistant reply"),
         help(THINKING, "Show or hide thinking"),
