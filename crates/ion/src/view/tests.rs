@@ -15,6 +15,28 @@ use super::{
 
 mod tools;
 
+#[test]
+fn oversized_first_item_is_laid_out_once_per_paint() {
+    let mut view = super::Viewport::default();
+    view.set_geometry(1, true, true, ToolDisplay::default());
+    let items = [Item {
+        id: ItemId {
+            seq: Seq(1),
+            sub: 0,
+        },
+        kind: ItemKind::Notice("x".repeat(40_000)),
+    }];
+    for anchored in [false, true] {
+        if anchored {
+            view.focus_item(items[0].id);
+        }
+        let before = view.cache.tick;
+        assert_eq!(view.snapshot(&items, [], 2).len(), 2);
+        assert_eq!(view.cache.bytes, 0);
+        assert_eq!(view.cache.tick - before, 1);
+    }
+}
+
 fn line(rows: &[Row], text: &str) -> Row {
     rows.iter()
         .find(|row| row.text() == text)

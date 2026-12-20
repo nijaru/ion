@@ -48,6 +48,13 @@ pub(crate) fn header() -> Row {
     row
 }
 
+// Keep the resolved layout only for this traversal. Oversized items bypass
+// the cache, so looking them up again to paint would wrap them twice.
+struct Cursor {
+    at: (usize, usize),
+    layout: Option<Arc<Layout>>,
+}
+
 type LayoutKey = (ItemId, u16, Detail, bool, bool, Option<ItemId>);
 
 #[derive(Default)]
@@ -463,7 +470,7 @@ impl Viewport {
         if live.tool_height() <= h {
             let seq = continued?;
             let start = self.open_batch.as_ref().filter(|b| b.seq == seq)?.start;
-            let (i, row) = self.tail(items, live.len(), h)?;
+            let (i, row) = self.tail(items, live.len(), h)?.at;
             if i < start || (i == start && row == 0) {
                 return None;
             }
@@ -501,12 +508,16 @@ impl Viewport {
             return;
         }
         let n = live.iter().map(|rows| rows.len()).sum();
-        let Some((i, r)) = self.start(items, n).or_else(|| self.tail(items, n, h)) else {
+        let Some(Cursor {
+            at: (i, r),
+            layout: mut first,
+        }) = self.start(items, n).or_else(|| self.tail(items, n, h))
+        else {
             return;
         };
         let mut left = h;
         for (j, item) in items.iter().enumerate().skip(i) {
-            let layout = self.layout(items, j);
+            let layout = first.take().unwrap_or_else(|| self.layout(items, j));
             if let Some(a) = self.detail(items, j).request(item) {
                 self.artifacts.request(a);
             }
@@ -656,13 +667,20 @@ impl Viewport {
         let Some(tail) = self.tail(items, live, h) else {
             return;
         };
-        let start = self.start(items, live).unwrap_or(tail);
+        let end = tail.at;
+        let mut start = self.start(items, live).unwrap_or(tail);
         let at = if by < 0 {
-            self.move_up(items, start, by.unsigned_abs())
+            self.move_up(items, start, by.unsigned_abs()).at
         } else if by > 0 {
-            let (mut i, mut r) = (start.0, start.1.saturating_add(by.unsigned_abs()));
-            while i < tail.0 {
-                let n = self.layout(items, i).rows.len();
+            let (mut i, mut r) = start.at;
+            r = r.saturating_add(by.unsigned_abs());
+            while i < end.0 {
+                let n = start
+                    .layout
+                    .take()
+                    .unwrap_or_else(|| self.layout(items, i))
+                    .rows
+                    .len();
                 if r < n {
                     break;
                 }
@@ -673,10 +691,10 @@ impl Viewport {
         } else {
             return;
         };
-        self.position(items, at, tail);
+        self.position(items, at, end);
     }
 
-    fn start(&mut self, items: &[Item], live: usize) -> Option<(usize, usize)> {
+    fn start(&mut self, items: &[Item], live: usize) -> Option<Cursor> {
         let anchor = self.anchor()?;
         match anchor {
             Anchor::Item {
@@ -685,47 +703,51 @@ impl Viewport {
                 sub_row,
             } => {
                 let i = items.binary_search_by_key(&id, |item| item.id).ok()?;
-                Some((i, self.layout(items, i).row_at(source, sub_row)))
+                let layout = self.layout(items, i);
+                Some(Cursor {
+                    at: (i, layout.row_at(source, sub_row)),
+                    layout: Some(layout),
+                })
             }
-            Anchor::LiveTail { row } => Some((items.len(), row.min(live.checked_sub(1)?))),
+            Anchor::LiveTail { row } => Some(Cursor {
+                at: (items.len(), row.min(live.checked_sub(1)?)),
+                layout: None,
+            }),
         }
     }
 
-    fn tail(&mut self, items: &[Item], live: usize, h: usize) -> Option<(usize, usize)> {
-        let (i, last) = if let Some(last) = live.checked_sub(1) {
-            (items.len(), last)
-        } else {
-            (0..items.len()).rev().find_map(|i| {
-                self.layout(items, i)
-                    .rows
-                    .len()
-                    .checked_sub(1)
-                    .map(|last| (i, last))
-            })?
-        };
-        Some(self.move_up(items, (i, last), h.saturating_sub(1)))
+    fn previous(&mut self, items: &[Item], before: usize) -> Option<Cursor> {
+        (0..before).rev().find_map(|i| {
+            let layout = self.layout(items, i);
+            let last = layout.rows.len().checked_sub(1)?;
+            Some(Cursor {
+                at: (i, last),
+                layout: Some(layout),
+            })
+        })
     }
 
-    fn move_up(
-        &mut self,
-        items: &[Item],
-        (mut i, mut r): (usize, usize),
-        mut n: usize,
-    ) -> (usize, usize) {
-        while n > r && i != 0 {
-            let Some((prev, last)) = (0..i).rev().find_map(|i| {
-                self.layout(items, i)
-                    .rows
-                    .len()
-                    .checked_sub(1)
-                    .map(|last| (i, last))
-            }) else {
+    fn tail(&mut self, items: &[Item], live: usize, h: usize) -> Option<Cursor> {
+        let last = match live.checked_sub(1) {
+            Some(row) => Cursor {
+                at: (items.len(), row),
+                layout: None,
+            },
+            None => self.previous(items, items.len())?,
+        };
+        Some(self.move_up(items, last, h.saturating_sub(1)))
+    }
+
+    fn move_up(&mut self, items: &[Item], mut cursor: Cursor, mut n: usize) -> Cursor {
+        while n > cursor.at.1 {
+            let Some(prev) = self.previous(items, cursor.at.0) else {
                 break;
             };
-            n -= r + 1;
-            (i, r) = (prev, last);
+            n -= cursor.at.1 + 1;
+            cursor = prev;
         }
-        (i, r.saturating_sub(n))
+        cursor.at.1 = cursor.at.1.saturating_sub(n);
+        cursor
     }
 }
 

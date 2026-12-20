@@ -198,6 +198,7 @@ impl Viewport {
         let Some((i, row)) = self
             .start(items, live_rows)
             .or_else(|| self.tail(items, live_rows, h))
+            .map(|c| c.at)
         else {
             return 0;
         };

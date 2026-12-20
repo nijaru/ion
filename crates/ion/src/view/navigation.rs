@@ -11,10 +11,14 @@ impl Viewport {
         h: usize,
     ) -> Option<&'a Item> {
         let n = live.len();
-        let (i, row) = self.start(items, n).or_else(|| self.tail(items, n, h))?;
+        let mut cursor = self.start(items, n).or_else(|| self.tail(items, n, h))?;
+        let (i, row) = cursor.at;
         let mut left = h;
         for (j, item) in items.iter().enumerate().skip(i) {
-            let layout = self.layout(items, j);
+            let layout = cursor
+                .layout
+                .take()
+                .unwrap_or_else(|| self.layout(items, j));
             for r in layout.rows.iter().skip(if i == j { row } else { 0 }) {
                 left = left.checked_sub(1)?;
                 if r.spans.iter().any(|s| !s.text.trim().is_empty()) {
@@ -40,7 +44,7 @@ impl Viewport {
         let i = (0..items.len())
             .find(|&i| !self.layout(items, i).rows.is_empty())
             .unwrap_or(items.len());
-        self.position(items, (i, 0), tail);
+        self.position(items, (i, 0), tail.at);
     }
 
     pub(crate) fn prompt(&mut self, items: &[Item], live: &LiveRows, h: usize, back: bool) {
@@ -49,7 +53,8 @@ impl Viewport {
         let Some(tail) = self.tail(items, n, h) else {
             return;
         };
-        let (i, row) = self.start(items, n).unwrap_or(tail);
+        let tail = tail.at;
+        let (i, row) = self.start(items, n).map_or(tail, |c| c.at);
         let [_, body @ .., tools] = rows;
         let live_prompt = tools.is_empty() && body.iter().any(|r| !r.is_empty());
         let mut marked = |i: usize| {
