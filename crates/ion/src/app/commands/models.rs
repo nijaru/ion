@@ -20,19 +20,20 @@ impl Pick {
 }
 
 impl super::Menu {
-    pub(super) fn cycle_provider(&mut self, reverse: bool) {
+    fn providers(&self) -> impl Iterator<Item = &str> {
         let source = self
             .scoped_rows
             .as_deref()
             .filter(|_| !self.show_all_models)
             .unwrap_or(&self.all_rows[..self.browse_len]);
-        let providers: std::collections::BTreeSet<_> = source
-            .iter()
-            .filter_map(|r| match &r.id {
-                Choice::Model(id) => id.split_once('/').map(|(p, _)| p),
-                _ => None,
-            })
-            .collect();
+        source.iter().filter_map(|r| match &r.id {
+            Choice::Model(id) => id.split_once('/').map(|(p, _)| p),
+            _ => None,
+        })
+    }
+
+    pub(super) fn cycle_provider(&mut self, reverse: bool) {
+        let providers: std::collections::BTreeSet<_> = self.providers().collect();
         if providers.len() < 2 {
             self.models.filter = None;
             self.query_changed();
@@ -263,6 +264,13 @@ impl TuiApp {
                 .filter(|row| row.available)
                 .map(|row| row.id.clone());
             menu.all_rows = rows;
+            // A scope edit or discovery refresh can remove the entire provider.
+            // Validate against the list before search, not just its current matches.
+            if let Some(provider) = &menu.models.filter
+                && !menu.providers().any(|p| p == provider)
+            {
+                menu.models.filter = None;
+            }
             if let Some(id) = selected {
                 menu.filter(Some(id));
             } else {
@@ -694,6 +702,28 @@ mod tests {
         app.key(Key::Enter);
         assert_eq!(app.next_action(), None);
         assert!(app.menu.is_some());
+    }
+
+    #[test]
+    fn refresh_drops_only_a_vanished_provider_filter() {
+        let mut app = TuiApp::new(80, 24);
+        app.start_models("beta");
+        let token = app.models_request().unwrap();
+        let load = |app: &mut TuiApp, ids: &[&str], refresh| {
+            let rows = ids.iter().copied().map(row).collect::<Vec<_>>();
+            app.model_rows(&(), token, Ok(rows.into()), refresh);
+        };
+        load(&mut app, &["lab/alpha", "peer/beta"], None);
+        app.key(Key::Ctrl('p'));
+        load(&mut app, &["lab/other", "peer/beta"], None);
+        let menu = app.menu.as_ref().unwrap();
+        assert_eq!(menu.models.filter.as_deref(), Some("lab"));
+        assert_eq!(menu.picker.len(), 0);
+        load(&mut app, &["peer/beta", "peer/other"], Some(Ok(())));
+        let menu = app.menu.as_ref().unwrap();
+        assert_eq!(menu.models.filter, None);
+        assert_eq!(menu.query, "beta");
+        assert_eq!(menu.picker.selected().unwrap().label, "peer/beta");
     }
 
     #[test]

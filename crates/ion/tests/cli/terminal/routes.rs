@@ -218,6 +218,31 @@ async fn scoped_models_edit_filtered_matches_and_a_whole_provider_in_place() {
 }
 
 #[tokio::test]
+async fn removing_the_last_selected_model_of_a_provider_returns_to_remaining_models() {
+    let cli = Cli::new();
+    let mut lab = route("test", "127.0.0.1:1");
+    lab.provider = "lab".into();
+    save(&cli, vec![route("test", "127.0.0.1:1"), lab]);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--models", "lab/test,local/test"]));
+    tty.ready().await;
+    tty.send("\x0c").await;
+    tty.until_model_row("test", "lab").await;
+    tty.send("\x10").await;
+    tty.until_visible("lab · Selected").await;
+    tty.send("\x05").await;
+    tty.until_visible("2 enabled").await;
+    tty.send("\r").await;
+    tty.until_visible("1 enabled").await;
+    tty.send("\x1b[27u").await;
+    tty.until_frame("remaining selected model", |frame| {
+        frame.contains("Model (1/1) · Selected") && model_row(frame, "test", "local")
+    })
+    .await;
+    tty.send("\x1b[27u/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn unavailable_selection_can_be_removed_from_the_filtered_picker() {
     let cli = Cli::new();
     let home = save(&cli, vec![route("a", "127.0.0.1:1")]);
