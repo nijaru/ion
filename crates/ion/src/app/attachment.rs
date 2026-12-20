@@ -164,9 +164,7 @@ impl TuiApp {
             Ok(run) => {
                 self.attachment = None;
                 let text = self.composer.take();
-                if self.recall.is_some() {
-                    self.remember_input(text, true);
-                }
+                self.remember_input(text, true);
                 self.admitted(run.turn());
                 Ok(Some(run))
             }

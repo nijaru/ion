@@ -142,6 +142,7 @@ pub struct TuiApp {
     attachment: Option<attachment::Attachment>,
     drafts: HashMap<(ion_session::SessionId, std::path::PathBuf), Composer>,
     recall: Option<recall::Store>,
+    recall_through: Option<Seq>,
     draft_window: crate::list::Window,
     viewport: Viewport,
     drag: Option<history::selection::Drag>,
@@ -221,6 +222,7 @@ impl TuiApp {
             attachment: None,
             drafts: HashMap::new(),
             recall: None,
+            recall_through: None,
             draft_window: crate::list::Window::default(),
             viewport: Viewport::default(),
             drag: None,
@@ -610,9 +612,10 @@ impl TuiApp {
             }
             _ => {}
         }
-        // A persistent editor snapshot is independent of transcript replay.
-        // In particular, resume must not undo a workspace history clear.
-        if self.recall.is_some() {
+        // The terminal remembers accepted input before expansion. Journal
+        // replay can seed older history, but must not duplicate live admissions
+        // or turn a skill invocation into a stale copy of its body.
+        if self.recall.is_some() || self.recall_through.is_some_and(|end| rec.seq > end) {
             self.scheduler.immediate();
             return;
         }

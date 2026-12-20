@@ -175,6 +175,49 @@ fn assert_literal(req: &Value) {
 }
 
 #[tokio::test]
+async fn memory_recall_rereads_the_skill_instead_of_resending_its_expansion() {
+    let Some(sock) = listen().await else { return };
+    for flag in ["--no-session", "--inline"] {
+        let cli = Cli::new();
+        let home = save(&cli, vec![route("first", sock.local_addr().unwrap())]);
+        if flag == "--inline" {
+            home.update_config::<_, ConfigError>(|cfg| {
+                cfg.ui.input_history = false;
+                Ok(())
+            })
+            .unwrap();
+        }
+        skill(&cli, "private-report", true, BODY);
+        let mut tty = Pty::open(&mut cli.cmd([flag]));
+        tty.ready().await;
+        tty.send(&format!("{SKILL} report-task\r")).await;
+        let (mut conn, req) = request(&sock).await;
+        assert!(req.to_string().contains(BODY));
+        say(&mut conn, "first reply").await;
+        tty.until_idle("first reply").await;
+        skill(&cli, "private-report", true, "Updated procedure");
+        tty.send("\x12").await;
+        tty.until_visible("Prompt history").await;
+        let frame = tty.parser.screen().contents();
+        assert!(frame.contains(&format!("› {SKILL} report-task")), "{frame}");
+        tty.send("\x1b[27u\x1b[A\r").await;
+        let (mut conn, req) = request(&sock).await;
+        let latest = req["messages"].as_array().unwrap().last().unwrap()["content"]
+            .as_str()
+            .unwrap();
+        assert!(
+            latest.contains("Updated procedure") && !latest.contains(BODY),
+            "{latest}"
+        );
+        say(&mut conn, "second reply").await;
+        tty.until_idle("second reply").await;
+        tty.send("/quit\r").await;
+        tty.done().await;
+        assert!(!cli.home().join("input-history").exists());
+    }
+}
+
+#[tokio::test]
 async fn fresh_recall_keeps_the_invocation_not_the_expansion_or_conversation() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();

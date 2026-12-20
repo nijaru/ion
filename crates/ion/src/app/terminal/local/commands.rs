@@ -113,7 +113,7 @@ pub(super) fn completed(
     res: Result<Option<Run>, RuntimeError>,
 ) -> Result<Option<Run>, TuiError> {
     app.scheduler.immediate();
-    if res.is_ok() && app.recall.is_some() {
+    if res.is_ok() {
         match &action {
             Action::Submit { text, .. } => {
                 if let Some(invocation) = app.pending.invocation.take() {

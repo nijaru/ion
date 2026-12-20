@@ -51,6 +51,7 @@ pub(super) async fn drive<W: Write>(
         .and_then(crate::app::history::Reader::start);
     let (mut observer, status) = session.observe_with_status().await?;
     app.session = Snapshot::read(session, host).await?;
+    app.recall_through = Some(status.rev);
     if session.history_binding().is_some()
         && let Some(dir) = host.input_history_dir()
         && let Some(settings) = &app.session.settings
