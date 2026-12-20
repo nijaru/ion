@@ -33,7 +33,6 @@ pub struct SearchPage {
     pub hits: Vec<Seq>,
     /// Resume cursor; `None` once the requested range is fully scanned.
     pub next: Option<Seq>,
-    pub complete: bool,
 }
 
 impl SqliteHistory {
@@ -41,11 +40,7 @@ impl SqliteHistory {
     pub fn search(&self, q: &SearchQuery<'_>) -> Result<SearchPage, JournalError> {
         let mut hits = Vec::new();
         if q.text.is_empty() {
-            return Ok(SearchPage {
-                hits,
-                next: None,
-                complete: true,
-            });
+            return Ok(SearchPage { hits, next: None });
         }
         let query: String = q.text.chars().flat_map(search_case).collect();
         // One statement pins the snapshot. Decode only the current record:
@@ -67,7 +62,6 @@ impl SqliteHistory {
                 return Ok(SearchPage {
                     hits,
                     next: Some(after),
-                    complete: false,
                 });
             }
             let bytes = row
@@ -85,11 +79,7 @@ impl SqliteHistory {
             }
             after = rec.seq;
         }
-        Ok(SearchPage {
-            hits,
-            next: None,
-            complete: true,
-        })
+        Ok(SearchPage { hits, next: None })
     }
 }
 
@@ -244,7 +234,7 @@ mod tests {
         let h = SqliteHistory::open(&path).unwrap();
         let cancel = AtomicBool::new(false);
         let page = h.search(&query("", Seq(0), PAGE_BUDGET, &cancel)).unwrap();
-        assert!(page.complete && page.hits.is_empty());
+        assert!(page.next.is_none() && page.hits.is_empty());
     }
 
     #[test]
@@ -256,7 +246,7 @@ mod tests {
         let mut request = query("match", Seq(0), PAGE_BUDGET, &cancel);
         request.through = Seq(64);
         let page = h.search(&request).unwrap();
-        assert!(page.complete);
+        assert!(page.next.is_none());
         assert_eq!(
             page.hits,
             rows[..64]
@@ -276,7 +266,7 @@ mod tests {
         assert!(page.hits.is_empty());
         let tail = h.search(&query("needle", Seq(1), 1, &cancel)).unwrap();
         assert_eq!(tail.hits, [Seq(2)]);
-        assert!(tail.complete);
+        assert!(tail.next.is_none());
     }
 
     #[test]
@@ -300,11 +290,8 @@ mod tests {
                 .unwrap();
             pages += 1;
             hits.extend(page.hits);
-            if page.complete {
-                assert!(page.next.is_none());
-                break;
-            }
-            after = page.next.unwrap();
+            let Some(next) = page.next else { break };
+            after = next;
             assert!(pages < 16, "scan did not resume to completion");
         }
         assert_eq!(hits, [Seq(2), Seq(3)]);
@@ -325,7 +312,7 @@ mod tests {
         let page = h
             .search(&query("marker", Seq(0), PAGE_BUDGET, &cancel))
             .unwrap();
-        assert!(!page.complete);
+
         assert_eq!(page.next, Some(Seq(0)));
         // A cancelled scan is resumable, not lost: keep paging to completion.
         let cancel = Arc::new(AtomicBool::new(false));
@@ -336,10 +323,8 @@ mod tests {
                 .search(&query("marker", after, PAGE_BUDGET, &cancel))
                 .unwrap();
             hits.extend(page.hits);
-            if page.complete {
-                break;
-            }
-            after = page.next.unwrap();
+            let Some(next) = page.next else { break };
+            after = next;
         }
         assert_eq!(hits.len(), 64);
     }
@@ -364,7 +349,7 @@ mod tests {
             .unwrap();
         stop.join().unwrap();
         // 32 MB of entry text cannot finish in 2 ms; the scan must stop early.
-        assert!(!page.complete);
+
         assert!(page.hits.len() < 256);
         assert!(page.next.is_some());
     }
@@ -382,7 +367,7 @@ mod tests {
         let page = h
             .search(&query("needle", Seq(0), PAGE_BUDGET, &cancel))
             .unwrap();
-        assert!(page.complete && page.hits == [Seq(1)]);
+        assert!(page.next.is_none() && page.hits == [Seq(1)]);
         assert!(db.head().is_ok());
         // The writer closes while the search handle is open; close does not
         // block on the detached reader.
@@ -390,7 +375,7 @@ mod tests {
         let page = h
             .search(&query("needle", Seq(0), PAGE_BUDGET, &cancel))
             .unwrap();
-        assert!(page.complete && page.hits == [Seq(1)]);
+        assert!(page.next.is_none() && page.hits == [Seq(1)]);
     }
 
     #[test]
@@ -421,6 +406,6 @@ mod tests {
         let page = h
             .search(&query("quiet needle", Seq(0), PAGE_BUDGET, &cancel))
             .unwrap();
-        assert!(page.complete && page.hits == [Seq(1)]);
+        assert!(page.next.is_none() && page.hits == [Seq(1)]);
     }
 }
