@@ -621,6 +621,7 @@ async fn footer_reserves_split_wrapped_and_cramped_rows_on_both_surfaces() {
             assert_eq!(row(&frame, h - n - 1), "─".repeat(w.into()));
             match (w, n) {
                 (80, _) => {
+                    let right = "desktop/qwen4-35b-a3b · high";
                     let row = row(&frame, h - 1);
                     let pad = usize::from(w - 2) - left.chars().count() - right.chars().count();
                     assert_eq!(row, format!(" {left}{:pad$}{right} ", ""));

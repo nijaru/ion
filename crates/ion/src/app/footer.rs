@@ -57,7 +57,7 @@ impl Snapshot {
                 .then_some("no-compact"),
             queue.as_deref(),
         ];
-        let (model, right) = self.model(w);
+        let (model, right, qualified) = self.model();
         let (short, style) = ctx.map_or_else(|| (String::new(), DIM), Context::status);
         let text = match &self.settings {
             Some(s) if window => {
@@ -94,8 +94,10 @@ impl Snapshot {
             {
                 append(&mut left, s, style);
             }
-            if fits(&left, &right, w) {
-                return vec![split(left, &right, w)];
+            for label in qualified.as_deref().into_iter().chain([right.as_str()]) {
+                if fits(&left, label, w) {
+                    return vec![split(left, label, w)];
+                }
             }
         }
 
@@ -108,6 +110,7 @@ impl Snapshot {
                 wrap(w, stats),
                 &model,
                 &right,
+                qualified.as_deref(),
             );
         }
 
@@ -187,24 +190,19 @@ impl Snapshot {
         }
     }
 
-    fn model(&self, w: u16) -> (String, String) {
+    fn model(&self) -> (String, String, Option<String>) {
         let Some(s) = &self.settings else {
-            return (String::new(), String::new());
+            return Default::default();
         };
         if !s.model_available {
-            return ("no model".into(), "no model".into());
+            return ("no model".into(), "no model".into(), None);
         }
-        let mut model = single_line(&s.model.model.0);
+        let model = single_line(&s.model.model.0);
         let level = s.effort.map_or("default", ion_ai::Effort::label);
-        let suffix = format!(" · {level}");
-        if self.multi_provider && !is_unconfigured(&s.model) {
-            let qualified = format!("{}/{model}", single_line(&s.model.provider.0));
-            if width(&qualified, w) + width(&suffix, w) <= usize::from(w) {
-                model = qualified;
-            }
-        }
-        let right = format!("{model}{suffix}");
-        (model, right)
+        let right = format!("{model} · {level}");
+        let qualified = (!is_unconfigured(&s.model))
+            .then(|| format!("{}/{right}", single_line(&s.model.provider.0)));
+        (model, right, qualified)
     }
 }
 pub(super) use crate::view::header;
@@ -237,7 +235,7 @@ impl Context {
 
     fn status(self) -> (String, Style) {
         let Self::Window { win, .. } = self else {
-            return (format!("ctx {}", self.label()), DIM);
+            return (format!("{} tokens", self.label()), DIM);
         };
         let Some(pct) = self.percent() else {
             return (format!("?/{}", count(win)), DIM);
@@ -276,6 +274,7 @@ fn stack(
     mut usage: Vec<Row>,
     model: &str,
     right: &str,
+    qualified: Option<&str>,
 ) -> Vec<Row> {
     // Keep the workspace, context and model ahead of extra badges and telemetry.
     let shared = rows.len() + usage.len() <= limit
@@ -298,9 +297,13 @@ fn stack(
         if let Some(last) = rows.last_mut()
             && fits(last, right, w)
         {
-            *last = split(std::mem::take(last), right, w);
+            let label = qualified.filter(|s| fits(last, s, w)).unwrap_or(right);
+            *last = split(std::mem::take(last), label, w);
         } else {
-            rows.push(Row::plain(clip_model(model, right, w), DIM));
+            let label = qualified
+                .filter(|s| width(s, w) <= usize::from(w))
+                .map_or_else(|| clip_model(model, right, w), str::to_owned);
+            rows.push(Row::plain(label, DIM));
         }
     }
     rows

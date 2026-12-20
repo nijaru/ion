@@ -397,7 +397,7 @@ async fn older_thoughts_fold_before_they_reach_native_scrollback() {
 }
 
 #[tokio::test]
-async fn inline_thinking_repaints_multiple_turns_without_a_surface_switch() {
+async fn inline_thinking_repaints_multiple_turns_after_visiting_settings() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();
     let home = save(&cli, vec![route("local", sock.local_addr().unwrap())]);
@@ -431,8 +431,20 @@ async fn inline_thinking_repaints_multiple_turns_without_a_surface_switch() {
             && s.matches("answer-").count() == 2
     })
     .await;
+    // Visiting a picker invalidates inline row marks, but both visible
+    // collapsed replies must still expand when we return.
+    tty.send("/settings\r").await;
+    tty.until_visible("Settings").await;
+    tty.send("\x1b").await;
+    tty.until_frame("inline replies restored", |s| {
+        s.matches("Thinking…").count() == 2
+    })
+    .await;
     tty.send("\x14").await;
-    tty.until_visible("private-1").await;
+    tty.until_frame("both thoughts expanded", |s| {
+        s.contains("private-1") && s.contains("private-2")
+    })
+    .await;
     tty.send("last\r").await;
     let (mut conn, _) = request(&sock).await;
     say(&mut conn, "last-answer").await;

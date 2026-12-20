@@ -180,8 +180,14 @@ impl TuiApp {
         *setting.flag(&mut prefs) = enabled;
         self.apply_ui_prefs(prefs);
         self.status = if setting == Setting::ShowThinking && self.menu.is_none() {
-            let state = if enabled { "shown" } else { "hidden" };
-            Some(format!("Thinking {state}"))
+            Some(
+                match (enabled, self.inline()) {
+                    (true, true) => "Thinking shown · F10 for full history",
+                    (true, false) => "Thinking shown",
+                    (false, _) => "Thinking hidden",
+                }
+                .into(),
+            )
         } else {
             None
         };

@@ -80,7 +80,10 @@ fn context_is_visible_at_startup_and_styles_strict_thresholds() {
     u.last = Some(u.totals);
     assert_eq!(
         line(&f, &u),
-        format!("{:<69}qwen · high", "project (main) · 13.0%/262k (auto)")
+        format!(
+            "{:<61}desktop/qwen · high",
+            "project (main) · 13.0%/262k (auto)"
+        )
     );
 
     f.settings.as_mut().unwrap().context_window = Some(1000);
@@ -112,7 +115,7 @@ fn context_is_visible_at_startup_and_styles_strict_thresholds() {
     f.settings.as_mut().unwrap().context_window = None;
     assert!(line(&f, &u).starts_with("project (main)  "));
     f.settings.as_mut().unwrap().context_tokens = Some(250);
-    assert!(line(&f, &u).contains(" · ctx 250  "));
+    assert!(line(&f, &u).contains(" · 250 tokens  "));
 }
 
 #[test]
@@ -150,7 +153,7 @@ fn cost_precision_and_telemetry_are_independent() {
             let left = row.text();
             assert_eq!(
                 left.split_once("  ").unwrap().0,
-                format!("project (main) · ctx 14k{label}{expected}")
+                format!("project (main) · 14k tokens{label}{expected}")
             );
         }
     }
@@ -159,7 +162,6 @@ fn cost_precision_and_telemetry_are_independent() {
 #[test]
 fn narrow_footer_drops_only_the_provider_before_clipping_the_model() {
     let mut f = footer();
-    f.multi_provider = true;
     let model = &mut f.settings.as_mut().unwrap().model;
     model.provider.0 = "long-provider-name".into();
     model.model.0 = "vendor/astra".into();
@@ -226,17 +228,15 @@ fn footer_uses_display_width_and_keeps_the_model_visible() {
     let opts = StatusOptions::default();
     assert_eq!(
         f.lines(40, 24, &u, opts, 0)[0].text(),
-        "project (main)               qwen · high"
+        "project (main)       desktop/qwen · high"
     );
-    f.multi_provider = true;
     let [ws, model] = &f.lines(23, 8, &u, opts, 0)[..] else {
         unreachable!()
     };
     assert_eq!(ws.text(), "project (main)");
-    assert_eq!(model.text(), "desktop/qwen · high");
+    assert_eq!(model.text(), "qwen · high");
 
     f.dir = "猫猫".into();
-    f.multi_provider = false;
     f.settings.as_mut().unwrap().model.model.0 = "猫a".into();
     for w in 1..30 {
         for h in [7, 8, 12, 24, 48] {

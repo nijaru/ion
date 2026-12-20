@@ -36,7 +36,7 @@ pub(super) struct Recent {
     cuts: VecDeque<Cut>,
     tools: crate::ToolDisplay,
     expanded: bool,
-    thinking: bool,
+    pub(super) releasing: bool,
     partial: Option<usize>,
 }
 
@@ -44,11 +44,10 @@ impl TuiApp {
     fn remember_cut(&mut self, mark: InlineMark) {
         let items = self.transcript.items();
         let start = self.next_item;
-        let relevant = match &items[start].kind {
-            ItemKind::Assistant(_) => crate::view::has_reasoning(&items[start]),
-            ItemKind::Tool { .. } | ItemKind::Compaction { .. } => true,
-            _ => false,
-        };
+        let relevant = matches!(
+            &items[start].kind,
+            ItemKind::Tool { .. } | ItemKind::Compaction { .. }
+        );
         if !relevant
             || self
                 .recent
@@ -87,16 +86,13 @@ impl TuiApp {
         let grouping = self.tool_display.grouped != self.recent.tools.grouped;
         let diffs = self.tool_display.inline_diffs != self.recent.tools.inline_diffs;
         let disclosure = self.expanded != self.recent.expanded;
-        let reasoning = self.thinking != self.recent.thinking;
-        if !grouping && !diffs && !disclosure && !reasoning {
+        if !grouping && !diffs && !disclosure {
             return false;
         }
         self.recent.tools = self.tool_display;
-        self.recent.thinking = self.thinking;
         self.recent.expanded = self.expanded;
         for (index, cut) in self.recent.cuts.iter().enumerate() {
             let affected = match &self.transcript.items()[cut.start].kind {
-                ItemKind::Assistant(_) => reasoning && self.thinking,
                 ItemKind::Compaction { .. } => disclosure && self.expanded,
                 ItemKind::Tool { .. } => {
                     disclosure && self.expanded
@@ -107,15 +103,7 @@ impl TuiApp {
             };
             // Disclosure can borrow a whole visible block, never a suffix of
             // one whose heading is already in scrollback.
-            let height = if disclosure
-                || matches!(
-                    self.transcript.items()[cut.start].kind,
-                    ItemKind::Assistant(_)
-                ) {
-                0
-            } else {
-                cut.height
-            };
+            let height = if disclosure { 0 } else { cut.height };
             if affected && let Some(skipped) = out.reclaim_visible(cut.mark, height) {
                 self.recent.partial = (skipped != 0).then(|| cut.height - skipped);
                 self.next_item = cut.start;

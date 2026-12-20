@@ -167,7 +167,8 @@ pub(super) async fn drive<W: Write>(
             stop(session).await?;
             // Release the mutable tail before removing the composer. This is a
             // final presentation only: don't persist a visibility change.
-            if app.inline() && app.thinking {
+            if app.inline() && app.next_item < app.transcript.items().len() {
+                app.recent.releasing = true;
                 app.thinking = false;
                 let deadline = Instant::now() + Duration::from_millis(50);
                 while app.next_item < app.transcript.items().len() && Instant::now() < deadline {

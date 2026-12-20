@@ -195,7 +195,7 @@ fn message(out: &mut Rows, msg: &Message, w: u16, thinking: bool, user: bool) {
                 }
                 ContentPart::Reasoning { .. } if !text.is_empty() => {
                     if thinking {
-                        reasoning(out, &text, w, at);
+                        reasoning(out, text.trim_end_matches(['\r', '\n']), w, at);
                     } else if !after_thought {
                         out.push(collapsed_thought(w), at);
                     }

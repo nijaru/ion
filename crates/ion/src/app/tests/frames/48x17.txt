@@ -15,7 +15,7 @@ Running 48×17 cursor=Some((20, 13))
 │ Add a boundary test
 │────────────────────────────────────────────────
 │ cart (main)
-│ 1.6%/262k (auto)          qwen4-35b-a3b · high
+│ 1.6%/262k (auto)    local/qwen4-35b-a3b · high
 Conversation 48×17 cursor=Some((20, 13))
 │
 │ • 3 tool calls
@@ -33,7 +33,7 @@ Conversation 48×17 cursor=Some((20, 13))
 │ Add a boundary test
 │────────────────────────────────────────────────
 │ cart (main)
-│ 1.6%/262k (auto)          qwen4-35b-a3b · high
+│ 1.6%/262k (auto)    local/qwen4-35b-a3b · high
 Recall 48×17 cursor=Some((1, 12))
 │ • 3 tool calls
 │ ├ Read cart.py

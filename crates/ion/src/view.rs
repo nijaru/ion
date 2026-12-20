@@ -306,7 +306,10 @@ impl Viewport {
         cap: usize,
         window: &mut LiveWindow,
     ) {
-        let (_, expanded, thinking) = self.geometry;
+        let (_, expanded, _) = self.geometry;
+        if !expanded && !items[floor..].iter().rev().any(has_reasoning) {
+            return;
+        }
         let evidence = |item: &Item| {
             matches!(
                 item.kind,
@@ -343,7 +346,9 @@ impl Viewport {
             }
             let len = layout.rows.len();
             let mut available = room;
-            if thinking && has_reasoning(&items[i]) {
+            // Collapsed thoughts are mutable too. Once published, a resize
+            // or alternate-screen visit can make their old rows unreachable.
+            if has_reasoning(&items[i]) {
                 if latest.is_some_and(|tool| tool < i) {
                     available = room.saturating_sub(EVIDENCE_ROWS);
                 }

@@ -12,7 +12,6 @@ pub(super) struct Snapshot {
     pub refresh: bool,
     pub ephemeral: bool,
     pub read_only: bool,
-    pub multi_provider: bool,
 }
 
 impl Snapshot {
@@ -20,7 +19,6 @@ impl Snapshot {
         session: &Session,
         host: &impl TuiHost,
     ) -> Result<Self, ion_agent::RuntimeError> {
-        let multi_provider = multi_provider(host);
         let settings = session.settings().await?;
         let meta = host.model_meta(&settings.model);
         let mut snapshot = Self {
@@ -30,22 +28,10 @@ impl Snapshot {
             refresh: true,
             ephemeral: session.history_path().is_none(),
             read_only: host.read_only(),
-            multi_provider,
             ..Self::default()
         };
         snapshot.set_branch(None);
         Ok(snapshot)
-    }
-
-    pub fn replace_model(
-        &mut self,
-        settings: SessionSettings,
-        meta: ModelMeta,
-        host: &impl TuiHost,
-    ) {
-        self.settings = Some(settings);
-        self.meta = meta;
-        self.multi_provider = multi_provider(host);
     }
 
     pub fn set_branch(&mut self, branch: Option<String>) {
@@ -53,19 +39,6 @@ impl Snapshot {
             (self.dir, self.path) = super::footer::workspace(&s.cwd, branch);
         }
     }
-}
-
-fn multi_provider(host: &impl TuiHost) -> bool {
-    let Ok(rows) = host.models() else {
-        return false;
-    };
-    let mut providers = rows
-        .rows
-        .iter()
-        .filter_map(|r| r.id.split_once('/').map(|(p, _)| p));
-    providers
-        .next()
-        .is_some_and(|first| providers.any(|p| p != first))
 }
 
 pub(super) fn branch(cwd: &Path) -> Option<String> {

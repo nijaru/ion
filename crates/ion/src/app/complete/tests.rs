@@ -213,7 +213,7 @@ fn pump_confirms_only_the_file_shown_after_returning_from_find() {
         assert_eq!(
             screen,
             format!(
-                "{header}{}{rule}\n [Paste · 12 lines] @ru\n{rule}\n › Run.rs\n no-compact                     model · default",
+                "{header}{}{rule}\n [Paste · 12 lines] @ru\n{rule}\n › Run.rs\n no-compact                test/model · default",
                 "\n".repeat(12)
             )
         );

@@ -178,7 +178,7 @@ async fn change(
             prefs.auto_compact = settings.auto_compact;
             app.apply_ui_prefs(prefs);
             app.sync_tools(session);
-            apply_model(app, host, settings, reload.meta);
+            apply_model(app, settings, reload.meta);
             app.session.refresh = true;
             app.invalidate_resources();
             app.refresh_workspace_notice(host, session).await;
@@ -338,14 +338,10 @@ async fn session_info(
     Ok(())
 }
 
-fn apply_model(
-    app: &mut TuiApp,
-    host: &impl TuiHost,
-    settings: ion_agent::SessionSettings,
-    meta: crate::ModelMeta,
-) {
+fn apply_model(app: &mut TuiApp, settings: ion_agent::SessionSettings, meta: crate::ModelMeta) {
     app.usage.set_price(settings.model.clone(), meta.pricing);
-    app.session.replace_model(settings, meta, host);
+    app.session.settings = Some(settings);
+    app.session.meta = meta;
 }
 
 pub(super) async fn select_model(
@@ -358,7 +354,7 @@ pub(super) async fn select_model(
 ) -> Result<(), String> {
     let selected = host.switch_model(session, id, effort, save).await?;
     let settings = session.settings().await.map_err(notice)?;
-    apply_model(app, host, settings, selected.meta);
+    apply_model(app, settings, selected.meta);
     app.sync_tools(session);
     app.usage.last = None;
     let errors = [

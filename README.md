@@ -72,7 +72,10 @@ Prompt recall restores text only. Accepted images stay in the session history,
 even if the provider rejects them. Ion won't retry that send as text alone.
 
 `Ctrl+T` and `Ctrl+O` change what you see without switching terminal modes.
-Collapsed reasoning appears as `Thinking…`.
+Collapsed reasoning appears as `Thinking…`. The status line shows the provider
+when it fits and context usage as a percentage of the model window. If the
+window is unknown, Ion shows the token count instead. Use `/settings` to
+toggle input/output totals and the last request’s cache hit rate.
 
 In inline mode, scroll with your terminal to see earlier messages and shell
 output. Ion shows recent reasoning above the composer and folds it to
