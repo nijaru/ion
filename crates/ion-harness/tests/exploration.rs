@@ -156,6 +156,27 @@ async fn exploration_tools_search_and_bound_output() {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn ls_keeps_dangling_links_and_marks_directory_targets() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    symlink("missing", cwd.join("broken")).unwrap();
+    let ls = LsTool::default();
+    let out = ls.execute(json!({}), ctx(cwd, 1024)).await.unwrap();
+    assert_eq!(out.model_view, "broken");
+    symlink(".", cwd.join("here")).unwrap();
+    let out = ls.execute(json!({}), ctx(cwd, 1024)).await.unwrap();
+    assert_eq!(out.model_view, "broken\nhere/");
+    let out = ls
+        .execute(json!({"limit":1}), ctx(cwd, 1024))
+        .await
+        .unwrap();
+    assert!(out.truncated && out.model_view.starts_with("broken\n"));
+}
+
 #[tokio::test]
 async fn exploration_tools_accept_encoded_directory_urls() {
     let dir = tempfile::tempdir().unwrap();

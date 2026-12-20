@@ -13,7 +13,7 @@ fn builtins_have_stable_identities_and_scope_custom_settings() {
         (&EditTool::default(), "edit:v4"),
         (&FindTool::default(), "find:v3"),
         (&GrepTool::default(), "grep:v3"),
-        (&LsTool::default(), "ls:v2"),
+        (&LsTool::default(), "ls:v3"),
         (&BashTool::default(), "bash:v2"),
         (&SubagentTool::default(), "subagent:v3"),
     ];

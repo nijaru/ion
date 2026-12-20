@@ -31,7 +31,7 @@ impl Tool for LsTool {
     }
 
     fn execution_identity(&self) -> String {
-        crate::root_identity("ion-coding:ls:v2", &self.root)
+        crate::root_identity("ion-coding:ls:v3", &self.root)
     }
 
     fn spec(&self) -> ToolSpec {
@@ -63,18 +63,20 @@ impl Tool for LsTool {
                 let mut out = Output::new(ctx.byte_budget, a.limit, 500)?;
                 let max = a.limit.unwrap_or(500).min(ctx.byte_budget.min(crate::CAP));
                 let mut entries = BinaryHeap::new();
-                for entry in fs::read_dir(path)?.filter_map(Result::ok) {
+                for entry in fs::read_dir(&path)? {
                     file::check_cancel(&ctx.cancel)?;
-                    if let Ok(meta) = entry.path().metadata() {
-                        let name = entry.file_name().to_string_lossy().into_owned();
-                        entries.push((name.to_lowercase(), name, meta.is_dir()));
-                        if entries.len() > max + 1 {
-                            entries.pop();
-                        }
+                    let name = entry?.file_name();
+                    entries.push((name.to_string_lossy().to_lowercase(), name));
+                    if entries.len() > max + 1 {
+                        entries.pop();
                     }
                 }
-                for (_, mut entry, dir) in entries.into_sorted_vec() {
-                    if dir {
+                for (_, name) in entries.into_sorted_vec() {
+                    file::check_cancel(&ctx.cancel)?;
+                    // Only resolve shortlisted names for the slash suffix. A dangling
+                    // link is still a directory entry even when its target is gone.
+                    let mut entry = name.to_string_lossy().into_owned();
+                    if path.join(name).is_dir() {
                         entry.push('/');
                     }
                     if !out.push(&entry) {
