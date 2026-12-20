@@ -5,8 +5,8 @@ use std::{
     sync::Arc,
 };
 
-use ion::SkillCommand;
 use ion_agent::{CompactionPolicy, Runtime, RuntimeError};
+use ion_harness::prompt::WorkspaceResources;
 use ion_harness::{
     CodingHarness, RouteResolver, SubagentTool, ToolSelection, config::CompactionSettings,
     mcp::McpManager, prompt::WorkspacePrompt,
@@ -168,7 +168,7 @@ impl Setup {
         &self,
         cwd: PathBuf,
         mcp: Option<&Arc<McpManager>>,
-    ) -> Result<(Runtime, Vec<SkillCommand>), RuntimeError> {
+    ) -> Result<(Runtime, WorkspaceResources), RuntimeError> {
         self.bind_workspace(cwd, self.harness(mcp)?)
     }
 
@@ -176,7 +176,7 @@ impl Setup {
         &self,
         cwd: PathBuf,
         harness: CodingHarness,
-    ) -> Result<(Runtime, Vec<SkillCommand>), RuntimeError> {
+    ) -> Result<(Runtime, WorkspaceResources), RuntimeError> {
         let opts = &self.opts;
         let t = &opts.tuning;
         let mut builder = Runtime::builder(self.client.clone(), self.model.clone())
@@ -193,23 +193,14 @@ impl Setup {
             builder = builder.max_output(n);
         }
         let warn = opts.warn_instructions;
-        let (rt, resources) = harness.build(builder, self.workspace_prompt(), move |warning| {
+        harness.build(builder, self.workspace_prompt(), move |warning| {
             if warn {
                 eprintln!(
                     "ion: warning: {}",
                     crate::terminal_text::Filter::default().strip(warning)
                 );
             }
-        })?;
-        let commands = resources
-            .skills
-            .into_iter()
-            .map(|s| SkillCommand {
-                name: s.name,
-                path: s.path,
-            })
-            .collect();
-        Ok((rt, commands))
+        })
     }
 }
 

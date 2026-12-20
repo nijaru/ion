@@ -175,7 +175,7 @@ async fn run_session(mut cli: Cli, headless: bool) -> Result<u8> {
         .close_with(async |scope| {
             let stdout = headless.then(stdio::stdout).transpose()?;
             let initial = scope.borrow().current().mcp();
-            let (mut session, skills) = setup.open(open, initial.as_ref()).await?;
+            let (mut session, workspace) = setup.open(open, initial.as_ref()).await?;
             if let Some(out) = stdout {
                 return headless::run_to(
                     session,
@@ -188,7 +188,7 @@ async fn run_session(mut cli: Cli, headless: bool) -> Result<u8> {
                 )
                 .await;
             }
-            let host = setup::Host::new(&setup, scope, &cli, skills);
+            let host = setup::Host::new(&setup, scope, &cli, workspace);
             let mode = if cli.fullscreen || (!cli.inline && setup.fullscreen()) {
                 ion::Mode::Fullscreen
             } else {

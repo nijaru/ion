@@ -400,7 +400,10 @@ Ion loads instructions from `$ION_HOME` (default `~/.ion`), then from the Git
 root down to the working directory. Outside Git it checks only the working
 directory after the home instructions. Each directory contributes the first
 readable file in this order: `AGENTS.override.md`, `AGENTS.md`, `AGENTS.MD`,
-`CLAUDE.md`, `CLAUDE.MD`.
+`CLAUDE.md`, `CLAUDE.MD`. Each file can be up to 64 KiB. Within the 256 KiB
+total, home instructions get space first, then the nearest directories. If
+Ion skips a file because of a read error or size limit, fix it and run
+`/reload` to refresh the terminal warning.
 
 `--system-prompt` replaces the built-in preamble, not project instructions.
 It and `--append-system-prompt` accept literal text or a regular file path.

@@ -8,7 +8,6 @@ use ion_harness::{
 };
 
 use super::Host;
-use crate::setup::profile::Options;
 
 impl Host<'_> {
     pub(super) async fn change_tool(
@@ -106,7 +105,7 @@ impl Host<'_> {
         setup.env = next.env.clone();
         setup.cfg = next.cfg.clone();
         // Reload tools and prompts, never the launch's access boundary.
-        setup.opts = Options::new(self.cli, self.setup.opts.access);
+        setup.opts.tuning = self.cli.tuning.clone();
         setup.opts.effort = settings.effort;
         let mcp = next.mcp();
         let out = async {
@@ -118,7 +117,7 @@ impl Host<'_> {
                     setup.resolver(!settings.model_available),
                 )
                 .map_err(|err| err.to_string())?;
-            let ((rt, skills), setup) = tokio::task::spawn_blocking(move || {
+            let ((rt, workspace), setup) = tokio::task::spawn_blocking(move || {
                 let rt = setup.runtime(settings.cwd, mcp.as_ref())?;
                 Ok::<_, RuntimeError>((rt, setup))
             })
@@ -129,7 +128,7 @@ impl Host<'_> {
                 .reload_profile(rt.profile().clone())
                 .await
                 .map_err(|err| err.to_string())?;
-            self.skills.replace(skills);
+            self.workspace.replace(workspace);
             self.tuning.replace(setup.opts.tuning);
             self.prefs.set(super::prefs(&setup.cfg));
             Ok::<_, String>(())

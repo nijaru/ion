@@ -83,9 +83,15 @@ pub fn discover_with_warnings(
     }
     for dir in cwd.ancestors().take_while(|dir| dir.starts_with(&root)) {
         if let Some(doc) = first(dir, &mut out.warnings)
-            && doc.text.len() <= left
             && seen.insert(key(&doc))
         {
+            if doc.text.len() > left {
+                out.warnings.push(format!(
+                    "Instruction budget exceeded ({TOTAL_LIMIT} bytes); skipped {}",
+                    doc.path.display()
+                ));
+                continue;
+            }
             left -= doc.text.len();
             out.docs.push(doc);
         }
@@ -172,7 +178,12 @@ mod tests {
         fs::write(dir.join("AGENTS.md"), "nearest")?;
         let home = tempfile::tempdir()?;
         fs::write(home.path().join("AGENTS.md"), "global")?;
-        let docs = discover_with_home(&dir, Some(tmp.path()), Some(home.path()))?;
+        let Discovery { docs, warnings } =
+            discover_with_warnings(&dir, Some(tmp.path()), Some(home.path()))?;
+        assert_eq!(warnings.len(), 2);
+        assert!(warnings.iter().all(|w| w.contains("budget exceeded")));
+        let root = tmp.path().canonicalize()?.join("AGENTS.md");
+        assert!(warnings[1].ends_with(root.to_string_lossy().as_ref()));
         assert_eq!(
             docs.iter()
                 .map(|doc| doc.text.as_bytes()[0])

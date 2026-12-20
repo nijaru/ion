@@ -19,9 +19,10 @@ use std::{
 };
 
 use ion::proto::acp::SessionFactory;
-use ion::{SkillCommand, unavailable_route};
+use ion::unavailable_route;
 use ion_agent::{HttpProvider, ModelProvider, RuntimeError, Session};
 use ion_ai::{ModelId, ModelRef, ProviderId, http::WireFormat};
+use ion_harness::prompt::WorkspaceResources;
 use ion_harness::{
     ChildEnv, RouteResolver,
     auth::{AuthStore, CodexProvider, OAuthEndpoints, codex_endpoint_override},
@@ -202,10 +203,10 @@ impl Setup {
         &self,
         open: Open,
         mcp: Option<&Arc<McpManager>>,
-    ) -> Result<(Session, Vec<SkillCommand>)> {
+    ) -> Result<(Session, WorkspaceResources)> {
         let setup = self.clone();
         let mcp = mcp.cloned();
-        let ((rt, skills), target, worktree) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let ((rt, docs), target, worktree) = tokio::task::spawn_blocking(move || -> Result<_> {
             let Open { cwd, target } = open;
             let cwd = match (cwd, target.saved()) {
                 (None, Some(saved)) => saved.recorded_cwd()?,
@@ -244,7 +245,7 @@ impl Setup {
         })
         .await??;
         let session = self.open_target(rt, target, worktree).await?;
-        Ok((session, skills))
+        Ok((session, docs))
     }
 
     async fn open_target(

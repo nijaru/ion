@@ -24,6 +24,7 @@ pub struct WorkspacePrompt {
     pub append_prompt: Option<String>,
 }
 
+#[derive(Default)]
 pub struct WorkspaceResources {
     pub skills: Vec<Skill>,
     pub warnings: Vec<String>,

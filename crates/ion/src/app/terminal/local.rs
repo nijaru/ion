@@ -20,6 +20,19 @@ use crate::{Action, SessionSwitch, ShadowDiff, TuiApp, TuiError, TuiHost};
 mod commands;
 use commands::{execute, stop};
 
+impl TuiApp {
+    pub(super) async fn refresh_workspace_notice(
+        &mut self,
+        host: &impl TuiHost,
+        session: &Session,
+    ) {
+        self.workspace_notice = host
+            .workspace_notice(session)
+            .await
+            .unwrap_or_else(|err| Some(format!("Could not read session workspace: {err}")));
+    }
+}
+
 pub(super) async fn drive<W: Write>(
     session: &Session,
     host: &impl TuiHost,
@@ -29,10 +42,7 @@ pub(super) async fn drive<W: Write>(
     signal: &mut Shutdown,
     events: &mut VecDeque<crate::TermEvent>,
 ) -> Result<Option<SessionSwitch>, TuiError> {
-    app.workspace_notice = host
-        .workspace_notice(session)
-        .await
-        .unwrap_or_else(|err| Some(format!("Could not read session workspace: {err}")));
+    app.refresh_workspace_notice(host, session).await;
     // Detached read-only snapshot for full-content transcript Find; never
     // takes the writer lease, so it cannot block close or handoff.
     app.history = session

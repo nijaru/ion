@@ -31,12 +31,14 @@ mod sessions;
 mod tools;
 mod tree;
 
+use ion_harness::prompt::WorkspaceResources;
+
 pub struct Host<'a> {
     setup: &'a Setup,
     scope: &'a RefCell<ToolScope>,
     cli: &'a Cli,
     tuning: RefCell<Tuning>,
-    skills: RefCell<Vec<SkillCommand>>,
+    workspace: RefCell<WorkspaceResources>,
     prefs: Cell<UiPrefs>,
     discovered: Mutex<discover::Cache>,
 }
@@ -65,7 +67,7 @@ impl<'a> Host<'a> {
         setup: &'a Setup,
         scope: &'a RefCell<ToolScope>,
         cli: &'a Cli,
-        skills: Vec<SkillCommand>,
+        workspace: WorkspaceResources,
     ) -> Self {
         let cfg = &setup.cfg;
         let prefs = prefs(cfg);
@@ -74,7 +76,7 @@ impl<'a> Host<'a> {
             scope,
             cli,
             tuning: RefCell::new(setup.opts.tuning.clone()),
-            skills: RefCell::new(skills),
+            workspace: RefCell::new(workspace),
             prefs: Cell::new(prefs),
             discovered: Mutex::default(),
         }
@@ -91,7 +93,16 @@ impl TuiHost for Host<'_> {
         &self,
         _cwd: PathBuf,
     ) -> std::result::Result<Vec<SkillCommand>, String> {
-        Ok(self.skills.borrow().clone())
+        Ok(self
+            .workspace
+            .borrow()
+            .skills
+            .iter()
+            .map(|s| SkillCommand {
+                name: s.name.clone(),
+                path: s.path.clone(),
+            })
+            .collect())
     }
 
     async fn expand_skill(
@@ -383,9 +394,21 @@ impl TuiHost for Host<'_> {
         &self,
         session: &Session,
     ) -> std::result::Result<Option<String>, String> {
-        Setup::workspace_notice(session)
+        let notice = Setup::workspace_notice(session)
             .await
-            .map_err(|err| err.to_string())
+            .map_err(|err| err.to_string())?;
+        let workspace = self.workspace.borrow();
+        let Some(first) = workspace.warnings.first() else {
+            return Ok(notice);
+        };
+        let warning = format!(
+            "Workspace warning: {}",
+            crate::terminal_text::Filter::default().strip(first)
+        );
+        Ok(Some(match notice {
+            Some(location) => format!("{location} · {warning}"),
+            None => warning,
+        }))
     }
 
     async fn open(

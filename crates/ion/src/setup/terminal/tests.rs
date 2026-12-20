@@ -257,8 +257,9 @@ for line in sys.stdin:
     )
     .unwrap();
     let staged = || {
-        host.skills
+        host.workspace
             .borrow()
+            .skills
             .iter()
             .any(|s| s.path == skills.join("staged.md"))
     };
@@ -437,7 +438,7 @@ async fn resume_rejects_a_same_revision_copy_from_another_workspace() {
         Cli::try_parse_from(["ion", "--no-tools", "--no-instructions", "--no-skills"]).unwrap();
     let (setup, _) = Setup::load(home, &cli, super::super::startup::Mode::Terminal, None).unwrap();
     let scope = RefCell::new(setup.tool_scope());
-    let host = Host::new(&setup, &scope, &cli, vec![]);
+    let host = Host::new(&setup, &scope, &cli, Default::default());
     let id = SessionId("copied".into());
     let [a, b] = ["a", "b"].map(|name| {
         let cwd = dir.path().join(name);
@@ -640,7 +641,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         .prepare(&setup.cfg.compaction, route.context_window, resolver)
         .unwrap();
     let scope = RefCell::new(setup.tool_scope());
-    let host = Host::new(&setup, &scope, &cli, vec![]);
+    let host = Host::new(&setup, &scope, &cli, Default::default());
     assert!(host.read_only());
     assert_eq!(
         host.ui_prefs(),

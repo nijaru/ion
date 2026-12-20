@@ -106,6 +106,26 @@ async fn interactive_skill_completion_expands_only_the_exact_unescaped_name() {
 }
 
 #[tokio::test]
+async fn instruction_warnings_follow_the_loaded_workspace() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    save(&cli, vec![route("first", sock.local_addr().unwrap())]);
+    let path = cli.path().join("AGENTS.md");
+    std::fs::write(&path, [0xff]).unwrap();
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--read-only"]));
+    tty.reply_cursor().await;
+    tty.until_visible("Workspace warning").await;
+    std::fs::write(&path, "Use the local test suite.").unwrap();
+    tty.send("/reload\r").await;
+    tty.until_frame("clean reload", |frame| {
+        frame.contains("Reloaded configuration") && !frame.contains("Workspace warning")
+    })
+    .await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn skill_commands_and_prompt_share_the_accepted_workspace() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();
