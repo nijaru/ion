@@ -293,21 +293,37 @@ impl Composer {
     }
 
     fn jump(&mut self, c: char, backward: bool) {
-        let found = if backward {
-            self.text[..self.caret]
-                .grapheme_indices(true)
-                .rev()
-                .find(|(_, g)| g.starts_with(c))
-                .map(|(i, _)| i)
+        // Search editable spans independently: neither hidden paste bytes
+        // nor the synthetic label are character destinations.
+        let search = if backward {
+            0..self.caret
         } else {
-            self.text[self.caret..]
-                .grapheme_indices(true)
-                .skip(1)
-                .find(|(_, g)| g.starts_with(c))
-                .map(|(i, _)| self.caret + i)
+            self.next()..self.text.len()
+        };
+        let mut matches = (0..=self.folds.len()).filter_map(|i| {
+            let start = if i == 0 { 0 } else { self.folds[i - 1].raw.end };
+            let end = self.folds.get(i).map_or(self.text.len(), |f| f.raw.start);
+            let start = start.max(search.start);
+            let end = end.min(search.end);
+            if start >= end {
+                return None;
+            }
+            let mut chars = self.text[start..end].grapheme_indices(true);
+            let hit = |(_, g): &(usize, &str)| g.starts_with(c);
+            let (offset, _) = if backward {
+                chars.rfind(hit)
+            } else {
+                chars.find(hit)
+            }?;
+            Some(start + offset)
+        });
+        let found = if backward {
+            matches.next_back()
+        } else {
+            matches.next()
         };
         if let Some(i) = found {
-            self.caret = self.snap(i, !backward);
+            self.caret = i;
             self.affinity = RowAffinity::Leading;
         }
     }

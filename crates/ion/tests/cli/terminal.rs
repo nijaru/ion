@@ -70,6 +70,30 @@ fn fullscreen(cli: &Cli, sock: &TcpListener) -> Command {
 }
 
 #[tokio::test]
+async fn character_jumps_skip_hidden_paste_matches_in_both_directions() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let mut tty = Pty::open(&mut fullscreen(&cli, &sock));
+    tty.ready().await;
+    let text = "x paste y\n".repeat(18);
+    tty.send(&format!("start y \x1b[200~{text}\x1b[201~ end xyz"))
+        .await;
+    tty.until_visible("start y [Paste · 18 lines] end xyz")
+        .await;
+    tty.send("\x01\x1dx>\x1b[93;7uy<\r").await;
+    let (mut conn, _) = timeout(WAIT, sock.accept()).await.unwrap().unwrap();
+    let req = read_request(&mut conn).await;
+    assert_eq!(
+        req["messages"].as_array().unwrap().last().unwrap()["content"],
+        format!("start <y {text} end >xyz")
+    );
+    respond(&mut conn, &done("paste received")).await;
+    tty.until("received").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn paste_spanning_reads_keeps_the_following_keystrokes() {
     let Some(sock) = listen().await else {
         return;

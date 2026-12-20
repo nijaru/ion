@@ -37,6 +37,29 @@ fn pasted_blocks_survive_cursor_motion_edits_undo_and_history() {
 }
 
 #[test]
+fn jumps_skip_adjacent_pastes_and_their_labels_at_fold_edges() {
+    let mut c = Composer::default();
+    c.insert("界");
+    let start = c.caret();
+    c.paste(&"界\n".repeat(18));
+    c.paste(&"界\n".repeat(18));
+    let end = c.caret();
+    c.insert("界");
+    c.key(Key::Left);
+    c.key(Key::JumpBack);
+    c.key(Key::Char('P'));
+    assert_eq!(c.caret(), end);
+    c.key(Key::JumpBack);
+    c.key(Key::Char('界'));
+    assert_eq!(c.caret(), 0);
+    c.key(Key::Right);
+    assert_eq!(c.caret(), start);
+    c.key(Key::Ctrl(']'));
+    c.key(Key::Char('界'));
+    assert_eq!(c.caret(), end);
+}
+
+#[test]
 fn folded_paste_cannot_merge_with_a_neighboring_grapheme() {
     let mut c = Composer::default();
     c.insert("keep");
