@@ -769,6 +769,76 @@ async fn copy_replays_the_committed_answer_after_stopping_a_tool_batch() {
 }
 
 #[tokio::test]
+async fn checkpoint_keeps_codemode_edits_and_failed_checks_after_reopen() {
+    async fn script(conn: &mut tokio::net::TcpStream, id: &str, code: &str) {
+        let args = json!({"code":code});
+        respond(conn, &[
+            json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":id,"function":{"name":"codemode","arguments":args.to_string()}}]}}]}),
+            json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
+        ]).await;
+    }
+
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    save(&cli, vec![route("local", sock.local_addr().unwrap())]);
+    let args = ["--session", "repair.db", "--tools", "+codemode"];
+    fs::write(cli.path().join("limit.txt"), "8").unwrap();
+    let mut tty = Pty::open(&mut cli.cmd(args));
+    tty.ready().await;
+    tty.send("Change the limit and check it\r").await;
+    let (mut conn, _) = request(&sock).await;
+    let code = r#"
+assert "8" in call_tool("read", {"path":"limit.txt"})["output"]
+assert call_tool("edit", {"path":"limit.txt","edits":[{"oldText":"8","newText":"12"}]})["ok"]
+check = call_tool("bash", {"command":"printf x >> runs; echo hidden-diagnostic; test $(cat limit.txt) = 10"})
+assert not check["ok"]
+"script finished"
+"#;
+    script(&mut conn, "attempt", code).await;
+    let (mut conn, req) = request(&sock).await;
+    let last = req["messages"].as_array().unwrap().last().unwrap();
+    assert!(last.to_string().contains("script finished"), "{last}");
+    say(&mut conn, "Script complete").await;
+    tty.until_idle("Script complete").await;
+    tty.send("/compact\r").await;
+    let (mut conn, _) = request(&sock).await;
+    say(&mut conn, "Script completed successfully.").await;
+    tty.until_visible("Context compacted").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+
+    let mut tty = Pty::open(&mut cli.cmd(args));
+    tty.ready().await;
+    tty.send("Fix the failing check and verify it\r").await;
+    let (mut conn, req) = request(&sock).await;
+    let messages = req["messages"].to_string();
+    assert_eq!(fs::read(cli.path().join("limit.txt")).unwrap(), b"12");
+    assert_eq!(fs::read(cli.path().join("runs")).unwrap(), b"x");
+    assert!(messages.contains("Recorded edits and writes"), "{messages}");
+    assert!(messages.contains("limit.txt"), "{messages}");
+    let edit = messages.find("Ok edit").unwrap();
+    let failed = messages.find("Error bash").unwrap();
+    assert!(edit < failed, "{messages}");
+    assert!(!messages.contains("hidden-diagnostic"), "{messages}");
+    let fix = r#"
+assert "12" in call_tool("read", {"path":"limit.txt"})["output"]
+assert call_tool("edit", {"path":"limit.txt","edits":[{"oldText":"12","newText":"10"}]})["ok"]
+assert call_tool("bash", {"command":"printf y >> runs; test $(cat limit.txt) = 10"})["ok"]
+"check passed"
+"#;
+    script(&mut conn, "fix", fix).await;
+    let (mut conn, req) = request(&sock).await;
+    let last = req["messages"].as_array().unwrap().last().unwrap();
+    assert!(last.to_string().contains("check passed"), "{last}");
+    assert_eq!(fs::read(cli.path().join("limit.txt")).unwrap(), b"10");
+    assert_eq!(fs::read(cli.path().join("runs")).unwrap(), b"xy");
+    say(&mut conn, "Repair verified").await;
+    tty.until_idle("Repair verified").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn checkpoint_dates_a_correction_between_a_pass_and_an_unchecked_write() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();

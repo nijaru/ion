@@ -589,21 +589,9 @@ impl Index {
         }
         let ended = matches!(rec.entry, Entry::TurnEnded { .. });
         if !self.local_operator
-            && matches!(
-                rec.entry,
-                Entry::TurnStarted { .. }
-                    | Entry::OperatorStarted { .. }
-                    | Entry::SteerAdmitted { .. }
-                    | Entry::TurnResumed { .. }
-                    | Entry::AuthorityUpdated { .. }
-                    | Entry::AssistantCommitted { .. }
-                    | Entry::ToolResult { .. }
-                    | Entry::ContextPruned { .. }
-                    | Entry::Compaction { .. }
-                    | Entry::TurnEnded { .. }
-            )
+            && let Some(record) = ion_session::context::index_record(rec)
         {
-            self.context.push(rec.into_owned());
+            self.context.push(record);
         }
         if ended {
             self.local_operator = false;

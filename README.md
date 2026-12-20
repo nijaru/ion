@@ -480,7 +480,7 @@ sends the skill body and task. Unknown names stay in the draft. `//skill:design`
 
 ### Context and caching
 
-Checkpoints retain recent shell, edit and write outcomes separately from the generated summary. They show results in execution order so you can tell whether a check ran before or after an edit. Local-only `!!` commands stay out of model context.
+Checkpoints retain recent shell, edit and write outcomes separately from the generated summary. They show results in execution order so you can tell whether a check ran before or after an edit. For calls inside `codemode`, checkpoints record file paths and outcomes, not intermediate output or shell command text. Local-only `!!` commands stay out of model context.
 
 Automatic compaction is on by default. Use `--tools +compact` to let the model request compaction too. The model calls `compact` directly, not through `codemode`. SDK callers must add `CompactTool` to their tool catalog.
 

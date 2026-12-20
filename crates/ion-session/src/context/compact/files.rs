@@ -1,8 +1,6 @@
 use std::collections::BTreeSet;
 
-use crate::{
-    CheckpointFiles, Entry, Record, ToolStatus, journal::tool_calls, transcript::call_paths,
-};
+use crate::{CheckpointFiles, Entry, Record, ToolStatus, transcript::call_paths};
 
 use super::size;
 
@@ -26,32 +24,14 @@ pub(super) fn collect(
         (false, READ, &mut files.read),
     ] {
         let mut seen = BTreeSet::new();
-        let current = records
-            .iter()
-            .rev()
-            .filter_map(|record| {
-                let Entry::ToolResult {
-                    occ,
-                    status: ToolStatus::Ok,
-                    tool,
-                    ..
-                } = &record.entry
-                else {
-                    return None;
-                };
-                match tool.as_str() {
-                    "write" | "edit" if modified => (),
-                    "read" | "grep" | "find" | "ls" if !modified => (),
-                    _ => return None,
-                }
-                let i = records.binary_search_by_key(&occ.seq, |r| r.seq).ok()?;
-                let Entry::AssistantCommitted { msg, .. } = &records[i].entry else {
-                    return None;
-                };
-                let (_, _, name, args) = tool_calls(occ.seq, msg).nth(usize::from(occ.idx))?;
-                (name == tool).then(|| call_paths(name, args))
+        let current = super::evidence::observed(records)
+            .filter(|call| call.status == ToolStatus::Ok)
+            .filter(|call| match call.tool {
+                "write" | "edit" => modified,
+                "read" | "grep" | "find" | "ls" => !modified,
+                _ => false,
             })
-            .flatten();
+            .flat_map(|call| call_paths(call.tool, call.args));
         let older = prior
             .into_iter()
             .flat_map(|p| if modified { &p.modified } else { &p.read });

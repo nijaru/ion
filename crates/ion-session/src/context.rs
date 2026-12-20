@@ -19,6 +19,64 @@ use serde::Serialize;
 use crate::journal::tool_calls;
 use crate::{ArtifactRef, AttemptId, Entry, Record, Seq, TurnId};
 
+/// Retain only what projection and compaction need. Index records are not
+/// journal records for replay: script bodies, output and artifacts of child
+/// calls need not stay resident just to remember file paths and verdicts.
+pub fn index_record(rec: Cow<'_, Record>) -> Option<Record> {
+    let entry = match &rec.entry {
+        Entry::TurnStarted { .. }
+        | Entry::OperatorStarted { .. }
+        | Entry::SteerAdmitted { .. }
+        | Entry::TurnResumed { .. }
+        | Entry::AuthorityUpdated { .. }
+        | Entry::AssistantCommitted { .. }
+        | Entry::ToolResult { .. }
+        | Entry::ContextPruned { .. }
+        | Entry::Compaction { .. }
+        | Entry::TurnEnded { .. } => return Some(rec.into_owned()),
+        Entry::ChildToolIntent {
+            turn,
+            generation,
+            parent,
+            tool,
+            args,
+            replay,
+        } => {
+            let mut paths = crate::transcript::call_paths(tool, args);
+            let mut targets = serde_json::json!({});
+            if let Some(path) = paths.next() {
+                targets["path"] = path.into();
+                if tool == "edit" {
+                    targets["additional_files"] =
+                        paths.map(|p| serde_json::json!({"path": p})).collect();
+                }
+            }
+            Entry::ChildToolIntent {
+                turn: *turn,
+                generation: *generation,
+                parent: *parent,
+                tool: tool.clone(),
+                args: targets,
+                replay: *replay,
+            }
+        }
+        Entry::ChildToolObserved {
+            turn, occ, status, ..
+        } => Entry::ChildToolObserved {
+            turn: *turn,
+            occ: *occ,
+            status: *status,
+            model_view: String::new(),
+            artifact: None,
+        },
+        _ => return None,
+    };
+    Some(Record {
+        seq: rec.seq,
+        entry,
+    })
+}
+
 #[derive(Clone, Copy)]
 enum Prune {
     None,

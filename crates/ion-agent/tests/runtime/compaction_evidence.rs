@@ -135,6 +135,71 @@ fn compare(
 }
 
 #[tokio::test]
+async fn script_evidence_matches_the_full_journal_without_revealing_private_calls() {
+    let script = fn_tool(
+        spec("codemode"),
+        |args: Value, ctx: ToolContext| async move {
+            ctx.invoke_tool(
+                "edit",
+                json!({
+                    "path":args["path"], "additional_files":[{"path":"extra","edits":[RAW]}]
+                }),
+            )
+            .await?;
+            Ok(ToolOutput::default())
+        },
+    );
+    let edit = fn_tool(spec("edit"), |_: Value, _| async {
+        Ok(ToolOutput {
+            model_view: RAW.into(),
+            ..Default::default()
+        })
+    });
+    let rt = Runtime::builder(
+        ScriptedProvider::new([
+            calls(vec![call("batch", "codemode", json!({"path":"main"}))]),
+            say("finished"),
+            say("summary"),
+        ]),
+        model(),
+    )
+    .tools(vec![Arc::new(script), Arc::new(edit)])
+    .build()
+    .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    s.run_tool(OperatorCall {
+        tool: "codemode".into(),
+        args: json!({"path":PRIVATE}),
+        include_in_context: false,
+    })
+    .await
+    .unwrap()
+    .wait()
+    .await
+    .unwrap();
+    s.prompt("update files").await.unwrap();
+    let records = s.page(Seq(0), 64).await.unwrap();
+    let cfg = ContextConfig {
+        keep_recent_turns: 0,
+        max_input_bytes: 32768,
+        reply_reserve_bytes: 256,
+    };
+    let plan = ion_session::prepare_compaction_prefix(&records, &cfg, None).unwrap();
+    assert_eq!(plan.files.modified, ["main", "extra"]);
+    assert_eq!(plan.recent.len(), 1);
+    assert_eq!(plan.recent[0].target, "main");
+    assert!(plan.recent[0].excerpt.is_empty());
+    assert_eq!(s.compact(None).await.unwrap(), CompactOutcome::Compacted);
+    let page = s.page(Seq(0), 64).await.unwrap();
+    let Entry::Compaction { files, recent, .. } = &page.last().unwrap().entry else {
+        panic!()
+    };
+    assert_eq!(*files, plan.files);
+    assert_eq!(*recent, plan.recent);
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn evidence_at_two_cuts_is_historical_scoped_and_read_only() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("journal.db");

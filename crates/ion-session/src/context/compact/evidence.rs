@@ -69,48 +69,96 @@ impl ExecutionNote {
     }
 }
 
-// Work from paired journal records, never from prose or a reused provider call ID.
+pub(super) struct Observation<'a> {
+    seq: crate::Seq,
+    pub tool: &'a str,
+    pub args: &'a serde_json::Value,
+    pub status: ToolStatus,
+    view: Option<&'a str>,
+}
+
+// Pair by occurrence, never by prose or a reused provider call ID. A script
+// can handle a failed check and still return success. Keep its verdict, not
+// intermediate output or computed shell commands the script didn't return.
+pub(super) fn observed(records: &[Record]) -> impl Iterator<Item = Observation<'_>> {
+    fn assistant(occ: OccurrenceId, entry: &Entry) -> Option<(&str, &serde_json::Value)> {
+        let Entry::AssistantCommitted { msg, .. } = entry else {
+            return None;
+        };
+        let (_, _, name, args) = tool_calls(occ.seq, msg).nth(usize::from(occ.idx))?;
+        Some((name, args))
+    }
+    let source = |occ: OccurrenceId| {
+        let i = records.binary_search_by_key(&occ.seq, |r| r.seq).ok()?;
+        Some(&records[i].entry)
+    };
+    records.iter().rev().filter_map(move |rec| {
+        let (tool, args, status, view) = match &rec.entry {
+            Entry::ToolResult {
+                occ,
+                tool,
+                status,
+                model_view,
+                ..
+            } => {
+                let (name, args) = match source(*occ)? {
+                    Entry::OperatorStarted { call, .. } if call.include_in_context => {
+                        (call.tool.as_str(), &call.args)
+                    }
+                    entry => assistant(*occ, entry)?,
+                };
+                if name != tool {
+                    return None;
+                }
+                (tool, args, status, Some(model_view.as_str()))
+            }
+            Entry::ChildToolObserved { occ, status, .. } => {
+                let Entry::ChildToolIntent {
+                    parent, tool, args, ..
+                } = source(*occ)?
+                else {
+                    return None;
+                };
+                if assistant(*parent, source(*parent)?)?.0 != "codemode" {
+                    return None;
+                }
+                (tool, args, status, None)
+            }
+            _ => return None,
+        };
+        Some(Observation {
+            seq: rec.seq,
+            tool,
+            args,
+            status: *status,
+            view,
+        })
+    })
+}
+
 // The previous checkpoint may be the only surviving source after index eviction.
 pub(super) fn recent(records: &[Record], previous: Option<&Record>) -> Vec<ExecutionNote> {
     let prior = match previous.map(|r| &r.entry) {
         Some(Entry::Compaction { recent, .. }) => recent.as_slice(),
         _ => &[],
     };
-    let new = records.iter().rev().filter_map(|rec| {
-        let Entry::ToolResult {
-            occ,
-            tool,
-            status,
-            model_view,
-            ..
-        } = &rec.entry
-        else {
-            return None;
-        };
-        if !matches!(tool.as_str(), "bash" | "edit" | "write") {
-            return None;
-        }
-        let i = records.binary_search_by_key(&occ.seq, |r| r.seq).ok()?;
-        let args = match &records[i].entry {
-            Entry::OperatorStarted { call, .. } if call.include_in_context => &call.args,
-            Entry::AssistantCommitted { msg, .. } => {
-                tool_calls(occ.seq, msg).nth(usize::from(occ.idx))?.3
-            }
+    let new = observed(records).filter_map(|call| {
+        let target = match call.tool {
+            "bash" if call.view.is_none() => "codemode",
+            "bash" => call
+                .args
+                .get("command")
+                .and_then(|v| v.as_str())
+                .or_else(|| call.args.get("command_id")?.as_str())?,
+            "write" | "edit" => call.args.get("path")?.as_str()?,
             _ => return None,
         };
-        let target = if tool == "bash" {
-            args.get("command")
-                .and_then(|v| v.as_str())
-                .or_else(|| args.get("command_id")?.as_str())?
-        } else {
-            args.get("path")?.as_str()?
-        };
         Some(ExecutionNote {
-            seq: rec.seq,
-            tool: tool.clone(),
-            status: *status,
+            seq: call.seq,
+            tool: call.tool.to_owned(),
+            status: call.status,
             target: preview(target, EXCERPT_BYTES).into_owned(),
-            excerpt: preview(model_view.trim(), EXCERPT_BYTES).into_owned(),
+            excerpt: preview(call.view.unwrap_or_default().trim(), EXCERPT_BYTES).into_owned(),
         })
     });
     let mut notes: Vec<_> = new.chain(prior.iter().rev().cloned()).take(6).collect();
