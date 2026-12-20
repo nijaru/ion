@@ -98,8 +98,12 @@ impl EffectGuard {
     // failure, so record it in the worker before releasing the guard.
     pub(crate) fn observe<T>(&self, result: &Result<T, ToolError>) {
         if let Err(ToolError::Cleanup(err)) = result {
-            self.tracker.lock().cleanup.push(err.clone());
+            self.record_cleanup(err.clone());
         }
+    }
+
+    fn record_cleanup(&self, message: String) {
+        self.tracker.lock().cleanup.push(message);
     }
 }
 

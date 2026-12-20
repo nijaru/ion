@@ -31,7 +31,7 @@ async fn child_inherits_profile_and_joins_on_parent_cancellation() {
                 ctx.cancel.cancelled().await;
                 cancel.add_permits(1);
                 started(&exit).await;
-                Err(ToolError::Cancelled)
+                Err(ToolError::Cleanup("child worker failed to join".into()))
             }
         }
     }));
@@ -102,7 +102,8 @@ async fn child_inherits_profile_and_joins_on_parent_cancellation() {
         .unwrap();
     assert!(SqliteJournal::open_existing(&child).is_err());
     exit.add_permits(1);
-    stop.await.unwrap();
+    let report = stop.await.unwrap();
+    assert_eq!(report.cleanup_errors, ["child worker failed to join"]);
     assert_eq!(s.wait(turn).await.unwrap().outcome, TurnOutcome::Stopped);
     let head = SqliteJournal::open_existing(&child)
         .unwrap()
@@ -113,7 +114,42 @@ async fn child_inherits_profile_and_joins_on_parent_cancellation() {
     assert_eq!(req[0].session_id.as_ref(), Some(&s.id().0));
     assert_eq!(req[1].session_id.as_ref(), Some(&head.session.0));
     assert_ne!(req[0].session_id, req[1].session_id);
-    s.close().await.unwrap();
+    assert_eq!(
+        s.close().await.unwrap().cleanup_errors,
+        report.cleanup_errors
+    );
+}
+
+#[tokio::test]
+async fn child_cleanup_reaches_parent_settlement_once_even_when_handled() {
+    let parent = fn_tool(spec("parent"), |_: Value, ctx: ToolContext| async move {
+        let result = ctx.spawn_child(ChildSession::new("child")).await;
+        assert!(
+            matches!(result, Err(RuntimeError::Tool(ToolError::Cleanup(ref msg))) if msg == "join failed"),
+            "{result:?}"
+        );
+        Ok(ToolOutput::default())
+    });
+    let worker = fn_tool(spec("worker"), |_: Value, _| async {
+        Err(ToolError::Cleanup("join failed".into()))
+    });
+    let script = ScriptedProvider::new([
+        calls(vec![call("1", "parent", json!({}))]),
+        calls(vec![call("2", "worker", json!({}))]),
+        say("child done"),
+        say("parent done"),
+    ]);
+    let rt = Runtime::builder(script, model())
+        .tools(vec![Arc::new(parent), Arc::new(worker)])
+        .build()
+        .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    let run = s.submit(input("delegate")).await.unwrap();
+    assert_eq!(s.wait(run.turn()).await.unwrap().text, "parent done");
+    assert!(
+        matches!(run.wait().await, Err(RuntimeError::Tool(ToolError::Cleanup(msg))) if msg == "join failed")
+    );
+    assert_eq!(s.close().await.unwrap().cleanup_errors, ["join failed"]);
 }
 
 #[tokio::test]

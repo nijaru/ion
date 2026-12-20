@@ -37,15 +37,27 @@ impl ChildSession {
 fn finish_child<T>(
     result: Result<T, RuntimeError>,
     close: Result<crate::CloseReport, RuntimeError>,
+    record: impl FnOnce(String),
 ) -> Result<T, RuntimeError> {
-    let cleanup = close.and_then(|report| {
-        if report.cleanup_errors.is_empty() {
-            Ok(())
-        } else {
-            Err(ToolError::Cleanup(report.cleanup_errors.join(", ")).into())
+    let cleanup = match close {
+        Ok(report) if report.cleanup_errors.is_empty() => return result,
+        Ok(report) => {
+            let message = report.cleanup_errors.join("; ");
+            record(message.clone());
+            // A task join already reports the same cleanup failures that
+            // close collects for the entire child session.
+            if matches!(&result, Err(RuntimeError::Tool(ToolError::Cleanup(err))) if *err == message)
+            {
+                return result;
+            }
+            ToolError::Cleanup(message).into()
         }
-    });
-    finish(result, cleanup)
+        Err(err) => {
+            record(err.to_string());
+            err
+        }
+    };
+    finish(result, Err(cleanup))
 }
 
 pub(in crate::actor) fn finish<T>(
@@ -132,6 +144,7 @@ fn child_cleanup_keeps_both_typed_errors() {
         Ok(crate::CloseReport {
             cleanup_errors: vec!["join failed".into()],
         }),
+        |msg| assert_eq!(msg, "join failed"),
     )
     .unwrap_err();
     assert!(err.to_string().contains("lost ack"));
@@ -148,7 +161,10 @@ fn child_cleanup_keeps_both_typed_errors() {
         RuntimeError::Tool(ToolError::Cleanup(_))
     ));
 
-    let err = finish_child::<()>(Err(ToolError::Cancelled.into()), Err(uncertain())).unwrap_err();
+    let err = finish_child::<()>(Err(ToolError::Cancelled.into()), Err(uncertain()), |msg| {
+        assert!(msg.contains("lost ack"))
+    })
+    .unwrap_err();
     let RuntimeError::ChildCleanup { primary, cleanup } = err else {
         panic!()
     };
@@ -246,7 +262,7 @@ impl Scope {
         let depth = self.session_depth + 1;
         let signal = cancel.clone();
         let task = tokio::spawn(async move {
-            let _custody = custody;
+            let (_permit, guard) = custody;
             let child = SessionActor::open_scoped(
                 Arc::new(profile),
                 path,
@@ -268,9 +284,12 @@ impl Scope {
                 } => result,
             };
             let close = child.close_with(CloseMode::StopAndJoin).await;
+            // A cancelled caller may already have dropped the child future.
+            // Record shutdown failures while the parent still owns this lease.
+            let summary = finish_child(result, close, |err| guard.record_cleanup(err))?;
             Ok(ChildOutcome {
                 child_id: id,
-                summary: finish_child(result, close)?,
+                summary,
                 journal,
             })
         });
