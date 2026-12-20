@@ -676,7 +676,78 @@ fn stopping_restores_all_followups_with_the_original_draft() {
 }
 
 #[test]
-fn prompt_after_interrupt_ack_does_not_steer_the_stopped_turn() {
+fn late_steer_refusal_does_not_attach_to_an_unrelated_start() {
+    let mut app = TuiApp::new(80, 24);
+    let old = TurnId(1);
+    app.activate(old);
+    app.queue_prompt("old correction".into(), false);
+    let steer = app.next_action().unwrap();
+    app.settle(old);
+    app.queue_prompt("unrelated".into(), false);
+    app.queue_prompt("new follow-up".into(), true);
+    completed(
+        &mut app,
+        steer,
+        Err(RuntimeError::Machine(MachineError::StaleTurn {
+            expected: old,
+            active: None,
+        })),
+    )
+    .unwrap();
+    assert_eq!(app.composer.text(), "old correction");
+    assert_eq!(
+        app.next_action(),
+        Some(Action::Submit {
+            intent: Intent::Start,
+            text: "unrelated".into(),
+        })
+    );
+    app.admitted(TurnId(2));
+    app.settle(TurnId(2));
+    assert_eq!(
+        app.next_action(),
+        Some(Action::Submit {
+            intent: Intent::FollowUp,
+            text: "new follow-up".into(),
+        })
+    );
+    assert_eq!(app.queued(), 0);
+}
+
+#[test]
+fn unsuccessful_join_returns_dependent_input_instead_of_sending_it() {
+    use ion_session::TurnOutcome;
+    for outcome in [
+        TurnOutcome::Failed("provider unavailable".into()),
+        TurnOutcome::MaxTokens,
+        TurnOutcome::Stopped,
+    ] {
+        let mut app = TuiApp::new(80, 24);
+        let turn = TurnId(1);
+        app.activate(turn);
+        app.queue_prompt("follow-up".into(), true);
+        app.queue_prompt("correction".into(), false);
+        app.composer.insert("draft");
+        app.settle(turn);
+        assert_eq!(app.dispatch(false), None);
+        commands::joined(
+            &mut app,
+            Ok(ion_agent::TurnSummary {
+                turn,
+                rev: ion_session::Seq(2),
+                outcome,
+                text: String::new(),
+                usage: Default::default(),
+            }),
+        )
+        .unwrap();
+        assert_eq!(app.composer.text(), "correction\n\nfollow-up\n\ndraft");
+        assert_eq!(app.next_action(), None);
+    }
+}
+
+#[test]
+fn retry_owns_new_input_before_the_stopped_task_joins() {
     let mut app = TuiApp::new(80, 24);
     let turn = TurnId(1);
     app.activate(turn);
@@ -686,6 +757,12 @@ fn prompt_after_interrupt_ack_does_not_steer_the_stopped_turn() {
     assert_eq!(action, Action::Interrupt);
     completed(&mut app, action, Ok(None)).unwrap();
     app.key(crate::Key::Enter);
+    app.composer.insert("correction");
+    app.key(crate::Key::Enter);
+    app.composer.insert("next step");
+    app.key(crate::Key::AltEnter);
+    app.composer.insert("draft");
+    assert_eq!(app.dispatch(false), None);
     app.notice(Notice::TurnSettled {
         turn,
         continuation: None,
@@ -711,7 +788,25 @@ fn prompt_after_interrupt_ack_does_not_steer_the_stopped_turn() {
             text: "retry".into(),
         })
     );
+    assert_eq!(app.composer.text(), "draft");
+    let retry = TurnId(2);
+    app.admitted(retry);
+    assert_eq!(
+        app.next_action(),
+        Some(Action::Submit {
+            intent: Intent::Steer(retry),
+            text: "correction".into(),
+        })
+    );
     assert_eq!(app.next_action(), None);
+    app.settle(retry);
+    assert_eq!(
+        app.next_action(),
+        Some(Action::Submit {
+            intent: Intent::FollowUp,
+            text: "next step".into(),
+        })
+    );
 }
 
 #[test]

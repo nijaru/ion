@@ -91,7 +91,9 @@ pub(super) fn joined(
         Err(err @ RuntimeError::Tool(ToolError::Cleanup(_))) => Some(err.to_string()),
         Err(err) => return Err(err.into()),
     };
-    if app.pending.len() != 0 {
+    // A stop acknowledgement can release the editor before this task joins.
+    // A newly queued start owns its own steers and follow-ups.
+    if !app.pending.starting() && app.pending.len() != 0 {
         app.dequeue();
     }
     if let Some(warning) = warning {

@@ -278,9 +278,13 @@ impl TuiApp {
         }
     }
 
-    // A late steer refusal can arrive after the next start was queued.
-    // Only the in-flight admission can be returned for a retry.
     pub(super) fn retry_prompt(&mut self, text: String) {
+        // A late steer refusal can arrive after the next start was queued.
+        // Never turn the old correction into a follow-up to unrelated work.
+        if matches!(self.pending.start, Admission::Queued(_)) {
+            self.restore(text, "Previous turn ended before steering");
+            return;
+        }
         if self.pending.in_flight() {
             self.pending.start = Admission::Idle;
             self.pending.defer_steers();
