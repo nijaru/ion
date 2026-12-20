@@ -762,6 +762,32 @@ async fn picker_prefers_the_named_provider_over_a_proxy_model_id() {
 }
 
 #[tokio::test]
+async fn completing_a_directory_mid_prompt_keeps_the_instructions_after_it() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    save(&cli, vec![route("alpha", sock.local_addr().unwrap())]);
+    fs::create_dir(cli.path().join("my dir")).unwrap();
+    fs::write(cli.path().join("my dir/file.txt"), "").unwrap();
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    tty.send("@my do not edit\x01\x1b[C\x1b[C\x1b[C").await;
+    tty.until_visible("my dir/").await;
+    tty.send("\t").await;
+    tty.until_frame("inside directory", |s| {
+        s.contains("@\"my dir/") && s.contains("file.txt")
+    })
+    .await;
+    tty.send("\t\r").await;
+    let (mut conn, req) = request(&sock).await;
+    let msg = req["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!(msg["content"], "\"my dir/file.txt\" do not edit");
+    say(&mut conn, "checked").await;
+    tty.until_visible("checked").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn fast_completions_and_model_search_preserve_intent() {
     let cli = Cli::new();
     let mut other = route("alpha", "127.0.0.1:1");

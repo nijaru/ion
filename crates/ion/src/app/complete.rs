@@ -83,10 +83,17 @@ impl Token {
             let quoted = chars.next_if(|&(_, c)| c == '"').is_some();
             let mut end = i + 1 + usize::from(quoted);
             let mut query = String::new();
+            // Punctuation may occur inside a filename, but in @one,@two it
+            // belongs to neither reference. Leave the second @ for the outer scan.
+            boundary = false;
             while let Some((j, c)) = chars.next_if(|&(_, c)| {
                 c != '\n'
-                    && (quoted || !c.is_whitespace() && !matches!(c, '\'' | '"' | '`' | '<' | '>'))
+                    && (quoted
+                        || !c.is_whitespace()
+                            && !matches!(c, '\'' | '"' | '`' | '<' | '>')
+                            && !(boundary && c == '@'))
             }) {
+                boundary = !quoted && terminates(c);
                 end = j + c.len_utf8();
                 if quoted && c == '"' {
                     break;
@@ -112,7 +119,6 @@ impl Token {
                     query,
                 });
             }
-            boundary = false;
         }
         None
     }

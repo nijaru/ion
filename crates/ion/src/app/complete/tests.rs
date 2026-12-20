@@ -727,6 +727,30 @@ fn file_completion_in_wrappers() {
 }
 
 #[test]
+fn adjacent_file_references_complete_independently() {
+    for sep in [",", ";", "):("] {
+        for first in [false, true] {
+            let mut app = file_app();
+            feed(&mut app, format!("@one{sep}@two").as_bytes());
+            if first {
+                feed(&mut app, b"\x01\x1b[C\x1b[C\x1b[C\x1b[C");
+            }
+            let (id, _, query) = app.file_scan().unwrap();
+            assert_eq!(query, if first { "one" } else { "two" });
+            app.files_loaded(id, vec!["one.rs".into(), "two.rs".into()]);
+            paint(&mut app, &mut ShadowDiff::new(Vec::new()));
+            feed(&mut app, b"\t");
+            let expected = if first {
+                format!("one.rs{sep}@two")
+            } else {
+                format!("@one{sep}two.rs ")
+            };
+            assert_eq!(app.composer.text(), expected);
+        }
+    }
+}
+
+#[test]
 fn file_completion_preserves_trailing_punctuation() {
     for suffix in [")", "]", "}", ">", "`", ",", ";", ":", "'", "\""] {
         let mut app = file_app();
@@ -967,6 +991,29 @@ fn directory_completion_handles_spaces_quotes_and_workspace_prefixes() {
     paint(&mut app, &mut ShadowDiff::new(Vec::new()));
     feed(&mut app, b"\t");
     assert_eq!(app.composer.text(), "see \"my dir/file name.txt\" ");
+}
+
+#[test]
+fn quoted_directory_descent_preserves_the_rest_of_the_draft() {
+    for tail in [" and notes", ") then \"review\"", ", @other", " — 日本語"] {
+        let mut app = file_app();
+        feed(&mut app, format!("see @my{tail}").as_bytes());
+        for _ in tail.chars() {
+            feed(&mut app, b"\x1b[D");
+        }
+        for path in ["my dir/", "my dir/sub/", "my dir/sub/file.txt"] {
+            let (id, ..) = app.file_scan().unwrap();
+            app.files_loaded(id, vec![path.into()]);
+            paint(&mut app, &mut ShadowDiff::new(Vec::new()));
+            feed(&mut app, b"\t");
+        }
+        assert_eq!(
+            app.composer.text(),
+            format!("see \"my dir/sub/file.txt\"{tail}")
+        );
+        feed(&mut app, b"\x1f\x1f\x1f");
+        assert_eq!(app.composer.text(), format!("see @my{tail}"));
+    }
 }
 
 #[test]

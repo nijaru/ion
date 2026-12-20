@@ -97,8 +97,17 @@ impl Complete {
                         .is_some_and(|p| p.range == *range && p.path == *path)
                     {
                         if path.ends_with('/') {
-                            let text = self.directory_reference(path);
+                            let mut text = self.directory_reference(path);
+                            // An open quote would make the next completion
+                            // consume the rest of this line as part of the path.
+                            let close = range.end < editor.text().len() && text.starts_with("@\"");
+                            if close {
+                                text.push('"');
+                            }
                             editor.replace(range.clone(), &text);
+                            if close {
+                                editor.key(Key::Left);
+                            }
                         } else {
                             let mut range = range.clone();
                             let tail = &editor.text()[range.end..];
