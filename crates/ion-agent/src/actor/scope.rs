@@ -96,10 +96,11 @@ impl EffectTracker {
 impl EffectGuard {
     // The waiter can leave or handle the error. Settlement still owns the
     // failure, so record it in the worker before releasing the guard.
-    pub(crate) fn observe<T>(&self, result: &Result<T, ToolError>) {
-        if let Err(ToolError::Cleanup(err)) = result {
+    pub(crate) fn finish<T>(self, result: Result<T, ToolError>) -> Result<T, ToolError> {
+        if let Err(ToolError::Cleanup(err)) = &result {
             self.record_cleanup(err.clone());
         }
+        result
     }
 
     pub(super) fn record_cleanup(&self, message: String) {
@@ -210,8 +211,7 @@ impl Scope {
         scope.tool_depth += 1;
         let task = tokio::spawn(async move {
             let result = scope.invoke_owned(i as u16, ctx, name, args).await;
-            guard.observe(&result);
-            result
+            guard.finish(result)
         });
         task.await
             .map_err(|err| ToolError::Cleanup(err.to_string()))?

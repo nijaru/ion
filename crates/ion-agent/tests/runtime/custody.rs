@@ -956,6 +956,51 @@ async fn abandoning_launch_before_receiving_an_id_stops_and_joins_the_worker() {
 }
 
 #[tokio::test]
+async fn collecting_a_yielded_command_cannot_swallow_cleanup_failure() {
+    let tool = fn_tool(spec("unit"), |_: Value, ctx| async move {
+        let receipt = ctx
+            .start_command(Duration::ZERO, |io| async move {
+                let stop = io.stop.clone();
+                let _pipes = io.started();
+                stop.cancelled().await;
+                Err(ToolError::Cleanup("command join failed".into()))
+            })
+            .await?;
+        let id = receipt
+            .model_view
+            .lines()
+            .next()
+            .unwrap()
+            .strip_prefix("Running: command_id=")
+            .unwrap();
+        let result = ctx
+            .interact_command(id, None, true, Duration::from_secs(5))
+            .await;
+        assert!(matches!(result, Err(ToolError::Cleanup(_))));
+        Ok(ToolOutput::default())
+    });
+    let rt = Runtime::builder(
+        ScriptedProvider::new([calls(vec![call("a", "unit", json!({}))]), say("done")]),
+        model(),
+    )
+    .tools(vec![Arc::new(tool)])
+    .build()
+    .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    let run = s.submit(input("run")).await.unwrap();
+    assert_eq!(s.wait(run.turn()).await.unwrap().text, "done");
+    let result = run.wait().await;
+    assert!(
+        matches!(result, Err(RuntimeError::Tool(ToolError::Cleanup(_)))),
+        "{result:?}"
+    );
+    assert_eq!(
+        s.close().await.unwrap().cleanup_errors,
+        ["command join failed"]
+    );
+}
+
+#[tokio::test]
 async fn tool_can_only_cancel_its_own_token() {
     let count = Arc::new(AtomicUsize::new(0));
     let tool = fn_tool(spec("unit"), {

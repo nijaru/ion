@@ -126,10 +126,12 @@ impl Commands {
 }
 
 impl ToolContext {
-    fn command_scope(&self) -> Result<&super::Scope, ToolError> {
-        self.scope
+    fn command_scope(&self) -> Result<(&Commands, super::EffectGuard), ToolError> {
+        let scope = self
+            .scope
             .as_ref()
-            .ok_or_else(|| ToolError::Denied("managed commands require an open session".into()))
+            .ok_or_else(|| ToolError::Denied("managed commands require an open session".into()))?;
+        Ok((&scope.commands, scope.tracker.register()?))
     }
 
     pub async fn start_command<F, Fut>(&self, wait: Duration, run: F) -> Outcome
@@ -137,9 +139,7 @@ impl ToolContext {
         F: FnOnce(CommandIo) -> Fut + Send + 'static,
         Fut: Future<Output = Outcome> + Send + 'static,
     {
-        let scope = self.command_scope()?;
-        let guard = scope.tracker.register()?;
-        let commands = &scope.commands;
+        let (commands, guard) = self.command_scope()?;
         let id = uuid::Uuid::now_v7().to_string();
         let (ready, started) = oneshot::channel();
         let cmd = {
@@ -181,11 +181,13 @@ impl ToolContext {
             guard: Some(guard),
             runtime: tokio::runtime::Handle::current(),
         };
-        let result = self.collect(&id, cmd, wait, Action::Launch(started)).await;
-        if let Some(guard) = launch.guard.take() {
-            guard.observe(&result);
+        let result = commands
+            .collect(&id, cmd, wait, Action::Launch(started), &self.cancel)
+            .await;
+        match launch.guard.take() {
+            Some(guard) => guard.finish(result),
+            None => result,
         }
-        result
     }
 
     pub async fn interact_command(
@@ -195,9 +197,8 @@ impl ToolContext {
         stop: bool,
         wait: Duration,
     ) -> Outcome {
-        let cmd = self
-            .command_scope()?
-            .commands
+        let (commands, guard) = self.command_scope()?;
+        let cmd = commands
             .lock()
             .entries
             .get(id)
@@ -219,15 +220,18 @@ impl ToolContext {
                 ));
             }
         };
-        self.collect(id, cmd, wait, action).await
+        guard.finish(commands.collect(id, cmd, wait, action, &self.cancel).await)
     }
+}
 
+impl Commands {
     async fn collect(
         &self,
         id: &str,
         cmd: Arc<Command>,
         wait: Duration,
         action: Action,
+        cancel: &CancellationToken,
     ) -> Outcome {
         let mut slot = cmd
             .task
@@ -251,7 +255,7 @@ impl ToolContext {
                     .map_err(|_| ToolError::Failed("Command input busy or closed".into()))?;
                 tokio::select! {
                     result = rx => result.map_err(|_| ToolError::Unknown("command exited during input".into()))?.map_err(ToolError::Failed)?,
-                    () = self.cancel.cancelled() => return Err(ToolError::Unknown("command input delivery interrupted".into())),
+                    () = cancel.cancelled() => return Err(ToolError::Unknown("command input delivery interrupted".into())),
                 }
             }
         }
@@ -259,7 +263,7 @@ impl ToolContext {
         let result = tokio::select! {
             biased;
             result = &mut *task => result,
-            () = self.cancel.cancelled() => {
+            () = cancel.cancelled() => {
                 if !launching { return Err(ToolError::Cancelled); }
                 cmd.stop.cancel();
                 (&mut *task).await
@@ -284,7 +288,7 @@ impl ToolContext {
             }
         };
         slot.take();
-        self.command_scope()?.commands.lock().entries.remove(id);
+        self.lock().entries.remove(id);
         result.map_err(|e| ToolError::Cleanup(e.to_string()))?
     }
 }

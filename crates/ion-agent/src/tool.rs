@@ -37,10 +37,10 @@ async fn blocking<T: Send + 'static>(
             return Err(ToolError::Cancelled);
         }
         let result = run();
-        if let Some(guard) = guard {
-            guard.observe(&result);
+        match guard {
+            Some(guard) => guard.finish(result),
+            None => result,
         }
-        result
     })
     .await
     .map_err(|err| ToolError::Cleanup(err.to_string()))?
