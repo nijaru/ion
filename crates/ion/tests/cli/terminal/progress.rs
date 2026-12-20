@@ -633,6 +633,10 @@ async fn prompt_search_recalls_for_editing_then_returns_to_the_draft() {
         frame.contains("Prompt history") && frame.contains("Enter recall")
     })
     .await;
+    tty.send("\r\x03").await;
+    tty.until_visible("Cleared draft").await;
+    tty.send("\x12parser").await;
+    tty.until_visible("Prompt history").await;
     tty.send("\r again\x1b[B\x12").await;
     tty.until_visible("Prompt history").await;
     tty.send("\r").await;

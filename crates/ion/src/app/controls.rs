@@ -13,6 +13,9 @@ use super::{
 };
 use crate::{FrameScheduler, Key, TermEvent};
 
+const CLEARED: &str = "Cleared draft (Ctrl-C again to exit)";
+const EXIT_HINT: &str = "Press Ctrl-C twice to exit";
+
 #[cfg(test)]
 #[path = "tests/keys.rs"]
 mod tests;
@@ -77,7 +80,7 @@ impl TuiApp {
             event,
             TermEvent::Paste(_) | TermEvent::PasteAborted | TermEvent::PasteTooLarge
         ) {
-            self.last_clear = None;
+            self.cancel_clear();
             self.composer.cancel_jump();
         }
         if !matches!(event, TermEvent::Key(_)) {
@@ -281,7 +284,7 @@ impl TuiApp {
             self.composer.cancel_jump();
         }
         if key != CANCEL {
-            self.last_clear = None;
+            self.cancel_clear();
         }
         let surface = self.surface();
         if surface == Surface::Draft && self.attachment.is_some() {
@@ -443,6 +446,14 @@ impl TuiApp {
         true
     }
 
+    fn cancel_clear(&mut self) {
+        if self.last_clear.take().is_some()
+            && matches!(self.status.as_deref(), Some(CLEARED | EXIT_HINT))
+        {
+            self.status = None;
+        }
+    }
+
     fn clear_or_exit(&mut self, now: Instant) {
         if self
             .last_clear
@@ -451,10 +462,10 @@ impl TuiApp {
         {
             self.actions.push_front(Action::Exit);
         } else if self.composer.text().is_empty() {
-            self.status = Some("Press Ctrl-C twice to exit".into());
+            self.status = Some(EXIT_HINT.into());
         } else {
             self.composer.clear();
-            self.status = Some("Cleared draft (Ctrl-C again to exit)".into());
+            self.status = Some(CLEARED.into());
         }
     }
 

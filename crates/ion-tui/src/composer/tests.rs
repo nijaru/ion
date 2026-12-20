@@ -124,6 +124,30 @@ fn recall_survives_eviction_and_queue_restoration_keeps_the_draft() {
 }
 
 #[test]
+fn cleared_recall_can_restart_history_or_restore_the_original_draft() {
+    let mut c = Composer::default();
+    c.set_wrap_width(40);
+    c.remember("older".into()).unwrap();
+    c.remember("newest".into()).unwrap();
+    c.insert("draft");
+    c.key(Key::Left);
+    c.key(Key::Up);
+    c.key(Key::Up);
+    c.key(Key::Up);
+    assert_eq!(c.text(), "older");
+    c.clear();
+    c.key(Key::Up);
+    assert_eq!(c.text(), "newest");
+    c.clear();
+    let older = c.history().last().unwrap().clone();
+    assert!(c.recall_entry(older));
+    assert_eq!(c.text(), "older");
+    c.clear();
+    assert!(c.cancel_preview());
+    assert_eq!((c.text(), c.caret()), ("draft", 4));
+}
+
+#[test]
 fn restoring_over_an_edited_history_entry_keeps_the_underlying_draft() {
     let mut c = Composer::default();
     c.set_wrap_width(40);

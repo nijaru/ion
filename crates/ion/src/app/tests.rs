@@ -307,6 +307,19 @@ fn an_aborted_stream_keeps_a_committed_anchor() {
 }
 
 #[test]
+fn reentering_history_disarms_exit_and_removes_the_clear_notice() {
+    let mut app = TuiApp::new(80, 24);
+    app.composer.remember("previous".into()).unwrap();
+    for _ in 0..2 {
+        key(&mut app, Key::Ctrl('c'));
+        key(&mut app, Key::Up);
+        assert_eq!(app.composer.text(), "previous");
+        assert_eq!(app.status, None);
+        assert_eq!(app.next_action(), None);
+    }
+}
+
+#[test]
 fn idle_ctrl_c_clears_draft_before_exit() {
     let mut app = TuiApp::new(80, 24);
     app.composer.insert("draft");

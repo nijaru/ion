@@ -490,7 +490,13 @@ impl Composer {
             self.edge(!down);
             return;
         }
-        let index = self.browsing.as_ref().and_then(|b| b.index);
+        // Clearing a recall starts browsing from the newest entry again,
+        // without replacing the draft parked beneath it.
+        let index = self
+            .browsing
+            .as_ref()
+            .filter(|_| !self.text.is_empty())
+            .and_then(|b| b.index);
         if down {
             if let Some(i) = index
                 && i + 1 < self.history.len()
@@ -533,11 +539,11 @@ impl Composer {
     }
 
     fn edited_recall(&self) -> bool {
-        self.browsing() && !self.previewing()
+        self.browsing() && !self.text.is_empty() && !self.previewing()
     }
 
     pub fn cancel_preview(&mut self) -> bool {
-        self.previewing() && self.restore_draft()
+        !self.edited_recall() && self.restore_draft()
     }
 
     /// Park the current draft for a suggested prompt. Never replace an edited
