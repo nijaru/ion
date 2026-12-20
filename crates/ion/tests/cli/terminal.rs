@@ -448,11 +448,20 @@ impl Pty {
     }
 
     async fn done(&mut self) {
+        self.parser.process(&self.buf);
+        self.buf.clear();
         let status = timeout(WAIT, async {
             let mut poll = tokio::time::interval(Duration::from_millis(5));
             let mut buf = [0; 8192];
             loop {
-                while matches!((&self.master).read(&mut buf), Ok(n) if n > 0) {}
+                // Bound each drain so continuous redraws cannot starve the
+                // exit check or timeout. Keep the last frame for diagnostics.
+                for _ in 0..16 {
+                    match (&self.master).read(&mut buf) {
+                        Ok(n) if n > 0 => self.parser.process(&buf[..n]),
+                        _ => break,
+                    }
+                }
                 if let Some(status) = self.child.try_wait().unwrap() {
                     return status;
                 }
@@ -460,8 +469,17 @@ impl Pty {
             }
         })
         .await
-        .unwrap();
-        assert!(status.success(), "{status}");
+        .unwrap_or_else(|_| {
+            panic!(
+                "waiting for Ion to exit: {:?}",
+                self.parser.screen().contents()
+            )
+        });
+        assert!(
+            status.success(),
+            "{status}: {:?}",
+            self.parser.screen().contents()
+        );
     }
 }
 
