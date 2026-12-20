@@ -563,7 +563,8 @@ async fn responses_exchange(store: bool, hooks: HookPipeline) -> Vec<Value> {
     } else {
         provider
     };
-    let rt = Runtime::builder(provider, model())
+    let provider = Arc::new(provider);
+    let rt = Runtime::builder(provider.clone(), model())
         .hooks(hooks)
         .tools(vec![Arc::new(probe)])
         .retry(RetryPolicy {
@@ -576,6 +577,15 @@ async fn responses_exchange(store: bool, hooks: HookPipeline) -> Vec<Value> {
     s.prompt("one").await.unwrap();
     let out = s.prompt("two").await.unwrap();
     assert_eq!(out.outcome, TurnOutcome::Completed);
+    if store {
+        let mut other = model();
+        other.model.0 = "other".into();
+        s.set_model(provider, other, None, None, None)
+            .await
+            .unwrap();
+        s.prompt("three").await.unwrap();
+        s.prompt("four").await.unwrap();
+    }
     s.close().await.unwrap();
     server.abort();
     seen.lock().unwrap().clone()
@@ -584,7 +594,13 @@ async fn responses_exchange(store: bool, hooks: HookPipeline) -> Vec<Value> {
 #[tokio::test]
 async fn stale_previous_response_id_retries_with_full_body_exactly_once() {
     let seen = responses_exchange(true, HookPipeline::default()).await;
-    assert_eq!(seen.len(), 4, "{seen:?}");
+    assert_eq!(seen.len(), 6, "{seen:?}");
+    // Switching models projects foreign replay metadata out of the new
+    // prefix. The next request can still continue from that projected base.
+    assert!(seen[4].get("previous_response_id").is_none());
+    assert!(seen[4]["input"][1].get("id").is_none());
+    assert_eq!(seen[5]["previous_response_id"], "resp_4");
+    assert_eq!(seen[5]["input"].as_array().unwrap().len(), 1);
     assert!(seen.iter().all(|body| body["store"] == true));
     assert!(seen[0].get("previous_response_id").is_none());
     assert_eq!(seen[1]["previous_response_id"], "resp_1");

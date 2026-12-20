@@ -464,6 +464,13 @@ async fn read_paginates_at_utf8_boundaries_and_hashes_whole_file() {
         .unwrap();
     assert!(out.truncated);
     assert!(out.model_view.contains("next_line=3\nsecond\n"));
+    let last = read
+        .execute(json!({"path":"file","offset":3,"limit":1}), ctx(cwd, 200))
+        .await
+        .unwrap();
+    assert!(!last.truncated);
+    assert!(!last.model_view.contains("next_line="));
+    assert!(last.model_view.ends_with("third\n"));
 }
 
 #[cfg(unix)]
