@@ -633,7 +633,11 @@ async fn prompt_search_recalls_for_editing_then_returns_to_the_draft() {
         frame.contains("Prompt history") && frame.contains("Enter recall")
     })
     .await;
-    tty.send("\r again\r").await;
+    tty.send("\r again\x1b[B\x12").await;
+    tty.until_visible("Prompt history").await;
+    tty.send("\r").await;
+    tty.until_visible("Send or undo the edited recall").await;
+    tty.send("\r").await;
     let (mut conn, req) = request(&sock).await;
     assert_eq!(
         req["messages"].as_array().unwrap().last().unwrap()["content"],

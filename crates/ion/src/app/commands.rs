@@ -669,7 +669,12 @@ impl TuiApp {
                 }
                 Choice::Recall(entry) => {
                     self.menu = None;
-                    self.composer.recall_entry(entry);
+                    if !self.composer.recall_entry(entry) {
+                        self.status = Some(
+                            "Send or undo the edited recall (Ctrl+-) before choosing another"
+                                .into(),
+                        );
+                    }
                     self.dismiss_complete();
                     return true;
                 }

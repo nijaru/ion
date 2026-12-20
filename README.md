@@ -159,7 +159,7 @@ and joins them. Reopening restores recorded results, not live processes.
 
 ### History, search, and copy
 
-Use `↑` at the start of the draft or `Ctrl+R` to recall an earlier prompt. Ion keeps the draft and its cursor position while you edit the recalled prompt. Sending it brings the draft back. To return without sending, press `Ctrl+-` until you’ve undone the recall.
+Use `↑` at the start of the draft or `Ctrl+R` to recall an earlier prompt. Ion keeps the draft and its cursor position while you edit the recalled prompt. Once you edit a recall, the arrow keys stay within it and another recall cannot replace it. Sending it brings the draft back. To return without sending, press `Ctrl+-` until you’ve undone the recall.
 
 In saved terminal sessions, recall includes recent inputs from the same working
 directory, even after a restart. Ion keeps up to 200 distinct entries and 1 MiB

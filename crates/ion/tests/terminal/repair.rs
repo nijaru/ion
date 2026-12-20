@@ -190,10 +190,10 @@ fn review_reopened_shipping_repair_without_sending() {
     pty.wait_visible(&format!(
         "Revise the change to \"shipping.sh\" (result #{edit})"
     ));
-    pty.send("Keep express pricing intact");
+    pty.send("\x1b[200~Keep express pricing intact\x1b[201~");
     pty.wait_visible("Keep express pricing intact");
-    // Down at the end of an edited suggestion restores the parked draft.
-    pty.send("\x1b[B");
+    // Undo the paste and then the suggestion to restore the parked draft.
+    pty.send("\x1b[45;5u\x1b[45;5u");
     pty.wait_visible("parked note");
     assert!(pty.parser.screen().contents().contains("keep this"));
 

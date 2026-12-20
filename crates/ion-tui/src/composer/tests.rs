@@ -137,6 +137,11 @@ fn restoring_over_an_edited_history_entry_keeps_the_underlying_draft() {
     c.prepend_prompt("queued".into());
     assert_eq!(c.text(), "queued\n\nedited");
     c.key(Key::Down);
+    assert_eq!(c.text(), "queued\n\nedited");
+    c.key(Key::Up);
+    c.key(Key::Up);
+    assert_eq!(c.text(), "queued\n\nedited");
+    c.key(Key::Ctrl('-'));
     assert_eq!(c.text(), "draft");
     c.key(Key::Ctrl('-'));
     assert_eq!(c.text(), "");

@@ -256,7 +256,7 @@ impl Composer {
 
     pub fn prepend_prompt(&mut self, mut text: String) {
         // An unchanged history preview isn't the user's draft. If they edited
-        // the preview, keep working on it and leave the original reachable via Down.
+        // the preview, keep working on it with the original still parked.
         self.cancel_preview();
         if !self.text.is_empty() {
             text.push_str("\n\n");
@@ -484,6 +484,12 @@ impl Composer {
         if self.step(down) {
             return;
         }
+        // Once edited, the recall is a draft too. Navigating history would
+        // discard its text and undo stack; the original draft is still parked.
+        if self.edited_recall() {
+            self.edge(!down);
+            return;
+        }
         let index = self.browsing.as_ref().and_then(|b| b.index);
         if down {
             if let Some(i) = index
@@ -526,6 +532,10 @@ impl Composer {
             .is_some_and(|saved| saved.preview.text() == self.text)
     }
 
+    fn edited_recall(&self) -> bool {
+        self.browsing() && !self.previewing()
+    }
+
     pub fn cancel_preview(&mut self) -> bool {
         self.previewing() && self.restore_draft()
     }
@@ -533,7 +543,7 @@ impl Composer {
     /// Park the current draft for a suggested prompt. Never replace an edited
     /// recall: its original draft already occupies the parking slot.
     pub fn suggest_prompt(&mut self, text: String) -> bool {
-        if self.browsing.is_some() && !self.previewing() {
+        if self.edited_recall() {
             return false;
         }
         self.preview(
@@ -547,9 +557,14 @@ impl Composer {
         true
     }
 
-    pub fn recall_entry(&mut self, entry: HistoryEntry) {
+    /// Returns false rather than overwriting an edited recall.
+    pub fn recall_entry(&mut self, entry: HistoryEntry) -> bool {
+        if self.edited_recall() {
+            return false;
+        }
         let index = self.history.iter().rposition(|item| item == &entry);
         self.preview(entry, index, true);
+        true
     }
 
     fn recall(&mut self, i: usize, down: bool) {

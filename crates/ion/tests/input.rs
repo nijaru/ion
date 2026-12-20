@@ -314,6 +314,11 @@ fn browsing_and_editing_history_preserve_the_draft_caret_and_undo() {
     c.paste(" edited");
     assert_eq!(c.text(), "second edited");
     c.key(Key::Down);
+    c.key(Key::Up);
+    assert_eq!(c.text(), "second edited");
+    c.key(Key::Ctrl('-'));
+    assert_eq!(c.text(), "second");
+    c.key(Key::Down);
     assert_eq!((c.text(), c.caret()), ("my 🐈 draft", caret));
     c.key(Key::Ctrl('-'));
     assert_eq!(c.text(), "");
