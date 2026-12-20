@@ -46,6 +46,8 @@ A saved model binding identifies a connection. Two discoveries with the same pro
 - **Developer:** Drafts, selection, scrolling and disclosure belong to the client. A slow observer can miss transient progress and resynchronize from committed history. Dropping the observer does not stop the run.
 - **Storage:** In-memory history lasts only as long as its owner. Saved sessions use SQLite WAL. Detached readers can page a snapshot without taking the writer lease. Compaction does not delete the original conversation.
 
+A journal revision can produce more than one displayed item. For example, a queued correction appears after the last tool result in a batch. The two share a revision, but only the result owns the file paths or command evidence. History actions use the full item identity.
+
 ## Not implemented
 
 **Unattended restart.** A saved journal lets a host reopen known work. It does not schedule a wake after a crash. A host promising automatic progress would need to rediscover unfinished work even if it died between admission and scheduling, and handle duplicate wakes safely.

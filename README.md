@@ -314,7 +314,11 @@ advertise the same provider/model ID, select the intended endpoint with `ion use
 
 If the endpoint changes, Ion keeps the public conversation and tool results but
 omits the previous endpoint's private reasoning and native response metadata.
-History can still display older records without endpoint information.
+History can still display records without endpoint information in a supported journal.
+
+**Development builds.** Saved formats can change before release. This checkout
+uses SQLite journal format 261 and rejects other formats without migrating them.
+Keep the matching build if you need to read a session from an earlier checkout.
 
 **Moving a journal.** Close all readers and writers before moving or copying a
 session. Keep the SQLite journal and its `-wal` file together if present: the WAL
