@@ -933,14 +933,22 @@ async fn compact_reports_no_op_success_local_fallback_and_busy_error() {
     tty.ready().await;
     tty.send("/compact\r").await;
     tty.until("No settled context to compact").await;
-    for (text, status) in [
-        ("compact summary", "Context compacted"),
-        ("", "Context compacted with local fallback"),
+    for (task, text, status) in [
+        (
+            "preserve public names\r",
+            "compact summary",
+            "Context compacted",
+        ),
+        (
+            "update tests\r",
+            "",
+            "Context compacted with local fallback",
+        ),
     ] {
-        tty.send("work to summarize\r").await;
+        tty.send(task).await;
         let (mut conn, _) = request(&sock).await;
         say(&mut conn, "settled answer").await;
-        tty.until("settled answer").await;
+        tty.until_idle("settled answer").await;
         let path = fs::read_dir(home.sessions())
             .unwrap()
             .filter_map(Result::ok)
@@ -967,8 +975,17 @@ async fn compact_reports_no_op_success_local_fallback_and_busy_error() {
         say(&mut conn, text).await;
         tty.until_visible(status).await;
     }
+    tty.send("/quit\r").await;
+    tty.done().await;
+    let mut tty = Pty::open(&mut cli.cmd(["--read-only", "--continue"]));
+    tty.reply_cursor().await;
+    tty.until_visible("Compaction · local fallback").await;
     tty.send("hold this turn\r").await;
-    let (_conn, _) = request(&sock).await;
+    let (_conn, req) = request(&sock).await;
+    let messages = req["messages"].to_string();
+    for task in ["preserve public names", "update tests"] {
+        assert_eq!(messages.matches(task).count(), 1, "{messages}");
+    }
     tty.send("/compact\r").await;
     tty.until("A turn is active. Press Esc to stop it first.")
         .await;

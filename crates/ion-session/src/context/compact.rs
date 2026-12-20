@@ -12,6 +12,7 @@ pub(super) use split::split;
 use super::{ContextConfig, Destination, latest_compaction, project, size, stub, tool_calls};
 
 const SUMMARY_BYTES: usize = 4096;
+const INPUT_LIMIT: usize = 4;
 const EXCERPT_BYTES: usize = 160;
 const MIN_LINE: usize = 16;
 const OMITTED: &str = "\n[instruction omitted]";
@@ -154,16 +155,18 @@ pub fn plan_compaction(
     let prefix = &records[..split];
     let prior = prev.map(|(_, summary, _)| summary);
     let mut recent = evidence::recent(prefix, checkpoint);
-    let (summary, files) = summarize(prefix, prior, budget, &mut recent, checkpoint)?;
+    let (summary, files, inputs) = summarize(prefix, prior, budget, &mut recent, checkpoint)?;
     if let Entry::Compaction {
         summary: text,
         recent: notes,
+        recent_inputs,
         files: paths,
         ..
     } = &mut rec.entry
     {
         *text = summary;
         *notes = recent;
+        *recent_inputs = inputs;
         *paths = files;
     }
     Some(rec.entry)
@@ -291,7 +294,7 @@ fn summarize(
     mut room: usize,
     recent: &mut Vec<ExecutionNote>,
     checkpoint: Option<&Record>,
-) -> Option<(String, CheckpointFiles)> {
+) -> Option<(String, CheckpointFiles, Vec<String>)> {
     const HEADER: &str = "Earlier turns:";
     room = room.checked_sub(HEADER.len())?;
     let prior = prior
@@ -313,26 +316,50 @@ fn summarize(
     // File lists must never displace a complete instruction or an execution verdict.
     let files = files::collect(records, checkpoint, room.min(SUMMARY_BYTES / 2));
     room = room.checked_sub(size(&files.render()).saturating_sub(2))?;
+    // Local prose already includes this cut's instructions. Older quotes live
+    // outside the previous summary; carry them without displacing verdicts.
+    let count = records
+        .iter()
+        .filter(|r| instruction(&r.entry).is_some())
+        .take(INPUT_LIMIT)
+        .count();
+    let mut inputs = prior_inputs(checkpoint, count);
+    let mut rendered = String::new();
+    while !inputs.is_empty() {
+        rendered.clear();
+        evidence::append_inputs(&mut rendered, inputs);
+        if let Some(left) = room.checked_sub(size(&rendered) - 2) {
+            room = left;
+            break;
+        }
+        inputs = &inputs[1..];
+    }
     let (lines, left) = observations(records, chosen, room, evidence::Output::Checkpoint(recent));
     let mut summary = String::from(HEADER);
     summary.push_str(&carried(prior, left + reserved)?);
     for line in lines {
         summary.push_str(&line);
     }
-    Some((summary, files))
+    Some((summary, files, inputs.to_vec()))
+}
+
+fn prior_inputs(previous: Option<&Record>, current: usize) -> &[String] {
+    let Some(Entry::Compaction { recent_inputs, .. }) = previous.map(|r| &r.entry) else {
+        return &[];
+    };
+    &recent_inputs[recent_inputs.len().saturating_sub(INPUT_LIMIT - current)..]
 }
 
 // The index evicts covered records. Carry only original input lines, never
 // re-parse a summary (which can quote arbitrary tool output) as user input.
 fn recent_inputs(records: &[Record], previous: Option<&Record>) -> Vec<String> {
-    const LIMIT: usize = 4;
     let mut room = 1024;
     let mut lines = Vec::new();
     for (seq, (role, input)) in records
         .iter()
         .rev()
         .filter_map(|r| Some((r.seq, instruction(&r.entry)?)))
-        .take(LIMIT)
+        .take(INPUT_LIMIT)
     {
         // Inputs and execution notes have separate budgets. Use the same
         // journal positions so a correction can be dated against a check.
@@ -355,15 +382,13 @@ fn recent_inputs(records: &[Record], previous: Option<&Record>) -> Vec<String> {
         room -= cost;
         lines.push(line);
     }
-    if let Some(Entry::Compaction { recent_inputs, .. }) = previous.map(|r| &r.entry) {
-        for line in recent_inputs.iter().rev().take(LIMIT - lines.len()) {
-            let cost = size(line) - 2;
-            if cost > room {
-                break;
-            }
-            room -= cost;
-            lines.push(line.clone());
+    for line in prior_inputs(previous, lines.len()).iter().rev() {
+        let cost = size(line) - 2;
+        if cost > room {
+            break;
         }
+        room -= cost;
+        lines.push(line.clone());
     }
     lines.reverse();
     lines

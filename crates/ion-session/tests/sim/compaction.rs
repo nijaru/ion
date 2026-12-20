@@ -137,6 +137,14 @@ fn model_cuts_keep_only_recent_original_inputs_after_index_eviction() {
             .unwrap_or(0);
         let plan = prepare_compaction_prefix(&records[start..], &cfg, None).unwrap();
         if i == 3 {
+            let fallback = plan_compaction(&records[start..], &route("provider"), &cfg, 0)
+                .unwrap()
+                .checkpoint_text()
+                .unwrap();
+            for task in ["first", "keep names", "second", "third"] {
+                assert_eq!(fallback.matches(task).count(), 1, "{fallback}");
+            }
+            assert!(!fallback.contains("User: old"), "{fallback}");
             assert_eq!(
                 plan.recent_inputs,
                 [
