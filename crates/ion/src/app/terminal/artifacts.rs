@@ -14,7 +14,6 @@ type Found = Result<log::Matches, String>;
 
 #[derive(Default)]
 pub(super) struct Jobs<'a> {
-    scanned: usize,
     artifact: Option<Work<'a, (Request, Option<Preview>)>>,
     log_page: Option<Work<'a, (log::Request, Page)>>,
     log_find: Option<(log::FindRequest, Work<'a, Found>)>,
@@ -23,7 +22,11 @@ pub(super) struct Jobs<'a> {
 impl<'a> Jobs<'a> {
     pub(super) fn sync(&mut self, app: &mut TuiApp, session: &'a Session) {
         if self.artifact.is_none() {
-            self.artifact = next(app, &mut self.scanned).map(|req| boxed(read(session, req)));
+            self.artifact = app
+                .viewport
+                .artifacts
+                .next()
+                .map(|req| boxed(read(session, req)));
         }
         if self.log_page.is_none() {
             self.log_page = app
@@ -76,29 +79,10 @@ impl Loaded {
             Self::Preview(req, preview) => {
                 app.viewport
                     .artifact_loaded(req.item, req.artifact.id, preview);
-                app.invalidate_search();
             }
         }
         app.scheduler.immediate();
     }
-}
-
-fn next(app: &mut TuiApp, scanned: &mut usize) -> Option<Request> {
-    let cache = &mut app.viewport.artifacts;
-    if let Some(req) = cache.next() {
-        cache.start(&req);
-        return Some(req);
-    }
-    while let Some(item) = app.transcript.items().get(*scanned) {
-        *scanned += 1;
-        if let Some(req) = Request::for_item(item)
-            && !cache.known(&req.artifact.id)
-        {
-            cache.start(&req);
-            return Some(req);
-        }
-    }
-    None
 }
 
 async fn read(session: &Session, req: Request) -> (Request, Option<Preview>) {
@@ -324,19 +308,26 @@ mod tests {
                 .unwrap();
             assert!(super::super::replay::apply(&mut app, page, &()).is_none());
 
+            // Replay alone must not fetch every retained output before a view asks.
+            let mut jobs = Jobs::default();
+            jobs.sync(&mut app, &session);
+            assert!(jobs.artifact.is_none());
+
             let mut out = ShadowDiff::new(Vec::new());
             let now = Instant::now();
             app.render(now, &mut out).unwrap();
-            let req = next(&mut app, &mut 0).unwrap();
-            let (req, preview) = read(&session, req).await;
+            jobs.sync(&mut app, &session);
+            assert!(jobs.artifact.is_some());
+            let Loaded::Preview(req, preview) = jobs.wait().await else {
+                panic!("expected the requested inline preview");
+            };
             assert!(
                 preview
                     .as_ref()
                     .is_some_and(|p| p.text.ends_with("+new 9\n"))
             );
-            app.viewport
-                .artifact_loaded(req.item, req.artifact.id, preview);
-            app.scheduler.immediate();
+            Loaded::Preview(req, preview).apply(&mut app);
+            drop(jobs);
             for _ in 0..3 {
                 app.render(now, &mut out).unwrap();
             }

@@ -338,9 +338,6 @@ impl TuiApp {
     }
 
     fn apply_ui_prefs(&mut self, prefs: UiPrefs) {
-        if self.thinking != prefs.show_thinking {
-            self.invalidate_search();
-        }
         self.live_dirty |= self.tool_display.grouped != prefs.group_tools;
         self.tool_display = ToolDisplay {
             grouped: prefs.group_tools,

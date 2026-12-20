@@ -29,10 +29,6 @@ impl Artifacts {
         self.values.get(id).and_then(Option::as_ref)
     }
 
-    pub fn known(&self, id: &ArtifactId) -> bool {
-        self.values.contains_key(id) || self.pending.as_ref() == Some(id)
-    }
-
     pub fn request(&mut self, req: Request) -> bool {
         let a = &req.artifact;
         if !self.enabled || self.values.contains_key(&a.id) {
@@ -47,11 +43,9 @@ impl Artifacts {
     }
 
     pub fn next(&mut self) -> Option<Request> {
-        self.requests.pop_front()
-    }
-
-    pub fn start(&mut self, req: &Request) {
+        let req = self.requests.pop_front()?;
         self.pending = Some(req.artifact.id.clone());
+        Some(req)
     }
 
     pub fn insert(&mut self, id: ArtifactId, preview: Option<Preview>) {

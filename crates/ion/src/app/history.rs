@@ -278,12 +278,6 @@ impl TuiApp {
         });
     }
 
-    pub(super) fn invalidate_search(&mut self) {
-        if let Some(search) = &mut self.search {
-            search.scanned = None;
-        }
-    }
-
     pub(super) fn paste_search(&mut self, text: &str) -> bool {
         if let Some(search) = self.search.as_mut() {
             search.insert(text);
