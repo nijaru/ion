@@ -326,7 +326,7 @@ pub(in crate::app) fn resolve<'a>(
         Choice::Model(id) => id.as_str(),
         _ => "",
     });
-    crate::ModelQuery::resolve(query, ids)
+    crate::ModelQuery::resolve(query.trim(), ids)
 }
 
 #[cfg(test)]
@@ -339,7 +339,7 @@ pub(in crate::app) fn rank_in(
     all: &[PickerRow<Choice>],
     query: &str,
 ) -> Vec<PickerRow<Choice>> {
-    let resolved = resolve(all, query.trim());
+    let resolved = resolve(all, query);
     let literal = resolved.name;
     let folded = literal.to_lowercase();
     let query = folded.as_str();

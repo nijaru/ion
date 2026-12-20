@@ -36,6 +36,27 @@ impl Arguments {
                     _ => None,
                 })
                 .collect();
+            if effort.is_some() {
+                // Tab writes plain text, where a literal ID wins over an effort
+                // suffix. Keep the typed query for the picker instead of silently
+                // promoting another model when the best match cannot round-trip.
+                let literals: std::collections::HashSet<_> = self
+                    .rows
+                    .iter()
+                    .filter_map(|r| match &r.id {
+                        Item::Model(id) if id.contains(':') => Some(id.to_ascii_lowercase()),
+                        _ => None,
+                    })
+                    .collect();
+                let safe = |id: &String| {
+                    literals.is_empty() || !literals.contains(&id.to_ascii_lowercase())
+                };
+                if self.matches.first().is_some_and(|id| !safe(id)) {
+                    self.matches.clear();
+                } else {
+                    self.matches.retain(safe);
+                }
+            }
             self.models.measure(self.matches.iter().map(String::as_str));
         } else {
             let query = query.to_lowercase();
@@ -48,6 +69,28 @@ impl Arguments {
         }
         (0..self.matches.len()).map(Choice::Argument).collect()
     }
+}
+
+#[test]
+fn effort_completions_never_resolve_to_a_literal_even_if_unavailable() {
+    let rows = [("a/base", true), ("b/base", true), ("b/base:HIGH", false)]
+        .map(|(id, available)| PickerRow {
+            id: Item::Model(id.into()),
+            label: id.into(),
+            available,
+        })
+        .to_vec();
+    let mut args = Arguments {
+        command: Some("/model"),
+        rows,
+        ..Default::default()
+    };
+    args.filter("/model", "bas:high ");
+    assert_eq!(args.matches, ["a/base:high"]);
+    args.filter("/model", "b/bas:high");
+    assert!(args.matches.is_empty());
+    args.filter("/model", "b/bas:low");
+    assert_eq!(args.matches, ["b/base:low"]);
 }
 
 impl super::Complete {
@@ -96,7 +139,6 @@ impl TuiApp {
         };
         let mut args = Arguments {
             command: Some(command),
-
             rows,
             ..Default::default()
         };

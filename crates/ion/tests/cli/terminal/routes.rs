@@ -526,8 +526,28 @@ async fn model_suffix_switches_effort_without_overriding_literal_ids_or_defaults
     let home = save(&cli, vec![base.clone(), route("vendor/model:high", addr)]);
     let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
     tty.ready().await;
+    // A completed "local/vendor/model:high" would name a different route.
+    tty.send("/model local/vendor/mod:high\t\r").await;
+    let mut discovery = model_list_request(&sock, false).await;
+    discovery
+        .write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"data\":[]}",
+        )
+        .await
+        .unwrap();
+    tty.until_frame("effort query in picker", |frame| {
+        frame.contains("local/vendor/mod:high") && frame.contains("Enter select")
+    })
+    .await;
+    tty.send("\rcheck\r").await;
+    let (mut conn, req) = request(&sock).await;
+    assert_eq!(req["model"], "vendor/model");
+    assert_eq!(req["reasoning_effort"], "high");
+    say(&mut conn, "collision checked").await;
+    tty.until("collision checked").await;
     for (spec, model, effort) in [
         ("vendor/model:high", "vendor/model:high", None),
+        ("vendor/model:low \t", "vendor/model", Some("low")),
         ("vendor/model:low", "vendor/model", Some("low")),
         ("local/vendor/model:off", "vendor/model", None),
     ] {

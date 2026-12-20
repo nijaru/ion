@@ -620,7 +620,7 @@ impl TuiApp {
             let save = key == SAVE;
             let action = match choice {
                 Choice::Model(id) => {
-                    let level = models::resolve(&menu.all_rows, menu.query.trim()).effort;
+                    let level = models::resolve(&menu.all_rows, &menu.query).effort;
                     self.pick_model(id, level, save);
                     return true;
                 }
