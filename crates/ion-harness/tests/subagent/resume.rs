@@ -7,6 +7,7 @@ async fn resume_does_not_silently_change_model_workspace_or_expand_tools() {
     let db = dir.path().join("parent.db");
     let alternate = Arc::new(ScriptedProvider::new([
         say("saved"),
+        say("inherited"),
         say("continued"),
         say("explicit"),
     ]));
@@ -53,10 +54,9 @@ async fn resume_does_not_silently_change_model_workspace_or_expand_tools() {
     assert_eq!(status, ToolStatus::Error);
     assert!(msg.contains("cwd"), "{msg}");
     let (status, msg) =
-        run(json!({"prompt":"more tools", "resume":id, "model":"other/child", "cwd":"nested"}))
+        run(json!({"prompt":"inherited", "resume":id, "model":"other/child", "cwd":"nested"}))
             .await;
-    assert_eq!(status, ToolStatus::Error);
-    assert!(msg.contains("tools"), "{msg}");
+    assert_eq!(status, ToolStatus::Ok, "{msg}");
     let (status, _) =
         run(json!({"prompt":"continue", "resume":id, "model":"other/child", "cwd":"nested", "read_only":true})).await;
     assert_eq!(status, ToolStatus::Ok);
@@ -66,11 +66,14 @@ async fn resume_does_not_silently_change_model_workspace_or_expand_tools() {
     .await;
     assert_eq!(status, ToolStatus::Ok);
     let requests = alternate.requests();
-    assert_eq!(requests.len(), 3);
-    assert!(requests[..2].iter().all(|req| req.tools.is_empty()));
-    assert_eq!(requests[2].tools.len(), 1);
-    assert_eq!(requests[2].tools[0].name, "write");
-    assert_eq!(text_parts(&requests[1], Role::User), ["start", "continue"]);
+    assert_eq!(requests.len(), 4);
+    assert!(requests[..3].iter().all(|req| req.tools.is_empty()));
+    assert_eq!(requests[3].tools.len(), 1);
+    assert_eq!(requests[3].tools[0].name, "write");
+    assert_eq!(
+        text_parts(&requests[2], Role::User),
+        ["start", "inherited", "continue"]
+    );
 }
 
 #[tokio::test]

@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use super::{MAX_DEPTH, Scope};
 use crate::{
-    ChildOutcome, ChildSession, ModelRef, RuntimeError, Session, ToolError, TurnOutcome,
+    ChildOutcome, ChildSession, RuntimeError, RuntimeProfile, Session, ToolError, TurnOutcome,
     actor::{CloseMode, Disk, SessionActor, join_error},
 };
 
@@ -45,6 +45,13 @@ fn finish_child<T>(
             Err(ToolError::Cleanup(report.cleanup_errors.join(", ")).into())
         }
     });
+    finish(result, cleanup)
+}
+
+pub(in crate::actor) fn finish<T>(
+    result: Result<T, RuntimeError>,
+    cleanup: Result<(), RuntimeError>,
+) -> Result<T, RuntimeError> {
     match (result, cleanup) {
         (result, Ok(())) => result,
         (Ok(_), Err(err)) => Err(err),
@@ -55,39 +62,47 @@ fn finish_child<T>(
     }
 }
 
-async fn resume_child(
-    child: &Session,
-    inherited_model: Option<&ModelRef>,
-    inherited_cwd: Option<&Path>,
-    inherited_tools: Option<&crate::ToolCatalog>,
-    cancel: CancellationToken,
-) -> Result<(), RuntimeError> {
-    // Check the leased journal before recovery or admitting a new prompt.
-    if inherited_model.is_some() || inherited_cwd.is_some() || inherited_tools.is_some() {
-        let saved = child.reopen_state().await?;
-        if let Some((model, parent)) = saved.model.zip(inherited_model)
-            && &model != parent
+pub(in crate::actor) struct Inheritance {
+    model: bool,
+    cwd: bool,
+    tools: bool,
+}
+
+impl Inheritance {
+    pub(in crate::actor) fn restore(
+        self,
+        profile: &mut RuntimeProfile,
+        saved: ion_session::sqlite::ReopenState,
+    ) -> Result<(), RuntimeError> {
+        if self.model
+            && let Some(model) = saved.model
+            && model != profile.model
         {
             return Err(RuntimeError::InvalidConfig(format!(
                 "child last used {}/{}; specify model explicitly to resume",
                 model.provider.0, model.model.0
             )));
         }
-        if let Some((cwd, parent)) = saved.workspace.zip(inherited_cwd)
-            && Path::new(&cwd) != parent
+        if self.cwd
+            && let Some(cwd) = saved.workspace
+            && Path::new(&cwd) != profile.cwd()
         {
             return Err(RuntimeError::InvalidConfig(format!(
                 "child last worked in {cwd}; specify cwd explicitly to resume"
             )));
         }
-        if let Some((previous, tools)) = saved.last_authority.zip(inherited_tools)
-            && !tools.covered_by(&previous)
+        // Names select current registrations, not historical implementations.
+        // Recovery separately checks the entire unfinished turn's authority.
+        if self.tools
+            && let Some(previous) = saved.last_authority
         {
-            return Err(RuntimeError::InvalidConfig(
-                "inheriting parent tools would add or change child tools; specify tools explicitly to resume".into(),
-            ));
+            profile.tools.retain_saved(&previous);
         }
+        Ok(())
     }
+}
+
+async fn recover_child(child: &Session, cancel: CancellationToken) -> Result<(), RuntimeError> {
     if let Some(proof) = child.recovery().await? {
         let run = child
             .resume(proof, cancel)
@@ -154,20 +169,16 @@ impl Scope {
         if self.cancel.is_cancelled() {
             return Err(ToolError::Cancelled.into());
         }
-        let inherit_model = spec.model.is_none();
-        let inherit_cwd = spec.cwd.is_none();
-        let inherit_tools = spec.tools.is_none();
+        let inheritance = spec.resume.as_ref().map(|_| Inheritance {
+            model: spec.model.is_none(),
+            cwd: spec.cwd.is_none(),
+            tools: spec.tools.is_none(),
+        });
         let mut profile = (*self.profile).clone();
         profile.restorer = None;
-        // Preserve toolbox dispatch for inherited active tools, but never
-        // advertise inactive reservations or tools outside an explicit subset.
         if let Some(tools) = spec.tools {
             profile.reserved.clear();
             profile.tools = profile.tools.subset(tools)?;
-        } else {
-            profile
-                .reserved
-                .retain(|name, _| profile.tools.spec(name).is_some());
         }
         if let Some(prefix) = spec.system_prefix {
             profile.system.insert(0, prefix);
@@ -236,22 +247,22 @@ impl Scope {
         let signal = cancel.clone();
         let task = tokio::spawn(async move {
             let _custody = custody;
-            let profile = Arc::new(profile);
-            let child =
-                SessionActor::open_scoped(profile.clone(), path, cancel, children, depth).await?;
+            let child = SessionActor::open_scoped(
+                Arc::new(profile),
+                path,
+                cancel,
+                children,
+                depth,
+                inheritance,
+            )
+            .await?;
             let journal = child.history_path().map(PathBuf::from);
             let result = tokio::select! {
                 biased;
                 () = signal.cancelled() => Err(ToolError::Cancelled.into()),
                 result = async {
                     if !create {
-                        resume_child(
-                            &child,
-                            inherit_model.then_some(&profile.model),
-                            inherit_cwd.then_some(profile.cwd()),
-                            inherit_tools.then_some(&profile.tools),
-                            signal.clone(),
-                        ).await?;
+                        recover_child(&child, signal.clone()).await?;
                     }
                     child.prompt(spec.prompt).await
                 } => result,

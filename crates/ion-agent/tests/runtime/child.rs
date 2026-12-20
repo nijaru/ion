@@ -155,10 +155,10 @@ async fn implicit_child_tools_do_not_promote_nested_reservations() {
 }
 
 #[tokio::test]
-async fn inherited_child_tools_require_the_saved_implementation() {
+async fn settled_child_reuses_tool_names_with_current_implementations() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("parent.db");
-    let run = |identity: &'static str, resume: Option<String>, allowed: bool| {
+    let run = |identity: &'static str, resume: Option<String>| {
         let path = &path;
         async move {
             let parent = fn_tool(spec("parent"), move |_: Value, ctx: ToolContext| {
@@ -178,14 +178,15 @@ async fn inherited_child_tools_require_the_saved_implementation() {
                 }
             })
             .with_execution_identity(identity);
-            let mut script = vec![calls(vec![call("delegate", "parent", json!({}))])];
-            if allowed {
-                script.push(say("child done"));
-            }
-            script.push(say("parent done"));
-            let provider = Arc::new(ScriptedProvider::new(script));
+            let provider = Arc::new(ScriptedProvider::new([
+                calls(vec![call("delegate", "parent", json!({}))]),
+                say("child done"),
+                say("parent done"),
+            ]));
+            let mut tools: Vec<Arc<dyn Tool>> = vec![Arc::new(parent)];
+            tools.push(super::extensions::unit(identity));
             let session = Runtime::builder(provider.clone(), model())
-                .tools(vec![Arc::new(parent)])
+                .tools(tools)
                 .build()
                 .unwrap()
                 .open_or_create(path)
@@ -197,19 +198,23 @@ async fn inherited_child_tools_require_the_saved_implementation() {
             );
             session.close().await.unwrap();
             let requests = provider.requests();
-            assert_eq!(requests.len(), if allowed { 3 } else { 2 });
+            assert_eq!(requests.len(), 3);
+            let names: Vec<_> = requests[1].tools.iter().map(|t| t.name.as_str()).collect();
+            if identity == "first" {
+                assert_eq!(names, ["first", "parent"]);
+            } else {
+                assert_eq!(names, ["parent"]);
+            }
             let last = requests.last().unwrap().messages.last().unwrap();
             let [ContentPart::ToolResult { text, is_error, .. }] = last.parts.as_slice() else {
                 panic!("expected the latest delegation result: {last:?}");
             };
-            assert_eq!(*is_error, !allowed);
+            assert!(!is_error, "{text}");
             text.clone()
         }
     };
-    let id = run("first", None, true).await;
-    let err = run("second", Some(id.clone()), false).await;
-    assert!(err.contains("specify tools explicitly"), "{err}");
-    assert_eq!(run("first", Some(id.clone()), true).await, id);
+    let id = run("first", None).await;
+    assert_eq!(run("second", Some(id.clone())).await, id);
 }
 
 #[tokio::test]

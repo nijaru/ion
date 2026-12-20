@@ -92,6 +92,8 @@ pub struct ChildSession {
     pub prompt: String,
     pub cwd: Option<PathBuf>,
     pub memory: bool,
+    /// Explicit subset of the parent's tools. When omitted, a new child inherits
+    /// the active tools; a resumed child keeps only previously active names.
     pub tools: Option<Vec<String>>,
     pub system_prefix: Option<String>,
     pub model: Option<ResolvedModel>,

@@ -120,10 +120,8 @@ impl ToolCatalog {
         Ok(Self(Arc::new(entries)))
     }
 
-    pub(crate) fn covered_by(&self, saved: &Authority) -> bool {
-        self.0
-            .values()
-            .all(|entry| saved.tool(&entry.fp.name) == Some(&entry.fp))
+    pub(crate) fn retain_saved(&mut self, saved: &Authority) {
+        Arc::make_mut(&mut self.0).retain(|name, _| saved.tool(name).is_some());
     }
 
     pub(crate) fn scoped_authority(&self, model: ModelRef, scope: [u8; 32]) -> Authority {
@@ -219,31 +217,4 @@ impl ToolCatalog {
             .validate(args)
             .map_err(|err| diagnostic::invalid_args(&e.spec.schema, err))
     }
-}
-
-#[test]
-fn child_inheritance_checks_the_registered_implementation_schema_and_replay_policy() {
-    let catalog = |identity: &str, kind: &str, replay| {
-        let spec = ToolSpec {
-            name: "lookup".into(),
-            description: String::new(),
-            schema: serde_json::json!({"type":"object","properties":{"key":{"type":kind}}}),
-        };
-        let tool = crate::fn_tool(spec, |_: Value, _| async {
-            Ok(crate::ToolOutput::default())
-        })
-        .with_execution_identity(identity)
-        .with_replay(replay);
-        ToolCatalog::new([Arc::new(tool) as Arc<dyn Tool>]).unwrap()
-    };
-    let original = catalog("first", "string", ReplayPolicy::Idempotent);
-    let saved = original.authority(ModelRef {
-        provider: ion_ai::ProviderId("test".into()),
-        model: ion_ai::ModelId("test".into()),
-    });
-    assert!(original.covered_by(&saved));
-    assert!(!catalog("second", "string", ReplayPolicy::Idempotent).covered_by(&saved));
-    assert!(ToolCatalog::default().covered_by(&saved));
-    assert!(!catalog("first", "number", ReplayPolicy::Idempotent).covered_by(&saved));
-    assert!(!catalog("first", "string", ReplayPolicy::Unsafe).covered_by(&saved));
 }

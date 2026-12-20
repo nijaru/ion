@@ -8,8 +8,7 @@ use crate::ReplayPolicy;
 pub struct ToolFingerprint {
     pub name: String,
     pub schema_hash: [u8; 32],
-    /// Bind each tool separately so a resumed child can inherit a subset
-    /// without accepting a different implementation of the same schema.
+    /// Unfinished work requires the same execution identity, not just the same schema.
     pub implementation_hash: [u8; 32],
     pub replay: ReplayPolicy,
 }

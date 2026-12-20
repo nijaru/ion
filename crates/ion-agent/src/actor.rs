@@ -95,15 +95,16 @@ impl SessionActor {
         path: Option<Disk>,
     ) -> Result<Session, RuntimeError> {
         let children = Arc::new(Semaphore::new(scope::MAX_ACTIVE_CHILDREN));
-        Self::open_scoped(profile, path, CancellationToken::new(), children, 0).await
+        Self::open_scoped(profile, path, CancellationToken::new(), children, 0, None).await
     }
 
     async fn open_scoped(
-        profile: Arc<RuntimeProfile>,
+        mut profile: Arc<RuntimeProfile>,
         path: Option<Disk>,
         root: CancellationToken,
         children: Arc<Semaphore>,
         depth: u8,
+        inheritance: Option<scope::Inheritance>,
     ) -> Result<Session, RuntimeError> {
         profile.validate()?;
         let (notices, _) = broadcast::channel(256);
@@ -117,6 +118,17 @@ impl SessionActor {
             },
         ) = Store::open(path, notices.clone(), workspace).await?;
 
+        // Read under the writer lease, before fixing the child's catalog ceiling.
+        if let Some(inheritance) = inheritance {
+            let restored = store
+                .call(|s| s.reopen_state())
+                .await
+                .and_then(|saved| inheritance.restore(Arc::make_mut(&mut profile), saved));
+            if let Err(err) = restored {
+                return scope::finish_child(Err(err), store.close().await);
+            }
+        }
+
         let (tx, rx) = mpsc::channel(COMMANDS);
         let (settled, _) = watch::channel(None);
         let (active, target) = watch::channel(None);
@@ -129,7 +141,10 @@ impl SessionActor {
         let catalog = if depth == 0 {
             CatalogHandle::new(profile.tools.clone())
         } else {
-            CatalogHandle::restricted(profile.tools.clone())
+            // Neither a new nor a resumed child can advertise inactive reservations.
+            let p = Arc::make_mut(&mut profile);
+            p.reserved.retain(|name, _| p.tools.spec(name).is_some());
+            CatalogHandle::restricted(p.tools.clone())
         };
         let follow_ups = Arc::default();
         let actor = Self {

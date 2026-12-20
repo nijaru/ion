@@ -552,11 +552,11 @@ async fn dropped_blocking_wait_keeps_custody_until_the_effect_exits() {
 }
 
 #[tokio::test]
-async fn changing_cwd_or_http_route_refuses_pending_recovery() {
+async fn changing_cwd_http_route_or_tool_implementation_refuses_pending_recovery() {
     let dir = tempdir().unwrap();
     let other = tempdir().unwrap();
     let path = dir.path().join("session.db");
-    let build = |cwd: &std::path::Path, port| {
+    let build = |cwd: &std::path::Path, port, identity: &str| {
         let provider = HttpProvider::new(ion_agent::Endpoint {
             wire: ion_agent::WireFormat::Responses,
             base_url: format!("http://127.0.0.1:{port}").parse().unwrap(),
@@ -567,11 +567,16 @@ async fn changing_cwd_or_http_route_refuses_pending_recovery() {
         .unwrap();
         Runtime::builder(provider, model())
             .cwd(cwd)
-            .tools(vec![unit("effect")])
+            .tools(vec![Arc::new(
+                fn_tool(spec("effect"), |_: Value, _| async {
+                    Ok(ToolOutput::default())
+                })
+                .with_execution_identity(identity),
+            )])
             .build()
             .unwrap()
     };
-    let rt = build(dir.path(), 10000);
+    let rt = build(dir.path(), 10000, "original");
     let mut db = SqliteJournal::open_new(&path, ion_agent::SessionId("test".into())).unwrap();
     for ev in [
         Event::Submit {
@@ -596,7 +601,11 @@ async fn changing_cwd_or_http_route_refuses_pending_recovery() {
     }
     let rev = db.head().unwrap().rev;
     drop(db);
-    for rt in [build(other.path(), 10000), build(dir.path(), 10001)] {
+    for rt in [
+        build(other.path(), 10000, "original"),
+        build(dir.path(), 10001, "original"),
+        build(dir.path(), 10000, "changed"),
+    ] {
         let s = rt.open_existing(&path).await.unwrap();
         let proof = ExecutionId {
             session_id: s.id().clone(),

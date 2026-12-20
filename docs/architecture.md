@@ -48,6 +48,12 @@ The [coding harness](../crates/ion-harness/src/harness.rs) binds workspace permi
 
 Model discovery is advisory. A provider and model name can identify a saved binding, but they cannot choose between two discovered connections. The API format, credential source and Chat token field matter even at the same URL. A reported context limit belongs to that connection; an explicit user override takes precedence. The application resolves credentials again when building a client.
 
+### Reopening a conversation versus recovering a turn
+
+A new turn uses current implementations. An ordinary session reopen applies the launch configuration; a child with no explicit tool selection keeps the names from its last turn that are still available to the parent. This preserves a restricted child without requiring the caller to repeat its tool list. An explicit selection can change that list within the parent's current permissions.
+
+An unfinished model turn is different. Before continuing it, Ion checks the reconstructed execution authority against the journal, including tool implementations, schemas and replay policies. Reopening the conversation does not authorize repeating an effect.
+
 ## Three views of the same work
 
 - **Model:** Prefer familiar operations with precise inputs and compact results. Return useful diagnostics, changed lines and exit status. Make omitted evidence retrievable within current permissions. State when it expired. Direct tools, code mode and children must obey the same authority and recovery rules.
