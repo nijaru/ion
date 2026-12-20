@@ -295,7 +295,7 @@ shows saved and cached models immediately, then refreshes configured endpoints
 without discarding your edits. Press `Enter` to toggle a model and `Alt+↑` or `Alt+↓` to reorder it.
 `Ctrl+A` enables all matches, `Ctrl+X` clears them, and `Ctrl+P` toggles the highlighted
 provider. Changes apply to this session. `Ctrl+S` saves without closing the list;
-`Esc` closes without undoing changes. Clearing every row lets you start a new list;
+`Esc` closes without undoing changes. `/reload` discards session-only list edits and reapplies `--models` or the saved list. Clearing every row lets you start a new list;
 choose at least one before saving, or press `Ctrl+A` with no filter to reset to all.
 You can also use `--models 'openai-codex/*,local/test'`
 or the `enabled_models` array in `$ION_HOME/config.json`. An empty array includes

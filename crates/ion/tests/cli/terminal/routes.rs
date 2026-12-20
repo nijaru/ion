@@ -132,6 +132,51 @@ async fn compaction_hint_flags_lock_the_effective_value() {
 }
 
 #[tokio::test]
+async fn reload_picks_up_external_changes_after_saving_the_model_list() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let addr = sock.local_addr().unwrap();
+    let home = save(
+        &cli,
+        ["alpha", "beta", "gamma"]
+            .map(|id| route(id, addr))
+            .to_vec(),
+    );
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    tty.send("/selected-models\r").await;
+    let mut conn = model_list_request(&sock, false).await;
+    conn.write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    tty.until_visible("Could not refresh").await;
+    tty.send("gamma\r\x13").await;
+    tty.until_visible("saved to config.json").await;
+    assert_eq!(
+        home.load().unwrap().enabled_models,
+        ["local/alpha", "local/beta"]
+    );
+    tty.send("\x1b[27u").await;
+    tty.check_model("local/alpha").await;
+    home.update_config::<_, ConfigError>(|cfg| {
+        cfg.enabled_models = vec!["local/gamma".into()];
+        Ok(())
+    })
+    .unwrap();
+    tty.send("/reload\r").await;
+    tty.until_visible("Reloaded configuration").await;
+    tty.send("\x10").await;
+    tty.check_model("local/gamma").await;
+    tty.send("check\r").await;
+    let (mut conn, req) = request(&sock).await;
+    assert_eq!(req["model"], "gamma");
+    say(&mut conn, "checked").await;
+    tty.until("checked").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn scoped_models_edit_cli_order_without_restricting_the_picker() {
     let cli = Cli::new();
     let home = save(

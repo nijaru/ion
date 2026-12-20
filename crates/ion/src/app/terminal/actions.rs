@@ -191,6 +191,7 @@ async fn change(
             let settings = session.settings().await.map_err(notice)?;
             prefs.auto_compact = settings.auto_compact;
             app.apply_ui_prefs(prefs);
+            app.model_scope = None;
             app.sync_tools(session);
             apply_model(app, settings, reload.meta);
             app.session.refresh = true;
