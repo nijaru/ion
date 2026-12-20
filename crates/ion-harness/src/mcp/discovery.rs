@@ -100,11 +100,20 @@ impl McpManager {
         terms.sort_unstable();
         terms.dedup();
         let limit = args.limit.unwrap_or(5).clamp(1, MAX_RESULTS);
-        let (Some(handle), Some(active)) = (ctx.catalog(), ctx.active_tools()) else {
+        let Some(handle) = ctx.catalog() else {
             return Err(ToolError::InvalidArgs(
                 "MCP search requires a session tool context".into(),
             ));
         };
+        // Successive searches in a batch share staged registrations, but
+        // dispatch still sees only the frozen catalog for this attempt.
+        let registered = handle.registered_names(REMOTE_PREFIX)?;
+        let remaining = MAX_ACTIVE.saturating_sub(registered.len());
+        if remaining == 0 && !args.refresh {
+            return Err(ToolError::InvalidArgs(format!(
+                "catalog limit of {MAX_ACTIVE} active tools for MCP; use refresh to retire unavailable tools"
+            )));
+        }
         let cap = ctx.byte_budget.min(SEARCH_BYTES);
         let mut out = Matches::default();
         let mut ranked = Vec::new();
@@ -115,7 +124,7 @@ impl McpManager {
             if args.server.as_ref().is_some_and(|s| s != name) {
                 continue;
             }
-            if query.is_empty() && ranked.len() >= limit && !args.refresh {
+            if query.is_empty() && ranked.len() >= limit.min(remaining) && !args.refresh {
                 out.truncated = true;
                 break;
             }
@@ -140,10 +149,7 @@ impl McpManager {
                     tools.get(name).map(|tool| self.registration(tool.clone()))
                 })
                 .map_err(catalog_err)?;
-            for tool in tools
-                .values()
-                .filter(|t| active.spec(&t.ion_name).is_none())
-            {
+            for tool in tools.values().filter(|t| !registered.contains(&t.ion_name)) {
                 let score = tool.score(&query, &terms);
                 if query.is_empty() || score != 0 {
                     ranked.push((std::cmp::Reverse(score), tool.clone()));
@@ -151,6 +157,10 @@ impl McpManager {
             }
         }
         gate.check()?;
+        // Reconciliation may have retired tools. The bounded merge still
+        // enforces the cap if another caller stages changes in the meantime.
+        let limit =
+            limit.min(MAX_ACTIVE.saturating_sub(handle.registered_names(REMOTE_PREFIX)?.len()));
         ranked.sort_by_key(|(score, _)| *score);
         let mut matches = Vec::new();
         for (_, tool) in ranked {

@@ -2,7 +2,7 @@ use super::{Registered, ToolCatalog};
 use crate::{RuntimeError, Tool, ToolError, actor::EffectTracker};
 use ion_ai::ToolSpec;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
 };
 #[derive(Default)]
@@ -88,6 +88,19 @@ impl CatalogHandle {
             None => self.lock().active.clone(),
         };
         active.specs().cloned().collect::<Vec<_>>().into_iter()
+    }
+
+    /// Names already registered for the next attempt, including staged changes.
+    /// Discovery can skip these without granting access to staged tools.
+    pub fn registered_names(&self, identity_prefix: &str) -> Result<BTreeSet<String>, ToolError> {
+        let _guard = self.register()?;
+        let tools = self.lock().current().clone();
+        Ok(tools
+            .0
+            .iter()
+            .filter(|(_, entry)| entry.identity.starts_with(identity_prefix))
+            .map(|(name, _)| name.clone())
+            .collect())
     }
 
     pub fn stage(&self, tools: ToolCatalog) -> Result<(), ToolError> {

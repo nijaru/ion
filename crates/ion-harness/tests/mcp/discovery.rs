@@ -49,8 +49,9 @@ async fn search_stops_early_and_refresh_reconciles_the_capped_catalog() {
         ..batch(vec![])
     };
     let p = Arc::new(ScriptedProvider::new([
-        batch(vec![search("first", 32)]),
-        batch(vec![search("second", 32)]),
+        batch(vec![search("first", 16), search("same-batch", 16)]),
+        batch(vec![search("second", 31)]),
+        batch(vec![search("last-slot", 5)]),
         batch(vec![search("over", 1)]),
         done(),
         batch(vec![call(
@@ -71,7 +72,6 @@ async fn search_stops_early_and_refresh_reconciles_the_capped_catalog() {
     let s = rt.open_memory().await.unwrap();
     s.prompt("activate").await.unwrap();
     assert_eq!(fs::read_to_string(dir.path().join("a")).unwrap(), "1");
-    assert!(!dir.path().join("b").exists());
     let reqs = p.requests();
     let active = |i: usize| {
         reqs[i]
@@ -82,8 +82,26 @@ async fn search_stops_early_and_refresh_reconciles_the_capped_catalog() {
             .collect::<Vec<_>>()
     };
     assert_eq!(active(1), names(0, 32));
-    assert_eq!(active(2), names(0, 64));
+    assert_eq!(active(2), names(0, 63));
+    assert_eq!(active(3), names(0, 64));
+    assert!(!dir.path().join("b").exists());
     let page = s.page(Seq(0), 128).await.unwrap();
+    for (id, expected) in [("same-batch", names(16, 32)), ("last-slot", names(63, 64))] {
+        let result = page
+            .iter()
+            .find_map(|r| match &r.entry {
+                Entry::ToolResult {
+                    call_id,
+                    model_view,
+                    status: ToolStatus::Ok,
+                    ..
+                } if call_id == id => Some(serde_json::from_str::<Value>(model_view).unwrap()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(result["tools"], json!(expected));
+        assert_eq!(result["truncated"], true);
+    }
     assert!(page.iter().any(|r| matches!(&r.entry, Entry::ToolResult {
         tool, model_view, status: ToolStatus::Error, ..
     } if tool == "mcp_search" && model_view.contains("64 active tools"))));
@@ -92,7 +110,7 @@ async fn search_stops_early_and_refresh_reconciles_the_capped_catalog() {
     assert_eq!(fs::read_to_string(dir.path().join("a")).unwrap(), "2");
     assert_eq!(fs::read_to_string(dir.path().join("b")).unwrap(), "1");
     let reqs = p.requests();
-    let tools = reqs[5]
+    let tools = reqs[6]
         .tools
         .iter()
         .filter(|t| t.name.starts_with("mcp__"))

@@ -377,6 +377,8 @@ async fn catalog_writes_end_with_each_tool_call() {
         Err(RuntimeError::Tool(ToolError::Cancelled))
     ));
     outer.extend(vec![unit("during")]).unwrap();
+    assert!(outer.registered_names("").unwrap().contains("during"));
+    assert!(!outer.iter_specs().any(|t| t.name == "during"));
     go.notify_one();
     s.wait_task(turn).await.unwrap();
     assert!(matches!(
@@ -390,6 +392,10 @@ async fn catalog_writes_end_with_each_tool_call() {
     assert!(matches!(
         outer.reconcile("", |_| panic!("late lookup")),
         Err(RuntimeError::Tool(ToolError::Cancelled))
+    ));
+    assert!(matches!(
+        outer.registered_names(""),
+        Err(ToolError::Cancelled)
     ));
     assert!(!outer.iter_specs().any(|t| t.name == "during"));
     assert!(s.catalog().iter_specs().any(|t| t.name == "during"));
