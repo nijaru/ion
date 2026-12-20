@@ -53,7 +53,7 @@ impl TuiApp {
                 continue;
             };
             let command = if *operator {
-                self.transcript.operator_input(item.id.seq)
+                self.transcript.operator_input(item.id)
             } else {
                 target.as_deref()
             };

@@ -29,7 +29,7 @@ impl TuiApp {
                 let ItemKind::Tool { tool, target, .. } = &item.kind else {
                     return None;
                 };
-                let paths = self.transcript.change_paths(item.id.seq)?;
+                let paths = self.transcript.change_paths(item.id)?;
                 let mut path = target.as_deref().unwrap_or("(unnamed)").to_owned();
                 for extra in &paths[1..] {
                     path.push_str(", ");
@@ -70,7 +70,7 @@ impl TuiApp {
 
     pub(in crate::app) fn open_change(&mut self, id: ItemId, revise: bool) {
         self.menu = None;
-        let Some(paths) = self.transcript.change_paths(id.seq) else {
+        let Some(paths) = self.transcript.change_paths(id) else {
             return;
         };
         if revise {

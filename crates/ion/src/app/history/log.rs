@@ -78,7 +78,7 @@ impl Log {
             format!("#{}{flag}", item.id.seq.0)
         });
         label.push(' ');
-        let command = transcript.operator_input(item.id.seq);
+        let command = transcript.operator_input(item.id);
         if command.is_none() {
             label.push_str(tool);
             if target.is_some() {
@@ -333,7 +333,7 @@ impl TuiApp {
                 let item = if matches!(items[i].kind, ItemKind::Operator(_)) {
                     items[i + 1..]
                         .iter()
-                        .find(|item| self.transcript.operator_source(item.id.seq) == Some(id))?
+                        .find(|item| self.transcript.operator_source(item.id) == Some(id))?
                 } else {
                     &items[i]
                 };

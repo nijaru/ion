@@ -229,8 +229,8 @@ pub struct Transcript {
     outstanding: usize,
     // Full arguments, not the shortened display target. Only observed successes
     // belong here; a proposed call is not evidence of a filesystem change.
-    changes: BTreeMap<Seq, Vec<String>>,
-    operator_sources: BTreeMap<Seq, Seq>,
+    changes: BTreeMap<ItemId, Vec<String>>,
+    operator_sources: BTreeMap<ItemId, Seq>,
     pending_children: BTreeMap<OccurrenceId, Vec<ChildTool>>,
 }
 
@@ -240,14 +240,14 @@ impl Transcript {
     }
 
     /// The command that owns this result, even if both are separated by notices.
-    pub fn operator_source(&self, result: Seq) -> Option<ItemId> {
+    pub fn operator_source(&self, result: ItemId) -> Option<ItemId> {
         self.operator_sources
             .get(&result)
             .map(|&seq| ItemId { seq, sub: 0 })
     }
 
     /// Original operator input, including the ! or !! marker, for a recorded result.
-    pub fn operator_input(&self, result: Seq) -> Option<&str> {
+    pub fn operator_input(&self, result: ItemId) -> Option<&str> {
         let id = self.operator_source(result)?;
         let i = self.items.binary_search_by_key(&id, |item| item.id).ok()?;
         match &self.items[i].kind {
@@ -256,8 +256,8 @@ impl Transcript {
         }
     }
 
-    /// Original paths supplied to a successful direct edit or write, by result sequence.
-    pub fn change_paths(&self, result: Seq) -> Option<&[String]> {
+    /// Original paths supplied to a successful direct edit or write, by result item.
+    pub fn change_paths(&self, result: ItemId) -> Option<&[String]> {
         self.changes.get(&result).map(Vec::as_slice)
     }
 
@@ -317,6 +317,11 @@ impl Transcript {
             self.outstanding = 0;
         }
 
+        // A deferred steer can share this revision, but never the result's evidence.
+        let primary = ItemId {
+            seq: rec.seq,
+            sub: 0,
+        };
         let kind = match &rec.entry {
             Entry::TurnStarted {
                 origin: crate::PromptOrigin::Continuation,
@@ -377,7 +382,7 @@ impl Transcript {
                                 let paths: Vec<_> =
                                     call_paths(name, args).map(str::to_owned).collect();
                                 if !paths.is_empty() {
-                                    self.changes.insert(rec.seq, paths);
+                                    self.changes.insert(primary, paths);
                                 }
                             }
                             tool_target(tool, args, cwd)
@@ -386,7 +391,7 @@ impl Transcript {
                 };
                 let operator = matches!(source, Some(ItemKind::Operator(_)));
                 if operator {
-                    self.operator_sources.insert(rec.seq, occ.seq);
+                    self.operator_sources.insert(primary, occ.seq);
                 }
                 let children = self.pending_children.remove(occ).unwrap_or_default();
                 Some(ItemKind::Tool {
@@ -472,13 +477,7 @@ impl Transcript {
             | Entry::ModelAborted { .. } => None,
         };
         if let Some(kind) = kind {
-            self.items.push(Item {
-                id: ItemId {
-                    seq: rec.seq,
-                    sub: 0,
-                },
-                kind,
-            });
+            self.items.push(Item { id: primary, kind });
         }
         // Pre-dispatch guidance precedes the reply. Later steering must not
         // split the reply or tool batch it interrupted.

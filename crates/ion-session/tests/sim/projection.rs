@@ -721,6 +721,46 @@ fn overflow_pruning_does_not_change_a_signed_prefix() {
 }
 
 #[test]
+fn deferred_steer_does_not_inherit_the_write_it_follows() {
+    let mut j = MemJournal::new(sid());
+    let mut start = submit("start");
+    let Event::Submit { authority, .. } = &mut start else {
+        unreachable!()
+    };
+    let mut tools = authority.tools().to_vec();
+    tools[0].name = "write".into();
+    *authority = Authority::new(authority.model().clone(), tools, [0; 32]);
+    let attempt = model(&run(&mut j, start));
+    let write = ContentPart::ToolCall {
+        id: "write".into(),
+        name: "write".into(),
+        args: json!({"path":"changed.rs"}),
+        replay: None,
+    };
+    let step = run(&mut j, done(attempt, StopReason::ToolUse, vec![write]));
+    run(
+        &mut j,
+        Event::Steer {
+            turn: TurnId(1),
+            key: None,
+            input: msg("follow this"),
+            wall_ms: WallMs(121),
+        },
+    );
+    run(&mut j, observe(&calls(&step)[0], "written", None));
+    let mut transcript = Transcript::new();
+    for record in j.all_records().unwrap() {
+        assert!(transcript.apply(&record));
+    }
+    let [.., result, steer] = transcript.items() else {
+        panic!()
+    };
+    assert_eq!(result.id.seq, steer.id.seq);
+    assert_eq!(transcript.change_paths(result.id).unwrap(), ["changed.rs"]);
+    assert_eq!(transcript.change_paths(steer.id), None);
+}
+
+#[test]
 fn mid_batch_steer_projects_after_all_tool_results() {
     let mut j = MemJournal::new(sid());
     let attempt = model(&run(&mut j, submit("start")));

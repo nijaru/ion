@@ -647,7 +647,7 @@ impl TuiApp {
                 Choice::Command(id) => {
                     self.menu = None;
                     self.set_mode(crate::Mode::Viewer);
-                    let header = self.transcript.operator_source(id.seq).unwrap_or(id);
+                    let header = self.transcript.operator_source(id).unwrap_or(id);
                     self.viewport.focus_item(header);
                     self.open_selected_log(id);
                     return true;
