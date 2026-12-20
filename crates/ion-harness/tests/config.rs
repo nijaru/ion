@@ -278,8 +278,15 @@ fn duplicate_saved_routes_never_select_an_endpoint_by_list_order() {
             .contains("duplicate route local/vendor/test")
     );
     let mut cfg = home.load().unwrap();
-    assert_eq!(cfg.active, Some(a));
+    assert_eq!(cfg.active.as_ref(), Some(&a));
     assert!(cfg.routes.is_empty());
+    cfg.routes.push(a);
+    let original = serde_json::to_vec(&cfg).unwrap();
+    std::fs::write(&path, &original).unwrap();
+    let loaded = home.load().unwrap();
+    assert_eq!(loaded.active, cfg.active);
+    assert!(loaded.routes.is_empty());
+    assert_eq!(std::fs::read(&path).unwrap(), original);
     cfg.routes.insert(0, b);
     std::fs::write(&path, serde_json::to_vec(&cfg).unwrap()).unwrap();
     let err = home.load().unwrap_err().to_string();
