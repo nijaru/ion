@@ -52,7 +52,7 @@ impl Tool for WebTool {
     }
     fn execution_identity(&self) -> String {
         match self {
-            Self::Search => "ion:web_search:firecrawl:keyless:v1",
+            Self::Search => "ion:web_search:firecrawl:keyless:v2",
             Self::Fetch => "ion:web_fetch:direct:v1",
         }
         .into()
@@ -152,8 +152,10 @@ fn results(bytes: &[u8], cap: usize) -> Result<ToolOutput, ToolError> {
         return Err(failed("Firecrawl search unsuccessful"));
     }
     let mut out = crate::search::Output::new(cap, Some(6), 6)?;
-    let mut count = 0;
     out.push("Firecrawl (keyless) · untrusted search results");
+    // Reserve complete, citable URLs before spending any bytes on excerpts.
+    let mut room = out.remaining();
+    let mut sources = Vec::new();
     for hit in reply.data.web.into_iter().take(5) {
         if hit.url.contains(['<', '>'])
             || hit.url.contains(char::is_whitespace)
@@ -161,35 +163,48 @@ fn results(bytes: &[u8], cap: usize) -> Result<ToolOutput, ToolError> {
         {
             continue;
         }
-        // Keep each source on one line: the truncation footer removes whole
-        // lines, and a snippet must not introduce a second apparent result.
-        let excerpt = |v: Option<String>, n| {
-            v.unwrap_or_default()
+        let rank = format!("[{}]", sources.len() + 1);
+        let url = format!(" <{}>", hit.url);
+        let required = rank.len() + url.len() + usize::from(!sources.is_empty());
+        if required > room {
+            out.clipped_row = true;
+            continue;
+        }
+        room -= required;
+        sources.push((rank, url, hit.title, hit.description));
+    }
+    if sources.is_empty() {
+        out.push(if out.clipped_row {
+            "No source fits the output budget"
+        } else {
+            "No public results"
+        });
+    }
+    for (rank, url, title, description) in sources {
+        // A snippet must not introduce a second apparent result.
+        let mut excerpt = |prefix: &str, v: Option<String>, n| {
+            let text = v
+                .unwrap_or_default()
                 .chars()
                 .take(n)
                 .filter(|c| !c.is_control() || c.is_whitespace())
                 .collect::<String>()
                 .split_whitespace()
                 .collect::<Vec<_>>()
-                .join(" ")
+                .join(" ");
+            if text.is_empty() {
+                return String::new();
+            }
+            let Some(left) = room.checked_sub(prefix.len() + text.len()) else {
+                out.clipped_row = true;
+                return String::new();
+            };
+            room = left;
+            format!("{prefix}{text}")
         };
-        let title = excerpt(hit.title, 200);
-        let snippet = excerpt(hit.description, 800);
-        count += 1;
-        let mut row = format!("[{count}]");
-        if !title.is_empty() {
-            row.push_str(&format!(" {title}"));
-        }
-        row.push_str(&format!(" <{}>", hit.url));
-        if !snippet.is_empty() {
-            row.push_str(&format!(" — {snippet}"));
-        }
-        if !out.push(&row) {
-            break;
-        }
-    }
-    if count == 0 {
-        out.push("No public results");
+        let title = excerpt(" ", title, 200);
+        let snippet = excerpt(" — ", description, 800);
+        out.push(&format!("{rank}{title}{url}{snippet}"));
     }
     Ok(out.finish("No results"))
 }

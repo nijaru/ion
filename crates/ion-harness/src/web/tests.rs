@@ -55,6 +55,23 @@ fn search_preserves_sources_and_bounds_results() {
 }
 
 #[test]
+fn search_keeps_citable_sources_ahead_of_long_excerpts() {
+    let bytes = json!({"success":true,"data":{"web":[
+        {"url":"https://example.org/one","title":"長".repeat(200),"description":"x".repeat(800)},
+        {"url":"https://example.org/two","title":"Two"}
+    ]}})
+    .to_string();
+    let out = results(bytes.as_bytes(), 150).unwrap();
+    assert!(out.truncated && out.model_view.len() <= 150);
+    assert!(
+        out.model_view.contains("<https://example.org/one>"),
+        "{}",
+        out.model_view
+    );
+    assert!(out.model_view.contains("<https://example.org/two>"));
+}
+
+#[test]
 fn sources_keep_anchors_and_untrusted_excerpts_cannot_add_rows() {
     let bytes = json!({"success":true,"data":{"web":[
         {"url":"http://localhost/"},
