@@ -407,6 +407,69 @@ async fn catalog_writes_end_with_each_tool_call() {
 }
 
 #[tokio::test]
+async fn nested_cleanup_failure_blocks_dependent_work_even_if_the_waiter_leaves() {
+    for mode in ["ignore", "detach", "propagate", "siblings"] {
+        let entered = Arc::new(Semaphore::new(0));
+        let signal = entered.clone();
+        let inner = fn_tool(spec("inner"), move |_: Value, ctx: ToolContext| {
+            let signal = signal.clone();
+            async move {
+                signal.add_permits(1);
+                if mode == "detach" {
+                    ctx.cancel.cancelled().await;
+                }
+                Err(ToolError::Cleanup("join failed".into()))
+            }
+        });
+        let outer = fn_tool(spec("outer"), move |_: Value, ctx: ToolContext| {
+            let entered = entered.clone();
+            async move {
+                let call = ctx.invoke_tool("inner", json!({}));
+                match mode {
+                    "detach" => tokio::select! {
+                        _ = started(&entered) => {},
+                        _ = call => panic!("inner must wait for cancellation"),
+                    },
+                    "ignore" => {
+                        let _ = call.await;
+                    }
+                    "siblings" => {
+                        let _ = tokio::join!(call, ctx.invoke_tool("inner", json!({})));
+                    }
+                    _ => return call.await,
+                }
+                Ok(ToolOutput::default())
+            }
+        });
+        let provider = Arc::new(ScriptedProvider::new([
+            calls(vec![call("1", "outer", json!({}))]),
+            say("done"),
+            say("unexpected"),
+        ]));
+        let rt = Runtime::builder(provider.clone(), model())
+            .tools(vec![Arc::new(outer), Arc::new(inner)])
+            .build()
+            .unwrap();
+        let s = rt.open_memory().await.unwrap();
+        let run = s.submit(input("run")).await.unwrap();
+        let mut next = Box::pin(s.follow_up(input("dependent")));
+        assert!(futures_util::poll!(&mut next).is_pending());
+        let result = run.wait().await;
+        assert!(
+            matches!(&result, Err(RuntimeError::Tool(ToolError::Cleanup(_)))),
+            "{mode}: {result:?}"
+        );
+        assert!(matches!(next.await, Err(RuntimeError::AdmissionCancelled)));
+        assert_eq!(provider.requests().len(), 2);
+        assert_eq!(
+            s.close().await.unwrap().cleanup_errors,
+            vec!["join failed"; if mode == "siblings" { 2 } else { 1 }],
+            "{mode}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn nested_calls_share_one_limit_across_the_entire_root_call() {
     let root = fn_tool(spec("root"), |_: Value, ctx: ToolContext| async move {
         ctx.invoke_tool("helper", json!({})).await
@@ -589,7 +652,7 @@ async fn dropped_blocking_wait_keeps_custody_until_the_effect_exits() {
                     out = ctx.spawn_blocking(move || {
                         signal.add_permits(1);
                         wait.recv().unwrap();
-                        Ok(ToolOutput::default())
+                        Err(ToolError::Cleanup("blocking cleanup failed".into()))
                     }) => out,
                 }
             }
@@ -621,9 +684,15 @@ async fn dropped_blocking_wait_keeps_custody_until_the_effect_exits() {
     assert!(futures_util::poll!(&mut settled).is_pending());
     assert_eq!(s.status().await.unwrap().1, Some(turn));
     release.send(()).unwrap();
-    stop.await.unwrap();
+    assert_eq!(
+        stop.await.unwrap().cleanup_errors,
+        ["blocking cleanup failed"]
+    );
     assert_eq!(settled.await.unwrap().outcome, TurnOutcome::Stopped);
-    s.close().await.unwrap();
+    assert_eq!(
+        s.close().await.unwrap().cleanup_errors,
+        ["blocking cleanup failed"]
+    );
 }
 
 #[tokio::test]

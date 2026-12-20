@@ -37,13 +37,11 @@ impl Room {
 
 impl ToolDone {
     pub(super) async fn seal_observation(
-        mut self,
+        self,
         port: &Port,
         cleanup: &mut Vec<String>,
     ) -> Result<Observation, RuntimeError> {
-        if let Some(err) = self.cleanup.take() {
-            cleanup.push(err);
-        }
+        cleanup.extend(self.cleanup);
         let out = self.out;
         let complete = self.status != ToolStatus::Unknown && !out.raw_truncated;
         let artifact = if out.raw.is_some() || out.capture.is_some() {

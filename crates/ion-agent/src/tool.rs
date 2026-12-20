@@ -33,11 +33,14 @@ async fn blocking<T: Send + 'static>(
     let guard = scope.map(|s| s.tracker().register()).transpose()?;
     let scope = scope.cloned();
     tokio::task::spawn_blocking(move || {
-        let _guard = guard;
         if scope.as_ref().is_some_and(|scope| scope.is_cancelled()) {
             return Err(ToolError::Cancelled);
         }
-        run()
+        let result = run();
+        if let Some(guard) = guard {
+            guard.observe(&result);
+        }
+        result
     })
     .await
     .map_err(|err| ToolError::Cleanup(err.to_string()))?

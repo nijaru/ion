@@ -44,6 +44,13 @@ struct Tracker {
 struct State {
     closed: bool,
     active: usize,
+    cleanup: Vec<String>,
+}
+
+impl Tracker {
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|err| err.into_inner())
+    }
 }
 
 pub struct EffectGuard {
@@ -61,11 +68,7 @@ impl EffectTracker {
     }
 
     pub fn register(&self) -> Result<EffectGuard, ToolError> {
-        let mut state = self
-            .state
-            .state
-            .lock()
-            .unwrap_or_else(|err| err.into_inner());
+        let mut state = self.state.lock();
         if state.closed || self.cancel.is_cancelled() {
             return Err(ToolError::Cancelled);
         }
@@ -77,29 +80,32 @@ impl EffectTracker {
         })
     }
 
-    pub(super) async fn join(&self) {
+    pub(super) async fn join(&self) -> Vec<String> {
         {
-            let mut state = self
-                .state
-                .state
-                .lock()
-                .unwrap_or_else(|err| err.into_inner());
+            let mut state = self.state.lock();
             state.closed = true;
             if state.active == 0 {
-                return;
+                return std::mem::take(&mut state.cleanup);
             }
         }
         self.state.idle.notified().await;
+        std::mem::take(&mut self.state.lock().cleanup)
+    }
+}
+
+impl EffectGuard {
+    // The waiter can leave or handle the error. Settlement still owns the
+    // failure, so record it in the worker before releasing the guard.
+    pub(crate) fn observe<T>(&self, result: &Result<T, ToolError>) {
+        if let Err(ToolError::Cleanup(err)) = result {
+            self.tracker.lock().cleanup.push(err.clone());
+        }
     }
 }
 
 impl Drop for EffectGuard {
     fn drop(&mut self) {
-        let mut state = self
-            .tracker
-            .state
-            .lock()
-            .unwrap_or_else(|err| err.into_inner());
+        let mut state = self.tracker.lock();
         state.active -= 1;
         if state.closed && state.active == 0 {
             self.tracker.idle.notify_one();
@@ -199,8 +205,9 @@ impl Scope {
         scope.cancel = ctx.cancel.clone();
         scope.tool_depth += 1;
         let task = tokio::spawn(async move {
-            let _guard = guard;
-            scope.invoke_owned(i as u16, ctx, name, args).await
+            let result = scope.invoke_owned(i as u16, ctx, name, args).await;
+            guard.observe(&result);
+            result
         });
         task.await
             .map_err(|err| ToolError::Cleanup(err.to_string()))?
@@ -320,8 +327,8 @@ impl Scope {
             })
             .await;
         self.custody(result)?;
-        if let Some(err) = done.cleanup {
-            return Err(ToolError::Cleanup(err));
+        if !done.cleanup.is_empty() {
+            return Err(ToolError::Cleanup(done.cleanup.join("; ")));
         }
         if status == ToolStatus::Unknown {
             return Err(ToolError::Unknown(done.out.model_view));

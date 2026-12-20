@@ -11,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 pub(super) struct ToolDone {
     pub status: ToolStatus,
     pub out: ToolOutput,
-    pub cleanup: Option<String>,
+    pub cleanup: Vec<String>,
     pub compact: Option<ion_session::CompactRequest>,
 }
 
@@ -65,7 +65,11 @@ pub(super) async fn run_scoped(
     let stopped = cancel.is_cancelled();
     cancel.cancel();
     if let Some(tracker) = tracker {
-        tracker.join().await;
+        let nested = tracker.join().await;
+        // A parent may return a child's error with `?`. Keep the original
+        // reports, including identical failures from different children.
+        done.cleanup.retain(|err| !nested.contains(err));
+        done.cleanup.extend(nested);
     }
     let post = PostToolCall {
         turn,
@@ -86,11 +90,7 @@ pub(super) async fn run_scoped(
             Err(_) => Some("post-tool hook timed out".into()),
         };
         if let Some(err) = err {
-            let msg = done.cleanup.get_or_insert_with(String::new);
-            if !msg.is_empty() {
-                msg.push_str(", ");
-            }
-            msg.push_str(&err);
+            done.cleanup.push(err);
         }
     }
     done
@@ -144,7 +144,7 @@ async fn tool(
             Ok(out) => ToolDone {
                 status: out.outcome.status(),
                 out,
-                cleanup: None,
+                cleanup: Vec::new(),
                 compact: None,
             },
             Err(err) => failed(err),
@@ -165,6 +165,13 @@ fn failure_status(err: &ToolError) -> ToolStatus {
     }
 }
 
+fn cleanup(err: ToolError) -> Vec<String> {
+    match err {
+        ToolError::Cleanup(msg) => vec![msg],
+        _ => Vec::new(),
+    }
+}
+
 fn failed(err: ToolError) -> ToolDone {
     ToolDone {
         status: failure_status(&err),
@@ -173,7 +180,7 @@ fn failed(err: ToolError) -> ToolDone {
             outcome: ToolOutcome::Failure,
             ..ToolOutput::default()
         },
-        cleanup: matches!(err, ToolError::Cleanup(_)).then(|| err.to_string()),
+        cleanup: cleanup(err),
         compact: None,
     }
 }
@@ -190,7 +197,7 @@ impl ToolDone {
                 outcome: ToolOutcome::Failure,
                 ..ToolOutput::default()
             },
-            cleanup: matches!(err, ToolError::Cleanup(_)).then(|| err.to_string()),
+            cleanup: cleanup(err),
             compact: None,
         }
     }
