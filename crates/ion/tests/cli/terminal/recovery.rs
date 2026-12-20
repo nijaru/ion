@@ -58,6 +58,94 @@ async fn lost_operator(cli: &Cli, home: &IonHome, prior_prompt: bool) -> (PathBu
 }
 
 #[tokio::test]
+async fn nested_failures_survive_compaction_inspection_and_terminal_reopen() {
+    use ion_agent::{CompactOutcome, ContentPart, ToolContext, ToolSpec, fn_tool};
+    use std::sync::Arc;
+
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("a", "127.0.0.1:1")]);
+    let db = home.sessions().join("nested.db");
+    let path = db.to_str().unwrap();
+    let spec = |name: &str| ToolSpec {
+        name: name.into(),
+        description: String::new(),
+        schema: json!({"type":"object"}),
+    };
+    let mut tools = ion_harness::tools();
+    tools.push(Arc::new(fn_tool(
+        spec("root"),
+        |_: Value, ctx: ToolContext| async move { ctx.invoke_tool("helper", json!({})).await },
+    )));
+    tools.push(Arc::new(fn_tool(
+        spec("helper"),
+        |_: Value, ctx: ToolContext| async move {
+            ctx.invoke_tool("bash", json!({"command":"printf a >> effects; exit 1"}))
+                .await?;
+            ctx.invoke_tool("bash", json!({"command":"printf b >> effects"}))
+                .await
+        },
+    )));
+    let response = |part, stop| Response {
+        parts: vec![part],
+        stop,
+        usage: None,
+        response_id: None,
+    };
+    let rt = Runtime::builder(
+        ScriptedProvider::new([
+            response(
+                ContentPart::ToolCall {
+                    id: "1".into(),
+                    name: "root".into(),
+                    args: json!({}),
+                    replay: None,
+                },
+                StopReason::ToolUse,
+            ),
+            response(ContentPart::Text("finished".into()), StopReason::EndTurn),
+            response(ContentPart::Text("summary".into()), StopReason::EndTurn),
+        ]),
+        ModelRef {
+            provider: ProviderId("local".into()),
+            model: ModelId("a".into()),
+        },
+    )
+    .cwd(cli.path())
+    .tools(tools)
+    .build()
+    .unwrap();
+    let s = rt.open_or_create(&db).await.unwrap();
+    s.prompt("run").await.unwrap();
+    assert_eq!(s.compact(None).await.unwrap(), CompactOutcome::Compacted);
+    s.close().await.unwrap();
+
+    let mut tty = Pty::open(&mut cli.cmd(["--session", path]));
+    tty.ready().await;
+    let doc = decode(&success(cli.run(&["inspect", path, "--json"]).await));
+    let observed: Vec<_> = doc["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| &r["entry"])
+        .filter(|e| e["kind"] == "child_tool_observed")
+        .map(|e| e["status"].as_str().unwrap())
+        .collect();
+    assert_eq!(observed, ["Error", "Ok", "Ok"]);
+    tty.until_visible("Compaction · summarized").await;
+    let frame = tty.parser.screen().contents();
+    for expected in [
+        "3 calls · 1 failed",
+        "Bash printf a >> effects; exit 1 · error",
+        "Bash printf b >> effects",
+    ] {
+        assert!(frame.contains(expected), "{frame}");
+    }
+    tty.send("/quit\r").await;
+    tty.done().await;
+    assert_eq!(fs::read(cli.path().join("effects")).unwrap(), b"ab");
+}
+
+#[tokio::test]
 async fn interrupted_first_command_reopens_without_a_provider_picker() {
     let cli = Cli::new();
     let home = save(&cli, vec![]);

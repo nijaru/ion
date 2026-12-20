@@ -407,6 +407,38 @@ async fn catalog_writes_end_with_each_tool_call() {
 }
 
 #[tokio::test]
+async fn nested_calls_share_one_limit_across_the_entire_root_call() {
+    let root = fn_tool(spec("root"), |_: Value, ctx: ToolContext| async move {
+        ctx.invoke_tool("helper", json!({})).await
+    });
+    let helper = fn_tool(spec("helper"), |_: Value, ctx: ToolContext| async move {
+        for _ in 1..ion_session::transcript::MAX_CHILDREN {
+            ctx.invoke_tool("leaf", json!({})).await?;
+        }
+        ctx.invoke_tool("leaf", json!({})).await
+    });
+    let rt = Runtime::builder(
+        ScriptedProvider::new([calls(vec![call("1", "root", json!({}))]), say("done")]),
+        model(),
+    )
+    .tools(vec![Arc::new(root), Arc::new(helper), unit("leaf")])
+    .build()
+    .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    s.prompt("run").await.unwrap();
+    let records = s.page(Seq(0), 512).await.unwrap();
+    assert_eq!(
+        records
+            .iter()
+            .filter(|r| matches!(r.entry, Entry::ChildToolIntent { .. }))
+            .count(),
+        ion_session::transcript::MAX_CHILDREN
+    );
+    assert!(records.iter().any(|r| matches!(&r.entry, Entry::ToolResult { status: ToolStatus::Error, model_view, .. } if model_view.contains("nested tool call limit"))));
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn nested_intent_uses_the_registered_replay_policy() {
     use std::sync::atomic::{AtomicBool, Ordering};
     struct Inner(AtomicBool);

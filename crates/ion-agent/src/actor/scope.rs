@@ -129,6 +129,7 @@ pub(crate) struct Scope {
     pub(super) occ: OccurrenceId,
     pub(super) cancel: CancellationToken,
     pub(super) budget: Arc<Mutex<usize>>,
+    // All descendants share the root call’s admission budget, just like output bytes.
     pub(super) calls: Arc<AtomicUsize>,
     pub(super) terminal: watch::Sender<Option<RuntimeError>>,
 }
@@ -196,7 +197,6 @@ impl Scope {
         );
         ctx.policy = self.profile.policy.clone();
         scope.cancel = ctx.cancel.clone();
-        scope.calls = Arc::default();
         scope.tool_depth += 1;
         let task = tokio::spawn(async move {
             let _guard = guard;

@@ -41,6 +41,7 @@ pub enum ItemKind {
     Notice(String),
 }
 
+/// Total nested calls per root tool, across all depths.
 pub const MAX_CHILDREN: usize = 128;
 const MAX_CHILD_PREVIEW: usize = 1024;
 
@@ -261,6 +262,15 @@ impl Transcript {
         self.changes.get(&result).map(Vec::as_slice)
     }
 
+    // Only root results produce transcript rows. Child intents arrive in
+    // sequence order even when parallel branches finish out of order.
+    fn pending_child(&mut self, occ: OccurrenceId) -> Option<(OccurrenceId, &mut ChildTool)> {
+        self.pending_children.iter_mut().find_map(|(&root, calls)| {
+            let i = calls.binary_search_by_key(&occ, |call| call.occ).ok()?;
+            Some((root, &mut calls[i]))
+        })
+    }
+
     /// True until every call in the latest assistant step has a result.
     /// A live tool list can be empty between sequential calls in the same step.
     pub fn has_pending_tools(&self) -> bool {
@@ -436,7 +446,10 @@ impl Transcript {
             Entry::ChildToolIntent {
                 parent, tool, args, ..
             } => {
-                let calls = self.pending_children.entry(*parent).or_default();
+                let root = self
+                    .pending_child(*parent)
+                    .map_or(*parent, |(root, _)| root);
+                let calls = self.pending_children.entry(root).or_default();
                 if calls.len() < MAX_CHILDREN {
                     calls.push(ChildTool {
                         occ: OccurrenceId {
@@ -457,12 +470,7 @@ impl Transcript {
                 model_view,
                 ..
             } => {
-                if let Some(call) = self
-                    .pending_children
-                    .values_mut()
-                    .flatten()
-                    .find(|c| c.occ == *occ)
-                {
+                if let Some((_, call)) = self.pending_child(*occ) {
                     call.status = *status;
                     call.preview = bounded_preview(model_view);
                 }
