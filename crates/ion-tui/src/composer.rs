@@ -44,6 +44,8 @@ pub struct Composer {
     affinity: RowAffinity,
     history: VecDeque<HistoryEntry>,
     history_bytes: usize,
+    // Transcript pages arrive oldest first, interleaved with newer local input.
+    replay_len: usize,
     browsing: Option<Browse>,
     literal: Literal,
     rev: u64,
@@ -110,7 +112,7 @@ impl Composer {
     }
 
     pub fn remember(&mut self, text: String) -> Result<(), String> {
-        self.remember_as(text, false)
+        self.remember_as(text, false, false)
     }
 
     pub fn literal(&self) -> bool {
@@ -137,10 +139,16 @@ impl Composer {
 
     pub fn remember_prompt(&mut self, text: String) -> Result<(), String> {
         let literal = command_prefix(&text).is_some();
-        self.remember_as(text, literal)
+        self.remember_as(text, literal, false)
     }
 
-    fn remember_as(&mut self, text: String, literal: bool) -> Result<(), String> {
+    /// Seed recall from an older transcript without displacing live input.
+    pub fn replay_input(&mut self, text: String, prompt: bool) {
+        let literal = prompt && command_prefix(&text).is_some();
+        let _ = self.remember_as(text, literal, true);
+    }
+
+    fn remember_as(&mut self, text: String, literal: bool, replay: bool) -> Result<(), String> {
         if text.len() > PASTE_LIMIT || text.trim().is_empty() {
             return Err(text);
         }
@@ -149,18 +157,28 @@ impl Composer {
             literal,
         };
         if let Some(old) = self.history.iter().rposition(|item| item == &entry) {
+            if old < self.replay_len {
+                self.replay_len -= 1;
+            } else if replay {
+                return Ok(());
+            }
             self.history.remove(old);
             self.history_bytes -= entry.text.len();
         }
-        while self.history.len() == Self::HISTORY_LIMIT
-            || self.history_bytes + entry.text.len() > PASTE_LIMIT
-        {
-            if let Some(old) = self.history.pop_front() {
-                self.history_bytes -= old.text.len();
-            }
-        }
         self.history_bytes += entry.text.len();
-        self.history.push_back(entry);
+        if replay {
+            self.history.insert(self.replay_len, entry);
+            self.replay_len += 1;
+        } else {
+            self.history.push_back(entry);
+        }
+        while self.history.len() > Self::HISTORY_LIMIT || self.history_bytes > PASTE_LIMIT {
+            let Some(old) = self.history.pop_front() else {
+                break;
+            };
+            self.history_bytes -= old.text.len();
+            self.replay_len = self.replay_len.saturating_sub(1);
+        }
         // A commit can move or evict the entry being browsed. Suggestions
         // outside the ring must stay detached even if their text matches.
         if let Some(browse) = &mut self.browsing
@@ -535,6 +553,7 @@ impl Composer {
     pub fn clear_history(&mut self) {
         self.history.clear();
         self.history_bytes = 0;
+        self.replay_len = 0;
         if let Some(browse) = &mut self.browsing {
             browse.index = None;
         }

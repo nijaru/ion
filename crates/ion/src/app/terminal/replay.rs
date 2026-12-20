@@ -201,6 +201,8 @@ mod tests {
             session.close().await.unwrap();
             let session = runtime.open_existing(&path).await.unwrap();
             let mut next = Snapshot::new(&mut app, session.status_detail().await.unwrap());
+            app.recall_through = Some(through);
+            app.remember_input("during load".into(), true);
             let mut pages = 0;
             loop {
                 let (tx, rx) = mpsc::channel();
@@ -221,6 +223,20 @@ mod tests {
                 let Some(snapshot) = apply(&mut app, page, &Host) else {
                     break;
                 };
+                if pages == 1 {
+                    let newest = app.composer.history().next().unwrap();
+                    assert_eq!(newest.text(), "during load");
+                    assert!(
+                        app.composer
+                            .history()
+                            .nth(1)
+                            .unwrap()
+                            .text()
+                            .starts_with("saved ")
+                    );
+                    app.clear_input_history();
+                    app.remember_input("after clear".into(), true);
+                }
                 app.copy_answer();
                 assert!(app.copy.is_none());
                 assert_eq!(
@@ -230,6 +246,9 @@ mod tests {
                 next = snapshot;
             }
             assert!(pages > 1);
+            let mut recall = app.composer.history();
+            assert_eq!(recall.next().unwrap().text(), "after clear");
+            assert!(recall.next().is_none());
             assert_eq!(app.transcript.rev(), through);
             assert_eq!(app.observed.rev, through);
             assert_eq!(app.composer.text(), "unsubmitted draft");

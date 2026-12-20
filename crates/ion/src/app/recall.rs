@@ -182,6 +182,8 @@ impl TuiApp {
     }
 
     pub(super) fn clear_input_history(&mut self) {
+        // Pending transcript pages predate the clear, even if read later.
+        self.recall_through = Some(self.transcript.rev());
         self.composer.clear_history();
         self.status = Some(
             match &self.recall {

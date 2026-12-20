@@ -626,7 +626,11 @@ impl TuiApp {
                 ..
             }
             | Entry::SteerAdmitted { input: msg, .. } => {
-                let _ = self.composer.remember_prompt(msg.text());
+                if replaying {
+                    self.composer.replay_input(msg.text(), true);
+                } else {
+                    self.remember_input(msg.text(), true);
+                }
             }
             Entry::OperatorStarted { call, .. } => {
                 // SDK operators need not be shell calls. Only recall a lossless shell draft.
@@ -635,7 +639,11 @@ impl TuiApp {
                     && let Some((command, include)) = shell::parse(text)
                     && host.shell_call(command, include).as_ref() == Some(call)
                 {
-                    let _ = self.composer.remember(text.clone());
+                    if replaying {
+                        self.composer.replay_input(text.clone(), false);
+                    } else {
+                        self.remember_input(text.clone(), false);
+                    }
                 }
             }
             _ => {}

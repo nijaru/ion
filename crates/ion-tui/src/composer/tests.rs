@@ -147,6 +147,26 @@ fn recall_survives_eviction_and_queue_restoration_keeps_the_draft() {
 }
 
 #[test]
+fn replay_deduplicates_and_evicts_older_entries_before_live_input() {
+    let mut c = Composer::default();
+    c.replay_input("first".into(), true);
+    c.remember("first".into()).unwrap();
+    c.remember("second".into()).unwrap();
+    for i in 0..=Composer::HISTORY_LIMIT {
+        c.replay_input(i.to_string(), true);
+    }
+    c.replay_input("first".into(), true);
+    c.replay_input("3".into(), true);
+    let entries: Vec<_> = c.history().map(|entry| entry.text()).collect();
+    assert_eq!(entries.len(), Composer::HISTORY_LIMIT);
+    assert_eq!(&entries[..3], &["second", "first", "3"]);
+    assert_eq!(entries.last(), Some(&"4"));
+    c.clear_history();
+    c.replay_input("new".into(), true);
+    assert_eq!(c.history().next().unwrap().text(), "new");
+}
+
+#[test]
 fn cleared_recall_can_restart_history_or_restore_the_original_draft() {
     let mut c = Composer::default();
     c.set_wrap_width(40);
