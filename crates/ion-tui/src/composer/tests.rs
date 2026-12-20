@@ -223,6 +223,21 @@ fn undo_groups_typing_but_not_navigation_paste_or_newlines() {
 }
 
 #[test]
+fn word_motion_makes_progress_at_unicode_segment_edges() {
+    let mut c = Composer::default();
+    c.insert("ג' foo.rs");
+    c.key(Key::Ctrl('a'));
+    for expected in ["ג", "ג'", "ג' foo", "ג' foo.", "ג' foo.rs"] {
+        c.key(Key::WordRight);
+        assert_eq!(c.caret(), expected.len());
+    }
+    for expected in ["ג' foo.", "ג' foo", "ג' ", "ג", ""] {
+        c.key(Key::WordLeft);
+        assert_eq!(c.caret(), expected.len());
+    }
+}
+
+#[test]
 fn word_edits_stop_at_code_delimiters_and_hard_lines() {
     let mut c = Composer::default();
     c.insert("a_b.rs...  界。\r\n  next");

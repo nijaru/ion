@@ -70,6 +70,30 @@ fn fullscreen(cli: &Cli, sock: &TcpListener) -> Command {
 }
 
 #[tokio::test]
+async fn word_cut_crosses_a_trailing_hebrew_apostrophe() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let mut tty = Pty::open(&mut fullscreen(&cli, &sock));
+    tty.ready().await;
+    tty.send("keep ג'\x17").await;
+    tty.until_frame("cut apostrophe", |frame| {
+        frame.contains("keep ג") && !frame.contains("keep ג'")
+    })
+    .await;
+    tty.send("\x17replacement\r").await;
+    let (mut conn, _) = timeout(WAIT, sock.accept()).await.unwrap().unwrap();
+    let req = read_request(&mut conn).await;
+    assert_eq!(
+        req["messages"].as_array().unwrap().last().unwrap()["content"],
+        "keep replacement"
+    );
+    respond(&mut conn, &done("received")).await;
+    tty.until("received").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn character_jumps_skip_hidden_paste_matches_in_both_directions() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();

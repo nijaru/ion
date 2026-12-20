@@ -56,15 +56,23 @@ fn span<'a>(mut parts: impl Iterator<Item = &'a str>, backward: bool) -> usize {
                 .sum::<usize>();
     }
     // Unicode word segments can contain ASCII delimiters such as the dot in foo.rs.
-    let delimiter = |g: &&str| g.starts_with(|c: char| c.is_ascii_punctuation() && c != '_');
+    // A segment can also end in a delimiter (e.g. Hebrew + apostrophe).
+    // Always consume the first grapheme, then others of the same kind.
     let chars = first.graphemes(true);
     if backward {
-        chars
-            .rev()
-            .take_while(|g| !delimiter(g))
-            .map(str::len)
-            .sum()
+        run(chars.rev())
     } else {
-        chars.take_while(|g| !delimiter(g)).map(str::len).sum()
+        run(chars)
     }
+}
+
+fn run<'a>(mut chars: impl Iterator<Item = &'a str>) -> usize {
+    let Some(head) = chars.next() else { return 0 };
+    let delimiter = |g: &str| g.starts_with(|c: char| c.is_ascii_punctuation() && c != '_');
+    let kind = delimiter(head);
+    head.len()
+        + chars
+            .take_while(|g| delimiter(g) == kind)
+            .map(str::len)
+            .sum::<usize>()
 }
