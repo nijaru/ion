@@ -187,8 +187,12 @@ async fn queued_skill_previews_and_restores_the_editable_invocation() {
     tty.send(&format!("{SKILL} weekly\x1b[13;3u")).await;
     tty.until_visible(&format!("Follow-up: {SKILL} weekly"))
         .await;
-    tty.send("\x1b[1;3A").await;
-    tty.until_visible("Queued prompt restored").await;
+    // Browsing an unedited history entry doesn't add a second draft.
+    tty.send("\x1b[A\x1b[1;3A").await;
+    tty.until_frame("restored skill command", |frame| {
+        frame.contains("Queued prompt restored") && frame.contains(&format!("{SKILL} weekly"))
+    })
+    .await;
     say(&mut conn, "done").await;
     tty.until_idle("done").await;
     skill(&cli, "private-report", true, "Updated procedure");

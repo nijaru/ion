@@ -546,6 +546,33 @@ fn refused_admission_does_not_send_dependent_followups() {
 }
 
 #[test]
+fn refused_skill_keeps_its_editable_invocation_without_overwriting_new_input() {
+    let command = "/skill:report weekly";
+    for draft in ["", "new draft"] {
+        for err in [
+            RuntimeError::AdmissionCancelled,
+            RuntimeError::PassiveTurn(TurnId(7)),
+            ion_ai::WireError::Auth("No model available".into()).into(),
+        ] {
+            let mut app = TuiApp::new(80, 24);
+            app.queue_input("expanded".into(), false, Some(command.into()));
+            let action = app.next_action().unwrap();
+            app.composer.insert(draft);
+            completed(&mut app, action, Err(err)).unwrap();
+            assert_eq!(app.next_action(), None);
+            if !draft.is_empty() {
+                assert_eq!(app.composer.text(), draft);
+                app.key(crate::Key::Home);
+                app.key(crate::Key::Up);
+            }
+            assert_eq!(app.composer.text(), command);
+            assert!(!app.composer.literal());
+            assert!(app.pending.invocation.is_none());
+        }
+    }
+}
+
+#[test]
 fn rejected_literal_skill_is_restored_without_reinterpreting_it() {
     let mut app = TuiApp::new(80, 24);
     let text = "  /skill:review exact task";

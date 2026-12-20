@@ -292,7 +292,19 @@ impl TuiApp {
     }
 
     pub(super) fn restore(&mut self, text: String, reason: &str) {
-        let detail = if self.composer.text().is_empty() {
+        let detail = if let Some(command) = self.pending.invocation.take() {
+            match self.composer.restore_command(command) {
+                Ok(()) => "Skill command restored",
+                Err(command) => match self.composer.remember(command) {
+                    Ok(()) => "Skill command saved in history (↑ to recall)",
+                    Err(_) => {
+                        // Don't turn the newer draft into skill arguments.
+                        self.composer.prepend_prompt(text);
+                        "Prompt restored above draft"
+                    }
+                },
+            }
+        } else if self.composer.text().is_empty() {
             self.composer.prepend_prompt(text);
             "Prompt restored"
         } else if let Err(text) = self.composer.remember_prompt(text) {
@@ -355,6 +367,9 @@ impl TuiApp {
             return 0;
         }
         self.dismiss_complete();
+        // Decide whether a skill stands alone against the parked draft,
+        // not a transient history preview that prepend_prompt would dismiss.
+        self.composer.cancel_preview();
         let mut prompts = self
             .pending
             .steers

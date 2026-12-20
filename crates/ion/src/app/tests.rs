@@ -452,19 +452,47 @@ fn unsent_steers_count_as_queued_until_dispatch_or_recall() {
 }
 
 #[test]
-fn mixed_skill_queue_restores_literal_text_not_a_command_with_extra_arguments() {
-    for queued in [true, false] {
-        let mut app = TuiApp::new(80, 24);
-        app.activate(TurnId(7));
-        app.queue_input("expanded".into(), true, Some("/skill:report task".into()));
-        if queued {
-            app.queue_prompt("other".into(), true);
-        } else {
-            app.composer.insert("other");
+fn restoring_a_queued_skill_keeps_the_invocation_only_when_it_stands_alone() {
+    let invocation = "/skill:report task";
+    type Restore = fn(&mut TuiApp);
+    let paths: [(&str, Restore); 3] = [
+        ("dequeue", |app| key(app, Key::AltUp)),
+        ("stop", |app| {
+            app.restore_queue();
+        }),
+        ("switch", TuiApp::save_switch_draft),
+    ];
+    for (path, restore) in paths {
+        for (draft, extra, expected) in [
+            ("", false, invocation),
+            ("draft", false, "expanded\n\ndraft"),
+            ("", true, "expanded\n\nother"),
+            ("draft", true, "expanded\n\nother\n\ndraft"),
+        ] {
+            for preview in [false, true] {
+                let mut app = TuiApp::new(80, 24);
+                app.activate(TurnId(7));
+                app.queue_input("expanded".into(), true, Some(invocation.into()));
+                if extra {
+                    app.queue_prompt("other".into(), true);
+                }
+                app.composer.insert(draft);
+                if preview {
+                    app.composer.remember("older".into()).unwrap();
+                    key(&mut app, Key::Home);
+                    key(&mut app, Key::Up);
+                    assert_eq!(app.composer.text(), "older");
+                }
+                restore(&mut app);
+                assert_eq!(
+                    app.composer.text(),
+                    expected,
+                    "{path} draft={draft:?} extra={extra} preview={preview}"
+                );
+                assert!(!app.composer.literal());
+                assert_eq!(app.queued(), 0);
+            }
         }
-        key(&mut app, Key::AltUp);
-        assert_eq!(app.composer.text(), "expanded\n\nother");
-        assert_eq!(app.queued(), 0);
     }
 }
 
