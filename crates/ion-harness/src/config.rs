@@ -25,6 +25,14 @@ pub use credential::Credential;
 pub use metadata::{CatalogModel, catalog_models, default_model};
 pub use routes::{Connection, ConnectionKey, SavedModel};
 
+crate::object::config_object!(
+    Config,
+    Pricing,
+    CompactionSettings,
+    WorktreeSettings,
+    UiSettings
+);
+
 const CONFIG_LIMIT: u64 = 1024 * 1024;
 
 #[derive(Debug, Error)]
@@ -52,7 +60,7 @@ pub struct IonHome(PathBuf);
 
 /// USD per million tokens.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub struct Pricing {
     pub input: f64,
     pub output: f64,
@@ -83,7 +91,7 @@ pub struct Route {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default, remote = "Self", deny_unknown_fields)]
 pub struct Config {
     pub cache_retention: ion_ai::CacheRetention,
     /// Literal provider/model reference, never a query or effort suffix.
@@ -136,14 +144,14 @@ impl Config {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default, remote = "Self", deny_unknown_fields)]
 pub struct WorktreeSettings {
     pub enabled: bool,
     pub dir: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default, remote = "Self", deny_unknown_fields)]
 pub struct UiSettings {
     pub input_history: bool,
     pub group_tools: bool,
@@ -169,7 +177,7 @@ impl Default for UiSettings {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default, remote = "Self", deny_unknown_fields)]
 pub struct CompactionSettings {
     pub enabled: bool,
     pub hints: bool,

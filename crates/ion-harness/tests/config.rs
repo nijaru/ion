@@ -6,6 +6,61 @@ use ion_harness::config::{
 };
 
 #[test]
+fn settings_require_objects_even_when_positional_values_would_fit() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let home = IonHome::new(dir.path().into());
+    let path = home.path().join("config.json");
+    let valid = json!({
+        "providers": [{
+            "id":"lab", "endpoint":"http://localhost/v1", "wire":"chat",
+            "models":[{"id":"test","pricing":{"input":1,"output":2}}]
+        }],
+        "ui": {}, "compaction": {}, "worktree": {},
+        "enabled_models":["lab/*"], "default_tools":[]
+    });
+    for (pointer, array) in [
+        ("", json!([])),
+        ("/ui", json!([])),
+        ("/worktree", json!([true, null])),
+        ("/compaction", json!([])),
+        (
+            "/providers/0",
+            json!(["lab","http://localhost/v1","chat",null,null,[{"id":"test"}]]),
+        ),
+        (
+            "/providers/0/models/0",
+            json!(["test", null, null, null, null]),
+        ),
+        ("/providers/0/models/0/pricing", json!([1, 2, 0, 0])),
+    ] {
+        let mut invalid = valid.clone();
+        *invalid.pointer_mut(pointer).unwrap() = array;
+        let bytes = serde_json::to_vec(&invalid).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        let err = home.load().unwrap_err().to_string();
+        assert!(
+            err.contains("object") && err.contains("line 1 column"),
+            "{pointer}: {err}"
+        );
+        assert!(
+            serde_json::from_value::<Config>(invalid).is_err(),
+            "{pointer}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+    std::fs::write(&path, valid.to_string()).unwrap();
+    assert_eq!(home.load().unwrap().enabled_models, ["lab/*"]);
+    let duplicate = r#"{"ui":{"fullscreen":true,"fullscreen":false}}"#;
+    assert!(
+        serde_json::from_str::<Config>(duplicate)
+            .unwrap_err()
+            .to_string()
+            .contains("duplicate field")
+    );
+}
+
+#[test]
 fn json_configs_accept_a_leading_utf8_bom() {
     let dir = tempfile::tempdir().unwrap();
     let home = IonHome::new(dir.path().into());

@@ -7,6 +7,8 @@ use url::{Host, Url};
 
 use crate::{config::IonHome, file::read_regular};
 
+crate::object::deserialize_object!(Stdio, HttpInput, File);
+
 const CONFIG_LIMIT: u64 = 1024 * 1024;
 const MAX_SERVERS: usize = 32;
 
@@ -36,7 +38,7 @@ pub(super) enum Server {
 }
 
 #[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub(super) struct Stdio {
     #[serde(rename = "transport", default)]
     _transport: StdioTag,
@@ -58,7 +60,7 @@ enum StdioTag {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
 struct HttpInput {
     #[serde(rename = "transport", default)]
     _transport: HttpTag,
@@ -90,7 +92,7 @@ enum Input {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
 struct File {
     servers: BTreeMap<String, Input>,
 }

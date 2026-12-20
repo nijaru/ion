@@ -15,6 +15,7 @@ pub use harness::CodingHarness;
 pub mod instructions;
 pub mod ls;
 pub mod mcp;
+mod object;
 pub mod paths;
 #[cfg(unix)]
 mod process_watch;

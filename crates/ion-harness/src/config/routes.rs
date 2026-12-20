@@ -5,10 +5,12 @@ use serde::{Deserialize, Serialize};
 
 use super::{Config, PROVIDERS, Pricing, Provider, Route, catalog_models};
 
+crate::object::config_object!(Connection, SavedModel);
+
 /// One explicit connection. A provider ID can have several connections, but
 /// each provider/model pair must belong to exactly one of them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub struct Connection {
     pub id: String,
     pub endpoint: String,
@@ -21,7 +23,7 @@ pub struct Connection {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub struct SavedModel {
     pub id: String,
     #[serde(skip_serializing_if = "Option::is_none")]

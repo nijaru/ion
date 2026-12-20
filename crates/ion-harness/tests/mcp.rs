@@ -380,6 +380,14 @@ async fn stdio_credentials_are_passed_only_when_allowed() {
 }
 
 #[test]
+fn mcp_config_requires_objects_for_the_file_and_each_server() {
+    assert!(McpConfig::from_json(br#"[{}]"#).is_err());
+    assert!(cfg(json!(["stdio", "demo", [], {}, [], null])).is_err());
+    assert!(cfg(json!(["http", "http://localhost/mcp", {}, null])).is_err());
+    assert!(cfg(json!({"command":"demo","args":["--flag"]})).is_ok());
+}
+
+#[test]
 fn config_checks_http_auth_and_server_names() {
     assert!(McpConfig::from_json(br#"{"servers":{"bad__name":{"command":"python3"}}}"#).is_err());
     assert!(cfg(json!({"transport":"http", "url":"http://192.168.1.10/mcp"})).is_ok());
