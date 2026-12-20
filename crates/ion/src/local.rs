@@ -175,23 +175,24 @@ pub fn config(json: bool) -> Result<()> {
     )?;
     let active = cfg.active();
     let route = active.as_ref();
-    let (context_window, context_window_source) =
-        if let Some(n) = route.and_then(Route::effective_context_window) {
-            (
-                Some(n),
-                if route.is_some_and(|r| r.context_window.is_some()) {
-                    "route"
-                } else if route.is_some_and(|r| r.reported_context_window.is_some()) {
-                    "discovery"
-                } else {
-                    "catalog"
-                },
-            )
-        } else if let Some(n) = cfg.compaction.context_window {
-            (Some(n), "config")
-        } else {
-            (None, "unknown")
-        };
+    let (context_window, context_window_source) = if route.is_some_and(|r| r.validate().is_err()) {
+        (None, "unknown")
+    } else if let Some(n) = route.and_then(Route::effective_context_window) {
+        (
+            Some(n),
+            if route.is_some_and(|r| r.context_window.is_some()) {
+                "route"
+            } else if route.is_some_and(|r| r.reported_context_window.is_some()) {
+                "discovery"
+            } else {
+                "catalog"
+            },
+        )
+    } else if let Some(n) = cfg.compaction.context_window.filter(|&n| n > 0) {
+        (Some(n), "config")
+    } else {
+        (None, "unknown")
+    };
     let tools: Vec<_> = tools.iter().map(|tool| tool.spec().name).collect();
     let report = Report {
         path: &path,

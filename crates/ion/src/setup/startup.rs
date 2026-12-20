@@ -39,7 +39,7 @@ pub(super) fn resolve(
             let saved = binding.model();
             qualified_route(cfg, &saved.provider.0, &saved.model.0).map(|r| (r, None))
         }
-        None => select(cfg, model),
+        None => select(home, cfg, model),
     };
     // Keep the selected route's policy even if building its client fails.
     let (route, effort, err) = match route {

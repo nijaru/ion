@@ -489,6 +489,7 @@ fn route_metadata_rejects_invalid_windows_and_every_invalid_rate() {
     let home = IonHome::new(dir.path().into());
     let mut route = Provider::find("openai").unwrap().route("gpt-5");
     route.context_window = Some(0);
+    assert_eq!(route.effective_context_window(), None);
     assert!(
         matches!(home.route_credential(&route), Err(ConfigError::Route(s)) if s.contains("context window"))
     );

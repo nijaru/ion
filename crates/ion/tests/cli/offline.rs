@@ -54,6 +54,24 @@ async fn config_reports_worktree_settings() {
 }
 
 #[tokio::test]
+async fn invalid_windows_are_never_reported_as_effective() {
+    let cli = Cli::new();
+    cli.use_local("http://127.0.0.1:1/v1").await;
+    let path = cli.home().join("config.json");
+    let saved = decode(&fs::read_to_string(&path).unwrap());
+    for field in ["context_window", "reported_context_window"] {
+        let mut cfg = saved.clone();
+        cfg["providers"][0]["models"][0][field] = json!(0);
+        cfg["compaction"]["context_window"] = json!(16000);
+        fs::write(&path, cfg.to_string()).unwrap();
+        let report = decode(&success(cli.run(&["config", "--json"]).await));
+        assert!(report["route_error"].is_string());
+        assert!(report["effective"]["context_window"].is_null());
+        assert_eq!(report["effective"]["context_window_source"], "unknown");
+    }
+}
+
+#[tokio::test]
 async fn config_distinguishes_saved_and_effective_context_window() {
     let cli = Cli::new();
     cli.use_local("http://127.0.0.1:1/v1").await;
@@ -211,6 +229,52 @@ async fn reported_limits_belong_to_the_connection_not_the_model_id() {
         assert_eq!(route["reported_context_window"], expected, "{flag}");
         assert_eq!(route["context_window"], 8192);
     }
+}
+
+#[tokio::test]
+async fn equivalent_endpoint_keeps_the_account_and_siblings_on_one_connection() {
+    let cli = Cli::new();
+    let base = "http://127.0.0.1:8001/v1";
+    success(
+        cli.run(&[
+            "use",
+            "lab",
+            "a",
+            "--endpoint",
+            base,
+            "--api-key-env",
+            "LAB_KEY",
+        ])
+        .await,
+    );
+    success(cli.run(&["use", "lab", "b"]).await);
+    let selected = decode(&success(
+        cli.run(&[
+            "use",
+            "lab",
+            "a",
+            "--endpoint",
+            &format!("{base}/"),
+            "--json",
+        ])
+        .await,
+    ));
+    assert_eq!(selected["api_key_env"], "LAB_KEY");
+    success(cli.run(&["use", "lab", "c"]).await);
+    let cfg = decode(&fs::read_to_string(cli.home().join("config.json")).unwrap());
+    assert_eq!(cfg["providers"].as_array().unwrap().len(), 1);
+    let moved = decode(&success(
+        cli.run(&[
+            "use",
+            "lab",
+            "a",
+            "--endpoint",
+            &format!("{base}//"),
+            "--json",
+        ])
+        .await,
+    ));
+    assert!(moved["api_key_env"].is_null());
 }
 
 #[tokio::test]

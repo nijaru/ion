@@ -133,7 +133,7 @@ impl Host<'_> {
             let route = cfg.bound_route(&saved.provider.0, &saved.model.0);
             (Some(saved.clone()), route, None)
         } else if let Some(spec) = explicit {
-            let (route, effort) = select(&cfg, Some(spec))?;
+            let (route, effort) = select(&setup.home, &cfg, Some(spec))?;
             (Some(model_ref(&route)), Some(route), effort)
         } else {
             let model = if target.saved().is_none() && !settings.model_available {

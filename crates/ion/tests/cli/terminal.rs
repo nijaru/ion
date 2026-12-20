@@ -602,6 +602,10 @@ async fn ambiguous_model_needs_confirmation_but_qualified_id_routes_typeahead() 
 }
 
 async fn models_request(sock: &TcpListener) -> tokio::net::TcpStream {
+    model_list_request(sock, true).await
+}
+
+async fn model_list_request(sock: &TcpListener, authenticated: bool) -> tokio::net::TcpStream {
     timeout(WAIT, async {
         let (mut conn, _) = sock.accept().await.unwrap();
         let mut rx = BufReader::new(&mut conn);
@@ -617,7 +621,7 @@ async fn models_request(sock: &TcpListener) -> tokio::net::TcpStream {
             }
             auth |= line.eq_ignore_ascii_case("authorization: Bearer fixture-key\r\n");
         }
-        assert!(auth);
+        assert_eq!(auth, authenticated);
         conn
     })
     .await

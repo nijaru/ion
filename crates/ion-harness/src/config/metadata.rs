@@ -183,6 +183,9 @@ impl Route {
     }
 
     pub fn effective_context_window(&self) -> Option<u64> {
+        if self.context_window == Some(0) || self.reported_context_window == Some(0) {
+            return None;
+        }
         self.context_window
             .or(self.reported_context_window)
             .or_else(|| {

@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashSet, btree_map::Entry},
+    collections::{BTreeMap, BTreeSet, HashSet, btree_map::Entry},
     sync::Mutex,
     time::Duration,
 };
@@ -48,14 +48,34 @@ pub(super) struct Cache {
     snapshots: Snapshots,
 }
 
+pub(super) fn cached_literals(
+    home: &IonHome,
+    cfg: &Config,
+    provider: Option<&str>,
+    model: &str,
+) -> Vec<String> {
+    cfg.providers
+        .iter()
+        .filter(|p| provider.is_none_or(|id| p.id.eq_ignore_ascii_case(id)) && discoverable(p.wire))
+        .filter_map(|p| disk::load(home, p.key()))
+        .flatten()
+        .filter(|r| {
+            r.model.eq_ignore_ascii_case(model) && cfg.route(&r.provider, &r.model).is_none()
+        })
+        .map(|r| format!("{}/{}", r.provider, r.model))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
 impl Cache {
     pub(super) fn restore(&mut self, home: &IonHome, cfg: &Config) {
         if self.restored {
             return;
         }
         self.restored = true;
-        for (key, (seed, ep)) in endpoints(home, &cfg.providers) {
-            if let Some(rows) = disk::load(home, &seed, &ep) {
+        for (key, (seed, _)) in endpoints(home, &cfg.providers) {
+            if let Some(rows) = disk::load(home, seed.connection()) {
                 self.snapshots.entry(key).or_insert(Snapshot { seed, rows });
             }
         }
@@ -321,6 +341,43 @@ async fn probe(client: &Client, ep: Endpoint, url: Url, route: &Route) -> Option
 }
 
 #[cfg(test)]
+#[test]
+fn cached_literal_never_picks_an_account_or_survives_a_connection_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = IonHome::new(dir.path().into());
+    let seed = Route::new("lab", "base", "http://localhost:8000/v1");
+    let mut cfg = Config::default();
+    cfg.select_route(seed.clone());
+    let spec = "lab/base:high";
+    disk::save(
+        &home,
+        &Snapshot {
+            seed: seed.clone(),
+            rows: vec![seed.for_model("base:high", None)],
+        },
+    )
+    .unwrap();
+    let select = |cfg: &Config| super::routes::select(&home, cfg, Some(spec));
+    assert_eq!(
+        select(&cfg).unwrap(),
+        (seed.for_model("base:high", None), None)
+    );
+    let mut other = seed.for_model("second", None);
+    other.api_key_env = Some("OTHER_ACCOUNT".into());
+    cfg.update_route(other);
+    assert!(
+        select(&cfg)
+            .unwrap_err()
+            .to_string()
+            .contains("multiple connection settings")
+    );
+    cfg.providers.remove(0);
+    let (route, effort) = select(&cfg).unwrap();
+    assert_eq!(route.model, "base");
+    assert_eq!(route.api_key_env.as_deref(), Some("OTHER_ACCOUNT"));
+    assert_eq!(effort, Some(ion_ai::Effort::High));
+}
+
 #[test]
 fn refresh_replaces_only_its_endpoint_and_rejects_retired_sources() {
     let route =

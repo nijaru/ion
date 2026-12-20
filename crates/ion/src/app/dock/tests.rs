@@ -777,6 +777,27 @@ fn activity_keeps_the_rules_clear_at_narrow_widths() {
 }
 
 #[test]
+fn model_and_thinking_notices_are_dim_in_both_terminal_modes() {
+    let mut app = TuiApp::new(48, 17);
+    for mode in [Mode::Inline, Mode::Fullscreen] {
+        app.set_mode(mode);
+        for message in ["Model: lab/base", "Thinking level: high"] {
+            app.status = Some(message.into());
+            let layout = app.dock_layout();
+            let frame = app.frame(&layout);
+            let y = layout.status_top;
+            assert_eq!(row(&frame, y).trim(), message);
+            let start = usize::from(y) * 48 + 1;
+            assert!(
+                frame.cells()[start..start + message.len()]
+                    .iter()
+                    .all(|cell| cell.style == DIM)
+            );
+        }
+    }
+}
+
+#[test]
 fn queue_previews_are_bounded_and_do_not_edit_recalled_drafts() {
     let mut app = TuiApp::new(56, 24);
     app.activate(TurnId(1));

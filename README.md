@@ -280,7 +280,7 @@ in the editor. Sign in or switch models, then press `Enter` to send it.
 - **Defaults:** `Enter` switches this session. `Ctrl+S` also saves the model and any explicit thinking level as defaults after confirmation. Ion saves discovered routes for reuse on resume. An exact `/model provider/model` or `Ctrl+P` from the editor switches directly.
 - **Speed:** On supported Codex models, Fast requests priority service and may increase usage. It lasts until a model switch, reload or session restart. Saving a default never opts future sessions into Fast.
 - **CLI:** `--model PROVIDER/MODEL` overrides one launch. Unique substrings and unqualified IDs (even `vendor/model`) work. Known provider prefixes take precedence. Qualify ambiguous names.
-- **Effort:** Both forms accept `model:effort` (for example, `provider/model:high`). Literal IDs containing colons win first. `--thinking` overrides the suffix.
+- **Effort:** Both forms accept `model:effort` (for example, `provider/model:high`). Literal IDs containing colons win first. Qualify discovered IDs such as `local/next:high` with the provider. To request high effort on `local/next` instead, use `--model local/next --thinking high`. An explicit `--thinking` overrides the suffix.
 - **Thinking level:** `Shift+Tab` cycles levels without changing the default. In `/thinking`, `Enter` applies a level and `Ctrl+S` also saves it as that model's default.
 
 `--thinking` (`--effort`) accepts `off`, `minimal`, `low`, `medium`, `high`, or

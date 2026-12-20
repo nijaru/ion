@@ -329,6 +329,60 @@ async fn model_cycle_follows_the_first_matching_pattern_in_both_directions() {
 }
 
 #[tokio::test]
+async fn discovered_literal_effort_suffix_is_the_same_request_on_cli_and_terminal() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("next", sock.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    tty.send("\x0c").await;
+    let mut conn = model_list_request(&sock, false).await;
+    let body = r#"{"data":[{"id":"next:high"}]}"#;
+    conn.write_all(
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .as_bytes(),
+    )
+    .await
+    .unwrap();
+    tty.until_model_row("next:high", "local").await;
+    tty.send("\x1b[27u").await;
+    let bare = cli
+        .run(&[
+            "--no-session",
+            "--model",
+            "next:high",
+            "-p",
+            "must not guess",
+        ])
+        .await;
+    assert!(!bare.status.success());
+    assert!(String::from_utf8_lossy(&bare.stderr).contains("local/next:high"));
+    let spec = "local/next:high";
+    let args = ["--no-session", "--model", spec, "-p", "check"];
+    let serve = async {
+        let (mut conn, req) = request(&sock).await;
+        say(&mut conn, "checked").await;
+        req
+    };
+    let (out, headless) = tokio::join!(cli.run(&args), serve);
+    success(out);
+    assert!(home.load().unwrap().route("local", "next:high").is_none());
+    tty.send(&format!("/model {spec}\rcheck\r")).await;
+    let (mut conn, interactive) = request(&sock).await;
+    say(&mut conn, "checked").await;
+    tty.until("checked").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+    for req in [interactive, headless] {
+        assert_eq!(req["model"], "next:high");
+        assert!(req.get("reasoning_effort").is_none());
+    }
+}
+
+#[tokio::test]
 async fn model_suffix_switches_effort_without_overriding_literal_ids_or_defaults() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();

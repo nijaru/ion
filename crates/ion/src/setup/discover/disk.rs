@@ -6,20 +6,22 @@ use std::{
 
 use sha2::{Digest, Sha256};
 
-use super::{BODY_LIMIT, Endpoint, IonHome, MODEL_LIMIT, Route, Snapshot};
+use ion_harness::config::ConnectionKey;
+
+use super::{BODY_LIMIT, IonHome, MODEL_LIMIT, Route, Snapshot};
 
 // The cache supplies only IDs and windows. Rebuild routes from current config,
 // never from a stored URL, credential or protocol.
-fn path(home: &IonHome, seed: &Route) -> io::Result<PathBuf> {
-    let identity = serde_json::to_vec(&seed.connection())?;
+fn path(home: &IonHome, key: ConnectionKey<'_>) -> io::Result<PathBuf> {
+    let identity = serde_json::to_vec(&key)?;
     Ok(home
         .path()
         .join("model-cache")
         .join(format!("{:x}.json", Sha256::digest(identity))))
 }
 
-pub(super) fn load(home: &IonHome, seed: &Route, ep: &Endpoint) -> Option<Vec<Route>> {
-    let path = path(home, seed).ok()?;
+pub(super) fn load(home: &IonHome, key: ConnectionKey<'_>) -> Option<Vec<Route>> {
+    let path = path(home, key).ok()?;
     let meta = fs::symlink_metadata(&path).ok()?;
     if !meta.is_file() || meta.len() > BODY_LIMIT as u64 {
         return None;
@@ -37,16 +39,19 @@ pub(super) fn load(home: &IonHome, seed: &Route, ep: &Endpoint) -> Option<Vec<Ro
     entries
         .into_iter()
         .map(|(id, window)| {
-            if id.len() > 1024 || ep.validate_model(&id).is_err() || window == Some(0) {
+            if id.len() > 1024 {
                 return None;
             }
-            Some(seed.for_model(id, window))
+            let mut route = key.route(id);
+            route.reported_context_window = window;
+            route.validate().ok()?;
+            Some(route)
         })
         .collect()
 }
 
 pub(super) fn save(home: &IonHome, snapshot: &Snapshot) -> io::Result<()> {
-    let path = path(home, &snapshot.seed)?;
+    let path = path(home, snapshot.seed.connection())?;
     let dir = path
         .parent()
         .ok_or_else(|| io::Error::other("missing cache directory"))?;

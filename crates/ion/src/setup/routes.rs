@@ -39,6 +39,14 @@ pub(super) fn custom_model(cfg: &Config, provider: &str, model: &str) -> Result<
     Ok(seed.key().route(model))
 }
 
+// The HTTP client removes one trailing empty path segment before appending
+// the resource. Do not normalize repeated slashes or any other URL changes.
+fn base(url: &str) -> &str {
+    url.strip_suffix('/')
+        .filter(|s| !s.ends_with('/'))
+        .unwrap_or(url)
+}
+
 pub fn set_route(home: &IonHome, args: RouteArgs, context_window: Option<u64>) -> Result<Route> {
     home.update_config(|cfg| {
         let saved = cfg.route(&args.provider, &args.model);
@@ -56,7 +64,7 @@ pub fn set_route(home: &IonHome, args: RouteArgs, context_window: Option<u64>) -
             route.wire = wire;
         }
         if let Some(url) = args.endpoint
-            && route.endpoint != url
+            && base(&route.endpoint) != base(&url)
         {
             route.endpoint = url;
             route.api_key_env = None;
@@ -116,7 +124,11 @@ pub(super) fn known_provider<'a>(provider: &str, ids: impl Iterator<Item = &'a s
         .any(|id| id.eq_ignore_ascii_case(provider))
 }
 
-pub(super) fn select(cfg: &Config, model: Option<&str>) -> Result<(Route, Option<Effort>)> {
+pub(super) fn select(
+    home: &IonHome,
+    cfg: &Config,
+    model: Option<&str>,
+) -> Result<(Route, Option<Effort>)> {
     let Some(spec) = model else {
         return Ok((cfg.active().ok_or(ConfigError::NoRoute)?, None));
     };
@@ -126,6 +138,28 @@ pub(super) fn select(cfg: &Config, model: Option<&str>) -> Result<(Route, Option
         .map(|r| format!("{}/{}", r.provider, r.model))
         .collect();
     let query = ion::ModelQuery::resolve(spec, ids.iter().map(String::as_str));
+    // A known literal ID wins over an effort suffix. A cached name may
+    // disambiguate spelling, but must never pick a provider or connection.
+    if query.effort.is_some() {
+        let model = query
+            .provider
+            .and_then(|_| spec.split_once('/'))
+            .map_or(spec, |(_, m)| m);
+        let literals = super::discover::cached_literals(home, cfg, query.provider, model);
+        if !literals.is_empty() {
+            let literal = ion::ModelQuery::resolve(spec, literals.iter().map(String::as_str));
+            if let (Some(_), [i]) = (query.provider, literal.matches.as_slice())
+                && let Some((provider, model)) = literals[*i].split_once('/')
+            {
+                return Ok((explicit_route(cfg, provider, model)?, None));
+            }
+            return Err(input(format!(
+                "Discovered literal model ID; specify {} or use --thinking for an effort override",
+                literals.join(", ")
+            ))
+            .into());
+        }
+    }
     let name = query.name;
     let route = if !query.matches.is_empty() {
         unique_model(
