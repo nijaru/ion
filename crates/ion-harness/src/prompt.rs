@@ -1,5 +1,4 @@
 use std::{
-    collections::HashSet,
     fmt::Write,
     io,
     path::{Path, PathBuf},
@@ -159,88 +158,76 @@ fn prepare(opts: SystemPromptOptions<'_>) -> impl Fn(&[&str]) -> String + use<> 
 }
 
 fn preamble(active_tools: &[&str]) -> String {
-    let mut parts = Vec::new();
-    parts.push("You are an expert coding assistant operating inside Ion. Help users understand, change, and verify code.".into());
-    let mut seen = HashSet::new();
-    let tools: Vec<_> = active_tools
-        .iter()
-        .filter_map(|&name| {
-            if seen.insert(name) {
-                tool_snippet(name).map(|s| format!("- {name}: {s}"))
-            } else {
-                None
-            }
-        })
-        .collect();
-    if !tools.is_empty() {
-        parts.push(section("tools", &tools.join("\n")));
-    }
-    let mut rules = vec![
-        "Be concise.",
-        "Show file paths clearly when referring to files.",
-    ];
+    let mut text = String::from(
+        "You are an expert coding assistant inside Ion. Prefer task and workspace facts over assumptions. Verify changes before reporting success; say what you couldn't check. Be concise and name relevant paths.",
+    );
     let has = |name| active_tools.contains(&name);
-    if has("bash") && !["grep", "find", "ls"].into_iter().any(has) {
-        rules.push("Use bash for file operations like ls, rg, find");
-    }
-    for &name in active_tools {
-        for &rule in tool_guidelines(name) {
-            if !rules.contains(&rule) && (rule != READ_BEFORE_EDIT || has("read")) {
-                rules.push(rule);
+    // Only operating advice belongs here; the provider receives the schemas.
+    // A fixed order also keeps equivalent selections byte-identical.
+    let mut listed = false;
+    for (name, advice) in [
+        (
+            "bash",
+            "Each command starts in a fresh shell. For long jobs use yield_ms, not &.",
+        ),
+        (
+            "codemode",
+            "Batch tool calls in Python. Use print(list_tools()), api(name) and call_tool(name, args) without imports. Check ok; don't repeat successful calls.",
+        ),
+        (
+            "compact",
+            "Preserve goals, constraints, decisions and unfinished work when summarizing.",
+        ),
+        (
+            "edit",
+            "Batch unique replacements per file. Check the returned diff.",
+        ),
+        ("find", "Find paths by glob."),
+        ("grep", "Search text; narrow by path or glob."),
+        ("ls", "List a directory."),
+        (
+            "mcp_search",
+            "Find tools, then call them by name on the next request.",
+        ),
+        (
+            "read",
+            "Read text or images. Continue clipped text with the returned cursor.",
+        ),
+        ("web_fetch", "Check a public URL."),
+        ("web_search", "Find public sources."),
+        ("write", "Create or replace whole files."),
+    ] {
+        if has(name) {
+            if !listed {
+                text.push_str("\n\n<tools>");
+                listed = true;
             }
+            let _ = write!(text, "\n- {name}: {advice}");
         }
     }
-    if has("codemode") && !has("bash") {
-        rules.push("The bash tool is disabled. Python cannot spawn processes. Distinguish simulations from actual test runs.");
+    if listed {
+        text.push_str("\n</tools>");
     }
-    if has("codemode") && has("read") {
-        rules.push(r#"In codemode, read workspace files with call_tool("read", {"path": "README.md"})["output"], not open()."#);
+    if has("read") && has("edit") {
+        text.push_str("\nRead a file before editing it.");
     }
-    parts.push(section("rules", &format!("- {}", rules.join("\n- "))));
-    parts.join("\n\n")
+    if has("bash") && !["grep", "find", "ls"].into_iter().any(has) {
+        text.push_str("\nUse bash for file operations like ls, rg, find.");
+    }
+    if has("codemode") {
+        if !has("bash") {
+            text.push_str("\nThe bash tool is disabled. Python cannot spawn processes. Distinguish simulations from actual test runs.");
+        }
+        if has("read") {
+            text.push_str(
+                r#"
+In codemode, use call_tool("read", {"path": "README.md"})["output"], not open()."#,
+            );
+        }
+    }
+    text
 }
 
 fn section(name: &str, body: &str) -> String {
     format!("<{name}>\n{body}\n</{name}>")
-}
-
-pub fn tool_snippet(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "read" => "Read text files or attach supported images.",
-        "web_search" => "Find public sources for current information.",
-        "web_fetch" => "Read a public URL.",
-        "write" => "Create a file or atomically replace its contents.",
-        "edit" => "Replace unique text blocks in a file.",
-        "bash" => "Run shell commands.",
-        "grep" => "Search file contents.",
-        "find" => "Find files by glob pattern.",
-        "ls" => "List directory contents.",
-        "codemode" => "Use Python to call tools, filter their output and return a compact result.",
-        "compact" => "Compact older conversation context.",
-        "mcp_search" => "Find and load MCP tools for the next request.",
-        _ => return None,
-    })
-}
-
-const READ_BEFORE_EDIT: &str = "Read a file before editing it.";
-
-pub fn tool_guidelines(name: &str) -> &'static [&'static str] {
-    match name {
-        "read" => &["Use a read cursor to continue through truncated files."],
-        "edit" => &[READ_BEFORE_EDIT, "Prefer edit over rewriting a whole file."],
-        "write" => &["Use write for new files or complete replacements."],
-        "bash" => &["Keep commands focused and quote paths that contain spaces."],
-        "grep" => &["Narrow content searches with a path or glob when possible."],
-        "find" => &["Use find to locate files by name or path pattern."],
-        "ls" => &["Use ls to inspect a single directory."],
-        "codemode" => &[
-            "Prefer a direct tool call for a single operation. In codemode, print(list_tools()), api(name) and call_tool(name, args) work without imports.",
-            "call_tool executes the real tool. Check ok, don't repeat successful calls, and return only what you need.",
-        ],
-        "compact" => &[
-            "Call compact directly when older context can be summarized. Preserve the goal, constraints, decisions, and unfinished work.",
-        ],
-        "mcp_search" => &["Search for the capability needed, then call the loaded tool by name."],
-        _ => &[],
-    }
 }

@@ -65,7 +65,7 @@ impl Tool for BashTool {
     fn spec(&self) -> ToolSpec {
         spec(
             "bash",
-            "Run a command. A nonzero shell exit status reports failure. Set yield_ms (0–60000) to get a command_id if still running. Wait with {\"command_id\":\"<id>\"} (default 1000ms); add yield_ms:0 to poll, stdin for input (include newline; empty closes), or stop:true to request cancellation. Omit command and timeout_secs on follow-ups. Collect the final result; Running/Stopping are not verdicts. Up to eight outstanding; session close stops them.",
+            "Run command until exit or timeout_secs (no default). Nonzero exit fails. Set yield_ms to get a command_id if still running. Follow up with command_id alone to wait 1s; add yield_ms:0 to poll, stdin for input (include newline; empty closes), or stop:true to cancel. Collect the final result. Up to eight jobs; session close stops them.",
             json!({
                 "command": {"type": ["string","null"]},
                 "command_id": {"type": ["string","null"]},
@@ -109,14 +109,15 @@ impl Tool for BashTool {
                     .interact_command(&id, a.stdin, stop, wait.unwrap_or(Duration::from_secs(1)))
                     .await;
             }
-            let command = a
-                .command
-                .filter(|_| a.stdin.is_none() && !a.stop.unwrap_or(false))
-                .ok_or_else(|| {
-                    ToolError::InvalidArgs(
-                        "supply command to launch or command_id to interact".into(),
-                    )
-                })?;
+            if a.stdin.is_some() || a.stop.unwrap_or(false) {
+                return Err(ToolError::InvalidArgs(
+                    "stdin and stop require a command_id. Launch with command and yield_ms first."
+                        .into(),
+                ));
+            }
+            let command = a.command.ok_or_else(|| {
+                ToolError::InvalidArgs("Supply command to launch or command_id to interact.".into())
+            })?;
             let timeout = a
                 .timeout_secs
                 .map(|n| {
@@ -125,7 +126,7 @@ impl Tool for BashTool {
                         .filter(|t| !t.is_zero())
                         .ok_or_else(|| {
                             ToolError::InvalidArgs(
-                                "timeout must be positive and representable".into(),
+                                "timeout_secs must be a positive, representable duration in seconds".into(),
                             )
                         })
                 })

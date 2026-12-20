@@ -35,6 +35,8 @@ async fn bash_times_out_and_cancel_reaps() {
     .unwrap();
     assert_eq!(out.outcome, ToolOutcome::Failure);
     assert!(out.model_view.contains("Command timed out after 0.5s."));
+    assert!(out.model_view.contains("partial effects"));
+    assert!(out.model_view.contains("timeout_secs"));
     assert!(out.model_view.contains("[Partial output]"));
     assert!(!out.capture.unwrap().complete);
     let pid = |name| {

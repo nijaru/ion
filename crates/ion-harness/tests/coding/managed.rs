@@ -57,6 +57,12 @@ async fn managed_input_and_collection_are_scoped_to_the_open_session() {
     let path = dir.path().join("session.db");
     let s = rt.open_or_create(&path).await.unwrap();
     let other = rt.open_memory().await.unwrap();
+    let (status, view) = execute(&s, json!({"command":"cat", "stdin":"hello"})).await;
+    assert_eq!(status, ToolStatus::Error);
+    assert!(
+        view.contains("command_id") && view.contains("yield_ms"),
+        "{view}"
+    );
     let id = start(&s, "printf ready; cat; printf done; exit 7").await;
     let poll = json!({"command_id":id, "yield_ms":0});
     assert_eq!(execute(&other, poll.clone()).await.0, ToolStatus::Error);

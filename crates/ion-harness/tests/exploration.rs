@@ -10,7 +10,7 @@ use ion_harness::{
     ChildEnv, FindTool, GrepTool, LsTool, ToolSelection, base_tools_with_env,
     config::{CompactionSettings, Config},
     instructions,
-    prompt::{SystemPromptOptions, build_system_prompt, tool_guidelines, tool_snippet},
+    prompt::{SystemPromptOptions, build_system_prompt},
     read_only_tools, select_tools,
     skills::{self, SkillOptions},
 };
@@ -692,7 +692,10 @@ fn skill_discovery_and_system_prompt_use_progressive_disclosure() {
     for text in [
         "inside Ion",
         "<tools>",
-        "<rules>",
+        "Verify changes before reporting success",
+        "fresh shell",
+        "yield_ms",
+        "Batch unique replacements",
         "Use bash for file operations like ls, rg, find",
         "Read a file before editing it.",
         "- compact:",
@@ -712,6 +715,9 @@ fn skill_discovery_and_system_prompt_use_progressive_disclosure() {
         assert!(prompt.contains(text), "{text}");
     }
     assert_eq!(prompt.matches("- read:").count(), 1);
+    let mut reordered = opts;
+    reordered.active_tools = &["compact", "edit", "bash", "read"];
+    assert_eq!(prompt, build_system_prompt(reordered));
     for text in [
         "- write:",
         "private body",
@@ -745,8 +751,9 @@ fn skill_discovery_and_system_prompt_use_progressive_disclosure() {
         "compact",
         "mcp_search",
     ] {
-        assert!(tool_snippet(tool).is_some());
-        assert!(!tool_guidelines(tool).is_empty());
+        let single = build_system_prompt(SystemPromptOptions::new(cwd, &[tool]));
+        assert_eq!(single.matches(&format!("- {tool}:")).count(), 1);
+        assert!(!single.contains("Read a file before editing it."));
     }
 }
 

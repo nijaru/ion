@@ -210,7 +210,7 @@ async fn drive(
                     reaped = Some(waited);
                     drain = Some(Drain::new());
                 } else if expired {
-                    reason = Some((ToolOutcome::Failure, format!("Command timed out after {}s.\n", timeout.map_or(0.0, |t| t.as_secs_f64()))));
+                    reason = Some((ToolOutcome::Failure, format!("Command timed out after {}s. Check for partial effects before retrying with a longer timeout_secs.\n", timeout.map_or(0.0, |t| t.as_secs_f64()))));
                     kill = group.kill();
                     if kill.is_err() {
                         let _ = child.start_kill();

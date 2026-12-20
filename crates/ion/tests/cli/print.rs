@@ -506,6 +506,12 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
         assert_eq!(req["reasoning_effort"], "high");
         assert_eq!(req["max_completion_tokens"], 321);
         let system = msgs(&req)[0]["content"].as_str().unwrap();
+        assert_eq!(system.contains("fresh shell"), names.contains(&"bash"));
+        assert_eq!(
+            system.contains("Batch unique replacements"),
+            names.contains(&"edit")
+        );
+        assert!(system.contains("Verify changes before reporting success"));
         assert!(system.contains("expert coding assistant"));
         assert!(system.contains("<model>"));
         assert!(system.contains(req["model"].as_str().unwrap()));
