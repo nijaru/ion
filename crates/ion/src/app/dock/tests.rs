@@ -192,6 +192,7 @@ fn phone_picker_shortcuts_wrap_without_cutting_off_actions() {
         .collect::<Vec<_>>()
         .join(" ");
     assert!(hint.contains("Unavailable") && hint.contains("Ctrl+L providers"));
+    assert!(hint.contains("Ctrl+E edit list"));
     assert!(!hint.contains("Enter select"));
 
     app.menu
@@ -244,6 +245,7 @@ fn model_save_requires_a_painted_enabled_match_and_hints_follow_the_filter() {
     let disabled = hints(&mut app);
     assert!(disabled.contains("Unavailable") && !disabled.contains("Ctrl+S"));
     feed(&mut app, b"\x13\x05\rzzz");
+    assert_eq!(app.next_action(), Some(crate::Action::ScopedModels));
     let empty = hints(&mut app);
     assert!(!empty.contains("Enter") && !empty.contains("Ctrl+S"));
     feed(&mut app, b"\x13\x15two\x13");

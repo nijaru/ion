@@ -218,6 +218,30 @@ async fn scoped_models_edit_filtered_matches_and_a_whole_provider_in_place() {
 }
 
 #[tokio::test]
+async fn unavailable_selection_can_be_removed_from_the_filtered_picker() {
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("a", "127.0.0.1:1")]);
+    home.update_config::<_, ConfigError>(|cfg| {
+        cfg.enabled_models = vec!["local/a".into(), "local/missing".into()];
+        Ok(())
+    })
+    .unwrap();
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    tty.send("\x0cmissing").await;
+    tty.until_visible("unavailable").await;
+    tty.send("\x05").await;
+    tty.until_visible("Selected models").await;
+    tty.send("\r\x13").await;
+    tty.until_visible("saved to config.json").await;
+    assert_eq!(home.load().unwrap().enabled_models, ["local/a"]);
+    tty.send("\x1b[27u").await;
+    tty.until_visible("No matches in selection").await;
+    tty.send("\x1b[27u/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn scoped_models_failed_save_keeps_session_and_concurrent_edit() {
     let cli = Cli::new();
     let home = save(

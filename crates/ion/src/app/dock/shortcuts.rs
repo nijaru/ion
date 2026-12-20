@@ -65,10 +65,17 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
             Some(false) if w >= 48 => &[
                 scope,
                 "Unavailable: check /login or route configuration",
+                &hint(EDIT_LIST, "edit list"),
                 &hint(PROVIDERS, "providers"),
                 exit,
             ],
-            Some(false) => &[scope, "Unavailable", &hint(PROVIDERS, "providers"), exit],
+            Some(false) => &[
+                scope,
+                "Unavailable",
+                &hint(EDIT_LIST, "edit list"),
+                &hint(PROVIDERS, "providers"),
+                exit,
+            ],
             None => &[
                 scope,
                 &hint(EDIT_LIST, "edit list"),

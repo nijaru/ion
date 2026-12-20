@@ -565,9 +565,7 @@ impl TuiApp {
                 self.actions.push_back(action);
             }
         } else if key == EDIT_LIST && menu.kind == MenuKind::Model {
-            if menu.picker.selected().is_none_or(|row| row.available) {
-                self.actions.push_back(Action::ScopedModels);
-            }
+            self.actions.push_back(Action::ScopedModels);
         } else if key == PROVIDERS && menu.kind == MenuKind::Model {
             // Browsing a provider already has a provider list above it. Reuse
             // that list rather than nesting another copy of the same flow.
