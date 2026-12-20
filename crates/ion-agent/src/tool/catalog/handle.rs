@@ -152,11 +152,11 @@ impl CatalogHandle {
         let mut accepted = Vec::new();
         for (name, entry) in tools.0.iter() {
             let entry = if let Some(ceiling) = &self.ceiling {
-                let Some(allowed) = ceiling.0.get(name).filter(|allowed| {
-                    allowed.identity == entry.identity
-                        && allowed.spec == entry.spec
-                        && allowed.fp == entry.fp
-                }) else {
+                let Some(allowed) = ceiling
+                    .0
+                    .get(name)
+                    .filter(|allowed| allowed.same_registration(entry))
+                else {
                     continue;
                 };
                 allowed

@@ -380,13 +380,11 @@ impl SessionActor {
                         ));
                     }
                     let mut next = self.prepare_tools();
-                    for tool in tools {
-                        next.tools = if enabled {
-                            next.tools.with_tool(tool, &self.profile.policy)?
-                        } else {
-                            next.tools.without_tool(&tool.spec().name)
-                        };
-                    }
+                    next.tools = if enabled {
+                        next.tools.with_tools(tools, &self.profile.policy)?
+                    } else {
+                        next.tools.without_tools(tools)
+                    };
                     self.install(next);
                     Ok(())
                 };

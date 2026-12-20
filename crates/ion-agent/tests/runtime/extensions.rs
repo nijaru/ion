@@ -35,12 +35,49 @@ pub(super) async fn started(signal: &Semaphore) {
 }
 
 #[tokio::test]
+async fn enabling_a_group_cannot_relax_an_active_tools_replay_policy() {
+    let write = |replay| -> Arc<dyn Tool> {
+        Arc::new(
+            fn_tool(spec("write"), |_: Value, _| async {
+                Ok(ToolOutput::default())
+            })
+            .with_execution_identity("write-v1")
+            .with_replay(replay),
+        )
+    };
+    let rt = Runtime::builder(ScriptedProvider::new([]), model())
+        .tools(vec![write(ReplayPolicy::Unsafe)])
+        .build()
+        .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    let result = s
+        .set_tools_enabled(vec![unit("first"), write(ReplayPolicy::Idempotent)], true)
+        .await;
+    assert!(
+        matches!(result, Err(RuntimeError::InvalidConfig(msg)) if msg.contains("conflicting tool write"))
+    );
+    assert_eq!(
+        s.catalog().iter_specs().map(|t| t.name).collect::<Vec<_>>(),
+        ["write"]
+    );
+    s.set_tool_enabled(write(ReplayPolicy::Unsafe), true)
+        .await
+        .unwrap();
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn rejected_tool_group_never_installs_a_prefix() {
     let rt = Runtime::builder(ScriptedProvider::new([]), model())
         .tools(vec![unit("existing")])
         .build()
         .unwrap();
     let s = rt.open_memory().await.unwrap();
+    assert!(
+        s.set_tools_enabled(vec![unit("first"), unit("first")], true)
+            .await
+            .is_err()
+    );
     let mut conflict = spec("existing");
     conflict.description = "different".into();
     let other = Arc::new(fn_tool(conflict, |_: Value, _| async {

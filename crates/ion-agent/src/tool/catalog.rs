@@ -28,6 +28,10 @@ struct Registered {
 }
 
 impl Registered {
+    fn same_registration(&self, other: &Self) -> bool {
+        self.fp == other.fp && self.spec == other.spec && self.identity == other.identity
+    }
+
     fn new(
         tool: Arc<dyn Tool>,
         mut spec: ToolSpec,
@@ -145,36 +149,36 @@ impl ToolCatalog {
         next
     }
 
-    pub(crate) fn with_tool(
+    pub(crate) fn with_tools(
         &self,
-        tool: Arc<dyn Tool>,
+        tools: Vec<Arc<dyn Tool>>,
         policy: &crate::Policy,
     ) -> Result<Self, RuntimeError> {
-        if !tool.supports_policy(policy) {
-            return Err(RuntimeError::InvalidConfig(format!(
-                "tool {} does not support the execution policy",
-                tool.spec().name
-            )));
-        }
-        let mut next = self.0.as_ref().clone();
-        for (name, tool) in Self::new([tool])?.0.iter() {
-            if next
+        let additions = Self::new(tools)?;
+        for (name, entry) in additions.0.iter() {
+            if !entry.tool.supports_policy(policy) {
+                return Err(RuntimeError::InvalidConfig(format!(
+                    "tool {name} does not support the execution policy"
+                )));
+            }
+            if self
+                .0
                 .get(name)
-                .is_some_and(|old| old.identity != tool.identity || old.spec != tool.spec)
+                .is_some_and(|old| !old.same_registration(entry))
             {
                 return Err(RuntimeError::InvalidConfig(format!(
                     "conflicting tool {name}"
                 )));
             }
-            next.insert(name.clone(), tool.clone());
         }
-        Ok(Self(Arc::new(next)))
+        Ok(self.overlay(additions))
     }
 
-    pub(crate) fn without_tool(&self, name: &str) -> Self {
-        let mut next = self.clone();
-        Arc::make_mut(&mut next.0).remove(name);
-        next
+    pub(crate) fn without_tools(mut self, tools: Vec<Arc<dyn Tool>>) -> Self {
+        for tool in tools {
+            Arc::make_mut(&mut self.0).remove(&tool.spec().name);
+        }
+        self
     }
 
     pub fn authority(&self, model: ModelRef) -> Authority {

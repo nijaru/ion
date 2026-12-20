@@ -134,9 +134,7 @@ impl SessionActor {
         let (turn, step) = plan.step(
             || {
                 let mut profile = self.prepare_tools();
-                for tool in tools {
-                    profile.tools = profile.tools.with_tool(tool, &self.profile.policy)?;
-                }
+                profile.tools = profile.tools.with_tools(tools, &self.profile.policy)?;
                 let authority = self.profile.authority_with(&profile.tools);
                 next = Some(profile);
                 Ok::<_, RuntimeError>(authority)
