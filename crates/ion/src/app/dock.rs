@@ -326,12 +326,13 @@ impl TuiApp {
                     let room = content_width(w).saturating_sub(2);
                     if menu.warning.is_none()
                         && self.status.is_none()
-                        && let Some(staged) = &menu.staged
+                        && let Some(staged) = menu.staged()
                     {
-                        for (y, line) in description
-                            .clone()
-                            .zip(staged.lines(room, description.len()))
-                        {
+                        for (y, line) in description.clone().zip(staged.lines(
+                            menu.kind,
+                            room,
+                            description.len(),
+                        )) {
                             frame.put_str(pad + 2, y, &line, DIM);
                         }
                     } else {

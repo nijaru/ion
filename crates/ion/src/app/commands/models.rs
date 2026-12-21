@@ -4,23 +4,32 @@ use crate::{PickerRow, TuiApp};
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::app) struct Pick {
     id: String,
-    pub(in crate::app) effort: Option<ion_ai::Effort>,
+    effort: Option<ion_ai::Effort>,
     default_effort: Option<ion_ai::Effort>,
     pub(super) save: bool,
     fast: Option<bool>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(in crate::app) struct StagedDetail {
-    id: String,
-    effort: Option<ion_ai::Effort>,
-    default_effort: Option<ion_ai::Effort>,
-    save: bool,
-    speed_stage: bool,
-}
+impl Pick {
+    pub(in crate::app) fn enter_label(&self) -> &'static str {
+        if self.fast.is_none() {
+            "next"
+        } else if self.save {
+            "save"
+        } else {
+            "select"
+        }
+    }
 
-impl StagedDetail {
-    pub(in crate::app) fn lines(&self, room: u16, max_lines: usize) -> Vec<String> {
+    pub(in crate::app) fn save_label(&self) -> &'static str {
+        if self.effort.is_some() {
+            "save model + effort"
+        } else {
+            "save model"
+        }
+    }
+
+    pub(in crate::app) fn lines(&self, kind: MenuKind, room: u16, max_lines: usize) -> Vec<String> {
         use crate::display::{clip, width};
         if max_lines == 0 || room == 0 {
             return Vec::new();
@@ -49,7 +58,7 @@ impl StagedDetail {
                 clip(suffix.trim_start_matches(" · "), room)
             }
         };
-        if !self.speed_stage {
+        if kind == MenuKind::Thinking {
             if !self.save {
                 return vec![fit_with_suffix("")];
             }
@@ -64,11 +73,7 @@ impl StagedDetail {
             (None, Some(level)) => format!("default ({})", super::effort(Some(level))),
             (None, None) => "default".into(),
         };
-        let save_clause = match (self.save, self.effort) {
-            (true, Some(_)) => "save model + effort",
-            (true, None) => "save model",
-            (false, _) => "",
-        };
+        let save_clause = if self.save { self.save_label() } else { "" };
         let one_line = if save_clause.is_empty() {
             format!("{} · {effort_label} · speed not saved", self.id)
         } else {
@@ -88,10 +93,7 @@ impl StagedDetail {
             if width(&long, room) <= usize::from(room) {
                 long
             } else {
-                match self.effort {
-                    Some(_) => "save model+effort · speed not saved".into(),
-                    None => "save model · speed not saved".into(),
-                }
+                long.replace(" + ", "+")
             }
         };
         if max_lines > 1 {
@@ -101,9 +103,7 @@ impl StagedDetail {
         let suffix = format!(" · {policy}");
         vec![fit_with_suffix(&suffix)]
     }
-}
 
-impl Pick {
     fn row(self, label: impl Into<String>) -> PickerRow<Choice> {
         PickerRow {
             id: Choice::Pick(self),
@@ -114,6 +114,13 @@ impl Pick {
 }
 
 impl super::Menu {
+    pub(in crate::app) fn staged(&self) -> Option<&Pick> {
+        match &self.picker.selected()?.id {
+            Choice::Pick(pick) => Some(pick),
+            _ => None,
+        }
+    }
+
     pub(super) fn model_source(&self) -> &[PickerRow<Choice>] {
         if let Some(scoped) = self
             .scoped_rows
@@ -158,13 +165,7 @@ impl super::Menu {
 }
 
 impl TuiApp {
-    fn stage(
-        &mut self,
-        kind: MenuKind,
-        rows: Vec<PickerRow<Choice>>,
-        active: Option<Choice>,
-        detail: StagedDetail,
-    ) {
+    fn stage(&mut self, kind: MenuKind, rows: Vec<PickerRow<Choice>>, active: Option<Choice>) {
         let parent = self.menu.take().map(|mut menu| {
             // Returning from a staged picker stays on Surface::Picker; invalidate
             // the parked parent now so Esc never restores a stale acknowledgement.
@@ -174,7 +175,6 @@ impl TuiApp {
         self.open_menu(kind, rows, active);
         if let Some(menu) = &mut self.menu {
             menu.parent = parent;
-            menu.staged = Some(detail);
         }
     }
 
@@ -222,18 +222,7 @@ impl TuiApp {
                     .row(label)
                 })
                 .collect();
-            self.stage(
-                MenuKind::Thinking,
-                rows,
-                Some(active),
-                StagedDetail {
-                    id,
-                    effort: None,
-                    default_effort,
-                    save,
-                    speed_stage: false,
-                },
-            );
+            self.stage(MenuKind::Thinking, rows, Some(active));
         } else {
             self.finish_pick(pick);
         }
@@ -267,18 +256,7 @@ impl TuiApp {
                 .row(label)
             })
             .collect();
-        self.stage(
-            MenuKind::Speed,
-            rows,
-            None,
-            StagedDetail {
-                id: pick.id,
-                effort: pick.effort,
-                default_effort: pick.default_effort,
-                save: pick.save,
-                speed_stage: true,
-            },
-        );
+        self.stage(MenuKind::Speed, rows, None);
     }
 
     pub(in crate::app) fn start_models(&mut self, query: &str) {
@@ -1068,7 +1046,7 @@ mod tests {
             speed.picker.rows()[1].label,
             "Fast (active) · increased usage"
         );
-        let detail = speed.staged.as_ref().unwrap().lines(36, 2).join(" | ");
+        let detail = speed.staged().unwrap().lines(speed.kind, 36, 2).join(" | ");
         assert!(detail.contains("default (high)"), "{detail}");
         assert!(detail.contains("save model"), "{detail}");
         assert!(!detail.contains("effort"), "{detail}");
@@ -1085,10 +1063,9 @@ mod tests {
             .menu
             .as_ref()
             .unwrap()
-            .staged
-            .as_ref()
+            .staged()
             .unwrap()
-            .lines(36, 2)
+            .lines(MenuKind::Speed, 36, 2)
             .join(" | ");
         assert!(detail.contains("low"), "{detail}");
         assert!(

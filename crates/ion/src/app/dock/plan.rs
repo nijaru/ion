@@ -30,7 +30,7 @@ impl Space {
             && (!menu.models.facts.is_empty() || (w < 36 && menu.default_model.is_some()))
             && room >= 4)
             || menu.detail.is_some()
-            || menu.staged.is_some()
+            || menu.staged().is_some()
             || menu.warning.is_some()
             || (menu.kind == MenuKind::Scoped && has_status))
             && room > 0;
@@ -39,10 +39,10 @@ impl Space {
             0
         } else if menu.warning.is_none()
             && !has_status
-            && let Some(staged) = &menu.staged
+            && let Some(staged) = menu.staged()
             && room >= 5
         {
-            (staged.lines(detail_room, 2).len() as u16)
+            (staged.lines(menu.kind, detail_room, 2).len() as u16)
                 .min(room.saturating_sub(u16::from(framed)))
                 .max(1)
         } else {

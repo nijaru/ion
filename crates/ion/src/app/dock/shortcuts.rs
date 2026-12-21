@@ -14,7 +14,10 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
         _ => format!("{} {verb}", label(key)),
     };
     let esc: &str = &label(BACK);
-    let select: &str = &hint(ACCEPT, "select");
+    let select: &str = &hint(
+        ACCEPT,
+        menu.staged().map_or("select", |pick| pick.enter_label()),
+    );
     let more: &str = &hint(ACCEPT, "load more");
     let path_hint: &str = &hint(PATH, "path");
     let selected = menu.picker.selected();
@@ -40,10 +43,6 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
     let conflict =
         matches!(selected.map(|r| &r.id), Some(Choice::Model(id)) if menu.models.conflict(id));
     let choice = selected.filter(|row| row.available).map(|row| &row.id);
-    let speed_save: &str = match choice {
-        Some(Choice::Pick(pick)) if pick.effort.is_some() => &hint(SAVE, "save model + effort"),
-        _ => &hint(SAVE, "save model"),
-    };
     let clear: &str = if filtered { &hint(CLEAR, "clear") } else { "" };
     let actions: &[&str] = match menu.kind {
         MenuKind::Settings if selected.is_none() => &[exit],
@@ -109,7 +108,10 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
         ],
         MenuKind::Thinking | MenuKind::Manage if choice.is_none() => &[clear, exit],
         MenuKind::Thinking => &[select, &hint(SAVE, "save as default"), exit],
-        MenuKind::Speed => &[select, speed_save, exit],
+        MenuKind::Speed => match choice {
+            Some(Choice::Pick(pick)) => &[select, &hint(SAVE, pick.save_label()), exit],
+            _ => &[exit],
+        },
         MenuKind::Manage => &[&hint(ACCEPT, "choose"), &hint(BACK, "back")],
         MenuKind::Providers => match choice {
             None => &[clear, exit],
@@ -167,7 +169,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
             &[&hint(ACCEPT, "toggle"), &hint(SAVE, "save"), esc]
         }
         MenuKind::Thinking | MenuKind::Speed if choice.is_some() => {
-            &[&label(ACCEPT), &hint(SAVE, "save"), exit]
+            &[select, &hint(SAVE, "save"), exit]
         }
         MenuKind::Sessions if choice == Some(&Choice::MoreSessions) => &[more, esc],
         MenuKind::Sessions if choice.is_none() && filtered => &[clear, &hint(SCOPE, "scope"), esc],

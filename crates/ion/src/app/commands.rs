@@ -228,7 +228,6 @@ pub(super) struct Menu {
     pub show_path: bool,
     pub warning: Option<String>,
     pub detail: Option<String>,
-    pub staged: Option<models::StagedDetail>,
 }
 
 impl Choice {
@@ -532,7 +531,6 @@ impl TuiApp {
             show_path: false,
             warning: None,
             detail: None,
-            staged: None,
         });
         self.scheduler.immediate();
     }

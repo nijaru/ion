@@ -1397,34 +1397,22 @@ fn narrow_model_and_staged_pickers_keep_default_persistence_and_primary_shortcut
                 ..Default::default()
             },
         );
-        struct DefaultHost;
-        impl crate::TuiHost for DefaultHost {
+        struct Host(std::cell::RefCell<crate::ModelCatalog>);
+        impl crate::TuiHost for Host {
+            fn models(&self) -> Result<crate::ModelCatalog, String> {
+                Ok(self.0.take())
+            }
             fn default_model(&self) -> Option<String> {
                 Some("openai-codex/gpt-6.3-astra".into())
             }
             fn saved_models(&self) -> Result<Vec<String>, String> {
-                Ok(vec!["openai-codex/gpt-6.3-astra".into()])
+                Ok(self.default_model().into_iter().collect())
             }
         }
         let token = app.models_request().unwrap();
         app.menu.as_mut().unwrap().active =
             Some(Choice::Model("openai-codex/gpt-6.3-astra".into()));
-        let mut host_catalog = catalog;
-        let _ = &mut host_catalog;
-        // Inject via open_menu/model_rows by using a host returning this catalog.
-        struct Host(std::cell::RefCell<Option<crate::ModelCatalog>>);
-        impl crate::TuiHost for Host {
-            fn models(&self) -> Result<crate::ModelCatalog, String> {
-                Ok(self.0.borrow_mut().take().unwrap())
-            }
-            fn default_model(&self) -> Option<String> {
-                DefaultHost.default_model()
-            }
-            fn saved_models(&self) -> Result<Vec<String>, String> {
-                DefaultHost.saved_models()
-            }
-        }
-        let host = Host(std::cell::RefCell::new(Some(host_catalog)));
+        let host = Host(std::cell::RefCell::new(catalog));
         app.load_models(token, &host, Some(Ok(())));
 
         let mut out = ShadowDiff::new(Vec::new());
@@ -1452,9 +1440,15 @@ fn narrow_model_and_staged_pickers_keep_default_persistence_and_primary_shortcut
             assert!(hints.contains("Ctrl+P provider"), "{w}x{h}: {hints}");
         }
 
-        // Ctrl+S into Thinking, then High into Speed: persistence & speed-not-saved stay visible.
+        // Thinking advances to Speed; only the final confirmation persists the choice.
         app.step(TermEvent::Key(Key::Ctrl('s')), None).unwrap();
         app.render(Instant::now(), &mut out).unwrap();
+        assert!(
+            app.dock_layout()
+                .footer
+                .any(|y| row(out.shadow().unwrap(), y).contains("Enter next")),
+            "{w}x{h}"
+        );
         app.step(TermEvent::Key(Key::End), None).unwrap();
         app.render(Instant::now(), &mut out).unwrap();
         app.step(TermEvent::Key(Key::Enter), None).unwrap();
@@ -1474,7 +1468,7 @@ fn narrow_model_and_staged_pickers_keep_default_persistence_and_primary_shortcut
             .collect::<Vec<_>>()
             .join(" ");
         assert!(
-            hints.contains("Enter") && hints.contains("Ctrl+S") && hints.contains("Esc"),
+            hints.contains("Enter save") && hints.contains("Ctrl+S") && hints.contains("Esc"),
             "{w}x{h}: {hints}"
         );
     }
