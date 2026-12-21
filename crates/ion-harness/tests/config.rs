@@ -217,6 +217,38 @@ fn editing_code_mode_presets_preserves_other_choices() {
 }
 
 #[test]
+fn reported_tools_match_execution_order_and_access() {
+    use ion_harness::{Access, SubagentTool, ToolSelection, select_tools};
+    use std::sync::Arc;
+
+    for access in [Access::FullAccess, Access::WorkspaceWrite, Access::ReadOnly] {
+        for preset in [
+            "+find,-bash,+subagent",
+            "compact,read,web_fetch,subagent,read",
+        ] {
+            let cfg = Config {
+                access,
+                default_tools: vec![preset.into()],
+                ..Default::default()
+            };
+            let tools = select_tools(
+                Default::default(),
+                ToolSelection {
+                    defaults: Some(preset),
+                    access,
+                    compact: true,
+                    ..Default::default()
+                },
+                vec![Arc::new(SubagentTool::new())],
+            )
+            .unwrap();
+            let actual: Vec<_> = tools.iter().map(|tool| tool.spec().name).collect();
+            assert_eq!(cfg.effective_tools().unwrap(), actual);
+        }
+    }
+}
+
+#[test]
 fn file_search_preserves_other_tools_in_both_preset_forms() {
     let mut cfg = Config {
         default_tools: vec!["-grep,+subagent".into()],

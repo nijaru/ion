@@ -162,17 +162,7 @@ pub fn config(json: bool) -> Result<()> {
     let home = IonHome::resolve()?;
     let cfg = home.load()?;
     let path = home.path().join("config.json");
-    let defaults = cfg.default_tools.join(",");
-    let tools = ion_harness::select_tools(
-        ion_harness::ChildEnv::default(),
-        ion_harness::ToolSelection {
-            defaults: (!cfg.default_tools.is_empty()).then_some(defaults.as_str()),
-            compact: true,
-            access: cfg.access,
-            ..Default::default()
-        },
-        vec![std::sync::Arc::new(ion_harness::SubagentTool::default())],
-    )?;
+    let tools = cfg.effective_tools()?;
     let active = cfg.active();
     let route = active.as_ref();
     let (context_window, context_window_source) = if route.is_some_and(|r| r.validate().is_err()) {
@@ -193,7 +183,6 @@ pub fn config(json: bool) -> Result<()> {
     } else {
         (None, "unknown")
     };
-    let tools: Vec<_> = tools.iter().map(|tool| tool.spec().name).collect();
     let report = Report {
         path: &path,
         saved: path.is_file(),

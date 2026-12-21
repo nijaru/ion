@@ -108,6 +108,19 @@ pub struct Config {
 }
 
 impl Config {
+    /// Names enabled by saved settings, before launch overrides and MCP discovery.
+    pub fn effective_tools(&self) -> Result<Vec<String>, ion_agent::ToolError> {
+        let defaults = self.default_tools.join(",");
+        let opts = crate::ToolSelection {
+            defaults: (!self.default_tools.is_empty()).then_some(defaults.as_str()),
+            compact: true,
+            access: self.access,
+            ..Default::default()
+        };
+        let names = crate::selection::resolve(opts, |name| name == "subagent")?;
+        Ok(names.into_iter().map(str::to_owned).collect())
+    }
+
     /// Edit the saved preset without losing unrelated selections.
     pub fn set_optional_tools(&mut self, tools: &[&str], enabled: bool) {
         let mut names: Vec<String> = self
