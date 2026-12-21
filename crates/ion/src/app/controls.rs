@@ -243,7 +243,11 @@ impl TuiApp {
     }
 
     pub(super) fn input(&mut self, input: &mut VecDeque<TermEvent>) -> Result<(), TuiError> {
-        for _ in 0..FrameScheduler::INPUT_BATCH {
+        // Don't dispatch work between Enter and an already buffered Esc
+        // just because the input budget ends there.
+        let batch = FrameScheduler::INPUT_BATCH;
+        let extra = usize::from(input.get(batch) == Some(&TermEvent::Key(BACK)));
+        for _ in 0..batch + extra {
             let Some(event) = input.pop_front() else {
                 break;
             };

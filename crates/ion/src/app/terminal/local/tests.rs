@@ -456,6 +456,49 @@ fn a_large_rejected_prompt_is_recallable_without_displacing_the_draft() {
 }
 
 #[tokio::test]
+async fn escape_before_first_poll_withdraws_prompts_and_shell_commands() {
+    struct Host;
+    impl TuiHost for Host {
+        fn shell_call(&self, _: &str, _: bool) -> Option<ion_session::OperatorCall> {
+            panic!("cancelled command reached shell preparation");
+        }
+    }
+    for text in ["fresh prompt", "steer", "!touch unwanted"] {
+        let session = Runtime::builder(
+            ScriptedProvider::new([]),
+            ModelRef {
+                provider: ProviderId("test".into()),
+                model: ModelId("test".into()),
+            },
+        )
+        .build()
+        .unwrap()
+        .open_memory()
+        .await
+        .unwrap();
+        let before = session.status().await.unwrap();
+        let mut app = TuiApp::new(80, 24);
+        if text == "steer" {
+            app.activate(TurnId(1));
+        }
+        app.composer.insert(text);
+        app.key(crate::Key::Enter);
+        let cancel = CancellationToken::new();
+        let command = execute(&session, &Host, app.next_action().unwrap(), cancel.clone());
+        app.key(crate::Key::Escape);
+        assert_eq!(app.actions.front(), Some(&Action::Interrupt));
+        cancel.cancel();
+        let (action, result) = command.await;
+        assert_eq!(session.status().await.unwrap(), before);
+        assert!(matches!(result, Err(RuntimeError::AdmissionCancelled)));
+        completed(&mut app, action, result).unwrap();
+        assert_eq!(app.composer.text(), text);
+        assert_eq!(app.shell_draft().is_some(), text.starts_with('!'));
+        session.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn escape_before_first_poll_withdraws_the_dispatched_follow_up() {
     let session = Runtime::builder(
         ScriptedProvider::new([]),

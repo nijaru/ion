@@ -46,23 +46,34 @@ pub(super) fn execute<'a>(
         role: Role::User,
         parts: vec![ContentPart::Text(text.clone())],
     };
-    let intent = *intent;
-    let finish = move |res| (action, res);
-    match intent {
-        Intent::Steer(turn) => session
-            .steer(turn, None, msg)
-            .map_ok(|_| None)
-            .map(finish)
-            .boxed_local(),
-        Intent::Start => session.submit(msg).map_ok(Some).map(finish).boxed_local(),
-        // Capture the queue generation at dispatch. Esc can win the
-        // input select before this future is polled even once.
-        Intent::FollowUp => session
-            .follow_up(msg)
-            .map_ok(Some)
-            .map(finish)
-            .boxed_local(),
+    match *intent {
+        Intent::Steer(turn) => submit(
+            action,
+            cancel,
+            session.steer(turn, None, msg).map_ok(|_| None),
+        )
+        .boxed_local(),
+        Intent::Start => submit(action, cancel, session.submit(msg).map_ok(Some)).boxed_local(),
+        // Capture the queue generation at dispatch, before the first poll.
+        Intent::FollowUp => {
+            submit(action, cancel, session.follow_up(msg).map_ok(Some)).boxed_local()
+        }
     }
+}
+
+async fn submit(
+    action: Action,
+    cancel: CancellationToken,
+    admission: impl Future<Output = Result<Option<Run>, RuntimeError>>,
+) -> (Action, Result<Option<Run>, RuntimeError>) {
+    // Esc can win the input select before the first poll. Once handoff
+    // begins, wait for the receipt even if cancellation races the commit.
+    let result = if cancel.is_cancelled() {
+        Err(RuntimeError::AdmissionCancelled)
+    } else {
+        admission.await
+    };
+    (action, result)
 }
 
 async fn execute_control(
@@ -73,6 +84,7 @@ async fn execute_control(
 ) -> (Action, Result<Option<Run>, RuntimeError>) {
     let _guard = cancel.clone().drop_guard();
     let res = match &action {
+        Action::Shell(_) if cancel.is_cancelled() => Err(RuntimeError::AdmissionCancelled),
         Action::Shell(text) => {
             let call = crate::app::shell::parse(text)
                 .filter(|(command, _)| !command.is_empty())
@@ -210,6 +222,9 @@ pub(super) fn completed(
             app.stop = Stop::Idle;
             app.passive = true;
         }
+        (Action::Shell(text), Err(RuntimeError::AdmissionCancelled)) => {
+            app.restore_shell(text, "Shell command not run");
+        }
         (
             Action::Shell(text),
             Err(
@@ -226,7 +241,7 @@ pub(super) fn completed(
             app.restore(text, &msg);
         }
         (Action::Submit { text, .. }, Err(RuntimeError::AdmissionCancelled)) => {
-            app.restore(text, "Follow-up cancelled");
+            app.restore(text, "Prompt cancelled");
         }
         (Action::Submit { text, .. }, Err(RuntimeError::PassiveTurn(turn))) => {
             app.activate(turn);

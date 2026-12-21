@@ -108,8 +108,7 @@ pub(super) async fn drive<W: Write>(
     )));
     let mut poll = tokio::time::interval(Duration::from_millis(8));
     poll.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let mut command = None;
-    let mut recovery: Option<CancellationToken> = None;
+    let mut command: Option<(CancellationToken, _)> = None;
     let mut compact: Option<ion_agent::Compaction> = None;
     let mut readers = artifacts::Jobs::default();
     let mut discovery = discovery::Jobs::default();
@@ -135,7 +134,7 @@ pub(super) async fn drive<W: Write>(
         }
         if matches!(app.actions.front(), Some(Action::Interrupt | Action::Exit)) {
             session.cancel_follow_ups();
-            if let Some(cancel) = &recovery {
+            if let Some((cancel, _)) = &command {
                 cancel.cancel();
             }
         }
@@ -202,8 +201,8 @@ pub(super) async fn drive<W: Write>(
                 Action::Submit { .. } | Action::Shell(_) | Action::Interrupt | Action::Resume => {
                     app.scheduler.immediate();
                     let cancel = CancellationToken::new();
-                    recovery = (action == Action::Resume).then(|| cancel.clone());
-                    command = Some(execute(session, host, action, cancel));
+                    let result = execute(session, host, action, cancel.clone());
+                    command = Some((cancel, result));
                 }
                 Action::AttachImage => app.attach_image().await,
                 Action::SendImage => {
@@ -337,9 +336,8 @@ pub(super) async fn drive<W: Write>(
                     replay = Some(Box::pin(replay::read(session, replay::Snapshot::new(app, status), app.transcript.rev())));
                 }
             }
-            (action, res) = optional(command.as_mut()) => {
+            (action, res) = optional(command.as_mut().map(|(_, result)| result)) => {
                 command = None;
-                recovery = None;
                 if let Some(run) = commands::resolve(session, app, action, res).await? {
                     task = Some(run.wait().boxed());
                 }

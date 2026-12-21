@@ -49,6 +49,37 @@ async fn ephemeral_and_disabled_recall_leave_no_input_store() {
 }
 
 #[tokio::test]
+async fn escape_at_input_batch_boundary_prevents_shell_launch() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    save(&cli, vec![route("shell", sock.local_addr().unwrap())]);
+    let db = cli.path().join("cancel.db");
+    let mut tty = Pty::open(&mut cli.cmd(["--session", db.to_str().unwrap()]));
+    tty.ready().await;
+    // Enter ends the input batch. Esc is already waiting in the same read.
+    let name = "x".repeat(ion_tui::FrameScheduler::INPUT_BATCH - 1 - "!!touch ".len());
+    let command = format!("!!touch {name}");
+    tty.send(&format!("{command}\r\x1b[27u")).await;
+    tty.until_visible("Shell command not run").await;
+    tty.send("-edited\r").await;
+    let history = SqliteHistory::open(&db).unwrap();
+    ended(&history, 1).await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+    assert!(!cli.path().join(&name).exists());
+    assert!(cli.path().join(format!("{name}-edited")).exists());
+    assert_eq!(
+        history
+            .page(Seq(0), 64)
+            .unwrap()
+            .iter()
+            .filter(|r| matches!(r.entry, Entry::OperatorStarted { .. }))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
 async fn fresh_session_recalls_workspace_input_without_running_it() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();

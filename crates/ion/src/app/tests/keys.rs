@@ -260,6 +260,24 @@ fn held_slash_prompt_stays_literal_after_cut_or_history_recall() {
 }
 
 #[test]
+fn buffered_escape_cancels_enter_at_the_input_batch_boundary() {
+    for prefix in ["!", ""] {
+        let mut app = TuiApp::new(80, 24);
+        let draft = format!(
+            "{prefix}{}",
+            "x".repeat(crate::FrameScheduler::INPUT_BATCH - 1 - prefix.len())
+        );
+        let mut events = crate::Decoder::default()
+            .feed(format!("{draft}\r\x1b[27u").as_bytes())
+            .into();
+        app.input(&mut events).unwrap();
+        assert_eq!(app.next_action(), None);
+        assert_eq!(app.composer.text(), draft);
+        assert!(!app.busy());
+    }
+}
+
+#[test]
 fn same_batch_stop_cancels_queued_compaction_without_exiting() {
     let mut app = TuiApp::new(80, 24);
     app.composer.insert("/compact");
