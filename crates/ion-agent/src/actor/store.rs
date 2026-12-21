@@ -476,36 +476,44 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn uncertain_nested_write_fences_an_already_queued_actor_commit() {
-        use ion_session::JournalError;
+    async fn uncertain_nested_write_fences_queued_reads_and_writes() {
+        for read in [true, false] {
+            use ion_session::JournalError;
 
-        let (store, _) = Store::open(None, broadcast::channel(1).0, None)
-            .await
-            .unwrap();
-        let port = store.port();
-        let (entered, ready) = oneshot::channel();
-        let (release, wait) = oneshot::channel();
-        let nested = tokio::spawn(async move {
-            port.commit::<()>(move |_| {
-                entered.send(()).unwrap();
-                wait.blocking_recv().unwrap();
-                Err(JournalError::CommitUncertain("nested write".into()).into())
-            })
-            .await
-        });
-        ready.await.unwrap();
-        let mut queued = Box::pin(store.commit(|_| Ok(())));
-        assert!(futures_util::poll!(&mut queued).is_pending());
-        release.send(()).unwrap();
-        assert!(matches!(
-            nested.await.unwrap(),
-            Err(RuntimeError::Journal(JournalError::CommitUncertain(_)))
-        ));
-        assert!(matches!(
-            queued.await,
-            Err(RuntimeError::Journal(JournalError::Fenced))
-        ));
-        store.close().await.unwrap();
+            let (store, _) = Store::open(None, broadcast::channel(1).0, None)
+                .await
+                .unwrap();
+            let port = store.port();
+            let (entered, ready) = oneshot::channel();
+            let (release, wait) = oneshot::channel();
+            let nested = tokio::spawn(async move {
+                port.commit::<()>(move |_| {
+                    entered.send(()).unwrap();
+                    wait.blocking_recv().unwrap();
+                    Err(JournalError::CommitUncertain("nested write".into()).into())
+                })
+                .await
+            });
+            ready.await.unwrap();
+            let mut queued = Box::pin(async {
+                if read {
+                    store.call(|s| Ok(s.revision())).await
+                } else {
+                    store.commit(|s| Ok(s.revision())).await
+                }
+            });
+            assert!(futures_util::poll!(&mut queued).is_pending());
+            release.send(()).unwrap();
+            assert!(matches!(
+                nested.await.unwrap(),
+                Err(RuntimeError::Journal(JournalError::CommitUncertain(_)))
+            ));
+            assert!(matches!(
+                queued.await,
+                Err(RuntimeError::Journal(JournalError::Fenced))
+            ));
+            store.close().await.unwrap();
+        }
     }
 
     #[tokio::test]

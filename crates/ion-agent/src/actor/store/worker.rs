@@ -11,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 pub(in crate::actor) struct Lease {
     _sender: mpsc::Sender<Job>,
 }
-type Job = Box<dyn FnOnce(&mut Owner) + Send>;
+type Job = Box<dyn FnOnce(Result<&mut Owner, RuntimeError>) + Send>;
 
 pub(in crate::actor) struct Store {
     // Only this handle keeps admission open. Accepted effects retain the
@@ -42,6 +42,8 @@ impl Store {
         };
         let (tx, mut rx) = mpsc::channel::<Job>(1);
         let (ready, open) = oneshot::channel();
+        let fence = CancellationToken::new();
+        let worker_fence = fence.clone();
         let thread = thread::Builder::new()
             .name("ion-store".into())
             .spawn(
@@ -49,7 +51,13 @@ impl Store {
                     Ok((mut owner, opened)) => {
                         if ready.send(Ok(opened)).is_ok() {
                             while let Some(job) = rx.blocking_recv() {
-                                job(&mut owner);
+                                // A prior commit can become uncertain while a job is queued.
+                                // Neither reads nor live updates may use a stale projection.
+                                if worker_fence.is_cancelled() {
+                                    job(Err(ion_session::JournalError::Fenced.into()));
+                                } else {
+                                    job(Ok(&mut owner));
+                                }
                             }
                         }
                     }
@@ -63,7 +71,7 @@ impl Store {
         let port = Port {
             tx: Arc::downgrade(&tx),
             capture_limit,
-            fence: CancellationToken::new(),
+            fence,
         };
         Ok((Self { tx, thread, port }, opened))
     }
@@ -115,11 +123,18 @@ impl Port {
             Err(mpsc::error::TrySendError::Closed(_)) => return Err(RuntimeError::Closed),
         };
         let tail = tail.clone();
-        permit.send(Box::new(move |s| s.publication.progress(turn, tail)));
+        permit.send(Box::new(move |owner| {
+            if let Ok(s) = owner {
+                s.publication.progress(turn, tail);
+            }
+        }));
         Ok(())
     }
 
     fn sender(&self) -> Result<mpsc::Sender<Job>, RuntimeError> {
+        if self.fence.is_cancelled() {
+            return Err(ion_session::JournalError::Fenced.into());
+        }
         self.tx
             .upgrade()
             .map(|tx| (*tx).clone())
@@ -154,17 +169,9 @@ impl Port {
         &self,
         job: impl FnOnce(&mut Owner) -> Result<T, RuntimeError> + Send + 'static,
     ) -> Result<T, RuntimeError> {
-        if self.fence.is_cancelled() {
-            return Err(ion_session::JournalError::Fenced.into());
-        }
         let fence = self.fence.clone();
         let ack = self
             .enqueue(move |owner| {
-                // Check on the serial worker, not just before queuing: an earlier
-                // commit may become uncertain while this job waits for the writer.
-                if fence.is_cancelled() {
-                    return Err(ion_session::JournalError::Fenced.into());
-                }
                 let result = job(owner);
                 if crate::actor::check_commit(&result).is_err() {
                     fence.cancel();
@@ -187,7 +194,7 @@ impl Port {
         let (tx, rx) = oneshot::channel();
         self.sender()?
             .send(Box::new(move |owner| {
-                let _ = tx.send(job(owner));
+                let _ = tx.send(owner.and_then(job));
             }))
             .await
             .map_err(|_| RuntimeError::Closed)?;
