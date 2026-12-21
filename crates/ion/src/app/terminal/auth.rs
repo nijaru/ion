@@ -1,6 +1,6 @@
 use std::io::Write;
 
-use ion_agent::Session;
+use ion_agent::{Session, SessionClient};
 use ion_ai::ModelRef;
 
 use super::{
@@ -51,7 +51,7 @@ pub(super) fn menu(app: &mut TuiApp, host: &impl TuiHost, logout: bool) {
 }
 
 pub(super) async fn can_prompt(
-    session: &Session,
+    session: &SessionClient,
     app: &mut TuiApp,
     action: &str,
 ) -> Result<bool, TuiError> {

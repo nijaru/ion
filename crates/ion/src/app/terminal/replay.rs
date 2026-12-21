@@ -1,6 +1,6 @@
 use std::io;
 
-use ion_agent::{Session, SessionStatus};
+use ion_agent::{SessionClient, SessionStatus};
 use ion_session::{Record, Seq, SqliteHistory};
 
 use crate::{TuiApp, TuiError, TuiHost};
@@ -36,7 +36,7 @@ pub(super) struct Page {
 }
 
 pub(super) async fn read(
-    session: &Session,
+    session: &SessionClient,
     snapshot: Snapshot,
     after: Seq,
 ) -> Result<Page, TuiError> {

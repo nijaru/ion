@@ -187,7 +187,13 @@ async fn fixture() {
                 .any(|r| matches!(r.entry, ion_session::Entry::Compaction { .. }))
         );
     }
-    session.close().await.unwrap();
+    if scenario == "detach" {
+        assert!(session.client().status().await.unwrap().1.is_some());
+    }
+    session
+        .close_with(ion_agent::CloseMode::StopAndJoin)
+        .await
+        .unwrap();
     if scenario == "resume" {
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -491,6 +497,17 @@ fn typing_with_a_large_live_answer() {
     pty.wait_visible("Turn stopped");
     assert!(pty.parser.screen().contents().contains(&draft));
     pty.signal("-TERM");
+    pty.wait_for("ION_FIXTURE_OK");
+    pty.finish();
+}
+
+#[test]
+fn quitting_the_view_leaves_running_work_with_the_embedding_host() {
+    let mut pty = Pty::open("detach");
+    pty.wait_for("fixture · default");
+    pty.send("GATE\r");
+    pty.wait_visible("HEAD-LIVE");
+    pty.send("/quit\r");
     pty.wait_for("ION_FIXTURE_OK");
     pty.finish();
 }

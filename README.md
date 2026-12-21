@@ -566,11 +566,12 @@ for err in report.cleanup_errors {
 print_answer(result?)?;
 ```
 
-For multiple clients in one process, share one `Arc<Session>`. No service is
-required. A second `open_existing` competes for the writer lease. Dropping one
-client leaves the turn running while another owner remains. Dropping an
-`Observer`, a `Feed`, a `Run` receipt or a pending wait only detaches that
-reader or waiter. None keeps the writer alive.
+Keep the `Session` in the host. Pass `&SessionClient` to a borrowed view or
+`session.client()` (an `Arc<SessionClient>`) to each independent task.
+The owner dereferences to the client, so single-caller code needs no extra
+handle. All clients share one conversation, follow-up queue and interrupt
+target. Dropping a client, observer, feed, run receipt or wait does not stop
+accepted work. A second `open_existing` still competes for the writer lease.
 
 Reconnect with `session.follow(last_seq)` using the last committed sequence
 you processed. On attach or lag, the feed catches up in bounded pages and
@@ -580,18 +581,18 @@ cursor for live text. Use a raw observer for transient notices such as compactio
 progress and refresh status after lag.
 
 `run.request_stop()` targets only that run. Await `run.wait()` for settlement,
-including continuations and cleanup. To shut down, reclaim the owned session
-and await `close()` to drain or `close_with(CloseMode::StopAndJoin)` to stop
-and join. Dropping the last owner instead signals shutdown without waiting:
-keep Tokio running while the actor stops work, joins cleanup and releases
-the writer. A transport that owns the session can explicitly stop it on
-disconnect; that's different from dropping an observer.
+including continuations and cleanup. The host can await `session.close()` to
+drain or `session.close_with(CloseMode::StopAndJoin)` to stop and join even
+while clients exist. A drain rejects queued and new commands, but clients
+can still interrupt active work. Dropping the owner or abandoning its close
+future requests stop without waiting. Keep Tokio running until cleanup
+finishes. A closed client never reconnects automatically to a reopened file.
 
 **Restart after process loss requires a host.** The CLI doesn't automatically
 rediscover or restart work. An embedding host must retain the journal locations,
 arrange a new worker and rescan for unfinished turns. Treat a scan as a hint:
 open the saved session with a compatible runtime, respect the writer lease and
-pass the scanned session, turn and generation to `Session::resume`.
+pass the scanned session, turn and generation to `SessionClient::resume`.
 
 Run the [offline host test](crates/ion-agent/tests/runtime/custody.rs) with
 `cargo test --locked -p ion-agent --test runtime host_rediscovers_unscheduled_admission`.

@@ -97,6 +97,8 @@ fn open(mode: Mode) -> io::Result<(Shutdown, Terminal, ShadowDiff<impl Write>, T
 }
 
 #[cfg(any(unix, windows))]
+/// Returning from the view does not stop the session. Its owner decides
+/// whether to drain or stop outstanding work and joins cleanup.
 pub async fn run_terminal_with_mode(session: &Session, mode: Mode) -> Result<(), TuiError> {
     let (mut signal, mut tty, mut out, mut app) = open(mode)?;
     local::drive(

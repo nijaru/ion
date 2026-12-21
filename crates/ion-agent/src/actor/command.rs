@@ -1,6 +1,4 @@
-use crate::{
-    Admission, CloseMode, InterruptReport, RuntimeError, RuntimeProfile, SessionStatus, TurnSummary,
-};
+use crate::{Admission, InterruptReport, RuntimeError, RuntimeProfile, SessionStatus, TurnSummary};
 use ion_ai::{Message, ModelRef};
 use ion_session::{Authority, ExecutionId, OperatorCall, Record, RequestKey, Seq, TurnId};
 use std::sync::Arc;
@@ -9,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 pub(crate) type Reply<T> = oneshot::Sender<Result<T, RuntimeError>>;
 pub(super) type ResultSlot<T = TurnSummary> = Option<Result<Arc<T>, RuntimeError>>;
 pub(crate) type Settlement<T = TurnSummary> = watch::Receiver<ResultSlot<T>>;
-pub(super) type StopReply = watch::Sender<ResultSlot<InterruptReport>>;
+pub(crate) type StopReply = watch::Sender<ResultSlot<InterruptReport>>;
 
 // Direct session guards expire at admission. An SDK ticket instead hands
 // the same stop signal to the fresh run before publishing its receipt.
@@ -146,9 +144,4 @@ pub(crate) enum Command {
         limit: usize,
         tx: Reply<Vec<Record>>,
     },
-}
-
-pub(crate) enum Control {
-    Interrupt(StopReply),
-    Close(CloseMode),
 }

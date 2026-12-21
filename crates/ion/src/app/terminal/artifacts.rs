@@ -1,4 +1,4 @@
-use ion_agent::Session;
+use ion_agent::SessionClient;
 use ion_session::transcript::OutputText;
 
 use crate::{
@@ -20,7 +20,7 @@ pub(super) struct Jobs<'a> {
 }
 
 impl<'a> Jobs<'a> {
-    pub(super) fn sync(&mut self, app: &mut TuiApp, session: &'a Session) {
+    pub(super) fn sync(&mut self, app: &mut TuiApp, session: &'a SessionClient) {
         if self.artifact.is_none() {
             self.artifact = app
                 .viewport
@@ -85,12 +85,12 @@ impl Loaded {
     }
 }
 
-async fn read(session: &Session, req: Request) -> (Request, Option<Preview>) {
+async fn read(session: &SessionClient, req: Request) -> (Request, Option<Preview>) {
     let preview = capture(session, &req).await;
     (req, preview)
 }
 
-async fn capture(session: &Session, req: &Request) -> Option<Preview> {
+async fn capture(session: &SessionClient, req: &Request) -> Option<Preview> {
     let a = &req.artifact;
     let clipped = a.bytes > LIMIT as u64;
     let tail_len = if clipped && req.bash { TAIL } else { 0 };
@@ -132,14 +132,17 @@ fn preview_tail(buf: &[u8], prefix: usize) -> String {
     tail
 }
 
-async fn log_page(session: &Session, req: log::Request) -> (log::Request, Result<String, String>) {
+async fn log_page(
+    session: &SessionClient,
+    req: log::Request,
+) -> (log::Request, Result<String, String>) {
     let out = window(session, &req.artifact, req.start, log::PAGE)
         .await
         .map(|(base, buf)| page_text(base, &buf, req.start));
     (req, out)
 }
 
-async fn find(session: &Session, req: &log::FindRequest) -> Result<log::Matches, String> {
+async fn find(session: &SessionClient, req: &log::FindRequest) -> Result<log::Matches, String> {
     const WINDOW: u64 = 8 * log::PAGE;
     let mut scan = log::Scan::new(&req.query);
     let mut at = 0;
@@ -157,7 +160,7 @@ async fn find(session: &Session, req: &log::FindRequest) -> Result<log::Matches,
 }
 
 async fn window(
-    session: &Session,
+    session: &SessionClient,
     a: &ion_session::ArtifactRef,
     start: u64,
     bytes: u64,

@@ -1,21 +1,12 @@
 use futures_util::{FutureExt, TryFutureExt, future::LocalBoxFuture};
-use ion_agent::{CancellationToken, Run, RuntimeError, Session, ToolError};
+use ion_agent::{CancellationToken, Run, RuntimeError, SessionClient, ToolError};
 use ion_ai::{ContentPart, Message, Role};
 use ion_session::{JournalError, MachineError};
 
 use crate::{Action, Intent, TuiApp, TuiError, TuiHost, app::turns::Stop};
 
-pub(super) async fn stop(session: &Session) -> Result<(), RuntimeError> {
-    match session.interrupt().await {
-        Ok(report) if report.cleanup_errors.is_empty() => Ok(()),
-        Ok(report) => Err(ToolError::Cleanup(report.cleanup_errors.join("\n")).into()),
-        Err(RuntimeError::PassiveTurn(_)) => Ok(()),
-        Err(err) => Err(err),
-    }
-}
-
 pub(super) async fn resolve(
-    session: &Session,
+    session: &SessionClient,
     app: &mut TuiApp,
     action: Action,
     res: Result<Option<Run>, RuntimeError>,
@@ -34,7 +25,7 @@ pub(super) async fn resolve(
 }
 
 pub(super) fn execute<'a>(
-    session: &'a Session,
+    session: &'a SessionClient,
     host: &'a impl TuiHost,
     action: Action,
     cancel: CancellationToken,
@@ -77,7 +68,7 @@ async fn submit(
 }
 
 async fn execute_control(
-    session: &Session,
+    session: &SessionClient,
     host: &impl TuiHost,
     action: Action,
     cancel: CancellationToken,

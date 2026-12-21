@@ -5,7 +5,7 @@ use crate::{
     display::{clip_left, clip_middle},
     screen::Presentation,
 };
-use ion_agent::{Run, RuntimeError, Session};
+use ion_agent::{Run, RuntimeError, SessionClient};
 use ion_ai::{ImageData, ModelRef};
 
 pub(super) enum Attachment {
@@ -151,7 +151,7 @@ impl TuiApp {
     // pair. A lost commit acknowledgement is fatal, not a retryable refusal.
     pub(super) async fn send_image(
         &mut self,
-        session: &Session,
+        session: &SessionClient,
     ) -> Result<Option<Run>, RuntimeError> {
         let Some(Attachment::Ready { model, image, .. }) = &self.attachment else {
             return Ok(None);

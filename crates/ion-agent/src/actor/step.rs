@@ -9,26 +9,18 @@ use crate::{
 use ion_ai::WireError;
 use ion_session::{AttemptId, CommitPlan, Entry, JournalHead, LiveTail, MachineError, TurnId};
 
-struct Native<'a, 'b> {
+struct Native<'a> {
     actor: &'a mut SessionActor,
-    inbox: &'a mut Inbox<'b>,
+    inbox: &'a mut Inbox,
 }
 
 impl SessionActor {
-    pub(super) async fn drive(
-        &mut self,
-        rx: &mut tokio::sync::mpsc::Receiver<super::Command>,
-        urgent: &mut tokio::sync::mpsc::Receiver<super::Control>,
-    ) -> Result<(), RuntimeError> {
-        driver::run(Native {
-            actor: self,
-            inbox: &mut Inbox::new(rx, urgent),
-        })
-        .await
+    pub(super) async fn drive(&mut self, inbox: &mut Inbox) -> Result<(), RuntimeError> {
+        driver::run(Native { actor: self, inbox }).await
     }
 }
 
-impl Host for Native<'_, '_> {
+impl Host for Native<'_> {
     type Error = RuntimeError;
     async fn wait(&mut self) -> Result<(), RuntimeError> {
         while let Some(next) = self.actor.next_work(self.inbox).await? {

@@ -6,7 +6,8 @@ use std::{
 
 use ion::proto::stdio;
 use ion_agent::{
-    CancellationToken, CloseMode, Notice, Observer, RuntimeError, Session, ToolError, TurnSummary,
+    CancellationToken, CloseMode, Notice, Observer, RuntimeError, Session, SessionClient,
+    ToolError, TurnSummary,
 };
 use ion_ai::{ContentPart, Usage};
 use ion_session::{Entry, ExecutionId, Record, Seq, TurnId, TurnOutcome};
@@ -156,7 +157,7 @@ pub async fn run_to(
 }
 
 async fn drive(
-    session: &Session,
+    session: &SessionClient,
     prompts: Vec<String>,
     resume: bool,
     out: &mut Output<impl AsyncWrite + Unpin>,
@@ -240,7 +241,7 @@ async fn drive(
 }
 
 async fn notices(
-    session: &Session,
+    session: &SessionClient,
     obs: &mut Observer,
     run: &ion_agent::Run,
     out: &mut Output<impl AsyncWrite + Unpin>,
@@ -288,7 +289,7 @@ async fn notices(
     end.map_err(Into::into)
 }
 
-async fn replay(session: &Session, out: &mut Output<impl AsyncWrite + Unpin>) -> Result<()> {
+async fn replay(session: &SessionClient, out: &mut Output<impl AsyncWrite + Unpin>) -> Result<()> {
     let mut replay = session.replay(out.seq).await?;
     while let Some(rec) = replay.next().await? {
         out.record(rec).await?;

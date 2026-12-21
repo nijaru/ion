@@ -1,5 +1,5 @@
 use super::{agent::closed, store::Port};
-use crate::{Notice, Observer, Record, RuntimeError, Seq, Session};
+use crate::{Notice, Observer, Record, RuntimeError, Seq, SessionClient};
 use tokio::sync::watch;
 
 /// Committed records through a fixed revision. Like Feed, this does not
@@ -90,7 +90,7 @@ impl Feed {
     }
 }
 
-impl Session {
+impl SessionClient {
     pub async fn revision(&self) -> Result<Seq, RuntimeError> {
         self.port.call(|s| Ok(s.revision())).await
     }

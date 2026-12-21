@@ -1,7 +1,7 @@
 use std::io;
 
 use futures_util::StreamExt;
-use ion_agent::{Admission, CloseMode, RuntimeError, Session};
+use ion_agent::{Admission, CloseMode, RuntimeError, SessionClient};
 use ion_ai::{ContentPart, Message, Role};
 use ion_session::{ExecutionId, MachineError};
 use tokio::{io::AsyncBufRead, sync::mpsc};
@@ -39,7 +39,7 @@ fn decode(buf: &[u8]) -> Result<Request, (Option<String>, ProtoError)> {
 }
 
 pub(super) async fn commands(
-    session: &Session,
+    session: &SessionClient,
     reader: &mut (impl AsyncBufRead + Unpin),
     tx: &mpsc::Sender<Vec<u8>>,
 ) -> Result<End, ProtoError> {
@@ -169,7 +169,7 @@ pub(super) fn admitted(adm: Admission) -> Response {
 }
 
 async fn dispatch(
-    session: &Session,
+    session: &SessionClient,
     id: Option<String>,
     cmd: Command,
 ) -> Result<Vec<u8>, ProtoError> {
@@ -186,7 +186,7 @@ async fn dispatch(
     }
 }
 
-async fn run(session: &Session, cmd: Command) -> Result<Response, ProtoError> {
+async fn run(session: &SessionClient, cmd: Command) -> Result<Response, ProtoError> {
     let out = match cmd {
         Command::Compact { instructions } => {
             use ion_agent::CompactOutcome as Outcome;

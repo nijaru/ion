@@ -1,9 +1,9 @@
-use ion_agent::{CompactOutcome, RuntimeError, Session};
+use ion_agent::{CompactOutcome, RuntimeError, Session, SessionClient};
 
 use crate::{Action, SessionSwitch, TuiApp, TuiHost, UiPrefs, app::host::notice};
 
 pub(super) async fn save_prefs(
-    session: &Session,
+    session: &SessionClient,
     host: &impl TuiHost,
     app: &mut TuiApp,
     before: UiPrefs,
@@ -66,7 +66,7 @@ fn cycle(app: &TuiApp, host: &impl TuiHost, backward: bool) -> Result<String, St
 // Only swap editors once the host has accepted the switch. Keep folds,
 // undo and the draft behind a recalled command together. Workspace recall
 // is reloaded separately, and a backup may have the same session ID.
-fn switch_draft(app: &mut TuiApp, current: &Session, next: &Session) {
+fn switch_draft(app: &mut TuiApp, current: &SessionClient, next: &SessionClient) {
     app.status = None;
     app.save_switch_draft();
     if let Some(path) = current.history_path() {
@@ -306,7 +306,7 @@ async fn change(
 }
 
 async fn session_info(
-    session: &Session,
+    session: &SessionClient,
     host: &impl TuiHost,
     app: &mut TuiApp,
 ) -> Result<(), String> {

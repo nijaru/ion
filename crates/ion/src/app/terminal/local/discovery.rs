@@ -1,6 +1,6 @@
 use super::super::{Job, boxed, recv, sessions};
 use crate::{PickerRow, SessionRows, SessionTarget, TreeTarget, TuiApp, TuiError, TuiHost};
-use ion_agent::Session;
+use ion_agent::SessionClient;
 use std::{io, time::Duration};
 
 type Pending<'a, T> = Option<Job<dyn Future<Output = T> + 'a>>;
@@ -16,7 +16,12 @@ pub(super) struct Jobs<'a> {
 }
 
 impl<'a> Jobs<'a> {
-    pub(super) fn sync(&mut self, app: &mut TuiApp, host: &'a impl TuiHost, session: &Session) {
+    pub(super) fn sync(
+        &mut self,
+        app: &mut TuiApp,
+        host: &'a impl TuiHost,
+        session: &SessionClient,
+    ) {
         app.sync_arguments(host);
         let request = app.models_request();
         if self.models.as_ref().map(|(id, _)| *id) != request {

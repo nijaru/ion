@@ -83,7 +83,7 @@ async fn racing_and_late_waits_report_fencing() {
 async fn read_traffic_cannot_starve_completion_or_interrupt() {
     use futures_util::stream;
     use ion_agent::{EventStream, Runtime, ScriptedProvider, StreamEvent, TurnOutcome};
-    use std::{sync::Arc, time::Duration};
+    use std::time::Duration;
     use tokio::sync::oneshot;
     use tokio_util::sync::CancellationToken;
 
@@ -96,12 +96,12 @@ async fn read_traffic_cannot_starve_completion_or_interrupt() {
             Ok(StreamEvent::Done(say("done")))
         })) as EventStream)]);
         let rt = Runtime::builder(provider, model()).build().unwrap();
-        let s = Arc::new(rt.open_memory().await.unwrap());
+        let s = rt.open_memory().await.unwrap();
         let turn = s.submit(input("test")).await.unwrap().turn();
         let stop = CancellationToken::new();
         let mut tasks = tokio::task::JoinSet::new();
         for _ in 0..96 {
-            let s = s.clone();
+            let s = s.client();
             let cancel = stop.clone();
             tasks.spawn(async move {
                 while !cancel.is_cancelled() {
@@ -126,7 +126,7 @@ async fn read_traffic_cannot_starve_completion_or_interrupt() {
         while let Some(out) = tasks.join_next().await {
             out.unwrap();
         }
-        Arc::into_inner(s).unwrap().close().await.unwrap();
+        s.close().await.unwrap();
     }
 }
 

@@ -1,5 +1,5 @@
 use super::{ModelMeta, TuiHost};
-use ion_agent::{Session, SessionSettings};
+use ion_agent::{SessionClient, SessionSettings};
 use std::{fs::File, io::Read, path::Path};
 
 #[derive(Default)]
@@ -15,7 +15,7 @@ pub(super) struct Snapshot {
 
 impl Snapshot {
     pub async fn read(
-        session: &Session,
+        session: &SessionClient,
         host: &impl TuiHost,
     ) -> Result<Self, ion_agent::RuntimeError> {
         let settings = session.settings().await?;

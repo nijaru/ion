@@ -180,8 +180,10 @@ async fn interrupt_joins_active_tool_and_skips_remaining_calls() {
     let path = dir.path().join("session.db");
     let s = rt.open_new(&path).await.unwrap();
     let h = s.history().unwrap();
-    let mut obs = s.observe();
-    let run = s.submit(input("run")).await.unwrap();
+    let sender = s.client();
+    let peer = s.client();
+    let mut obs = peer.observe();
+    let run = sender.submit(input("run")).await.unwrap();
     let turn = run.turn();
     tokio::time::timeout(Duration::from_secs(5), started.notified())
         .await
@@ -205,8 +207,10 @@ async fn interrupt_joins_active_tool_and_skips_remaining_calls() {
     .await
     .unwrap();
     assert!(intent);
-    assert_eq!(s.status().await.unwrap().1, Some(turn));
-    let mut interrupt = Box::pin(s.interrupt());
+    drop(sender);
+    assert_eq!(peer.status().await.unwrap().1, Some(turn));
+    assert!(!h.unfinished_turn().unwrap().unwrap().stopping);
+    let mut interrupt = Box::pin(peer.interrupt());
     tokio::select! {
         x = &mut interrupt => panic!("settled without joining: {x:?}"),
         () = cancelled.notified() => {}
@@ -819,6 +823,91 @@ async fn passive_reopen_requires_explicit_recovery_and_never_replays_unsafe_inte
     assert_eq!(text.matches("outcome unknown").count(), 1, "{text}");
     assert!(text.contains("verify before retrying"), "{text}");
     s.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn drain_rejects_waiting_commands_but_keeps_the_interrupt_path_live() {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        for interrupt_first in [true, false] {
+            let rt = Runtime::builder(
+                ScriptedProvider::from_streams([Ok(Box::pin(stream::pending()) as EventStream)]),
+                model(),
+            )
+            .build()
+            .unwrap();
+            let owner = rt.open_memory().await.unwrap();
+            let a = owner.client();
+            let b = owner.client();
+            let run = a.submit(input("hold")).await.unwrap();
+            let head = a.enqueue_follow_up(None, input("head")).await;
+            let mut queued = Box::pin(b.follow_up(input("queued")));
+            assert!(futures_util::poll!(&mut queued).is_pending());
+            let mut pending: Vec<_> = (0..128)
+                .map(|_| Box::pin(a.submit(input("late"))))
+                .collect();
+            for request in &mut pending {
+                assert!(futures_util::poll!(request).is_pending());
+            }
+            let mut stop = Box::pin(b.interrupt());
+            if interrupt_first {
+                assert!(futures_util::poll!(&mut stop).is_pending());
+            }
+            let mut drain = Box::pin(owner.close());
+            assert!(futures_util::poll!(&mut drain).is_pending());
+            for request in pending {
+                assert!(matches!(request.await, Err(RuntimeError::Closed)));
+            }
+            assert!(matches!(
+                queued.await,
+                Err(RuntimeError::Closed | RuntimeError::AdmissionCancelled)
+            ));
+            assert!(matches!(
+                head.admit().await,
+                Err(RuntimeError::Closed | RuntimeError::AdmissionCancelled)
+            ));
+            assert!(stop.await.unwrap().cleanup_errors.is_empty());
+            assert_eq!(run.wait().await.unwrap().outcome, TurnOutcome::Stopped);
+            assert!(drain.await.unwrap().cleanup_errors.is_empty());
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn owner_loss_stops_the_run_while_clients_and_feeds_survive() {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        for cancel_close in [false, true] {
+            let rt = Runtime::builder(
+                ScriptedProvider::from_streams([Ok(Box::pin(stream::pending()) as EventStream)]),
+                model(),
+            )
+            .build()
+            .unwrap();
+            let dir = tempdir().unwrap();
+            let path = dir.path().join("owner.db");
+            let owner = rt.open_new(&path).await.unwrap();
+            let client = owner.client();
+            let run = client.submit(input("hold")).await.unwrap();
+            let mut obs = client.observe();
+            if cancel_close {
+                let mut close = Box::pin(owner.close());
+                assert!(futures_util::poll!(&mut close).is_pending());
+                assert!(matches!(client.status().await, Err(RuntimeError::Closed)));
+                drop(close);
+            } else {
+                drop(owner);
+            }
+            assert_eq!(run.wait().await.unwrap().outcome, TurnOutcome::Stopped);
+            while obs.recv().await.is_some() {}
+            let reopened = rt.open_existing(&path).await.unwrap();
+            assert!(matches!(client.status().await, Err(RuntimeError::Closed)));
+            assert!(reopened.recovery().await.unwrap().is_none());
+            reopened.close().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

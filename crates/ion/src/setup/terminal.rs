@@ -69,6 +69,10 @@ impl<'a> Host<'a> {
 }
 
 impl TuiHost for Host<'_> {
+    fn on_quit(&self, session: &Session) {
+        session.request_close(ion_agent::CloseMode::StopAndJoin);
+    }
+
     fn input_history_dir(&self) -> Option<PathBuf> {
         (!self.cli.no_session && self.scope.borrow().current().cfg.ui.input_history)
             .then(|| self.setup.home.path().join("input-history"))

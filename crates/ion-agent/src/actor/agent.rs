@@ -238,7 +238,7 @@ impl Agent {
         }
     }
 
-    /// Transfer custody to a session client without reopening the journal.
+    /// Transfer the owning session without reopening the journal.
     /// An outstanding task remains owned by the returned agent on refusal.
     pub fn into_session(self) -> Result<Session, Box<Self>> {
         if self.pending.is_some() {

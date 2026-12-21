@@ -18,7 +18,7 @@ use crate::app::{session::Snapshot, skill, turns::ManualCompact};
 use crate::{Action, SessionSwitch, ShadowDiff, TuiApp, TuiError, TuiHost};
 
 mod commands;
-use commands::{execute, stop};
+use commands::execute;
 
 impl TuiApp {
     pub(super) async fn refresh_workspace_notice(
@@ -129,7 +129,7 @@ pub(super) async fn drive<W: Write>(
             clear_dock(app, out, false).await?;
             return Ok(None);
         }
-        if matches!(app.actions.front(), Some(Action::Interrupt | Action::Exit)) {
+        if matches!(app.actions.front(), Some(Action::Interrupt)) {
             session.cancel_follow_ups();
             if let Some((cancel, _)) = &command {
                 cancel.cancel();
@@ -154,14 +154,14 @@ pub(super) async fn drive<W: Write>(
         {
             let msg = format!("Could not save settings: {err}");
             if exiting {
-                stop(session).await?;
+                host.on_quit(session);
                 clear_dock(app, out, false).await?;
                 return Err(io::Error::other(msg).into());
             }
             app.status = Some(msg);
         }
         if exiting {
-            stop(session).await?;
+            host.on_quit(session);
             // Release the mutable tail before removing the composer. This is a
             // final presentation only: don't persist a visibility change.
             if app.inline() && app.next_item < app.transcript.items().len() {

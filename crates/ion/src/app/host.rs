@@ -73,7 +73,7 @@ pub use ion_session::sqlite::HistoryBinding as TreeSource;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionTarget {
-    /// Use the same canonical parent as `Session::history_path` for an open journal.
+    /// Use the same canonical parent as `SessionClient::history_path` for an open journal.
     pub path: PathBuf,
     pub id: ion_session::SessionId,
     pub rev: ion_session::Seq,
@@ -335,6 +335,10 @@ pub type SessionRows = Box<dyn ExactSizeIterator<Item = PickerRow<SessionTarget>
 
 #[allow(async_fn_in_trait)]
 pub trait TuiHost {
+    /// Explicit quit, before the final redraw. Embedded views detach by default.
+    /// A host that owns execution can request shutdown here and join on return.
+    fn on_quit(&self, _session: &Session) {}
+
     /// Opt into workspace-scoped editor recall for saved sessions.
     fn input_history_dir(&self) -> Option<PathBuf> {
         None

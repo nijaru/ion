@@ -1,20 +1,21 @@
 use super::output::Sender;
-use ion_agent::{Notice, Observer, RuntimeError, ToolError};
+use ion_agent::{Notice, Observer, RuntimeError, SessionClient, ToolError};
 use ion_ai::Message;
 use ion_session::TurnOutcome;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use super::{Bound, Updates, wire::Fault};
+use super::{Updates, wire::Fault};
 use crate::proto::ProtoError;
 
 pub(super) async fn run(
-    bound: &Bound,
+    id: &str,
+    session: &SessionClient,
     msg: Message,
     tx: &Sender,
     cancel: &CancellationToken,
 ) -> Result<Result<Value, Fault>, ProtoError> {
-    let status = match bound.opened.session.status_detail().await {
+    let (obs, status) = match session.observe_with_status().await {
         Ok(status) => status,
         Err(err) => return Ok(Err(Fault::runtime(err))),
     };
@@ -26,13 +27,12 @@ pub(super) async fn run(
     if cancel.is_cancelled() {
         return Ok(stop(TurnOutcome::Stopped));
     }
-    let obs = bound.opened.session.observe();
-    let run = match bound.opened.session.submit(msg).await {
+    let run = match session.submit(msg).await {
         Ok(run) => run,
         Err(err) => return Ok(Err(Fault::runtime(err))),
     };
     let updates = Updates { seq: status.rev };
-    let stream = stream(bound, tx, obs, &run, updates);
+    let stream = stream(id, session, tx, obs, &run, updates);
     tokio::pin!(stream);
     tokio::select! {
         res = &mut stream => res,
@@ -49,7 +49,8 @@ pub(super) async fn run(
 }
 
 async fn stream(
-    bound: &Bound,
+    id: &str,
+    session: &SessionClient,
     tx: &Sender,
     mut obs: Observer,
     run: &ion_agent::Run,
@@ -62,9 +63,9 @@ async fn stream(
             res = &mut wait => break res,
             note = obs.recv() => match note {
                 // ACP v1 chunks are append-only: publish only committed output.
-                Some(Notice::Committed(rec)) => updates.record(tx, &bound.id, &rec, false).await?,
+                Some(Notice::Committed(rec)) => updates.record(tx, id, &rec, false).await?,
                 Some(Notice::Lagged { .. }) => {
-                    replay(bound, tx, &mut updates, false).await?;
+                    replay(id, session, tx, &mut updates, false).await?;
                 }
                 None => break wait.await,
                 _ => {}
@@ -73,7 +74,7 @@ async fn stream(
     };
     // A cleanup failure also settles the task and can overtake committed tool results.
     if matches!(end, Ok(_) | Err(RuntimeError::Tool(ToolError::Cleanup(_)))) {
-        replay(bound, tx, &mut updates, false).await?;
+        replay(id, session, tx, &mut updates, false).await?;
     }
     Ok(end
         .map_err(Fault::runtime)
@@ -91,14 +92,15 @@ fn stop(outcome: TurnOutcome) -> Result<Value, Fault> {
 }
 
 pub(super) async fn replay(
-    bound: &Bound,
+    id: &str,
+    session: &SessionClient,
     tx: &Sender,
     updates: &mut Updates,
     history: bool,
 ) -> Result<(), ProtoError> {
-    let mut replay = bound.opened.session.replay(updates.seq).await?;
+    let mut replay = session.replay(updates.seq).await?;
     while let Some(rec) = replay.next().await? {
-        updates.record(tx, &bound.id, &rec, history).await?;
+        updates.record(tx, id, &rec, history).await?;
     }
     Ok(())
 }

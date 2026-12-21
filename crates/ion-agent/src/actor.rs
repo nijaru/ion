@@ -19,7 +19,7 @@ pub use commands::CommandIo;
 mod execution;
 mod model;
 use crate::{Admission, CloseMode, CloseReport, InterruptReport, ReceiptStatus, TurnSummary};
-use command::{Command, Control, Reply, ResultSlot, Settlement, StopReply};
+use command::{Command, Reply, ResultSlot, Settlement, StopReply};
 
 use std::{path::PathBuf, sync::Arc};
 
@@ -31,7 +31,9 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::{CatalogHandle, Notice, RuntimeError, RuntimeProfile, Session, ToolCatalog};
+use crate::{
+    CatalogHandle, Notice, RuntimeError, RuntimeProfile, Session, SessionClient, ToolCatalog,
+};
 pub(crate) use progress::Progress;
 pub(crate) use scope::{EFFECT, Scope};
 pub(crate) use scope::{EffectGuard, EffectTracker};
@@ -134,9 +136,10 @@ impl SessionActor {
         let (active, target) = watch::channel(None);
         let port = store.port();
         let weak = notices.downgrade();
-        // Interrupts coalesce before enqueue. Close consumes the session and
-        // can escalate an outstanding drain to stop-and-join.
+        // Only the owner holds shutdown. Clients can outlive it without
+        // keeping the actor running or contending for the interrupt slot.
         let (control, urgent) = mpsc::channel(1);
+        let (shutdown, close) = watch::channel(None);
         let (terminal, error) = watch::channel(None);
         let catalog = if depth == 0 {
             CatalogHandle::new(profile.tools.clone())
@@ -173,33 +176,31 @@ impl SessionActor {
             report: CloseReport::default(),
             hint: crate::turn::Hint::default(),
         };
-        let task = tokio::spawn(actor.run(rx, urgent));
+        let task = tokio::spawn(actor.run(control::Inbox::new(rx, urgent, close)));
         Ok(Session {
-            follow_ups,
-            port,
-            active: target,
-            tx,
-            control,
-            interrupt: Default::default(),
-            error,
+            client: Arc::new(SessionClient {
+                follow_ups,
+                port,
+                active: target,
+                tx,
+                control,
+                interrupt: Default::default(),
+                error,
+                id,
+                notices: weak,
+                history,
+            }),
+            shutdown,
             catalog,
-            id,
-            notices: weak,
-            history,
             task,
         })
     }
 
-    async fn run(
-        mut self,
-        mut rx: mpsc::Receiver<Command>,
-        mut urgent: mpsc::Receiver<Control>,
-    ) -> Result<CloseReport, RuntimeError> {
-        let result = if let Err(err) = self.drive(&mut rx, &mut urgent).await {
+    async fn run(mut self, mut inbox: control::Inbox) -> Result<CloseReport, RuntimeError> {
+        let result = if let Err(err) = self.drive(&mut inbox).await {
             let err = self.terminal.borrow().clone().unwrap_or(err);
             self.terminal.send_replace(Some(err.clone()));
-            drop(rx);
-            drop(urgent);
+            drop(inbox);
             if let Some(cancel) = &self.cancel {
                 cancel.cancel();
             }

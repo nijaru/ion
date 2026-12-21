@@ -21,6 +21,11 @@ struct Host<'a> {
 }
 
 impl TuiHost for Host<'_> {
+    fn on_quit(&self, session: &ion_agent::Session) {
+        assert_eq!(session.id(), &self.saved_id);
+        session.request_close(CloseMode::StopAndJoin);
+    }
+
     async fn discover_files(&self, cwd: PathBuf, _query: String) -> Vec<String> {
         self.scans.borrow_mut().push(cwd.clone());
         let name = cwd.file_name().unwrap().to_str().unwrap();
@@ -184,9 +189,11 @@ pub(super) async fn fixture(dir: &Path) {
         host.scans.into_inner(),
         [dir.join("initial"), dir.join("fresh"), dir.join("saved")]
     );
-    assert_eq!(session.settings().await.unwrap().model, model("saved"));
-    assert!(session.status().await.unwrap().1.is_none());
-    let journal = session.page(ion_session::Seq(0), 64).await.unwrap();
+    let history = session.history().unwrap();
+    // Draining cannot downgrade the stop requested by the host on quit.
+    session.close().await.unwrap();
+    assert!(history.unfinished_turn().unwrap().is_none());
+    let journal = history.page(ion_session::Seq(0), 64).unwrap();
     assert!(journal.iter().any(|r| matches!(
         r.entry,
         ion_session::Entry::TurnEnded {
@@ -195,7 +202,6 @@ pub(super) async fn fixture(dir: &Path) {
         }
     )));
     assert_eq!(provider.0.requests().len(), 2);
-    session.close_with(CloseMode::StopAndJoin).await.unwrap();
     std::fs::remove_dir_all(dir).unwrap();
     println!("ION_FIXTURE_OK");
 }

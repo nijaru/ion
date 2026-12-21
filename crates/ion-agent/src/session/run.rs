@@ -1,4 +1,6 @@
-use super::{RuntimeError, Settlement, TurnId, TurnSummary};
+use super::{RuntimeError, TurnSummary};
+use crate::actor::command::{Reply, Settlement};
+use ion_session::TurnId;
 
 /// An accepted execution. The actor attaches this receipt before answering the
 /// caller, so a later admission cannot replace its completion or diagnostics.
@@ -8,14 +10,14 @@ use super::{RuntimeError, Settlement, TurnId, TurnSummary};
 pub struct Run {
     turn: TurnId,
     joined: Settlement,
-    stop: tokio::sync::mpsc::Sender<super::Reply<bool>>,
+    stop: tokio::sync::mpsc::Sender<Reply<bool>>,
 }
 
 impl Run {
     pub(crate) fn new(
         turn: TurnId,
         joined: Settlement,
-        stop: tokio::sync::mpsc::Sender<super::Reply<bool>>,
+        stop: tokio::sync::mpsc::Sender<Reply<bool>>,
     ) -> Self {
         Self { turn, joined, stop }
     }

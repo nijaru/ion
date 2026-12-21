@@ -187,7 +187,13 @@ impl Server {
         input
             .during(
                 Some((&bound.id, &cancel)),
-                prompt::run(bound, params.message(), tx, &cancel),
+                prompt::run(
+                    &bound.id,
+                    &bound.opened.session,
+                    params.message(),
+                    tx,
+                    &cancel,
+                ),
             )
             .await?
     }
@@ -270,7 +276,7 @@ async fn replay_load(
             tokio::select! {
                 biased;
                 () = cancel.cancelled() => Err(Fault::runtime("session load cancelled")),
-                out = prompt::replay(bound, tx, &mut updates, true) => {
+                out = prompt::replay(&bound.id, &bound.opened.session, tx, &mut updates, true) => {
                     out.map(|_| json!({})).map_err(Fault::runtime)
                 }
             }

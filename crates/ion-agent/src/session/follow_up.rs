@@ -1,5 +1,6 @@
-use super::{Admission, CancellationToken, Message, RequestKey, RuntimeError, Session};
-use ion_session::MachineError;
+use super::{Admission, CancellationToken, RuntimeError, SessionClient};
+use ion_ai::Message;
+use ion_session::{MachineError, RequestKey};
 use tokio::sync::{Mutex, watch};
 
 /// Waiting callers retain their own input. Only the FIFO head may attempt a
@@ -35,7 +36,7 @@ pub struct FollowUp<'a>(Ready<'a>);
 enum Ready<'a> {
     Recorded(Result<Admission, RuntimeError>),
     Head {
-        session: &'a Session,
+        session: &'a SessionClient,
         _slot: tokio::sync::MutexGuard<'a, ()>,
         key: Option<RequestKey>,
         input: Message,
@@ -43,7 +44,7 @@ enum Ready<'a> {
     },
 }
 
-impl Session {
+impl SessionClient {
     /// Queue a separate run behind successful work. Dropping before handoff
     /// withdraws the input; after handoff use a request key to reconcile it.
     pub fn follow_up(
@@ -80,6 +81,7 @@ impl Session {
             };
             let slot = tokio::select! {
                 biased;
+                () = self.tx.closed() => return FollowUp(Ready::Recorded(Err(self.closed()))),
                 head = self.follow_ups.fifo.lock() => head,
                 out = lookup => return FollowUp(Ready::Recorded(out)),
                 () = cancel.cancelled() => return FollowUp(Ready::Recorded(Err(RuntimeError::AdmissionCancelled))),

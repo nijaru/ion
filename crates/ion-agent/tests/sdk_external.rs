@@ -93,6 +93,35 @@ async fn tier1_prompt_and_tier2_keyed_submission_via_public_api() {
     session.close().await.unwrap();
 }
 
+#[tokio::test]
+async fn shared_clients_reconcile_a_lost_receipt_and_cannot_retain_the_writer() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("shared.db");
+    let provider = Arc::new(ScriptedProvider::new([say("first"), say("second")]));
+    let rt = Runtime::builder(provider.clone(), model()).build().unwrap();
+    let owner = rt.open_new(&path).await.unwrap();
+    let a = owner.client();
+    let b = owner.client();
+    let key = RequestKey("lost-ack".into());
+    let retry = key.clone();
+    tokio::spawn(async move {
+        drop(a.submit_keyed(key, input("one")).await.unwrap());
+    })
+    .await
+    .unwrap();
+    let admission = b.submit_keyed(retry, input("one")).await.unwrap();
+    assert!(matches!(admission, Admission::Existing { .. }));
+    assert_eq!(b.wait_task(admission.turn()).await.unwrap().text, "first");
+    assert_eq!(b.prompt("two").await.unwrap().text, "second");
+    assert_eq!(provider.requests().len(), 2);
+    let head = b.revision().await.unwrap();
+    owner.close().await.unwrap();
+    let reopened = rt.open_existing(&path).await.unwrap();
+    assert_eq!(reopened.revision().await.unwrap(), head);
+    assert!(matches!(b.prompt("late").await, Err(RuntimeError::Closed)));
+    reopened.close().await.unwrap();
+}
+
 const PROBE_MAIN: &str = r#"
 use ion_agent::{
     Admission, ContentPart, Message, ModelId, ModelRef, ProviderId, RequestKey, Response, Role,
@@ -138,15 +167,17 @@ async fn tier2() -> Result<(), RuntimeError> {
         role: Role::User,
         parts: vec![ContentPart::Text("hello".into())],
     };
-    let admission = session.submit_keyed(key, input).await?;
+    let client: std::sync::Arc<ion_agent::SessionClient> = session.client();
+    let admission = client.submit_keyed(key, input).await?;
     let turn = admission.turn();
     match admission {
         Admission::Started(run) => println!("tier2: started turn {:?}", run.turn()),
         Admission::Steered(_) => unreachable!("a prompt cannot steer"),
         Admission::Existing { receipt, .. } => println!("tier2: existing turn {:?}", receipt.turn),
     }
-    assert_eq!(session.wait_task(turn).await?.outcome, TurnOutcome::Completed);
+    assert_eq!(client.wait_task(turn).await?.outcome, TurnOutcome::Completed);
     assert!(session.close().await?.cleanup_errors.is_empty());
+    assert!(matches!(client.status().await, Err(RuntimeError::Closed)));
     Ok(())
 }
 

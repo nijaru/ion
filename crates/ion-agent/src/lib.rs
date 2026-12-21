@@ -41,8 +41,8 @@ mod native {
     pub use crate::profile::{CompactionPolicy, RuntimeBuilder, RuntimeProfile};
     pub use crate::session::{
         Admission, CloseMode, CloseReport, CompactOutcome, Compaction, FollowUp, InterruptReport,
-        ReceiptStatus, RestoreTools, RestoredTools, Run, Runtime, Session, SessionSettings,
-        SessionStatus, ToolUpdate, TurnSummary,
+        ReceiptStatus, RestoreTools, RestoredTools, Run, Runtime, Session, SessionClient,
+        SessionSettings, SessionStatus, ToolUpdate, TurnSummary,
     };
     pub use crate::tool::{
         CatalogHandle, ChildOutcome, ChildSession, ResolvedModel, Tool, ToolCapture, ToolCatalog,

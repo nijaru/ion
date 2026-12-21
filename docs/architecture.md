@@ -13,6 +13,27 @@ The [workspace map](../README.md#workspace) lists the crates. These boundaries e
 
 The shared driver runs in native and scripted WASI tests. A constrained host supplies its own execution environment. This does not make the native filesystem tools, process supervision or SQLite portable to Wasm.
 
+## Native session ownership
+
+A host opens one [Session](../crates/ion-agent/src/session.rs). It owns the
+actor task, runtime configuration and shutdown decision. The actor alone
+holds the journal writer lease. The host gives [clients](../crates/ion-agent/src/session/client.rs)
+access to the same command queue, interrupt settlement and revision history.
+These are trusted in-process handles, not remote authorization or sandbox
+boundaries. Providers, tool installation and approval callbacks stay with the host.
+
+A client leaving drops its own waits. On quit the CLI requests stop before
+the final redraw and joins after terminal restoration. An embedding host
+can keep the same session running. Headless and
+protocol hosts choose whether to drain or stop on disconnect. The actor
+checks for shutdown before dispatching each ordinary command. Work past
+that cutoff keeps its admission and settlement semantics. Drain still accepts
+interrupts. Owner loss escalates a drain to stop, even with clients attached.
+Only an awaited close reports cleanup and release of writer custody.
+
+This lifecycle is native. The portable driver still takes a host that supplies
+execution, storage and control servicing; it needs no native session handle.
+
 ## One place decides what happens next
 
 A request to fix a failing test follows the same decision path during normal execution and after reopening at a committed revision:
@@ -52,4 +73,4 @@ A journal revision can produce more than one displayed item. For example, a queu
 
 **Unattended restart.** A saved journal lets a host reopen known work. It does not schedule a wake after a crash. A host promising automatic progress would need to rediscover unfinished work even if it died between admission and scheduling, and handle duplicate wakes safely.
 
-**Shared live terminal attachment.** An SDK observer and a detached history reader do not let another terminal take control of a running session. Supporting that would require decisions about who owns the live process, who can stop work and what happens when the last client leaves.
+**Shared live terminal attachment.** Independent CLI processes do not discover or attach to a running owner. That requires a transport, an authorized host and a policy for the last client leaving.

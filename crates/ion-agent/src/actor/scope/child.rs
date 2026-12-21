@@ -9,7 +9,8 @@ use uuid::Uuid;
 
 use super::{MAX_DEPTH, Scope};
 use crate::{
-    ChildOutcome, ChildSession, RuntimeError, RuntimeProfile, Session, ToolError, TurnOutcome,
+    ChildOutcome, ChildSession, RuntimeError, RuntimeProfile, SessionClient, ToolError,
+    TurnOutcome,
     actor::{CloseMode, Disk, SessionActor, join_error},
 };
 
@@ -114,7 +115,10 @@ impl Inheritance {
     }
 }
 
-async fn recover_child(child: &Session, cancel: CancellationToken) -> Result<(), RuntimeError> {
+async fn recover_child(
+    child: &SessionClient,
+    cancel: CancellationToken,
+) -> Result<(), RuntimeError> {
     if let Some(proof) = child.recovery().await? {
         let run = child
             .resume(proof, cancel)

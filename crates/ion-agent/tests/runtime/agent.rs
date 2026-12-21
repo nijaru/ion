@@ -564,12 +564,13 @@ async fn competing_open_refuses_one_writer_and_shared_clients_survive_detach() {
     let path = dir.path().join("shared.db");
     rt.open_new(&path).await.unwrap().close().await.unwrap();
     timeout(Duration::from_secs(5), async {
-        let session = match tokio::join!(rt.open_existing(&path), rt.open_existing(&path)) {
+        let owner = match tokio::join!(rt.open_existing(&path), rt.open_existing(&path)) {
             (Ok(s), Err(RuntimeError::Journal(JournalError::LeaseHeld)))
-            | (Err(RuntimeError::Journal(JournalError::LeaseHeld)), Ok(s)) => Arc::new(s),
+            | (Err(RuntimeError::Journal(JournalError::LeaseHeld)), Ok(s)) => s,
             _ => panic!("expected one writer and one lease refusal"),
         };
-        let peer = session.clone();
+        let session = owner.client();
+        let peer = owner.client();
         let mut feed = session.follow(Seq(0));
         let run = session.submit(input("original")).await.unwrap();
         let turn = run.turn();
@@ -597,7 +598,11 @@ async fn competing_open_refuses_one_writer_and_shared_clients_survive_detach() {
             assert_eq!(reconnect.next().await.unwrap(), Notice::Committed(row));
         }
         assert_eq!(corrections, 1);
-        Arc::into_inner(peer).unwrap().close().await.unwrap();
+        owner.close().await.unwrap();
+        assert!(matches!(
+            peer.submit(input("stale")).await,
+            Err(RuntimeError::Closed)
+        ));
         let reopened = rt.open_existing(&path).await.unwrap();
         assert_eq!(reopened.revision().await.unwrap(), reconnect.revision());
         assert_eq!(reopened.wait_task(turn).await.unwrap(), end);

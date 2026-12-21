@@ -1,4 +1,4 @@
-use ion_agent::Session;
+use ion_agent::SessionClient;
 use ion_session::{Entry, Record, Seq};
 
 use super::OversizedEntry;
@@ -8,7 +8,7 @@ use crate::proto::{
 };
 
 pub(super) async fn entries(
-    session: &Session,
+    session: &SessionClient,
     id: &Option<String>,
     after: Seq,
     limit: usize,

@@ -1,14 +1,15 @@
 use std::sync::Arc;
 
 use ion_session::{Event, MachineError};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
-use super::{CloseMode, Command, Control, InterruptReport, SessionActor, reply};
+use super::{CloseMode, Command, InterruptReport, SessionActor, StopReply, reply};
 use crate::{RuntimeError, ToolUpdate};
 
-pub(super) struct Inbox<'a> {
-    rx: &'a mut mpsc::Receiver<Command>,
-    urgent: &'a mut mpsc::Receiver<Control>,
+pub(super) struct Inbox {
+    rx: mpsc::Receiver<Command>,
+    urgent: mpsc::Receiver<StopReply>,
+    shutdown: watch::Receiver<Option<CloseMode>>,
     closing: Option<CloseMode>,
 }
 
@@ -18,14 +19,16 @@ enum Wake<T> {
     Closed,
 }
 
-impl<'a> Inbox<'a> {
+impl Inbox {
     pub(super) fn new(
-        rx: &'a mut mpsc::Receiver<Command>,
-        urgent: &'a mut mpsc::Receiver<Control>,
+        rx: mpsc::Receiver<Command>,
+        urgent: mpsc::Receiver<StopReply>,
+        shutdown: watch::Receiver<Option<CloseMode>>,
     ) -> Self {
         Self {
             rx,
             urgent,
+            shutdown,
             closing: None,
         }
     }
@@ -36,7 +39,7 @@ impl SessionActor {
     // same control plane at every wait, without detaching the worker on error.
     pub(super) async fn next_work(
         &mut self,
-        inbox: &mut Inbox<'_>,
+        inbox: &mut Inbox,
     ) -> Result<Option<super::drive::Next>, RuntimeError> {
         match self
             .service(inbox, std::future::pending::<std::convert::Infallible>())
@@ -48,10 +51,7 @@ impl SessionActor {
         }
     }
 
-    pub(super) async fn service_controls(
-        &mut self,
-        inbox: &mut Inbox<'_>,
-    ) -> Result<(), RuntimeError> {
+    pub(super) async fn service_controls(&mut self, inbox: &mut Inbox) -> Result<(), RuntimeError> {
         // The driver owns the remaining calls. Give stops and their hooks
         // priority before it selects the next group.
         match self.service(inbox, std::future::ready(())).await? {
@@ -65,7 +65,7 @@ impl SessionActor {
 
     pub(super) async fn join_step<T: Send + 'static>(
         &mut self,
-        inbox: &mut Inbox<'_>,
+        inbox: &mut Inbox,
         mut job: tokio::task::JoinHandle<T>,
     ) -> Result<T, RuntimeError> {
         match self.service(inbox, &mut job).await {
@@ -84,12 +84,13 @@ impl SessionActor {
 
     async fn service<T>(
         &mut self,
-        inbox: &mut Inbox<'_>,
+        inbox: &mut Inbox,
         mut job: impl Future<Output = T> + Unpin,
     ) -> Result<Wake<T>, RuntimeError> {
         let Inbox {
             rx,
             urgent,
+            shutdown,
             closing,
         } = inbox;
         loop {
@@ -112,32 +113,42 @@ impl SessionActor {
             let hook_running = self.stop_hook.is_some();
             tokio::select! {
                 biased;
-                cmd = async {
+                mode = async {
                     tokio::select! {
                         biased;
-                        cmd = urgent.recv() => cmd,
+                        changed = shutdown.changed() => changed.ok().and_then(|_| *shutdown.borrow_and_update()),
                         () = self.root.cancelled() => None,
                     }
                 }, if *closing != Some(CloseMode::StopAndJoin) => {
-                    match cmd {
-                        Some(Control::Close(CloseMode::Drain)) => *closing = Some(CloseMode::Drain),
-                        Some(Control::Close(CloseMode::StopAndJoin)) | None => {
-                            *closing = Some(CloseMode::StopAndJoin);
-                            rx.close();
-                            if self.interrupt.is_none() && (self.cancel.is_some() || self.work.restoring()) {
+                    // A drain closes admission, not the stop path. Drop pending
+                    // replies now rather than after a potentially long tool run.
+                    rx.close();
+                    while rx.recv().await.is_some() {}
+                    let mode = mode.unwrap_or(CloseMode::StopAndJoin);
+                    *closing = Some(mode);
+                    if mode == CloseMode::StopAndJoin {
+                        urgent.close();
+                        // An interrupt already in progress has committed its stop.
+                        // A queued one shares the owner's stop and cleanup report.
+                        if self.interrupt.is_none() {
+                            self.interrupt = urgent.recv().await;
+                            if self.cancel.is_some() || self.work.restoring() {
                                 self.stop().await?;
+                            } else if self.stop_hook.is_none() {
+                                // An idle interrupt does not own a previous task's warnings.
+                                self.finish_interrupt(Ok(InterruptReport::default()));
                             }
                         }
-                        Some(Control::Interrupt(tx)) => {
-                            self.interrupt = Some(tx);
-                            let stopped = self.stop().await;
-                            super::check_commit(&stopped)?;
-                            match stopped {
-                                Ok(true) => {}
-                                Ok(false) => self.finish_interrupt(Ok(InterruptReport::default())),
-                                Err(err) => self.finish_interrupt(Err(err)),
-                            }
-                        }
+                    }
+                }
+                Some(tx) = urgent.recv(), if *closing != Some(CloseMode::StopAndJoin) => {
+                    self.interrupt = Some(tx);
+                    let stopped = self.stop().await;
+                    super::check_commit(&stopped)?;
+                    match stopped {
+                        Ok(true) => {}
+                        Ok(false) => self.finish_interrupt(Ok(InterruptReport::default())),
+                        Err(err) => self.finish_interrupt(Err(err)),
                     }
                 }
                 // A run owns its stop channel across continuations. Check it
@@ -175,7 +186,13 @@ impl SessionActor {
                     return Ok(Wake::Work(super::drive::Next::Ready));
                 }
                 out = self.work.next(hook_running) => return out.map(Wake::Work),
-                Some(cmd) = rx.recv(), if closing.is_none() => self.handle(cmd).await?,
+                Some(cmd) = rx.recv(), if closing.is_none() => {
+                    // Shutdown may race the earlier select poll. Dequeue is the
+                    // admission cutoff; already-dispatched work keeps its receipt.
+                    if matches!(shutdown.has_changed(), Ok(false)) && !self.root.is_cancelled() {
+                        self.handle(cmd).await?;
+                    }
+                }
             }
         }
     }

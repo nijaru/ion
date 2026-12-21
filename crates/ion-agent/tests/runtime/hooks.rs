@@ -429,7 +429,7 @@ async fn denied_idempotent_call_has_no_intent_to_replay_after_loss() {
 }
 
 struct Reentrant {
-    session: Mutex<std::sync::Weak<ion_agent::Session>>,
+    session: Mutex<std::sync::Weak<ion_agent::SessionClient>>,
 }
 
 impl Hook for Reentrant {
@@ -486,8 +486,8 @@ async fn hooks_can_steer_and_interrupt_reports_stop_warning() {
         .hooks(HookPipeline::new(vec![hook.clone()]))
         .build()
         .unwrap();
-    let s = Arc::new(rt.open_memory().await.unwrap());
-    *hook.session.lock().unwrap() = Arc::downgrade(&s);
+    let s = rt.open_memory().await.unwrap();
+    *hook.session.lock().unwrap() = Arc::downgrade(&s.client());
     let run = s.submit(super::input("run")).await.unwrap();
     let turn = run.turn();
     tokio::time::timeout(Duration::from_secs(5), started.notified())
@@ -510,7 +510,6 @@ async fn hooks_can_steer_and_interrupt_reports_stop_warning() {
     let next = s.submit(super::input("next")).await.unwrap();
     assert!(!run.request_stop().await.unwrap());
     next.wait().await.unwrap();
-    let s = Arc::try_unwrap(s).ok().unwrap();
     assert_eq!(s.close().await.unwrap().cleanup_errors, ["stop warning"]);
     assert!(matches!(run.wait().await,
         Err(ion_agent::RuntimeError::Tool(ion_agent::ToolError::Cleanup(msg))) if msg == "stop warning"
@@ -541,7 +540,10 @@ async fn concurrent_interrupts_join_one_stop_and_cannot_spill_into_the_next_turn
     let first = s.submit(super::input("one")).await.unwrap().turn();
     // Poll more callers than the control queue can hold, without yielding
     // to the actor. Abandon the initiating waiter and delay the rest.
-    let mut stops: Vec<_> = (0..128).map(|_| Box::pin(s.interrupt())).collect();
+    let clients = [s.client(), s.client()];
+    let mut stops: Vec<_> = (0..128)
+        .map(|i| Box::pin(clients[i % 2].interrupt()))
+        .collect();
     for stop in &mut stops {
         assert!(futures_util::poll!(stop).is_pending());
     }
@@ -557,7 +559,12 @@ async fn concurrent_interrupts_join_one_stop_and_cannot_spill_into_the_next_turn
     let report = s.interrupt().await.unwrap();
     assert_eq!(report.cleanup_errors, [format!("stop {}", second.0)]);
     assert!(s.interrupt().await.unwrap().cleanup_errors.is_empty());
+    let client = s.client();
+    let mut idle = Box::pin(client.interrupt());
+    assert!(futures_util::poll!(&mut idle).is_pending());
+    s.request_close(ion_agent::CloseMode::StopAndJoin);
     assert_eq!(s.close().await.unwrap().cleanup_errors.len(), 2);
+    assert!(idle.await.unwrap().cleanup_errors.is_empty());
 }
 
 #[tokio::test]
