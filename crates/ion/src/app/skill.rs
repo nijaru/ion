@@ -1,4 +1,4 @@
-use std::{future::Future, path::PathBuf};
+use super::terminal::{Job, Work};
 
 use super::{SkillCommand, TuiApp, TuiHost, commands::SKILL, turns::Delivery};
 
@@ -87,75 +87,61 @@ impl TuiApp {
 
 type Rows = Result<Vec<SkillCommand>, String>;
 type Read = Result<String, String>;
-use super::terminal::{Job, recv};
 
-pub(super) struct Jobs<L, R> {
-    load: Option<Job<L>>,
-    read: Option<Job<R>>,
-    ready: Option<(u64, Read)>,
+// A finished read still belongs to its invocation until queued edits drain.
+enum Expansion<'a> {
+    Reading(Work<'a, Read>),
+    Ready(Read),
 }
 
-impl<L, R> Jobs<L, R>
-where
-    L: Future<Output = Rows>,
-    R: Future<Output = Read>,
-{
-    pub(super) fn new() -> Self {
-        Self {
-            load: None,
-            read: None,
-            ready: None,
-        }
-    }
+#[derive(Default)]
+pub(super) struct Jobs<'a> {
+    load: Job<'a, Rows>,
+    expansion: Option<(u64, Expansion<'a>)>,
+}
 
-    pub(super) fn sync(
-        &mut self,
-        app: &mut TuiApp,
-        input_empty: bool,
-        load: impl FnOnce(PathBuf) -> L,
-        read: impl FnOnce(SkillCommand, String) -> R,
-    ) {
+impl<'a> Jobs<'a> {
+    pub(super) fn sync(&mut self, app: &mut TuiApp, input_empty: bool, host: &'a impl TuiHost) {
         let req = app.skill_submit.current(app.composer.rev());
-        let scan = app.complete.skill_scan(req.is_some());
-        if self.load.as_ref().map(|(id, _)| *id) != scan.map(|(id, _)| id) {
-            self.load = scan.map(|(id, cwd)| (id, Box::pin(load(cwd.into()))));
+        self.load
+            .sync_with(app.complete.skill_scan(req.is_some()), |cwd| {
+                host.discover_skills(cwd.into())
+            });
+        if self.expansion.as_ref().map(|(id, _)| *id) != req.map(|r| r.id) {
+            self.expansion = None;
         }
-        let id = req.map(|req| req.id);
-        if self.read.as_ref().is_some_and(|(i, _)| Some(*i) != id) {
-            self.read = None;
-        }
-        if self.ready.as_ref().is_some_and(|(i, _)| Some(*i) != id) {
-            self.ready = None;
-        }
-        // A ready expansion must yield to edits already queued for the composer.
-        if let Some(req) = req.filter(|_| input_empty) {
-            if let Some((_, res)) = self.ready.take() {
-                app.skill_finished(req, res);
-            } else if self.read.is_none()
-                && let Some(args) = app.skill_args()
-            {
-                match args {
-                    Ok((skill, args)) => self.read = Some((req.id, Box::pin(read(skill, args)))),
-                    Err(err) => app.skill_finished(req, Err(err)),
+        let Some(req) = req.filter(|_| input_empty) else {
+            return;
+        };
+        match self.expansion.take() {
+            Some((_, Expansion::Ready(res))) => app.skill_finished(req, res),
+            reading @ Some(_) => self.expansion = reading,
+            None => match app.skill_args() {
+                Some(Ok((skill, args))) => {
+                    let work = Box::pin(expand(host, skill, args));
+                    self.expansion = Some((req.id, Expansion::Reading(work)));
                 }
-            }
+                Some(Err(err)) => app.skill_finished(req, Err(err)),
+                None => {}
+            },
         }
     }
 
     pub(super) async fn wait(&mut self) -> Option<(u64, Rows)> {
+        let Some((id, Expansion::Reading(work))) = &mut self.expansion else {
+            return Some(self.load.wait().await);
+        };
         tokio::select! {
-            rows = recv(&mut self.load) => {
-                Some(rows)
-            }
-            res = recv(&mut self.read) => {
-                self.ready = Some(res);
+            rows = self.load.wait() => Some(rows),
+            res = work => {
+                self.expansion = Some((*id, Expansion::Ready(res)));
                 None
             }
         }
     }
 }
 
-pub(super) async fn expand(host: &impl TuiHost, skill: SkillCommand, args: String) -> Read {
+async fn expand(host: &impl TuiHost, skill: SkillCommand, args: String) -> Read {
     let name = skill.name.clone();
     host.expand_skill(skill, args)
         .await

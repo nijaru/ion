@@ -109,7 +109,7 @@ pub(super) async fn drive<W: Write>(
     let mut compact: Option<ion_agent::Compaction> = None;
     let mut readers = artifacts::Jobs::default();
     let mut discovery = discovery::Jobs::default();
-    let mut skills = skill::Jobs::new();
+    let mut skills = skill::Jobs::default();
     // A startup picker has no underlying conversation to fall back to.
     let picking = app.sessions_scope().is_some();
     let mut branch = None;
@@ -277,12 +277,7 @@ pub(super) async fn drive<W: Write>(
             }
             app.update_complete();
         }
-        skills.sync(
-            app,
-            drained,
-            |cwd| host.discover_skills(cwd),
-            |skill, args| skill::expand(host, skill, args),
-        );
+        skills.sync(app, drained, host);
         discovery.sync(app, host, session);
         if branch.is_none()
             && std::mem::take(&mut app.session.refresh)

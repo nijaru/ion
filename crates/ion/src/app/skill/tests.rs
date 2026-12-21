@@ -1,4 +1,8 @@
-use std::{cell::Cell, path::Path, time::Instant};
+use std::{
+    cell::Cell,
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
 use futures_util::FutureExt;
 use ion_agent::SessionSettings;
@@ -69,22 +73,14 @@ fn draft(app: &mut TuiApp, text: &str) {
 async fn enter_uses_the_typed_name_and_keeps_failed_drafts() {
     let host = Host::default();
     let mut app = app();
-    let mut jobs = Jobs::new();
-    let sync = |jobs: &mut Jobs<_, _>, app: &mut TuiApp| {
-        jobs.sync(
-            app,
-            true,
-            |cwd| host.discover_skills(cwd),
-            |s, a| expand(&host, s, a),
-        );
-    };
+    let mut jobs = Jobs::default();
     draft(&mut app, "/skill:rev");
     key(&mut app, Key::Enter);
-    sync(&mut jobs, &mut app);
+    jobs.sync(&mut app, true, &host);
     host.load.notify_one();
     let (id, rows) = jobs.wait().now_or_never().unwrap().unwrap();
     app.skills_loaded(id, rows);
-    sync(&mut jobs, &mut app);
+    jobs.sync(&mut app, true, &host);
     assert_eq!(app.composer.text(), "/skill:rev");
     assert!(app.status.as_deref().unwrap().contains("Unknown skill"));
     assert_eq!(app.next_action(), None);
@@ -94,13 +90,13 @@ async fn enter_uses_the_typed_name_and_keeps_failed_drafts() {
     key(&mut app, Key::Tab);
     assert_eq!(app.composer.text(), "/skill:review-more ");
     key(&mut app, Key::Enter);
-    sync(&mut jobs, &mut app);
+    jobs.sync(&mut app, true, &host);
     host.read.notify_one();
     assert_eq!(
         jobs.wait().now_or_never().map(|res| res.is_none()),
         Some(true)
     );
-    sync(&mut jobs, &mut app);
+    jobs.sync(&mut app, true, &host);
     assert_eq!(app.composer.text(), "/skill:review-more ");
     assert!(app.status.as_deref().unwrap().contains("manifest removed"));
     assert_eq!(app.next_action(), None);
@@ -108,13 +104,13 @@ async fn enter_uses_the_typed_name_and_keeps_failed_drafts() {
     draft(&mut app, "/skill:review");
     key(&mut app, Key::Down);
     key(&mut app, Key::Enter);
-    sync(&mut jobs, &mut app);
+    jobs.sync(&mut app, true, &host);
     host.read.notify_one();
     assert_eq!(
         jobs.wait().now_or_never().map(|res| res.is_none()),
         Some(true)
     );
-    sync(&mut jobs, &mut app);
+    jobs.sync(&mut app, true, &host);
     assert_eq!(
         app.next_action(),
         Some(Action::Submit {
@@ -131,21 +127,13 @@ async fn escape_and_resize_work_while_enter_waits_for_discovery_or_read() {
         let mut app = app();
         draft(&mut app, "/skill:review task");
         key(&mut app, Key::Enter);
-        let mut jobs = Jobs::new();
-        let sync = |jobs: &mut Jobs<_, _>, app: &mut TuiApp| {
-            jobs.sync(
-                app,
-                true,
-                |cwd| host.discover_skills(cwd),
-                |s, a| expand(&host, s, a),
-            );
-        };
-        sync(&mut jobs, &mut app);
+        let mut jobs = Jobs::default();
+        jobs.sync(&mut app, true, &host);
         if reading {
             host.load.notify_one();
             let (id, rows) = jobs.wait().now_or_never().unwrap().unwrap();
             app.skills_loaded(id, rows);
-            sync(&mut jobs, &mut app);
+            jobs.sync(&mut app, true, &host);
         }
         assert!(jobs.wait().now_or_never().is_none());
         assert_eq!(host.reads.get(), usize::from(reading));
@@ -161,7 +149,7 @@ async fn escape_and_resize_work_while_enter_waits_for_discovery_or_read() {
         assert!(screen.contains("/skill:review task"));
         assert!(screen.contains("Skill invocation cancelled"));
 
-        sync(&mut jobs, &mut app);
+        jobs.sync(&mut app, true, &host);
         host.load.notify_one();
         host.read.notify_one();
         assert!(jobs.wait().now_or_never().is_none());
@@ -175,22 +163,14 @@ async fn a_newer_edit_and_enter_discard_pending_or_ready_expansion() {
     for ready in [false, true] {
         let host = Host::default();
         let mut app = app();
-        let mut jobs = Jobs::new();
-        let sync = |jobs: &mut Jobs<_, _>, app: &mut TuiApp, input_empty| {
-            jobs.sync(
-                app,
-                input_empty,
-                |cwd| host.discover_skills(cwd),
-                |s, a| expand(&host, s, a),
-            );
-        };
+        let mut jobs = Jobs::default();
         draft(&mut app, "/skill:review old");
         key(&mut app, Key::Enter);
-        sync(&mut jobs, &mut app, true);
+        jobs.sync(&mut app, true, &host);
         host.load.notify_one();
         let (id, rows) = jobs.wait().now_or_never().unwrap().unwrap();
         app.skills_loaded(id, rows);
-        sync(&mut jobs, &mut app, true);
+        jobs.sync(&mut app, true, &host);
         assert!(jobs.wait().now_or_never().is_none());
         assert_eq!(host.reads.get(), 1);
         if ready {
@@ -199,19 +179,19 @@ async fn a_newer_edit_and_enter_discard_pending_or_ready_expansion() {
                 jobs.wait().now_or_never().map(|res| res.is_none()),
                 Some(true)
             );
-            sync(&mut jobs, &mut app, false);
+            jobs.sync(&mut app, false, &host);
             assert_eq!(app.composer.text(), "/skill:review old");
             assert_eq!(app.next_action(), None);
         }
         key(&mut app, Key::Char('!'));
         key(&mut app, Key::Ctrl('-'));
-        sync(&mut jobs, &mut app, true);
+        jobs.sync(&mut app, true, &host);
         assert_eq!(app.composer.text(), "/skill:review old");
         assert_eq!(app.next_action(), None);
 
         draft(&mut app, "new prompt");
         key(&mut app, Key::Enter);
-        sync(&mut jobs, &mut app, true);
+        jobs.sync(&mut app, true, &host);
         host.read.notify_one();
         assert!(jobs.wait().now_or_never().is_none());
         assert_eq!(
@@ -229,17 +209,9 @@ async fn a_newer_edit_and_enter_discard_pending_or_ready_expansion() {
 async fn changing_cwd_invalidates_cached_skills_and_old_scan_results() {
     let host = Host::default();
     let mut app = app();
-    let mut jobs = Jobs::new();
-    let sync = |jobs: &mut Jobs<_, _>, app: &mut TuiApp| {
-        jobs.sync(
-            app,
-            true,
-            |cwd| host.discover_skills(cwd),
-            |s, a| expand(&host, s, a),
-        );
-    };
+    let mut jobs = Jobs::default();
     draft(&mut app, "/skill:review");
-    sync(&mut jobs, &mut app);
+    jobs.sync(&mut app, true, &host);
     host.load.notify_one();
     let (old, rows) = jobs.wait().now_or_never().unwrap().unwrap();
     app.skills_loaded(old, rows.clone());
@@ -248,7 +220,7 @@ async fn changing_cwd_invalidates_cached_skills_and_old_scan_results() {
         Path::new("first/review")
     );
     key(&mut app, Key::Enter);
-    sync(&mut jobs, &mut app);
+    jobs.sync(&mut app, true, &host);
     assert!(jobs.wait().now_or_never().is_none());
 
     app.session.settings.as_mut().unwrap().cwd = "second".into();
@@ -256,13 +228,13 @@ async fn changing_cwd_invalidates_cached_skills_and_old_scan_results() {
     assert!(app.complete.skill("review").is_none());
     app.skills_loaded(old, rows);
     assert!(app.complete.skill("review").is_none());
-    sync(&mut jobs, &mut app);
+    jobs.sync(&mut app, true, &host);
     host.load.notify_one();
     host.read.notify_one();
     let (new, rows) = jobs.wait().now_or_never().unwrap().unwrap();
     assert_ne!(new, old);
     app.skills_loaded(new, rows);
-    sync(&mut jobs, &mut app);
+    jobs.sync(&mut app, true, &host);
     assert!(jobs.wait().now_or_never().is_none());
     assert_eq!(app.next_action(), None);
     assert_eq!(

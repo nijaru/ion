@@ -7,6 +7,30 @@ use ion_ai::{ContentPart, Message, Role};
 use ion_session::{MachineError, TurnId};
 
 #[tokio::test]
+async fn replacing_a_read_drops_only_the_superseded_request() {
+    use futures_util::FutureExt;
+    use tokio::sync::oneshot;
+
+    let mut job = super::super::Job::default();
+    let (old, first) = oneshot::channel();
+    job.sync_with(Some((1, first)), |rx| rx);
+    // An input event wins the select. The same request must keep its progress.
+    assert!(job.wait().now_or_never().is_none());
+    let (duplicate, retry) = oneshot::channel();
+    job.sync_with(Some((1, retry)), |rx| rx);
+    assert!(duplicate.is_closed());
+    assert!(!old.is_closed());
+
+    // Even a completed but unobserved result loses to a new query.
+    old.send("old").unwrap();
+    let (new, next) = oneshot::channel();
+    job.sync_with(Some((2, next)), |rx| rx);
+    new.send("new").unwrap();
+    assert_eq!(job.wait().await, (2, Ok("new")));
+    assert!(job.wait().now_or_never().is_none());
+}
+
+#[tokio::test]
 async fn switch_releases_old_writer_before_retirement_and_keeps_the_new_session() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("old.db");
@@ -852,7 +876,12 @@ fn late_steer_refusal_does_not_attach_to_an_unrelated_start() {
 fn slow_skill_expansion_obeys_the_outcome_of_the_turn_it_was_queued_on() {
     use futures_util::FutureExt;
     use ion_session::TurnOutcome;
-    use std::future::ready;
+    struct Host;
+    impl TuiHost for Host {
+        async fn expand_skill(&self, _: crate::SkillCommand, _: String) -> Result<String, String> {
+            Ok("expanded".into())
+        }
+    }
     for (finish_first, outcome) in [
         (true, TurnOutcome::MaxTokens),
         (false, TurnOutcome::MaxTokens),
@@ -872,20 +901,12 @@ fn slow_skill_expansion_obeys_the_outcome_of_the_turn_it_was_queued_on() {
         let invocation = "/skill:review changes";
         app.composer.insert(invocation);
         app.key(crate::Key::AltEnter);
-        let mut jobs = skill::Jobs::new();
-        let sync = |jobs: &mut skill::Jobs<_, _>, app: &mut TuiApp| {
-            jobs.sync(
-                app,
-                true,
-                |_| ready(Ok(vec![])),
-                |_, _| ready(Ok("expanded".into())),
-            );
-        };
-        sync(&mut jobs, &mut app);
+        let mut jobs = skill::Jobs::default();
+        jobs.sync(&mut app, true, &Host);
         app.settle(turn);
-        let finish = |jobs: &mut skill::Jobs<_, _>, app: &mut TuiApp| {
+        let finish = |jobs: &mut skill::Jobs, app: &mut TuiApp| {
             assert!(matches!(jobs.wait().now_or_never(), Some(None)));
-            sync(jobs, app);
+            jobs.sync(app, true, &Host);
         };
         if finish_first {
             finish(&mut jobs, &mut app);

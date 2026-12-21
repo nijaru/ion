@@ -1,18 +1,17 @@
-use super::super::{Job, boxed, recv, sessions};
+use super::super::{Job, sessions};
 use crate::{PickerRow, SessionRows, SessionTarget, TreeTarget, TuiApp, TuiError, TuiHost};
 use ion_agent::SessionClient;
 use std::{io, time::Duration};
 
-type Pending<'a, T> = Option<Job<dyn Future<Output = T> + 'a>>;
 type Page = (Vec<PickerRow<SessionTarget>>, Option<SessionRows>);
 
 #[derive(Default)]
 pub(super) struct Jobs<'a> {
-    files: Pending<'a, Vec<String>>,
-    models: Pending<'a, Result<Result<(), String>, tokio::time::error::Elapsed>>,
-    sessions: Pending<'a, Result<Page, String>>,
+    files: Job<'a, Vec<String>>,
+    models: Job<'a, Result<(), String>>,
+    sessions: Job<'a, Result<Page, String>>,
     rest: Option<(u64, SessionRows)>,
-    tree: Pending<'a, Result<Vec<PickerRow<TreeTarget>>, String>>,
+    tree: Job<'a, Result<Vec<PickerRow<TreeTarget>>, String>>,
 }
 
 impl<'a> Jobs<'a> {
@@ -23,33 +22,27 @@ impl<'a> Jobs<'a> {
         session: &SessionClient,
     ) {
         app.sync_arguments(host);
-        let request = app.models_request();
-        if self.models.as_ref().map(|(id, _)| *id) != request {
-            self.models = request.and_then(|id| {
-                app.load_models(id, host, None);
-                app.models_request().map(|id| {
-                    let provider = app.menu.as_ref().and_then(|m| {
-                        crate::app::commands::models::resolve(&m.all_rows, &m.query)
-                            .provider
-                            .map(str::to_owned)
-                    });
-                    let refresh = tokio::time::timeout(
-                        Duration::from_secs(15),
-                        host.discover_models(provider),
-                    );
-                    (id, boxed(refresh))
+        self.models.sync(app.models_request().as_ref(), |&id| {
+            // Cached rows can satisfy a restore or close the menu on error.
+            app.load_models(id, host, None);
+            app.models_request()?;
+            let provider = app.menu.as_ref().and_then(|m| {
+                crate::app::commands::models::resolve(&m.all_rows, &m.query)
+                    .provider
+                    .map(str::to_owned)
+            });
+            let refresh =
+                tokio::time::timeout(Duration::from_secs(15), host.discover_models(provider));
+            Some(async move {
+                refresh.await.unwrap_or_else(|_| {
+                    Err("Model refresh timed out; showing saved and cached models".into())
                 })
-            });
-        }
-        let scan = app.file_scan();
-        if self.files.as_ref().map(|(id, _)| *id) != scan.map(|(id, ..)| id) {
-            self.files = scan.map(|(id, cwd, query)| {
-                (
-                    id,
-                    boxed(host.discover_files(cwd.to_path_buf(), query.to_owned())),
-                )
-            });
-        }
+            })
+        });
+        let scan = app.file_scan().map(|(id, cwd, query)| (id, (cwd, query)));
+        self.files.sync_with(scan, |(cwd, query)| {
+            host.discover_files(cwd.to_path_buf(), query.to_owned())
+        });
         if self
             .rest
             .as_ref()
@@ -57,34 +50,22 @@ impl<'a> Jobs<'a> {
         {
             self.rest = None;
         }
-        let request = app.sessions_request();
-        if self.sessions.as_ref().map(|(id, _)| *id) != request.map(|(id, _)| id) {
-            self.sessions = request.map(|(id, all)| {
-                let cwd = app
-                    .session
-                    .settings
-                    .as_ref()
-                    .filter(|_| !all)
-                    .map(|s| s.cwd.clone());
-                let rest = self.rest.take().map(|(_, rows)| rows);
-                (id, boxed(sessions::page(host, cwd, rest)))
-            });
-        }
-        let tree_request = app.tree_request();
-        if self.tree.as_ref().map(|(id, _)| *id) != tree_request {
-            self.tree = None;
-            if let Some(id) = tree_request {
-                match session.history_binding() {
-                    Some(source) => {
-                        self.tree =
-                            Some((id, boxed(async move { host.tree_points(&source).await })));
-                    }
-                    None => {
-                        app.tree_loaded(id, Err("Session tree requires a saved session".into()))
-                    }
-                }
-            }
-        }
+        self.sessions.sync_with(app.sessions_request(), |all| {
+            let cwd = app
+                .session
+                .settings
+                .as_ref()
+                .filter(|_| !all)
+                .map(|s| s.cwd.clone());
+            sessions::page(host, cwd, self.rest.take().map(|(_, rows)| rows))
+        });
+        self.tree.sync(app.tree_request().as_ref(), |&id| {
+            let Some(source) = session.history_binding() else {
+                app.tree_loaded(id, Err("Session tree requires a saved session".into()));
+                return None;
+            };
+            Some(async move { host.tree_points(&source).await })
+        });
     }
 
     pub(super) async fn wait(
@@ -94,10 +75,10 @@ impl<'a> Jobs<'a> {
         picking: bool,
     ) -> Result<(), TuiError> {
         tokio::select! {
-            (id, paths) = recv(&mut self.files) => {
+            (id, paths) = self.files.wait() => {
                 app.files_loaded(id, paths);
             }
-            (id, rows) = recv(&mut self.sessions) => {
+            (id, rows) = self.sessions.wait() => {
                 let page = rows.map(|(page, rest)| {
                     self.rest = rest.map(|rows| (id, rows));
                     page
@@ -107,11 +88,10 @@ impl<'a> Jobs<'a> {
                 }
                 app.sessions_loaded(id, page, self.rest.is_some());
             }
-            (id, points) = recv(&mut self.tree) => {
+            (id, points) = self.tree.wait() => {
                 app.tree_loaded(id, points);
             }
-            (id, refresh) = recv(&mut self.models) => {
-                let result = refresh.unwrap_or_else(|_| Err("Model refresh timed out; showing saved and cached models".into()));
+            (id, result) = self.models.wait() => {
                 app.load_models(id, host, Some(result));
             }
         }

@@ -38,26 +38,58 @@ pub struct TerminalStart {
 mod local;
 
 use std::pin::Pin;
-pub(super) type Job<F> = (u64, Pin<Box<F>>);
 
-pub(super) async fn recv<K: Clone, F: Future + ?Sized>(
-    job: &mut Option<(K, Pin<Box<F>>)>,
-) -> (K, F::Output) {
-    let Some((id, work)) = job else {
-        return std::future::pending().await;
-    };
-    let out = work.await;
-    let id = id.clone();
-    *job = None;
-    (id, out)
+pub(super) type Work<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
+
+/// One replaceable read. The view supplies the identity, not a cancellation
+/// command. Dropping the future retires its result, not necessarily host I/O.
+pub(super) struct Job<'a, T, K = u64>(Option<(K, Work<'a, T>)>);
+
+impl<T, K> Default for Job<'_, T, K> {
+    fn default() -> Self {
+        Self(None)
+    }
 }
 
-#[cfg(any(unix, windows))]
-type Work<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
+impl<'a, T, K: PartialEq + Clone> Job<'a, T, K> {
+    fn key(&self) -> Option<&K> {
+        self.0.as_ref().map(|(key, _)| key)
+    }
 
-#[cfg(any(unix, windows))]
-fn boxed<'a, T>(work: impl Future<Output = T> + 'a) -> Work<'a, T> {
-    Box::pin(work)
+    pub(super) fn sync<F: Future<Output = T> + 'a>(
+        &mut self,
+        key: Option<&K>,
+        start: impl FnOnce(&K) -> Option<F>,
+    ) {
+        if self.key() != key {
+            self.0 = key.and_then(|key| {
+                let work: Work<'a, T> = Box::pin(start(key)?);
+                Some((key.clone(), work))
+            });
+        }
+    }
+
+    pub(super) fn sync_with<A, F: Future<Output = T> + 'a>(
+        &mut self,
+        request: Option<(K, A)>,
+        start: impl FnOnce(A) -> F,
+    ) {
+        match request {
+            Some((key, args)) => self.sync(Some(&key), |_| Some(start(args))),
+            None => self.0 = None,
+        }
+    }
+
+    pub(super) async fn wait(&mut self) -> (K, T) {
+        let Some((key, work)) = &mut self.0 else {
+            return std::future::pending().await;
+        };
+        // A losing select branch leaves the same future in place.
+        let out = work.await;
+        let key = key.clone();
+        self.0 = None;
+        (key, out)
+    }
 }
 
 #[cfg(any(unix, windows))]

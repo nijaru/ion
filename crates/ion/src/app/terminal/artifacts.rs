@@ -7,7 +7,7 @@ use crate::{
     view::artifact::{LIMIT, Preview, Request, TAIL},
 };
 
-use super::{Work, boxed, optional, recv};
+use super::{Job, Work, optional};
 
 type Page = Result<String, String>;
 type Found = Result<log::Matches, String>;
@@ -15,8 +15,8 @@ type Found = Result<log::Matches, String>;
 #[derive(Default)]
 pub(super) struct Jobs<'a> {
     artifact: Option<Work<'a, (Request, Option<Preview>)>>,
-    log_page: Option<Work<'a, (log::Request, Page)>>,
-    log_find: Option<(log::FindRequest, Work<'a, Found>)>,
+    log_page: Job<'a, Page, log::Request>,
+    log_find: Job<'a, Found, log::FindRequest>,
 }
 
 impl<'a> Jobs<'a> {
@@ -26,32 +26,22 @@ impl<'a> Jobs<'a> {
                 .viewport
                 .artifacts
                 .next()
-                .map(|req| boxed(read(session, req)));
+                .map(|req| Box::pin(read(session, req)) as Work<'_, _>);
         }
-        if self.log_page.is_none() {
-            self.log_page = app
-                .log
-                .as_ref()
-                .and_then(log::Log::request)
-                .cloned()
-                .map(|req| boxed(log_page(session, req)));
-        }
-        let search = app.log.as_ref().and_then(log::Log::find_request);
-        if self.log_find.as_ref().map(|(req, _)| req) != search.as_ref() {
-            self.log_find = search.map(|req| {
-                let query = req.clone();
-                (req, boxed(async move { find(session, &query).await }))
+        let log = app.log.as_ref();
+        self.log_page.sync(log.and_then(log::Log::request), |req| {
+            Some(log_page(session, req.clone()))
+        });
+        self.log_find
+            .sync(log.and_then(log::Log::find_request).as_ref(), |req| {
+                Some(find(session, req.clone()))
             });
-        }
     }
 
     pub(super) async fn wait(&mut self) -> Loaded {
         tokio::select! {
-            (req, page) = optional(self.log_page.as_mut()) => {
-                self.log_page = None;
-                Loaded::Page(req, page)
-            }
-            (req, found) = recv(&mut self.log_find) => Loaded::Find(req, found),
+            (req, page) = self.log_page.wait() => Loaded::Page(req, page),
+            (req, found) = self.log_find.wait() => Loaded::Find(req, found),
             (req, preview) = optional(self.artifact.as_mut()) => {
                 self.artifact = None;
                 Loaded::Preview(req, preview)
@@ -132,17 +122,13 @@ fn preview_tail(buf: &[u8], prefix: usize) -> String {
     tail
 }
 
-async fn log_page(
-    session: &SessionClient,
-    req: log::Request,
-) -> (log::Request, Result<String, String>) {
-    let out = window(session, &req.artifact, req.start, log::PAGE)
+async fn log_page(session: &SessionClient, req: log::Request) -> Page {
+    window(session, &req.artifact, req.start, log::PAGE)
         .await
-        .map(|(base, buf)| page_text(base, &buf, req.start));
-    (req, out)
+        .map(|(base, buf)| page_text(base, &buf, req.start))
 }
 
-async fn find(session: &SessionClient, req: &log::FindRequest) -> Result<log::Matches, String> {
+async fn find(session: &SessionClient, req: log::FindRequest) -> Found {
     const WINDOW: u64 = 8 * log::PAGE;
     let mut scan = log::Scan::new(&req.query);
     let mut at = 0;
@@ -331,6 +317,14 @@ mod tests {
                     .is_some_and(|p| p.text.ends_with("+new 9\n"))
             );
             Loaded::Preview(req, preview).apply(&mut app);
+            // A log dismissed before its page completes must release the reader.
+            app.open_log();
+            assert!(app.log.is_some());
+            jobs.sync(&mut app, &session);
+            assert!(jobs.log_page.key().is_some());
+            assert!(app.log_key(crate::Key::Escape));
+            jobs.sync(&mut app, &session);
+            assert!(jobs.log_page.key().is_none());
             drop(jobs);
             for _ in 0..3 {
                 app.render(now, &mut out).unwrap();
