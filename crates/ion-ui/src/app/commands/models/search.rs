@@ -41,6 +41,7 @@ pub(in crate::app) fn ranked<'a>(
     let terms: Vec<_> = search
         .split(|c: char| c.is_whitespace() || c == '/')
         .filter(|s| !s.is_empty())
+        .map(|term| (term, swapped(term)))
         .collect();
     if terms.is_empty() && qualified.is_none() {
         return rows.iter().collect();
@@ -69,13 +70,13 @@ pub(in crate::app) fn ranked<'a>(
                 0
             } else if model == search || leaf == search {
                 1
-            } else if terms.contains(&provider) {
+            } else if terms.iter().any(|(term, _)| *term == provider) {
                 2
             } else {
                 3
             };
             let mut total = (0, 0, 0);
-            for term in &terms {
+            for (term, swap) in &terms {
                 if qualified.is_none() && term == &provider {
                     continue;
                 }
@@ -85,7 +86,7 @@ pub(in crate::app) fn ranked<'a>(
                     .into_iter()
                     .chain([model])
                     .chain((leaf != model).then_some(leaf))
-                    .filter_map(|field| score(field, term))
+                    .filter_map(|field| score(field, term, swap.as_deref()))
                     .min()?;
                 total.0 += kind;
                 total.1 += distance;
@@ -108,7 +109,22 @@ pub(in crate::app) fn ranked<'a>(
     ranked.into_iter().map(|(_, row)| row).collect()
 }
 
-fn score(text: &str, query: &str) -> Option<(usize, usize, usize)> {
+// Model names put the version on either side of the family (opus55, 52codex).
+// Only swap two pure runs; punctuation and mixed IDs keep their literal order.
+fn swapped(term: &str) -> Option<String> {
+    let digit = term.as_bytes().first()?.is_ascii_digit();
+    let split = term.bytes().position(|b| b.is_ascii_digit() != digit)?;
+    let (first, second) = term.split_at(split);
+    let (letters, digits) = if digit {
+        (second, first)
+    } else {
+        (first, second)
+    };
+    (letters.bytes().all(|b| b.is_ascii_alphabetic()) && digits.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| format!("{second}{first}"))
+}
+
+fn score(text: &str, query: &str, swap: Option<&str>) -> Option<(usize, usize, usize)> {
     if text == query {
         return Some((0, 0, 0));
     }
@@ -121,13 +137,28 @@ fn score(text: &str, query: &str) -> Option<(usize, usize, usize)> {
         // Keep catalog order for equally placed matches across variants.
         return Some((2, i, 0));
     }
+    std::iter::once(query)
+        .chain(swap)
+        .enumerate()
+        .filter_map(|(penalty, term)| {
+            let (span, start) = subsequence(text, term)?;
+            Some((3, span + penalty, start))
+        })
+        .min()
+}
+
+fn subsequence(text: &str, query: &str) -> Option<(usize, usize)> {
     let mut chars = text.char_indices();
-    let mut query = query.chars();
-    let first = query.next()?;
-    let (start, _) = chars.find(|&(_, c)| c == first)?;
-    let mut end = start;
-    for c in query {
+    let mut end = 0;
+    for c in query.chars() {
         end = chars.find(|&(_, ch)| ch == c)?.0;
     }
-    Some((3, end - start, start))
+    // Tighten the first match backwards so "opus55" starts at "opus", not
+    // the o in "anthropic.claude-opus-5-5". Both passes are linear.
+    let mut before = text[..end].char_indices().rev();
+    let mut start = end;
+    for c in query.chars().rev().skip(1) {
+        start = before.find(|&(_, ch)| ch == c)?.0;
+    }
+    Some((end - start, start))
 }

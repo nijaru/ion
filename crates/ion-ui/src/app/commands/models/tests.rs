@@ -41,6 +41,45 @@ fn fuzzy_query_ranks_exact_prefix_substring_then_subsequence() {
 }
 
 #[test]
+fn version_search_prefers_the_model_word_over_scattered_vendor_and_date_digits() {
+    let opus = "bedrock/us.anthropic.claude-opus-5-5";
+    let rows = Choice::rows(
+        [
+            "anthropic/claude-opus-4-5-20251101",
+            "anthropic/claude-sonnet-5-5",
+            opus,
+        ]
+        .map(row)
+        .to_vec(),
+        Choice::Model,
+    );
+    for query in ["opus55", "opus5", "55opus", "bedrock/55OPUS:high"] {
+        assert_eq!(
+            rank(&rows, query).first().map(|r| r.label.as_str()),
+            Some(opus),
+            "{query}"
+        );
+    }
+}
+
+#[test]
+fn version_search_checks_both_orders_even_when_the_first_matches() {
+    let rows = Choice::rows(
+        [
+            "local/codex-long-52",
+            "local/codex-preview-gpt-5.2-codex",
+            "local/codex52",
+        ]
+        .map(row)
+        .to_vec(),
+        Choice::Model,
+    );
+    let ranked = rank(&rows, "codex52");
+    assert_eq!(ranked[0].label, "local/codex52");
+    assert_eq!(ranked[1].label, "local/codex-preview-gpt-5.2-codex");
+}
+
+#[test]
 fn qualified_search_ranks_the_provider_before_a_proxy_with_the_same_id() {
     let rows = Choice::rows(
         [
