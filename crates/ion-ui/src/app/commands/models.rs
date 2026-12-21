@@ -197,12 +197,12 @@ impl TuiApp {
             && let Some(meta) = facts.and_then(|f| f.controls)
             && meta.levels().count() > 1
         {
-            let current = (menu.active.as_ref() == Some(&Choice::Model(id.clone())))
-                .then(|| self.session.settings.as_ref().and_then(|s| s.effort))
-                .flatten();
-            let active = Choice::Pick(Pick {
-                effort: current,
-                ..pick.clone()
+            // Default is the initial cursor for a new route, not an active setting.
+            let active = (menu.active.as_ref() == Some(&Choice::Model(id))).then(|| {
+                Choice::Pick(Pick {
+                    effort: self.session.settings.as_ref().and_then(|s| s.effort),
+                    ..pick.clone()
+                })
             });
             let default_label = match meta.default_effort {
                 Some(level) => format!("Default ({})", super::effort(Some(level))),
@@ -222,7 +222,7 @@ impl TuiApp {
                     .row(label)
                 })
                 .collect();
-            self.stage(MenuKind::Thinking, rows, Some(active));
+            self.stage(MenuKind::Thinking, rows, active);
         } else {
             self.finish_pick(pick);
         }

@@ -383,6 +383,10 @@ fn returning_from_staged_picker_requires_repaint_before_confirming() {
     assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::Thinking);
     app.render(std::time::Instant::now(), &mut out).unwrap();
 
+    let thinking = app.menu.as_ref().unwrap();
+    assert!(thinking.active.is_none());
+    assert_eq!(thinking.picker.selected().unwrap().label, "Default");
+
     // Returning to Model stays on Surface::Picker; it must still wait for a fresh paint.
     app.step(crate::TermEvent::Key(Key::Escape), None).unwrap();
     assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::Model);
@@ -485,6 +489,9 @@ fn staged_thinking_and_speed_show_route_default_effort_and_accurate_save_state()
     let thinking = app.menu.as_ref().unwrap();
     assert_eq!(thinking.kind, MenuKind::Thinking);
     assert_eq!(thinking.picker.rows()[0].label, "Default (high)");
+    let selected = thinking.picker.selected().unwrap();
+    assert_eq!(selected.label, "high");
+    assert_eq!(thinking.active.as_ref(), Some(&selected.id));
 
     // Selecting Default (no explicit effort) into Speed says "save model", not "+ effort".
     app.step(crate::TermEvent::Key(Key::Home), None).unwrap();
@@ -524,6 +531,42 @@ fn staged_thinking_and_speed_show_route_default_effort_and_accurate_save_state()
         "{detail}"
     );
     assert!(detail.contains("speed not saved"), "{detail}");
+}
+
+#[test]
+fn model_picker_aligns_providers_across_statuses_and_keeps_cursor_separate() {
+    let mut app = TuiApp::new(36, 12);
+    let id = "openai-codex/very-long-model-name-instruct";
+    app.start_models("");
+    let token = app.models_request().unwrap();
+    app.model_rows(
+        &(),
+        token,
+        Ok(vec![row(id), row("openai/gpt")].into()),
+        Some(Ok(())),
+    );
+    let menu = app.menu.as_mut().unwrap();
+    menu.active = Some(Choice::Model(id.into()));
+    menu.default_model = menu.active.clone();
+    menu.filter(Some(Choice::Model("openai/gpt".into())));
+    for w in [36, 80] {
+        let mut frame = crate::Frame::new(w, 2);
+        crate::app::model_list::paint(&mut frame, menu, 0..2);
+        let lines: Vec<String> = frame
+            .cells()
+            .chunks(usize::from(w))
+            .map(|cells| cells.iter().map(|cell| cell.ch).collect())
+            .collect();
+        let current = lines.iter().find(|line| line.contains('✓')).unwrap();
+        let cursor = lines.iter().find(|line| line.contains('›')).unwrap();
+        assert!(cursor.contains("gpt") && !cursor.contains('✓'));
+        assert!(
+            current.contains(if w == 36 { "★" } else { "default" }),
+            "{lines:?}"
+        );
+        let column = |line: &str| line.split_once("openai").unwrap().0.chars().count();
+        assert_eq!(column(current), column(cursor), "{lines:?}");
+    }
 }
 
 #[test]

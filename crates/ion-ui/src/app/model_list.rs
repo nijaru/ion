@@ -80,37 +80,17 @@ impl Models {
         let room = content_width(w).saturating_sub(prefix);
         let gap = if room >= 42 { 3 } else { 1 };
         let note_gap = if room >= 42 { 2 } else { 1 };
-        let note_len = width(row.note, w) as u16;
-        let mut note = row.note;
-        let mut reserve = 0u16;
-        let mut provider_width = self.provider.min((room * 2 / 5).max(4));
-        let mut name_room = room.saturating_sub(provider_width + gap);
-        let mut name_width = self
-            .name
-            .clamp(12, (room * 2 / 5).clamp(28, 40))
-            .min(name_room);
-        if !note.is_empty() {
-            let used = name_width + gap + provider_width;
-            if room.saturating_sub(used + note_gap) < note_len {
-                // Keep default/status markers visible on narrow screens rather
-                // than silently dropping them behind long model columns.
-                let needed = note_len + note_gap;
-                if room.saturating_sub(needed) >= 16 {
-                    reserve = needed;
-                } else if !row.short_note.is_empty()
-                    && room.saturating_sub(width(row.short_note, w) as u16 + note_gap) >= 12
-                {
-                    note = row.short_note;
-                    reserve = width(note, w) as u16 + note_gap;
-                }
-                if reserve > 0 {
-                    let main = room.saturating_sub(reserve);
-                    provider_width = self.provider.min((main * 2 / 5).max(4));
-                    name_room = main.saturating_sub(provider_width + gap);
-                    name_width = self.name.clamp(10, 40).min(name_room);
-                }
-            }
-        }
+        // A status belongs to the row, but its column belongs to the list.
+        // Keep room for a compact badge without shifting providers on marked rows.
+        let badge = if !mark.is_empty() && room >= 14 {
+            note_gap + 1
+        } else {
+            0
+        };
+        let columns = room.saturating_sub(badge + gap);
+        let provider_budget = (room * 2 / 5).max(4).max(columns.saturating_sub(self.name));
+        let provider_width = self.provider.min(provider_budget).min(columns);
+        let name_width = self.name.min(columns - provider_width);
         let x = pad + prefix;
         let meta = x + name_width + gap;
         let style = if !row.available {
@@ -129,6 +109,11 @@ impl Models {
         frame.put_str(meta, y, &clip_middle(provider, provider_width), DIM);
         let end = meta + provider_width;
         let tail = w.saturating_sub(pad + end + note_gap);
+        let note = if width(row.note, w) <= usize::from(tail) {
+            row.note
+        } else {
+            row.short_note
+        };
         if !note.is_empty() && width(note, w) <= usize::from(tail) {
             frame.put_str(end + note_gap, y, note, DIM);
         }
