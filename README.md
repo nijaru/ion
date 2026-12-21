@@ -107,7 +107,10 @@ model response. Rows appear as the calls run, and the heading updates with
 any failures. A single call gets one heading. A new response starts a new group, even if it
 contains no visible prose. Inline mode moves a completed batch into scrollback
 without waiting for the final answer. `Ctrl+O` temporarily shows individual
-results and larger previews. Inline mode keeps scrollback compact and shows
+results with a blank line between calls. Web Search and Fetch show short
+summaries even when expanded. Use `Ctrl+Shift+F` to search the recorded
+results in History, including page text. `F10` changes the layout, not the
+level of detail. Inline mode keeps scrollback compact and shows
 recent results above the composer, even after a long answer. If space is tight,
 you may see only the latest result’s heading and tail. Press `F10` to scroll
 through earlier results. You can keep typing or sending prompts. Press

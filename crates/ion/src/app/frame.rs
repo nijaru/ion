@@ -11,7 +11,8 @@ impl TuiApp {
     pub(super) fn update_live(&mut self, paint: Paint) {
         let w = content_width(self.size.0);
         let thinking = self.thinking;
-        let grouped = self.tool_display.grouped && !self.expanded();
+        let expanded = self.expanded();
+        let grouped = self.tool_display.grouped && !expanded;
         let inline = self.inline();
         // Both live notices and committed results can replace tool rows.
         // A tracked search hit is repositioned by update_search instead.
@@ -52,7 +53,7 @@ impl TuiApp {
                     } else {
                         last_group(self.transcript.items())
                     };
-                    group.lead_blank(prev)
+                    group.lead_blank(prev, expanded)
                 });
                 rows.set_lead(lead) || changed
             });
@@ -135,12 +136,13 @@ impl TuiApp {
     }
 
     pub(super) fn set_view_geometry(&mut self) {
-        self.viewport.set_geometry(
-            content_width(self.size.0),
-            self.expanded(),
-            self.thinking,
-            self.tool_display,
-        );
+        let w = content_width(self.size.0);
+        if self.mode == super::Mode::Viewer {
+            self.viewport.set_history_geometry(w, self.thinking);
+        } else {
+            self.viewport
+                .set_geometry(w, self.expanded, self.thinking, self.tool_display);
+        }
     }
 
     pub(super) fn viewer_header_rows(&self) -> u16 {

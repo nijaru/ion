@@ -294,11 +294,11 @@ pub(crate) enum ItemGroup {
 }
 
 impl ItemGroup {
-    pub(crate) fn lead_blank(self, prev: Option<Self>) -> bool {
+    pub(crate) fn lead_blank(self, prev: Option<Self>, expanded: bool) -> bool {
         // An invisible assistant commit ends a batch, not the visual run of tools.
         prev.is_some()
             && self != Self::OperatorOutput
-            && !(self == Self::Tool && prev == Some(Self::Tool))
+            && (expanded || self != Self::Tool || prev != Some(Self::Tool))
     }
 }
 

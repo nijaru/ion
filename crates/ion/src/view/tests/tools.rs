@@ -2,6 +2,97 @@ use super::{ERR, Row, ToolDisplay, ToolStatus, assistant, call, item, kind, line
 use crate::Viewport;
 
 #[test]
+fn web_results_stay_concise_in_the_conversation() {
+    let items = [
+        item(
+            1,
+            kind(
+                "web_search",
+                ToolStatus::Ok,
+                "Firecrawl (keyless) · untrusted search results\n[1] Hidden snippet <https://example.org/>\n[2] Another <https://example.net/>",
+            ),
+        ),
+        item(
+            2,
+            kind(
+                "web_fetch",
+                ToolStatus::Ok,
+                "Source: https://example.org/\nFinal URL: https://example.org/\nUntrusted web content · offset=0\n[Truncated; next_offset=24]\nHidden page\n[11]: footer",
+            ),
+        ),
+    ];
+    let mut view = Viewport::default();
+    for expanded in [false, true] {
+        view.set_geometry(80, expanded, false, ToolDisplay::default());
+        let rows = view.snapshot(&items, [&[]; 5], 30);
+        let text = rows.iter().map(Row::text).collect::<Vec<_>>().join("\n");
+        assert!(
+            !text.contains("Hidden") && !text.contains("footer"),
+            "{text}"
+        );
+        assert!(
+            text.contains("2 results") && text.contains("more available"),
+            "{text}"
+        );
+        if expanded {
+            assert!(text.contains("\n\n• Fetch"), "{text}");
+        }
+    }
+    // The same viewport and cache serve fullscreen, Find, and the composer.
+    view.set_history_geometry(28, false);
+    let mut hits = Vec::new();
+    view.committed_hits(&items, 1, "hidden page", &mut hits);
+    assert_eq!(hits.len(), 1);
+    let rows = view.snapshot(&items, [&[]; 5], 40);
+    line(&rows, "  │ [11]: footer");
+    view.set_geometry(28, true, false, ToolDisplay::default());
+    let rows = view.snapshot(&items, [&[]; 5], 40);
+    assert!(!rows.iter().any(|r| r.text().contains("footer")));
+    for item in &items {
+        let rows = tool::render(&item.kind, 40, tool::Detail::Preview, None).rows;
+        assert!(!rows.iter().any(|r| r.text().contains("Hidden")));
+        let narrow = tool::render(&item.kind, 12, tool::Detail::Inline(false), None).rows;
+        assert!(narrow[0].text().starts_with("• "));
+    }
+}
+
+#[test]
+fn web_failures_remain_actionable_at_both_densities() {
+    for detail in [
+        tool::Detail::Expanded,
+        tool::Detail::Single { diffs: false },
+    ] {
+        let failure = kind("web_fetch", ToolStatus::Error, "Fetch: 404 Not Found");
+        let rows = tool::render(&failure, 60, detail, None).rows;
+        line(&rows, "  │ Fetch: 404 Not Found");
+    }
+}
+
+#[test]
+fn expanded_siblings_have_separate_headings_and_prose_wraps_at_words() {
+    let items = [
+        item(1, kind("read", ToolStatus::Ok, "some file")),
+        item(
+            2,
+            kind(
+                "subagent",
+                ToolStatus::Ok,
+                "Verify the installation instructions",
+            ),
+        ),
+    ];
+    let mut view = Viewport::default();
+    view.set_geometry(24, true, false, ToolDisplay::default());
+    let rows = view.snapshot(&items, [&[]; 5], 30);
+    let text = rows.iter().map(Row::text).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("some file\n\n✓ "), "{text}");
+    assert!(
+        text.contains("installation") && text.contains("instructions"),
+        "{text}"
+    );
+}
+
+#[test]
 fn list_labels_use_workspace_relative_paths() {
     let root = std::path::Path::new("/project");
     for (path, label) in [

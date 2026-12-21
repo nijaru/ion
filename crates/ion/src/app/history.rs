@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
-    Key, ToolDisplay, Viewport,
+    Key, Viewport,
     view::{Hit, live_hits, normalize},
 };
 
@@ -334,7 +334,7 @@ impl TuiApp {
         let query = normalize(&search.query);
         if scan {
             self.viewport
-                .set_geometry(stamp.width, true, stamp.thinking, ToolDisplay::default());
+                .set_history_geometry(stamp.width, stamp.thinking);
             if query.is_empty() {
                 *next = items.len();
             }

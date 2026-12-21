@@ -161,7 +161,7 @@ pub struct Viewport {
     position: Position,
     parked: Position,
     at_hit: bool,
-    geometry: (u16, bool, bool),
+    geometry: (u16, Option<Detail>, bool),
     tool_display: ToolDisplay,
     pub(crate) artifacts: Artifacts,
     pub(crate) open_batch: Option<tool::OpenBatch>,
@@ -306,7 +306,7 @@ impl Viewport {
         cap: usize,
         window: &mut LiveWindow,
     ) {
-        let (_, expanded, _) = self.geometry;
+        let expanded = self.geometry.1.is_some();
         if !expanded && !items[floor..].iter().rev().any(has_reasoning) {
             return;
         }
@@ -414,7 +414,7 @@ impl Viewport {
                 if let Some(req) = Detail::Preview.request(item) {
                     self.artifacts.request(req);
                 }
-                let layout = self.single_layout(item, Detail::Preview, false, false);
+                let layout = self.single_layout(item, Detail::Preview, false, index > first);
                 let layout = Self::preview_tail(layout, remaining / (i - index + 1));
                 remaining -= layout.rows.len();
                 (layout, 0)
@@ -548,8 +548,12 @@ impl Viewport {
         thinking: bool,
         tools: ToolDisplay,
     ) {
-        self.geometry = (w, detail, thinking);
+        self.geometry = (w, detail.then_some(Detail::Expanded), thinking);
         self.tool_display = tools;
+    }
+
+    pub(crate) fn set_history_geometry(&mut self, w: u16, thinking: bool) {
+        self.geometry = (w, Some(Detail::History), thinking);
     }
 
     fn group(&mut self, item: &Item) -> Option<ItemGroup> {
@@ -568,10 +572,9 @@ impl Viewport {
     }
 
     fn detail(&mut self, items: &[Item], i: usize) -> Detail {
-        let (_, expanded, _) = self.geometry;
         let diffs = self.tool_display.inline_diffs;
-        if expanded {
-            Detail::Expanded
+        if let Some(detail) = self.geometry.1 {
+            detail
         } else if self.tool_display.grouped && self.group(&items[i]) == Some(ItemGroup::Tool) {
             let first = !i
                 .checked_sub(1)
@@ -598,8 +601,8 @@ impl Viewport {
             return Arc::new(Layout::from_rows(Default::default()));
         };
         let prev = items[..i].iter().rev().find_map(|item| self.group(item));
-        let lead_blank = group.lead_blank(prev);
         let detail = self.detail(items, i);
+        let lead_blank = group.lead_blank(prev, detail.expanded());
         let head = matches!(detail, Detail::Branch { .. })
             && (i == 0 || !project::batch_member(&items[i - 1]));
         if !head {

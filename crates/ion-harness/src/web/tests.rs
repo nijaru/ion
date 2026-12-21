@@ -48,6 +48,15 @@ fn search_preserves_sources_and_bounds_results() {
     let bytes = json!({"success":true,"data":{"web":hits}}).to_string();
     let out = results(bytes.as_bytes(), 4096).unwrap();
     assert!(out.model_view.contains("Firecrawl (keyless)"));
+    assert_eq!(
+        WebTool::summary("web_search", &out.model_view).as_deref(),
+        Some("5 results")
+    );
+    let empty = results(br#"{"success":true,"data":{"web":[]}}"#, 4096).unwrap();
+    assert_eq!(
+        WebTool::summary("web_search", &empty.model_view).as_deref(),
+        Some("No results")
+    );
     assert_eq!(out.model_view.matches("https://example.org/").count(), 5);
     let short = results(bytes.as_bytes(), 150).unwrap();
     assert!(short.truncated && short.model_view.len() <= 150);
@@ -180,8 +189,16 @@ fn fetch_accepts_a_character_limit_and_reports_unknown_arguments() {
     let first = page(&url, &url, "a🦀b", 0, request.limit, 1024).unwrap();
     assert!(first.truncated && first.model_view.ends_with("a🦀"));
     assert!(first.model_view.contains("next_offset=5"));
+    assert_eq!(
+        WebTool::summary("web_fetch", &first.model_view).as_deref(),
+        Some("5 bytes · more available")
+    );
     let last = page(&url, &url, "a🦀b", 5, request.limit, 1024).unwrap();
     assert!(!last.truncated && last.model_view.ends_with('b'));
+    assert_eq!(
+        WebTool::summary("web_fetch", &last.model_view).as_deref(),
+        Some("1 byte")
+    );
     let err = tools
         .validate(
             "web_fetch",

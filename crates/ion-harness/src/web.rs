@@ -33,6 +33,67 @@ struct Fetch {
     limit: Option<std::num::NonZeroUsize>,
 }
 
+impl WebTool {
+    /// Summarize the recorded model view without copying untrusted page text
+    /// into the conversation. History still has the original result.
+    pub fn summary(tool: &str, view: &str) -> Option<String> {
+        match tool {
+            "web_search" => {
+                let mut lines = view.lines();
+                if lines.next() != Some(SEARCH_HEADER) {
+                    return Some("Search complete".into());
+                }
+                // Each ranked source occupies one line, even for multiline snippets.
+                let count = lines
+                    .take_while(|s| {
+                        s.starts_with('[') && s.as_bytes().get(1).is_some_and(u8::is_ascii_digit)
+                    })
+                    .count();
+                let mut note = match count {
+                    0 => "No results".to_owned(),
+                    1 => "1 result".to_owned(),
+                    n => format!("{n} results"),
+                };
+                if view.lines().next_back().is_some_and(|s| {
+                    s.starts_with("[Results truncated:") || s == "No source fits the output budget"
+                }) {
+                    note.push_str(" · truncated");
+                }
+                Some(note)
+            }
+            "web_fetch" => {
+                let Some((offset, body)) = view
+                    .split_once(FETCH_OFFSET)
+                    .and_then(|(_, page)| page.split_once('\n'))
+                    .and_then(|(offset, body)| Some((offset.parse::<usize>().ok()?, body)))
+                else {
+                    return Some("Fetched".into());
+                };
+                // A page can itself begin with a bracketed line. Only count a
+                // continuation marker consistent with the delivered byte range.
+                let (body, more) = if let Some((hint, rest)) = body.split_once('\n')
+                    && let Some(next) = offset.checked_add(rest.len())
+                    && hint == continuation(next)
+                {
+                    (rest, " · more available")
+                } else {
+                    (body, "")
+                };
+                let unit = if body.len() == 1 { "byte" } else { "bytes" };
+                Some(format!("{} {unit}{more}", body.len()))
+            }
+            _ => None,
+        }
+    }
+}
+
+const SEARCH_HEADER: &str = "Firecrawl (keyless) · untrusted search results";
+const FETCH_OFFSET: &str = "\nUntrusted web content · offset=";
+
+fn continuation(next: usize) -> String {
+    format!("[Truncated; next_offset={next}]")
+}
+
 impl Tool for WebTool {
     fn spec(&self) -> ToolSpec {
         match self {
@@ -152,7 +213,7 @@ fn results(bytes: &[u8], cap: usize) -> Result<ToolOutput, ToolError> {
         return Err(failed("Firecrawl search unsuccessful"));
     }
     let mut out = crate::search::Output::new(cap, Some(6), 6)?;
-    out.push("Firecrawl (keyless) · untrusted search results");
+    out.push(SEARCH_HEADER);
     // Reserve complete, citable URLs before spending any bytes on excerpts.
     let mut room = out.remaining();
     let mut sources = Vec::new();
@@ -375,8 +436,7 @@ fn page(
     let rest = content.get(offset..).ok_or_else(|| {
         ToolError::InvalidArgs("Invalid offset; use next_offset from the previous fetch".into())
     })?;
-    let mut header =
-        format!("Source: {source}\nFinal URL: {url}\nUntrusted web content · offset={offset}\n");
+    let mut header = format!("Source: {source}\nFinal URL: {url}{FETCH_OFFSET}{offset}\n");
     let room = cap.saturating_sub(header.len());
     // Keep continuation offsets in bytes even when the requested page size
     // counts characters. Never charge the source header against that limit.
@@ -393,7 +453,8 @@ fn page(
         return Err(failed("Insufficient output budget for web page"));
     }
     if truncated {
-        header.push_str(&format!("[Truncated; next_offset={}]\n", offset + n));
+        header.push_str(&continuation(offset + n));
+        header.push('\n');
     }
     header.push_str(&rest[..n]);
     Ok(ToolOutput {

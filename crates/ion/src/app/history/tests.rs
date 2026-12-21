@@ -409,6 +409,44 @@ fn expansion_keeps_the_composer_and_live_preferences_in_both_layouts() {
 }
 
 #[test]
+fn expanding_and_switching_layouts_keep_web_content_in_history() {
+    let mut app = TuiApp::new(64, 20);
+    tool(
+        &mut app,
+        1,
+        "web_fetch",
+        format!(
+            "Source: https://example.org/\nFinal URL: https://example.org/\nUntrusted web content · offset=0\n{}[11]: foreword.html",
+            "page text\n".repeat(80)
+        ),
+    );
+    keys(&mut app, b"draft\x0f");
+    let mut out = crate::ShadowDiff::new(Vec::new());
+    for _ in 0..3 {
+        app.render(std::time::Instant::now(), &mut out).unwrap();
+    }
+    let inline = String::from_utf8(out.into_inner()).unwrap();
+    assert!(
+        inline.contains("819 bytes") && !inline.contains("foreword"),
+        "{inline}"
+    );
+    keys(&mut app, b"\x1b[21~");
+    assert_eq!(app.mode(), Mode::Fullscreen);
+    let full = screen(&mut app);
+    assert!(
+        full.contains("819 bytes") && !full.contains("foreword"),
+        "{full}"
+    );
+    keys(&mut app, b"\x1b[102;6uforeword");
+    finish_previews(&mut app);
+    assert!(highlighted(&mut app).contains("foreword"));
+    keys(&mut app, b"\x1b");
+    assert!(app.expanded());
+    assert!(!screen(&mut app).contains("foreword"));
+    assert_eq!(app.composer.text(), "draft");
+}
+
+#[test]
 fn fullscreen_find_uses_the_pi_chord_and_returns_to_the_draft() {
     let mut app = TuiApp::new(80, 24);
     app.set_mode(Mode::Fullscreen);

@@ -33,6 +33,7 @@ impl Default for ToolDisplay {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum Detail {
     Expanded,
+    History,
     Preview,
     Inline(bool),
     Single { diffs: bool },
@@ -41,7 +42,7 @@ pub(crate) enum Detail {
 
 impl Detail {
     pub(super) fn expanded(self) -> bool {
-        matches!(self, Self::Expanded | Self::Preview)
+        matches!(self, Self::Expanded | Self::History | Self::Preview)
     }
 
     pub(crate) fn request(self, item: &Item) -> Option<Request> {
@@ -49,9 +50,8 @@ impl Detail {
             return None;
         };
         let needed = match (self, status) {
-            (Self::Expanded | Self::Preview, _) | (_, ToolStatus::Error | ToolStatus::Unknown) => {
-                true
-            }
+            (Self::Expanded | Self::History | Self::Preview, _)
+            | (_, ToolStatus::Error | ToolStatus::Unknown) => true,
             (Self::Inline(_), ToolStatus::Ok) if tool == "bash" => true,
             (
                 Self::Inline(true)
@@ -120,9 +120,11 @@ fn render_bounded(
             status_style(*status),
         ),
     };
+    let summary = web_summary(detail, tool, *status, preview);
     let partial = artifact.as_ref().is_some_and(|a| !a.complete);
     let partial_label = branch.is_none()
-        && (partial || (captured.is_none() && preview.contains("[output omitted]")));
+        && (partial
+            || (summary.is_none() && captured.is_none() && preview.contains("[output omitted]")));
     let labels = status_labels(*status, partial_label);
     let separate = title(
         &mut head,
@@ -132,6 +134,16 @@ fn render_bounded(
         w,
         detail.expanded(),
     );
+    if !detail.expanded()
+        && labels.is_empty()
+        && let Some(summary) = &summary
+    {
+        // Don't sacrifice the target on narrow screens for a success note.
+        let note = format!(" · {summary}");
+        if width(&head.text(), w) + width(&note, w) <= usize::from(w) {
+            head.push(&note, DIM);
+        }
+    }
     if !children.is_empty() {
         let n = children.len();
         head.push(
@@ -197,7 +209,11 @@ fn render_bounded(
         let indent = " ".repeat(width(&rail.text(), w));
         target_rows(&mut out, target, w, &Row::plain(indent, DIM));
     }
-    if detail.expanded() {
+    if let Some(summary) = summary {
+        if detail.expanded() {
+            output_line(&mut out, tool, &summary, DIM, &rail, w, 1);
+        }
+    } else if detail.expanded() {
         let mut hunk = false;
         let header_rows = out.rows.len();
         let mut at = 1;
@@ -233,7 +249,7 @@ fn render_bounded(
             } else {
                 Style::default()
             };
-            out.literal(line, style, &rail, &rail, w, at);
+            output_line(&mut out, tool, line, style, &rail, w, at);
             at += line.len() + 1;
         }
         if let Some(tail) = tail {
@@ -430,8 +446,12 @@ fn nested(
             } else {
                 Style::default()
             };
-            for line in call.preview.lines() {
-                out.literal(line, style, &rail, &rail, w, 0);
+            if let Some(summary) = web_summary(detail, &call.tool, call.status, &call.preview) {
+                line_row(out, &summary, DIM, &rail, w);
+            } else {
+                for line in call.preview.lines() {
+                    output_line(out, &call.tool, line, style, &rail, w, 0);
+                }
             }
         }
     }
@@ -441,6 +461,33 @@ fn nested(
         let row = Row::plain(format!("{base}└ … +{more} more nested {call}{keys}"), DIM);
         out.push(row.clipped(w), 0);
     }
+}
+
+fn web_summary(detail: Detail, tool: &str, status: ToolStatus, preview: &str) -> Option<String> {
+    if detail == Detail::History || status != ToolStatus::Ok || preview.trim() == "[output omitted]"
+    {
+        return None;
+    }
+    ion_harness::WebTool::summary(tool, preview)
+}
+
+fn output_line(
+    out: &mut Rows,
+    tool: &str,
+    line: &str,
+    style: Style,
+    rail: &Row,
+    w: u16,
+    at: usize,
+) {
+    let prose = matches!(tool, "subagent" | "web_search" | "web_fetch");
+    out.wrap(
+        &[crate::Span::new(line, style)],
+        |_, off| at + off,
+        (rail, rail),
+        w,
+        prose,
+    );
 }
 
 fn diagnostic(text: &str) -> Option<&str> {
