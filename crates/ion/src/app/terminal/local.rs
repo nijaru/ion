@@ -52,11 +52,8 @@ pub(super) async fn drive<W: Write>(
     let (mut observer, status) = session.observe_with_status().await?;
     app.session = Snapshot::read(session, host).await?;
     app.recall_through = Some(status.rev);
-    if session.history_binding().is_some()
-        && let Some(dir) = host.input_history_dir()
-        && let Some(settings) = &app.session.settings
-    {
-        app.load_input_history(dir, settings.cwd.clone()).await;
+    if let Err(err) = app.sync_input_history(host).await {
+        app.status = Some(err.into());
     }
     app.update_complete();
     app.auto_compact_locked = host.auto_compact_locked();

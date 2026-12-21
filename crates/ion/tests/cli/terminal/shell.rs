@@ -40,6 +40,8 @@ async fn ephemeral_and_disabled_recall_leave_no_input_store() {
         }
         let mut tty = Pty::open(&mut cli.cmd([flag]));
         tty.ready().await;
+        tty.send("/reload\r").await;
+        tty.until("Reloaded configuration and resources").await;
         tty.send("!!echo NOT'RECORDED'\r").await;
         tty.until_visible("NOTRECORDED").await;
         tty.send("/quit\r").await;
@@ -77,6 +79,46 @@ async fn escape_at_input_batch_boundary_prevents_shell_launch() {
             .count(),
         1
     );
+}
+
+#[tokio::test]
+async fn reload_changes_recall_persistence_without_backfilling_private_input() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("shell", sock.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd(["--inline"]));
+    tty.ready().await;
+    let set_history = |enabled| {
+        home.update_config::<_, ion_harness::config::ConfigError>(|cfg| {
+            cfg.ui.input_history = enabled;
+            Ok(())
+        })
+        .unwrap();
+    };
+    for (enabled, marker) in [(true, "BEFORE"), (false, "PRIVATE"), (true, "AFTER")] {
+        set_history(enabled);
+        tty.send("/reload\r").await;
+        tty.until("Reloaded configuration and resources").await;
+        tty.send(&format!("!!echo {marker}'_DONE'\r")).await;
+        tty.until_visible(&format!("{marker}_DONE")).await;
+    }
+    tty.send("\x12PRIVATE").await;
+    tty.until_visible("Shell · !!echo PRIVATE").await;
+    tty.send("\x1b[27u/quit\r").await;
+    tty.done().await;
+    let db = rusqlite::Connection::open_with_flags(
+        cli.home().join("input-history/history.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let saved = db
+        .prepare("SELECT text FROM inputs WHERE text LIKE '!!%' ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(saved, ["!!echo BEFORE'_DONE'", "!!echo AFTER'_DONE'"]);
 }
 
 #[tokio::test]

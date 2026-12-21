@@ -155,9 +155,18 @@ pub async fn run_terminal_with_host(
         .await;
         if let Some(store) = app.recall.take() {
             store.finish().await;
+            app.composer.clear_history();
         }
         let Some(next) = result? else { return Ok(()) };
         switch_session(session, next, &mut app.status).await?;
+        // /new can carry an editor into a different worktree. Even when
+        // persistence is off, its recall entries belong to the old cwd.
+        if app.composer.history().next().is_some()
+            && let Some(previous) = &app.session.settings
+            && previous.cwd != session.settings().await?.cwd
+        {
+            app.composer.clear_history();
+        }
         let mut next = TuiApp::new(app.terminal_size.0, app.terminal_size.1);
         next.set_mode(app.mode);
         next.inline_start = app.inline_start.next_session();

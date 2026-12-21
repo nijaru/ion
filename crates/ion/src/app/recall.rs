@@ -142,19 +142,41 @@ impl Store {
 }
 
 impl TuiApp {
-    pub(super) async fn load_input_history(&mut self, dir: PathBuf, cwd: PathBuf) {
-        let workspace = Workspace { dir, cwd };
-        let read = workspace.clone();
-        self.composer.clear_history();
-        match tokio::task::spawn_blocking(move || read.load()).await {
-            Ok(Ok(entries)) => {
-                for (text, literal) in entries.into_iter().rev() {
-                    self.remember_input(text, literal);
-                }
+    pub(super) async fn sync_input_history(
+        &mut self,
+        host: &impl super::TuiHost,
+    ) -> std::result::Result<(), &'static str> {
+        let Some(settings) = &self.session.settings else {
+            return Ok(());
+        };
+        let Some(dir) = host.input_history_dir().filter(|_| !self.session.ephemeral) else {
+            if let Some(store) = self.recall.take() {
+                // Finish only writes accepted under the previous setting.
+                self.recall_through = Some(self.transcript.rev());
+                store.finish().await;
             }
-            _ => self.status = Some("Could not load input history".into()),
+            return Ok(());
+        };
+        // Reload keeps the session's workspace and history directory.
+        if self.recall.is_some() {
+            return Ok(());
         }
+        let workspace = Workspace {
+            dir,
+            cwd: settings.cwd.clone(),
+        };
+        let read = workspace.clone();
+        let entries = tokio::task::spawn_blocking(move || read.load()).await;
         self.recall = Some(Store::start(workspace));
+        let Ok(Ok(entries)) = entries else {
+            return Err("Could not load input history");
+        };
+        // A reload can enable persistence mid-session. Keep newer in-memory
+        // entries ahead of saved ones without writing either set back.
+        for (text, literal) in entries.into_iter().rev() {
+            self.composer.replay_input(text, literal);
+        }
+        Ok(())
     }
 
     pub(super) fn poll_input_history(&mut self) {

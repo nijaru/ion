@@ -67,12 +67,19 @@ async fn new_session_uses_reloaded_worktree_settings_without_moving_the_source()
     home.update_config::<_, ConfigError>(|cfg| {
         cfg.worktree.enabled = true;
         cfg.worktree.dir = Some(parent.clone());
+        cfg.ui.input_history = false;
         Ok(())
     })
     .unwrap();
     tty.send("/reload\r").await;
     tty.until("Reloaded configuration and resources").await;
-    tty.send("/new\r/quit\r").await;
+    tty.send("!!echo SOURCE'ONLY'\r").await;
+    tty.until_visible("SOURCEONLY").await;
+    tty.send("/new\r\x12").await;
+    tty.until_visible("Prompt history").await;
+    let frame = tty.parser.screen().contents();
+    assert!(frame.contains("No prompts yet"), "{frame}");
+    tty.send("\x1b[27u/quit\r").await;
     tty.done().await;
 
     let workspace = |path: &Path| {

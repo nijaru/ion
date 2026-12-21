@@ -200,10 +200,12 @@ async fn change(
             apply_model(app, settings, reload.meta);
             app.session.refresh = true;
             app.invalidate_resources();
+            let history = app.sync_input_history(host).await;
             app.refresh_workspace_notice(host, session).await;
             reload
                 .retired
                 .map_err(|err| format!("Reloaded; could not retire old MCP resources: {err}"))?;
+            history.map_err(|err| format!("Reloaded; {err}"))?;
             app.status = Some("Reloaded configuration and resources".into());
         }
         Action::SetTool(tool, enabled) => {

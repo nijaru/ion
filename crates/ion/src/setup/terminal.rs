@@ -85,7 +85,7 @@ impl<'a> Host<'a> {
 
 impl TuiHost for Host<'_> {
     fn input_history_dir(&self) -> Option<PathBuf> {
-        (!self.cli.no_session && self.setup.cfg.ui.input_history)
+        (!self.cli.no_session && self.scope.borrow().current().cfg.ui.input_history)
             .then(|| self.setup.home.path().join("input-history"))
     }
 

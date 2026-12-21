@@ -176,8 +176,9 @@ while that protection is active.
 Use `/clear-history` to clear recall for this directory without deleting
 conversations. Other open terminals keep their in-memory copies. To skip reading
 and writing the recall database, use `--no-session` or set `ui.input_history`
-to `false` in `$ION_HOME/config.json` before starting Ion. Disabling recall
-doesn't erase saved entries.
+to `false` in `$ION_HOME/config.json` and run `/reload`. Disabling persistence
+keeps existing entries. Re-enabling it doesn't save inputs from the gap.
+Saved session journals still record the conversation and shell commands.
 
 Ion highlights fenced Markdown code blocks as replies stream and in History.
 With tools expanded inline, `Ctrl+Up` or `Ctrl+Home` opens History at the previous message or the top. `Esc` returns to your expanded draft.
