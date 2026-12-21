@@ -134,7 +134,7 @@ impl Callback {
 }
 
 async fn request_target(socket: &mut TcpStream) -> Option<String> {
-    let mut buf = [0; LIMIT];
+    let mut buf = vec![0; LIMIT];
     let mut n = 0;
     while n < buf.len() {
         let len = socket.read(&mut buf[n..]).await.ok()?;

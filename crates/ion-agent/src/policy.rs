@@ -45,7 +45,7 @@ impl fmt::Display for HostPermissions {
     }
 }
 
-/// Bundled execution policy carried by every [`ToolContext`].
+/// Bundled execution policy carried by every [`crate::ToolContext`].
 #[derive(Debug, Clone, PartialEq, Eq, Default, Hash)]
 pub struct Policy {
     /// OS sandbox mode; defaults to unsandboxed.

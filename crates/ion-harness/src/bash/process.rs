@@ -148,8 +148,9 @@ async fn drive(
         .stderr
         .take()
         .ok_or_else(|| ToolError::Cleanup("missing stderr pipe".into()))?;
-    let mut a = [0; 8192];
-    let mut b = [0; 8192];
+    // Keep pipe buffers out of the future carried by each shell invocation.
+    let mut buffers = vec![0; 2 * 8192];
+    let (out_buf, err_buf) = buffers.split_at_mut(8192);
     let mut out_open = true;
     let mut err_open = true;
     let mut reason = None;
@@ -221,8 +222,8 @@ async fn drive(
             read = async {
                 let read = async {
                     tokio::select! {
-                        n = stdout.read(&mut a), if out_open => (n, false),
-                        n = stderr.read(&mut b), if err_open => (n, true),
+                        n = stdout.read(out_buf), if out_open => (n, false),
+                        n = stderr.read(err_buf), if err_open => (n, true),
                     }
                 };
                 match &drain {
@@ -234,7 +235,7 @@ async fn drive(
                     drained = false;
                     break;
                 };
-                let (open, buf) = if is_stderr { (&mut err_open, &b) } else { (&mut out_open, &a) };
+                let (open, buf) = if is_stderr { (&mut err_open, &*err_buf) } else { (&mut out_open, &*out_buf) };
                 match n {
                     Ok(0) => *open = false,
                     Ok(n) if cleanup.is_empty() => {

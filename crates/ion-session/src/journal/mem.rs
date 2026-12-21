@@ -44,7 +44,7 @@ impl MemJournal {
         }
         let id = ArtifactId(id.0.into_boxed_str().into_string());
         let span = ArtifactRef {
-            id: id.clone(),
+            id,
             bytes: raw.len() as u64,
             sha256: Sha256::digest(&raw).into(),
             complete,
