@@ -176,6 +176,90 @@ async fn redirects_are_checked_before_connect_and_html_is_readable() {
     assert!(body(large.into()).await.is_err());
 }
 
+async fn html(source: &'static str) -> Result<ToolOutput, ToolError> {
+    fetch_with(input(), 4096, async |url| {
+        if url.path() == "/start" {
+            return Ok(redirect("/guide/install/"));
+        }
+        Ok(http::Response::builder()
+            .header("content-type", "text/html")
+            .body(source)
+            .unwrap()
+            .into())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn fetch_respects_document_base_and_keeps_link_fragments() {
+    let out = html(r#"<base href="/manual/"><main><a href="cli#flags">Options</a></main>"#)
+        .await
+        .unwrap();
+    assert!(
+        out.model_view
+            .contains("https://docs.example.org/manual/cli#flags"),
+        "{}",
+        out.model_view
+    );
+}
+
+#[tokio::test]
+async fn fetch_keeps_sibling_examples_and_resolves_links_after_redirects() {
+    let out = html(
+        r#"<nav>Menu noise</nav><main>
+        <article><h1>Install</h1><pre><span>run</span>
+  command</pre></article>
+        <article><a href="../api">Reference</a>
+        <table><thead><tr><th>Flag</th><th>Default</th></tr></thead>
+        <tbody><tr><th scope="row">jobs</th><td>4</td></tr></tbody>
+        <tfoot><tr><td>Total</td><td>4</td></tr></tfoot></table></article>
+        </main><footer>Page noise</footer>"#,
+    )
+    .await
+    .unwrap();
+    let text = out.model_view;
+    for expected in [
+        "Install",
+        "run\n  command",
+        "Flag",
+        "Default",
+        "jobs",
+        "Total",
+        "https://docs.example.org/guide/api",
+    ] {
+        assert!(text.contains(expected), "{expected}: {text}");
+    }
+    assert!(!text.contains("noise"), "{text}");
+}
+
+#[tokio::test]
+async fn fetch_omits_inactive_text() {
+    let out = html("<p>First</p><template>NOISE</template><div hidden>NOISE</div><img hidden src='image' alt='NOISE'><span aria-hidden=true>NOISE</span><p>Last</p>").await.unwrap();
+    let text = out.model_view;
+    assert!(
+        text.contains("First") && text.contains("Last") && !text.contains("NOISE"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn empty_main_falls_back_to_visible_siblings() {
+    let out = html("<main><script>load()</script></main><article>Offline instructions</article>")
+        .await
+        .unwrap();
+    assert!(
+        out.model_view.contains("Offline instructions"),
+        "{}",
+        out.model_view
+    );
+}
+
+#[tokio::test]
+async fn fetch_rejects_script_only_html() {
+    let shell = html("<title>Shell</title><body><script>load()</script></body>").await;
+    assert!(shell.is_err(), "{shell:?}");
+}
+
 #[test]
 fn fetch_accepts_a_character_limit_and_reports_unknown_arguments() {
     let tools = ion_agent::ToolCatalog::new([

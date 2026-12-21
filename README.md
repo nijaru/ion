@@ -409,7 +409,9 @@ Web tools require full access. Turn either off in `/settings` or use
   limits apply. Ion never switches services or uses a paid key on failure.
 - `web_fetch` reads a public HTTP(S) URL directly on its standard port, without
   cookies, credentials or proxy settings. It follows up to four redirects,
-  reports the final URL and converts HTML to text. Responses are limited to
+  reports the final URL and converts HTML to text. It prefers the main content,
+  omits hidden elements and navigation, and resolves relative links against
+  the document base or final URL. Responses are limited to
   1 MiB and requests to 20 seconds. Set `limit` to cap the number of text
   characters returned. To continue, pass `next_offset` as `offset` (in bytes).
   This fetches the page again, so the content may change.

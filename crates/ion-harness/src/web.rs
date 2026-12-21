@@ -9,6 +9,7 @@ use url::Url;
 
 use crate::{args, spec, text};
 
+mod html;
 #[cfg(test)]
 mod tests;
 
@@ -413,10 +414,10 @@ async fn fetch_with(
         }
         let bytes = body(response).await?;
         let content = if html {
-            tokio::task::spawn_blocking(move || html2text::from_read(bytes.as_slice(), 120))
+            let final_url = url.clone();
+            tokio::task::spawn_blocking(move || html::extract(&bytes, &final_url))
                 .await
-                .map_err(|_| failed("HTML conversion failed"))?
-                .map_err(|_| failed("Unreadable HTML"))?
+                .map_err(|_| failed("HTML conversion failed"))??
         } else {
             String::from_utf8(bytes).map_err(|_| failed("Expected UTF-8 text"))?
         };
