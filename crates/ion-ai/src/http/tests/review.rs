@@ -446,3 +446,45 @@ fn http_200_stream_errors_redact_the_key() {
         }
     });
 }
+
+#[test]
+fn eof_during_multiline_sse_json_is_truncated_stream_and_stream_status_codes_match_http() {
+    runtime().block_on(async {
+        let resp = ::http::Response::builder()
+            .status(200)
+            .body("data: {\"choices\":[\n")
+            .unwrap();
+        let mut incoming = Incoming::new(
+            resp.into(),
+            WireFormat::ChatCompletions,
+            ProviderId("openai".into()),
+            "model",
+            Secrets::new(&endpoint(
+                "https://example.com",
+                WireFormat::ChatCompletions,
+            )),
+            Duration::from_secs(1),
+        );
+        let err = incoming.next().await.unwrap_err();
+        assert!(matches!(err, WireError::TruncatedStream(_)), "{err:?}");
+
+        for code in [408u64, 409, 520, 524] {
+            let body =
+                format!("data: {{\"error\":{{\"code\":{code},\"message\":\"transient\"}}}}\n\n");
+            let resp = ::http::Response::builder().status(200).body(body).unwrap();
+            let mut incoming = Incoming::new(
+                resp.into(),
+                WireFormat::ChatCompletions,
+                ProviderId("openai".into()),
+                "model",
+                Secrets::new(&endpoint(
+                    "https://example.com",
+                    WireFormat::ChatCompletions,
+                )),
+                Duration::from_secs(1),
+            );
+            let err = incoming.next().await.unwrap_err();
+            assert!(matches!(err, WireError::Transport(_)), "{code}: {err:?}");
+        }
+    });
+}

@@ -321,7 +321,9 @@ pub(super) async fn status(mut resp: Response, secrets: &Secrets, wait: Duration
                 msg,
             }
         }
-        408 | 409 | 500 | 502 | 503 | 504 | 520 | 524 => transient(msg, retry),
+        code if crate::codec::failure::is_transient_status(u64::from(code)) => {
+            transient(msg, retry)
+        }
         _ if hint == Some(true) => transient(msg, retry),
         _ => WireError::InvalidRequest(msg),
     }

@@ -464,3 +464,36 @@ fn coalesces_unsigned_text_without_changing_signed_boundaries() {
         ])
     );
 }
+
+#[test]
+fn rejects_ambiguous_or_duplicate_gemini_candidates() {
+    for candidates in [
+        json!([
+            {"content":{"parts":[{"functionCall":{"id":"a","name":"one","args":{}}}]}},
+            {"content":{"parts":[{"functionCall":{"id":"b","name":"two","args":{}}}]},"finishReason":"STOP"}
+        ]),
+        json!([
+            {"index":0,"content":{"parts":[{"text":"a"}]}},
+            {"index":0,"content":{"parts":[{"text":"b"}]}}
+        ]),
+        json!([{"index":"bad","content":{"parts":[{"text":"a"}]}}]),
+    ] {
+        let mut dec = GeminiDecoder::default();
+        let err = dec
+            .feed(&fixture::event(json!({"candidates": candidates})))
+            .unwrap_err();
+        assert!(matches!(err, WireError::Protocol(_)), "{err:?}");
+    }
+
+    // Explicit index 0 alongside index 1 ignores candidate 1.
+    let mut dec = GeminiDecoder::default();
+    dec.feed(&fixture::event(json!({
+        "candidates": [
+            {"index":0,"content":{"parts":[{"functionCall":{"id":"a","name":"one","args":{}}}]},"finishReason":"STOP"},
+            {"index":1,"content":{"parts":[{"functionCall":{"id":"b","name":"two","args":{}}}]},"finishReason":"STOP"}
+        ]
+    })))
+    .unwrap();
+    let resp = dec.finish().unwrap();
+    assert_eq!(resp.parts.len(), 1);
+}

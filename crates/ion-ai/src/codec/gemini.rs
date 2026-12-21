@@ -134,10 +134,7 @@ impl GeminiDecoder {
             }
         }
         let mut out = Vec::new();
-        for c in array(&val["candidates"]) {
-            if c["index"].as_u64().is_some_and(|i| i != 0) {
-                continue;
-            }
+        if let Some(c) = selected_candidate(array(&val["candidates"]))? {
             let parts = array(&c["content"]["parts"]);
             let reason = c["finishReason"]
                 .as_str()
@@ -339,3 +336,21 @@ impl GeminiDecoder {
 
 #[cfg(test)]
 mod tests;
+
+fn selected_candidate(candidates: &[Value]) -> Result<Option<&Value>, WireError> {
+    let mut selected = None;
+    for candidate in candidates {
+        // A single candidate may omit its index. Never combine mutually
+        // exclusive alternatives into one executable tool batch.
+        match candidate.get("index") {
+            None if candidates.len() == 1 && candidate.is_object() => {}
+            Some(index) if index.as_u64() == Some(0) => {}
+            Some(index) if index.is_u64() => continue,
+            _ => return Err(protocol("invalid Gemini candidate index")),
+        }
+        if selected.replace(candidate).is_some() {
+            return Err(protocol("duplicate Gemini candidate zero"));
+        }
+    }
+    Ok(selected)
+}

@@ -256,7 +256,7 @@ fn rejects_malformed_duplicate_and_unclosed_calls() {
     let mut dec = make();
     dec.feed(&fixture::event(update(
         0,
-        json!({"type":"input_json_delta","partial_json":"{\"a\":"}),
+        json!({"type":"input_json_delta","partial_json":"{\"a\":]"}),
     )))
     .unwrap();
     let err = dec.feed(&fixture::event(close(0))).unwrap_err();
@@ -472,4 +472,34 @@ fn maps_model_context_window_stop_to_context_overflow() {
         "type":"message_delta","delta":{"stop_reason":"model_context_window_exceeded"}
     })));
     assert!(matches!(out, Err(WireError::ContextOverflow(_))));
+}
+
+#[test]
+fn truncated_tool_json_distinguishes_max_tokens_from_protocol_error() {
+    for (reason, retryable) in [("max_tokens", true), ("tool_use", false)] {
+        let mut dec = AnthropicDecoder::default();
+        for ev in [
+            json!({"type":"message_start"}),
+            start(
+                0,
+                json!({"type":"tool_use","id":"a","name":"read","input":{}}),
+            ),
+            update(
+                0,
+                json!({"type":"input_json_delta","partial_json":"{\"path\":"}),
+            ),
+            close(0),
+            json!({"type":"message_delta","delta":{"stop_reason":reason}}),
+        ] {
+            dec.feed(&fixture::event(ev)).unwrap();
+        }
+        let err = dec
+            .feed(&fixture::event(json!({"type":"message_stop"})))
+            .unwrap_err();
+        if retryable {
+            assert!(matches!(err, WireError::TruncatedStream(_)), "{err:?}");
+        } else {
+            assert!(matches!(err, WireError::Protocol(_)), "{err:?}");
+        }
+    }
 }

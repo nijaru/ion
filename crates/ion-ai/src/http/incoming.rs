@@ -17,7 +17,7 @@ pub(super) struct Incoming {
     eof: bool,
     chunk: Bytes,
     sse: SseDecoder,
-    frames: VecDeque<SseEvent>,
+    frames: VecDeque<(SseEvent, bool)>,
     out: VecDeque<StreamEvent>,
 }
 
@@ -66,11 +66,22 @@ impl Incoming {
             if Instant::now() >= deadline {
                 return Err(idle_timeout());
             }
-            if let Some(ev) = self.frames.pop_front() {
+            if let Some((ev, from_eof)) = self.frames.pop_front() {
                 if ev.data.len() + ev.event.as_ref().map_or(0, String::len) > SSE_BYTES {
                     return Err(frame_limit());
                 }
-                let frame = codec.frame(&ev)?;
+                let frame = match codec.frame(&ev) {
+                    Ok(frame) => frame,
+                    Err(WireError::Protocol(_))
+                        if from_eof
+                            && ev.data != crate::sse::INVALID_DATA
+                            && serde_json::from_str::<serde_json::Value>(&ev.data)
+                                .is_err_and(|err| err.is_eof()) =>
+                    {
+                        return Err(truncated("provider closed an incomplete SSE event"));
+                    }
+                    Err(err) => return Err(err),
+                };
                 let done = frame.done();
                 if let Frame::Progress(out) = frame {
                     deadline = Instant::now() + self.idle;
@@ -104,7 +115,7 @@ impl Incoming {
                     None => {
                         self.eof = true;
                         if let Some(ev) = self.sse.finish() {
-                            self.frames.push_back(ev);
+                            self.frames.push_back((ev, true));
                         } else if self.sse.buffered() != 0 {
                             return Err(truncated("provider closed an incomplete SSE event"));
                         }
@@ -113,7 +124,8 @@ impl Incoming {
                 }
             }
             let buf = self.chunk.split_to(self.chunk.len().min(8192));
-            self.frames.extend(self.sse.feed(&buf));
+            self.frames
+                .extend(self.sse.feed(&buf).into_iter().map(|ev| (ev, false)));
         }
     }
 }

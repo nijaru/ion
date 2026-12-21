@@ -3,7 +3,9 @@ use serde_json::Value;
 use super::{context_overflow, image_unsupported, throttled};
 use crate::WireError;
 
-// A terminal code wins over a generic type such as rate_limit_error.
+pub(crate) fn is_transient_status(code: u64) -> bool {
+    matches!(code, 408 | 409 | 500 | 502 | 503 | 504 | 520 | 524 | 529)
+}
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Kind {
     Quota,
@@ -82,7 +84,7 @@ pub(crate) fn kind(err: &Value) -> Option<Kind> {
         .min()
         .or_else(|| match err["code"].as_u64()? {
             429 => Some(Rate),
-            500 | 502 | 503 | 504 | 529 => Some(Transient),
+            code if is_transient_status(code) => Some(Transient),
             _ => None,
         })
 }

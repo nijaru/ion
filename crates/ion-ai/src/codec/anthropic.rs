@@ -41,6 +41,7 @@ enum Block {
     },
     Redacted(Value),
     Ready(Option<ContentPart>),
+    TruncatedTool(String),
     Other,
 }
 
@@ -157,17 +158,18 @@ impl AnthropicDecoder {
                     .clone()
                     .ok_or_else(|| truncated("missing Claude stop reason"))?;
                 let blocks = std::mem::take(&mut self.blocks);
-                let mut parts = Vec::new();
-                for block in blocks.into_values() {
-                    match block {
-                        Block::Ready(part) => parts.extend(part),
-                        _ => return Err(truncated("unclosed Claude content block")),
-                    }
-                }
                 if stop == StopReason::MaxTokens && !self.ids.is_empty() {
                     return Err(truncated(
                         "Claude stopped at the token limit during a tool call",
                     ));
+                }
+                let mut parts = Vec::new();
+                for block in blocks.into_values() {
+                    match block {
+                        Block::Ready(part) => parts.extend(part),
+                        Block::TruncatedTool(err) => return Err(protocol(err)),
+                        _ => return Err(truncated("unclosed Claude content block")),
+                    }
                 }
                 if stop == StopReason::ToolUse && self.ids.is_empty() {
                     return Err(truncated("Claude reported tool use without a call"));
@@ -338,17 +340,29 @@ impl AnthropicDecoder {
                 input,
                 raw,
                 ..
-            } => Some(tool(
-                &id,
-                &name,
-                if raw.is_empty() {
+            } => {
+                let parsed = if raw.is_empty() {
                     input.ok_or_else(|| protocol("missing Claude tool arguments"))?
                 } else {
-                    args(&raw)?
-                },
-            )?),
+                    match serde_json::from_str::<Value>(&raw) {
+                        Ok(val) => object_args(val)?,
+                        Err(err) if err.is_eof() => {
+                            // A tool block can hit max_tokens before message_delta arrives.
+                            // Defer EOF-only parse failure until message_stop knows the reason.
+                            *block = Block::TruncatedTool(format!("invalid tool arguments: {err}"));
+                            return Ok(());
+                        }
+                        Err(err) => {
+                            return Err(protocol(format!("invalid tool arguments: {err}")));
+                        }
+                    }
+                };
+                Some(tool(&id, &name, parsed)?)
+            }
             Block::Other => None,
-            Block::Ready(_) => return Err(protocol("duplicate Claude block stop")),
+            Block::Ready(_) | Block::TruncatedTool(_) => {
+                return Err(protocol("duplicate Claude block stop"));
+            }
         };
         *block = Block::Ready(part);
         Ok(())
