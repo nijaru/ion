@@ -271,17 +271,9 @@ fn render_bounded(
         let summary;
         let text = if error
             && tool == "bash"
-            && let Some(exit) = text
-                .strip_prefix("Command failed (exit status: ")
-                .and_then(|s| s.strip_suffix(")."))
-            && let Some(last) = preview
-                .lines()
-                .skip(1)
-                .map(str::trim)
-                .filter(|s| !s.is_empty() && *s != "[output omitted]")
-                .last()
+            && let Some((exit, cause)) = ion_harness::BashTool::failure_detail(preview)
         {
-            summary = format!("exit {exit} · {last}");
+            summary = format!("exit {exit} · {cause}");
             &summary
         } else {
             text

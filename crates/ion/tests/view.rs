@@ -196,6 +196,26 @@ fn compact_tool_projection_leads_with_diagnostic_and_preserves_status() {
         ),
         ["× Bash · error", "  │ exit 7 · file missing"]
     );
+    for (output, cause) in [
+        (
+            "FAIL tests\nerror[E0308]: mismatch\nerror: build failed",
+            "error[E0308]: mismatch",
+        ),
+        (
+            "Traceback (most recent call last):\nValueError: invalid\ncleaning up",
+            "ValueError: invalid",
+        ),
+        (
+            "FAIL first\nFAIL second\npricing: checked subtotal 1800 USD",
+            "FAIL first",
+        ),
+    ] {
+        let preview = format!("Command failed (exit status: 1).\n{output}\n");
+        assert_eq!(
+            Projector::compact(&tool(ToolStatus::Error, &preview), 80)[1],
+            format!("  │ exit 1 · {cause}")
+        );
+    }
     assert_eq!(
         Projector::compact(&tool(ToolStatus::Ok, "[output omitted]"), 80),
         ["• Bash · partial output"]

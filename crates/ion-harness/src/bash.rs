@@ -3,7 +3,8 @@ mod capture;
 #[cfg(unix)]
 mod process;
 
-use std::{path::PathBuf, time::Duration};
+use regex::RegexSet;
+use std::{path::PathBuf, sync::LazyLock, time::Duration};
 
 use ion_ai::ToolSpec;
 use serde::Deserialize;
@@ -21,7 +22,58 @@ pub struct BashTool {
     env: crate::ChildEnv,
 }
 
+// Capture and compact display prefer the first concrete cause over a
+// runner banner or trailing summary. A higher index is more specific.
+const RULES: [&str; 3] = [
+    r"(?i-u)^\s*(?:fail(?:ed)?(?:\s|:|$)|--- FAIL:|traceback \()|\.\.\. FAILED\s*$",
+    r"(?i-u)^\s*(?:\[error\]|(?:fatal )?error:|fatal:)|: (?:command not found|no such file or directory|permission denied)\b",
+    r"(?ix-u)
+        \berror\[[a-z]\d+\] | \bpanicked\ at\b | \bpanic:
+        | \bassertion(?:error|\ failed)\b | \b\w+(?:error|exception):
+        | :\d+(?::\d+)?:\ (?:fatal\ )?error\b | \berror\ (?:ts|cs)\d+:",
+];
+
+fn diagnostic_rank(line: &str, best: usize) -> usize {
+    #[expect(clippy::expect_used, reason = "fixed diagnostic patterns")]
+    static PATTERNS: LazyLock<RegexSet> =
+        LazyLock::new(|| RegexSet::new(RULES).expect("valid diagnostic patterns"));
+    if best == RULES.len() {
+        return best;
+    }
+    PATTERNS
+        .matches(line)
+        .iter()
+        .next_back()
+        .map_or(0, |i| i + 1)
+}
+
 impl BashTool {
+    /// Extract the exit status and most useful output line from a failed preview.
+    pub fn failure_detail(preview: &str) -> Option<(&str, &str)> {
+        let (header, output) = preview.split_once('\n')?;
+        let exit = header
+            .trim()
+            .strip_prefix("Command failed (exit status: ")?
+            .strip_suffix(").")?;
+        let mut best = 0;
+        let mut selected = None;
+        for line in output
+            .lines()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "[output omitted]")
+        {
+            let rank = diagnostic_rank(line, best);
+            if best == 0 || rank > best {
+                selected = Some(line);
+                best = rank;
+                if best == RULES.len() {
+                    break;
+                }
+            }
+        }
+        Some((exit, selected?))
+    }
+
     pub fn new(cwd: PathBuf) -> Self {
         Self::with_scrub_env(cwd, Vec::new())
     }

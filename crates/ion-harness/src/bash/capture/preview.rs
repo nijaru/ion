@@ -1,6 +1,6 @@
-use std::{collections::VecDeque, sync::LazyLock};
+use std::collections::VecDeque;
 
-use regex::RegexSet;
+use crate::bash::diagnostic_rank;
 
 use ion_session::transcript::OutputText;
 
@@ -371,27 +371,7 @@ struct Focus {
 
 impl Focus {
     fn observe(&mut self, row: &Row, recent: &Rows) {
-        // Higher indices replace lower ones, never an earlier equal match.
-        const RULES: [&str; 3] = [
-            r"(?i-u)^\s*(?:fail(?:ed)?(?:\s|:|$)|--- FAIL:|traceback \()|\.\.\. FAILED\s*$",
-            r"(?i-u)^\s*(?:\[error\]|(?:fatal )?error:|fatal:)|: (?:command not found|no such file or directory|permission denied)\b",
-            r"(?ix-u)
-                \berror\[[a-z]\d+\] | \bpanicked\ at\b | \bpanic:
-                | \bassertion(?:error|\ failed)\b | \b\w+(?:error|exception):
-                | :\d+(?::\d+)?:\ (?:fatal\ )?error\b | \berror\ (?:ts|cs)\d+:",
-        ];
-        #[expect(clippy::expect_used, reason = "fixed diagnostic patterns")]
-        static PATTERNS: LazyLock<RegexSet> =
-            LazyLock::new(|| RegexSet::new(RULES).expect("valid diagnostic patterns"));
-        let rank = if self.rank == RULES.len() {
-            self.rank
-        } else {
-            PATTERNS
-                .matches(&row.text)
-                .iter()
-                .next_back()
-                .map_or(0, |i| i + 1)
-        };
+        let rank = diagnostic_rank(&row.text, self.rank);
         if rank <= self.rank {
             if self.rows.len() < 5 && self.rows.first().is_some_and(|r| r.stderr == row.stderr) {
                 self.rows.push(row.clone());

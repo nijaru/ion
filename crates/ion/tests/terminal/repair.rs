@@ -114,6 +114,11 @@ fn terminal_repairs_shipping() {
     pty.wait_visible("shipping");
     pty.send(&format!("{}\r", shipping::PROMPT));
     pty.wait_visible(shipping::REPLY);
+    let frame = pty.parser.screen().contents();
+    assert!(
+        frame.contains("exit 1 · FAIL shipping.sh:5 expected free shipping at 50, got 5"),
+        "{frame}"
+    );
     pty.send("/quit\r");
     pty.wait_for("ION_FIXTURE_OK");
     pty.finish();
@@ -149,11 +154,12 @@ fn review_reopened_shipping_repair_without_sending() {
         assert!(
             frame
                 .lines()
-                .any(|l| l.contains(result) && l.contains("bash check.sh")),
+                .any(|l| l.contains(result) && l.contains("'bash check.sh | tee check.log'")),
             "{frame}"
         );
     }
-    pty.send("\x1b[B");
+    assert!(frame.contains("FAIL shipping.sh:5"), "{frame}");
+    pty.send("shipping.sh:5");
     pty.wait_visible(&format!("› {before}"));
     pty.send("\r");
     pty.wait_visible("FAIL shipping.sh:5 expected free shipping at 50, got 5");

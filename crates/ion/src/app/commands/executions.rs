@@ -33,6 +33,16 @@ pub(in crate::app) fn bash_result(item: &Item) -> Option<String> {
     Some(format!("#{} {verdict}{partial}", item.id.seq.0))
 }
 
+// Keep shell quoting literal so a pasted command can match the picker row.
+fn append_inline(label: &mut String, text: &str, limit: usize) {
+    for ch in text.chars().take(limit) {
+        match ch {
+            '\'' | '"' | '\\' => label.push(ch),
+            _ => label.extend(ch.escape_debug()),
+        }
+    }
+}
+
 impl TuiApp {
     pub(in crate::app) fn review_commands(&mut self) {
         if !self.history_ready() {
@@ -47,6 +57,7 @@ impl TuiApp {
                 operator,
                 target,
                 preview,
+                status,
                 ..
             } = &item.kind
             else {
@@ -57,15 +68,18 @@ impl TuiApp {
             } else {
                 target.as_deref()
             };
-            let command = command
-                .unwrap_or("bash")
-                .chars()
-                .take(180)
-                .collect::<String>();
-            let mut label = format!("{result}  {}", command.escape_debug());
+            let mut label = format!("{result}  ");
+            append_inline(&mut label, command.unwrap_or("bash"), 180);
             if !preview.is_empty() {
+                let detail = if *status == ToolStatus::Error
+                    && let Some((_, cause)) = ion_harness::BashTool::failure_detail(preview)
+                {
+                    cause
+                } else {
+                    preview
+                };
                 label.push_str("  ·  ");
-                label.extend(preview.chars().take(100).flat_map(char::escape_debug));
+                append_inline(&mut label, detail, 100);
             }
             rows.push(PickerRow {
                 id: Choice::Command(item.id),
