@@ -73,6 +73,56 @@ async fn linked_worktree_uses_shared_excludes_relative_to_the_checkout() {
 }
 
 #[tokio::test]
+async fn narrowing_search_keeps_workspace_rules_without_a_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("work");
+    fs::create_dir_all(cwd.join("src")).unwrap();
+    fs::write(dir.path().join(".ignore"), "keep.txt\n").unwrap();
+    fs::write(cwd.join(".ignore"), "/src/local.txt\n").unwrap();
+    fs::write(cwd.join(".gitignore"), "*.tmp\n").unwrap();
+    fs::write(cwd.join("src/.gitignore"), "!keep.tmp\n").unwrap();
+    for file in ["keep.txt", "keep.tmp", "local.txt", "drop.tmp"] {
+        fs::write(cwd.join("src").join(file), "needle").unwrap();
+    }
+    for (path, prefix) in [(".", "src/"), ("src", "")] {
+        let out = FindTool::default()
+            .execute(json!({"path":path,"pattern":"*.txt"}), ctx(&cwd, 1024))
+            .await
+            .unwrap();
+        assert_eq!(out.model_view, format!("{prefix}keep.txt"));
+        let out = GrepTool::default()
+            .execute(json!({"path":path,"pattern":"needle"}), ctx(&cwd, 1024))
+            .await
+            .unwrap();
+        assert_eq!(
+            out.model_view,
+            format!("{prefix}keep.tmp:1:needle\n{prefix}keep.txt:1:needle")
+        );
+    }
+}
+
+#[tokio::test]
+async fn generated_directory_filters_do_not_hide_files_with_the_same_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    fs::create_dir(cwd.join("config")).unwrap();
+    for name in ["node_modules", "target"] {
+        fs::create_dir(cwd.join(name)).unwrap();
+        fs::write(cwd.join(name).join("generated"), "needle").unwrap();
+        fs::write(cwd.join("config").join(name), "needle").unwrap();
+    }
+    fs::write(cwd.join(".git"), "gitdir: needle\n").unwrap();
+    let out = GrepTool::default()
+        .execute(json!({"pattern":"needle"}), ctx(cwd, 1024))
+        .await
+        .unwrap();
+    assert_eq!(
+        out.model_view,
+        "config/node_modules:1:needle\nconfig/target:1:needle"
+    );
+}
+
+#[tokio::test]
 async fn exploration_tools_search_and_bound_output() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path();

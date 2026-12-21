@@ -79,7 +79,7 @@ impl Tool for FindTool {
                     .map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
                 let mut out = Output::new(ctx.byte_budget, a.limit, 1000)?;
                 let mut skip = a.offset;
-                let skipped = walk(&path, &ctx.cancel, |file, rel| {
+                let skipped = walk(&ctx.cwd.join(&root), &path, &ctx.cancel, |file, rel| {
                     let name = posix(rel);
                     let matched = match &base {
                         Some(base) => {

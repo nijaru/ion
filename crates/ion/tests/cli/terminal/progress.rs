@@ -82,6 +82,44 @@ async fn folded_paste_edits_and_submits_the_original_text() {
 }
 
 #[tokio::test]
+async fn scoped_completion_and_grep_share_workspace_exclusions() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    save(&cli, vec![route("local", sock.local_addr().unwrap())]);
+    fs::create_dir(cli.path().join("src")).unwrap();
+    fs::write(cli.path().join(".ignore"), "/src/fixture-local.rs\n").unwrap();
+    for name in ["fixture-local.rs", "fixture-public.rs"] {
+        fs::write(cli.path().join("src").join(name), "needle").unwrap();
+    }
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--tools", "+grep"]));
+    tty.ready().await;
+    tty.send("inspect @src/fixture").await;
+    tty.until_visible("fixture-public.rs").await;
+    let frame = tty.parser.screen().contents();
+    assert!(!frame.contains("fixture-local.rs"), "{frame}");
+    tty.send("\tplease\r").await;
+    let (mut conn, req) = request(&sock).await;
+    assert_eq!(
+        req["messages"].as_array().unwrap().last().unwrap()["content"],
+        "inspect src/fixture-public.rs please"
+    );
+    let args = json!({"path":"src","pattern":"needle"});
+    respond(&mut conn, &[
+        json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"search","function":{"name":"grep","arguments":args.to_string()}}]}}]}),
+        json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
+    ]).await;
+    let (mut conn, req) = request(&sock).await;
+    assert_eq!(
+        req["messages"].as_array().unwrap().last().unwrap()["content"],
+        "fixture-public.rs:1:needle"
+    );
+    say(&mut conn, "Search finished").await;
+    tty.until_idle("Search finished").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn completion_survives_a_tool_result_and_find_without_submitting_the_draft() {
     for mode in ["--inline", "--fullscreen"] {
         let Some(sock) = listen().await else { return };

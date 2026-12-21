@@ -140,7 +140,7 @@ fn run(root: PathBuf, a: Args, ctx: ToolContext) -> Result<ToolOutput, ToolError
         context,
         out: Output::new(ctx.byte_budget, None, usize::MAX)?,
     };
-    let missed = walk(&path, &ctx.cancel, |file, rel| {
+    let missed = walk(&ctx.cwd.join(&root), &path, &ctx.cancel, |file, rel| {
         let rel = posix(rel);
         if glob
             .as_ref()

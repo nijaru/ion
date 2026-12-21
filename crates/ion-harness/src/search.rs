@@ -62,13 +62,16 @@ impl Walk<'_> {
                 self.missed();
                 continue;
             };
+            // .git can be a worktree pointer file. Build and dependency
+            // directories, unlike ordinary files named "target", are skipped.
+            if name == ".git" {
+                continue;
+            }
             let omit = match self {
-                Self::Search(_) => skip(&name),
+                Self::Search(_) => kind.is_dir() && skip(&name),
                 Self::Completion { .. } => {
                     let Some(s) = name.to_str() else { continue };
-                    s == ".git"
-                        || s.chars().any(char::is_control)
-                        || kind.is_dir() && generated(&name)
+                    s.chars().any(char::is_control) || kind.is_dir() && generated(&name)
                 }
             };
             if omit {
@@ -99,12 +102,14 @@ pub(crate) fn posix(path: &Path) -> String {
 }
 
 pub(crate) fn walk(
+    workspace: &Path,
     root: &Path,
     cancel: &CancellationToken,
     mut visit: impl FnMut(&Path, &Path) -> Result<bool, ToolError>,
 ) -> Result<usize, ToolError> {
     let mut skipped = 0;
     traverse(
+        workspace,
         root,
         cancel,
         &mut Walk::Search(&mut skipped),
@@ -161,7 +166,7 @@ fn snapshot(cwd: &Path, query: &str, cancel: &CancellationToken, limit: usize) -
         remaining: COMPLETION_ENTRIES,
     };
     let mut heap = BinaryHeap::new();
-    let _ = traverse(&root, cancel, &mut mode, |_, rel, dir| {
+    let _ = traverse(cwd, &root, cancel, &mut mode, |_, rel, dir| {
         let mut path = posix(rel);
         if dir {
             path.push('/');
@@ -187,6 +192,7 @@ fn snapshot(cwd: &Path, query: &str, cancel: &CancellationToken, limit: usize) -
 }
 
 fn traverse(
+    workspace: &Path,
     root: &Path,
     cancel: &CancellationToken,
     mode: &mut Walk,
@@ -200,7 +206,7 @@ fn traverse(
         return Ok(());
     }
     let root = root.canonicalize()?;
-    let mut rules = ignore::parents(&root);
+    let mut rules = ignore::parents(workspace, &root);
     let mut dirs = vec![enter(root.clone(), &mut rules, 0, mode, cancel)?];
     while let Some(dir) = dirs.last_mut() {
         crate::file::check_cancel(cancel)?;
@@ -287,7 +293,7 @@ fn vanished_subtree_is_disclosed_even_at_the_result_limit() -> Result<(), ToolEr
     fs::write(root.join("a"), "")?;
     fs::create_dir(root.join("b"))?;
     let mut out = Output::new(128, Some(1), 1)?;
-    let missed = walk(root, &CancellationToken::new(), |_, rel| {
+    let missed = walk(root, root, &CancellationToken::new(), |_, rel| {
         fs::remove_dir(root.join("b"))?;
         Ok(out.push(&posix(rel)))
     })?;

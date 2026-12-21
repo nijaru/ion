@@ -64,23 +64,24 @@ pub(super) fn repository(dir: &Path) -> Option<PathBuf> {
     Some(pointer(&admin.join("commondir"), "").unwrap_or(admin))
 }
 
-pub(super) fn parents(root: &Path) -> Vec<Rules> {
+pub(super) fn parents(workspace: &Path, root: &Path) -> Vec<Rules> {
+    // Outside Git, narrowing a search still inherits the workspace's rules,
+    // never rules from arbitrary directories above the workspace.
     let Some((top, git)) = root
         .ancestors()
-        .find_map(|dir| repository(dir).map(|git| (dir, git)))
+        .find_map(|dir| repository(dir).map(|git| (dir.to_owned(), Some(git))))
+        .or_else(|| workspace.canonicalize().ok().map(|dir| (dir, None)))
     else {
         return Vec::new();
     };
-    let ancestors: Vec<_> = root
+    let mut rules: Vec<_> = root
         .ancestors()
         .skip(1)
-        .take_while(|dir| dir.starts_with(top))
+        .take_while(|dir| dir.starts_with(&top))
+        .filter_map(|dir| read(dir, git.as_deref().filter(|_| dir == top)))
         .collect();
-    ancestors
-        .into_iter()
-        .rev()
-        .filter_map(|dir| read(dir, (dir == top).then_some(git.as_path())))
-        .collect()
+    rules.reverse();
+    rules
 }
 
 pub(super) fn read(dir: &Path, git: Option<&Path>) -> Option<Rules> {
