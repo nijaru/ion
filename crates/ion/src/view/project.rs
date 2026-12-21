@@ -180,6 +180,42 @@ pub(super) fn collapsed_thought(w: u16) -> Row {
 fn message(out: &mut Rows, msg: &Message, w: u16, thinking: bool, user: bool) {
     let mut at = usize::from(user);
     let mut after_thought = false;
+    let mut pending_text = String::new();
+    let mut pending_spans: Vec<(usize, usize, usize)> = Vec::new();
+    let flush_text = |out: &mut Rows,
+                      pending_text: &mut String,
+                      pending_spans: &mut Vec<(usize, usize, usize)>,
+                      after_thought: &mut bool| {
+        if pending_text.is_empty() {
+            pending_spans.clear();
+            return;
+        }
+        let before = out.rows.len();
+        if pending_spans.len() == 1 {
+            markdown::append(out, pending_text, pending_spans[0].2, w, *after_thought);
+        } else {
+            // Render into fresh Rows so Rows::push()'s monotonic clamp against
+            // earlier reasoning rows does not flatten buffer-local offsets before remapping.
+            let mut md = Rows::default();
+            markdown::append(&mut md, pending_text, 1, w, *after_thought);
+            for (row, start) in md.rows.into_iter().zip(md.starts) {
+                let mapped = if start == 0 {
+                    pending_spans[0].2.saturating_sub(1)
+                } else {
+                    let off = start - 1;
+                    pending_spans
+                        .iter()
+                        .find(|&&(b0, b1, _)| off >= b0 && off < b1)
+                        .or_else(|| pending_spans.last())
+                        .map_or(off, |&(b0, _, src)| src + off.saturating_sub(b0))
+                };
+                out.push(row, mapped);
+            }
+        }
+        *after_thought &= out.rows.len() == before;
+        pending_text.clear();
+        pending_spans.clear();
+    };
     for part in &msg.parts {
         let Some(text) = part_text(part) else {
             continue;
@@ -189,11 +225,20 @@ fn message(out: &mut Rows, msg: &Message, w: u16, thinking: bool, user: bool) {
         } else {
             match part {
                 ContentPart::Text(_) | ContentPart::ResponsesText { .. } => {
-                    let before = out.rows.len();
-                    markdown::append(out, &text, at, w, after_thought);
-                    after_thought &= out.rows.len() == before;
+                    let start = pending_text.len();
+                    pending_text.push_str(&text);
+                    let end = pending_text.len();
+                    if end > start {
+                        pending_spans.push((start, end, at));
+                    }
                 }
                 ContentPart::Reasoning { .. } if !text.is_empty() => {
+                    flush_text(
+                        out,
+                        &mut pending_text,
+                        &mut pending_spans,
+                        &mut after_thought,
+                    );
                     if thinking {
                         reasoning(out, text.trim_end_matches(['\r', '\n']), w, at);
                     } else if !after_thought {
@@ -202,6 +247,12 @@ fn message(out: &mut Rows, msg: &Message, w: u16, thinking: bool, user: bool) {
                     after_thought = true;
                 }
                 ContentPart::Image(_) => {
+                    flush_text(
+                        out,
+                        &mut pending_text,
+                        &mut pending_spans,
+                        &mut after_thought,
+                    );
                     if std::mem::take(&mut after_thought) {
                         out.push(Row::default(), at.saturating_sub(1));
                     }
@@ -211,6 +262,14 @@ fn message(out: &mut Rows, msg: &Message, w: u16, thinking: bool, user: bool) {
             }
         }
         at += text.len() + 1;
+    }
+    if !user {
+        flush_text(
+            out,
+            &mut pending_text,
+            &mut pending_spans,
+            &mut after_thought,
+        );
     }
 }
 
@@ -512,5 +571,32 @@ mod tests {
             assert_eq!(rows, view.snapshot(&items, [&[]; 5], 20));
             assert_eq!(cached, view.groups);
         }
+    }
+
+    #[test]
+    fn coalesces_signed_assistant_text_fragments_without_breaking_markdown() {
+        let item = Item {
+            id: ItemId {
+                seq: Seq(1),
+                sub: 0,
+            },
+            kind: ItemKind::Assistant(Message {
+                role: Role::Assistant,
+                parts: vec![
+                    ContentPart::Text("**hel".into()),
+                    ContentPart::Reasoning {
+                        text: String::new(),
+                        sig: Some(ion_ai::OpaqueSig {
+                            provider: ion_ai::ProviderId("google".into()),
+                            payload: serde_json::json!({"target":"text","thoughtSignature":"s1"}),
+                        }),
+                        source: None,
+                    },
+                    ContentPart::Text("lo** world".into()),
+                ],
+            }),
+        };
+        let rows = Projector::compact(&item, 80);
+        assert_eq!(rows, vec!["hello world"]);
     }
 }

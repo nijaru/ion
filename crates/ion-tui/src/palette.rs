@@ -120,7 +120,7 @@ impl Palette {
             style.bg = Some(bg);
             return style;
         }
-        style.fg = match style.fg {
+        let resolved = match style.fg {
             None if style.dim => {
                 style.dim = false;
                 Some(if style.surface == Surface::Rule {
@@ -137,8 +137,14 @@ impl Palette {
             Some(Color::DarkMagenta) => self.slots[4],
             Some(Color::DarkCyan) => self.slots[5],
             _ => None,
+        };
+        if resolved.is_some() && style.fg.is_some() {
+            // Semantic RGB slots are already contrast-adjusted for the terminal
+            // background; emitting SGR 2 on top (e.g., code/links inside a
+            // dim blockquote) would darken them below target contrast.
+            style.dim = false;
         }
-        .or(style.fg);
+        style.fg = resolved.or(style.fg);
         style
     }
 }
@@ -232,6 +238,15 @@ mod tests {
                 ADD,
                 REMOVE,
                 BORDER,
+                Style {
+                    fg: CODE.fg,
+                    ..THINK
+                },
+                Style {
+                    fg: LINK.fg,
+                    underline: true,
+                    ..THINK
+                },
             ] {
                 let resolved = p.resolve(style);
                 let surface = resolved.bg.map(rgb).unwrap_or(base);

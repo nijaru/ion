@@ -293,8 +293,9 @@ fn render_bounded(
             [(_, DIM), rest @ ..] if !rest.is_empty() && cap == out.rows.len() + 1 => rest,
             all => all,
         };
+        let mut line_clipped = false;
         for &(line, style) in preview.iter().take(8) {
-            line_row(&mut out, line, style, &rail, w);
+            line_clipped |= line_row(&mut out, line, style, &rail, w);
         }
         let extra = changes.len().saturating_sub(8);
         if extra > 0 {
@@ -308,6 +309,8 @@ fn render_bounded(
             );
         } else if partial || clipped {
             line_row(&mut out, "… more lines clipped (Ctrl+O)", DIM, &rail, w);
+        } else if line_clipped {
+            line_row(&mut out, "… lines clipped (Ctrl+O)", DIM, &rail, w);
         }
     } else if matches!(detail, Detail::Inline(_))
         && tool == "bash"
@@ -890,4 +893,38 @@ fn line_row(out: &mut Rows, line: &str, style: Style, rail: &Row, w: u16) -> boo
         out.push(row, out.rows.len());
     }
     end < line.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ion_session::{ItemId, Seq};
+
+    #[test]
+    fn compact_diff_preview_discloses_horizontally_clipped_lines() {
+        let prefix = "a".repeat(60);
+        let diff = format!("@@ -1,1 +1,1 @@\n-{prefix}_old\n+{prefix}_new\n");
+        let item = Item {
+            id: ItemId {
+                seq: Seq(1),
+                sub: 0,
+            },
+            kind: ItemKind::Tool {
+                call_id: "c1".into(),
+                tool: "edit".into(),
+                target: Some("src/lib.rs".into()),
+                status: ToolStatus::Ok,
+                preview: diff,
+                artifact: None,
+                images: Vec::new(),
+                children: Vec::new(),
+                operator: false,
+            },
+        };
+        let rows = super::super::project::Projector::compact(&item, 48);
+        assert!(
+            rows.iter().any(|r| r.contains("lines clipped (Ctrl+O)")),
+            "{rows:?}"
+        );
+    }
 }
