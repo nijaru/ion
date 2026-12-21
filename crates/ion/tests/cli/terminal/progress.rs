@@ -590,26 +590,37 @@ fn managed_bash(args: Value) -> [Value; 2] {
 }
 
 #[tokio::test]
-async fn compacted_reader_can_be_collected_after_its_receipt_leaves_recent_history() {
+async fn compacted_readers_can_be_identified_and_collected_in_reverse_order() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();
     save(&cli, vec![route("local", sock.local_addr().unwrap())]);
     let args = ["--session", "reader.db"];
     let mut tty = Pty::open(&mut cli.cmd(args));
     tty.ready().await;
-    tty.send("start a reader and run checks\r").await;
+    tty.send("start two readers and run checks\r").await;
     let (mut conn, _) = request(&sock).await;
-    respond(&mut conn, &managed_bash(json!({"command":"printf x >> launches; read x && echo \"$x\" > value","yield_ms":0,"timeout_secs":30}))).await;
-    let (mut conn, req) = request(&sock).await;
-    let view = req["messages"].as_array().unwrap().last().unwrap()["content"]
-        .as_str()
-        .unwrap();
-    let id = view
-        .lines()
-        .next()
-        .unwrap()
-        .strip_prefix("Running: command_id=")
-        .unwrap();
+    let mut ids = Vec::new();
+    for file in ["alpha", "beta"] {
+        let command = format!("printf x >> launches; read x && echo \"$x\" > {file}");
+        respond(
+            &mut conn,
+            &managed_bash(json!({"command":command,"yield_ms":0,"timeout_secs":30})),
+        )
+        .await;
+        let req;
+        (conn, req) = request(&sock).await;
+        let view = req["messages"].as_array().unwrap().last().unwrap()["content"]
+            .as_str()
+            .unwrap();
+        ids.push(
+            view.lines()
+                .next()
+                .unwrap()
+                .strip_prefix("Running: command_id=")
+                .unwrap()
+                .to_owned(),
+        );
+    }
     bash_batch(&mut conn, &["true"; 6]).await;
     let (mut conn, _) = request(&sock).await;
     say(&mut conn, "Checks complete").await;
@@ -624,21 +635,33 @@ async fn compacted_reader_can_be_collected_after_its_receipt_leaves_recent_histo
     let (mut conn, _) = request(&sock).await;
     say(&mut conn, "Six checks passed.").await;
     tty.until_visible("Context compacted").await;
-    tty.send("send mars to the reader\r").await;
-    let (mut conn, req) = request(&sock).await;
-    let messages = req["messages"].to_string();
-    assert!(messages.contains(id), "{messages}");
-    respond(
-        &mut conn,
-        &managed_bash(json!({"command_id":id,"stdin":"mars\n","yield_ms":3000})),
-    )
-    .await;
-    let (mut conn, req) = request(&sock).await;
-    let messages = req["messages"].to_string();
-    assert!(messages.contains("exited successfully"));
-    assert!(!messages.contains("Uncollected bash"), "{messages}");
-    assert_eq!(fs::read(cli.path().join("launches")).unwrap(), b"x");
-    assert_eq!(fs::read(cli.path().join("value")).unwrap(), b"mars\n");
+    tty.send("send mars to beta and venus to alpha\r").await;
+    let (mut conn, mut req) = request(&sock).await;
+    for (i, input) in [(1, "mars\n"), (0, "venus\n")] {
+        let note = req["messages"].as_array().unwrap().last().unwrap()["content"]
+            .as_str()
+            .unwrap();
+        let file = ["alpha", "beta"][i];
+        let id = note
+            .lines()
+            .find(|line| line.contains(file))
+            .and_then(|line| line.split_once(": "))
+            .unwrap()
+            .0;
+        assert_eq!(id, ids[i], "{note}");
+        assert_eq!(note.contains(&ids[1]), i == 1, "{note}");
+        respond(
+            &mut conn,
+            &managed_bash(json!({"command_id":id,"stdin":input,"yield_ms":3000})),
+        )
+        .await;
+        (conn, req) = request(&sock).await;
+        assert!(req["messages"].to_string().contains("exited successfully"));
+    }
+    assert!(!req["messages"].to_string().contains("Uncollected bash"));
+    assert_eq!(fs::read(cli.path().join("launches")).unwrap(), b"xx");
+    assert_eq!(fs::read(cli.path().join("alpha")).unwrap(), b"venus\n");
+    assert_eq!(fs::read(cli.path().join("beta")).unwrap(), b"mars\n");
     say(&mut conn, "Reader finished").await;
     tty.until_idle("Reader finished").await;
     tty.send("/quit\r").await;

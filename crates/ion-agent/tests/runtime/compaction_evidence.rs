@@ -191,7 +191,10 @@ async fn command_reminders_exclude_private_launches_and_expire_on_close() {
     assert!(!serde_json::to_string(messages).unwrap().contains(ids[0]));
     let note = messages.last().unwrap().text();
     assert!(
-        note.contains("Uncollected bash") && note.contains(ids[1]),
+        note.contains("Uncollected bash")
+            && note.contains(ids[1])
+            && note.contains("reader")
+            && !note.contains(PRIVATE),
         "{note}"
     );
     s.close().await.unwrap();

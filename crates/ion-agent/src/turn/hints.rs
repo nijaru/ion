@@ -7,7 +7,7 @@ use super::ContextPolicy;
 
 #[derive(Clone, Default)]
 pub struct Hint {
-    pub(crate) reminder: Option<String>,
+    pub(crate) reminder: Option<[String; 2]>,
     last: Arc<Mutex<Option<(u64, u64)>>>,
 }
 
@@ -29,12 +29,17 @@ impl Hint {
         out: &mut ProjectedContext,
         tokens: &mut Option<u64>,
     ) -> Option<Receipt> {
-        if let Some(text) = &self.reminder {
-            let msg = Message {
-                role: Role::User,
-                parts: vec![ContentPart::Text(text.clone())],
-            };
-            Self::append(cfg, out, tokens, msg);
+        // Prefer labeled commands, but keep the IDs if only those fit.
+        if let Some(variants) = &self.reminder {
+            for text in variants {
+                let msg = Message {
+                    role: Role::User,
+                    parts: vec![ContentPart::Text(text.clone())],
+                };
+                if Self::append(cfg, out, tokens, msg).is_some() {
+                    break;
+                }
+            }
         }
         let n = (*tokens).filter(|_| cfg.hints)?;
         let window = cfg
@@ -118,6 +123,32 @@ fn format_tokens(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_previews_yield_to_ids_and_then_to_the_reply_reserve() {
+        let hint = Hint {
+            reminder: Some(["preview".repeat(100), "ids".into()]),
+            ..Hint::default()
+        };
+        for (room, expected) in [(256, Some("ids")), (1, None)] {
+            let cfg = ContextPolicy {
+                context: &ion_session::ContextConfig {
+                    max_input_bytes: 1024,
+                    reply_reserve_bytes: 1024 - room,
+                    keep_recent_turns: 0,
+                },
+                enabled: true,
+                hints: false,
+                context_window: None,
+                input_tokens: None,
+            };
+            let mut out = ProjectedContext::default();
+            let mut tokens = None;
+            hint.inject(&cfg, &mut out, &mut tokens);
+            assert_eq!(out.messages.first().map(Message::text).as_deref(), expected);
+            assert!(out.estimated_bytes <= room);
+        }
+    }
 
     #[test]
     fn abandoned_hint_does_not_throttle_the_next_attempt() {

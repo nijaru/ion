@@ -155,7 +155,9 @@ a later wait leaves it running. The original `timeout_secs` still applies.
 
 Each open session holds up to eight such commands, including finished commands
 awaiting collection. They use pipes, not a terminal. After compaction, Ion reminds
-the model of uncollected IDs from direct `bash` calls when space permits.
+the model of uncollected IDs from direct `bash` calls, pairing each ID with a
+short command preview when space permits. If context is tight, Ion sends
+just the IDs or omits the reminder to preserve room for the reply.
 Closing the session stops and joins them. Reopening restores recorded results,
 not live processes.
 

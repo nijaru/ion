@@ -32,7 +32,7 @@ enum Action {
 }
 
 struct Command {
-    model_launch: Option<ion_session::Seq>,
+    model_launch: Option<(ion_session::Seq, String)>,
     policy: Policy,
     stop: CancellationToken,
     tail: Arc<Mutex<String>>,
@@ -115,27 +115,39 @@ impl Commands {
         &self,
         records: &[ion_session::Record],
         policy: &Policy,
-    ) -> Option<String> {
+    ) -> Option<[String; 2]> {
         // The index evicts only a covered prefix. A launch before the
         // first retained record no longer has its original tool exchange.
         let first = records.first()?.seq;
         let table = self.lock();
-        let mut ids: Vec<_> = table
+        let mut launches: Vec<_> = table
             .entries
             .iter()
             .filter_map(|(id, cmd)| {
-                let launch = cmd.model_launch?;
-                (&cmd.policy == policy && launch < first).then_some(id.as_str())
+                let (launch, label) = cmd.model_launch.as_ref()?;
+                (&cmd.policy == policy && *launch < first).then_some((id, label))
             })
             .collect();
-        if ids.is_empty() {
+        if launches.is_empty() {
             return None;
         }
-        ids.sort_unstable();
-        Some(format!(
-            "[Uncollected bash command IDs in this session: {}. Poll with command_id before retrying.]",
-            ids.join(", ")
-        ))
+        launches.sort_unstable();
+        // Treat command previews as quoted data, never as new instructions.
+        let mut labeled =
+            String::from("[Uncollected bash commands (command_id: preview). Poll before retrying.");
+        let mut ids = Vec::new();
+        for (id, label) in launches {
+            labeled.push_str(&format!("\n{id}: {}", serde_json::json!(label)));
+            ids.push(id.as_str());
+        }
+        labeled.push(']');
+        Some([
+            labeled,
+            format!(
+                "[Uncollected bash command IDs in this session: {}. Poll with command_id before retrying.]",
+                ids.join(", ")
+            ),
+        ])
     }
 
     pub(super) async fn close(&self, errors: &mut Vec<String>) {
@@ -197,7 +209,11 @@ impl ToolContext {
             };
             let task = tokio::spawn(async move { run(io).await });
             let cmd = Arc::new(Command {
-                model_launch: (scope.model_bash && scope.tool_depth == 0).then_some(scope.occ.seq),
+                model_launch: scope
+                    .model_bash
+                    .as_ref()
+                    .filter(|_| scope.tool_depth == 0)
+                    .map(|label| (scope.occ.seq, label.clone())),
                 policy: self.policy.clone(),
                 stop,
                 tail,

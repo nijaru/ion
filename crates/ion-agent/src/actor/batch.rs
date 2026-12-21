@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use super::{
     EffectTracker, Progress, SessionActor,
     drive::{Next, Work},
-    execution::{self, CallInfo, ToolDone},
+    execution::{self, Call, ToolDone},
     progress,
     store::Port,
 };
@@ -102,7 +102,7 @@ impl SessionActor {
             .enumerate()
             .map(|(i, mut call)| {
                 let mut ctx = self.tool_context(
-                    call.info(),
+                    &call,
                     active,
                     compact,
                     cancel.child_token(),
@@ -145,13 +145,14 @@ impl SessionActor {
 
     fn tool_context(
         &self,
-        call: &CallInfo,
+        job: &Call,
         active: &ActiveTurnSummary,
         compact: bool,
         cancel: CancellationToken,
         budget: usize,
         context: Option<Arc<ion_ai::ModelContext>>,
     ) -> ToolContext {
+        let call = job.info();
         let mut ctx = ToolContext::new(self.profile.cwd.clone(), cancel, budget);
         ctx.policy = self.profile.policy.clone();
         if compact && call.tool == "compact" {
@@ -161,7 +162,10 @@ impl SessionActor {
         let tracker = EffectTracker::new(port.clone(), ctx.cancel.clone());
         ctx.scope = Some(super::Scope {
             commands: self.commands.clone(),
-            model_bash: !active.is_operator() && call.tool == "bash",
+            model_bash: (!active.is_operator() && call.tool == "bash").then(|| {
+                ion_session::transcript::tool_target(&call.tool, job.args(), None)
+                    .unwrap_or_else(|| call.tool.clone())
+            }),
             context,
             port,
             profile: self.profile.clone(),
