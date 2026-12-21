@@ -148,7 +148,11 @@ async fn command_reminders_exclude_private_launches_and_expire_on_close() {
         .await
     });
     let provider = Arc::new(ScriptedProvider::new([
-        calls(vec![call("start", "bash", json!({"command":"reader"}))]),
+        calls(vec![call(
+            "start",
+            "bash",
+            json!({"command":"set -e\nreader"}),
+        )]),
         say("ready"),
         say("summary"),
         say("waiting"),

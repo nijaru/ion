@@ -601,7 +601,7 @@ async fn compacted_readers_can_be_identified_and_collected_in_reverse_order() {
     let (mut conn, _) = request(&sock).await;
     let mut ids = Vec::new();
     for file in ["alpha", "beta"] {
-        let command = format!("printf x >> launches; read x && echo \"$x\" > {file}");
+        let command = format!("set -e\nprintf x >> launches\nread x && echo \"$x\" > {file}");
         respond(
             &mut conn,
             &managed_bash(json!({"command":command,"yield_ms":0,"timeout_secs":30})),
@@ -679,7 +679,9 @@ async fn model_can_yield_and_finish_a_command_on_the_next_turn() {
     let (mut conn, _) = request(&sock).await;
     respond(
         &mut conn,
-        &managed_bash(json!({"command":"read x; echo reply-$x","yield_ms":0,"timeout_secs":20})),
+        &managed_bash(
+            json!({"command":"set -e\nread x; echo reply-$x","yield_ms":0,"timeout_secs":20}),
+        ),
     )
     .await;
     let (mut conn, req) = request(&sock).await;
@@ -698,6 +700,8 @@ async fn model_can_yield_and_finish_a_command_on_the_next_turn() {
         .unwrap();
     say(&mut conn, "Reader ready").await;
     tty.until_idle("Reader ready").await;
+    let frame = tty.parser.screen().contents();
+    assert!(frame.contains("read x"), "{frame}");
     tty.send("send the value\r").await;
     let (mut conn, _) = request(&sock).await;
     respond(
@@ -731,7 +735,7 @@ async fn model_can_yield_and_finish_a_command_on_the_next_turn() {
     assert_eq!(
         receipts,
         [
-            ("read x; echo reply-$x", ToolStatus::Yielded),
+            ("set -e\nread x; echo reply-$x", ToolStatus::Yielded),
             (id, ToolStatus::Ok)
         ]
     );

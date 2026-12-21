@@ -9,6 +9,27 @@ pub(super) fn config(max_input_bytes: usize) -> ContextConfig {
 }
 
 #[test]
+fn multiline_bash_targets_show_the_command_after_setup_on_one_row() {
+    use ion_session::transcript::tool_target;
+
+    let target =
+        |command: &str| tool_target("bash", &serde_json::json!({"command":command}), None).unwrap();
+    let short = target("set -e\r\ncargo test\n");
+    assert!(
+        short.starts_with("set -e") && short.ends_with("cargo test"),
+        "{short}"
+    );
+    assert!(!short.contains(['\r', '\n']));
+    let long = target(&format!("cd project\n# {}\ncargo check", "界".repeat(500)));
+    assert!(
+        long.starts_with("cd project") && long.ends_with("cargo check"),
+        "{long}"
+    );
+    assert!(long.contains('…') && long.chars().count() <= 161);
+    assert!(!long.contains(['\r', '\n']));
+}
+
+#[test]
 fn allowance_reserves_capacity_for_later_slots() {
     assert_eq!(batch_allowance(10, 3, 9), 3);
     assert_eq!(batch_allowance(30, 3, 5), 5);

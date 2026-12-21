@@ -117,29 +117,42 @@ pub fn tool_target(tool: &str, args: &Value, cwd: Option<&std::path::Path>) -> O
         "subagent" => &["prompt", "child_id"],
         _ => &["path", "file_path", "command", "query", "url", "name"],
     };
-    keys.iter()
+    let text = keys
+        .iter()
         .filter_map(|key| args.get(*key)?.as_str())
-        .find_map(|s| {
-            let line = s.trim().lines().next()?;
-            let line = if matches!(tool, "read" | "edit" | "write" | "ls") {
-                cwd.and_then(|dir| std::path::Path::new(line).strip_prefix(dir).ok())
-                    .and_then(std::path::Path::to_str)
-                    .map(|path| if path.is_empty() { "." } else { path })
-                    .unwrap_or(line)
-            } else {
-                line
-            };
-            // Keep the command verb and the final operand or filename. Scan
-            // from both ends so even a huge argument has a bounded preview.
-            let Some((head, _)) = line.char_indices().nth(96) else {
-                return Some(line.to_owned());
-            };
-            let Some((last, ch)) = line[head..].char_indices().nth_back(64) else {
-                return Some(line.to_owned());
-            };
-            let tail = head + last + ch.len_utf8();
-            Some(format!("{}…{}", &line[..head], &line[tail..]))
-        })
+        .map(str::trim)
+        .find(|s| !s.is_empty())?;
+    // Shell scripts often begin with identical setup lines. Keep the final
+    // command visible in both transcript rows and live reminders.
+    if tool == "bash" {
+        let target = bounded_target(text);
+        return Some(if target.contains(['\r', '\n']) {
+            target.replace("\r\n", "\n").replace(['\r', '\n'], "↵")
+        } else {
+            target
+        });
+    }
+    let mut line = text.lines().next()?;
+    if matches!(tool, "read" | "edit" | "write" | "ls")
+        && let Some(path) = cwd
+            .and_then(|dir| std::path::Path::new(line).strip_prefix(dir).ok())
+            .and_then(std::path::Path::to_str)
+    {
+        line = if path.is_empty() { "." } else { path };
+    }
+    Some(bounded_target(line))
+}
+
+// Scan from both ends before flattening even a very large script.
+fn bounded_target(text: &str) -> String {
+    let Some((head, _)) = text.char_indices().nth(96) else {
+        return text.to_owned();
+    };
+    let Some((last, ch)) = text[head..].char_indices().nth_back(64) else {
+        return text.to_owned();
+    };
+    let tail = head + last + ch.len_utf8();
+    format!("{}…{}", &text[..head], &text[tail..])
 }
 
 fn tool_preview(tool: &str, view: &str) -> String {
