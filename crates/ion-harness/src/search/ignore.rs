@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use bstr::ByteSlice;
 use gix_ignore::glob::{Pattern, pattern::Case, wildmatch::Mode};
 
 pub(crate) struct Rules {
@@ -41,18 +42,33 @@ pub(crate) fn excluded(rules: &[Rules], path: &Path, dir: bool) -> bool {
         .unwrap_or(false)
 }
 
-pub(super) fn repository(dir: &Path) -> bool {
-    use std::io::Read;
+fn pointer(path: &Path, prefix: &str) -> Option<PathBuf> {
+    let bytes = crate::file::read_regular(path, 8192).ok()??;
+    let target = bytes
+        .strip_prefix(prefix.as_bytes())?
+        .trim_end_with(|c| matches!(c, '\r' | '\n'));
+    if target.is_empty() {
+        return None;
+    }
+    Some(path.parent()?.join(target.to_path().ok()?))
+}
 
+pub(super) fn repository(dir: &Path) -> Option<PathBuf> {
     let git = dir.join(".git");
-    let mut prefix = [0; 7];
-    git.is_dir()
-        || (crate::file::open_regular(&git).is_ok_and(|mut f| f.read_exact(&mut prefix).is_ok())
-            && &prefix == b"gitdir:")
+    if git.is_dir() {
+        return Some(git);
+    }
+    // Linked checkouts point at a per-worktree admin directory. Git keeps
+    // info/exclude in the common directory, relative to that admin directory.
+    let admin = pointer(&git, "gitdir: ")?;
+    Some(pointer(&admin.join("commondir"), "").unwrap_or(admin))
 }
 
 pub(super) fn parents(root: &Path) -> Vec<Rules> {
-    let Some(top) = root.ancestors().find(|dir| repository(dir)) else {
+    let Some((top, git)) = root
+        .ancestors()
+        .find_map(|dir| repository(dir).map(|git| (dir, git)))
+    else {
         return Vec::new();
     };
     let ancestors: Vec<_> = root
@@ -60,14 +76,28 @@ pub(super) fn parents(root: &Path) -> Vec<Rules> {
         .skip(1)
         .take_while(|dir| dir.starts_with(top))
         .collect();
-    ancestors.into_iter().rev().filter_map(read).collect()
+    ancestors
+        .into_iter()
+        .rev()
+        .filter_map(|dir| read(dir, (dir == top).then_some(git.as_path())))
+        .collect()
 }
 
-pub(super) fn read(dir: &Path) -> Option<Rules> {
-    rules(dir, &[".git/info/exclude", ".gitignore", ".ignore"])
+pub(super) fn read(dir: &Path, git: Option<&Path>) -> Option<Rules> {
+    let exclude = git.map(|git| git.join("info/exclude"));
+    rules(
+        dir,
+        exclude
+            .as_deref()
+            .into_iter()
+            .chain([Path::new(".gitignore"), Path::new(".ignore")]),
+    )
 }
 
-pub(crate) fn rules(dir: &Path, names: &[&str]) -> Option<Rules> {
+pub(crate) fn rules(
+    dir: &Path,
+    names: impl IntoIterator<Item = impl AsRef<Path>>,
+) -> Option<Rules> {
     let mut patterns = Vec::new();
     for name in names {
         if let Ok(Some(buf)) = crate::file::read_regular(&dir.join(name), 256 * 1024) {

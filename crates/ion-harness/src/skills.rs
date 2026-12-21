@@ -134,10 +134,7 @@ impl Scan {
                     return false;
                 }
                 self.dirs += 1;
-                rules.extend(ignore::rules(
-                    &path,
-                    &[".gitignore", ".ignore", ".fdignore"],
-                ));
+                rules.extend(ignore::rules(&path, [".gitignore", ".ignore", ".fdignore"]));
                 let manifest = path.join("SKILL.md");
                 if manifest.is_file() && !ignore::excluded(&rules, &manifest, false) {
                     stack.push((manifest, rules.len()));

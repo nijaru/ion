@@ -57,6 +57,24 @@ async fn reload_does_not_widen_saved_access_and_overrides_are_temporary() {
 }
 
 #[tokio::test]
+async fn worktree_completion_honors_git_local_excludes() {
+    let cli = Cli::new();
+    let repo = crate::worktree::repo(cli.path());
+    fs::write(repo.join(".git/info/exclude"), "/fixture-local.txt\n").unwrap();
+    save(&cli, vec![route("first", "127.0.0.1:1")]);
+    let mut tty = Pty::open(&mut cli.cmd(["--cwd", "repo", "--worktree"]));
+    tty.ready().await;
+    tty.send("!!touch fixture-'local.txt' fixture-'public.txt' && git check-ignore -q fixture-'local.txt' && echo GIT'IGNORED'\r").await;
+    tty.until_visible("GITIGNORED").await;
+    tty.send("inspect @fixture").await;
+    tty.until_visible("fixture-public.txt").await;
+    let frame = tty.parser.screen().contents();
+    assert!(!frame.contains("fixture-local.txt"), "{frame}");
+    tty.send("\x1b[27u\x15/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn new_session_uses_reloaded_worktree_settings_without_moving_the_source() {
     let cli = Cli::new();
     let repo = crate::worktree::repo(cli.path()).canonicalize().unwrap();

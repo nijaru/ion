@@ -46,6 +46,33 @@ async fn search_resets_repo_rules_and_scans_non_utf8_lines() {
 }
 
 #[tokio::test]
+async fn linked_worktree_uses_shared_excludes_relative_to_the_checkout() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("checkout");
+    let admin = dir.path().join("common/worktrees/test");
+    fs::create_dir_all(&admin).unwrap();
+    fs::create_dir_all(dir.path().join("common/info")).unwrap();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join(".git"), "gitdir: ../common/worktrees/test\n").unwrap();
+    fs::write(admin.join("commondir"), "../..\n").unwrap();
+    fs::write(dir.path().join("common/info/exclude"), "/src/*.txt\n").unwrap();
+    fs::write(root.join(".gitignore"), "!src/keep.txt\n").unwrap();
+    for name in ["src/local.txt", "src/keep.txt", "other.txt"] {
+        fs::write(root.join(name), "needle").unwrap();
+    }
+    let out = FindTool::default()
+        .execute(json!({"pattern":"*.txt"}), ctx(&root, 1024))
+        .await
+        .unwrap();
+    assert_eq!(out.model_view, "other.txt\nsrc/keep.txt");
+    let out = GrepTool::default()
+        .execute(json!({"pattern":"needle"}), ctx(&root.join("src"), 1024))
+        .await
+        .unwrap();
+    assert_eq!(out.model_view, "keep.txt:1:needle");
+}
+
+#[tokio::test]
 async fn exploration_tools_search_and_bound_output() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path();

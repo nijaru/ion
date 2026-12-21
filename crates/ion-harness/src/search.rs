@@ -269,9 +269,10 @@ fn enter(
 ) -> io::Result<Dir> {
     let entries = mode.entries(&path, cancel)?.into_iter();
     let n = rules.len();
-    rules.extend(ignore::read(&path));
+    let git = ignore::repository(&path);
+    rules.extend(ignore::read(&path, git.as_deref()));
     Ok(Dir {
-        start: if ignore::repository(&path) { n } else { start },
+        start: if git.is_some() { n } else { start },
         path,
         entries,
         rules: n,
