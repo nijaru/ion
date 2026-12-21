@@ -70,20 +70,29 @@ async fn attaches_images_only_to_the_first_prompt() {
     let cli = Cli::new();
     let peer = Cli::new();
     setup(&peer, &sock).await;
-    fs::write(cli.path().join("a.png"), b"\x89PNG\r\n\x1a\n").unwrap();
-    fs::write(cli.path().join("b.gif"), b"GIF89a").unwrap();
-    fs::write(cli.path().join("c.jpg"), b"\xff\xd8\xff\xe0").unwrap();
-    fs::write(cli.path().join("d.webp"), b"RIFF\x04\0\0\0WEBP").unwrap();
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const GIF: &str = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+    const JPEG: &str = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q==";
+    const WEBP: &str = "UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAgA0JaQAA3AA/vuUAAA=";
+    for (name, data) in [
+        ("a.png", PNG),
+        ("b.gif", GIF),
+        ("c.jpg", JPEG),
+        ("d.webp", WEBP),
+    ] {
+        fs::write(cli.path().join(name), STANDARD.decode(data).unwrap()).unwrap();
+    }
     let serve = tokio::spawn(async move {
         let req = request(&sock, &[delta("seen"), stop()]).await;
         assert_eq!(
             messages(&req).last().unwrap()["content"],
             json!([
                 {"type":"text", "text":"look"},
-                {"type":"image_url", "image_url":{"url":"data:image/png;base64,iVBORw0KGgo="}},
-                {"type":"image_url", "image_url":{"url":"data:image/gif;base64,R0lGODlh"}},
-                {"type":"image_url", "image_url":{"url":"data:image/jpeg;base64,/9j/4A=="}},
-                {"type":"image_url", "image_url":{"url":"data:image/webp;base64,UklGRgQAAABXRUJQ"}}
+                {"type":"image_url", "image_url":{"url":format!("data:image/png;base64,{PNG}")}},
+                {"type":"image_url", "image_url":{"url":format!("data:image/gif;base64,{GIF}")}},
+                {"type":"image_url", "image_url":{"url":format!("data:image/jpeg;base64,{JPEG}")}},
+                {"type":"image_url", "image_url":{"url":format!("data:image/webp;base64,{WEBP}")}}
             ])
         );
         let req = request(&sock, &[delta("done"), stop()]).await;
@@ -105,7 +114,10 @@ async fn attaches_images_only_to_the_first_prompt() {
 #[tokio::test]
 async fn rejects_combined_prompt_before_spawn() {
     let cli = Cli::new();
-    let mut image = b"GIF89a".to_vec();
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let mut image = STANDARD
+        .decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
+        .unwrap();
     image.resize(2 * 1024 * 1024, 0);
     fs::write(cli.path().join("image.gif"), image).unwrap();
     let mut child = cli
@@ -141,6 +153,10 @@ async fn rejects_unsupported_and_oversized_images_before_spawn() {
     let path = cli.path().join("image.png");
     for (bytes, expected) in [
         (b"not an image".as_slice(), "unsupported image format"),
+        (b"GIF87a", "unsupported image format"),
+        (b"\x89PNG\r\n\x1a\n", "unsupported image format"),
+        (b"\xff\xd8\xff\xd9", "unsupported image format"),
+        (b"RIFF\x04\0\0\0WEBP", "unsupported image format"),
         (b"GIF89a", "exceeds 2 MiB"),
     ] {
         fs::write(&path, bytes).unwrap();

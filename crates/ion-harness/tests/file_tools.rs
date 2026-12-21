@@ -747,14 +747,23 @@ async fn read_classifies_images_and_rejects_binary_outside_the_page() {
     let gif = STANDARD
         .decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
         .unwrap();
-    let webp = b"RIFF\x04\x00\x00\x00WEBP".to_vec();
-    let jpeg = b"\xff\xd8\xff\xd9".to_vec();
+    let webp = STANDARD
+        .decode("UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAgA0JaQAA3AA/vuUAAA=")
+        .unwrap();
+    let jpeg = STANDARD.decode("/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q==").unwrap();
     for (mime, buf) in [
         ("image/png", png.clone()),
         ("image/gif", gif),
         ("image/webp", webp),
         ("image/jpeg", jpeg),
     ] {
+        for end in 0..buf.len() {
+            assert_eq!(
+                ion_harness::image_mime(&buf[..end]),
+                None,
+                "{mime} at {end}"
+            );
+        }
         fs::write(cwd.join("no-extension"), &buf).unwrap();
         let out = read
             .execute(json!({"path":"no-extension"}), ctx(cwd))
@@ -784,6 +793,10 @@ async fn read_classifies_images_and_rejects_binary_outside_the_page() {
     );
     for buf in [
         apng,
+        b"RIFF\x04\x00\x00\x00WEBP".to_vec(),
+        b"\xff\xd8\xff\xd9".to_vec(),
+        b"\x89PNG\r\n\x1a\n\0\0\0\0IEND\0\0\0\0".to_vec(),
+        b"GIF89a\0\0\0\0\0\0\0;".to_vec(),
         b"\xff\xd8\xff\xf7\x00\x02\xff\xd9".to_vec(),
         b"row\nx\0".to_vec(),
         b"row\n\xf0\x9f".to_vec(),

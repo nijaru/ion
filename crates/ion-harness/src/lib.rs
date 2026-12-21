@@ -49,7 +49,7 @@ pub use edit::EditTool;
 pub use find::FindTool;
 pub use grep::GrepTool;
 pub use ls::LsTool;
-pub use read::ReadTool;
+pub use read::{ReadTool, image::image_mime};
 pub use search::workspace_files;
 pub use selection::{Access, ToolSelection, select_tools};
 pub use subagent::{RouteResolver, SubagentTool};

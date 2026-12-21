@@ -134,7 +134,13 @@ async fn image_refusal_never_retries_as_text_or_consumes_the_next_draft() {
         .unwrap()
         .set_len(2 * 1024 * 1024 + 1)
         .unwrap();
-    fs::write(cli.path().join("board.gif"), b"GIF89a").unwrap();
+    fs::write(
+        cli.path().join("board.gif"),
+        STANDARD
+            .decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
+            .unwrap(),
+    )
+    .unwrap();
     let mut tty = Pty::open(&mut cli.cmd(["--session", "refusal.db"]));
     tty.ready().await;
     let history = SqliteHistory::open(cli.path().join("refusal.db")).unwrap();

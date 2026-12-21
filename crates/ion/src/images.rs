@@ -30,20 +30,12 @@ impl PromptImages {
         if buf.len() > room {
             return Err(io::Error::other("image exceeds 2 MiB total"));
         }
-        let mime = match buf.as_slice() {
-            bytes if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => "image/png",
-            [0xff, 0xd8, 0xff, ..] => "image/jpeg",
-            bytes if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") => "image/gif",
-            bytes if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") => {
-                "image/webp"
-            }
-            _ => {
-                return Err(io::Error::other(format!(
-                    "image {}: unsupported image format",
-                    path.display()
-                )));
-            }
-        };
+        let mime = ion_harness::image_mime(&buf).ok_or_else(|| {
+            io::Error::other(format!(
+                "image {}: unsupported image format",
+                path.display()
+            ))
+        })?;
         self.used += buf.len();
         Ok(ImageData {
             media_type: mime.into(),

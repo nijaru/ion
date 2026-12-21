@@ -33,7 +33,7 @@ pub(super) fn read(
 
     let mut buf = Vec::with_capacity(len as usize);
     file::chunks(f, limit, cancel, |chunk| buf.extend_from_slice(chunk))?;
-    if !valid(&buf, mime) {
+    if image_mime(&buf) != Some(mime) {
         f.rewind()?;
         return Ok(None);
     }
@@ -49,13 +49,88 @@ pub(super) fn read(
     }))
 }
 
-pub(crate) fn valid(buf: &[u8], mime: &str) -> bool {
-    signature(buf) == Some(mime)
-        && match mime {
-            "image/png" => static_png(buf),
-            "image/jpeg" => jpeg(buf),
-            _ => true,
+/// Check container framing before attaching bytes, without decoding pixels.
+/// This rejects empty and truncated containers, not corrupt compressed data.
+pub fn image_mime(buf: &[u8]) -> Option<&'static str> {
+    let mime = signature(buf)?;
+    let valid = match mime {
+        "image/png" => static_png(buf),
+        "image/jpeg" => jpeg(buf),
+        "image/gif" => gif(buf),
+        "image/webp" => webp(buf),
+        _ => false,
+    };
+    valid.then_some(mime)
+}
+
+fn gif(buf: &[u8]) -> bool {
+    let Some(header) = buf.first_chunk::<13>() else {
+        return false;
+    };
+    let palette = |flags: u8| {
+        if flags & 0x80 == 0 {
+            0
+        } else {
+            6 << (flags & 7)
         }
+    };
+    let mut rest = buf.get(13 + palette(header[10])..).unwrap_or_default();
+    let mut frame = false;
+    loop {
+        let image = match rest {
+            [0x3b, ..] => return frame,
+            [0x21, _, tail @ ..] => {
+                rest = tail;
+                false
+            }
+            [0x2c, _, _, _, _, _, _, _, _, flags, tail @ ..] => {
+                // Skip the local color table and LZW minimum code size.
+                let Some(data) = tail.get(palette(*flags) + 1..) else {
+                    return false;
+                };
+                rest = data;
+                true
+            }
+            _ => return false,
+        };
+        while let Some((&size, tail)) = rest.split_first() {
+            let Some(next) = tail.get(usize::from(size)..) else {
+                return false;
+            };
+            rest = next;
+            if size == 0 {
+                break;
+            }
+            frame |= image;
+        }
+    }
+}
+
+fn webp(buf: &[u8]) -> bool {
+    let Some((size, body)) = buf[4..].split_first_chunk::<4>() else {
+        return false;
+    };
+    let Some(mut chunks) = body.get(4..u32::from_le_bytes(*size) as usize) else {
+        return false;
+    };
+    let mut frame = false;
+    while let Some((kind, rest)) = chunks.split_first_chunk::<4>() {
+        let Some((size, data)) = rest.split_first_chunk::<4>() else {
+            return false;
+        };
+        let n = u32::from_le_bytes(*size) as usize;
+        let Some(next) = data.get(n.saturating_add(n % 2)..) else {
+            return false;
+        };
+        frame |= match kind {
+            b"VP8 " => n > 10,
+            b"VP8L" => n > 5,
+            b"ANMF" => n > 24,
+            _ => false,
+        };
+        chunks = next;
+    }
+    frame && chunks.is_empty()
 }
 
 fn signature(buf: &[u8]) -> Option<&'static str> {
@@ -73,6 +148,10 @@ fn signature(buf: &[u8]) -> Option<&'static str> {
 }
 
 fn static_png(buf: &[u8]) -> bool {
+    if buf.get(8..16) != Some(b"\0\0\0\rIHDR") {
+        return false;
+    }
+    let mut data = false;
     let mut chunks = &buf[8..];
     while let Some(n) = chunks.first_chunk::<4>() {
         let n = u32::from_be_bytes(*n) as usize;
@@ -81,14 +160,17 @@ fn static_png(buf: &[u8]) -> bool {
         };
         match &chunk[4..8] {
             b"acTL" => return false,
-            b"IEND" => return true,
-            _ => chunks = &chunks[chunk.len()..],
+            b"IEND" => return data && n == 0,
+            b"IDAT" => data |= n > 0,
+            _ => {}
         }
+        chunks = &chunks[chunk.len()..];
     }
     false
 }
 
 fn jpeg(buf: &[u8]) -> bool {
+    let mut frame = false;
     let mut rest = &buf[2..];
     while let Some(markers) = rest.strip_prefix(&[0xff]) {
         let Some(i) = markers.iter().position(|&b| b != 0xff) else {
@@ -98,7 +180,7 @@ fn jpeg(buf: &[u8]) -> bool {
         rest = &markers[i + 1..];
         match tag {
             0xf7 => return false,
-            0xd9 | 0xda => return true,
+            0xd9 => return false,
             0x01 | 0xd0..=0xd7 => {}
             _ => {
                 let Some(n) = rest
@@ -107,9 +189,17 @@ fn jpeg(buf: &[u8]) -> bool {
                 else {
                     return false;
                 };
-                let Some(next) = rest.get(n.max(2)..) else {
+                if n < 2 {
+                    return false;
+                }
+                let Some(next) = rest.get(n..) else {
                     return false;
                 };
+                if tag == 0xda {
+                    return frame && n >= 8 && next.windows(2).skip(1).any(|w| w == [0xff, 0xd9]);
+                }
+                frame |=
+                    matches!(tag, 0xc0..=0xcf if !matches!(tag, 0xc4 | 0xc8 | 0xcc)) && n >= 11;
                 rest = next;
             }
         }

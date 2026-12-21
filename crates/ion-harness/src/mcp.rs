@@ -48,7 +48,7 @@ fn content(val: &Value, cap: usize) -> (String, Vec<ImageData>, bool) {
             && data.len() + mime.len() <= room
             && STANDARD
                 .decode(data)
-                .is_ok_and(|buf| crate::read::image::valid(&buf, mime))
+                .is_ok_and(|buf| crate::image_mime(&buf) == Some(mime))
         {
             room -= data.len() + mime.len();
             images.push(ImageData {
@@ -93,9 +93,19 @@ fn multimodal_content_keeps_binary_out_of_text() {
 
 #[test]
 fn invalid_and_mismatched_images_are_omitted() {
-    for data in ["YWJj", "R0lGODlh", "iVBORw0KGgo=", "!"] {
-        let val =
-            serde_json::json!({"content":[{"type":"image","mimeType":"image/png","data":data}]});
+    for (mime, data) in [
+        ("image/png", "YWJj"),
+        (
+            "image/png",
+            "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+        ),
+        ("image/png", "iVBORw0KGgo="),
+        ("image/png", "!"),
+        ("image/gif", "R0lGODlh"),
+        ("image/webp", "UklGRgQAAABXRUJQ"),
+        ("image/jpeg", "/9j/2Q=="),
+    ] {
+        let val = serde_json::json!({"content":[{"type":"image","mimeType":mime,"data":data}]});
         let (text, images, _) = content(&val, 100);
         assert!(images.is_empty());
         assert!(text.contains("omitted"));
