@@ -998,6 +998,52 @@ assert call_tool("bash", {"command":"printf y >> runs; test $(cat limit.txt) = 1
 }
 
 #[tokio::test]
+async fn failed_edit_identifies_the_missing_parent_before_a_coordinated_retry() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    save(&cli, vec![route("local", sock.local_addr().unwrap())]);
+    let files = ["main.txt", "usage.txt"].map(|name| cli.path().join(name));
+    for file in &files {
+        fs::write(file, "old").unwrap();
+    }
+    let mut tty = Pty::open(&mut cli.cmd(["--session", "edit.db"]));
+    tty.ready().await;
+    tty.send("Update both files\r").await;
+    for (id, path) in [("bad", "docs/usage.txt"), ("retry", "usage.txt")] {
+        let (mut conn, req) = request(&sock).await;
+        if id == "retry" {
+            let last = req["messages"].as_array().unwrap().last().unwrap();
+            assert_eq!(last["tool_call_id"], "bad");
+            let error = last["content"].as_str().unwrap();
+            assert!(
+                error.contains("docs/usage.txt") && error.contains("no files changed"),
+                "{error}"
+            );
+            for file in &files {
+                assert_eq!(fs::read(file).unwrap(), b"old");
+            }
+            assert!(!cli.path().join("docs").exists());
+        }
+        let edits = json!([{"old_text":"old","new_text":"new"}]);
+        let args = json!({"path":"main.txt","edits":edits,"additional_files":[{"path":path,"edits":edits}]});
+        respond(&mut conn, &[
+            json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":id,"function":{"name":"edit","arguments":args.to_string()}}]}}]}),
+            json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
+        ]).await;
+    }
+    let (mut conn, _) = request(&sock).await;
+    for file in &files {
+        assert_eq!(fs::read(file).unwrap(), b"new");
+    }
+    say(&mut conn, "Updated both files").await;
+    tty.until_idle("Updated both files").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+    let history = SqliteHistory::open(cli.path().join("edit.db")).unwrap();
+    assert_eq!(tool_statuses(&history), [ToolStatus::Error, ToolStatus::Ok]);
+}
+
+#[tokio::test]
 async fn directory_write_can_be_corrected_without_cleanup() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();

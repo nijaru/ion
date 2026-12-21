@@ -17,7 +17,7 @@ use ion_agent::{Tool, ToolContext, ToolError, ToolFuture, ToolOutput};
 use self::matching::{Edit, replace};
 use super::{
     args,
-    file::{self, Target, mutate_many},
+    file::{self, Target, mutate_many, preflight_error},
     paths, spec, text,
 };
 
@@ -109,13 +109,17 @@ impl Tool for EditTool {
             }
             let mut paths = Vec::with_capacity(files.len());
             for a in &files {
+                let label = format!("{:?}", a.path);
+                let failed = |err| preflight_error(err, &label, files.len() > 1);
                 for edit in &a.edits {
-                    file::check_text_arg(&edit.new_text)?;
+                    file::check_text_arg(&edit.new_text).map_err(failed)?;
                 }
-                paths.push(paths::resolve(&self.root, &ctx.cwd, &a.path)?);
+                let path = paths::resolve(&self.root, &ctx.cwd, &a.path)
+                    .map_err(|err| failed(err.into()))?;
+                paths.push((path, label));
             }
-            mutate_many(paths, false, ctx, move |targets, ctx| {
-                edit(&targets, files, ctx)
+            mutate_many(paths, false, ctx, move |targets, labels, ctx| {
+                edit(&targets, files, labels, ctx)
             })
             .await
         })
@@ -157,7 +161,12 @@ fn normalize(val: &mut Value) {
     }
 }
 
-fn edit(targets: &[Target], files: Vec<Args>, ctx: ToolContext) -> Result<ToolOutput, ToolError> {
+fn edit(
+    targets: &[Target],
+    files: Vec<Args>,
+    labels: &[String],
+    ctx: ToolContext,
+) -> Result<ToolOutput, ToolError> {
     let n: usize = files.iter().map(|a| a.edits.len()).sum();
 
     let budget = ctx.byte_budget.min(PREVIEW_CAP);
@@ -172,7 +181,6 @@ fn edit(targets: &[Target], files: Vec<Args>, ctx: ToolContext) -> Result<ToolOu
         ..Diff::default()
     };
     let mut staged = Vec::new();
-    let labels: Vec<_> = files.iter().map(|a| format!("{:?}", a.path)).collect();
     for (i, (target, file)) in targets.iter().zip(files).enumerate() {
         let prepare = || {
             // Reserve each remaining file a share; a small edit leaves more for later files.
@@ -180,13 +188,7 @@ fn edit(targets: &[Target], files: Vec<Args>, ctx: ToolContext) -> Result<ToolOu
             let (bytes, digest) = replacement(target, file, &ctx, &mut diff, room)?;
             Ok((target.stage(bytes.as_bytes(), &ctx.cancel)?, digest))
         };
-        staged.push(prepare().map_err(|err| {
-            if targets.len() > 1 {
-                preflight_error(err, &labels[i])
-            } else {
-                err
-            }
-        })?);
+        staged.push(prepare().map_err(|err| preflight_error(err, &labels[i], targets.len() > 1))?);
     }
     // Recheck the entire set after staging, then again immediately before
     // each rename. External editors do not participate in our queue.
@@ -194,25 +196,15 @@ fn edit(targets: &[Target], files: Vec<Args>, ctx: ToolContext) -> Result<ToolOu
         for (i, (target, (_, digest))) in targets.iter().zip(&staged).enumerate() {
             target
                 .verify_base(Some(digest), &ctx.cancel)
-                .map_err(|err| preflight_error(err, &labels[i]))?;
+                .map_err(|err| preflight_error(err, &labels[i], true))?;
         }
     }
-    publish(staged, &labels, &ctx.cancel)?;
+    publish(staged, labels, &ctx.cancel)?;
     Ok(ToolOutput {
         raw: Some(diff.bytes),
         raw_truncated: diff.truncated,
         ..text(diff.feedback)
     })
-}
-
-fn preflight_error(err: ToolError, label: &str) -> ToolError {
-    match err {
-        ToolError::Failed(msg) => ToolError::Failed(format!("{label}: {msg}; no files changed")),
-        ToolError::InvalidArgs(msg) => {
-            ToolError::InvalidArgs(format!("{label}: {msg}; no files changed"))
-        }
-        err => err,
-    }
 }
 
 fn publish(

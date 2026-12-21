@@ -409,10 +409,18 @@ async fn coordinated_edits_stage_every_file_before_publishing_any() {
         json!({"path":"second","edits":[{"old_text":"absent","new_text":"new"}]}),
         json!({"path":"second","base_digest":"stale","edits":[{"old_text":"old","new_text":"new"}]}),
         json!({"path":"missing","edits":[{"old_text":"old","new_text":"new"}]}),
+        json!({"path":"missing/second","edits":[{"old_text":"old","new_text":"new"}]}),
+        json!({"path":"second/","edits":[{"old_text":"old","new_text":"new"}]}),
+        json!({"path":"file:///bad%2Fname","edits":[{"old_text":"old","new_text":"new"}]}),
     ] {
         let mut bad = request.clone();
+        let path = invalid["path"].as_str().unwrap().to_owned();
         bad["additional_files"][0] = invalid;
-        assert!(edit.execute(bad, ctx(cwd)).await.is_err());
+        let err = edit.execute(bad, ctx(cwd)).await.unwrap_err().to_string();
+        assert!(
+            err.contains(&path) && err.contains("no files changed"),
+            "{err}"
+        );
         assert_eq!(fs::read(cwd.join("first")).unwrap(), b"old\r\n");
         assert_eq!(fs::read(cwd.join("second")).unwrap(), b"old\n");
         assert_eq!(fs::read_dir(cwd).unwrap().count(), 2);

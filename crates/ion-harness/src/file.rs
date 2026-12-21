@@ -1,5 +1,5 @@
 mod queue;
-pub(super) use queue::{mutate, mutate_many};
+pub(super) use queue::{mutate, mutate_many, preflight_error};
 #[cfg(not(unix))]
 mod portable;
 #[cfg(unix)]

@@ -42,23 +42,32 @@ pub(crate) async fn mutate<T: Send + 'static>(
     ctx: ToolContext,
     run: impl FnOnce(Target, ToolContext) -> Result<T, ToolError> + Send + 'static,
 ) -> Result<T, ToolError> {
-    mutate_many(vec![path], create_dirs, ctx, move |mut files, ctx| {
-        run(files.remove(0), ctx)
-    })
+    mutate_many(
+        vec![(path, String::new())],
+        create_dirs,
+        ctx,
+        move |mut files, _, ctx| run(files.remove(0), ctx),
+    )
     .await
 }
 
 pub(crate) async fn mutate_many<T: Send + 'static>(
-    paths: Vec<PathBuf>,
+    files: Vec<(PathBuf, String)>,
     create_dirs: bool,
     ctx: ToolContext,
-    run: impl FnOnce(Vec<Target>, ToolContext) -> Result<T, ToolError> + Send + 'static,
+    run: impl FnOnce(Vec<Target>, &[String], ToolContext) -> Result<T, ToolError> + Send + 'static,
 ) -> Result<T, ToolError> {
-    let paths = spawn_blocking(move || {
-        paths
-            .iter()
-            .map(|path| Ok(canonical_target(path)?))
-            .collect::<Result<Vec<_>, ToolError>>()
+    // Keep caller spellings for diagnostics, never the resolved alias.
+    let multiple = files.len() > 1;
+    let (paths, labels): (Vec<_>, Vec<_>) = spawn_blocking(move || {
+        files
+            .into_iter()
+            .map(|(path, label)| {
+                let path = canonical_target(&path)
+                    .map_err(|err| preflight_error(err.into(), &label, multiple))?;
+                Ok((path, label))
+            })
+            .collect::<Result<_, ToolError>>()
     })
     .await?;
     // Check the entire group before opening or creating any directories.
@@ -73,15 +82,16 @@ pub(crate) async fn mutate_many<T: Send + 'static>(
         return Err(ToolError::Denied("write target outside workspace".into()));
     }
     // Acquire in a global order, but prepare and publish in caller order.
-    let mut order: Vec<_> = paths.iter().collect();
-    order.sort_unstable();
-    if order.windows(2).any(|w| w[0] == w[1]) {
-        return Err(ToolError::InvalidArgs(
-            "combine edits for the same file into one entry".into(),
-        ));
+    let mut order: Vec<_> = paths.iter().zip(&labels).collect();
+    order.sort_by_key(|&(path, _)| path);
+    if let Some(pair) = order.windows(2).find(|w| w[0].0 == w[1].0) {
+        return Err(ToolError::InvalidArgs(format!(
+            "{} and {}: combine edits for the same file into one entry; no files changed",
+            pair[0].1, pair[1].1
+        )));
     }
     let mut held = Vec::with_capacity(order.len());
-    for path in order {
+    for (path, _) in order {
         let (entry, lock) = Entry::register(path.clone());
         let guard = tokio::select! {
             biased;
@@ -94,21 +104,36 @@ pub(crate) async fn mutate_many<T: Send + 'static>(
     spawn_blocking(move || {
         let _held = held;
         check_cancel(&ctx.cancel)?;
+        let open = |path: &Path| {
+            if scoped {
+                #[cfg(unix)]
+                return Target::scoped(&ctx.cwd, path, create_dirs, &ctx.cancel);
+                #[cfg(not(unix))]
+                return Err(ToolError::Denied("workspace writes require Unix".into()));
+            }
+            Target::new(path, create_dirs, &ctx.cancel)
+        };
         let targets = paths
             .iter()
-            .map(|path| {
-                if scoped {
-                    #[cfg(unix)]
-                    return Target::scoped(&ctx.cwd, path, create_dirs, &ctx.cancel);
-                    #[cfg(not(unix))]
-                    return Err(ToolError::Denied("workspace writes require Unix".into()));
-                }
-                Target::new(path, create_dirs, &ctx.cancel)
-            })
+            .zip(&labels)
+            .map(|(path, label)| open(path).map_err(|err| preflight_error(err, label, multiple)))
             .collect::<Result<_, _>>()?;
-        run(targets, ctx)
+        run(targets, &labels, ctx)
     })
     .await
+}
+
+pub(crate) fn preflight_error(err: ToolError, label: &str, multiple: bool) -> ToolError {
+    if !multiple {
+        return err;
+    }
+    match err {
+        ToolError::Failed(msg) => ToolError::Failed(format!("{label}: {msg}; no files changed")),
+        ToolError::InvalidArgs(msg) => {
+            ToolError::InvalidArgs(format!("{label}: {msg}; no files changed"))
+        }
+        err => err,
+    }
 }
 
 fn canonical_target(path: &Path) -> io::Result<PathBuf> {
@@ -200,10 +225,10 @@ mod tests {
         let cancel = CancellationToken::new();
         let earlier = dir.path().join("earlier");
         let waiter = mutate_many(
-            vec![alias, earlier.clone()],
+            vec![(alias, "alias".into()), (earlier.clone(), "earlier".into())],
             true,
             context(cancel.clone()),
-            |_, _| Err::<(), _>(ToolError::Failed("cancelled mutation ran".into())),
+            |_, _, _| Err::<(), _>(ToolError::Failed("cancelled mutation ran".into())),
         );
         tokio::pin!(waiter);
         assert!(
