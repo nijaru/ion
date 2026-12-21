@@ -280,6 +280,7 @@ fn history_search_jumps_between_expanded_diff_and_tool_rows() {
     assert!(!app.thinking);
     assert!(app.actions.is_empty());
     assert_eq!(app.mode(), Mode::Viewer);
+    finish_previews(&mut app);
     let layout = app.dock_layout();
     let frame = app.frame(&layout);
     let header: String = frame.cells()[..80].iter().map(|c| c.ch).collect();
@@ -320,8 +321,10 @@ fn history_find_starts_at_viewport_and_preserves_batched_navigation() {
     }
     app.set_mode(Mode::Viewer);
     keys(&mut app, b"\x1b[1;5H\x1b[102;6uneedle\r");
+    finish_previews(&mut app);
     assert!(highlighted(&mut app).contains("needle 2"));
     keys(&mut app, b"\x1b[27u\x1b[102;6uneedle\x04");
+    finish_previews(&mut app);
     assert!(highlighted(&mut app).contains("needle 2"));
     assert_eq!(app.mode(), Mode::Viewer);
     assert!(app.next_action().is_none());
@@ -1191,6 +1194,31 @@ fn resize_preserves_a_match_beyond_the_first_scan_batch() {
     app.resize(62, 8);
     finish_previews(&mut app);
     assert!(highlighted(&mut app).contains("needle"));
+}
+
+#[test]
+fn navigation_during_resize_uses_the_selected_source_not_the_partial_scan() {
+    let mut app = TuiApp::new(80, 8);
+    for i in 1..=40 {
+        tool(&mut app, i, "bash", format!("needle {i:02}"));
+    }
+    app.set_mode(Mode::Viewer);
+    keys(&mut app, b"\x1b[1;5H\x1b[102;6uneedle");
+    keys(&mut app, &[b'\r'; 24]);
+    finish_previews(&mut app);
+    assert!(highlighted(&mut app).contains("needle 25"));
+    for (width, input, expected) in [
+        (62, &b"\r\r"[..], "needle 27"),
+        (80, &b"\x1b[13;2u"[..], "needle 26"),
+    ] {
+        app.resize(width, 8);
+        app.update_search();
+        assert!(app.search.as_ref().unwrap().preview_pending);
+        keys(&mut app, input);
+        finish_previews(&mut app);
+        let line = highlighted(&mut app);
+        assert!(line.contains(expected), "{line}");
+    }
 }
 
 #[test]

@@ -100,6 +100,13 @@ impl Search {
         self.committed.len() + self.full.as_ref().map_or(0, |f| f.hits.len()) + self.live.len()
     }
 
+    fn move_by(&mut self, steps: isize) {
+        if self.len() != 0 {
+            self.selected =
+                (self.selected as isize + steps).rem_euclid(self.len() as isize) as usize;
+        }
+    }
+
     fn full_hits(&self) -> &[Hit] {
         self.full.as_ref().map_or(&[], |f| &f.hits)
     }
@@ -412,12 +419,15 @@ impl TuiApp {
         }
         if jump && (search.len() != 0 || search.full.as_ref().is_none_or(Full::finished)) {
             search.jump = false;
-            if search.len() != 0 {
-                let n = search.len() as isize;
-                search.selected = (search.selected as isize + search.steps).rem_euclid(n) as usize;
-            }
         }
-        if jump || self.viewport.is_at_hit() {
+        // A reflow rebuilds matches in batches. Apply buffered navigation
+        // once, relative to the restored source rather than a partial list.
+        let navigate = !search.jump && search.steps != 0;
+        if navigate {
+            let steps = std::mem::take(&mut search.steps);
+            search.move_by(steps);
+        }
+        if jump || navigate || self.viewport.is_at_hit() {
             if let Some(hit) = search.hit() {
                 self.viewport.jump(hit);
             } else if self.viewport.is_at_hit() {
@@ -481,12 +491,10 @@ impl TuiApp {
                 let Some(search) = &mut self.search else {
                     return true;
                 };
-                if search.jump {
+                if search.jump || search.restore.is_some() {
                     search.steps += by;
-                } else if search.len() != 0 {
-                    search.restore = None;
-                    let n = search.len();
-                    search.selected = (search.selected + if by < 0 { n - 1 } else { 1 }) % n;
+                } else {
+                    search.move_by(by);
                     if let Some(hit) = search.hit() {
                         self.viewport.jump(hit);
                     }
