@@ -84,6 +84,7 @@ impl TuiApp {
             self.composer.cancel_jump();
         }
         if !matches!(event, TermEvent::Key(_)) {
+            self.last_escape = None;
             self.dismiss_feedback();
         }
         if !matches!(event, TermEvent::Pointer { .. }) {
@@ -290,6 +291,7 @@ impl TuiApp {
     }
 
     pub(super) fn key(&mut self, key: Key) -> bool {
+        let previous_escape = self.last_escape.take();
         self.dismiss_feedback();
         if !matches!(key, Key::Char(_) | Key::Ctrl(']') | Key::JumpBack) {
             self.composer.cancel_jump();
@@ -318,12 +320,12 @@ impl TuiApp {
         match surface {
             Surface::Picker => self.menu_key(key),
             Surface::Viewer => self.viewer_key(key),
-            Surface::Draft => self.draft_key(key),
+            Surface::Draft => self.draft_key(key, previous_escape),
             Surface::Log => self.log_key(key),
         }
     }
 
-    fn draft_key(&mut self, key: Key) -> bool {
+    fn draft_key(&mut self, key: Key, previous_escape: Option<Instant>) -> bool {
         if key == BACK && self.cancel_skill() {
             return true;
         }
@@ -351,6 +353,16 @@ impl TuiApp {
             PICK_EFFORT => self.thinking_menu(),
             BACK if self.busy() => self.request_stop(),
             BACK if self.composer.cancel_preview() => {}
+            BACK if self.composer.text().is_empty() => {
+                let now = Instant::now();
+                if previous_escape
+                    .is_some_and(|then| now.duration_since(then) < Duration::from_millis(500))
+                {
+                    self.fork_menu();
+                } else {
+                    self.last_escape = Some(now);
+                }
+            }
             CANCEL => self.clear_or_exit(Instant::now()),
             #[cfg(unix)]
             SUSPEND => self.actions.push_back(Action::Suspend),

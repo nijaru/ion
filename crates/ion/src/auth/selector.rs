@@ -30,7 +30,7 @@ pub(super) async fn choose(title: &str, rows: &[ProviderItem]) -> Result<Option<
                     }
                     Err(_) => {
                         partial = false;
-                        decoder.expire_escape().into_iter().collect()
+                        decoder.expire_escape()
                     }
                 }
             } else {

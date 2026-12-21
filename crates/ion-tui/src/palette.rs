@@ -289,7 +289,7 @@ mod tests {
         for byte in reports.bytes() {
             assert!(d.feed(&[byte]).is_empty());
             if byte == b']' {
-                assert!(d.expire_escape().is_none());
+                assert!(d.expire_escape().is_empty());
             }
         }
         let p = d.palette().unwrap();
@@ -306,7 +306,7 @@ mod tests {
         assert!(p.resolve(LINK).underline);
         assert_eq!(p.resolve(WARN), WARN);
         assert!(d.feed(b"\x1b]4;6;rgb:00/").is_empty());
-        assert!(d.expire_escape().is_none());
+        assert!(d.expire_escape().is_empty());
         assert_eq!(d.feed(b"ffff/ffff\x07x"), [TermEvent::Key(Key::Char('x'))]);
         assert_eq!(
             d.palette().unwrap().resolve(ACCENT).fg,

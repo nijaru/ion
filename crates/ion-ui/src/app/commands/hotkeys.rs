@@ -83,6 +83,7 @@ pub(super) fn rows() -> Vec<PickerRow<Choice>> {
             label(SORT)
         ),
         help(BACK, "Dismiss completion or picker, then stop turn"),
+        "Esc Esc · Open /fork when idle with an empty draft".into(),
         help(CANCEL, "Clear draft; double press exits"),
         help(EXIT, "Delete ahead or exit if idle and empty"),
         "Ctrl+B / Ctrl+F · Move left or right".into(),

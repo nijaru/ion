@@ -6,12 +6,31 @@ use ion_tui::{Composer, Decoder, Frame, Key, ShadowDiff, Style, TermEvent};
 use ion_ui::TuiApp;
 
 #[test]
+fn double_escape_waits_for_alt_arrows_before_emitting_both_keys() {
+    let mut dec = Decoder::default();
+    for split in 0..=2 {
+        let bytes = b"\x1b\x1b";
+        assert!(dec.feed(&bytes[..split]).is_empty());
+        assert!(dec.feed(&bytes[split..]).is_empty());
+        assert_eq!(
+            dec.expire_escape(),
+            [TermEvent::Key(Key::Escape), TermEvent::Key(Key::Escape)]
+        );
+        assert!(dec.expire_escape().is_empty());
+    }
+    assert!(dec.feed(b"\x1b\x1b").is_empty());
+    assert_eq!(dec.feed(b"[A"), [TermEvent::Key(Key::AltUp)]);
+    assert!(dec.feed(b"\x1b\x1bO").is_empty());
+    assert_eq!(dec.feed(b"B"), [TermEvent::Key(Key::AltDown)]);
+}
+
+#[test]
 fn incomplete_and_oversized_csi_recover_without_inserting_parameters() {
     let mut dec = Decoder::default();
     assert!(dec.feed(b"\x1b").is_empty());
     assert_eq!(dec.feed(b"[A"), [TermEvent::Key(Key::Up)]);
     assert!(dec.feed(b"\x1b[13;").is_empty());
-    assert_eq!(dec.expire_escape(), None);
+    assert!(dec.expire_escape().is_empty());
     assert_eq!(dec.feed(b"x"), [TermEvent::Key(Key::Char('x'))]);
     assert!(
         dec.feed(format!("\x1b[{}", "0".repeat(100)).as_bytes())
@@ -199,7 +218,7 @@ fn ctrl_c_aborts_paste_without_submitting_or_interrupting() {
                 assert!(dec.feed(&[b]).is_empty());
             }
             assert!(dec.feed(b"/quit\r\x1b[20").is_empty());
-            assert_eq!(dec.expire_escape(), None);
+            assert!(dec.expire_escape().is_empty());
             let events = dec.feed(b"1~z");
             assert_eq!(
                 events,
@@ -219,7 +238,7 @@ fn sgr_mouse_routes_selection_and_vertical_wheel_only() {
     use ion_tui::Pointer;
     let mut dec = Decoder::default();
     assert!(dec.feed(b"\x1b[<64;1;").is_empty());
-    assert_eq!(dec.expire_escape(), None);
+    assert!(dec.expire_escape().is_empty());
     assert_eq!(
         dec.feed(b"2M\x1b[<65;1;2M\x1b[<0;1;2M\x1b[<32;8;2M\x1b[<0;8;2m\x1b[<64;1;2m\x1b[<96;1;2M\x1b[<66;1;2Mx"),
         [

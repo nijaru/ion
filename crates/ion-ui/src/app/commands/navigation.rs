@@ -18,7 +18,7 @@ impl Target {
 }
 
 impl TuiApp {
-    pub(super) fn fork_menu(&mut self) {
+    pub(in crate::app) fn fork_menu(&mut self) {
         if self.active.is_some() {
             self.status = Some("Stop the current turn before forking".into());
             return;

@@ -7,7 +7,7 @@ use crate::{Decoder, Mode};
 fn keys(app: &mut TuiApp, bytes: &[u8]) {
     let mut dec = Decoder::default();
     let mut events = dec.feed(bytes);
-    if let Some(event) = dec.expire_escape() {
+    for event in dec.expire_escape() {
         events.push(event);
     }
     app.input(&mut events.into()).unwrap();

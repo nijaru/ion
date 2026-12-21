@@ -1302,7 +1302,7 @@ async fn fork_checks_the_prefix_workspace_before_publication() {
     let mut tty = Pty::open(&mut cli.cmd(["--cwd", ".", "--session", "source.db"]));
     tty.reply_cursor().await;
     tty.until("reply").await;
-    tty.send("/fork\r").await;
+    tty.send("\x1b\x1b").await;
     tty.until("Fork session").await;
     tty.until("\x1b[?2026l").await;
     tty.send("\r\x1b[27u").await;

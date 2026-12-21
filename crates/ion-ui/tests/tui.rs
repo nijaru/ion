@@ -370,7 +370,7 @@ fn decoder_preserves_split_utf8_csi_ss3_kitty_and_paste() {
     let events: Vec<_> = buf.bytes().flat_map(|b| decoder.feed(&[b])).collect();
     assert_eq!(events, expected);
     assert!(decoder.feed(b"\x1b").is_empty());
-    assert_eq!(decoder.expire_escape(), Some(key(Key::Escape)));
+    assert_eq!(decoder.expire_escape(), [key(Key::Escape)]);
 }
 
 #[test]

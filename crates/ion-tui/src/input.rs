@@ -146,31 +146,34 @@ impl Decoder {
         events
     }
 
-    pub fn expire_escape(&mut self) -> Option<TermEvent> {
-        let escape = matches!(self.buf.as_slice(), [27] | [27, 27]);
-        if self.partial_color() {
-            return None;
+    pub fn expire_escape(&mut self) -> Vec<TermEvent> {
+        // Two escapes can prefix Alt+Up/Down. Once the sequence times out,
+        // deliver both presses rather than treating them as one dismissal.
+        if matches!(self.buf.as_slice(), [27] | [27, 27]) {
+            let count = self.buf.len();
+            self.buf.clear();
+            return vec![TermEvent::Key(Key::Escape); count];
         }
-        if self.buf.starts_with(b"\x1b") && !self.buf.starts_with(b"\x1b[<") {
+        if self.awaiting_escape() {
             self.buf.clear();
         }
-        escape.then_some(TermEvent::Key(Key::Escape))
+        Vec::new()
     }
 
-    #[cfg(unix)]
     pub fn awaiting_escape(&self) -> bool {
         !self.partial_color() && self.buf.starts_with(b"\x1b") && !self.buf.starts_with(b"\x1b[<")
     }
 
     #[cfg(unix)]
-    pub fn finish(&mut self) -> Option<TermEvent> {
+    pub fn finish(&mut self) -> Vec<TermEvent> {
         if self.paste.take().is_some() {
-            return Some(TermEvent::PasteAborted);
+            return vec![TermEvent::PasteAborted];
         }
-        self.expire_escape().or_else(|| {
-            (!self.buf.starts_with(b"\x1b") && !std::mem::take(&mut self.buf).is_empty())
-                .then_some(TermEvent::Key(Key::Char('�')))
-        })
+        if !self.buf.starts_with(b"\x1b") && !self.buf.is_empty() {
+            self.buf.clear();
+            return vec![TermEvent::Key(Key::Char('�'))];
+        }
+        self.expire_escape()
     }
 }
 

@@ -454,8 +454,7 @@ fn branch_drafts_stay_prompts_when_edited_and_can_be_undone() {
     }
 }
 
-#[test]
-fn fork_menu_lists_user_messages_newest_first_and_returns_target() {
+fn fork_app() -> TuiApp {
     use ion_agent::Notice;
     use ion_ai::{ContentPart, Message, Role};
     use ion_session::{Entry, Record, TurnId, WallMs};
@@ -493,6 +492,41 @@ fn fork_menu_lists_user_messages_newest_first_and_returns_target() {
         .unwrap();
     }
     app.active = None;
+    app
+}
+
+#[test]
+fn double_escape_only_arms_on_an_idle_empty_draft() {
+    let mut app = fork_app();
+    burst(&mut app, b"x\x1b\x1b");
+    assert_eq!(app.composer.text(), "x");
+    assert!(app.menu.is_none());
+    key(&mut app, Key::Backspace);
+    key(&mut app, Key::Escape);
+    assert!(app.menu.is_none());
+    key(&mut app, Key::Left);
+    key(&mut app, Key::Escape);
+    assert!(app.menu.is_none());
+    app.last_escape = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+    key(&mut app, Key::Escape);
+    assert!(app.menu.is_none());
+    key(&mut app, Key::Escape);
+    assert_eq!(app.menu.as_ref().unwrap().title(), "Fork session (1/2)");
+    assert_eq!(app.next_action(), None);
+
+    // Dismissing a picker must not count as the first press.
+    key(&mut app, Key::Escape);
+    key(&mut app, Key::Escape);
+    assert!(app.menu.is_none());
+    app.admitted(ion_session::TurnId(3));
+    key(&mut app, Key::Escape);
+    assert_eq!(app.next_action(), Some(Action::Interrupt));
+    assert!(app.last_escape.is_none());
+}
+
+#[test]
+fn fork_menu_lists_user_messages_newest_first_and_returns_target() {
+    let mut app = fork_app();
     burst(&mut app, b"/fork\r");
     assert_eq!(app.menu.as_ref().unwrap().title(), "Fork session (1/2)");
     burst(&mut app, "Δ.RS".as_bytes());
