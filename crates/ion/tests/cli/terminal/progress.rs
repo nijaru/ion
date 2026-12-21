@@ -1186,6 +1186,48 @@ async fn checkpoint_dates_a_correction_between_a_pass_and_an_unchecked_write() {
 }
 
 #[tokio::test]
+async fn escape_during_retry_keeps_draft_and_settles_before_next_prompt() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    save(&cli, vec![route("chat", sock.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd(["--session", "retry.db"]));
+    tty.ready().await;
+    tty.send("try once\r").await;
+    let (mut conn, _) = request(&sock).await;
+    conn.write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 60\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+    conn.shutdown().await.unwrap();
+    tty.until_visible("Retrying 1/3").await;
+    tty.send("fresh question").await;
+    tty.until_visible("fresh question").await;
+    tty.send("\x1b[27u").await;
+    tty.until_visible("Turn stopped").await;
+    let frame = tty.parser.screen().contents();
+    assert!(
+        frame.contains("fresh question") && !frame.contains("Retrying"),
+        "{frame}"
+    );
+    let history = SqliteHistory::open(cli.path().join("retry.db")).unwrap();
+    settled(&history).await;
+    assert!(matches!(
+        history.page(Seq(0), 64).unwrap().last().unwrap().entry,
+        Entry::TurnEnded {
+            outcome: TurnOutcome::Stopped,
+            ..
+        }
+    ));
+    tty.send("\r").await;
+    let (mut conn, next) = request(&sock).await;
+    assert_eq!(
+        next["messages"].as_array().unwrap().last().unwrap()["content"],
+        "fresh question"
+    );
+    say(&mut conn, "fresh answer").await;
+    tty.until_idle("fresh answer").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn dropped_large_preview_keeps_the_draft_and_retries_only_the_model_step() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();

@@ -52,7 +52,15 @@ impl ModelProvider for Provider {
         {
             Box::pin(std::future::pending())
         } else if prompt.starts_with("GATE") {
-            Box::pin(gated(prompt == "GATELOAD"))
+            let line = "- **check** a long streamed result\n";
+            let chunks = match prompt {
+                "GATELOAD" => vec![format!("{}HEAD-LIVE", line.repeat(2500))],
+                "GATEBURST" => (0..4)
+                    .map(|i| format!("{}BATCH-{i}\n", line.repeat(400)))
+                    .collect(),
+                _ => vec!["HEAD-LIVE".into(), "TAIL-LIVE".into()],
+            };
+            Box::pin(gated(chunks))
         } else {
             self.0.stream(req)
         }
@@ -61,34 +69,27 @@ impl ModelProvider for Provider {
 
 /// Streams a gated tail so resize tests can pause a turn at an observable point:
 /// the test waits for HEAD-LIVE, then releases TAIL-LIVE with SIGUSR2.
-async fn gated(load: bool) -> Result<EventStream, WireError> {
+async fn gated(chunks: Vec<String>) -> Result<EventStream, WireError> {
     use futures_util::stream;
     use tokio::signal::unix::{SignalKind, signal};
     let gate =
         signal(SignalKind::user_defined2()).map_err(|err| WireError::Transport(err.to_string()))?;
-    let stream = stream::unfold((0, gate), move |(step, mut gate)| async move {
-        let event = match step {
-            0 if load => StreamEvent::TextDelta(format!(
-                "{}HEAD-LIVE",
-                "- **check** a long streamed result\n".repeat(2500)
-            )),
-            0 => StreamEvent::TextDelta("HEAD-LIVE".into()),
-            1 => {
-                gate.recv().await;
-                StreamEvent::TextDelta("TAIL-LIVE".into())
-            }
-            2 => {
-                gate.recv().await;
-                StreamEvent::Done(Response {
-                    parts: vec![ContentPart::Text("STREAMFULL".into())],
-                    stop: StopReason::EndTurn,
-                    usage: None,
-                    response_id: None,
-                })
-            }
-            _ => return None,
-        };
-        Some((Ok::<_, WireError>(event), (step + 1, gate)))
+    let events = chunks
+        .into_iter()
+        .map(StreamEvent::TextDelta)
+        .chain([StreamEvent::Done(Response {
+            parts: vec![ContentPart::Text("STREAMFULL".into())],
+            stop: StopReason::EndTurn,
+            usage: None,
+            response_id: None,
+        })])
+        .enumerate();
+    let stream = stream::unfold((events, gate), |(mut events, mut gate)| async move {
+        let (step, event) = events.next()?;
+        if step > 0 {
+            gate.recv().await?;
+        }
+        Some((Ok::<_, WireError>(event), (events, gate)))
     });
     Ok(Box::pin(stream))
 }
@@ -306,7 +307,8 @@ impl Pty {
         self.master.write_all(s.as_bytes()).unwrap();
     }
 
-    fn resize(&self, cols: u16, rows: u16) {
+    fn resize(&mut self, cols: u16, rows: u16) {
+        self.parser.screen_mut().set_size(rows, cols);
         tcsetwinsize(
             &self.slave,
             Winsize {

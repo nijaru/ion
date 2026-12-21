@@ -44,7 +44,6 @@ fn narrow_inspection_preserves_draft_and_evidence() {
     });
     // A match near EOF is shown with preceding context. That context
     // wraps on narrow screens and must not push the match out of view.
-    pty.parser.screen_mut().set_size(24, 80);
     pty.resize(80, 24);
     pty.wait_visible("pricing: checked subtotal 0023 USD");
     pty.send("\x1b[102;6u1800");
@@ -90,7 +89,6 @@ fn narrow_inspection_preserves_draft_and_evidence() {
 
 fn inspect_sizes(pty: &mut Pty, check: impl Fn(&str)) {
     for (w, h) in [(26, 18), (80, 24), (32, 28)] {
-        pty.parser.screen_mut().set_size(h, w);
         pty.resize(w, h);
         // Inspect the first synchronized paint, not merely a later recovery.
         pty.wait_for("\x1b[?2026l");
@@ -112,7 +110,6 @@ fn return_and_disclose(pty: &mut Pty) {
     pty.send("\x0f");
     pty.wait_visible("Tool output expanded");
     check_primary(pty);
-    pty.parser.screen_mut().set_size(24, 100);
     pty.resize(100, 24);
     // Inline resize clears the old dock before painting its replacement.
     pty.wait_visible("Tool output expanded");
@@ -133,17 +130,8 @@ fn check_primary(pty: &mut Pty) {
     assert_eq!(lines[usize::from(y) - 1].trim_end(), " DRAFT-TWO");
     assert_eq!(lines[usize::from(y) - 2].trim_end(), " DRAFT-ONE");
 
-    // Walk the primary grid one row at a time without overlapping snapshots.
     let mut rows = lines;
-    for offset in 1.. {
-        pty.parser.screen_mut().set_scrollback(offset);
-        let s = pty.parser.screen();
-        if s.scrollback() != offset {
-            break;
-        }
-        rows.push(s.rows(0, w).next().unwrap());
-    }
-    pty.parser.screen_mut().set_scrollback(0);
+    rows.extend(scrollback(pty));
     for marker in [
         "SHELL-SEED",
         "Run bash check",
@@ -165,6 +153,21 @@ fn check_primary(pty: &mut Pty) {
     }
 }
 
+// Walk the primary grid one row at a time without overlapping snapshots.
+fn scrollback(pty: &mut Pty) -> Vec<String> {
+    let mut rows = Vec::new();
+    for offset in 1.. {
+        pty.parser.screen_mut().set_scrollback(offset);
+        let s = pty.parser.screen();
+        if s.scrollback() != offset {
+            break;
+        }
+        rows.push(s.rows(0, s.size().1).next().unwrap());
+    }
+    pty.parser.screen_mut().set_scrollback(0);
+    rows
+}
+
 const SEED: &str = "WRAPHEAD";
 const SEED_TAIL: &str = "WRAPTAIL";
 
@@ -172,6 +175,56 @@ fn untouched(out: &str) {
     assert!(!out.contains("\x1b[?1049"));
     assert!(!out.contains(SEED) && !out.contains(SEED_TAIL) && !out.contains("SEEDWRAP"));
     assert!(!out.contains("\x1b[2J") && !out.contains("\x1b[3J"));
+}
+
+#[test]
+fn capped_stream_resizes_without_publishing_the_preview_or_draft() {
+    let mut pty = Pty::open("resize");
+    pty.parser = vt100::Parser::new(24, 100, 512);
+    pty.parser
+        .process(format!("SHELL-SEED{}", "\r\n".repeat(24)).as_bytes());
+    pty.wait_visible("fixture");
+    pty.send("SEEDWRAP\r");
+    pty.wait_visible(SEED_TAIL);
+    pty.send("GATEBURST\r");
+    pty.wait_visible("BATCH-0");
+    pty.send("KEEPDRAFT");
+    pty.wait_visible("KEEPDRAFT");
+    for (w, h, next) in [
+        (48, 17, Some("BATCH-1")),
+        (120, 36, Some("BATCH-2")),
+        (32, 12, Some("Preview limited")),
+        (100, 24, None),
+    ] {
+        pty.resize(w, h);
+        untouched(&pty.wait_for("\x1b[J"));
+        untouched(&pty.wait_visible("KEEPDRAFT"));
+        if let Some(marker) = next {
+            pty.signal("-USR2");
+            untouched(&pty.wait_visible(marker));
+        }
+        let frame = pty.parser.screen().contents();
+        assert!(frame.contains(next.unwrap_or("Preview limited")), "{frame}");
+        assert_eq!(frame.matches("KEEPDRAFT").count(), 1, "{frame}");
+    }
+    pty.send("\x1b[27u");
+    pty.wait_visible("Turn stopped");
+    let frame = pty.parser.screen().contents();
+    assert!(frame.contains("KEEPDRAFT"), "{frame}");
+    assert!(!frame.contains("Preview limited"), "{frame}");
+    let history = scrollback(&mut pty).join("\n");
+    assert_eq!(history.matches("SHELL-SEED").count(), 1, "{history}");
+    assert_eq!(
+        history.matches(SEED).count() + frame.matches(SEED).count(),
+        1,
+        "{history}\n{frame}"
+    );
+    for marker in ["KEEPDRAFT", "long streamed", "Preview limited"] {
+        assert!(!history.contains(marker), "{history}");
+    }
+    pty.send("\x15/quit\r");
+    pty.wait_for("ION_FIXTURE_OK");
+    pty.finish();
 }
 
 #[test]
