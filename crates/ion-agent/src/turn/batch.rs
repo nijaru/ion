@@ -25,13 +25,23 @@ impl Room {
         }
     }
 
-    pub fn remaining(context: &ion_session::ContextConfig, used: usize) -> Self {
-        Self::new(
-            context
+    // Serialized replay includes provider metadata that isn't billed as input.
+    // Use the byte budget only when we can't account against a model window.
+    pub(crate) fn remaining(
+        context: &ion_session::ContextConfig,
+        bytes: usize,
+        usage: Option<(u64, u64)>,
+    ) -> Option<Self> {
+        let remaining = match usage {
+            Some((limit, tokens)) => {
+                ion_session::context::bytes_for_tokens(limit.checked_sub(tokens)?)
+            }
+            None => context
                 .max_input_bytes
                 .saturating_sub(context.reply_reserve_bytes)
-                .saturating_sub(used),
-        )
+                .checked_sub(bytes)?,
+        };
+        Some(Self::new(remaining))
     }
 
     pub(crate) fn admit(
@@ -58,7 +68,13 @@ impl Room {
                 *view = "Tool failed without a diagnostic.".into();
             }
         }
-        view.truncate(view.floor_char_boundary(limit.min(view.len())));
+        let end = view.floor_char_boundary(limit.min(view.len()));
+        if end == 0 && !view.is_empty() {
+            // A successful command with omitted output isn't a silent command.
+            *view = "[Tool output omitted: context budget exhausted.]".into();
+        } else {
+            view.truncate(end);
+        }
         n
     }
 

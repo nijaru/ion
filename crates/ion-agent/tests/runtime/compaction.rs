@@ -260,6 +260,33 @@ async fn automatic_summary_must_leave_room_for_the_retained_request() {
 }
 
 #[tokio::test]
+async fn measured_history_above_the_byte_fallback_stays_in_the_model_window() {
+    let history = "x".repeat(500_000);
+    let mut first = say(&history);
+    first.usage = Some(Usage {
+        input: 74_168,
+        output: 555,
+        ..Usage::default()
+    });
+    let script = Arc::new(ScriptedProvider::new([first, say("done")]));
+    let summaries = Arc::new(ScriptedProvider::new([say("unexpected summary")]));
+    let rt = Runtime::builder(script.clone(), model())
+        .compaction(CompactionPolicy {
+            context_window: Some(272_000),
+            summarizer: Some((summaries.clone(), model())),
+            ..CompactionPolicy::default()
+        })
+        .build()
+        .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    s.prompt("start").await.unwrap();
+    assert_eq!(s.prompt("continue").await.unwrap().text, "done");
+    assert!(summaries.requests().is_empty());
+    assert_eq!(script.requests()[1].messages[1].parts, say(&history).parts);
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn reported_token_threshold_uses_the_summary_model_and_preserves_the_active_request() {
     let mut first = say("verified output");
     first.usage = Some(Usage {

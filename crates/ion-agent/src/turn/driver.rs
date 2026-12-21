@@ -5,7 +5,7 @@ use super::{
     owner::{Owner, Pending, Update},
 };
 use ion_ai::{CacheRetention, ContextChange, Request, WireError};
-use ion_session::{AttemptId, CommitPlan, ContextConfig, Entry, JournalHead, TurnId, WallMs};
+use ion_session::{AttemptId, CommitPlan, Entry, JournalHead, TurnId, WallMs};
 
 pub enum Summary {
     BeforeModel(Option<String>),
@@ -26,7 +26,6 @@ pub struct Attempt {
 }
 
 pub struct AttemptConfig {
-    pub context: ContextConfig,
     pub retry: RetryPolicy,
     pub window: Option<u64>,
     pub cache: CacheRetention,
@@ -237,12 +236,11 @@ async fn infer<H: Host>(
             mut req,
             source,
             change,
-            estimated_bytes,
+            room,
             hint,
             pruned,
             ..
         } = ctx;
-        let room = Room::remaining(&config.context, estimated_bytes);
         let sent_images =
             host.owner()
                 .requests

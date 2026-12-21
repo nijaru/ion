@@ -23,14 +23,28 @@ impl Room {
     ) -> Result<Self, RuntimeError> {
         let desired = p.model_context();
         port.call(move |s| {
-            let (_, env) = s.envelope(desired, &p)?;
-            let bytes = ion_session::context::estimate_with_recent(
+            let (head, env) = s.envelope(desired, &p)?;
+            let limit = p.compaction.input_tokens();
+            // Without a window we need the full byte estimate, not just the
+            // unmeasured suffix after the last provider usage report.
+            let since = if limit.is_some() {
+                s.usage_since(&env)
+            } else {
+                head.rev
+            };
+            let usage = ion_session::estimate_context_tokens(
                 s.context(),
                 &env.source,
-                p.context.keep_recent_turns,
+                &p.context,
                 env.bytes(),
+                since,
             );
-            Ok(Self::remaining(&p.context, bytes))
+            Ok(Self::remaining(
+                &p.context,
+                usage.estimated_bytes,
+                limit.map(|n| (n, usage.tokens)),
+            )
+            .unwrap_or_else(|| Self::new(0)))
         })
         .await
     }

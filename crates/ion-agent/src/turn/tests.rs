@@ -565,7 +565,6 @@ impl Host for Activation<'_> {
 
     fn attempt_config(&self, _turn: TurnId) -> Result<AttemptConfig, JournalError> {
         Ok(AttemptConfig {
-            context: context(),
             retry: RetryPolicy {
                 max_retries: 1,
                 ..Default::default()
@@ -908,6 +907,33 @@ fn record_pair(activation: &mut Activation<'_>, tool: &str) {
     };
     let step = TurnMachine::step(&activation.local.journal.head().unwrap(), None, event).unwrap();
     activation.commit(step).unwrap();
+}
+
+#[test]
+fn tool_room_uses_the_same_window_as_preflight() {
+    let cfg = context();
+    let bytes = cfg.max_input_bytes + 1;
+    assert!(Room::remaining(&cfg, bytes, None).is_none());
+    let room = Room::remaining(&cfg, bytes, Some((255_616, 74_817))).unwrap();
+    let mut view = "command output".to_owned();
+    let mut status = ToolStatus::Ok;
+    room.admit(&mut status, &mut view, &mut vec![]);
+    assert_eq!(view, "command output");
+}
+
+#[test]
+fn exhausted_tool_room_distinguishes_omitted_output_from_silence() {
+    for (bytes, text) in [(0, "result"), (1, "λ"), (0, "")] {
+        let mut view = text.to_owned();
+        let mut status = ToolStatus::Ok;
+        Room::new(bytes).admit(&mut status, &mut view, &mut vec![]);
+        assert_eq!(status, ToolStatus::Ok);
+        if text.is_empty() {
+            assert!(view.is_empty());
+        } else {
+            assert!(view.contains("output omitted"));
+        }
+    }
 }
 
 #[test]

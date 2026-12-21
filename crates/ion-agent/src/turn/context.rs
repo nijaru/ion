@@ -1,4 +1,4 @@
-use super::{Envelope, Hint, HintReceipt};
+use super::{Envelope, Hint, HintReceipt, Room};
 use ion_ai::{ContextChange, ReplaySource, Request};
 use ion_session::{
     ActiveTurnSummary, AttemptId, ContextConfig, Entry, Record, Seq, context::project_with_usage,
@@ -51,7 +51,7 @@ pub struct Projection {
     pub req: Request,
     pub source: ReplaySource,
     pub change: Option<ContextChange>,
-    pub estimated_bytes: usize,
+    pub room: Room,
     pub tokens: Option<u64>,
     pub pruned: bool,
     pub compact: bool,
@@ -95,19 +95,19 @@ impl Envelope {
             )
         };
         let receipt = hint.inject(cfg, &mut out, &mut tokens);
-        let over_tokens = cfg
-            .input_tokens
-            .zip(tokens)
-            .is_some_and(|(limit, n)| n > limit);
-        let compact =
-            cfg.enabled && !a.compaction_scheduled() && (out.needs_compaction || over_tokens);
+        let room = Room::remaining(
+            cfg.context,
+            out.estimated_bytes,
+            cfg.input_tokens.zip(tokens),
+        );
+        let compact = cfg.enabled && !a.compaction_scheduled() && room.is_none();
         req.messages = out.messages;
         Some((
             Projection {
                 req,
                 source,
                 change,
-                estimated_bytes: out.estimated_bytes,
+                room: room.unwrap_or_else(|| Room::new(0)),
                 tokens,
                 pruned: a.context_pruned || prune.is_some(),
                 compact,

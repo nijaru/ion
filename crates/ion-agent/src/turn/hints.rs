@@ -60,18 +60,7 @@ impl Hint {
         let total = out.estimated_bytes.checked_add(bytes)?;
         let count = tokens.map(|n| n.saturating_add((bytes as u64 * 2).div_ceil(7)));
         // An optional reminder must never force a cut or crowd out the reply.
-        if total
-            > cfg
-                .context
-                .max_input_bytes
-                .saturating_sub(cfg.context.reply_reserve_bytes)
-            || cfg
-                .input_tokens
-                .zip(count)
-                .is_some_and(|(limit, n)| n > limit)
-        {
-            return None;
-        }
+        super::Room::remaining(cfg.context, total, cfg.input_tokens.zip(count))?;
         out.messages.push(msg);
         out.estimated_bytes = total;
         *tokens = count;

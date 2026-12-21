@@ -41,7 +41,6 @@ impl Host for Native<'_> {
         self.actor.require_worker(turn)?;
         let p = &self.actor.profile;
         Ok(AttemptConfig {
-            context: p.context.clone(),
             retry: p.retry,
             window: p.compaction.context_window,
             cache: p.cache_retention,

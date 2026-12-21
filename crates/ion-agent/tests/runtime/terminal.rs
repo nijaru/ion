@@ -186,7 +186,7 @@ async fn system_and_schema_envelope_reduce_the_tool_view_allowance() {
                 .unwrap()
                 .iter()
                 .any(|r| matches!(&r.entry,
-            Entry::ToolResult { model_view, .. } if model_view.is_empty()))
+            Entry::ToolResult { model_view, .. } if model_view == "[Tool output omitted: context budget exhausted.]"))
         );
         s.close().await.unwrap();
     }
