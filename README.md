@@ -182,12 +182,14 @@ Each open session allows eight active commands and retains up to sixteen handles
 in total. Finished commands awaiting collection use a handle but not an active
 slot. At capacity, Ion lists eligible model command IDs, finished first. Poll
 with `command_id` to collect the result. Commands use pipes, not a terminal.
-After compaction, Ion reminds
-the model of uncollected IDs from direct `bash` calls, pairing each ID with a
+After compaction, Ion reminds the model of uncollected IDs from direct
+`bash` calls, pairing each ID with a
 short command preview when space permits. If context is tight, Ion sends
 just the IDs or omits the reminder to preserve room for the reply.
-Closing the session stops and joins them. Reopening restores recorded results,
-not live processes.
+Closing the session stops and joins managed commands. Reopening restores
+recorded results, not live processes. Use `yield_ms` instead of shell `&` for
+a build you want Ion to monitor. Run servers that need to outlive the session
+under a separate process supervisor.
 
 ### History, search, and copy
 
@@ -347,7 +349,8 @@ sorted by `provider/model` within that group. `/model` and `Ctrl+L` open the pic
 on your selected models by default; `Tab` switches between Selected and All.
 Rows show the model and provider. The highlighted model’s details include the
 context window and release date when known.
-Search by model or provider. Both lists group ready models by provider, starting
+Search by model or provider. For a family and version, try `opus56` or `56opus`.
+Both lists group ready models by provider, starting
 with the active provider, then the saved default’s provider, then the rest
 alphabetically. The checkmark marks the active model. Within each provider,
 the newest known releases come first.

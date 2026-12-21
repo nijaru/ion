@@ -216,6 +216,40 @@ async fn repair_and_read_artifacts_across_writer_handoff() {
     s.close().await.unwrap();
 }
 
+#[test]
+fn fresh_calls_normalize_common_spellings_but_keep_conflicts_for_validation() {
+    let cases: &[(&dyn Tool, _, _)] = &[
+        (
+            &ReadTool::default(),
+            json!({"file_path":"@types/会議　メモ.md","start_line":3}),
+            json!({"path":"@types/会議　メモ.md","offset":3}),
+        ),
+        (
+            &WriteTool::default(),
+            json!({"file_path":"x","content":"text"}),
+            json!({"path":"x","content":"text"}),
+        ),
+        (
+            &ion_harness::BashTool::default(),
+            json!({"cmd":"pwd","timeout":2}),
+            json!({"command":"pwd","timeout_secs":2}),
+        ),
+    ];
+    for (tool, input, expected) in cases {
+        let mut args = input.clone();
+        tool.prepare_args(&mut args);
+        assert_eq!(&args, expected);
+        let mut conflict = input.clone();
+        conflict
+            .as_object_mut()
+            .unwrap()
+            .extend(expected.as_object().unwrap().clone());
+        let before = conflict.clone();
+        tool.prepare_args(&mut conflict);
+        assert_eq!(conflict, before);
+    }
+}
+
 #[tokio::test]
 async fn direct_tools_reject_unknown_arguments_before_effects() {
     let dir = tempdir().unwrap();

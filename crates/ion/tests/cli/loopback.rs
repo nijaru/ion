@@ -251,7 +251,7 @@ async fn nested_edit_error_guides_a_retry_without_executing_the_bad_call() {
             &sock,
             &edit(
                 "bad",
-                json!({"old_string":"original","new_string":"private-value"}),
+                json!({"old_value":"original","new_value":"private-value"}),
             ),
         )
         .await;
@@ -261,13 +261,7 @@ async fn nested_edit_error_guides_a_retry_without_executing_the_bad_call() {
         assert_eq!(result["tool_call_id"], "bad");
         assert_eq!(fs::read_to_string(&file).unwrap(), original);
         let error = result["content"].as_str().unwrap();
-        for field in [
-            "/edits/0",
-            "old_string",
-            "new_string",
-            "old_text",
-            "new_text",
-        ] {
+        for field in ["/edits/0", "old_value", "new_value", "old_text", "new_text"] {
             assert!(error.contains(field), "{error}");
         }
         assert!(!error.contains("private-value"));
@@ -320,11 +314,11 @@ async fn edit_shorthand_is_validated_and_replayed_as_canonical_edits() {
         request(&sock, &[
             json!({"choices":[{"index":0,"delta":{"tool_calls":[
                 call(0, json!({"path":"answer.txt","oldText":"one","newText":"two"})),
-                call(1, json!({"path":"answer.txt","edits":{"old_text":"two","new_text":"three"}})),
+                call(1, json!({"file_path":"answer.txt","edits":{"old_string":"two","new_string":"three"}})),
                 call(2, json!({"path":"answer.txt","edits":json!([{"old_text":"three","new_text":"four"}]).to_string()})),
                 call(3, json!({"path":"answer.txt","edits":[{"oldText":"four","newText":"five"}]})),
                 call(4, json!({"path":"answer.txt","edits":[{"old_text":"five","new_text":"wrong"}],"old_text":"five","new_text":"ambiguous"})),
-                call(5, json!({"path":"answer.txt","edits":[{"oldText":"five","newText":"bad","new_text":"ambiguous"}]}))
+                call(5, json!({"path":"answer.txt","edits":[{"oldText":"five","new_string":"bad","new_text":"ambiguous"}]}))
             ]}}]}),
             json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
         ]).await;

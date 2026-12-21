@@ -553,11 +553,10 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
         assert!(system.contains("expert coding assistant"));
         assert!(system.contains("<model>"));
         assert!(system.contains(req["model"].as_str().unwrap()));
-        for name in names.iter().filter(|&&name| name != "subagent") {
+        for name in names {
             assert!(system.contains(&format!("- {name}:")));
         }
-        assert!(!system.contains("- subagent:"));
-        for name in ["codemode", "compact", "grep", "find", "ls"] {
+        for name in ["codemode", "compact", "grep", "find", "ls", "subagent"] {
             assert_eq!(
                 system.contains(&format!("- {name}:")),
                 names.contains(&name)

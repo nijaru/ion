@@ -69,7 +69,7 @@ impl Tool for EditTool {
         });
         spec(
             "edit",
-            "Replace unique non-overlapping blocks of original text. Validate and stage all files first, then publish each atomically in order. A late failure can leave earlier files changed.",
+            "Each old_text must match exactly once in the original file. Edits cannot overlap. Returns a diff. Files are validated together but replaced individually; check earlier files after a late failure.",
             properties,
             &["path", "edits"],
         )
@@ -132,7 +132,10 @@ fn normalize(val: &mut Value) {
     fn fields(edit: &mut Value) {
         crate::rename_arg(edit, "oldText", "old_text");
         crate::rename_arg(edit, "newText", "new_text");
+        crate::rename_arg(edit, "old_string", "old_text");
+        crate::rename_arg(edit, "new_string", "new_text");
     }
+    crate::rename_arg(val, "file_path", "path");
     fields(val);
     let Some(map) = val.as_object_mut() else {
         return;

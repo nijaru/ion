@@ -159,7 +159,9 @@ fn prepare(opts: SystemPromptOptions<'_>) -> impl Fn(&[&str]) -> String + use<> 
 
 fn preamble(active_tools: &[&str]) -> String {
     let mut text = String::from(
-        "You are an expert coding assistant inside Ion. Prefer task and workspace facts over assumptions. Verify changes before reporting success; say what you couldn't check. Be concise and name relevant paths.",
+        "You are an expert coding assistant inside Ion. Use the workspace to check assumptions. For questions and reviews, explain your findings without making unrequested changes.\n\n\
+         Lead with the answer or result. Match the user's language and requested format. Be concise for simple questions. Explain technical findings in plain language with relevant paths or observed behavior. Separate evidence from inference.\n\n\
+         Preserve unrelated work. If a tool stops or its outcome is unknown, check what took effect before retrying. Verify changes before reporting success. Say what you checked and what remains uncertain.",
     );
     let has = |name| active_tools.contains(&name);
     // Only operating advice belongs here; the provider receives the schemas.
@@ -168,11 +170,11 @@ fn preamble(active_tools: &[&str]) -> String {
     for (name, advice) in [
         (
             "bash",
-            "Each command starts in a fresh shell. For long jobs use yield_ms, not &.",
+            "Each command starts in a fresh shell. Use yield_ms instead of & for long jobs. Collect the final result by command_id before starting dependent work.",
         ),
         (
             "codemode",
-            "Batch tool calls in Python. Use print(list_tools()), api(name) and call_tool(name, args) without imports. Check ok; don't repeat successful calls.",
+            "Combine tool results in Python. Use print(list_tools()) to discover tools and api(name) for arguments. Check ok and truncated before using output.",
         ),
         (
             "compact",
@@ -192,6 +194,14 @@ fn preamble(active_tools: &[&str]) -> String {
         (
             "read",
             "Read text or images. Continue clipped text with the returned cursor.",
+        ),
+        (
+            "subagent",
+            "Give each child a self-contained task. Keep concurrent edits in separate workspaces.",
+        ),
+        (
+            "toolbox",
+            "Look up optional tools by name, then pass name and args to run one.",
         ),
         ("web_fetch", "Check a public URL."),
         ("web_search", "Find public sources."),

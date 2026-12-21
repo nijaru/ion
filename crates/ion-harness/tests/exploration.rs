@@ -790,6 +790,8 @@ fn skill_discovery_and_system_prompt_use_progressive_disclosure() {
         "inside Ion",
         "<tools>",
         "Verify changes before reporting success",
+        "check what took effect before retrying",
+        "command_id",
         "fresh shell",
         "yield_ms",
         "Batch unique replacements",
@@ -817,6 +819,8 @@ fn skill_discovery_and_system_prompt_use_progressive_disclosure() {
     assert_eq!(prompt, build_system_prompt(reordered));
     for text in [
         "- write:",
+        "- toolbox:",
+        "- subagent:",
         "private body",
         "<name>manual</name>",
         "<name>skipped</name>",
@@ -847,6 +851,8 @@ fn skill_discovery_and_system_prompt_use_progressive_disclosure() {
         "codemode",
         "compact",
         "mcp_search",
+        "toolbox",
+        "subagent",
     ] {
         let single = build_system_prompt(SystemPromptOptions::new(cwd, &[tool]));
         assert_eq!(single.matches(&format!("- {tool}:")).count(), 1);

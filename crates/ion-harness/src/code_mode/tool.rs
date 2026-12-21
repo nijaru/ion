@@ -146,7 +146,7 @@ impl Tool for CodeExecTool {
     fn spec(&self) -> ToolSpec {
         spec(
             NAME,
-            "Call active tools from bounded Python and combine their results. Use call_tool(name, args) for workspace access; direct filesystem and process APIs are disabled.",
+            "Combine tool results in sandboxed Python. Use call_tool for workspace access, not open() or subprocess. A script error does not undo earlier calls.",
             json!({
                 "code": {"type": "string", "description": "Python script, no code fences. Built-ins (no imports): print(list_tools()) shows callable tools (up to 128; optional query; excludes compact and codemode). api(name) gives the schema. call_tool(name, args) takes a dict and returns {ok, output, omitted_images, truncated}. Use print(...) or a final expression, not a top-level return."},
                 "input": {"type": "object", "description": "Values available to the script as INPUT."}
