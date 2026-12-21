@@ -552,7 +552,9 @@ impl SessionActor {
             Command::SetName { name, tx } => {
                 reply(
                     tx,
-                    self.store.call(move |s| s.set_name(name.as_deref())).await,
+                    self.store
+                        .commit(move |s| s.set_name(name.as_deref()))
+                        .await,
                 )?;
             }
             Command::Status { tx } => reply(tx, self.snapshot(|_, st| st).await)?,

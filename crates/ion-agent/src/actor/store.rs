@@ -3,17 +3,18 @@ use std::{
     io::{Read, Seek},
     path::PathBuf,
     sync::Arc,
-    thread,
 };
 
 use crate::turn::lifecycle::Output;
 use crate::turn::{Envelope, Timeline};
 use ion_session::sqlite::HistoryBinding;
 use ion_session::{
-    ArtifactId, ArtifactRef, CommitOutcome, CommitPlan, Entry, Journal, LiveTail, MemJournal,
-    Record, Seq, SessionId, SqliteJournal, TurnId,
+    ArtifactId, ArtifactRef, CommitOutcome, CommitPlan, Entry, Journal, MemJournal, Record, Seq,
+    SessionId, SqliteJournal, TurnId,
 };
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::broadcast;
+#[cfg(test)]
+use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use crate::{Notice, Observer, RuntimeError, SessionStatus, ToolCapture, TurnSummary};
@@ -50,15 +51,11 @@ impl JournalStore {
     }
 }
 
-pub(super) type Lease = mpsc::Sender<Job>;
-type Job = Box<dyn FnOnce(&mut Owner) + Send>;
-
-pub(super) struct Store {
-    tx: mpsc::Sender<Job>,
-    thread: thread::JoinHandle<()>,
-    fenced: bool,
-    capture_limit: usize,
-}
+mod publication;
+mod worker;
+use publication::Publication;
+pub(crate) use worker::Port;
+pub(super) use worker::{Lease, Store};
 
 const MEMORY_CAPTURE: usize = MemJournal::ARTIFACT_LIMIT;
 const DISK_CAPTURE: usize = 32 * 1024 * 1024;
@@ -68,175 +65,13 @@ pub(super) struct Owner {
     lose_end_ack: bool,
     db: JournalStore,
     index: Index,
-    notices: broadcast::Sender<Notice>,
-    rev: Seq,
-    turn: Option<TurnId>,
-    live: Arc<LiveTail>,
+    publication: Publication,
 }
 
 pub(super) struct Opened {
     pub id: SessionId,
     pub history: Option<HistoryBinding>,
     pub output: Output,
-}
-
-impl Store {
-    pub(super) async fn open(
-        path: Option<Disk>,
-        notices: broadcast::Sender<Notice>,
-        workspace: Option<String>,
-    ) -> Result<(Self, Opened), RuntimeError> {
-        let capture_limit = if path.is_some() {
-            DISK_CAPTURE
-        } else {
-            MEMORY_CAPTURE
-        };
-        let (tx, mut rx) = mpsc::channel::<Job>(1);
-        let (ready, open) = oneshot::channel();
-        let thread = thread::Builder::new()
-            .name("ion-store".into())
-            .spawn(
-                move || match Owner::open(path, notices, workspace.as_deref()) {
-                    Ok((mut owner, opened)) => {
-                        if ready.send(Ok(opened)).is_ok() {
-                            while let Some(job) = rx.blocking_recv() {
-                                job(&mut owner);
-                            }
-                        }
-                    }
-                    Err(err) => {
-                        let _ = ready.send(Err(err));
-                    }
-                },
-            )?;
-        let opened = open.await.map_err(|_| RuntimeError::Closed)??;
-        Ok((
-            Self {
-                tx,
-                thread,
-                fenced: false,
-                capture_limit,
-            },
-            opened,
-        ))
-    }
-
-    pub(super) fn port(&self) -> Port {
-        Port {
-            tx: self.tx.downgrade(),
-            capture_limit: self.capture_limit,
-        }
-    }
-
-    pub(super) async fn call<T: Send + 'static>(
-        &self,
-        job: impl FnOnce(&mut Owner) -> Result<T, RuntimeError> + Send + 'static,
-    ) -> Result<T, RuntimeError> {
-        self.check_writer()?;
-        self.port().call(job).await
-    }
-
-    fn check_writer(&self) -> Result<(), RuntimeError> {
-        if self.fenced {
-            return Err(ion_session::JournalError::Fenced.into());
-        }
-        Ok(())
-    }
-
-    /// Queue rejection is clean. Once queued, dropping the actor's await must
-    /// not allow another decision against a potentially advanced journal.
-    pub(super) async fn commit<T: Send + 'static>(
-        &mut self,
-        job: impl FnOnce(&mut Owner) -> Result<T, RuntimeError> + Send + 'static,
-    ) -> Result<T, RuntimeError> {
-        self.check_writer()?;
-        let ack = self.port().enqueue(job).await?;
-        self.fenced = true;
-        let result = ack.await.map_err(|_| {
-            ion_session::JournalError::CommitUncertain("store lost commit acknowledgement".into())
-        })?;
-        self.fenced = super::check_commit(&result).is_err();
-        result
-    }
-
-    pub(super) async fn close(self) -> Result<(), RuntimeError> {
-        drop(self.tx);
-        tokio::task::spawn_blocking(move || self.thread.join())
-            .await
-            .map_err(super::join_error)?
-            .map_err(|_| std::io::Error::other("store owner panicked"))?;
-        Ok(())
-    }
-}
-
-#[derive(Clone)]
-pub(crate) struct Port {
-    tx: mpsc::WeakSender<Job>,
-    pub(super) capture_limit: usize,
-}
-
-impl Port {
-    pub(super) async fn live(&self, turn: TurnId, tail: LiveTail) -> Result<(), RuntimeError> {
-        self.call(move |s| {
-            if s.turn == Some(turn) {
-                s.set_live(tail);
-            }
-            Ok(())
-        })
-        .await
-    }
-
-    /// Reserve before copying a snapshot; a full queue can skip this update.
-    pub(super) fn try_live(&self, turn: TurnId, tail: &LiveTail) -> Result<(), RuntimeError> {
-        let tx = self.retain().ok_or(RuntimeError::Closed)?;
-        let permit = match tx.try_reserve() {
-            Ok(permit) => permit,
-            Err(mpsc::error::TrySendError::Full(_)) => return Ok(()),
-            Err(mpsc::error::TrySendError::Closed(_)) => return Err(RuntimeError::Closed),
-        };
-        let mut tail = tail.clone();
-        permit.send(Box::new(move |s| {
-            if s.turn == Some(turn) {
-                // Dispatch fixes the slot order. Only removals can occur between
-                // snapshots; a sibling's progress must not revive a finished call.
-                let mut active = s.live.active_tools.iter().peekable();
-                tail.active_tools.retain(|tool| {
-                    tool.occ.is_none() || active.next_if(|a| a.occ == tool.occ).is_some()
-                });
-                s.set_live(tail);
-            }
-        }));
-        Ok(())
-    }
-
-    pub(super) fn retain(&self) -> Option<Lease> {
-        self.tx.upgrade()
-    }
-
-    pub(super) async fn call<T: Send + 'static>(
-        &self,
-        job: impl FnOnce(&mut Owner) -> Result<T, RuntimeError> + Send + 'static,
-    ) -> Result<T, RuntimeError> {
-        self.enqueue(job)
-            .await?
-            .await
-            .map_err(|_| RuntimeError::Closed)?
-    }
-
-    async fn enqueue<T: Send + 'static>(
-        &self,
-        job: impl FnOnce(&mut Owner) -> Result<T, RuntimeError> + Send + 'static,
-    ) -> Result<oneshot::Receiver<Result<T, RuntimeError>>, RuntimeError> {
-        let (tx, rx) = oneshot::channel();
-        self.retain()
-            .ok_or(RuntimeError::Closed)?
-            .send(Box::new(move |owner| {
-                let _ = tx.send(job(owner));
-            }))
-            .await
-            .map_err(|_| RuntimeError::Closed)?;
-        Ok(rx)
-    }
 }
 
 impl Owner {
@@ -271,10 +106,12 @@ impl Owner {
                 lose_end_ack: false,
                 db,
                 index,
-                notices,
-                rev: head.rev,
-                turn: head.active.as_ref().map(|a| a.turn),
-                live: Arc::default(),
+                publication: Publication {
+                    notices,
+                    rev: head.rev,
+                    turn: head.active.as_ref().map(|a| a.turn),
+                    live: Arc::default(),
+                },
             },
             Opened {
                 id: head.session,
@@ -330,57 +167,14 @@ impl Owner {
             }
             for rec in records {
                 self.index.apply(Cow::Borrowed(rec));
-                self.rev = rec.seq;
-                let mut changed = false;
-                match &rec.entry {
-                    Entry::ToolResult { occ, .. } => {
-                        changed = LiveTail::finish_tool(&mut self.live, *occ);
-                    }
-                    Entry::TurnStarted { turn, .. } | Entry::OperatorStarted { turn, .. } => {
-                        self.turn = Some(*turn)
-                    }
-                    Entry::TurnEnded { .. } => {
-                        self.turn = None;
-                        self.live = Arc::default();
-                    }
-                    Entry::TurnResumed { .. }
-                    | Entry::AssistantCommitted { .. }
-                    | Entry::ModelAborted { .. } => self.live = Arc::default(),
-                    _ => {}
-                }
-                rec.redact();
-                if self.notices.receiver_count() != 0 {
-                    let _ = self.notices.send(Notice::Committed(rec.clone()));
-                }
-                if changed {
-                    self.publish_live();
-                }
+                self.publication.committed(rec);
             }
         }
         Ok(out)
     }
 
-    pub(super) fn set_live(&mut self, tail: LiveTail) {
-        self.live = Arc::new(tail);
-        self.publish_live();
-    }
-
-    fn publish_live(&self) {
-        if self.notices.receiver_count() != 0 {
-            let _ = self.notices.send(self.live_notice());
-        }
-    }
-
-    fn live_notice(&self) -> Notice {
-        Notice::Live {
-            rev: self.rev,
-            turn: self.turn,
-            tail: self.live.clone(),
-        }
-    }
-
     pub(super) fn revision(&self) -> Seq {
-        self.rev
+        self.publication.rev
     }
 
     pub(super) fn replay_page(
@@ -413,21 +207,21 @@ impl Owner {
         &self,
         after: Seq,
     ) -> Result<(std::collections::VecDeque<Notice>, Option<Observer>), RuntimeError> {
-        let rows = self.replay_page(after, self.rev, 32)?;
+        let rows = self.replay_page(after, self.publication.rev, 32)?;
         let end = rows.last().map_or(after, |row| row.seq);
         let mut page: std::collections::VecDeque<_> =
             rows.into_iter().map(Notice::Committed).collect();
-        if end < self.rev {
+        if end < self.publication.rev {
             return Ok((page, None));
         }
-        if end == self.rev && self.turn.is_some() {
-            page.push_back(self.live_notice());
+        if end == self.publication.rev && self.publication.turn.is_some() {
+            page.push_back(self.publication.live_notice());
         }
         Ok((page, Some(self.observe())))
     }
 
     pub(super) fn observe(&self) -> Observer {
-        Observer(self.notices.subscribe())
+        self.publication.observe()
     }
 
     pub(super) fn status(
@@ -439,7 +233,7 @@ impl Owner {
             self.journal().head()?,
             working,
             compacting,
-            self.live.clone(),
+            self.publication.live.clone(),
         ))
     }
 
@@ -476,7 +270,7 @@ impl Owner {
     // boundary, including attempts that never produced a measured answer.
     pub(super) fn usage_since(&self, env: &Envelope) -> Seq {
         if env.change.is_some() {
-            self.rev
+            self.publication.rev
         } else {
             self.index.usage_since
         }
@@ -617,10 +411,9 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("lost.db");
-        let (mut store, _) =
-            Store::open(Some(Disk::New(path.clone())), broadcast::channel(1).0, None)
-                .await
-                .unwrap();
+        let (store, _) = Store::open(Some(Disk::New(path.clone())), broadcast::channel(1).0, None)
+            .await
+            .unwrap();
         let key = RequestKey("once".into());
         let event = Event::Submit {
             key: Some(key.clone()),
@@ -667,6 +460,10 @@ mod tests {
             SqliteJournal::open_existing(&path),
             Err(JournalError::LeaseHeld)
         ));
+        assert!(matches!(
+            store.port().commit(|_| Ok(())).await,
+            Err(RuntimeError::Journal(JournalError::Fenced))
+        ));
         release.send(()).unwrap();
         store.close().await.unwrap();
 
@@ -676,6 +473,24 @@ mod tests {
         let retry = TurnMachine::step(&db.head().unwrap(), Some(&receipt), event).unwrap();
         assert!(matches!(retry.commit(&mut db).unwrap(), Committed::Existing(r) if r == receipt));
         assert_eq!(db.head().unwrap().rev, rev);
+    }
+
+    #[tokio::test]
+    async fn an_effect_lease_does_not_keep_admission_open() {
+        let (store, _) = Store::open(None, broadcast::channel(1).0, None)
+            .await
+            .unwrap();
+        let port = store.port();
+        let lease = port.retain().unwrap();
+        let mut close = Box::pin(store.close());
+        assert!(futures_util::poll!(&mut close).is_pending());
+        assert!(port.retain().is_none());
+        assert!(matches!(
+            port.call(|_| Ok(())).await,
+            Err(RuntimeError::Closed)
+        ));
+        drop(lease);
+        close.await.unwrap();
     }
 
     #[tokio::test]

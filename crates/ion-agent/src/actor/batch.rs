@@ -47,7 +47,7 @@ impl ToolDone {
         let out = self.out;
         let complete = self.status != ToolStatus::Unknown && !out.raw_truncated;
         let artifact = if out.raw.is_some() || out.capture.is_some() {
-            port.call(move |s| s.seal(out.raw, out.capture, complete))
+            port.commit(move |s| s.seal(out.raw, out.capture, complete))
                 .await?
         } else {
             None

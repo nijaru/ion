@@ -42,7 +42,7 @@ async fn lose_end_ack(rt: &Runtime, path: &std::path::Path) -> (Session, crate::
     let session = rt.open_new(path).await.unwrap();
     session
         .port
-        .call(|s| {
+        .commit(|s| {
             s.lose_end_ack = true;
             Ok(())
         })

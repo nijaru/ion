@@ -260,7 +260,7 @@ impl Scope {
         let cancel = ctx.cancel.clone();
         let result = self
             .port
-            .call(move |s| {
+            .commit(move |s| {
                 if cancel.is_cancelled() {
                     return Err(ToolError::Cancelled.into());
                 }
@@ -315,7 +315,7 @@ impl Scope {
         let model_view = done.out.model_view.clone();
         let result = self
             .port
-            .call(move |s| {
+            .commit(move |s| {
                 let artifact = s.seal(raw, capture, complete)?;
                 let head = s.journal().head()?;
                 s.commit(CommitPlan::new(

@@ -42,7 +42,7 @@ impl Context<'_> {
         let commands = self.commands.clone();
         let desired = cfg.model_context();
         self.port
-            .call(move |s| {
+            .commit(move |s| {
                 let (head, env) = s.envelope(desired, &cfg)?;
                 let a = head.active.as_ref().ok_or(MachineError::NoActiveTurn)?;
                 let policy = ContextPolicy {
@@ -153,7 +153,7 @@ impl Context<'_> {
         let p = self.profile.clone();
         let desired = p.model_context();
         self.port
-            .call(move |s| {
+            .commit(move |s| {
                 let budget = Budget::new(s, desired, &p, overflow)?;
                 let rev = budget.rev;
                 let local = || {
