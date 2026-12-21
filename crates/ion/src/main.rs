@@ -15,9 +15,9 @@ use std::{
 };
 
 use clap::Parser;
-use ion::proto::stdio;
 use ion_agent::CloseMode;
 use ion_ai::{ContentPart, Message, Role};
+use ion_proto::stdio;
 
 use args::{AcpArgs, AcpCommand, Cli, Command};
 use setup::Launch;
@@ -78,7 +78,7 @@ async fn run(mut cli: Cli, headless: bool) -> Result<u8> {
                 .close_with(async |scope| {
                     let mcp = scope.borrow().current().mcp();
                     let (session, _) = setup.open(open, mcp.as_ref()).await?;
-                    ion::proto::rpc::serve_stdio(session).await?;
+                    ion_proto::rpc::serve_stdio(session).await?;
                     Ok(0)
                 })
                 .await?;
@@ -107,7 +107,7 @@ async fn run(mut cli: Cli, headless: bool) -> Result<u8> {
                 }
                 err
             })?;
-            ion::proto::acp::serve_stdio(setup.acp(&cli).await?).await?;
+            ion_proto::acp::serve_stdio(setup.acp(&cli).await?).await?;
         }
         None => return run_session(cli, headless).await,
     }

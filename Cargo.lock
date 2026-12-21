@@ -1256,6 +1256,7 @@ dependencies = [
  "ion-agent",
  "ion-ai",
  "ion-harness",
+ "ion-proto",
  "ion-session",
  "ion-tui",
  "linkify",
@@ -1272,7 +1273,6 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
- "tokio-util",
  "unicode-segmentation",
  "url",
  "uuid",
@@ -1349,6 +1349,23 @@ dependencies = [
  "unicode-normalization",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "ion-proto"
+version = "0.0.0"
+dependencies = [
+ "futures-util",
+ "ion-agent",
+ "ion-ai",
+ "ion-session",
+ "nix",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]

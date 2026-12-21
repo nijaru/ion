@@ -440,7 +440,7 @@ pub enum Permission {
     AllowAlways,
 }
 
-impl From<Permission> for ion::proto::acp::client::PermissionPolicy {
+impl From<Permission> for ion_proto::acp::client::PermissionPolicy {
     fn from(policy: Permission) -> Self {
         match policy {
             Permission::Cancel => Self::Cancel,

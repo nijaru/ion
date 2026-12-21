@@ -103,7 +103,7 @@ for line in sys.stdin:
     };
     let (front, back) = tokio::io::duplex(8192);
     let (rx, tx) = tokio::io::split(back);
-    let task = tokio::spawn(ion::proto::acp::serve(
+    let task = tokio::spawn(ion_proto::acp::serve(
         setup.acp(&cli).await.unwrap(),
         BufReader::new(rx),
         tx,

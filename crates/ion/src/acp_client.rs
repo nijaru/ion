@@ -1,10 +1,10 @@
 mod output;
 use crate::{Result, args::AcpConnectArgs, headless, setup::workspace, shutdown};
-use ion::proto::{
+use ion_agent::CancellationToken;
+use ion_proto::{
     acp::client::{AcpClient, AgentInfo, ClientConfig, PromptBlock},
     stdio,
 };
-use ion_agent::CancellationToken;
 use output::{Event, OUTPUT_TIMEOUT, Updates};
 use serde_json::{Value, json};
 use std::{

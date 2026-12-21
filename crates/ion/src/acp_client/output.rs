@@ -1,6 +1,6 @@
 use crate::{Result, terminal_text::Filter};
-use ion::proto::acp::client::SessionUpdate;
 use ion_agent::CancellationToken;
+use ion_proto::acp::client::SessionUpdate;
 use serde::Serialize;
 use serde_json::Value;
 use std::{

@@ -4,12 +4,12 @@ use std::{
     time::Duration,
 };
 
-use ion::proto::stdio;
 use ion_agent::{
     CancellationToken, CloseMode, Notice, Observer, RuntimeError, Session, SessionClient,
     ToolError, TurnSummary,
 };
 use ion_ai::{ContentPart, Usage};
+use ion_proto::stdio;
 use ion_session::{Entry, ExecutionId, Record, Seq, TurnId, TurnOutcome};
 use serde::Serialize;
 use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};

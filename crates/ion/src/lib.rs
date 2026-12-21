@@ -1,11 +1,10 @@
-//! Ion's interactive client, conversation views and automation adapters.
+//! Ion's interactive client and conversation views.
 
 pub mod app;
 mod images;
 pub use images::PromptImages;
 mod models;
 pub use models::ModelQuery;
-pub mod proto;
 pub mod view;
 
 use ion_tui::{

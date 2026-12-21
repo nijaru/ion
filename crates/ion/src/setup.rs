@@ -18,7 +18,6 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-use ion::proto::acp::SessionFactory;
 use ion::unavailable_route;
 use ion_agent::{HttpProvider, ModelProvider, RuntimeError, Session};
 use ion_ai::{ModelId, ModelRef, ProviderId, http::WireFormat};
@@ -31,6 +30,7 @@ use ion_harness::{
     resources::{ToolScope, credential_names, manager},
     worktree::Worktree,
 };
+use ion_proto::acp::SessionFactory;
 use uuid::Uuid;
 
 use crate::{Result, args::Cli, setup::profile::Options};

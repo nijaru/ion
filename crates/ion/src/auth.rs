@@ -157,7 +157,7 @@ pub async fn logout(args: LogoutArgs) -> Result<u8> {
 }
 
 async fn with_shutdown(run: impl std::future::Future<Output = Result<()>>) -> Result<u8> {
-    let stop = ion::proto::stdio::shutdown_signal()?;
+    let stop = ion_proto::stdio::shutdown_signal()?;
     #[cfg(unix)]
     let mut quit = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::quit())?;
     let quit = async {
@@ -247,11 +247,7 @@ async fn read_line(hidden: Option<&Hidden>) -> Result<Line> {
     if let Some(tty) = hidden {
         return input::console(tty).await;
     }
-    Ok(line(
-        BufReader::new(ion::proto::stdio::stdin()?),
-        hidden.is_some(),
-    )
-    .await?)
+    Ok(line(BufReader::new(ion_proto::stdio::stdin()?), hidden.is_some()).await?)
 }
 
 async fn sign_in(home: &IonHome, no_browser: bool, device_auth: bool) -> Result<()> {
@@ -375,7 +371,7 @@ async fn paste(
         }
     }
 
-    let mut src = BufReader::new(ion::proto::stdio::stdin()?);
+    let mut src = BufReader::new(ion_proto::stdio::stdin()?);
     loop {
         let terminal = hidden.is_some();
         let line = line(&mut src, terminal).await?;

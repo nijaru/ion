@@ -15,7 +15,7 @@ pub(super) async fn choose(title: &str, rows: &[ProviderItem]) -> Result<Option<
     use tokio::io::AsyncReadExt;
 
     let _mode = Raw::new()?;
-    let mut rx = ion::proto::stdio::stdin()?;
+    let mut rx = ion_proto::stdio::stdin()?;
     let mut decoder = Decoder::default();
     select(title, rows, async || {
         let mut partial = false;

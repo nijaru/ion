@@ -12,7 +12,7 @@ use super::input::{self, Line};
 use crate::{args::Wire, setup::input as invalid};
 
 pub async fn add_provider(home: &IonHome) -> crate::Result<String> {
-    let mut src = BufReader::new(ion::proto::stdio::stdin()?);
+    let mut src = BufReader::new(ion_proto::stdio::stdin()?);
     run(home, &mut src, &mut std::io::stdout()).await
 }
 
