@@ -203,7 +203,7 @@ pub(super) async fn drive<W: Write>(
                     app.scheduler.immediate();
                     let cancel = CancellationToken::new();
                     recovery = (action == Action::Resume).then(|| cancel.clone());
-                    command = Some(Box::pin(execute(session, host, action, cancel)));
+                    command = Some(execute(session, host, action, cancel));
                 }
                 Action::AttachImage => app.attach_image().await,
                 Action::SendImage => {

@@ -1,3 +1,4 @@
+use futures_util::{FutureExt, TryFutureExt, future::LocalBoxFuture};
 use ion_agent::{CancellationToken, Run, RuntimeError, Session, ToolError};
 use ion_ai::{ContentPart, Message, Role};
 use ion_session::{JournalError, MachineError};
@@ -32,7 +33,39 @@ pub(super) async fn resolve(
     completed(app, action, res)
 }
 
-pub(super) async fn execute(
+pub(super) fn execute<'a>(
+    session: &'a Session,
+    host: &'a impl TuiHost,
+    action: Action,
+    cancel: CancellationToken,
+) -> LocalBoxFuture<'a, (Action, Result<Option<Run>, RuntimeError>)> {
+    let Action::Submit { intent, text } = &action else {
+        return execute_control(session, host, action, cancel).boxed_local();
+    };
+    let msg = Message {
+        role: Role::User,
+        parts: vec![ContentPart::Text(text.clone())],
+    };
+    let intent = *intent;
+    let finish = move |res| (action, res);
+    match intent {
+        Intent::Steer(turn) => session
+            .steer(turn, None, msg)
+            .map_ok(|_| None)
+            .map(finish)
+            .boxed_local(),
+        Intent::Start => session.submit(msg).map_ok(Some).map(finish).boxed_local(),
+        // Capture the queue generation at dispatch. Esc can win the
+        // input select before this future is polled even once.
+        Intent::FollowUp => session
+            .follow_up(msg)
+            .map_ok(Some)
+            .map(finish)
+            .boxed_local(),
+    }
+}
+
+async fn execute_control(
     session: &Session,
     host: &impl TuiHost,
     action: Action,
@@ -40,17 +73,6 @@ pub(super) async fn execute(
 ) -> (Action, Result<Option<Run>, RuntimeError>) {
     let _guard = cancel.clone().drop_guard();
     let res = match &action {
-        Action::Submit { intent, text } => {
-            let msg = Message {
-                role: Role::User,
-                parts: vec![ContentPart::Text(text.clone())],
-            };
-            match intent {
-                Intent::Steer(turn) => session.steer(*turn, None, msg).await.map(|_| None),
-                Intent::Start => session.submit(msg).await.map(Some),
-                Intent::FollowUp => session.follow_up(msg).await.map(Some),
-            }
-        }
         Action::Shell(text) => {
             let call = crate::app::shell::parse(text)
                 .filter(|(command, _)| !command.is_empty())

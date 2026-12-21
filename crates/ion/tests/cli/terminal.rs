@@ -268,11 +268,11 @@ async fn fullscreen_steers_the_active_turn_and_holds_follow_up_until_settlement(
     );
     tty.send("retained\x1b\r\x1b").await;
     tty.until("restored").await;
-    tty.send("\r").await;
+    tty.send(" edited\r").await;
     let req = timeout(WAIT, request(&sock, &done("final"))).await.unwrap();
     assert_eq!(
         req["messages"].as_array().unwrap().last().unwrap()["content"],
-        "retained"
+        "retained edited"
     );
     tty.until("final").await;
     tty.send("/quit\r").await;

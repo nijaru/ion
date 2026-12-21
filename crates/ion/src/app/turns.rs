@@ -43,6 +43,7 @@ pub(super) struct Pending {
     follow_ups: VecDeque<Prompt>,
     // Only one admission can be outstanding in the terminal driver.
     pub(super) invocation: Option<String>,
+    withdrawn: bool,
 }
 
 struct Prompt {
@@ -57,6 +58,7 @@ impl Prompt {
 
     fn submit(self, intent: Intent, pending: &mut Pending) -> Action {
         pending.invocation = self.invocation;
+        pending.withdrawn = false;
         Action::Submit {
             intent,
             text: self.text,
@@ -231,6 +233,7 @@ impl TuiApp {
     }
 
     pub(super) fn request_stop(&mut self) {
+        self.pending.withdrawn = true;
         if matches!(self.manual_compact, ManualCompact::Queued(_)) {
             self.manual_compact = ManualCompact::Idle;
             self.status = Some(format!(
@@ -281,10 +284,11 @@ impl TuiApp {
     }
 
     pub(super) fn retry_prompt(&mut self, text: String) {
-        // A late steer refusal can arrive after the next start was queued.
-        // Never turn the old correction into a follow-up to unrelated work.
-        if matches!(self.pending.start, Admission::Queued(_)) {
-            self.restore(text, "Previous turn ended before steering");
+        // A refusal can arrive after Esc has already removed a newer
+        // queued start. An empty queue alone doesn't authorize a retry.
+        if self.pending.withdrawn || matches!(self.pending.start, Admission::Queued(_)) {
+            self.admission_failed();
+            self.restore(text, "Prompt not sent");
             return;
         }
         if self.pending.in_flight() {
@@ -368,6 +372,7 @@ impl TuiApp {
     }
 
     fn recall_queue(&mut self) -> usize {
+        self.pending.withdrawn = true;
         let n = self.pending.len();
         if n == 0 {
             return 0;

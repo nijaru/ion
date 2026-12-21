@@ -456,6 +456,42 @@ fn a_large_rejected_prompt_is_recallable_without_displacing_the_draft() {
 }
 
 #[tokio::test]
+async fn escape_before_first_poll_withdraws_the_dispatched_follow_up() {
+    let session = Runtime::builder(
+        ScriptedProvider::new([]),
+        ModelRef {
+            provider: ProviderId("test".into()),
+            model: ModelId("test".into()),
+        },
+    )
+    .build()
+    .unwrap()
+    .open_memory()
+    .await
+    .unwrap();
+    let before = session.status().await.unwrap();
+    let mut app = TuiApp::new(80, 24);
+    app.activate(TurnId(1));
+    app.queue_prompt("later".into(), true);
+    app.settle(TurnId(1));
+    let command = execute(
+        &session,
+        &(),
+        app.next_action().unwrap(),
+        Default::default(),
+    );
+    app.key(crate::Key::Escape);
+    assert_eq!(app.actions.front(), Some(&Action::Interrupt));
+    session.cancel_follow_ups();
+    let (action, result) = command.await;
+    assert_eq!(session.status().await.unwrap(), before);
+    assert!(matches!(result, Err(RuntimeError::AdmissionCancelled)));
+    completed(&mut app, action, result).unwrap();
+    assert_eq!(app.composer.text(), "later");
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn compaction_conflict_keeps_dependent_input_with_the_retried_start() {
     let session = Runtime::builder(
         ScriptedProvider::new([]),
@@ -673,6 +709,61 @@ fn stopping_restores_all_followups_with_the_original_draft() {
         app.status.as_deref(),
         Some("Stopped — queued prompts restored")
     );
+}
+
+#[test]
+fn steering_at_settlement_still_sends_the_prompt_unless_withdrawn() {
+    let turn = TurnId(1);
+    for error in [
+        RuntimeError::Machine(MachineError::StaleTurn {
+            expected: turn,
+            active: None,
+        }),
+        RuntimeError::Compacting,
+    ] {
+        let mut app = TuiApp::new(80, 24);
+        app.activate(turn);
+        app.queue_prompt("correction".into(), false);
+        let steer = app.next_action().unwrap();
+        app.notice(Notice::Compacting(true)).unwrap();
+        completed(&mut app, steer, Err(error)).unwrap();
+        app.settle(turn);
+        app.notice(Notice::Compacting(false)).unwrap();
+        assert_eq!(
+            app.next_action(),
+            Some(Action::Submit {
+                intent: Intent::FollowUp,
+                text: "correction".into(),
+            })
+        );
+    }
+}
+
+#[test]
+fn cancelled_start_does_not_release_a_late_steer_as_a_fresh_run() {
+    let mut app = TuiApp::new(80, 24);
+    let old = TurnId(1);
+    app.activate(old);
+    app.queue_prompt("old correction".into(), false);
+    let steer = app.next_action().unwrap();
+    app.settle(old);
+    app.queue_prompt("unrelated".into(), false);
+    app.key(crate::Key::Escape);
+    assert_eq!(app.composer.text(), "unrelated");
+    completed(
+        &mut app,
+        steer,
+        Err(RuntimeError::Machine(MachineError::StaleTurn {
+            expected: old,
+            active: None,
+        })),
+    )
+    .unwrap();
+    assert_eq!(app.next_action(), None);
+    assert_eq!(app.composer.text(), "unrelated");
+    app.key(crate::Key::Ctrl('u'));
+    app.key(crate::Key::Up);
+    assert_eq!(app.composer.text(), "old correction");
 }
 
 #[test]
