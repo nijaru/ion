@@ -112,6 +112,19 @@ pub(crate) async fn mutate_many<T: Send + 'static>(
 }
 
 fn canonical_target(path: &Path) -> io::Result<PathBuf> {
+    // Path::file_name strips trailing separators and "/.". Reject directory
+    // syntax before rebuilding missing components as a file target.
+    let last = path
+        .as_os_str()
+        .as_encoded_bytes()
+        .rsplit(|&b| std::path::is_separator(char::from(b)))
+        .next();
+    if matches!(last, Some(b"" | b"." | b"..")) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a file path, not a directory",
+        ));
+    }
     let mut missing = Vec::new();
     let mut at = path;
     loop {

@@ -416,6 +416,7 @@ async fn workspace_write_scopes_the_stock_catalog_and_real_effects() {
     fs::create_dir(&cwd).unwrap();
     let server = tokio::spawn(async move {
         let calls: Vec<_> = [
+            ("write",json!({"path":"src/","content":"wrong"})),
             ("write",json!({"path":"src/file","content":"local"})),
             ("write",json!({"path":"../outside","content":"forbidden"})),
             ("bash",json!({"command":"echo denied > ../shell-outside","yield_ms":3000})),

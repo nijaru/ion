@@ -105,6 +105,26 @@ async fn read_discloses_spelling_fallback_but_edit_requires_the_matched_name() {
 }
 
 #[tokio::test]
+async fn directory_paths_cannot_create_files_or_block_a_corrected_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let base = url::Url::from_directory_path(cwd).unwrap();
+    let write = WriteTool::default();
+    for path in ["src/".to_owned(), "src/.".to_owned(), format!("{base}src/")] {
+        let result = write
+            .execute(json!({"path":path,"content":"bad"}), ctx(cwd))
+            .await;
+        assert!(!cwd.join("src").exists(), "{path}");
+        assert!(result.is_err(), "{path}");
+    }
+    write
+        .execute(json!({"path":"src/lib.rs","content":"ok"}), ctx(cwd))
+        .await
+        .unwrap();
+    assert_eq!(fs::read(cwd.join("src/lib.rs")).unwrap(), b"ok");
+}
+
+#[tokio::test]
 async fn invalid_file_urls_never_fall_back_to_relative_writes() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path();

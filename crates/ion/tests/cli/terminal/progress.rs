@@ -5,6 +5,18 @@ use super::{
     *,
 };
 
+fn tool_statuses(history: &SqliteHistory) -> Vec<ToolStatus> {
+    history
+        .page(Seq(0), 64)
+        .unwrap()
+        .into_iter()
+        .filter_map(|r| match r.entry {
+            Entry::ToolResult { status, .. } => Some(status),
+            _ => None,
+        })
+        .collect()
+}
+
 async fn bash_batch(conn: &mut tokio::net::TcpStream, commands: &[&str]) {
     bash_batch_with_reasoning(conn, commands, "").await;
 }
@@ -766,16 +778,10 @@ async fn copy_replays_the_committed_answer_after_stopping_a_tool_batch() {
     tty.send("\x1b[27u").await;
     tty.until_visible("Turn stopped").await;
     settled(&history).await;
-    let statuses: Vec<_> = history
-        .page(Seq(0), 32)
-        .unwrap()
-        .into_iter()
-        .filter_map(|r| match r.entry {
-            Entry::ToolResult { status, .. } => Some(status),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(statuses, [ToolStatus::Interrupted, ToolStatus::Skipped]);
+    assert_eq!(
+        tool_statuses(&history),
+        [ToolStatus::Interrupted, ToolStatus::Skipped]
+    );
     tty.send("/quit\r").await;
     tty.done().await;
 
@@ -893,6 +899,47 @@ assert call_tool("bash", {"command":"printf y >> runs; test $(cat limit.txt) = 1
     tty.until_idle("Repair verified").await;
     tty.send("/quit\r").await;
     tty.done().await;
+}
+
+#[tokio::test]
+async fn directory_write_can_be_corrected_without_cleanup() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    save(&cli, vec![route("local", sock.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd(["--session", "write.db"]));
+    tty.ready().await;
+    tty.send("Create src/lib.rs\r").await;
+    for (id, path) in [("bad", "src/"), ("fixed", "src/lib.rs")] {
+        let (mut conn, req) = request(&sock).await;
+        if id == "fixed" {
+            let last = req["messages"].as_array().unwrap().last().unwrap();
+            assert_eq!(last["tool_call_id"], "bad");
+            assert!(
+                last["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("expected a file path"),
+                "{last}"
+            );
+            assert!(!cli.path().join("src").exists());
+        }
+        let args = json!({"path":path,"content":"pub mod app;\n"});
+        respond(&mut conn, &[
+            json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":id,"function":{"name":"write","arguments":args.to_string()}}]}}]}),
+            json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
+        ]).await;
+    }
+    let (mut conn, _) = request(&sock).await;
+    assert_eq!(
+        fs::read(cli.path().join("src/lib.rs")).unwrap(),
+        b"pub mod app;\n"
+    );
+    say(&mut conn, "Created module").await;
+    tty.until_idle("Created module").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+    let history = SqliteHistory::open(cli.path().join("write.db")).unwrap();
+    assert_eq!(tool_statuses(&history), [ToolStatus::Error, ToolStatus::Ok]);
 }
 
 #[tokio::test]
@@ -1192,17 +1239,11 @@ async fn interrupted_repair_reopens_on_responses_with_paired_results() {
         b"local draft"
     );
     tty.done().await;
-    let statuses: Vec<_> = history
-        .page(Seq(0), 64)
-        .unwrap()
-        .into_iter()
-        .filter_map(|r| match r.entry {
-            Entry::ToolResult { status, .. } => Some(status),
-            _ => None,
-        })
-        .collect();
     use ToolStatus::{Error, Interrupted, Ok, Skipped};
-    assert_eq!(statuses, [Error, Error, Ok, Ok, Interrupted, Skipped, Ok]);
+    assert_eq!(
+        tool_statuses(&history),
+        [Error, Error, Ok, Ok, Interrupted, Skipped, Ok]
+    );
     assert_eq!(fs::read(cli.path().join("checks")).unwrap(), b"hello Ada\n");
     for (args, expected) in [(vec!["Grace"], "hello Grace\n"), (vec![], "hello world\n")] {
         let out = std::process::Command::new("sh")
