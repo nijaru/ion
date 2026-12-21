@@ -328,7 +328,7 @@ An explicit `/model provider/model` still selects a route outside the scope.
 | Command | Action |
 | --- | --- |
 | `ion -c` | Reopen the latest saved session in this folder. |
-| `ion -r`, `/resume` | Browse or search saved sessions. Switching between saved sessions parks your draft and unsent queue in the original session until you return or exit Ion. Drafts are not written to disk. |
+| `ion -r`, `/resume` | Browse or search saved sessions. The picker pauses follow-ups. Dismissing it resumes the queue; a failed switch restores it for editing. Switching between saved sessions parks your draft and unsent queue in the original session until you return or exit Ion. Drafts are not written to disk. |
 | `ion --session PATH` | Open or create a journal. Use `--no-session` for memory only. |
 | `ion --session ID`, `ion inspect ID` | Reopen or inspect a saved session by ID. |
 | `/session` | Show identity, recovery state, model, and usage. |

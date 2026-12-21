@@ -148,7 +148,9 @@ impl TuiApp {
             action
         } else if let Some(action) = self.actions.pop_front() {
             action
-        } else if allow_start && self.ready_follow_up() {
+        } else if allow_start && self.ready_follow_up() && self.sessions_scope().is_none() {
+            // Settlement can race session discovery or selection. Let the
+            // switch park unsent work, or resume it if the picker is dismissed.
             self.pending
                 .follow_ups
                 .pop_front()?

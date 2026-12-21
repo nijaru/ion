@@ -95,9 +95,13 @@ pub(super) async fn host_action(
 ) -> Option<SessionSwitch> {
     app.scheduler.immediate();
     app.status = None;
+    let switching = matches!(action, Action::Switch(_) | Action::New);
     match change(session, host, app, action).await {
         Ok(next) => next,
-        Err(err) => {
+        Err(mut err) => {
+            if switching {
+                err.push_str(app.restore_queue_suffix());
+            }
             app.status = Some(err);
             None
         }

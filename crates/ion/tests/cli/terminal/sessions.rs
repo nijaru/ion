@@ -1392,9 +1392,12 @@ async fn resume_keeps_unsent_input_with_its_journal() {
     select_session(&mut tty, "beta.db").await;
     tty.until_visible("beta reply").await;
     tty.send("beta work\r").await;
-    let (_running, req) = request(&sock).await;
+    let (mut running, req) = request(&sock).await;
     assert_eq!(conversation(&req).last(), Some(&("user", "beta work")));
     tty.send("beta correction\x1b[13;3u/resume\r").await;
+    tty.until_visible("Sessions · folder (1/").await;
+    say(&mut running, "beta settled").await;
+    tty.until_visible("beta settled").await;
     select_session(&mut tty, "alpha.db").await;
     tty.until_visible("inspect [Paste · 24 lines]en!d").await;
     tty.send("\x1b[45;5uX\r").await;
@@ -1421,6 +1424,27 @@ async fn resume_keeps_unsent_input_with_its_journal() {
     );
     say(&mut conn, "beta done").await;
     tty.until_idle("beta done").await;
+
+    // A refused switch is not a dismissal: don't silently start the queue
+    // in the session the user tried to leave.
+    let writer = SqliteJournal::open_existing(&a).unwrap();
+    tty.send("last check\r").await;
+    let (mut conn, _) = request(&sock).await;
+    tty.send("hold for review\x1b[13;3u/resume\r").await;
+    tty.until_visible("Sessions · folder (1/").await;
+    say(&mut conn, "check finished").await;
+    tty.until_visible("check finished").await;
+    select_session(&mut tty, "alpha.db").await;
+    tty.until_visible("Session already open").await;
+    drop(writer);
+    tty.send(" edited\r").await;
+    let (mut conn, req) = request(&sock).await;
+    assert_eq!(
+        conversation(&req).last(),
+        Some(&("user", "hold for review edited"))
+    );
+    say(&mut conn, "review complete").await;
+    tty.until_idle("review complete").await;
     tty.send("/quit\r").await;
     tty.done().await;
     assert_eq!(journal_inputs(&a), ["alpha question", draft.as_str()]);
@@ -1430,7 +1454,9 @@ async fn resume_keeps_unsent_input_with_its_journal() {
             "alpha question",
             "beta question",
             "beta work",
-            "beta correction edited"
+            "beta correction edited",
+            "last check",
+            "hold for review edited"
         ]
     );
 }

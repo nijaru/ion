@@ -210,7 +210,10 @@ impl TuiApp {
             }
             Err(err) => {
                 self.menu = None;
-                self.status = Some(format!("Could not load sessions: {err}"));
+                self.status = Some(format!(
+                    "Could not load sessions: {err}{}",
+                    self.restore_queue_suffix()
+                ));
                 self.update_complete();
             }
         }

@@ -191,6 +191,55 @@ fn resume_sorts_across_pages_and_previews_the_highlighted_session() {
 }
 
 #[test]
+fn failed_session_discovery_restores_the_queue_above_the_draft() {
+    let mut app = TuiApp::new(80, 24);
+    app.activate(TurnId(1));
+    app.queue_prompt("later".into(), true);
+    app.composer.insert("draft");
+    app.start_sessions();
+    let (token, _) = app.sessions_request().unwrap();
+    app.sessions_loaded(token, Err("unavailable".into()), false);
+    app.settle(TurnId(1));
+    assert_eq!(app.next_action(), None);
+    assert_eq!(app.composer.text(), "later\n\ndraft");
+    assert_eq!(
+        app.status.as_deref(),
+        Some("Could not load sessions: unavailable — queued prompt restored")
+    );
+}
+
+#[test]
+fn resume_holds_followups_until_the_session_choice_is_resolved() {
+    for switch in [false, true] {
+        let mut app = TuiApp::new(80, 24);
+        app.activate(TurnId(1));
+        app.queue_prompt("later".into(), true);
+        app.start_sessions();
+        let (token, _) = app.sessions_request().unwrap();
+        app.settle(TurnId(1));
+        assert_eq!(app.next_action(), None);
+        let target = row(1, "other".into());
+        app.sessions_loaded(token, Ok(vec![target.clone()]), false);
+        app.render(
+            std::time::Instant::now(),
+            &mut crate::ShadowDiff::new(Vec::new()),
+        )
+        .unwrap();
+        assert_eq!(app.next_action(), None);
+        if switch {
+            key(&mut app, Key::Enter);
+            assert_eq!(app.next_action(), Some(Action::Switch(target.id)));
+            app.save_switch_draft();
+            assert_eq!(app.composer.text(), "later");
+        } else {
+            key(&mut app, Key::Escape);
+            assert_eq!(app.next_action(), Some(submit(Intent::FollowUp, "later")));
+        }
+        assert_eq!(app.next_action(), None);
+    }
+}
+
+#[test]
 fn session_filter_selects_the_top_match_and_requires_its_paint() {
     let mut app = TuiApp::new(80, 24);
     app.start_sessions();
