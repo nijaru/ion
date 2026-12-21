@@ -246,3 +246,32 @@ fn footer_uses_display_width_and_keeps_the_model_visible() {
         }
     }
 }
+
+#[test]
+fn short_height_footer_keeps_effort_fast_and_distinguishing_model_suffix() {
+    let mut f1 = footer();
+    f1.settings.as_mut().unwrap().model.model.0 = "vendor/very-long-model-name-v1".into();
+    f1.meta.fast = true;
+    f1.meta.context_window = Some(262_144);
+    let mut f2 = footer();
+    f2.settings.as_mut().unwrap().model.model.0 = "vendor/very-long-model-name-v2".into();
+    f2.meta.fast = true;
+    f2.meta.context_window = Some(262_144);
+    let u = SessionUsage::default();
+    let opts = StatusOptions::default();
+
+    for w in [40, 48, 55] {
+        for h in [7, 8, 11, 24] {
+            let l1 = f1.lines(w, h, &u, opts, 0).last().unwrap().text();
+            let l2 = f2.lines(w, h, &u, opts, 0).last().unwrap().text();
+            assert!(l1.contains(" · high · Fast"), "{w}x{h}: {l1}");
+            assert!(l2.contains(" · high · Fast"), "{w}x{h}: {l2}");
+            assert!(
+                l1.contains("v1") && l2.contains("v2"),
+                "{w}x{h}: {l1} vs {l2}"
+            );
+            assert_ne!(l1, l2, "{w}x{h}");
+            assert!(width(&l1, w) <= usize::from(w), "{w}x{h}: {l1}");
+        }
+    }
+}

@@ -137,14 +137,10 @@ impl Menu {
         ) {
             super::prompts::filter(&self.all_rows, &self.query)
         } else if self.kind == MenuKind::Model {
-            let source = self
-                .scoped_rows
-                .as_ref()
-                .filter(|_| !self.show_all_models)
-                .unwrap_or(&self.all_rows);
+            let source = self.model_source();
             if self.query.trim().is_empty() && (self.show_all_models || self.scoped_rows.is_none())
             {
-                self.all_rows[..self.browse_len].to_vec()
+                source.to_vec()
             } else {
                 models::rank_in(source, &self.all_rows, &self.query)
             }
@@ -171,10 +167,18 @@ impl Menu {
             }
             matches
         };
-        if matches!(self.kind, MenuKind::Model | MenuKind::Scoped) {
+        if self.kind == MenuKind::Model {
             if let Some(provider) = &self.models.filter {
-                rows.retain(|row| matches!(&row.id, Choice::Model(id) if id.split_once('/').is_some_and(|(p,_)| p == provider)));
+                if self.providers().any(|p| p == provider) {
+                    rows.retain(|row| {
+                        matches!(&row.id, Choice::Model(id) if id.split_once('/').is_some_and(|(p,_)| p == provider))
+                    });
+                } else {
+                    self.models.filter = None;
+                }
             }
+            self.models.measure_rows(&rows);
+        } else if self.kind == MenuKind::Scoped {
             self.models.measure_rows(&rows);
         }
         self.picker

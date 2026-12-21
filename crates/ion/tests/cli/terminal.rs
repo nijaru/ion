@@ -450,6 +450,8 @@ impl Pty {
     async fn done(&mut self) {
         self.parser.process(&self.buf);
         self.buf.clear();
+        let started = std::time::Instant::now();
+        let mut read_err: Option<io::Error> = None;
         let status = timeout(WAIT, async {
             let mut poll = tokio::time::interval(Duration::from_millis(5));
             let mut buf = [0; 8192];
@@ -459,10 +461,22 @@ impl Pty {
                 for _ in 0..16 {
                     match (&self.master).read(&mut buf) {
                         Ok(n) if n > 0 => self.parser.process(&buf[..n]),
-                        _ => break,
+                        Ok(_) => break,
+                        Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
+                        Err(err) => {
+                            read_err = Some(err);
+                            break;
+                        }
                     }
                 }
                 if let Some(status) = self.child.try_wait().unwrap() {
+                    // Drain any final bytes emitted right before exit.
+                    for _ in 0..16 {
+                        match (&self.master).read(&mut buf) {
+                            Ok(n) if n > 0 => self.parser.process(&buf[..n]),
+                            _ => break,
+                        }
+                    }
                     return status;
                 }
                 poll.tick().await;
@@ -471,13 +485,15 @@ impl Pty {
         .await
         .unwrap_or_else(|_| {
             panic!(
-                "waiting for Ion to exit: {:?}",
+                "waiting for Ion to exit after {:?} (read_err={read_err:?}): {:?}",
+                started.elapsed(),
                 self.parser.screen().contents()
             )
         });
         assert!(
             status.success(),
-            "{status}: {:?}",
+            "{status} after {:?} (read_err={read_err:?}): {:?}",
+            started.elapsed(),
             self.parser.screen().contents()
         );
     }

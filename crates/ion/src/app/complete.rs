@@ -243,6 +243,7 @@ impl Complete {
                         id: &self.args.matches[i],
                         mark: "",
                         note: "",
+                        short_note: "",
                         current: false,
                         selected: i == self.selected,
                         available: true,

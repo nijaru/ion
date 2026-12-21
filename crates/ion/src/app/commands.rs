@@ -21,7 +21,7 @@ pub(super) use settings::Setting;
 
 pub(super) const SKILL: &str = "/skill:";
 
-pub(super) fn effort(level: Option<Effort>) -> &'static str {
+pub(in crate::app) fn effort(level: Option<Effort>) -> &'static str {
     level.map_or("default", Effort::label)
 }
 
@@ -185,7 +185,7 @@ pub(super) enum Choice {
     Setting(Setting),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MenuKind {
     Model,
     Speed,
@@ -228,6 +228,7 @@ pub(super) struct Menu {
     pub show_path: bool,
     pub warning: Option<String>,
     pub detail: Option<String>,
+    pub staged: Option<models::StagedDetail>,
 }
 
 impl Choice {
@@ -505,7 +506,10 @@ impl TuiApp {
                         | (MenuKind::Manage, MenuKind::Model)
                 )
             })
-            .map(Box::new);
+            .map(|mut menu| {
+                menu.picker.invalidate_paint();
+                Box::new(menu)
+            });
         self.menu = Some(Menu {
             kind,
             parent,
@@ -528,6 +532,7 @@ impl TuiApp {
             show_path: false,
             warning: None,
             detail: None,
+            staged: None,
         });
         self.scheduler.immediate();
     }
@@ -555,7 +560,10 @@ impl TuiApp {
             menu.query.clear();
             menu.query_changed();
         } else if matches!(key, BACK | CANCEL) {
-            self.menu = menu.parent.take().map(|m| *m);
+            self.menu = menu.parent.take().map(|mut m| {
+                m.picker.invalidate_paint();
+                *m
+            });
             if let Some(parent) = self.menu.as_mut().filter(|m| m.kind == MenuKind::Model) {
                 // Rebuild from the cache on return. Only restart an interrupted discovery.
                 parent.restore_models = !parent.loading;
@@ -570,7 +578,10 @@ impl TuiApp {
             // Browsing a provider already has a provider list above it. Reuse
             // that list rather than nesting another copy of the same flow.
             if let Some(mut manage) = menu.parent.take() {
-                self.menu = manage.parent.take().map(|m| *m);
+                self.menu = manage.parent.take().map(|mut m| {
+                    m.picker.invalidate_paint();
+                    *m
+                });
                 return true;
             }
             let preferred = if menu.query.is_empty()

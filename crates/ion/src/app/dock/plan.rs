@@ -27,14 +27,29 @@ impl Space {
             menu.kind,
             MenuKind::Settings | MenuKind::Sessions | MenuKind::Manage
         ) || (matches!(menu.kind, MenuKind::Model | MenuKind::Scoped)
-            && !menu.models.facts.is_empty()
+            && (!menu.models.facts.is_empty() || (w < 36 && menu.default_model.is_some()))
             && room >= 4)
             || menu.detail.is_some()
+            || menu.staged.is_some()
             || menu.warning.is_some()
             || (menu.kind == MenuKind::Scoped && has_status))
             && room > 0;
-        let bottom = (framed && room > u16::from(describe)).then(|| take(&mut y, 1).start);
-        let description = describe.then(|| take(&mut y, 1).start);
+        let detail_room = crate::display::content_width(w).saturating_sub(2);
+        let description_rows: u16 = if !describe {
+            0
+        } else if menu.warning.is_none()
+            && !has_status
+            && let Some(staged) = &menu.staged
+            && room >= 5
+        {
+            (staged.lines(detail_room, 2).len() as u16)
+                .min(room.saturating_sub(u16::from(framed)))
+                .max(1)
+        } else {
+            1
+        };
+        let bottom = (framed && room > description_rows).then(|| take(&mut y, 1).start);
+        let description = take(&mut y, description_rows);
         let cap = y - u16::from(framed) - u16::from(filter);
         let detail_lines = detail_lines(menu, w.saturating_sub(2).max(1));
         let extra = detail_lines.saturating_sub(1);

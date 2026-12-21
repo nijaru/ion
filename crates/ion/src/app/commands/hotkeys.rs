@@ -13,7 +13,12 @@ pub(super) fn rows() -> Vec<PickerRow<Choice>> {
             label(EDIT_LIST)
         ),
         help(NEXT_MODEL, "Next model"),
-        "/model · Ctrl+P filter provider · Shift+Tab previous provider · Esc back".into(),
+        format!(
+            "/model · {} filter provider · {} previous provider · {} back",
+            label(PROVIDER),
+            label(EFFORT),
+            label(BACK)
+        ),
         format!(
             "/selected-models · {} toggle · {} / {} reorder · {} save",
             label(ACCEPT),

@@ -32,9 +32,18 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
         (true, true) => &hint(SCOPE, "selected"),
         (true, false) => &hint(SCOPE, "all"),
     };
+    let provider_filter: &str = if menu.kind == MenuKind::Model && menu.scoped_rows.is_some() {
+        &hint(PROVIDER, "provider")
+    } else {
+        ""
+    };
     let conflict =
         matches!(selected.map(|r| &r.id), Some(Choice::Model(id)) if menu.models.conflict(id));
     let choice = selected.filter(|row| row.available).map(|row| &row.id);
+    let speed_save: &str = match choice {
+        Some(Choice::Pick(pick)) if pick.effort.is_some() => &hint(SAVE, "save model + effort"),
+        _ => &hint(SAVE, "save model"),
+    };
     let clear: &str = if filtered { &hint(CLEAR, "clear") } else { "" };
     let actions: &[&str] = match menu.kind {
         MenuKind::Settings if selected.is_none() => &[exit],
@@ -51,6 +60,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
         MenuKind::Model => match selected.map(|r| r.available) {
             Some(true) => &[
                 scope,
+                provider_filter,
                 select,
                 &hint(SAVE, "save as default"),
                 &hint(EDIT_LIST, "edit list"),
@@ -64,6 +74,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
             ],
             Some(false) if w >= 48 => &[
                 scope,
+                provider_filter,
                 "Unavailable: check /login or route configuration",
                 &hint(EDIT_LIST, "edit list"),
                 &hint(PROVIDERS, "providers"),
@@ -71,6 +82,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
             ],
             Some(false) => &[
                 scope,
+                provider_filter,
                 "Unavailable",
                 &hint(EDIT_LIST, "edit list"),
                 &hint(PROVIDERS, "providers"),
@@ -78,6 +90,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
             ],
             None => &[
                 scope,
+                provider_filter,
                 &hint(EDIT_LIST, "edit list"),
                 &hint(PROVIDERS, "providers"),
                 exit,
@@ -96,7 +109,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
         ],
         MenuKind::Thinking | MenuKind::Manage if choice.is_none() => &[clear, exit],
         MenuKind::Thinking => &[select, &hint(SAVE, "save as default"), exit],
-        MenuKind::Speed => &[select, &hint(SAVE, "save model and effort"), exit],
+        MenuKind::Speed => &[select, speed_save, exit],
         MenuKind::Manage => &[&hint(ACCEPT, "choose"), &hint(BACK, "back")],
         MenuKind::Providers => match choice {
             None => &[clear, exit],
@@ -153,7 +166,9 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
         MenuKind::Scoped if selected.is_some() => {
             &[&hint(ACCEPT, "toggle"), &hint(SAVE, "save"), esc]
         }
-        MenuKind::Thinking if choice.is_some() => &[&label(ACCEPT), &hint(SAVE, "save"), exit],
+        MenuKind::Thinking | MenuKind::Speed if choice.is_some() => {
+            &[&label(ACCEPT), &hint(SAVE, "save"), exit]
+        }
         MenuKind::Sessions if choice == Some(&Choice::MoreSessions) => &[more, esc],
         MenuKind::Sessions if choice.is_none() && filtered => &[clear, &hint(SCOPE, "scope"), esc],
         MenuKind::Sessions => &[&hint(SCOPE, "scope"), &hint(SORT, "sort"), esc],
@@ -161,12 +176,22 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
     };
     let minimal: &[&str] = match menu.kind {
         MenuKind::Model if conflict => &["ion use", esc],
-        MenuKind::Model if w >= 22 => &[&hint(PROVIDERS, "providers"), esc],
-        MenuKind::Model => &[&label(PROVIDERS), esc],
-        MenuKind::Thinking if choice.is_none() => &[esc],
-        MenuKind::Scoped | MenuKind::Thinking => &[&label(SAVE), esc],
+        MenuKind::Model | MenuKind::Thinking | MenuKind::Speed if choice.is_some() => {
+            &[select, &hint(SAVE, "save"), esc]
+        }
+        MenuKind::Model => &[&hint(PROVIDERS, "providers"), esc],
+        MenuKind::Scoped => &[&hint(SAVE, "save"), esc],
         MenuKind::Settings if choice.is_some() => &[&hint(ACCEPT, "toggle"), esc],
         MenuKind::Sessions => &[&hint(SCOPE, "scope"), esc],
+        _ => &[esc],
+    };
+    let tiny: &[&str] = match menu.kind {
+        MenuKind::Model if conflict => &["ion use", esc],
+        MenuKind::Model | MenuKind::Thinking | MenuKind::Speed if choice.is_some() => {
+            &[&label(ACCEPT), &label(SAVE), esc]
+        }
+        MenuKind::Model => &[&label(PROVIDERS), esc],
+        MenuKind::Scoped => &[&label(SAVE), esc],
         _ => &[esc],
     };
     // A changing hint must not move the Settings filter or the focused row.
@@ -181,6 +206,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
         (actions, lines),
         (compact, lines),
         (minimal, 1),
+        (tiny, 1),
     ] {
         // Tighten spacing before dropping actions or wrapping the footer.
         if limit == 1

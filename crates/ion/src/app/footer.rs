@@ -198,7 +198,7 @@ impl Snapshot {
             return ("no model".into(), "no model".into(), None);
         }
         let model = single_line(&s.model.model.0);
-        let level = s.effort.map_or("default", ion_ai::Effort::label);
+        let level = super::commands::effort(s.effort);
         let speed = if self.meta.fast { " · Fast" } else { "" };
         let right = format!("{model} · {level}{speed}");
         let qualified = (!is_unconfigured(&s.model))
@@ -317,9 +317,12 @@ fn clip_model(model: &str, right: &str, w: u16) -> String {
     let suffix = &right[model.len()..];
     let room = usize::from(w).saturating_sub(width(suffix, w));
     if room >= 8 {
-        format!("{}{suffix}", clip(model, room as u16))
+        format!(
+            "{}{suffix}",
+            super::model_list::elide_model(model, room as u16)
+        )
     } else {
-        clip(model, w)
+        super::model_list::elide_model(model, w)
     }
 }
 
@@ -331,25 +334,44 @@ fn priority(
     style: Style,
     cost: Option<&str>,
 ) -> (Row, String) {
+    let suffix = if right.len() > model.len() {
+        &right[model.len()..]
+    } else {
+        ""
+    };
+    let suffix_w = width(suffix, w);
     for cost in cost.into_iter().chain([""]) {
         for text in ctx {
             let mut row = Row::default();
             append(&mut row, text, style);
             append(&mut row, cost, DIM);
-            for right in [right, model] {
-                if fits(&row, right, w) {
-                    return (row, right.into());
-                }
+            if fits(&row, right, w) {
+                return (row, right.into());
             }
             let room = usize::from(w).saturating_sub(cols(&row, w) + 2);
-            if text == ctx[1] && room >= 8 {
-                return (row, clip(model, room as u16));
+            if !model.is_empty() && !suffix.is_empty() && room >= 8 + suffix_w {
+                return (row, clip_model(model, right, room as u16));
             }
+        }
+    }
+    for text in ctx {
+        let mut row = Row::default();
+        append(&mut row, text, style);
+        if fits(&row, model, w) {
+            return (row, model.into());
+        }
+        let room = usize::from(w).saturating_sub(cols(&row, w) + 2);
+        if text == ctx[1] && !model.is_empty() && room >= 8 {
+            return (row, super::model_list::elide_model(model, room as u16));
         }
     }
     (
         Row::default(),
-        clip(if model.is_empty() { ctx[0] } else { model }, w),
+        if model.is_empty() {
+            clip(ctx[0], w)
+        } else {
+            clip_model(model, right, w)
+        },
     )
 }
 

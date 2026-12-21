@@ -4,13 +4,107 @@ use crate::{PickerRow, TuiApp};
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::app) struct Pick {
     id: String,
-    effort: Option<ion_ai::Effort>,
+    pub(in crate::app) effort: Option<ion_ai::Effort>,
+    default_effort: Option<ion_ai::Effort>,
     pub(super) save: bool,
     fast: Option<bool>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(in crate::app) struct StagedDetail {
+    id: String,
+    effort: Option<ion_ai::Effort>,
+    default_effort: Option<ion_ai::Effort>,
+    save: bool,
+    speed_stage: bool,
+}
+
+impl StagedDetail {
+    pub(in crate::app) fn lines(&self, room: u16, max_lines: usize) -> Vec<String> {
+        use crate::display::{clip, width};
+        if max_lines == 0 || room == 0 {
+            return Vec::new();
+        }
+        let short_id = self
+            .id
+            .split_once('/')
+            .map_or(self.id.as_str(), |(_, model)| model);
+        let fit_with_suffix = |suffix: &str| {
+            let full = format!("{}{suffix}", self.id);
+            if width(&full, room) <= usize::from(room) {
+                return full;
+            }
+            let compact = format!("{short_id}{suffix}");
+            if width(&compact, room) <= usize::from(room) {
+                return compact;
+            }
+            let suffix_w = width(suffix, room);
+            let left_room = usize::from(room).saturating_sub(suffix_w);
+            if left_room >= 8 {
+                format!(
+                    "{}{suffix}",
+                    super::super::model_list::elide_model(short_id, left_room as u16)
+                )
+            } else {
+                clip(suffix.trim_start_matches(" · "), room)
+            }
+        };
+        if !self.speed_stage {
+            if !self.save {
+                return vec![fit_with_suffix("")];
+            }
+            let suffix = " · save default";
+            if max_lines > 1 && width(&format!("{short_id}{suffix}"), room) > usize::from(room) {
+                return vec![fit_with_suffix(""), clip("Save default", room)];
+            }
+            return vec![fit_with_suffix(suffix)];
+        }
+        let effort_label = match (self.effort, self.default_effort) {
+            (Some(level), _) => super::effort(Some(level)).to_owned(),
+            (None, Some(level)) => format!("default ({})", super::effort(Some(level))),
+            (None, None) => "default".into(),
+        };
+        let save_clause = match (self.save, self.effort) {
+            (true, Some(_)) => "save model + effort",
+            (true, None) => "save model",
+            (false, _) => "",
+        };
+        let one_line = if save_clause.is_empty() {
+            format!("{} · {effort_label} · speed not saved", self.id)
+        } else {
+            format!(
+                "{} · {effort_label} · {save_clause} · speed not saved",
+                self.id
+            )
+        };
+        if width(&one_line, room) <= usize::from(room) {
+            return vec![one_line];
+        }
+        let identity = fit_with_suffix(&format!(" · {effort_label}"));
+        let policy = if save_clause.is_empty() {
+            "Speed not saved".to_owned()
+        } else {
+            let long = format!("{save_clause} · speed not saved");
+            if width(&long, room) <= usize::from(room) {
+                long
+            } else {
+                match self.effort {
+                    Some(_) => "save model+effort · speed not saved".into(),
+                    None => "save model · speed not saved".into(),
+                }
+            }
+        };
+        if max_lines > 1 {
+            return vec![identity, clip(&policy, room)];
+        }
+        // Single-line constrained height: keep persistence & speed notice ahead of model length.
+        let suffix = format!(" · {policy}");
+        vec![fit_with_suffix(&suffix)]
+    }
+}
+
 impl Pick {
-    fn row(self, label: &str) -> PickerRow<Choice> {
+    fn row(self, label: impl Into<String>) -> PickerRow<Choice> {
         PickerRow {
             id: Choice::Pick(self),
             label: label.into(),
@@ -20,13 +114,22 @@ impl Pick {
 }
 
 impl super::Menu {
-    fn providers(&self) -> impl Iterator<Item = &str> {
-        let source = self
+    pub(super) fn model_source(&self) -> &[PickerRow<Choice>] {
+        if let Some(scoped) = self
             .scoped_rows
             .as_deref()
             .filter(|_| !self.show_all_models)
-            .unwrap_or(&self.all_rows[..self.browse_len]);
-        source.iter().filter_map(|r| match &r.id {
+        {
+            scoped
+        } else if self.query.trim().is_empty() {
+            &self.all_rows[..self.browse_len]
+        } else {
+            &self.all_rows
+        }
+    }
+
+    pub(super) fn providers(&self) -> impl Iterator<Item = &str> {
+        self.model_source().iter().filter_map(|r| match &r.id {
             Choice::Model(id) => id.split_once('/').map(|(p, _)| p),
             _ => None,
         })
@@ -35,8 +138,10 @@ impl super::Menu {
     pub(super) fn cycle_provider(&mut self, reverse: bool) {
         let providers: std::collections::BTreeSet<_> = self.providers().collect();
         if providers.len() < 2 {
-            self.models.filter = None;
-            self.query_changed();
+            if self.models.filter.take().is_some() {
+                let selected = self.picker.selected().map(|row| row.id.clone());
+                self.filter(selected);
+            }
             return;
         }
         let tabs: Vec<_> = std::iter::once(None)
@@ -58,13 +163,18 @@ impl TuiApp {
         kind: MenuKind,
         rows: Vec<PickerRow<Choice>>,
         active: Option<Choice>,
-        detail: String,
+        detail: StagedDetail,
     ) {
-        let parent = self.menu.take().map(Box::new);
+        let parent = self.menu.take().map(|mut menu| {
+            // Returning from a staged picker stays on Surface::Picker; invalidate
+            // the parked parent now so Esc never restores a stale acknowledgement.
+            menu.picker.invalidate_paint();
+            Box::new(menu)
+        });
         self.open_menu(kind, rows, active);
         if let Some(menu) = &mut self.menu {
             menu.parent = parent;
-            menu.detail = Some(detail);
+            menu.staged = Some(detail);
         }
     }
 
@@ -73,9 +183,13 @@ impl TuiApp {
             return;
         };
         let facts = menu.models.facts.get(&id);
+        let default_effort = facts
+            .and_then(|f| f.controls)
+            .and_then(|m| m.default_effort);
         let pick = Pick {
             id: id.clone(),
             effort,
+            default_effort,
             save,
             fast: (!facts.is_some_and(|f| f.priority)).then_some(false),
         };
@@ -90,21 +204,36 @@ impl TuiApp {
                 effort: current,
                 ..pick.clone()
             });
-            let rows = std::iter::once(pick.clone().row("Default"))
-                .chain(meta.levels().map(|level| {
+            let default_label = match meta.default_effort {
+                Some(level) => format!("Default ({})", super::effort(Some(level))),
+                None => "Default".into(),
+            };
+            let rows = meta
+                .thinking_choices()
+                .map(|level| {
+                    let label = match level {
+                        None => default_label.clone(),
+                        Some(_) => super::effort(level).into(),
+                    };
                     Pick {
                         effort: level,
                         ..pick.clone()
                     }
-                    .row(super::effort(level))
-                }))
+                    .row(label)
+                })
                 .collect();
-            let label = if save {
-                format!("{id} · will save default")
-            } else {
-                id
-            };
-            self.stage(MenuKind::Thinking, rows, Some(active), label);
+            self.stage(
+                MenuKind::Thinking,
+                rows,
+                Some(active),
+                StagedDetail {
+                    id,
+                    effort: None,
+                    default_effort,
+                    save,
+                    speed_stage: false,
+                },
+            );
         } else {
             self.finish_pick(pick);
         }
@@ -121,7 +250,14 @@ impl TuiApp {
             });
             return;
         }
-        let rows = [(false, "Default"), (true, "Fast · increased usage")]
+        let fast_now = self.current_model().as_ref() == Some(&Choice::Model(pick.id.clone()))
+            && self.session.meta.fast;
+        let fast_label = if fast_now {
+            "Fast (active) · increased usage"
+        } else {
+            "Fast · increased usage"
+        };
+        let rows = [(false, "Default"), (true, fast_label)]
             .into_iter()
             .map(|(fast, label)| {
                 Pick {
@@ -131,17 +267,17 @@ impl TuiApp {
                 .row(label)
             })
             .collect();
-        let effort = pick.effort.map_or("default", ion_ai::Effort::label);
-        let saving = if pick.save {
-            " · will save model and effort"
-        } else {
-            ""
-        };
         self.stage(
             MenuKind::Speed,
             rows,
             None,
-            format!("{} · {effort}{saving} · speed not saved", pick.id),
+            StagedDetail {
+                id: pick.id,
+                effort: pick.effort,
+                default_effort: pick.default_effort,
+                save: pick.save,
+                speed_stage: true,
+            },
         );
     }
 
@@ -793,5 +929,172 @@ mod tests {
         );
         assert!(app.menu.as_ref().unwrap().warning.is_none());
         assert_eq!(app.menu.as_ref().unwrap().picker.len(), 0);
+    }
+
+    #[test]
+    fn returning_from_staged_picker_requires_repaint_before_confirming() {
+        let mut app = TuiApp::new(80, 24);
+        app.start_models("");
+        let token = app.models_request().unwrap();
+        let mut catalog = crate::ModelCatalog::from(vec![row("b/model")]);
+        catalog.facts.insert(
+            "b/model".into(),
+            crate::ModelFacts {
+                controls: Some(crate::ModelMeta {
+                    efforts: Some(&[ion_ai::Effort::High]),
+                    ..Default::default()
+                }),
+                priority: true,
+                ..Default::default()
+            },
+        );
+        app.model_rows(&(), token, Ok(catalog), Some(Ok(())));
+        let mut out = crate::ShadowDiff::new(Vec::new());
+        app.render(std::time::Instant::now(), &mut out).unwrap();
+        app.step(crate::TermEvent::Key(Key::Enter), None).unwrap();
+        assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::Thinking);
+        app.render(std::time::Instant::now(), &mut out).unwrap();
+
+        // Returning to Model stays on Surface::Picker; it must still wait for a fresh paint.
+        app.step(crate::TermEvent::Key(Key::Escape), None).unwrap();
+        assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::Model);
+        app.step(crate::TermEvent::Key(Key::Enter), None).unwrap();
+        assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::Model);
+        app.step(crate::TermEvent::Key(Key::Ctrl('s')), None)
+            .unwrap();
+        assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::Model);
+
+        // Once painted and acknowledged, confirmation advances normally.
+        app.render(std::time::Instant::now(), &mut out).unwrap();
+        app.step(crate::TermEvent::Key(Key::Enter), None).unwrap();
+        assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::Thinking);
+    }
+
+    #[test]
+    fn single_provider_cycling_keeps_selection_and_offline_filter_clears_on_empty_query() {
+        let mut app = TuiApp::new(80, 24);
+        app.start_models("");
+        let token = app.models_request().unwrap();
+        let mut catalog = crate::ModelCatalog::from(vec![row("local/a"), row("local/b")]);
+        catalog.offline.push(PickerRow {
+            id: "offline/m1".into(),
+            label: "offline/m1".into(),
+            available: false,
+        });
+        app.model_rows(&(), token, Ok(catalog), Some(Ok(())));
+        app.key(Key::Down);
+        assert_eq!(
+            app.menu.as_ref().unwrap().picker.selected().unwrap().label,
+            "local/b"
+        );
+        for key in [Key::Ctrl('p'), Key::Tab, Key::ShiftTab] {
+            app.key(key);
+            assert_eq!(
+                app.menu.as_ref().unwrap().picker.selected().unwrap().label,
+                "local/b",
+                "{key:?}"
+            );
+        }
+
+        // Searching brings offline providers into the search/cycle domain.
+        app.menu.as_mut().unwrap().paste("m1");
+        app.key(Key::Ctrl('p'));
+        assert_eq!(
+            app.menu.as_ref().unwrap().models.filter.as_deref(),
+            Some("local")
+        );
+        app.key(Key::Ctrl('p'));
+        assert_eq!(
+            app.menu.as_ref().unwrap().models.filter.as_deref(),
+            Some("offline")
+        );
+        // Clearing the query returns to the ready-only browse domain and clears the offline filter.
+        app.key(Key::Ctrl('u'));
+        assert_eq!(app.menu.as_ref().unwrap().models.filter, None);
+    }
+
+    #[test]
+    fn staged_thinking_and_speed_show_route_default_effort_and_accurate_save_state() {
+        let mut app = TuiApp::new(40, 17);
+        app.session.settings = Some(ion_agent::SessionSettings {
+            model: ion_ai::ModelRef {
+                provider: ion_ai::ProviderId("openai-codex".into()),
+                model: ion_ai::ModelId("gpt-6.3-astra".into()),
+            },
+            effort: Some(ion_ai::Effort::High),
+            cwd: "/project".into(),
+            context_window: None,
+            context_tokens: None,
+            auto_compact: true,
+            model_available: true,
+            compaction_model: None,
+            compaction_available: true,
+        });
+        app.session.meta.fast = true;
+        app.start_models("");
+        let token = app.models_request().unwrap();
+        let mut catalog = crate::ModelCatalog::from(vec![row("openai-codex/gpt-6.3-astra")]);
+        catalog.facts.insert(
+            "openai-codex/gpt-6.3-astra".into(),
+            crate::ModelFacts {
+                controls: Some(crate::ModelMeta {
+                    default_effort: Some(ion_ai::Effort::High),
+                    efforts: Some(&[ion_ai::Effort::Low, ion_ai::Effort::High]),
+                    ..Default::default()
+                }),
+                priority: true,
+                ..Default::default()
+            },
+        );
+        app.model_rows(&(), token, Ok(catalog), Some(Ok(())));
+        let mut out = crate::ShadowDiff::new(Vec::new());
+        app.render(std::time::Instant::now(), &mut out).unwrap();
+
+        // Ctrl+S into Thinking shows the known route default on the Default row.
+        app.step(crate::TermEvent::Key(Key::Ctrl('s')), None)
+            .unwrap();
+        let thinking = app.menu.as_ref().unwrap();
+        assert_eq!(thinking.kind, MenuKind::Thinking);
+        assert_eq!(thinking.picker.rows()[0].label, "Default (high)");
+
+        // Selecting Default (no explicit effort) into Speed says "save model", not "+ effort".
+        app.step(crate::TermEvent::Key(Key::Home), None).unwrap();
+        app.render(std::time::Instant::now(), &mut out).unwrap();
+        app.step(crate::TermEvent::Key(Key::Enter), None).unwrap();
+        let speed = app.menu.as_ref().unwrap();
+        assert_eq!(speed.kind, MenuKind::Speed);
+        assert_eq!(speed.picker.selected().unwrap().label, "Default");
+        assert_eq!(
+            speed.picker.rows()[1].label,
+            "Fast (active) · increased usage"
+        );
+        let detail = speed.staged.as_ref().unwrap().lines(36, 2).join(" | ");
+        assert!(detail.contains("default (high)"), "{detail}");
+        assert!(detail.contains("save model"), "{detail}");
+        assert!(!detail.contains("effort"), "{detail}");
+        assert!(detail.contains("speed not saved"), "{detail}");
+
+        // Back to Thinking and choosing explicit Low says "save model+effort" / "save model + effort".
+        app.step(crate::TermEvent::Key(Key::Escape), None).unwrap();
+        app.render(std::time::Instant::now(), &mut out).unwrap();
+        app.step(crate::TermEvent::Key(Key::Down), None).unwrap();
+        app.step(crate::TermEvent::Key(Key::Down), None).unwrap();
+        app.render(std::time::Instant::now(), &mut out).unwrap();
+        app.step(crate::TermEvent::Key(Key::Enter), None).unwrap();
+        let detail = app
+            .menu
+            .as_ref()
+            .unwrap()
+            .staged
+            .as_ref()
+            .unwrap()
+            .lines(36, 2)
+            .join(" | ");
+        assert!(detail.contains("low"), "{detail}");
+        assert!(
+            detail.contains("save model+effort") || detail.contains("save model + effort"),
+            "{detail}"
+        );
+        assert!(detail.contains("speed not saved"), "{detail}");
     }
 }

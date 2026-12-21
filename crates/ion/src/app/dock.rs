@@ -44,7 +44,7 @@ enum Body {
     Picker {
         filter: Option<u16>,
         list: Range<u16>,
-        description: Option<u16>,
+        description: Range<u16>,
         detail_lines: usize,
     },
 }
@@ -322,43 +322,61 @@ impl TuiApp {
                         Some(empty),
                     );
                 }
-                if let Some(y) = description {
-                    let context = menu.picker.selected().and_then(|r| match &r.id {
-                        Choice::Model(id) => menu.models.detail(id),
-                        _ => None,
-                    });
-                    let (text, style) = if let Some(warning) = &menu.warning {
-                        (warning.as_str(), WARN)
-                    } else if let Some(status) = &self.status {
-                        let style = if menu.kind == MenuKind::Model {
-                            DIM
-                        } else {
-                            WARN
-                        };
-                        (status.as_str(), style)
-                    } else {
-                        let detail = lock.or(context.as_deref()).or_else(|| menu.description());
-                        (detail.unwrap_or_default(), DIM)
-                    };
+                if !description.is_empty() {
                     let room = content_width(w).saturating_sub(2);
-                    let text = if text.is_empty()
-                        && let Some(Choice::Session(target)) = menu.picker.selected().map(|r| &r.id)
+                    if menu.warning.is_none()
+                        && self.status.is_none()
+                        && let Some(staged) = &menu.staged
                     {
-                        if menu.show_path {
-                            clip_left(&target.path.to_string_lossy(), room)
-                        } else {
-                            let workspace = target.workspace.as_deref().unwrap_or("No workspace");
-                            let rev = format!("Rev {} · ", target.rev.0);
-                            let tail = clip_left(
-                                workspace,
-                                room.saturating_sub(rev.chars().count() as u16),
-                            );
-                            clip(&format!("{rev}{tail}"), room)
+                        for (y, line) in description
+                            .clone()
+                            .zip(staged.lines(room, description.len()))
+                        {
+                            frame.put_str(pad + 2, y, &line, DIM);
                         }
                     } else {
-                        clip(text, room)
-                    };
-                    frame.put_str(pad + 2, *y, &text, style);
+                        let context = menu.picker.selected().and_then(|r| match &r.id {
+                            Choice::Model(id) => {
+                                let explain_default =
+                                    w < 36 && menu.default_model.as_ref() == Some(&r.id);
+                                menu.models.detail(id, explain_default)
+                            }
+                            _ => None,
+                        });
+                        let (text, style) = if let Some(warning) = &menu.warning {
+                            (warning.as_str(), WARN)
+                        } else if let Some(status) = &self.status {
+                            let style = if menu.kind == MenuKind::Model {
+                                DIM
+                            } else {
+                                WARN
+                            };
+                            (status.as_str(), style)
+                        } else {
+                            let detail = lock.or(context.as_deref()).or_else(|| menu.description());
+                            (detail.unwrap_or_default(), DIM)
+                        };
+                        let text = if text.is_empty()
+                            && let Some(Choice::Session(target)) =
+                                menu.picker.selected().map(|r| &r.id)
+                        {
+                            if menu.show_path {
+                                clip_left(&target.path.to_string_lossy(), room)
+                            } else {
+                                let workspace =
+                                    target.workspace.as_deref().unwrap_or("No workspace");
+                                let rev = format!("Rev {} · ", target.rev.0);
+                                let tail = clip_left(
+                                    workspace,
+                                    room.saturating_sub(rev.chars().count() as u16),
+                                );
+                                clip(&format!("{rev}{tail}"), room)
+                            }
+                        } else {
+                            clip(text, room)
+                        };
+                        frame.put_str(pad + 2, description.start, &text, style);
+                    }
                 }
                 if let Some(y) = dock.bottom {
                     paint_rule(frame, y, None);
@@ -408,16 +426,16 @@ impl TuiApp {
         }
         let queued = self.queued();
         if self.passive {
-            let hint = if self.operator {
+            let mut hint = if self.operator {
                 "Command interrupted · /recover records an unknown outcome without rerunning it"
+                    .to_owned()
             } else {
-                "Interrupted turn paused; type /recover to recover"
+                "Interrupted turn paused; type /recover to recover".to_owned()
             };
-            let mut row = Row::plain(hint, DIM);
             if queued != 0 {
-                row.push(&format!(" · {queued} queued"), DIM);
+                hint.push_str(&format!(" · {queued} queued"));
             }
-            rows.push(row);
+            rows.extend(spans(&hint, w).take(3).map(|r| Row::plain(&hint[r], DIM)));
         } else if self.stopping() {
             rows.push(Row::plain("Stopping", DIM));
         } else if self.compacting {

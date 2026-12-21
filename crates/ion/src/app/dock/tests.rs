@@ -357,7 +357,7 @@ fn settings_filter_and_help_stay_put_as_results_narrow() {
             else {
                 panic!()
             };
-            (frame.cursor().unwrap().1, list.clone(), *description)
+            (frame.cursor().unwrap().1, list.clone(), description.clone())
         };
         let initial = position(&mut app);
         for c in "groupz".chars() {
@@ -638,7 +638,11 @@ async fn footer_reserves_split_wrapped_and_cramped_rows_on_both_surfaces() {
                     } else {
                         stats
                     };
-                    let model = if w == 40 { "qwen4-35b-a3b" } else { right };
+                    let model = if w == 40 {
+                        "qwen4…-a3b · high"
+                    } else {
+                        right
+                    };
                     let pad = usize::from(w - 2) - stats.chars().count() - model.chars().count();
                     assert_eq!(row(&frame, h - 1), format!(" {stats}{:pad$}{model} ", ""));
                 }
@@ -696,7 +700,7 @@ async fn footer_reserves_split_wrapped_and_cramped_rows_on_both_surfaces() {
         assert_eq!(layout.footer, 7..8);
         let hint = row(&app.frame(&layout), 7);
         assert!(
-            hint.contains("Ctrl+L providers") && hint.contains("Esc"),
+            hint.contains("Enter select") && hint.contains("Ctrl+S save") && hint.contains("Esc"),
             "{hint}"
         );
     }
@@ -1362,4 +1366,138 @@ fn modal_picker_filters_isolates_paste_and_wheel_and_invalidates_paint_on_resize
         })
     );
     assert_eq!(app.composer.text(), "draft stays safe");
+}
+
+#[test]
+fn narrow_model_and_staged_pickers_keep_default_persistence_and_primary_shortcuts() {
+    for (w, h) in [(40, 12), (40, 17), (48, 17), (55, 17)] {
+        let mut app = TuiApp::new(w, h);
+        app.start_models("");
+        let mut catalog = crate::ModelCatalog::from(vec![
+            crate::PickerRow {
+                id: "openai-codex/gpt-6.3-astra".into(),
+                label: "openai-codex/gpt-6.3-astra".into(),
+                available: true,
+            },
+            crate::PickerRow {
+                id: "desktop/muse-glimmer-1.5-30b".into(),
+                label: "desktop/muse-glimmer-1.5-30b".into(),
+                available: true,
+            },
+        ]);
+        catalog.facts.insert(
+            "openai-codex/gpt-6.3-astra".into(),
+            crate::ModelFacts {
+                controls: Some(crate::ModelMeta {
+                    default_effort: Some(ion_ai::Effort::High),
+                    efforts: Some(&[ion_ai::Effort::Low, ion_ai::Effort::High]),
+                    ..Default::default()
+                }),
+                priority: true,
+                ..Default::default()
+            },
+        );
+        struct DefaultHost;
+        impl crate::TuiHost for DefaultHost {
+            fn default_model(&self) -> Option<String> {
+                Some("openai-codex/gpt-6.3-astra".into())
+            }
+            fn saved_models(&self) -> Result<Vec<String>, String> {
+                Ok(vec!["openai-codex/gpt-6.3-astra".into()])
+            }
+        }
+        let token = app.models_request().unwrap();
+        app.menu.as_mut().unwrap().active =
+            Some(Choice::Model("openai-codex/gpt-6.3-astra".into()));
+        let mut host_catalog = catalog;
+        let _ = &mut host_catalog;
+        // Inject via open_menu/model_rows by using a host returning this catalog.
+        struct Host(std::cell::RefCell<Option<crate::ModelCatalog>>);
+        impl crate::TuiHost for Host {
+            fn models(&self) -> Result<crate::ModelCatalog, String> {
+                Ok(self.0.borrow_mut().take().unwrap())
+            }
+            fn default_model(&self) -> Option<String> {
+                DefaultHost.default_model()
+            }
+            fn saved_models(&self) -> Result<Vec<String>, String> {
+                DefaultHost.saved_models()
+            }
+        }
+        let host = Host(std::cell::RefCell::new(Some(host_catalog)));
+        app.load_models(token, &host, Some(Ok(())));
+
+        let mut out = ShadowDiff::new(Vec::new());
+        app.render(Instant::now(), &mut out).unwrap();
+        let frame = out.shadow().unwrap();
+        let screen = (0..h).map(|y| row(frame, y)).collect::<Vec<_>>().join("\n");
+        // Current + default model keeps both active checkmark and default indicator.
+        assert!(
+            screen.contains("✓") && (screen.contains("default") || screen.contains("★")),
+            "{w}x{h}:\n{screen}"
+        );
+        // Primary confirmation shortcuts stay visible even at 40x12.
+        let layout = app.dock_layout();
+        let hints = layout
+            .footer
+            .clone()
+            .map(|y| row(frame, y))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            hints.contains("Enter") && hints.contains("Ctrl+S") && hints.contains("Esc"),
+            "{w}x{h}: {hints}"
+        );
+        if w >= 48 && h >= 17 {
+            assert!(hints.contains("Ctrl+P provider"), "{w}x{h}: {hints}");
+        }
+
+        // Ctrl+S into Thinking, then High into Speed: persistence & speed-not-saved stay visible.
+        app.step(TermEvent::Key(Key::Ctrl('s')), None).unwrap();
+        app.render(Instant::now(), &mut out).unwrap();
+        app.step(TermEvent::Key(Key::End), None).unwrap();
+        app.render(Instant::now(), &mut out).unwrap();
+        app.step(TermEvent::Key(Key::Enter), None).unwrap();
+        app.render(Instant::now(), &mut out).unwrap();
+        let frame = out.shadow().unwrap();
+        let screen = (0..h).map(|y| row(frame, y)).collect::<Vec<_>>().join("\n");
+        assert!(screen.contains("speed not saved"), "{w}x{h}:\n{screen}");
+        assert!(
+            screen.contains("save model+effort") || screen.contains("save model + effort"),
+            "{w}x{h}:\n{screen}"
+        );
+        let layout = app.dock_layout();
+        let hints = layout
+            .footer
+            .clone()
+            .map(|y| row(frame, y))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            hints.contains("Enter") && hints.contains("Ctrl+S") && hints.contains("Esc"),
+            "{w}x{h}: {hints}"
+        );
+    }
+}
+
+#[test]
+fn passive_recovery_notice_wraps_without_hiding_rerun_warning_or_queue_count() {
+    let mut app = TuiApp::new(40, 17);
+    app.activate(TurnId(1));
+    app.passive = true;
+    app.operator = true;
+    app.queue_prompt("one".into(), true);
+    app.queue_prompt("two".into(), true);
+    let layout = app.dock_layout();
+    let frame = app.frame(&layout);
+    let screen = (0..17)
+        .map(|y| row(&frame, y))
+        .collect::<Vec<_>>()
+        .join(" ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(screen.contains("Command interrupted"), "{screen}");
+    assert!(screen.contains("without rerunning it"), "{screen}");
+    assert!(screen.contains("2 queued"), "{screen}");
 }
