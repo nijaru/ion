@@ -235,7 +235,8 @@ async fn nested_edit_error_guides_a_retry_without_executing_the_bad_call() {
     cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
         .await;
     let file = cli.path().join("answer.txt");
-    fs::write(&file, "original").unwrap();
+    let original = "original\r\nsecond\ntail";
+    fs::write(&file, original).unwrap();
     let server = async {
         let edit = |id: &str, change: Value| {
             let args = json!({"path":"answer.txt", "edits":[change]});
@@ -258,7 +259,7 @@ async fn nested_edit_error_guides_a_retry_without_executing_the_bad_call() {
         let req = read_request(&mut conn).await;
         let result = req["messages"].as_array().unwrap().last().unwrap();
         assert_eq!(result["tool_call_id"], "bad");
-        assert_eq!(fs::read_to_string(&file).unwrap(), "original");
+        assert_eq!(fs::read_to_string(&file).unwrap(), original);
         let error = result["content"].as_str().unwrap();
         for field in [
             "/edits/0",
@@ -274,7 +275,7 @@ async fn nested_edit_error_guides_a_retry_without_executing_the_bad_call() {
             &mut conn,
             &edit(
                 "fixed",
-                json!({"old_text":"original","new_text":"corrected"}),
+                json!({"old_text":"original\nsecond\n","new_text":"corrected\nupdated\n"}),
             ),
         )
         .await;
@@ -293,7 +294,10 @@ async fn nested_edit_error_guides_a_retry_without_executing_the_bad_call() {
     .await
     .unwrap();
     success(out);
-    assert_eq!(fs::read_to_string(file).unwrap(), "corrected");
+    assert_eq!(
+        fs::read_to_string(file).unwrap(),
+        "corrected\r\nupdated\ntail"
+    );
     let result = req["messages"].as_array().unwrap().last().unwrap();
     assert_eq!(result["tool_call_id"], "fixed");
     assert!(result["content"].as_str().unwrap().contains("+corrected"));

@@ -993,7 +993,7 @@ async fn interrupted_repair_reopens_on_responses_with_paired_results() {
         ],
     );
     let script = cli.path().join("greet.sh");
-    fs::write(cli.path().join("usage.txt"), "greet.sh").unwrap();
+    fs::write(cli.path().join("usage.txt"), "greet.sh\r\nhello\nend").unwrap();
     fs::write(&script, "echo hello\n").unwrap();
     let mut tty = Pty::open(&mut cli.cmd(["--session", "repair.db"]));
     tty.ready().await;
@@ -1038,7 +1038,7 @@ async fn interrupted_repair_reopens_on_responses_with_paired_results() {
         (
             "edit",
             json!({"path":"greet.sh","edits":[{"old_text":"echo hello","new_text":"echo hello \"$1\""}],
-                "additional_files":[{"path":"usage.txt","edits":[{"old_text":"greet.sh","new_text":"greet.sh NAME"}]}]}),
+                "additional_files":[{"path":"usage.txt","edits":[{"old_text":"greet.sh\nhello\n","new_text":"greet.sh NAME\nhello NAME\n"}]}]}),
             "echo hello",
         ),
     ] {
@@ -1110,7 +1110,7 @@ async fn interrupted_repair_reopens_on_responses_with_paired_results() {
     assert!(revision.contains("usage.txt"));
     assert_eq!(
         fs::read(cli.path().join("usage.txt")).unwrap(),
-        b"greet.sh NAME"
+        b"greet.sh NAME\r\nhello NAME\nend"
     );
     assert!(!revision.contains("parked draft"));
     assert!(req["input"].to_string().contains("failed-greeting-42"));

@@ -393,17 +393,24 @@ fn preserve(src: &str, old: &str, new: &str, eol: &str) -> String {
                 append(&mut out, end);
             }
         } else {
-            // A hunk can start with unchanged context in a different line style.
+            // Pair changed lines by position. Extra lines inherit the last
+            // replaced break; pure insertions use the surrounding line style.
             let start = op.old_range().start;
-            let eol = lines
+            let mut style = lines
                 .get(start)
                 .filter(|(_, end)| !end.is_empty())
                 .or_else(|| lines[..start].last())
                 .map_or(eol, |&(_, end)| end);
+            let mut replaced = lines[op.old_range()].iter();
             for line in &b[op.new_range()] {
                 if let Some(line) = line.strip_suffix('\n') {
+                    if let Some(&(_, end)) = replaced.next()
+                        && !end.is_empty()
+                    {
+                        style = end;
+                    }
                     out.push_str(line);
-                    append(&mut out, eol);
+                    append(&mut out, style);
                 } else {
                     out.push_str(line);
                 }

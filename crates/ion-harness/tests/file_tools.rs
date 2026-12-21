@@ -568,6 +568,26 @@ async fn multiline_edit_keeps_mixed_endings_in_context_and_on_the_changed_line()
 }
 
 #[tokio::test]
+async fn adjacent_changes_keep_each_lines_own_break() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("file");
+    for (a, b) in [("\r\n", "\n"), ("\n", "\r\n"), ("\r", "\r\n")] {
+        fs::write(&path, format!("red{a}green{b}tail")).unwrap();
+        let args = json!({"path":"file","edits":[{
+            "old_text":"red\ngreen\ntail", "new_text":"RED\nGREEN\ntail"
+        }]});
+        EditTool::default()
+            .execute(args, ctx(dir.path()))
+            .await
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            format!("RED{a}GREEN{b}tail")
+        );
+    }
+}
+
+#[tokio::test]
 async fn fuzzy_edits_do_not_trim_a_separator_inside_a_line() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path();
