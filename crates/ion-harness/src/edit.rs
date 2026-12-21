@@ -262,8 +262,14 @@ fn replacement(
     if out == src {
         return Err(ToolError::Failed("edit produced no changes".into()));
     }
+    let label = a.path;
+    let changes = TextDiff::configure()
+        .timeout(Duration::from_millis(250))
+        .diff_lines(src, &out);
+    // Each file has its own preview allowance even after the shared
+    // history artifact fills up.
+    diff.preview(&label, changes.unified_diff().context_radius(0), room);
     if diff.truncated {
-        diff.preview(&a.path, None, room);
         return Ok((out, digest));
     }
     // Unified diff body lines always carry a prefix. A bare blank line
@@ -271,11 +277,6 @@ fn replacement(
     if !diff.bytes.is_empty() && diff.bytes.len() < DIFF_CAP {
         diff.bytes.push(b'\n');
     }
-    let label = a.path;
-    let changes = TextDiff::configure()
-        .timeout(Duration::from_millis(250))
-        .diff_lines(src, &out);
-    diff.preview(&label, Some(changes.unified_diff().context_radius(0)), room);
     let rendered = changes
         .unified_diff()
         .header(&label, &label)
@@ -336,15 +337,14 @@ struct Diff {
 impl Diff {
     // The artifact keeps context for the operator. The model gets only changed
     // lines and locations, from the same comparison, never a post-write reread.
-    fn preview(&mut self, path: &str, changes: Option<&dyn std::fmt::Display>, room: usize) {
+    fn preview(&mut self, path: &str, changes: &dyn std::fmt::Display, room: usize) {
         const CUT: &str = "\n[diff cut; read file]";
         if room < CUT.len() {
             return;
         }
         let mut buf = [0; PREVIEW_CAP];
         let mut dst = &mut buf[..room];
-        let complete = write!(dst, "\n{path:?}\n").is_ok()
-            && changes.is_some_and(|d| write!(dst, "{d}").is_ok());
+        let complete = write!(dst, "\n{path:?}\n").is_ok() && write!(dst, "{changes}").is_ok();
         let used = room - dst.len();
         let end = if complete {
             used

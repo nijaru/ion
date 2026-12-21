@@ -441,24 +441,25 @@ async fn coordinated_edits_stage_every_file_before_publishing_any() {
 async fn a_large_first_edit_cannot_crowd_out_the_next_file() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path();
-    for name in ["first", "second"] {
-        fs::write(cwd.join(name), "old\n").unwrap();
+    for (len, clipped) in [(4000, false), (100_000, true)] {
+        for name in ["first", "second"] {
+            fs::write(cwd.join(name), "old\n").unwrap();
+        }
+        let args = json!({
+            "path":"first", "edits":[{"old_text":"old","new_text":"界".repeat(len)}],
+            "additional_files":[{"path":"second","edits":[{"old_text":"old","new_text":"new"}]}]
+        });
+        let out = EditTool::default().execute(args, ctx(cwd)).await.unwrap();
+        assert_eq!(out.raw_truncated, clipped);
+        if clipped {
+            let raw = String::from_utf8(out.raw.unwrap()).unwrap();
+            assert!(raw.len() <= 256 * 1024 && raw.ends_with("[diff truncated at 256 KiB]\n"));
+        }
+        assert!(out.model_view.len() <= 3072);
+        let (first, second) = out.model_view.split_once("[diff cut; read file]").unwrap();
+        assert!(first.contains("first") && first.contains("+界"));
+        assert!(second.contains("second") && second.contains("-old\n+new"));
     }
-    let out = EditTool::default()
-        .execute(
-            json!({
-                "path":"first", "edits":[{"old_text":"old","new_text":"界".repeat(4000)}],
-                "additional_files":[{"path":"second","edits":[{"old_text":"old","new_text":"new"}]}]
-            }),
-            ctx(cwd),
-        )
-        .await
-        .unwrap();
-    assert!(!out.raw_truncated);
-    assert!(out.model_view.len() <= 3072);
-    let (first, second) = out.model_view.split_once("[diff cut; read file]").unwrap();
-    assert!(first.contains("first") && first.contains("+界"));
-    assert!(second.contains("second") && second.contains("-old\n+new"));
 }
 
 #[tokio::test]

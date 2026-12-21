@@ -1003,9 +1003,10 @@ async fn failed_edit_identifies_the_missing_parent_before_a_coordinated_retry() 
     let cli = Cli::new();
     save(&cli, vec![route("local", sock.local_addr().unwrap())]);
     let files = ["main.txt", "usage.txt"].map(|name| cli.path().join(name));
-    for file in &files {
-        fs::write(file, "old").unwrap();
-    }
+    // The generated line fills the saved diff even for a small replacement.
+    let prefix = "x".repeat(150_000);
+    fs::write(&files[0], format!("{prefix}old\n")).unwrap();
+    fs::write(&files[1], "old\n").unwrap();
     let mut tty = Pty::open(&mut cli.cmd(["--session", "edit.db"]));
     tty.ready().await;
     tty.send("Update both files\r").await;
@@ -1019,9 +1020,11 @@ async fn failed_edit_identifies_the_missing_parent_before_a_coordinated_retry() 
                 error.contains("docs/usage.txt") && error.contains("no files changed"),
                 "{error}"
             );
-            for file in &files {
-                assert_eq!(fs::read(file).unwrap(), b"old");
-            }
+            assert_eq!(
+                fs::read_to_string(&files[0]).unwrap(),
+                format!("{prefix}old\n")
+            );
+            assert_eq!(fs::read(&files[1]).unwrap(), b"old\n");
             assert!(!cli.path().join("docs").exists());
         }
         let edits = json!([{"old_text":"old","new_text":"new"}]);
@@ -1031,10 +1034,16 @@ async fn failed_edit_identifies_the_missing_parent_before_a_coordinated_retry() 
             json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
         ]).await;
     }
-    let (mut conn, _) = request(&sock).await;
-    for file in &files {
-        assert_eq!(fs::read(file).unwrap(), b"new");
-    }
+    let (mut conn, req) = request(&sock).await;
+    assert_eq!(
+        fs::read_to_string(&files[0]).unwrap(),
+        format!("{prefix}new\n")
+    );
+    assert_eq!(fs::read(&files[1]).unwrap(), b"new\n");
+    let last = req["messages"].as_array().unwrap().last().unwrap();
+    let feedback = last["content"].as_str().unwrap();
+    let (_, second) = feedback.split_once("usage.txt").unwrap();
+    assert!(second.contains("-old\n+new"), "{second}");
     say(&mut conn, "Updated both files").await;
     tty.until_idle("Updated both files").await;
     tty.send("/quit\r").await;
