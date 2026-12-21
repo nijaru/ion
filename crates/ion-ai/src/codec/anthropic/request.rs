@@ -250,17 +250,25 @@ fn strip_date(model: &str) -> &str {
 
 #[cfg(feature = "http")]
 pub(crate) fn supports_inline_tools(model: &str) -> bool {
+    let model = strip_date(model);
+    supports_inline_effort(model)
+        || matches!(
+            model,
+            "claude-opus-4-8" | "claude-fable-5" | "claude-mythos-5"
+        )
+}
+
+fn supports_inline_effort(model: &str) -> bool {
     matches!(
-        strip_date(model),
-        "claude-opus-4-8"
-            | "claude-opus-5"
+        model,
+        "claude-opus-5"
             | "claude-opus-5-5"
-            | "claude-haiku-5-5"
+            | "claude-opus-5-6"
             | "claude-sonnet-5-5"
-            | "claude-fable-5"
+            | "claude-sonnet-5-6"
+            | "claude-haiku-5-5"
             | "claude-fable-5-1"
             | "claude-fable-5-2"
-            | "claude-mythos-5"
             | "claude-mythos-5-1"
             | "claude-mythos-5-2"
     )
@@ -271,17 +279,7 @@ pub(crate) fn inline_effort(req: &Request) -> bool {
         .as_ref()
         .is_some_and(|h| h.efforts.iter().all(|(_, e)| *e != Some(Effort::Off)))
         && req.effort.is_some_and(|e| e != Effort::Off)
-        && matches!(
-            strip_date(&req.model.model.0),
-            "claude-opus-5"
-                | "claude-opus-5-5"
-                | "claude-sonnet-5-5"
-                | "claude-haiku-5-5"
-                | "claude-fable-5-1"
-                | "claude-fable-5-2"
-                | "claude-mythos-5-1"
-                | "claude-mythos-5-2"
-        )
+        && supports_inline_effort(strip_date(&req.model.model.0))
 }
 
 #[derive(Default)]

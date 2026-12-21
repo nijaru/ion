@@ -116,7 +116,11 @@ impl Route {
                     self.cloud_model(),
                     Some((
                         "anthropic",
-                        "claude-fable-5-2" | "claude-opus-5-5" | "claude-sonnet-5-5"
+                        "claude-fable-5-2"
+                            | "claude-opus-5-5"
+                            | "claude-sonnet-5-5"
+                            | "claude-opus-5-6"
+                            | "claude-sonnet-5-6"
                     ))
                 ),
             };
@@ -216,8 +220,12 @@ impl Route {
             let (p, m) = self.cloud_model()?;
             let (input, output, cache_read, cache_write) = match p {
                 "anthropic" if m == "claude-fable-5-2" => (8.0, 40.0, 0.20, 10.0),
-                "anthropic" if m == "claude-opus-5-5" => (4.0, 20.0, 0.20, 5.0),
-                "anthropic" if m == "claude-sonnet-5-5" => (2.0, 10.0, 0.10, 2.50),
+                "anthropic" if matches!(m, "claude-opus-5-5" | "claude-opus-5-6") => {
+                    (4.0, 20.0, 0.20, 5.0)
+                }
+                "anthropic" if matches!(m, "claude-sonnet-5-5" | "claude-sonnet-5-6") => {
+                    (2.0, 10.0, 0.10, 2.50)
+                }
                 "anthropic" if m == "claude-haiku-5-5" => (0.10, 0.50, 0.01, 0.125),
                 "anthropic" if m.starts_with("claude-sonnet-4") => (3.0, 15.0, 0.30, 3.75),
                 "anthropic" if m.starts_with("claude-haiku-4") => (1.0, 5.0, 0.10, 1.25),
@@ -234,7 +242,9 @@ impl Route {
                 "google" if matches!(m, "gemini-4-argon" | "gemini-4-carbon") => {
                     (4.0, 20.0, 0.20, 0.0)
                 }
-                "google" if m == "gemini-4-hydrogen" => (1.5, 7.5, 0.075, 0.0),
+                "google" if matches!(m, "gemini-4-hydrogen" | "gemini-helium") => {
+                    (1.5, 7.5, 0.075, 0.0)
+                }
                 "google" if m == "gemini-4-neon" => (3.0, 15.0, 0.15, 0.0),
                 "google" if m == "gemini-3.8-flash" => (0.75, 3.75, 0.075, 0.0),
                 "openai" if m == "gpt-6.3-astra" => (8.0, 40.0, 0.40, 10.0),
@@ -331,6 +341,7 @@ fn catalog_rates_and_efforts_are_route_specific() {
         ("gemini-4-argon", (4.0, 20.0, 0.20), &Effort::ALL[1..4]),
         ("gemini-4-carbon", (4.0, 20.0, 0.20), &Effort::ALL[1..4]),
         ("gemini-4-hydrogen", (1.5, 7.5, 0.075), &Effort::ALL[1..]),
+        ("gemini-helium", (1.5, 7.5, 0.075), Effort::ALL),
         ("models/gemini-4-neon", (3.0, 15.0, 0.15), &Effort::ALL[1..]),
     ] {
         let mut route = Provider::find("google").unwrap().route(model);
@@ -389,6 +400,11 @@ fn reasoning_levels_match_the_route_not_the_global_picker() {
         anthropic.route("claude-opus-4-8").supported_efforts(),
         &Effort::ALL[1..]
     );
+    for model in ["claude-opus-5-6", "claude-sonnet-5-6"] {
+        let route = anthropic.route(model);
+        assert_eq!(route.supported_efforts(), &Effort::ALL[1..]);
+        assert!(!route.supports_effort(Effort::Off));
+    }
     let mini = Provider::find("openai").unwrap().route("gpt-5-mini");
     assert!(mini.supported_efforts().contains(&Effort::Minimal));
     assert!(!mini.supported_efforts().contains(&Effort::XHigh));

@@ -124,6 +124,11 @@ fn effort_choices_match_native_levels_and_budgets() {
         ("models/gemini-3.8-flash", "LOW", "HIGH"),
         ("gemini-3.1-pro-preview", "LOW", "HIGH"),
         ("gemini-3-flash-preview", "MINIMAL", "HIGH"),
+        ("models/gemini-flash-latest", "LOW", "HIGH"),
+        ("gemini-pro-latest", "LOW", "HIGH"),
+        ("gemini-flash-lite-latest", "MINIMAL", "HIGH"),
+        ("gemini-robotics-er-2-preview", "MINIMAL", "HIGH"),
+        ("gemini-helium", "MINIMAL", "XHIGH"),
     ] {
         req.model.model.0 = model.into();
         for (level, expected) in [(Effort::Minimal, minimal), (Effort::XHigh, highest)] {

@@ -437,6 +437,11 @@ fn gemini_links_calls_by_destination_model() {
     for (model, linked) in [
         ("vendor-gemini-2.5-flash", false),
         ("gemini-3-pro-preview", true),
+        ("models/gemini-flash-latest", true),
+        ("gemini-flash-lite-latest", true),
+        ("gemini-pro-latest", true),
+        ("gemini-robotics-er-2-preview", true),
+        ("gemini-helium", true),
         ("vendor-Gemini-live-4-flash", true),
     ] {
         req.model.model.0 = model.into();

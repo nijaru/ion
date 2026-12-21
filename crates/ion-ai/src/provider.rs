@@ -355,6 +355,8 @@ mod tests {
                     "{base}"
                 );
                 assert_eq!(p.supports_tool_mask("models/gemini-4-neon"), expected);
+                assert_eq!(p.supports_tool_mask("models/gemini-flash-latest"), expected);
+                assert!(!p.supports_tool_mask("gemini-flash-latest-custom"));
                 assert!(!p.supports_tool_mask("gemini-2.5-pro"));
                 assert!(!p.supports_tool_mask("gemini-4-hydrogen-custom"));
                 continue;
@@ -362,6 +364,10 @@ mod tests {
             assert_eq!(p.supports_tool_mask("claude-opus-4-8"), expected, "{base}");
             if wire == WireFormat::Anthropic {
                 assert_eq!(p.supports_inline_settings("claude-opus-5-5"), expected);
+                for model in ["claude-opus-5-6", "claude-sonnet-5-6"] {
+                    assert_eq!(p.supports_inline_settings(model), expected);
+                    assert_eq!(p.supports_tool_mask(model), expected);
+                }
                 assert_eq!(p.supports_inline_settings("claude-opus-4-8"), expected);
                 assert!(!p.supports_inline_settings("claude-opus-5-5-custom"));
                 assert!(!p.supports_tool_mask("claude-sonnet-5"));

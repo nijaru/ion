@@ -39,14 +39,15 @@ impl HttpClient {
         match (self.wire, self.resource.as_str()) {
             (WireFormat::Responses, "https://api.openai.com/v1/responses") => true,
             (WireFormat::Gemini, "https://generativelanguage.googleapis.com/v1beta/models") => {
-                matches!(
-                    gemini::model_id(model),
-                    "gemini-3.1-pro-preview"
-                        | "gemini-3-flash-preview"
-                        | "gemini-4-hydrogen"
-                        | "gemini-4-neon"
-                        | "gemini-4-carbon"
-                )
+                gemini::unversioned_levels(model).is_some()
+                    || matches!(
+                        gemini::model_id(model),
+                        "gemini-3.1-pro-preview"
+                            | "gemini-3-flash-preview"
+                            | "gemini-4-hydrogen"
+                            | "gemini-4-neon"
+                            | "gemini-4-carbon"
+                    )
             }
             (WireFormat::Anthropic, "https://api.anthropic.com/v1/messages") => {
                 anthropic::supports_inline_tools(model)

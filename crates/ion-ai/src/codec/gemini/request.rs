@@ -27,6 +27,7 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
     let version = major(model);
     let legacy = version.is_some_and(|v| v < 3);
     let required = version.is_some_and(|v| v >= 3)
+        || super::unversioned_levels(model).is_some()
         || model.starts_with("claude-")
         || model.starts_with("gpt-oss-");
     let ids = (!legacy).then(|| Ids::new(&req.messages, IdFormat::Messages));

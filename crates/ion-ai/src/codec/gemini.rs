@@ -14,13 +14,24 @@ pub(crate) fn model_id(model: &str) -> &str {
     model.strip_prefix("models/").unwrap_or(model)
 }
 
+// These unversioned Gemini IDs use levels, linked calls and validated tools.
+// Rolling aliases have their own levels, independent of past targets.
+pub(crate) fn unversioned_levels(model: &str) -> Option<&'static [Effort]> {
+    match model_id(model) {
+        "gemini-flash-latest" | "gemini-pro-latest" => Some(&Effort::ALL[1..4]),
+        "gemini-flash-lite-latest" | "gemini-robotics-er-2-preview" => Some(&Effort::ALL[..4]),
+        "gemini-helium" => Some(Effort::ALL),
+        _ => None,
+    }
+}
+
 pub fn supported_efforts(model: &str) -> &'static [Effort] {
     match model_id(model) {
         "gemini-4-hydrogen" | "gemini-4-neon" => &Effort::ALL[1..],
         "gemini-4-argon" | "gemini-4-carbon" | "gemini-3.8-flash" | "gemini-3.1-pro-preview" => {
             &Effort::ALL[1..4]
         }
-        _ => &Effort::ALL[..4],
+        _ => unversioned_levels(model).unwrap_or(&Effort::ALL[..4]),
     }
 }
 

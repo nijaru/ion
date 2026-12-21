@@ -348,10 +348,12 @@ fn effort_markers_require_a_supported_model_and_valid_history() {
     assert_eq!(body["output_config"]["effort"], "high");
     assert_eq!(body["messages"].as_array().unwrap().len(), 4);
     assert_eq!(body["messages"][3]["role"], "system");
-    req.model.model.0 = "claude-opus-5".into();
-    let body = encode_request(&req).unwrap();
-    assert_eq!(body["output_config"]["effort"], "low");
-    assert_eq!(body["messages"][4]["output_config"]["effort"], "high");
+    for model in ["claude-opus-5", "claude-opus-5-6", "claude-sonnet-5-6"] {
+        req.model.model.0 = model.into();
+        let body = encode_request(&req).unwrap();
+        assert_eq!(body["output_config"]["effort"], "low");
+        assert_eq!(body["messages"][4]["output_config"]["effort"], "high");
+    }
     req.settings_history.as_mut().unwrap().efforts[0].0 = 2;
     assert!(encode_request(&req).is_err());
 }
