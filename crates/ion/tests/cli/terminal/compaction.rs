@@ -64,12 +64,15 @@ async fn compaction_auth_is_guarded_disabled_reloaded_and_fresh_in_new_sessions(
         Some("old-key")
     );
     tty.send("after summary\r").await;
-    tty.until_visible("Follow-up: after summary").await;
+    tty.until_frame("queued preview", |frame| {
+        frame.contains("Queued") && frame.lines().any(|line| line.trim() == "after summary")
+    })
+    .await;
     tty.send("\x1b[27u").await;
     tty.until_frame("restored compaction follow-up", |frame| {
         frame.contains("Compaction cancelled — queued prompt restored")
             && frame.contains("after summary")
-            && !frame.contains("Follow-up: after summary")
+            && !frame.lines().any(|line| line.trim() == "Queued")
     })
     .await;
     tty.send("\x03/logout summary-local\r").await;
@@ -127,7 +130,13 @@ async fn overflow_fallback_is_visible_after_reopen_and_preserves_the_retry() {
     assert!(req.to_string().contains("Summarize the settled transcript"));
     assert!(!req.to_string().contains("continue the task"));
     tty.send("keep existing names\r").await;
-    tty.until_visible("Steer: keep existing names").await;
+    tty.until_frame("queued preview", |frame| {
+        frame.contains("Queued")
+            && frame
+                .lines()
+                .any(|line| line.trim() == "keep existing names")
+    })
+    .await;
     say(&mut summary, "").await;
     let (mut retry, req) = request(&chat).await;
     let messages = req["messages"].to_string();

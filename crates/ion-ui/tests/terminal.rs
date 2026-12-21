@@ -571,7 +571,7 @@ fn escape_in_fullscreen_find_keeps_working_then_stop_restores_followup() {
     pty.send("BLOCKPROMPT\r");
     pty.wait_for("Working");
     pty.send("FOLLOWUP\x1b[13;3u");
-    pty.wait_for("Follow-up: ");
+    pty.wait_for("Queued");
     pty.wait_for("FOLLOWUP");
     pty.send("existing draft\x1bb");
     pty.wait_for("\x1b[22;11H\x1b[?25h");

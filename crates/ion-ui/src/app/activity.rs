@@ -48,7 +48,7 @@ impl TuiApp {
         self.transcript.queued_steers().len() + self.pending.len()
     }
 
-    pub(super) fn previews(&self) -> impl Iterator<Item = (&'static str, &str)> {
+    pub(super) fn previews(&self) -> impl Iterator<Item = &str> {
         let admitted = self.transcript.queued_steers().map(|msg| {
             msg.parts
                 .iter()
@@ -56,9 +56,7 @@ impl TuiApp {
                 .find(|s| !s.is_empty())
                 .unwrap_or("[attachment]")
         });
-        admitted
-            .map(|s| ("Steer", s))
-            .chain(self.pending.previews())
+        admitted.chain(self.pending.previews())
     }
 
     pub(super) fn activity_row(&self, w: u16) -> Option<Row> {

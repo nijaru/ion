@@ -698,7 +698,7 @@ async fn missing_qualified_model_does_not_silently_select_a_proxy() {
 }
 
 #[tokio::test]
-async fn model_browsing_pins_routes_and_preserves_version_order_during_search() {
+async fn model_browsing_groups_providers_and_preserves_version_order_during_search() {
     let cli = Cli::new();
     let routes = [
         ("zulu", "seed"),
@@ -718,17 +718,17 @@ async fn model_browsing_pins_routes_and_preserves_version_order_during_search() 
     tty.send("/model local/qwen3\r").await;
     tty.until_visible("Model: local/qwen3").await;
     tty.send("\x0c").await;
-    tty.until_visible("Model (1/6)").await;
+    tty.until_visible("Model (4/6)").await;
     let rows = tty.parser.screen().contents();
     let normalized = rows.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut rest = normalized.as_str();
     for label in [
-        "› ✓ qwen3 local",
-        "seed zulu default",
-        "other alpha",
         "qwen4.10 local",
         "qwen4.9 local",
         "qwen4 local",
+        "› ✓ qwen3 local",
+        "seed zulu default",
+        "other alpha",
     ] {
         rest = rest
             .split_once(label)

@@ -231,7 +231,7 @@ fn model_picker_defaults_to_the_configured_scope_and_tab_switches_to_all() {
     let token = app.models_request().unwrap();
     app.load_models(token, &ScopedHost, Some(Ok(())));
     let menu = app.menu.as_ref().unwrap();
-    assert_eq!(menu.title(), "Model (2/2) · Selected");
+    assert_eq!(menu.title(), "Model (1/2) · Selected");
     assert_eq!(
         menu.picker
             .visible()
@@ -239,8 +239,8 @@ fn model_picker_defaults_to_the_configured_scope_and_tab_switches_to_all() {
             .map(|row| row.id.clone())
             .collect::<Vec<_>>(),
         [
-            Choice::Model("local/c".into()),
-            Choice::Model("local/a".into())
+            Choice::Model("local/a".into()),
+            Choice::Model("local/c".into())
         ]
     );
     app.key(Key::Tab);
@@ -524,4 +524,39 @@ fn staged_thinking_and_speed_show_route_default_effort_and_accurate_save_state()
         "{detail}"
     );
     assert!(detail.contains("speed not saved"), "{detail}");
+}
+
+#[test]
+fn catalog_groups_preferred_providers_without_pinning_older_models() {
+    let mut models = crate::ModelCatalog::from(["a/m", "z/old", "b/m", "z/new"].map(row).to_vec());
+    for (id, date) in [("z/old", "2025-01-01"), ("z/new", "2026-01-01")] {
+        models.facts.entry(id.into()).or_default().released = Some(date.into());
+    }
+    let (rows, _) = catalog(
+        models,
+        Some(&Choice::Model("z/old".into())),
+        Some(&Choice::Model("b/m".into())),
+    );
+    assert_eq!(
+        rows.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(),
+        ["z/new", "z/old", "b/m", "a/m"]
+    );
+}
+
+#[test]
+fn version_search_keeps_api_and_codex_variants_together() {
+    let ids = [
+        "openai-codex/gpt-6.3-astra",
+        "openai-codex/gpt-6.2-sol",
+        "openai/gpt-6.3-astra",
+        "openai/gpt-6.2-sol",
+    ];
+    let rows = Choice::rows(ids.map(row).to_vec(), Choice::Model);
+    assert_eq!(
+        rank(&rows, "6.")
+            .iter()
+            .map(|r| r.label.as_str())
+            .collect::<Vec<_>>(),
+        ids
+    );
 }

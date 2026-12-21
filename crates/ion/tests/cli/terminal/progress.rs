@@ -840,7 +840,10 @@ async fn queue_recall_and_branch_refresh_follow_the_turn() {
     let (mut conn, _) = request(&sock).await;
     tty.until_visible("Working").await;
     tty.send("next task\x1b[13;3u").await;
-    tty.until_visible("Follow-up: next task").await;
+    tty.until_frame("queued preview", |frame| {
+        frame.contains("Queued") && frame.lines().any(|line| line.trim() == "next task")
+    })
+    .await;
     tty.send("\x1b[1;3A").await;
     tty.until("Queued prompt restored").await;
     std::fs::write(head, "ref: refs/heads/topic2\n").unwrap();
@@ -1652,7 +1655,10 @@ async fn running_command_keeps_its_place_until_the_queued_steer_is_delivered() {
     bash_batch(&mut conn, &[&command]).await;
     tty.until_visible("stageone").await;
     tty.send("check again\r").await;
-    tty.until_visible("Steer: check again").await;
+    tty.until_frame("queued preview", |frame| {
+        frame.contains("Queued") && frame.lines().any(|line| line.trim() == "check again")
+    })
+    .await;
     let row = |frame: &str| frame.lines().position(|line| line.contains("Bash printf"));
     let before = row(&tty.parser.screen().contents()).unwrap();
     fs::write(cli.path().join("release"), "").unwrap();
@@ -1664,7 +1670,8 @@ async fn running_command_keeps_its_place_until_the_queued_steer_is_delivered() {
     tty.until_frame("steering after command", |frame| {
         assert_eq!(row(frame), Some(before), "{frame}");
         assert_eq!(frame.matches("Bash printf").count(), 1, "{frame}");
-        frame.lines().any(|line| line.trim() == "┃ check again") && !frame.contains("Steer:")
+        frame.lines().any(|line| line.trim() == "┃ check again")
+            && !frame.lines().any(|line| line.trim() == "Queued")
     })
     .await;
     say(&mut conn, "verified").await;

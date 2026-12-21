@@ -39,7 +39,7 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 | Key or command | Action |
 | --- | --- |
 | `Enter` | Send the draft, or steer a running turn. |
-| `Alt+Enter` | Queue a follow-up for after the turn finishes. Pending messages appear above the draft as `Steer:` or `Follow-up:`. |
+| `Alt+Enter` | Queue a follow-up for after the turn finishes. Pending messages appear under **Queued** above the draft, with steering first. |
 | `Alt+↑` | Restore unsent messages to the draft. Steering already accepted by the session cannot be withdrawn. |
 | `Esc` | Dismiss suggestions first, then stop the current turn or shell command. |
 | `Ctrl+C` | Clear the draft. Press twice quickly to quit. |
@@ -127,6 +127,9 @@ recent results above the composer, even after a long answer. If space is tight,
 you may see only the latest result’s heading and tail. Press `F10` to scroll
 through earlier results. You can keep typing or sending prompts. Press
 `Ctrl+O` again to use your current grouping and diff settings.
+
+The lines around the draft change color with reasoning effort and turn amber
+for shell commands.
 
 Use `Tab` to complete slash commands and arguments such as `/model` and `/thinking`.
 Type `@` and part of a path, then press `Tab` to enter a directory or insert a file. The
@@ -340,9 +343,10 @@ sorted by `provider/model` within that group. `/model` and `Ctrl+L` open the pic
 on your selected models by default; `Tab` switches between Selected and All.
 Rows show the model and provider. The highlighted model’s details include the
 context window and release date when known.
-Search by model or provider. The all-models list pins the active model (✓)
-and then the saved default.
-Other ready models are grouped by provider, newest known releases first.
+Search by model or provider. Both lists group ready models by provider, starting
+with the active provider, then the saved default’s provider, then the rest
+alphabetically. The checkmark marks the active model. Within each provider,
+the newest known releases come first.
 Ties and undated models use natural version order (4.10 before 4.9).
 Unavailable routes come last. [Catalog sources and limits](docs/model-catalog.md).
 An explicit `/model provider/model` still selects a route outside the scope.

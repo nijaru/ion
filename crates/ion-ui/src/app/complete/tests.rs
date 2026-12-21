@@ -1034,3 +1034,16 @@ fn directory_completion_preserves_wrappers_and_trailing_punctuation() {
     assert_eq!(app.file_scan().unwrap().2, "src/");
     assert!(app.file_scan().is_some());
 }
+
+#[test]
+fn tab_prefers_a_shallow_filename_to_a_shorter_nested_prefix() {
+    let mut app = file_app();
+    feed(&mut app, b"@han");
+    let (id, ..) = app.file_scan().unwrap();
+    app.files_loaded(id, vec!["a/b/c/d/e/handle.rs".into(), "handoff.md".into()]);
+    paint(&mut app, &mut ShadowDiff::new(Vec::new()));
+    feed(&mut app, b"\t");
+    assert_eq!(app.composer.text(), "handoff.md ");
+    assert!(score("a/b/han.rs", "han") < score("handle.rs", "han"));
+    assert!(score("a/b/handoff.md", "hdf") < score("h/d/f.rs", "hdf"));
+}

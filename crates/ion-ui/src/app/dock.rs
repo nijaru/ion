@@ -220,6 +220,25 @@ impl TuiApp {
             .window(cap, |room| self.open_group_rows(room))
     }
 
+    fn composer_rule(&self) -> Style {
+        use crate::view::style::{ACCENT, CODE, LINK};
+        use ion_ai::Effort;
+        if self.shell_draft().is_some() {
+            return WARN;
+        }
+        match self.session.settings.as_ref().and_then(|s| s.effort) {
+            Some(Effort::Off) => BORDER,
+            Some(Effort::Minimal) => DIM,
+            Some(Effort::Low) => Style {
+                underline: false,
+                ..LINK
+            },
+            None | Some(Effort::Medium) => ACCENT,
+            Some(Effort::High) => CODE,
+            Some(Effort::XHigh) => Style { bold: true, ..CODE },
+        }
+    }
+
     pub(super) fn paint_dock(&mut self, frame: &mut Frame, layout: &DockLayout) {
         let Some(dock) = &layout.dock else { return };
         let w = frame.size().0;
@@ -230,15 +249,16 @@ impl TuiApp {
                     frame.put_spans(pad, y, &row.spans, content_width(w));
                 }
                 self.paint_input(frame, input);
+                let rule = self.composer_rule();
                 if let Some(y) = dock.top {
-                    paint_rule(frame, y, self.activity_row(w));
+                    paint_rule(frame, y, rule, self.activity_row(w));
                 }
                 if let Some(y) = dock.bottom {
                     let literal = self
                         .composer
                         .literal()
                         .then(|| Row::plain("Literal text", DIM));
-                    paint_rule(frame, y, literal);
+                    paint_rule(frame, y, rule, literal);
                 }
                 self.complete.paint(frame, popup.clone());
                 match &mut self.attachment {
@@ -268,7 +288,12 @@ impl TuiApp {
                     });
                 let Some(menu) = &mut self.menu else { return };
                 if let Some(y) = dock.top {
-                    paint_rule(frame, y, Some(Row::plain(clip(&menu.heading(w), w), BOLD)));
+                    paint_rule(
+                        frame,
+                        y,
+                        BORDER,
+                        Some(Row::plain(clip(&menu.heading(w), w), BOLD)),
+                    );
                 }
                 if let Some(y) = filter {
                     paint_filter(frame, *y, menu);
@@ -380,7 +405,7 @@ impl TuiApp {
                     }
                 }
                 if let Some(y) = dock.bottom {
-                    paint_rule(frame, y, None);
+                    paint_rule(frame, y, BORDER, None);
                 }
             }
         }
@@ -460,18 +485,20 @@ impl TuiApp {
         if w < 18 || self.passive || self.stopping() {
             return rows;
         }
-        let slots = room.min(4);
-        let n = if queued > slots && slots > 1 {
-            slots - 1
-        } else {
-            queued.min(slots)
-        };
+        if queued == 0 || room < 2 {
+            return rows;
+        }
+        let slots = (room - 1).min(3);
+        let n = queued.min(slots);
+        let mut heading = Row::plain("Queued", DIM);
+        if queued > n {
+            heading.push(&format!(" · +{} more", queued - n), DIM);
+        }
+        rows.push(heading.clipped(w));
         // Give a single pending message two lines. With multiple messages
         // prioritize seeing each one over wrapping the first.
         let lines = if queued == 1 { slots.min(2) } else { 1 };
-        for (mode, text) in self.previews().take(n) {
-            let label = format!("{mode}: ");
-            let cols = w.saturating_sub(label.len() as u16);
+        for text in self.previews().take(n) {
             let preview: String = text
                 .chars()
                 .take(usize::from(w) * lines + 1)
@@ -484,53 +511,35 @@ impl TuiApp {
                     }
                 })
                 .collect();
-            for (i, part) in spans(&preview, cols).take(lines).enumerate() {
-                let mut row = Row::plain(
-                    if i == 0 {
-                        label.clone()
-                    } else {
-                        " ".repeat(label.len())
-                    },
-                    DIM,
-                );
-                if i + 1 == lines && part.end < preview.len() {
-                    row.push(
-                        &clip(&format!("{}…", &preview[part]), cols),
-                        Style::default(),
-                    );
+            for (i, part) in spans(&preview, w).take(lines).enumerate() {
+                let line = &preview[part.clone()];
+                let text = if i + 1 == lines && part.end < preview.len() {
+                    clip(&format!("{line}…"), w)
                 } else {
-                    row.push(&preview[part], Style::default());
-                }
-                rows.push(row);
+                    line.to_owned()
+                };
+                rows.push(Row::plain(text, Style::default()));
             }
-        }
-        if queued > n && n < slots {
-            rows.push(Row::plain(format!("+{} more", queued - n), DIM));
         }
         rows
     }
 }
 
-fn paint_rule(frame: &mut Frame, y: u16, row: Option<Row>) {
+fn paint_rule(frame: &mut Frame, y: u16, style: Style, row: Option<Row>) {
     let w = frame.size().0;
     if let Some(row) = row {
         let n = (width(&row.text(), w) as u16).min(w);
         let before = if w - n >= 6 { 4 } else { 0 };
         if before != 0 {
-            frame.put_str(0, y, "───", BORDER);
+            frame.put_str(0, y, "───", style);
         }
         frame.put_spans(before, y, &row.spans, n);
         let after = before + n;
         if w - after > 1 {
-            frame.put_str(
-                after + 1,
-                y,
-                &"─".repeat(usize::from(w - after - 1)),
-                BORDER,
-            );
+            frame.put_str(after + 1, y, &"─".repeat(usize::from(w - after - 1)), style);
         }
     } else {
-        frame.put_str(0, y, &"─".repeat(usize::from(w)), BORDER);
+        frame.put_str(0, y, &"─".repeat(usize::from(w)), style);
     }
 }
 

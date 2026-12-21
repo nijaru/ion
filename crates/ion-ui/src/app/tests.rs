@@ -418,10 +418,7 @@ fn mixed_input_is_dispatched_or_recalled_once_across_turn_boundaries() {
                     .chain(&later)
                     .map(|&i| inputs[i])
                     .collect();
-                assert_eq!(
-                    app.previews().map(|(_, text)| text).collect::<Vec<_>>(),
-                    remaining
-                );
+                assert_eq!(app.previews().collect::<Vec<_>>(), remaining);
                 app.settle(turn);
                 assert_eq!(app.dispatch(false), None, "task has not joined");
                 app.dequeue();
@@ -884,10 +881,7 @@ fn history_finds_a_clipped_running_tool_and_follows_when_it_finishes() {
 fn composer_rules_and_activity_only_animate_during_work() {
     use std::time::{Duration, Instant};
 
-    use crate::{
-        Mode, ShadowDiff,
-        view::style::{ACCENT, BORDER},
-    };
+    use crate::{Mode, ShadowDiff, view::style::ACCENT};
 
     let now = Instant::now();
     for mode in [Mode::Inline, Mode::Fullscreen] {
@@ -900,7 +894,7 @@ fn composer_rules_and_activity_only_animate_during_work() {
             assert!(
                 frame.cells()[y * 72..(y + 1) * 72]
                     .iter()
-                    .all(|c| c.ch == '─' && c.style == BORDER)
+                    .all(|c| c.ch == '─' && c.style == ACCENT)
             );
         }
         assert_eq!(frame.cells()[9 * 72 + 1].ch, ' ');

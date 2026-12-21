@@ -545,25 +545,39 @@ fn reference(path: &str) -> String {
 fn score(path: &str, query: &str) -> Option<(u8, usize, usize)> {
     let len = path.len();
     let path = path.trim_end_matches('/').to_lowercase();
+    let depth = path.matches('/').count();
     if query.is_empty() {
-        return Some((0, path.matches('/').count(), len));
+        return Some((0, depth, len));
     }
     let base = path.rsplit('/').next()?;
+    if base == query {
+        return Some((0, depth, len));
+    }
+    if base.rsplit_once('.').is_some_and(|(stem, _)| stem == query) {
+        return Some((1, depth, len));
+    }
     if base.starts_with(query) {
-        return Some((0, base.len(), len));
+        return Some((2, depth, len));
     }
     if path.starts_with(query) {
-        return Some((1, 0, len));
+        return Some((3, depth, len));
+    }
+    if let Some(at) = base.find(query) {
+        return Some((4, depth, at));
     }
     if let Some(at) = path.find(query) {
-        return Some((2, at, len));
+        return Some((5, depth, at));
     }
-    let mut chars = path.chars();
-    let mut gap = 0;
-    for c in query.chars() {
-        gap += chars.position(|p| p == c)?;
+    let gap = |text: &str| {
+        let mut chars = text.chars();
+        query
+            .chars()
+            .try_fold(0, |n, c| Some(n + chars.position(|p| p == c)?))
+    };
+    if let Some(n) = gap(base) {
+        return Some((6, n, depth));
     }
-    Some((3, gap, len))
+    Some((7, gap(&path)?, depth))
 }
 
 #[cfg(test)]

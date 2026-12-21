@@ -340,12 +340,8 @@ impl TuiApp {
         let rows = rows.and_then(|catalog| {
             let saved = host.saved_models()?;
             let patterns = self.cycling(host, &saved);
-            let scoped = (!patterns.is_empty()).then(|| {
-                Choice::rows(
-                    host.cycle_order(catalog.rows.clone(), patterns),
-                    Choice::Model,
-                )
-            });
+            let scoped =
+                (!patterns.is_empty()).then(|| host.cycle_order(catalog.rows.clone(), patterns));
             Ok((catalog, scoped))
         });
         let Some(menu) = self.menu.as_mut() else {
@@ -367,6 +363,11 @@ impl TuiApp {
         let browse_len = snapshot.rows.len();
         let default = host.default_model().map(Choice::Model);
         let (rows, facts) = catalog(snapshot, menu.active.as_ref(), default.as_ref());
+        // Saved order controls cycling, not how the picker groups providers.
+        let scoped = scoped.map(|mut rows| {
+            sort_models(&mut rows, menu.active.as_ref(), default.as_ref(), &facts);
+            Choice::rows(rows, Choice::Model)
+        });
         menu.default_model = default;
         menu.models.facts = facts;
         if rows != menu.all_rows || scoped != menu.scoped_rows || menu.browse_len != browse_len {
@@ -405,31 +406,40 @@ pub(in crate::app) fn catalog(
 ) -> (Vec<PickerRow<Choice>>, super::super::model_list::Facts) {
     let browse = rows.len();
     rows.extend(offline);
-    fn model(choice: Option<&Choice>) -> Option<&String> {
-        match choice {
-            Some(Choice::Model(id)) => Some(id),
-            _ => None,
-        }
-    }
-    let active = model(active);
-    let default = model(default);
-    let key = |row: &PickerRow<String>| {
-        (
-            !row.available,
-            active != Some(&row.id),
-            default != Some(&row.id),
-        )
-    };
     // Offline entries participate in search, but not in unfiltered browsing.
     let (ready, offline) = rows.split_at_mut(browse);
     for group in [ready, offline] {
-        group.sort_by(|a, b| {
-            key(a)
-                .cmp(&key(b))
-                .then_with(|| crate::models::compare(&a.id, &b.id, &facts))
-        });
+        sort_models(group, active, default, &facts);
     }
     (Choice::rows(rows, Choice::Model), facts)
+}
+
+fn sort_models(
+    rows: &mut [PickerRow<String>],
+    active: Option<&Choice>,
+    default: Option<&Choice>,
+    facts: &super::super::model_list::Facts,
+) {
+    fn provider(id: &str) -> &str {
+        id.split_once('/').map_or(id, |(p, _)| p)
+    }
+    fn preferred(choice: Option<&Choice>) -> Option<&str> {
+        match choice {
+            Some(Choice::Model(id)) => Some(provider(id)),
+            _ => None,
+        }
+    }
+    let active = preferred(active);
+    let default = preferred(default);
+    let key = |row: &PickerRow<String>| {
+        let p = Some(provider(&row.id));
+        (!row.available, active != p, default != p)
+    };
+    rows.sort_by(|a, b| {
+        key(a)
+            .cmp(&key(b))
+            .then_with(|| crate::models::compare(&a.id, &b.id, facts))
+    });
 }
 
 mod search;

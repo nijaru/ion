@@ -118,7 +118,8 @@ fn score(text: &str, query: &str) -> Option<(usize, usize, usize)> {
             let numbered = text.as_bytes()[query.len()].is_ascii_digit();
             return Some((1, 0, usize::from(!numbered)));
         }
-        return Some((2, i, text.len()));
+        // Keep catalog order for equally placed matches across variants.
+        return Some((2, i, 0));
     }
     let mut chars = text.char_indices();
     let mut query = query.chars();

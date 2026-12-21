@@ -410,7 +410,7 @@ async fn first_run_uses_environment_credentials_and_only_lists_ready_catalogs() 
     assert!(!String::from_utf8_lossy(&initial).contains("Sign in to a provider"));
     tty.until(FRAME_END).await;
     tty.send("/model\r").await;
-    tty.until_visible("Model (1/7)").await;
+    tty.until_visible("› ✓ claude-opus-4-8").await;
     let rows = tty.parser.screen().contents();
     for name in ["opus-4-8", "sonnet-4-6", "haiku-4-5"] {
         assert!(

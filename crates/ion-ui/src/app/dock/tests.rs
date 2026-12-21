@@ -814,16 +814,17 @@ fn queue_previews_are_bounded_and_do_not_edit_recalled_drafts() {
     }
     let rows = app.status_rows(6, true);
     assert_eq!(rows.len(), 4);
-    assert_eq!(rows[0].text(), "Steer: one two");
-    assert!(rows[1].text().starts_with("Follow-up: 猫"));
-    assert!(rows[1].text().ends_with('…'));
-    assert_eq!(rows[3].text(), "+3 more");
+    assert_eq!(rows[0].text(), "Queued · +3 more");
+    assert_eq!(rows[1].text(), "one two");
+    assert!(rows[2].text().starts_with('猫'));
+    assert!(rows[2].text().ends_with('…'));
+    assert_eq!(rows[3].text(), "1");
     for mode in [Mode::Inline, Mode::Fullscreen] {
         app.set_mode(mode);
         let layout = app.dock_layout();
         let frame = app.frame(&layout);
         let rule = layout.dock.unwrap().top.unwrap();
-        assert!(row(&frame, rule - 2).contains("+3 more"));
+        assert!(row(&frame, rule - 5).contains("+3 more"));
         assert!(row(&frame, rule - 1).trim().is_empty());
         assert!(row(&frame, rule).contains("Working"));
     }
@@ -844,8 +845,9 @@ fn pending_message_wraps_once_and_leaves_the_composer_separate() {
     let layout = app.dock_layout();
     let frame = app.frame(&layout);
     let top = layout.dock.unwrap().top.unwrap();
-    assert_eq!(row(&frame, top - 3).trim_end(), " Steer: First line");
-    assert_eq!(row(&frame, top - 2).trim_end(), "        Second line…");
+    assert_eq!(row(&frame, top - 4).trim(), "Queued");
+    assert_eq!(row(&frame, top - 3).trim_end(), " First line");
+    assert_eq!(row(&frame, top - 2).trim_end(), " Second line…");
     assert!(row(&frame, top - 1).trim().is_empty());
     assert!(row(&frame, top).contains("Working"));
 }
@@ -1493,4 +1495,18 @@ fn passive_recovery_notice_wraps_without_hiding_rerun_warning_or_queue_count() {
     assert!(screen.contains("Command interrupted"), "{screen}");
     assert!(screen.contains("without rerunning it"), "{screen}");
     assert!(screen.contains("2 queued"), "{screen}");
+}
+
+#[test]
+fn composer_rules_distinguish_shell_commands_from_prompts() {
+    let mut app = TuiApp::new(80, 24);
+    for expected in [crate::view::style::ACCENT, WARN] {
+        let layout = app.dock_layout();
+        let frame = app.frame(&layout);
+        let dock = layout.dock.unwrap();
+        for y in [dock.top.unwrap(), dock.bottom.unwrap()] {
+            assert_eq!(frame.cells()[usize::from(y) * 80].style, expected);
+        }
+        app.composer.insert("!pwd");
+    }
 }
