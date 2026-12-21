@@ -701,6 +701,26 @@ fn history_and_output_keep_focus_over_a_busy_draft() {
 }
 
 #[test]
+fn output_end_tracks_reflow_until_manual_scroll() {
+    let mut app = TuiApp::new(80, 10);
+    let text = format!(
+        "{}final verdict",
+        "a line that wraps in a narrow terminal\n".repeat(40)
+    );
+    capture(&mut app, text.len() as u64);
+    app.set_mode(Mode::Viewer);
+    keys(&mut app, b"o");
+    let log = app.log.as_mut().unwrap();
+    log.loaded(&log.request().unwrap().clone(), Ok(text));
+    keys(&mut app, b"\x1b[1;5F");
+    assert!(screen(&mut app).contains("final verdict"));
+    app.resize(24, 6);
+    assert!(screen(&mut app).contains("final verdict"));
+    keys(&mut app, b"\x1b[5~");
+    assert!(!screen(&mut app).contains("final verdict"));
+}
+
+#[test]
 fn output_and_history_return_one_view_at_a_time() {
     for back in [b"\x03", b"\x0f"] {
         let mut app = TuiApp::new(80, 8);

@@ -40,7 +40,9 @@ pub(crate) struct Log {
     label: String,
     page: Page,
     top: usize,
-    jump: Option<usize>,
+    // Keep the requested byte through reflow. Near EOF the first visible
+    // row is padding above the target, not the position the user chose.
+    anchor: Option<usize>,
     find: Option<Find>,
     selection: Option<selection::Selection>,
     copy: Option<String>,
@@ -96,7 +98,7 @@ impl Log {
             label,
             page: Page::Loading,
             top: 0,
-            jump: None,
+            anchor: None,
             find: None,
             selection: None,
             copy: None,
@@ -150,7 +152,7 @@ impl Log {
     fn go_to(&mut self, hit: Hit) {
         self.selection = None;
         self.go_to_page(hit.page);
-        self.jump = Some(hit.at);
+        self.anchor = Some(hit.at);
     }
 
     fn go_to_page(&mut self, start: u64) {
@@ -199,7 +201,7 @@ impl Log {
             _ => return,
         };
         self.go_to_page(start);
-        self.jump = match action {
+        self.anchor = match action {
             Some(Top) => Some(0),
             Some(End) => Some(usize::MAX),
             _ => None,
@@ -221,12 +223,13 @@ impl Log {
             if top == self.top {
                 if by < 0 && self.req.start > 0 {
                     self.go_to_page(self.req.start.saturating_sub(PAGE));
-                    self.jump = Some(usize::MAX);
+                    self.anchor = Some(usize::MAX);
                 } else if by > 0 && self.req.start.saturating_add(PAGE) < self.req.artifact.bytes {
                     self.go_to_page(self.req.start + PAGE);
-                    self.jump = None;
+                    self.anchor = None;
                 }
             } else {
+                self.anchor = None;
                 self.top = top;
             }
         }
@@ -264,15 +267,12 @@ impl Log {
                 w: measured,
                 rows,
             } => {
+                let mut anchor = self.anchor;
                 if *measured != w {
-                    let at = rows.starts.get(self.top).copied().unwrap_or(0);
+                    anchor = anchor.or_else(|| rows.starts.get(self.top).copied());
                     let empty = Row::default();
                     *rows = Rows::default();
                     rows.literal(text, Default::default(), &empty, &empty, w, 0);
-                    self.top = rows
-                        .starts
-                        .partition_point(|&start| start <= at)
-                        .saturating_sub(1);
                     *measured = w;
                 }
                 let row_at = |at| {
@@ -280,7 +280,7 @@ impl Log {
                         .partition_point(|&start| start <= at)
                         .saturating_sub(1)
                 };
-                if let Some(at) = self.jump.take() {
+                if let Some(at) = anchor {
                     self.top = row_at(at)
                 }
                 self.top = self
@@ -372,7 +372,7 @@ impl TuiApp {
             }
             Some(Shortcut::Find | Shortcut::Back | Shortcut::Cancel) if log.find.is_some() => {
                 log.find = None;
-                log.jump = None;
+                log.anchor = None;
                 log.feedback = None;
             }
             Some(Shortcut::Back | Shortcut::Cancel | Shortcut::Close) => self.log = None,

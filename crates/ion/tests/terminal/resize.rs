@@ -42,7 +42,21 @@ fn narrow_inspection_preserves_draft_and_evidence() {
         assert_eq!(body.matches("0023 USD").count(), 1, "{frame}");
         assert!(!body.contains("0022 USD"), "{frame}");
     });
-    pty.send("\x1b[27u");
+    // A match near EOF is shown with preceding context. That context
+    // wraps on narrow screens and must not push the match out of view.
+    pty.parser.screen_mut().set_size(24, 80);
+    pty.resize(80, 24);
+    pty.wait_visible("pricing: checked subtotal 0023 USD");
+    pty.send("\x1b[102;6u1800");
+    pty.wait_visible("1800 USD");
+    inspect_sizes(&mut pty, |frame| {
+        assert!(
+            frame.lines().collect::<String>().contains("1800 USD"),
+            "{frame}"
+        );
+        assert!(frame.contains("1/1"), "{frame}");
+    });
+    pty.send("\x1b[27u\x1b[27u");
     pty.wait_visible("History · Esc back");
     assert!(pty.parser.screen().contents().contains("Bash"));
     return_and_disclose(&mut pty);
