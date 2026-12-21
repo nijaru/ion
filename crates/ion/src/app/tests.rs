@@ -472,7 +472,11 @@ fn restoring_a_queued_skill_keeps_the_invocation_only_when_it_stands_alone() {
             for preview in [false, true] {
                 let mut app = TuiApp::new(80, 24);
                 app.activate(TurnId(7));
-                app.queue_input("expanded".into(), true, Some(invocation.into()));
+                app.queue_input(
+                    "expanded".into(),
+                    app.delivery(true),
+                    Some(invocation.into()),
+                );
                 if extra {
                     app.queue_prompt("other".into(), true);
                 }

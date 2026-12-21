@@ -479,6 +479,8 @@ so body edits take effect immediately.
 
 Type `/skill:` to list skills and press `Tab` to complete a name. `/skill:design review the retry logic`
 sends the skill body and task. Unknown names stay in the draft. `//skill:design` sends literal text.
+Use `Alt+Enter` to queue a skill behind a running turn. If that turn fails or stops,
+Ion restores the queued input for review even if the skill is still loading.
 
 ### Context and caching
 

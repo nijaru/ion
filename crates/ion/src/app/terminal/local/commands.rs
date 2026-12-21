@@ -127,7 +127,9 @@ pub(super) fn joined(
     };
     // A stop acknowledgement can release the editor before this task joins.
     // A newly queued start owns its own steers and follow-ups.
-    if !app.pending.starting() && app.pending.len() != 0 {
+    if !app.pending.starting()
+        && (app.pending.len() != 0 || app.skill_submit.dependent(app.composer.rev()))
+    {
         app.dequeue();
     }
     if let Some(warning) = warning {

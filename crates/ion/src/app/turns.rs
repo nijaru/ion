@@ -46,6 +46,13 @@ pub(super) struct Pending {
     withdrawn: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Delivery {
+    Start,
+    Steer,
+    FollowUp,
+}
+
 struct Prompt {
     text: String,
     invocation: Option<String>,
@@ -208,19 +215,29 @@ impl TuiApp {
     }
 
     pub(super) fn queue_prompt(&mut self, text: String, follow_up: bool) {
-        self.queue_input(text, follow_up, None);
+        self.queue_input(text, self.delivery(follow_up), None);
+    }
+
+    pub(super) fn delivery(&self, follow_up: bool) -> Delivery {
+        if !self.busy() {
+            Delivery::Start
+        } else if follow_up {
+            Delivery::FollowUp
+        } else {
+            Delivery::Steer
+        }
     }
 
     pub(super) fn queue_input(
         &mut self,
         text: String,
-        follow_up: bool,
+        delivery: Delivery,
         invocation: Option<String>,
     ) {
         let text = Prompt { text, invocation };
-        if !self.busy() {
+        if delivery == Delivery::Start && !self.busy() {
             self.pending.start = Admission::Queued(Start::Prompt(text));
-        } else if !follow_up
+        } else if delivery == Delivery::Steer
             && !self.operator
             && !self.stopping()
             && self.manual_compact == ManualCompact::Idle
@@ -373,9 +390,11 @@ impl TuiApp {
 
     fn recall_queue(&mut self) -> usize {
         self.pending.withdrawn = true;
+        // An unexpanded invocation is still editable in the composer.
+        let skill = usize::from(self.skill_submit.withdraw(self.composer.rev()));
         let n = self.pending.len();
         if n == 0 {
-            return 0;
+            return skill;
         }
         self.dismiss_complete();
         // Decide whether a skill stands alone against the parked draft,
@@ -394,14 +413,14 @@ impl TuiApp {
             if let Some(command) = prompt.invocation
                 && self.composer.restore_command(command).is_ok()
             {
-                return 1;
+                return 1 + skill;
             }
             self.composer.prepend_prompt(prompt.text);
         } else {
             let text = prompts.map(|p| p.text).collect::<Vec<_>>().join("\n\n");
             self.composer.prepend_prompt(text);
         }
-        n
+        n + skill
     }
 
     pub(super) fn activate(&mut self, turn: TurnId) {

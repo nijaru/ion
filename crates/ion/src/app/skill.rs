@@ -1,12 +1,12 @@
 use std::{future::Future, path::PathBuf};
 
-use super::{SkillCommand, TuiApp, TuiHost, commands::SKILL};
+use super::{SkillCommand, TuiApp, TuiHost, commands::SKILL, turns::Delivery};
 
 #[derive(Clone, Copy)]
 struct Request {
     id: u64,
     rev: u64,
-    follow_up: bool,
+    delivery: Delivery,
 }
 
 #[derive(Default)]
@@ -16,17 +16,30 @@ pub(super) struct Submit {
 }
 
 impl Submit {
-    pub(super) fn start(&mut self, rev: u64, follow_up: bool) {
+    pub(super) fn start(&mut self, rev: u64, delivery: Delivery) {
         self.id += 1;
         self.pending = Some(Request {
             id: self.id,
             rev,
-            follow_up,
+            delivery,
         });
     }
 
     pub(super) fn clear(&mut self) {
         self.pending = None;
+    }
+
+    pub(super) fn dependent(&self, rev: u64) -> bool {
+        self.current(rev)
+            .is_some_and(|r| r.delivery != Delivery::Start)
+    }
+
+    pub(super) fn withdraw(&mut self, rev: u64) -> bool {
+        let pending = self.dependent(rev);
+        if pending {
+            self.clear();
+        }
+        pending
     }
 
     fn current(&self, rev: u64) -> Option<Request> {
@@ -59,10 +72,10 @@ impl TuiApp {
     fn skill_finished(&mut self, req: Request, res: Result<String, String>) {
         self.skill_submit.clear();
         match res {
-            Ok(text) if self.can_submit_prompt(req.follow_up) => {
+            Ok(text) if self.can_submit_prompt(req.delivery == Delivery::FollowUp) => {
                 let invocation = self.composer.take();
                 self.status = None;
-                self.queue_input(text, req.follow_up, Some(invocation));
+                self.queue_input(text, req.delivery, Some(invocation));
                 self.update_complete();
             }
             Ok(_) => {}

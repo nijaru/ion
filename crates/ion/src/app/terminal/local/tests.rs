@@ -634,7 +634,7 @@ fn refused_skill_keeps_its_editable_invocation_without_overwriting_new_input() {
             ion_ai::WireError::Auth("No model available".into()).into(),
         ] {
             let mut app = TuiApp::new(80, 24);
-            app.queue_input("expanded".into(), false, Some(command.into()));
+            app.queue_input("expanded".into(), app.delivery(false), Some(command.into()));
             let action = app.next_action().unwrap();
             app.composer.insert(draft);
             completed(&mut app, action, Err(err)).unwrap();
@@ -846,6 +846,79 @@ fn late_steer_refusal_does_not_attach_to_an_unrelated_start() {
         })
     );
     assert_eq!(app.queued(), 0);
+}
+
+#[test]
+fn slow_skill_expansion_obeys_the_outcome_of_the_turn_it_was_queued_on() {
+    use futures_util::FutureExt;
+    use ion_session::TurnOutcome;
+    use std::future::ready;
+    for (finish_first, outcome) in [
+        (true, TurnOutcome::MaxTokens),
+        (false, TurnOutcome::MaxTokens),
+        (true, TurnOutcome::Completed),
+        (false, TurnOutcome::Completed),
+    ] {
+        let mut app = TuiApp::new(80, 24);
+        let turn = TurnId(1);
+        app.activate(turn);
+        app.skills_loaded(
+            0,
+            Ok(vec![crate::SkillCommand {
+                name: "review".into(),
+                path: "review".into(),
+            }]),
+        );
+        let invocation = "/skill:review changes";
+        app.composer.insert(invocation);
+        app.key(crate::Key::AltEnter);
+        let mut jobs = skill::Jobs::new();
+        let sync = |jobs: &mut skill::Jobs<_, _>, app: &mut TuiApp| {
+            jobs.sync(
+                app,
+                true,
+                |_| ready(Ok(vec![])),
+                |_, _| ready(Ok("expanded".into())),
+            );
+        };
+        sync(&mut jobs, &mut app);
+        app.settle(turn);
+        let finish = |jobs: &mut skill::Jobs<_, _>, app: &mut TuiApp| {
+            assert!(matches!(jobs.wait().now_or_never(), Some(None)));
+            sync(jobs, app);
+        };
+        if finish_first {
+            finish(&mut jobs, &mut app);
+        }
+        let success = outcome == TurnOutcome::Completed;
+        commands::joined(
+            &mut app,
+            Ok(ion_agent::TurnSummary {
+                turn,
+                rev: ion_session::Seq(2),
+                outcome,
+                text: String::new(),
+                usage: Default::default(),
+            }),
+        )
+        .unwrap();
+        if !finish_first {
+            finish(&mut jobs, &mut app);
+        }
+        if success {
+            assert_eq!(
+                app.next_action(),
+                Some(Action::Submit {
+                    intent: Intent::FollowUp,
+                    text: "expanded".into(),
+                })
+            );
+        } else {
+            assert_eq!(app.composer.text(), invocation);
+        }
+        assert_eq!(app.next_action(), None, "finish_first={finish_first}");
+        assert!(!app.composer.literal());
+    }
 }
 
 #[test]

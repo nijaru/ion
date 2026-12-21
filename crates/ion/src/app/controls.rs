@@ -514,7 +514,9 @@ impl TuiApp {
             return;
         }
         if skill {
-            self.skill_submit.start(self.composer.rev(), follow_up);
+            // A slow expansion must still depend on the work active at Enter.
+            self.skill_submit
+                .start(self.composer.rev(), self.delivery(follow_up));
             return;
         }
         let mut text = self.composer.take();
