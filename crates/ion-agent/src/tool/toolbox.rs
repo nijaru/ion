@@ -39,8 +39,10 @@ impl Toolbox {
     }
 
     async fn run(self, input: Value, ctx: ToolContext) -> Result<ToolOutput, ToolError> {
-        let unavailable = || ToolError::InvalidArgs("optional tool not available".into());
-        let scope = ctx.scope.as_ref().ok_or_else(unavailable)?;
+        let scope = ctx
+            .scope
+            .as_ref()
+            .ok_or_else(|| ToolError::InvalidArgs("toolbox unavailable in this context".into()))?;
         let p = scope.profile();
         let available = |name: &str| {
             self.accepts(p, name)
@@ -55,7 +57,14 @@ impl Toolbox {
                 .tools
                 .spec(name)
                 .filter(|_| available(name))
-                .ok_or_else(unavailable)?;
+                .ok_or_else(|| {
+                    ToolError::InvalidArgs(if scope.direct(name) {
+                        "tool already declared; call it directly".into()
+                    } else {
+                        "optional tool unavailable; call toolbox with {} to list available names"
+                            .into()
+                    })
+                })?;
             if let Some(args) = input.get("args") {
                 return ctx.invoke_tool(name, args.clone()).await;
             }

@@ -113,6 +113,9 @@ async fn portable_calls_follow_frozen_authority_not_previous_discovery() {
         assert_eq!(results[id].0, ToolStatus::Error, "{id}");
     }
     assert!(results["bypass"].1.contains("toolbox"));
+    assert!(results["bypass"].1.contains("name and args"));
+    assert!(results["core"].1.contains("call it directly"));
+    assert!(results["stale"].1.contains("list"));
 }
 
 #[tokio::test]

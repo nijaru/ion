@@ -2,7 +2,7 @@ use super::{RetryPolicy, Room, driver::Attempt};
 use ion_ai::{ContentPart, Request, Response, WireError};
 use ion_session::{AttemptId, OccurrenceId, RejectedCall, TurnId, TurnMachine};
 use serde_json::Value;
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 // Turn and attempt numbers can coincide across sessions and redeliveries.
 // Keep this allocation alive until the worker returns, even on local hosts.
@@ -113,12 +113,19 @@ impl Delivery {
             .iter()
             .map(|tool| tool.name.clone())
             .collect();
+        let inactive = self
+            .req
+            .inactive_tools
+            .iter()
+            .map(|tool| tool.name.clone())
+            .collect();
         let response = self.retry.request(self.req, send, wait, cancelled).await?;
         Ok(Delivered {
             origin: self.origin,
             window: self.window,
             room: self.room,
             direct,
+            inactive,
             response,
         })
     }
@@ -129,7 +136,8 @@ pub struct Delivered {
     origin: Arc<Origin>,
     window: Option<u64>,
     room: Room,
-    direct: std::collections::BTreeSet<String>,
+    direct: BTreeSet<String>,
+    inactive: BTreeSet<String>,
     response: Response,
 }
 
@@ -174,10 +182,16 @@ impl Delivered {
                 let idx = u16::try_from(i)
                     .map_err(|_| WireError::Protocol("tool batch too large".into()))?;
                 if !self.direct.contains(name) {
-                    let reason = if nested(name) {
-                        "tool not declared for direct calls; invoke it via toolbox"
+                    let reason = if self.inactive.contains(name) {
+                        "tool disabled for this request; choose an enabled tool"
+                    } else if nested(name) {
+                        if self.direct.contains("toolbox") {
+                            "tool not declared for direct calls; call toolbox with name for the schema or name and args to run it"
+                        } else {
+                            "tool unavailable for this request; choose a directly declared tool"
+                        }
                     } else {
-                        "unknown tool"
+                        "unknown tool; check the current tool names"
                     };
                     rejected.push(RejectedCall {
                         idx,

@@ -107,7 +107,11 @@ async fn gemini_toggles_only_the_allowlist_across_reopen() {
         ScriptedProvider::new([
             say("off"),
             say("on"),
-            calls(vec![call("stale", "optional", json!({}))]),
+            calls(vec![
+                call("stale", "optional", json!({})),
+                call("hidden", "toolbox", json!({})),
+                call("missing", "missing", json!({})),
+            ]),
             say("denied"),
         ]),
     ));
@@ -132,7 +136,19 @@ async fn gemini_toggles_only_the_allowlist_across_reopen() {
     let s = rt.open_existing(&path).await.unwrap();
     s.prompt("off again").await.unwrap();
     let records = s.page(Seq(0), 64).await.unwrap();
-    assert!(records.iter().any(|r| matches!(&r.entry, Entry::ToolResult { call_id, status: ToolStatus::Error, .. } if call_id == "stale")));
+    for (id, hint) in [
+        ("stale", "disabled"),
+        ("hidden", "unavailable"),
+        ("missing", "unknown tool"),
+    ] {
+        assert!(
+            records.iter().any(|r| matches!(&r.entry,
+                Entry::ToolResult { call_id, status: ToolStatus::Error, model_view, .. }
+                    if call_id == id && model_view.contains(hint) && !model_view.contains("toolbox")
+            )),
+            "{id}"
+        );
+    }
     assert!(
         !records
             .iter()

@@ -176,6 +176,12 @@ impl Scope {
         self.context.as_ref().is_some_and(|c| c.is_nested(name))
     }
 
+    pub(crate) fn direct(&self, name: &str) -> bool {
+        self.context
+            .as_ref()
+            .is_some_and(|c| !c.is_nested(name) && c.active_tools().any(|t| t.name == name))
+    }
+
     pub(crate) fn profile(&self) -> &RuntimeProfile {
         &self.profile
     }
