@@ -128,6 +128,15 @@ impl McpManager {
                 out.truncated = true;
                 break;
             }
+            if gate.expired() {
+                failed = true;
+                let error = SearchError {
+                    server: name.clone(),
+                    error: "MCP operation timed out".into(),
+                };
+                out.truncated |= !push(&mut out.errors, error, &mut used, cap)?;
+                continue;
+            }
             let tools = match server.list(name, args.refresh, &gate).await {
                 Ok(tools) => {
                     listed = true;
@@ -156,7 +165,7 @@ impl McpManager {
                 }
             }
         }
-        gate.check()?;
+        gate.check_open()?;
         // Reconciliation may have retired tools. The bounded merge still
         // enforces the cap if another caller stages changes in the meantime.
         let limit =

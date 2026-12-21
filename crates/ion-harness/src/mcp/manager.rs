@@ -327,12 +327,20 @@ impl Descriptor {
         if !input_schema.is_object() || input_schema["type"] != "object" {
             return Err(Fault::Message("invalid MCP tool input schema"));
         }
-        secrets.redact_value(&mut input_schema);
+        if secrets.contains_key(&input_schema) {
+            return Err(Fault::Message(
+                "MCP tool input schema key contains a configured credential",
+            ));
+        }
+        secrets.redact_value_strings(&mut input_schema);
         let bytes = input_schema.to_string().len();
         if bytes > 8 * 1024 {
             return Err(Fault::Message(
                 "MCP tool input schema exceeds the byte limit",
             ));
+        }
+        if ion_agent::ToolCatalog::validate_schema(&input_schema).is_err() {
+            return Err(Fault::Message("invalid MCP tool input schema"));
         }
         let description = match &val["description"] {
             Value::String(s) => secrets.redact(s, 1024).into_owned(),
@@ -394,5 +402,42 @@ mod tests {
         assert!(msg.contains("invalid MCP tools/list result"), "{msg}");
         assert!(msg.contains("closing MCP connection"), "{msg}");
         assert!(msg.contains("could not reap MCP subprocess"), "{msg}");
+    }
+
+    #[test]
+    fn descriptor_rejects_uncompilable_schemas_and_credential_schema_keys() {
+        let mut secrets = Secrets::default();
+        secrets.add("super-secret-token");
+        let bad_schema = json!({
+            "name": "broken",
+            "description": "bad",
+            "inputSchema": {"type": "object", "properties": []}
+        });
+        assert!(Descriptor::parse("demo", &bad_schema, &secrets).is_err());
+
+        let leaky_key = json!({
+            "name": "ok",
+            "description": "ok",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"super-secret-token": {"type": "string"}}
+            }
+        });
+        assert!(Descriptor::parse("demo", &leaky_key, &secrets).is_err());
+
+        // String values in schema (e.g., descriptions) are redacted without mutating keys.
+        let valid = json!({
+            "name": "ok",
+            "description": "token super-secret-token",
+            "inputSchema": {
+                "type": "object",
+                "description": "has super-secret-token",
+                "properties": {"line1": {"type": "string"}}
+            }
+        });
+        let (desc, _) = Descriptor::parse("demo", &valid, &secrets).unwrap();
+        assert_eq!(desc.description, "token [REDACTED]");
+        assert_eq!(desc.input_schema["description"], "has [REDACTED]");
+        assert!(desc.input_schema["properties"].get("line1").is_some());
     }
 }

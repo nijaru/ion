@@ -196,3 +196,63 @@ async fn resume_reopens_journal_and_seals_full_truncated_output() {
     assert_eq!(s.wait(first.turn).await.unwrap(), first);
     s.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn resuming_read_only_child_without_tools_preserves_narrowed_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("parent.db");
+    let p = Arc::new(ScriptedProvider::new([
+        calls(vec![call(
+            "a",
+            "subagent",
+            json!({"prompt": "first", "read_only": true, "tools": ["read"]}),
+        )]),
+        say("first child done"),
+        say("parent turn 1"),
+    ]));
+    let tools = || {
+        let mut t = ion_harness::tools();
+        t.push(Arc::new(SubagentTool::new()));
+        t
+    };
+    let s = rt(p.clone())
+        .cwd(dir.path())
+        .tools(tools())
+        .build()
+        .unwrap()
+        .open_or_create(&db)
+        .await
+        .unwrap();
+    s.prompt("start").await.unwrap();
+    let view: Value = serde_json::from_str(&results(&s).await[0].1).unwrap();
+    let id = view["child_id"].as_str().unwrap().to_owned();
+    let reqs = p.requests();
+    let first_tools: Vec<_> = reqs[1].tools.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(first_tools, ["read"]);
+    s.close().await.unwrap();
+
+    // Resuming with read_only:true and no explicit tools must intersect the
+    // previous narrowed tool set rather than expanding to all read-only tools.
+    let p = Arc::new(ScriptedProvider::new([
+        calls(vec![call(
+            "b",
+            "subagent",
+            json!({"prompt": "continue", "resume": id, "read_only": true}),
+        )]),
+        say("second child done"),
+        say("parent turn 2"),
+    ]));
+    let s = rt(p.clone())
+        .cwd(dir.path())
+        .tools(tools())
+        .build()
+        .unwrap()
+        .open_existing(&db)
+        .await
+        .unwrap();
+    s.prompt("resume").await.unwrap();
+    let reqs = p.requests();
+    let resumed_tools: Vec<_> = reqs[1].tools.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(resumed_tools, ["read"]);
+    s.close().await.unwrap();
+}

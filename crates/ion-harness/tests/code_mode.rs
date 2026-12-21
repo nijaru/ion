@@ -432,7 +432,11 @@ async fn conversion_and_utf8_artifact_output() {
     let raw = String::from_utf8(out.raw.unwrap()).unwrap();
     assert_eq!(read_result(&raw), json!([u64::MAX, null, true, 1.5]));
     assert!(raw.ends_with(&format!("{}\n", "é".repeat(30))));
-    assert!(raw.starts_with(&out.model_view));
+    let prefix = out
+        .model_view
+        .strip_suffix("\n[output truncated]")
+        .expect("truncated codemode output should include truncation marker");
+    assert!(raw.starts_with(prefix));
     assert!(out.model_view.len() <= 63);
     assert!(!out.raw_truncated);
     for code in [

@@ -134,14 +134,23 @@ impl<'a> Gate<'a> {
         }
     }
 
-    pub fn check(&self) -> Result<(), ToolError> {
+    pub fn check_open(&self) -> Result<(), ToolError> {
         if self.cancel.is_cancelled() {
             return Err(ToolError::Cancelled);
         }
         if self.close.is_cancelled() {
             return Err(Fault::Message("MCP manager is closed").into());
         }
-        if Instant::now() >= self.end {
+        Ok(())
+    }
+
+    pub fn expired(&self) -> bool {
+        Instant::now() >= self.end
+    }
+
+    pub fn check(&self) -> Result<(), ToolError> {
+        self.check_open()?;
+        if self.expired() {
             return Err(Fault::Message("MCP operation timed out").into());
         }
         Ok(())
@@ -171,8 +180,13 @@ impl Client {
             config::Server::Stdio(cfg) => {
                 let env = super::stdio::environment(cfg, env);
                 let mut secrets = Secrets::default();
-                for val in env.iter().filter_map(|(_, val)| val.to_str()) {
-                    secrets.add(val);
+                for (key, val) in env
+                    .iter()
+                    .filter_map(|(k, v)| Some((k.as_str(), v.to_str()?)))
+                {
+                    if is_redactable_env(key, val) {
+                        secrets.add(val);
+                    }
                 }
                 (
                     Link::Stdio(Box::new(Stdio::new(cfg, &env, policy)?)),
@@ -418,6 +432,43 @@ impl Secrets {
         Cow::Owned(out)
     }
 
+    pub fn contains_key(&self, val: &Value) -> bool {
+        if self.0.is_empty() {
+            return false;
+        }
+        match val {
+            Value::Array(items) => items.iter().any(|v| self.contains_key(v)),
+            Value::Object(obj) => obj
+                .iter()
+                .any(|(k, v)| self.contains(k) || self.contains_key(v)),
+            _ => false,
+        }
+    }
+
+    pub fn redact_value_strings(&self, val: &mut Value) {
+        if self.0.is_empty() {
+            return;
+        }
+        match val {
+            Value::String(s) => {
+                if let Cow::Owned(out) = self.redact(s, FRAME_LIMIT) {
+                    *s = out;
+                }
+            }
+            Value::Array(items) => {
+                for val in items {
+                    self.redact_value_strings(val);
+                }
+            }
+            Value::Object(obj) => {
+                for val in obj.values_mut() {
+                    self.redact_value_strings(val);
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub fn redact_value(&self, val: &mut Value) {
         if self.0.is_empty() {
             return;
@@ -452,3 +503,45 @@ impl Secrets {
 #[cfg(all(test, unix))]
 #[path = "client_tests.rs"]
 mod tests;
+
+fn is_redactable_env(key: &str, val: &str) -> bool {
+    if val.len() < 4
+        || matches!(
+            val.to_ascii_lowercase().as_str(),
+            "true" | "false" | "yes" | "no" | "on" | "off"
+        )
+    {
+        return false;
+    }
+    if key.starts_with("LC_") || key.starts_with("XDG_") {
+        return false;
+    }
+    !matches!(
+        key,
+        "NO_COLOR"
+            | "FORCE_COLOR"
+            | "CLICOLOR"
+            | "CLICOLOR_FORCE"
+            | "COLORTERM"
+            | "TERM"
+            | "LANG"
+            | "TZ"
+            | "PATH"
+            | "HOME"
+            | "USER"
+            | "LOGNAME"
+            | "TMPDIR"
+            | "TEMP"
+            | "TMP"
+            | "SHELL"
+            | "PWD"
+            | "EDITOR"
+            | "VISUAL"
+            | "PAGER"
+            | "RUST_LOG"
+            | "RUST_BACKTRACE"
+            | "NODE_ENV"
+            | "PYTHONUNBUFFERED"
+            | "PYTHONDONTWRITEBYTECODE"
+    )
+}

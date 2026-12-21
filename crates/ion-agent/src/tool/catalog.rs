@@ -60,6 +60,12 @@ impl Registered {
 }
 
 impl ToolCatalog {
+    pub fn validate_schema(schema: &Value) -> Result<(), String> {
+        jsonschema::validator_for(schema)
+            .map(|_| ())
+            .map_err(|err| err.to_string())
+    }
+
     pub fn new(tools: impl IntoIterator<Item = Arc<dyn Tool>>) -> Result<Self, RuntimeError> {
         let mut entries = BTreeMap::new();
         for tool in tools {

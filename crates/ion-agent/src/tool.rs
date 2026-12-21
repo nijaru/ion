@@ -98,6 +98,9 @@ pub struct ChildSession {
     /// Explicit subset of the parent's tools. When omitted, a new child inherits
     /// the active tools; a resumed child keeps only previously active names.
     pub tools: Option<Vec<String>>,
+    /// Upper bound on active parent tools (for example, read-only mode) that
+    /// still allows a resumed child to intersect its previously saved tool names.
+    pub max_tools: Option<Vec<String>>,
     pub system_prefix: Option<String>,
     pub model: Option<ResolvedModel>,
     pub max_steps: Option<u32>,
@@ -120,6 +123,7 @@ impl fmt::Debug for ChildSession {
             .field("cwd", &self.cwd)
             .field("memory", &self.memory)
             .field("tools", &self.tools)
+            .field("max_tools", &self.max_tools)
             .field("system_prefix", &self.system_prefix)
             .field("model", &self.model.as_ref().map(|route| &route.model))
             .field("max_steps", &self.max_steps)

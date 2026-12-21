@@ -52,26 +52,31 @@ impl SubagentTool {
         child.cwd = a.cwd;
         child.resume = a.resume;
         child.max_steps = a.max_steps;
-        child.tools = if a.read_only {
+        if a.read_only {
             let active = ctx.active_tools().ok_or_else(|| {
                 ToolError::InvalidArgs("subagent requires a runtime tool context".into())
             })?;
-            Some(
+            let read_only = |names: Option<&[String]>| -> Vec<String> {
                 crate::READ_ONLY
                     .iter()
                     .copied()
                     .filter(|name| {
                         active.get(name).is_some()
-                            && a.tools
-                                .as_ref()
-                                .is_none_or(|names| names.iter().any(|n| n == name))
+                            && names.is_none_or(|list| list.iter().any(|n| n == name))
                     })
                     .map(str::to_owned)
-                    .collect(),
-            )
+                    .collect()
+            };
+            if let Some(names) = a.tools.as_deref() {
+                child.tools = Some(read_only(Some(names)));
+            } else {
+                // Keep `child.tools` unset so resuming a read-only child still
+                // intersects its previously saved tool names with the read-only ceiling.
+                child.max_tools = Some(read_only(None));
+            }
         } else {
-            a.tools
-        };
+            child.tools = a.tools;
+        }
         child.system_prefix = a.role;
         if let Some(route) = a.model {
             let resolve = self.resolve.as_ref().ok_or_else(|| {

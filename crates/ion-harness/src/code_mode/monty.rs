@@ -112,7 +112,13 @@ impl CodeRuntime for MontyRuntime {
         slice(ctx, move |ctx| {
             let MontyState { call, run } = *state;
             let reply = match result {
-                Ok(val) => ExtFunctionResult::Return(convert::from_json(val, run.limits)?),
+                Ok(val) => match convert::from_json(val, run.limits) {
+                    Ok(obj) => ExtFunctionResult::Return(obj),
+                    Err(CodeError::LimitExceeded(msg)) => {
+                        exception(CodeError::HostCall(format!("tool result limit: {msg}")))
+                    }
+                    Err(err) => return Err(err),
+                },
                 Err(err @ CodeError::HostCall(_)) => exception(err),
                 Err(err) => return Err(err),
             };

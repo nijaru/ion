@@ -192,6 +192,10 @@ impl Scope {
         });
         let mut profile = (*self.profile).clone();
         profile.restorer = None;
+        if let Some(ceiling) = spec.max_tools {
+            profile.reserved.clear();
+            profile.tools = profile.tools.subset(ceiling)?;
+        }
         if let Some(tools) = spec.tools {
             profile.reserved.clear();
             profile.tools = profile.tools.subset(tools)?;

@@ -59,7 +59,7 @@ impl Tool for ReadTool {
             json!({
                 "path": {"type": "string"},
                 "offset": {"type": ["integer", "null"], "minimum": 1, "description": "First line to read (1-indexed)."},
-                "byte_offset": {"type": ["integer", "null"], "minimum": 0, "description": "Absolute UTF-8 byte offset from next_byte_offset. Takes precedence over offset."},
+                "byte_offset": {"type": ["integer", "null"], "minimum": 0, "description": "Absolute UTF-8 byte offset from next_byte_offset. Takes precedence over offset (0 is treated as unset when offset is also set)."},
                 "limit": {"type": ["integer", "null"], "minimum": 1, "description": "Maximum number of lines to read."}
             }),
             &["path"],

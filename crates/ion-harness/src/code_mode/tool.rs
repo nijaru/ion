@@ -35,11 +35,12 @@ impl CodeExecTool {
                 CodeStep::Complete(outcome) => return Ok(outcome),
                 CodeStep::Yield { request, state } => (request, state),
             };
+            let max_result_bytes = self.limits.max_result_bytes;
             let result = match request {
                 HostRequest::CallTool { name, args } => ctx
                     .invoke_tool(&name, args)
                     .await
-                    .map(tool_result)
+                    .map(|out| tool_result(out, max_result_bytes))
                     .map_err(|err| match err {
                         ToolError::InvalidArgs(_)
                             if ctx
@@ -197,9 +198,37 @@ impl Tool for CodeExecTool {
     }
 }
 
-fn tool_result(out: ToolOutput) -> Value {
-    let truncated = out.truncated;
-    json!({"ok": !out.is_error(), "output": out.model_view, "omitted_images": out.images.len(), "truncated": truncated})
+fn tool_result(out: ToolOutput, max_bytes: usize) -> Value {
+    let ok = !out.is_error();
+    let omitted_images = out.images.len();
+    let mut truncated = out.truncated;
+    let mut output = out.model_view;
+    let make = |output: &str, truncated: bool| json!({"ok": ok, "output": output, "omitted_images": omitted_images, "truncated": truncated});
+    let val = make(&output, truncated);
+    if ion_ai::json_len(&val).is_ok_and(|n| n <= max_bytes) {
+        return val;
+    }
+    // JSON escaping (e.g. control chars expanding 6x) can push an otherwise
+    // within-budget tool output over the VM's serialized result limit.
+    truncated = true;
+    let overhead = ion_ai::json_len(&make("", true)).unwrap_or(64);
+    let budget = max_bytes.saturating_sub(overhead);
+    let mut lo = 0usize;
+    let mut hi = output.len();
+    while lo < hi {
+        let mid = output.floor_char_boundary(lo + (hi - lo).div_ceil(2));
+        if mid == lo {
+            break;
+        }
+        let encoded = serde_json::to_string(&output[..mid]).map_or(usize::MAX, |s| s.len() - 2);
+        if encoded <= budget {
+            lo = mid;
+        } else {
+            hi = output.floor_char_boundary(mid.saturating_sub(1));
+        }
+    }
+    output.truncate(lo);
+    make(&output, truncated)
 }
 
 #[test]
@@ -212,14 +241,23 @@ fn nested_result_discloses_missing_media_and_partial_text() {
         truncated: true,
         ..Default::default()
     };
-    let result = tool_result(out);
+    let result = tool_result(out, 128 * 1024);
     assert_eq!(result["omitted_images"], 1);
     assert_eq!(result["truncated"], true);
-    let literal = tool_result(crate::text("[Truncated]\n[bytes]\n[results]".into()));
+    let literal = tool_result(
+        crate::text("[Truncated]\n[bytes]\n[results]".into()),
+        128 * 1024,
+    );
     assert_eq!(literal["truncated"], false);
+
+    // Control characters expand 6x in JSON; bound serialized result without aborting Python.
+    let expanded = tool_result(crate::text("\u{0001}".repeat(24_000)), 128 * 1024);
+    assert_eq!(expanded["truncated"], true);
+    assert!(ion_ai::json_len(&expanded).unwrap() <= 128 * 1024);
 }
 
 fn render(out: CodeOutcome, cap: usize, raw_cap: usize) -> ToolOutput {
+    const TRUNCATED: &str = "\n[output truncated]";
     let mut view = format!("host_calls={}\nresult={}", out.host_calls, out.value);
     if !out.stdout.is_empty() {
         view.push_str("\nstdout:\n");
@@ -228,8 +266,12 @@ fn render(out: CodeOutcome, cap: usize, raw_cap: usize) -> ToolOutput {
     if view.len() <= cap {
         return crate::text(view);
     }
-    let n = view.floor_char_boundary(cap);
-    let model_view = view[..n].to_owned();
+    let model_view = if cap > TRUNCATED.len() {
+        let n = view.floor_char_boundary(cap - TRUNCATED.len());
+        format!("{}{TRUNCATED}", &view[..n])
+    } else {
+        view[..view.floor_char_boundary(cap)].to_owned()
+    };
     let raw_truncated = view.len() > raw_cap;
     view.truncate(view.floor_char_boundary(raw_cap));
     ToolOutput {
@@ -239,4 +281,17 @@ fn render(out: CodeOutcome, cap: usize, raw_cap: usize) -> ToolOutput {
         raw_truncated,
         ..ToolOutput::default()
     }
+}
+
+#[test]
+fn render_discloses_truncation_within_the_model_budget() {
+    let out = CodeOutcome {
+        value: Value::Null,
+        stdout: "x".repeat(200),
+        host_calls: 1,
+    };
+    let rendered = render(out, 80, 1024);
+    assert!(rendered.truncated);
+    assert!(rendered.model_view.len() <= 80);
+    assert!(rendered.model_view.ends_with("\n[output truncated]"));
 }
