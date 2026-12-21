@@ -664,24 +664,29 @@ fn blocked_file_navigation_waits_for_paint_but_not_for_a_replacement() {
 
 #[test]
 fn queued_file_enter_cannot_submit_the_draft_when_results_disappear() {
-    let mut app = file_app();
-    let blocked = Cell::new(false);
-    let mut out = ShadowDiff::new(Output(&blocked));
-    feed(&mut app, b"@file");
-    let (id, ..) = app.file_scan().unwrap();
-    app.files_loaded(id, vec!["file-a".into(), "file-b".into()]);
-    feed(&mut app, b" \x1b[D");
-    let (id, ..) = app.file_scan().unwrap();
-    paint(&mut app, &mut out);
-    let mut events = Decoder::default().feed(b"\x1b[B\r").into();
-    let now = Instant::now();
-    blocked.set(true);
-    app.pump(&mut events, now, &mut out).unwrap();
-    app.files_loaded(id, Vec::new());
-    app.pump(&mut events, now, &mut out).unwrap();
-    assert_eq!(app.next_action(), None);
-    assert!(events.is_empty());
-    assert_eq!(app.composer.text(), "@file ");
+    for resize in [false, true] {
+        let mut app = file_app();
+        let blocked = Cell::new(false);
+        let mut out = ShadowDiff::new(Output(&blocked));
+        feed(&mut app, b"@file");
+        let (id, ..) = app.file_scan().unwrap();
+        app.files_loaded(id, vec!["file-a".into(), "file-b".into()]);
+        feed(&mut app, b" \x1b[D");
+        let (id, ..) = app.file_scan().unwrap();
+        paint(&mut app, &mut out);
+        let mut events = Decoder::default().feed(b"\x1b[B\r").into();
+        let now = Instant::now();
+        blocked.set(true);
+        app.pump(&mut events, now, &mut out).unwrap();
+        app.files_loaded(id, Vec::new());
+        if resize {
+            events.push_front(TermEvent::Resize(80, 25));
+        }
+        app.pump(&mut events, now, &mut out).unwrap();
+        assert_eq!(app.next_action(), None);
+        assert!(events.is_empty());
+        assert_eq!(app.composer.text(), "@file ");
+    }
 }
 
 #[test]

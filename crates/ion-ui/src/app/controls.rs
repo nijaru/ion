@@ -213,6 +213,13 @@ impl TuiApp {
         input: &mut VecDeque<TermEvent>,
         out: &crate::ShadowDiff<W>,
     ) -> Result<bool, TuiError> {
+        // The terminal prepends resizes ahead of buffered keys. Apply them
+        // before revalidating the selection that owned the pending key.
+        while self.queued_confirmation.is_some()
+            && let Some(resize) = input.pop_front_if(|e| matches!(e, TermEvent::Resize(..)))
+        {
+            self.step(resize, None)?;
+        }
         if let Some((key, id)) = self.queued_confirmation.take()
             && input.front() == Some(&TermEvent::Key(key))
         {
