@@ -120,6 +120,37 @@ async fn scoped_completion_and_grep_share_workspace_exclusions() {
 }
 
 #[tokio::test]
+async fn grep_shows_the_full_diagnostic_inside_a_generated_line() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    save(&cli, vec![route("local", sock.local_addr().unwrap())]);
+    let hit = format!("error: {} at src/main.rs:42", "x".repeat(440));
+    fs::write(
+        cli.path().join("build.log"),
+        format!("{}[{hit}] extra", "a".repeat(900)),
+    )
+    .unwrap();
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--tools", "+grep"]));
+    tty.ready().await;
+    tty.send("find the build error\r").await;
+    let (mut conn, _) = request(&sock).await;
+    let args = json!({"path":"build.log","pattern":"error: [^\\]]+"});
+    respond(&mut conn, &[
+        json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"search","function":{"name":"grep","arguments":args.to_string()}}]}}]}),
+        json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
+    ]).await;
+    let (mut conn, req) = request(&sock).await;
+    let result = req["messages"].as_array().unwrap().last().unwrap()["content"]
+        .as_str()
+        .unwrap();
+    assert!(result.contains(&hit), "{result}");
+    say(&mut conn, "Located the error").await;
+    tty.until_idle("Located the error").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn completion_survives_a_tool_result_and_find_without_submitting_the_draft() {
     for mode in ["--inline", "--fullscreen"] {
         let Some(sock) = listen().await else { return };

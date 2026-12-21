@@ -318,7 +318,13 @@ fn preview(line: &[u8], hit: std::ops::Range<usize>, room: usize) -> (String, bo
         .take_while(|(i, _, _)| hit.start - i <= leading)
         .last()
         .map_or(hit.start, |(i, _, _)| i);
-    (window(&line[start..], room, start != 0).0, true)
+    let (snippet, end) = window(&line[start..], room, start != 0);
+    // The character limit can bind before the byte budget. Drop optional
+    // context rather than clipping the match (e.g. a diagnostic's location).
+    if start < hit.start && start + end < hit.end {
+        return (window(&line[hit.start..], room, true).0, true);
+    }
+    (snippet, true)
 }
 
 fn window(line: &[u8], room: usize, leading: bool) -> (String, usize) {

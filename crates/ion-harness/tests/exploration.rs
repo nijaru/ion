@@ -433,6 +433,26 @@ async fn grep_does_not_hide_matches_that_fit_on_the_page() {
 }
 
 #[tokio::test]
+async fn grep_prefers_the_complete_match_over_leading_context() {
+    let dir = tempfile::tempdir().unwrap();
+    for (count, tail) in [(498, "tail"), (499, "")] {
+        let hit = format!("BEGIN{}END", "λ".repeat(count - 8));
+        fs::write(
+            dir.path().join("log"),
+            format!("{}{hit}{tail}", "x".repeat(800)),
+        )
+        .unwrap();
+        let out = GrepTool::default()
+            .execute(json!({"pattern":"BEGIN.*END"}), ctx(dir.path(), 4096))
+            .await
+            .unwrap();
+        let snippet = out.model_view.strip_prefix("log:1:").unwrap();
+        assert!(snippet.contains(&hit), "{snippet}");
+        assert!(snippet.chars().count() <= 500 && out.truncated);
+    }
+}
+
+#[tokio::test]
 async fn grep_keeps_the_hit_and_its_trailing_context_at_the_limit() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path();
