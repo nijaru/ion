@@ -8,12 +8,21 @@ pub(super) struct Layout {
     width: u16,
     rows: Vec<Range<usize>>,
     col: Option<usize>,
+    // Unchanged prefix and suffix byte counts across edits since the last wrap.
+    unchanged: Option<(usize, usize)>,
 }
 
 impl Layout {
     pub(super) fn invalidate(&mut self) {
         self.rows.clear();
+        self.unchanged = None;
         self.col = None;
+    }
+
+    pub(super) fn edited(&mut self, prefix: usize, suffix: usize) {
+        let (left, right) = self.unchanged.get_or_insert((prefix, suffix));
+        *left = (*left).min(prefix);
+        *right = (*right).min(suffix);
     }
 
     pub(super) fn reset_column(&mut self) {
@@ -77,19 +86,26 @@ impl Composer {
     }
 
     fn wrap(&mut self) -> &[Range<usize>] {
-        if self.layout.rows.is_empty() {
-            let w = self.layout.width.max(1);
-            let mut start = 0;
-            let mut lines = self.projection.visible(&self.text).split('\n').peekable();
-            while let Some(line) = lines.next() {
-                let text = if lines.peek().is_some() {
-                    line.strip_suffix('\r').unwrap_or(line)
-                } else {
-                    line
-                };
-                wrap_line(text, start, w, &mut self.layout.rows);
-                start += line.len() + 1;
+        let text = self.projection.visible(&self.text);
+        let w = self.layout.width.max(1);
+        let rows = &mut self.layout.rows;
+        if let (Some(last), Some((prefix, suffix))) = (rows.last(), self.layout.unchanged.take()) {
+            // Only hard breaks isolate wrapping. Include both sides of a
+            // deleted newline and any newly inserted lines in the reflow.
+            let start = text[..prefix].rfind('\n').map_or(0, |i| i + 1);
+            let tail = text.len() - suffix;
+            let end = text[tail..].find('\n').map_or(text.len(), |i| tail + i);
+            let old_end = last.end - (text.len() - end);
+            let first = rows.partition_point(|r| r.start < start);
+            let after = rows.partition_point(|r| r.start <= old_end);
+            for r in &mut rows[after..] {
+                *r = r.start - old_end + end..r.end - old_end + end;
             }
+            let mut changed = Vec::new();
+            wrap_lines(text, start..end, w, &mut changed);
+            rows.splice(first..after, changed);
+        } else if rows.is_empty() {
+            wrap_lines(text, 0..text.len(), w, rows);
         }
         &self.layout.rows
     }
@@ -161,6 +177,20 @@ impl Composer {
             self.affinity = RowAffinity::Trailing;
         }
         self.caret = self.projection.original(at, to > from);
+    }
+}
+
+fn wrap_lines(text: &str, range: Range<usize>, w: u16, rows: &mut Vec<Range<usize>>) {
+    let mut start = range.start;
+    for line in text[range].split('\n') {
+        let end = start + line.len();
+        let visible = if end < text.len() {
+            line.strip_suffix('\r').unwrap_or(line)
+        } else {
+            line
+        };
+        wrap_line(visible, start, w, rows);
+        start = end + 1;
     }
 }
 

@@ -261,7 +261,13 @@ impl Composer {
             self.undo_bytes += bytes;
         }
         self.rev += 1;
-        self.reset_motion();
+        self.reset_navigation();
+        // Raw edit offsets only match the layout without paste labels.
+        if self.folds.is_empty() {
+            self.layout.edited(range.start, self.text.len() - range.end);
+        } else {
+            self.layout.invalidate();
+        }
         if typing {
             self.last = Edit::Typing;
         }
@@ -519,8 +525,13 @@ impl Composer {
     }
 
     fn reset_motion(&mut self) {
-        self.last = Edit::Other;
         self.layout.invalidate();
+        self.reset_navigation();
+    }
+
+    fn reset_navigation(&mut self) {
+        self.last = Edit::Other;
+        self.layout.reset_column();
         self.affinity = RowAffinity::Leading;
         self.before_history = None;
     }

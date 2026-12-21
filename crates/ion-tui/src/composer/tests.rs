@@ -465,6 +465,50 @@ fn yank_pop_preserves_a_joined_grapheme_suffix() {
     assert_eq!(c.text(), "old\u{301}!");
 }
 
+fn assert_fresh_layout(c: &mut Composer) {
+    let rows = c.layout();
+    let actual = (rows.ranges.to_vec(), rows.row, rows.col);
+    c.layout.invalidate();
+    let fresh = c.layout();
+    assert_eq!(actual, (fresh.ranges.to_vec(), fresh.row, fresh.col));
+}
+
+#[test]
+fn edited_rows_match_full_wrap_across_hard_breaks() {
+    let draft = "abc \n\r\n界 e\u{301}\nlast\n";
+    for (start, _) in draft.char_indices() {
+        for end in (start..=draft.len()).filter(|&i| draft.is_char_boundary(i)) {
+            for inserted in ["", "x", "\r\n新\n"] {
+                let mut c = Composer::default();
+                c.set_wrap_width(3);
+                c.insert(draft);
+                c.layout();
+                c.replace(start..end, inserted);
+                assert_fresh_layout(&mut c);
+            }
+        }
+    }
+}
+
+#[test]
+fn pending_reflow_handles_batched_edits_resize_and_paste_labels() {
+    let mut c = Composer::default();
+    c.set_wrap_width(6);
+    c.insert("first\nsecond\nthird\nlast");
+    c.layout();
+    c.replace(6..12, "two");
+    c.replace(1..2, "👋");
+    c.insert("more\n");
+    assert_fresh_layout(&mut c);
+    c.insert("x");
+    c.set_wrap_width(9);
+    assert_fresh_layout(&mut c);
+    c.paste(&"hidden\n".repeat(20));
+    assert_fresh_layout(&mut c);
+    c.key(Key::Char('!'));
+    assert_fresh_layout(&mut c);
+}
+
 #[test]
 fn wraps_words_but_keeps_every_byte_and_hard_indent() {
     let mut c = Composer::default();

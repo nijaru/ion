@@ -99,6 +99,7 @@ impl Composer {
 
     pub(super) fn insert_folds(&mut self, start: usize, folds: impl IntoIterator<Item = Fold>) {
         let i = self.folds.partition_point(|f| f.raw.start < start);
+        self.layout.invalidate();
         self.folds.splice(i..i, folds);
         self.projection.rebuild(&self.text, &self.folds);
     }
