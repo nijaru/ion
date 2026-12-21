@@ -24,6 +24,87 @@ struct Table {
     entries: HashMap<String, Arc<Command>>,
 }
 
+impl Table {
+    // Keep room for another batch while the previous results await collection.
+    // Never evict a result: even a finished task may carry a cleanup failure.
+    fn admit(&self, policy: &Policy) -> Result<(), ToolError> {
+        const LIVE: usize = 8;
+        if self.entries.len() < LIVE {
+            return Ok(());
+        }
+        let mut live = 0;
+        let mut ids = Vec::new();
+        for (id, cmd) in &self.entries {
+            // collect holds this lock while waiting; count busy slots conservatively.
+            let finished = cmd
+                .task
+                .try_lock()
+                .is_ok_and(|slot| slot.as_ref().is_some_and(JoinHandle::is_finished));
+            if !finished {
+                live += 1;
+            }
+            if cmd.model_launch.is_some() && &cmd.policy == policy {
+                ids.push((!finished, id));
+            }
+        }
+        if live < LIVE && self.entries.len() < 2 * LIVE {
+            return Ok(());
+        }
+        ids.sort_unstable();
+        let mut msg = format!(
+            "Command limit reached ({live} active, {} uncollected). Poll with command_id to collect a result before launching another command.",
+            self.entries.len() - live
+        );
+        for (running, id) in ids {
+            let status = if running { "active" } else { "finished" };
+            msg.push_str(&format!("\n{status}: {id}"));
+        }
+        Err(ToolError::Failed(msg))
+    }
+}
+
+#[tokio::test]
+async fn command_limits_preserve_finished_results_and_only_expose_model_handles() {
+    let mut table = Table::default();
+    let policy = Policy::default();
+    for i in 0..16 {
+        assert!(table.admit(&policy).is_ok());
+        let task = tokio::spawn(async { Ok(ToolOutput::default()) });
+        while !task.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        table.entries.insert(
+            format!("job-{i:02}"),
+            Arc::new(Command {
+                model_launch: (i != 0).then_some((ion_session::Seq(i), String::new())),
+                policy: Policy {
+                    worktree: i == 1,
+                    ..policy.clone()
+                },
+                stop: CancellationToken::new(),
+                tail: Arc::default(),
+                input: mpsc::channel(1).0,
+                task: tokio::sync::Mutex::new(Some(task)),
+            }),
+        );
+    }
+    let Err(ToolError::Failed(message)) = table.admit(&policy) else {
+        panic!("unbounded results")
+    };
+    assert!(message.contains("finished: job-02"));
+    assert!(!message.contains("job-00") && !message.contains("job-01"));
+    table
+        .entries
+        .retain(|_, cmd| cmd.model_launch.as_ref().is_some_and(|(seq, _)| seq.0 >= 8));
+    let mut collectors = Vec::new();
+    for cmd in table.entries.values() {
+        collectors.push(cmd.task.lock().await);
+    }
+    assert!(table.admit(&policy).is_err());
+    drop(collectors);
+    assert!(table.admit(&policy).is_ok());
+}
+
 enum Action {
     Launch(oneshot::Receiver<()>),
     Wait,
@@ -190,11 +271,7 @@ impl ToolContext {
             if table.closed {
                 return Err(ToolError::Cancelled);
             }
-            if table.entries.len() >= 8 {
-                return Err(ToolError::Failed(
-                    "Eight commands outstanding; collect or stop one first".into(),
-                ));
-            }
+            table.admit(&self.policy)?;
             if self.cancel.is_cancelled() {
                 return Err(ToolError::Cancelled);
             }

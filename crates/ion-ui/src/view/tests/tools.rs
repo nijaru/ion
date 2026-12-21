@@ -2,6 +2,24 @@ use super::{ERR, Row, ToolDisplay, ToolStatus, assistant, call, item, kind, line
 use crate::Viewport;
 
 #[test]
+fn shell_followups_show_the_action_without_echoing_input() {
+    use ion_session::transcript::tool_target;
+    use serde_json::json;
+    for (mut args, action) in [
+        (json!({}), "wait for"),
+        (json!({"yield_ms":0}), "poll"),
+        (json!({"stdin":"private input"}), "send input"),
+        (json!({"stop":true}), "stop"),
+    ] {
+        args["command_id"] = json!("job-123");
+        let target = tool_target("bash", &args, None);
+        let mut row = Row::default();
+        tool::name(&mut row, "bash", target.as_deref());
+        assert_eq!(row.text(), format!("Bash {action} job-123"));
+    }
+}
+
+#[test]
 fn web_results_stay_concise_in_the_conversation() {
     let items = [
         item(

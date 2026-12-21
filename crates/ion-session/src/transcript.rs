@@ -112,7 +112,23 @@ pub(crate) fn call_paths<'a>(tool: &str, args: &'a Value) -> impl Iterator<Item 
 
 pub fn tool_target(tool: &str, args: &Value, cwd: Option<&std::path::Path>) -> Option<String> {
     let keys: &[&str] = match tool {
-        "bash" => &["command", "command_id"],
+        "bash" if args.get("command").and_then(Value::as_str).is_none() => {
+            let id = args.get("command_id")?.as_str()?.trim();
+            let action = if args.get("stop").and_then(Value::as_bool) == Some(true) {
+                "stop"
+            } else if args.get("stdin").is_some_and(Value::is_string) {
+                "send input"
+            } else if args.get("yield_ms").and_then(Value::as_u64) == Some(0) {
+                "poll"
+            } else {
+                "wait for"
+            };
+            return Some(format!(
+                "{action} {}",
+                bounded_target(id).replace(['\r', '\n'], "↵")
+            ));
+        }
+        "bash" => &["command"],
         "read" | "edit" | "write" | "ls" => &["path"],
         "subagent" => &["prompt", "child_id"],
         _ => &["path", "file_path", "command", "query", "url", "name"],

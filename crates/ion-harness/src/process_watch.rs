@@ -26,7 +26,8 @@ impl Group {
             && kill == Err(Errno::EPERM)
             && let Some(pid) = pid
         {
-            for delay in [0, 1, 2, 4, 8, 16] {
+            // Large build groups can take longer than a scheduler tick to drain.
+            for delay in [0, 1, 2, 4, 8, 16, 32, 64, 128, 256, 512] {
                 if delay != 0 {
                     tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
                 }

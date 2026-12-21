@@ -386,6 +386,44 @@ mod tests {
     use super::*;
     use tokio::{io::AsyncWriteExt, time::advance};
 
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn denied_cleanup_waits_for_group_disappearance_without_signalling() {
+        use nix::errno::Errno;
+
+        // Stand in for a remaining group member while injecting the leader's
+        // signal error. It must exit naturally, not be killed by a retry.
+        let mut child = tokio::process::Command::new("/bin/sleep")
+            .arg("0.2")
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut group = Group(Some(Pid::from_raw(child.id().unwrap() as i32)));
+        let (cleanup, status) = tokio::join!(group.reaped(Err(Errno::EPERM)), child.wait());
+        assert!(status.unwrap().success());
+        assert_eq!(cleanup, Ok(()));
+        assert!(group.0.is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test(start_paused = true)]
+    async fn persistent_group_denial_stays_unknown() {
+        use nix::errno::Errno;
+
+        let mut child = tokio::process::Command::new("/bin/sleep")
+            .arg("30")
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut group = Group(Some(Pid::from_raw(child.id().unwrap() as i32)));
+        let denial = Err(Errno::EPERM);
+        assert_eq!(group.reaped(denial).await, denial);
+        assert!(group.0.is_none());
+        child.kill().await.unwrap();
+    }
+
     #[test]
     fn lost_shell_exit_is_always_a_cleanup_failure() {
         for errors in [vec![], vec!["group signal denied".to_owned()]] {
