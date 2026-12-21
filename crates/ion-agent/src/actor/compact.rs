@@ -106,7 +106,10 @@ impl SessionActor {
             }
         };
         if let Mode::Manual { cancel, .. } = &mode {
-            self.cleanup_start = self.report.cleanup_errors.len();
+            // A tool-triggered final compaction still belongs to the logical run.
+            if self.unsettled_turn().is_none() {
+                self.cleanup_start = self.report.cleanup_errors.len();
+            }
             self.cancel = Some(cancel.clone());
         }
         let cancel = self.token()?;

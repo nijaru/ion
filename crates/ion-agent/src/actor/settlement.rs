@@ -4,14 +4,14 @@ use crate::{RuntimeError, ToolError};
 use ion_session::{MachineError, TurnId};
 use std::sync::Arc;
 use tokio::sync::{mpsc, watch};
+use tokio_util::sync::CancellationToken;
 
 pub(super) struct Task {
-    pub(super) scheduled: Option<tokio_util::sync::CancellationToken>,
-    pub(super) stop_error: Option<RuntimeError>,
-    cleanup: usize,
+    scheduled: Option<CancellationToken>,
+    stop_error: Option<RuntimeError>,
     joined: watch::Sender<ResultSlot>,
     request: mpsc::Sender<super::Reply<bool>>,
-    pub(super) stop: Option<mpsc::Receiver<super::Reply<bool>>>,
+    stop: Option<mpsc::Receiver<super::Reply<bool>>>,
 }
 
 pub(super) enum Stop {
@@ -32,8 +32,18 @@ pub(super) async fn stop_request(task: &mut Option<Task>) -> Option<Stop> {
 }
 
 impl Task {
-    pub(super) fn finish(&mut self, result: Result<Arc<super::TurnSummary>, RuntimeError>) {
+    pub(super) fn close_stops(&mut self) {
         self.stop = None;
+        self.scheduled = None;
+    }
+
+    pub(super) fn scheduled_result(&mut self, stopped: Result<bool, RuntimeError>) {
+        self.scheduled = None;
+        self.stop_error = stopped.err();
+    }
+
+    pub(super) fn finish(&mut self, result: Result<Arc<super::TurnSummary>, RuntimeError>) {
+        self.close_stops();
         if self.joined.borrow().is_none() {
             let result = result.and_then(|end| self.stop_error.take().map_or(Ok(end), Err));
             self.joined.send_replace(Some(result));
@@ -42,6 +52,15 @@ impl Task {
 }
 
 impl SessionActor {
+    pub(super) fn schedule_stop(&mut self, signal: CancellationToken) -> Result<(), RuntimeError> {
+        let task = self
+            .task
+            .as_mut()
+            .ok_or_else(|| MachineError::InvalidEvent("missing scheduled run".into()))?;
+        task.scheduled = Some(signal);
+        Ok(())
+    }
+
     pub(super) fn unsettled_turn(&self) -> Option<TurnId> {
         self.owner.lifecycle.unsettled()
     }
@@ -82,16 +101,17 @@ impl SessionActor {
             }
         }
         self.settled = watch::channel(None).0;
-        self.cleanup_start = self.report.cleanup_errors.len();
+        // A continuation inherits its predecessor's cleanup, including when
+        // an interrupt arrives after the next physical turn has begun.
         // Passive recovery can continue without an admitted task to inherit.
         if start || self.task.is_none() {
+            self.cleanup_start = self.report.cleanup_errors.len();
             let (request, stop) = mpsc::channel(1);
             self.task = Some(Task {
                 scheduled: None,
                 stop_error: None,
                 request,
                 stop: Some(stop),
-                cleanup: self.cleanup_start,
                 joined: watch::channel(None).0,
             });
         }
@@ -103,7 +123,7 @@ impl SessionActor {
         let Some(task) = &mut self.task else {
             return Ok(());
         };
-        let errors = &self.report.cleanup_errors[task.cleanup..];
+        let errors = &self.report.cleanup_errors[self.cleanup_start..];
         let join = if errors.is_empty() {
             Join::Clean
         } else {

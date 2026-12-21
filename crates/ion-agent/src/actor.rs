@@ -84,7 +84,6 @@ pub(crate) struct SessionActor {
     cancel: Option<CancellationToken>,
     work: drive::Work,
     interrupt: Option<StopReply>,
-    stop_pending: bool,
     cleanup_start: usize,
     stop_hook: Option<JoinHandle<Result<(), crate::HookError>>>,
     report: CloseReport,
@@ -170,7 +169,6 @@ impl SessionActor {
             cancel: None,
             work: drive::Work::Idle,
             interrupt: None,
-            stop_pending: false,
             cleanup_start: 0,
             stop_hook: None,
             report: CloseReport::default(),
@@ -325,7 +323,7 @@ impl SessionActor {
         // Session controls and run receipts target the same work. Once either
         // succeeds, close admission for further stops but keep the join alive.
         if let Some(task) = &mut self.task {
-            task.stop = None;
+            task.close_stops();
         }
         Ok(true)
     }
@@ -389,8 +387,11 @@ impl SessionActor {
             self.track(change);
         }
         if installed.stop {
-            self.token()?.cancel();
-            self.stop_pending = true;
+            // Cancellation raced the commit. The same run-scoped signal as
+            // a scheduled SDK stop wins before the next driver dispatch.
+            let token = self.token()?;
+            token.cancel();
+            self.schedule_stop(token)?;
         }
         match installed.signal {
             Some(Signal::Cancel(turn)) => self.signal_stop(turn),

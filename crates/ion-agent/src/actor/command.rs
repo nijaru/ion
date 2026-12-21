@@ -31,10 +31,7 @@ impl<T> AdmissionReply<T> {
             Self::Scheduled { stop, tx } => {
                 let result = out.and_then(convert);
                 if matches!(result, Ok(Admission::Started(_))) {
-                    let task = actor.task.as_mut().ok_or_else(|| {
-                        ion_session::MachineError::InvalidEvent("missing scheduled run".into())
-                    })?;
-                    task.scheduled = Some(stop);
+                    actor.schedule_stop(stop)?;
                 }
                 let status = super::check_commit(&result);
                 tx.send_replace(Some(result.map(Arc::new)));
