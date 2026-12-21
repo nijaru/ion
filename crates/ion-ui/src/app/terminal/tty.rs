@@ -27,6 +27,7 @@ use restore::Guard;
 
 pub(super) struct Terminal {
     fd: AsyncFd<File>,
+    resize: tokio::signal::unix::Signal,
     guard: Guard,
     modes: Modes,
     size: (u16, u16),
@@ -59,6 +60,7 @@ impl Terminal {
         let fd = unsafe { AsyncFd::register_with_interest(fd, Interest::READABLE) }?;
         let mut tty = Self {
             fd,
+            resize: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::window_change())?,
             guard,
             size,
             modes,
@@ -217,9 +219,14 @@ impl Terminal {
         self.size
     }
 
-    pub async fn readable(&self) -> io::Result<()> {
-        // Keep readiness until a bounded input batch actually reaches WouldBlock.
-        self.fd.readable().await?.retain_ready();
+    pub async fn ready(&mut self) -> io::Result<()> {
+        // SIGWINCH wakes idle views promptly. Still sample size on each read:
+        // terminals without a controlling process group may not deliver it.
+        tokio::select! {
+            _ = self.resize.recv() => {}
+            // Keep readiness until a bounded input batch reaches WouldBlock.
+            guard = self.fd.readable() => guard?.retain_ready(),
+        }
         Ok(())
     }
 

@@ -461,6 +461,10 @@ impl FrameScheduler {
         self.stream = true;
     }
 
+    pub fn has_pending_frame(&self) -> bool {
+        self.immediate || self.stream
+    }
+
     pub fn take(&mut self, now: Instant) -> Option<Paint> {
         let due = self
             .last_stream

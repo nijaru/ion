@@ -7,7 +7,6 @@ use std::{
 };
 
 use ion_agent::{CancellationToken, Notice, RuntimeError, Session};
-use tokio::time::MissedTickBehavior;
 
 use super::tty::{self, Shutdown, Terminal};
 use super::{
@@ -103,8 +102,6 @@ pub(super) async fn drive<W: Write>(
         replay::Snapshot::new(app, status),
         app.transcript.rev(),
     )));
-    let mut poll = tokio::time::interval(Duration::from_millis(8));
-    poll.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut command: Option<(CancellationToken, _)> = None;
     let mut compact: Option<ion_agent::Compaction> = None;
     let mut readers = artifacts::Jobs::default();
@@ -295,8 +292,24 @@ pub(super) async fn drive<W: Write>(
         }
 
         readers.sync(app, session);
+        // Unix input and actor events wake the loop directly. A quiet view
+        // only needs a fallback for changes such as terminal geometry. Keep
+        // the fast tick for Windows console input and unfinished frames.
+        let tick = if cfg!(unix)
+            && drained
+            && !app.busy()
+            && app.actions.is_empty()
+            && app.log.is_none()
+            && app.search.is_none()
+            && !app.scheduler.has_pending_frame()
+            && !out.has_pending_output()
+        {
+            Duration::from_millis(50)
+        } else {
+            Duration::from_millis(8)
+        };
         #[cfg(unix)]
-        let input = tty.readable();
+        let input = tty.ready();
         #[cfg(windows)]
         let input = std::future::pending::<io::Result<()>>();
         tokio::select! {
@@ -355,7 +368,7 @@ pub(super) async fn drive<W: Write>(
             // Keep a local navigation + confirmation pair on the same snapshot.
             result = discovery.wait(app, host, picking), if !confirming => result?,
             loaded = readers.wait() => loaded.apply(app),
-            _ = poll.tick() => {}
+            _ = tokio::time::sleep_until((now + tick).into()) => {}
         }
     }
 }
