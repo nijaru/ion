@@ -92,7 +92,17 @@ fn git(
     dir: &Path,
     args: impl IntoIterator<Item = impl AsRef<OsStr>>,
 ) -> Result<String, WorktreeError> {
-    let out = Command::new("git")
+    let mut git = Command::new("git");
+    // Fixture commits and checkouts must not use a contributor's signer or hooks.
+    #[cfg(test)]
+    git.env("GIT_CONFIG_NOSYSTEM", "1")
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            dir.join(".git/ion-empty-global-config"),
+        )
+        .env_remove("GIT_CONFIG_COUNT")
+        .env_remove("GIT_CONFIG_PARAMETERS");
+    let out = git
         .arg("-C")
         .arg(dir)
         .args(args)
