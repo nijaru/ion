@@ -131,7 +131,10 @@ impl Menu {
             self.update_sessions(0, preferred);
             return;
         }
-        let mut rows: Vec<_> = if self.kind == MenuKind::Prompts {
+        let mut rows: Vec<_> = if matches!(
+            self.kind,
+            MenuKind::Prompts | MenuKind::Fork | MenuKind::Tree
+        ) {
             super::prompts::filter(&self.all_rows, &self.query)
         } else if self.kind == MenuKind::Model {
             let source = self

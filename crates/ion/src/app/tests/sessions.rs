@@ -462,7 +462,7 @@ fn fork_menu_lists_user_messages_newest_first_and_returns_target() {
 
     let mut app = TuiApp::new(80, 24);
     let mut seq = 0u64;
-    for (turn, text) in [(1u64, "first prompt"), (2, "second prompt")] {
+    for (turn, text) in [(1u64, "first prompt"), (2, "second prompt\nsrc/δ.rs")] {
         seq += 1;
         app.notice(Notice::Committed(Record {
             seq: ion_session::Seq(seq),
@@ -495,6 +495,8 @@ fn fork_menu_lists_user_messages_newest_first_and_returns_target() {
     app.active = None;
     burst(&mut app, b"/fork\r");
     assert_eq!(app.menu.as_ref().unwrap().title(), "Fork session (1/2)");
+    burst(&mut app, "Δ.RS".as_bytes());
+    assert_eq!(app.menu.as_ref().unwrap().title(), "Fork session (1/1)");
     let mut out = crate::ShadowDiff::new(Vec::new());
     app.render(std::time::Instant::now(), &mut out).unwrap();
     key(&mut app, Key::Enter);
@@ -502,7 +504,7 @@ fn fork_menu_lists_user_messages_newest_first_and_returns_target() {
         app.next_action(),
         Some(Action::Fork(crate::ForkTarget {
             seq: ion_session::Seq(3),
-            text: "second prompt".into(),
+            text: "second prompt\nsrc/δ.rs".into(),
         }))
     );
 }

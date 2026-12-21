@@ -1,12 +1,16 @@
 use ion_tui::composer::HistoryEntry;
 
-use super::{Choice, MenuKind, PickerRow, TuiApp};
+use super::{Choice, MenuKind, PickerRow, TuiApp, navigation::Target};
 
 impl TuiApp {
     pub(in crate::app) fn search_prompts(&mut self) {
         // Snapshot identities, not ring offsets: commits and queue restoration
         // can append or evict entries while the picker is on screen.
-        let rows = self.composer.history().map(|entry| row(entry, 0)).collect();
+        let rows = self
+            .composer
+            .history()
+            .map(|entry| recall(entry, 0))
+            .collect();
         self.open_menu(MenuKind::Prompts, rows, None);
     }
 }
@@ -18,10 +22,18 @@ pub(super) fn filter(rows: &[PickerRow<Choice>], query: &str) -> Vec<PickerRow<C
     }
     rows.iter()
         .filter_map(|item| {
-            let Choice::Recall(entry) = &item.id else {
-                return None;
-            };
-            let text = entry.text().trim();
+            // Keep branch identifiers and tip/revision labels searchable.
+            if matches!(item.id, Choice::Navigate(_)) && item.label.to_lowercase().contains(&query)
+            {
+                return Some(item.clone());
+            }
+            let text = match &item.id {
+                Choice::Recall(entry) => entry.text(),
+                Choice::Navigate(Target::Fork(t)) => &t.text,
+                Choice::Navigate(Target::Tree(t)) => &t.text,
+                _ => return None,
+            }
+            .trim();
             let folded = text.to_lowercase();
             let mut tail = folded.as_str();
             let mut start = 0;
@@ -44,19 +56,41 @@ pub(super) fn filter(rows: &[PickerRow<Choice>], query: &str) -> Vec<PickerRow<C
                     })
                     .unwrap_or(0);
             }
-            Some(row(entry, start))
+            if let Choice::Recall(entry) = &item.id {
+                return Some(recall(entry, start));
+            }
+            let mut result = item.clone();
+            // The host may prefix tree rows with a branch identifier.
+            let mut label = String::new();
+            if matches!(item.id, Choice::Navigate(Target::Tree(_)))
+                && let Some((branch, _)) = item.label.split_once(" · ")
+            {
+                label.push_str(branch);
+                label.push_str(" · ");
+            }
+            result.label = preview(label, text, start);
+            Some(result)
         })
         .collect()
 }
 
-fn row(entry: &HistoryEntry, start: usize) -> PickerRow<Choice> {
+fn recall(entry: &HistoryEntry, start: usize) -> PickerRow<Choice> {
     let text = entry.text().trim();
-    let mut label = String::new();
-    if entry.literal() {
-        label.push_str("Literal · ");
+    let prefix = if entry.literal() {
+        "Literal · "
     } else if text.starts_with('!') {
-        label.push_str("Shell · ");
+        "Shell · "
+    } else {
+        ""
+    };
+    PickerRow {
+        label: preview(prefix.into(), text, start),
+        id: Choice::Recall(entry.clone()),
+        available: true,
     }
+}
+
+fn preview(mut label: String, text: &str, start: usize) -> String {
     let offset = text.floor_char_boundary(start.saturating_sub(18));
     if offset != 0 {
         label.push('…');
@@ -72,9 +106,5 @@ fn row(entry: &HistoryEntry, start: usize) -> PickerRow<Choice> {
     if chars.next().is_some() {
         label.push('…');
     }
-    PickerRow {
-        id: Choice::Recall(entry.clone()),
-        label,
-        available: true,
-    }
+    label
 }

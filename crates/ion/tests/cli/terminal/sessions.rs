@@ -1487,6 +1487,44 @@ async fn resume_keeps_unsent_input_with_its_journal() {
 }
 
 #[tokio::test]
+async fn branch_search_finds_later_lines_and_restores_the_whole_prompt() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("branch", sock.local_addr().unwrap())]);
+    let db = home.sessions().join("search.db");
+    let prompt = format!("Review {}\nsrc/parser.rs", "details ".repeat(20));
+    for (menu, title) in [("/fork", "Fork session"), ("/tree", "Session tree")] {
+        let mut tty = Pty::open(&mut cli.cmd(["--session", db.to_str().unwrap()]));
+        tty.ready().await;
+        if menu == "/fork" {
+            tty.send(&format!("\x1b[200~{prompt}\x1b[201~\r")).await;
+            let (mut conn, _) = request(&sock).await;
+            say(&mut conn, "Reviewed").await;
+            tty.until_idle("Reviewed").await;
+        }
+        tty.send(&format!("{menu}\r")).await;
+        tty.until_visible(title).await;
+        tty.send("PARSER").await;
+        tty.until_frame("matching branch prompt", |s| {
+            s.contains("PARSER")
+                && s.lines()
+                    .any(|l| l.contains('…') && l.contains("parser.rs"))
+        })
+        .await;
+        tty.send("\r").await;
+        tty.until_visible("edit the restored prompt").await;
+        tty.send("\r").await;
+        let (mut conn, req) = request(&sock).await;
+        assert_eq!(conversation(&req), [("user", prompt.as_str())]);
+        say(&mut conn, "Restored").await;
+        tty.until_idle("Restored").await;
+        tty.send("/quit\r").await;
+        tty.done().await;
+    }
+    assert_eq!(journal_inputs(&db), [prompt]);
+}
+
+#[tokio::test]
 async fn fork_clone_and_tree_switch_branches() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();
