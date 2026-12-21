@@ -13,10 +13,10 @@ impl Host<'_> {
     pub(super) async fn change_tool(
         &self,
         session: &Session,
-        setting: ion::ToolSetting,
+        setting: ion_ui::ToolSetting,
         enabled: bool,
     ) -> Result<(), String> {
-        use ion::{ToolSetting, TuiHost};
+        use ion_ui::{ToolSetting, TuiHost};
         if self.tool_locked(setting) {
             return Err(format!("{} is fixed by launch options", setting.label()));
         }
@@ -54,7 +54,10 @@ impl Host<'_> {
             })
     }
 
-    pub(super) async fn reload_resources(&self, session: &Session) -> Result<ion::Reload, String> {
+    pub(super) async fn reload_resources(
+        &self,
+        session: &Session,
+    ) -> Result<ion_ui::Reload, String> {
         self.reload_with(session, |next, accepted| self.retire(next, accepted))
             .await
     }
@@ -63,7 +66,7 @@ impl Host<'_> {
         &self,
         session: &Session,
         retire: impl AsyncFnOnce(Resources, bool) -> Result<(), ToolError>,
-    ) -> Result<ion::Reload, String> {
+    ) -> Result<ion_ui::Reload, String> {
         let settings = session.settings().await.map_err(|err| err.to_string())?;
         let mut setup = self.setup.clone();
         let cfg = setup.home.load().map_err(|err| err.to_string())?;
@@ -136,7 +139,7 @@ impl Host<'_> {
         .await;
         let retired = retire(next, out.is_ok()).await;
         match (out, retired) {
-            (Ok(()), retired) => Ok(ion::Reload {
+            (Ok(()), retired) => Ok(ion_ui::Reload {
                 meta,
                 retired: retired.map_err(|err| err.to_string()),
             }),

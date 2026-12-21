@@ -6,7 +6,7 @@
 mod pty;
 
 #[cfg(unix)]
-#[path = "support/shipping.rs"]
+#[path = "../../../tests/support/shipping.rs"]
 mod shipping;
 
 #[cfg(unix)]

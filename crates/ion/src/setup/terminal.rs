@@ -5,10 +5,6 @@ use std::{
     sync::Mutex,
 };
 
-use ion::{
-    ForkTarget, ModelCatalog, ModelMeta, ModelRoute, ModelSwitch, SessionRows, SessionSwitch,
-    SessionTarget, SkillCommand, TreeSource, TreeTarget, TuiHost, UiPrefs, unavailable_route,
-};
 use ion_agent::Session;
 use ion_ai::{Effort, ModelRef};
 use ion_harness::{
@@ -16,6 +12,10 @@ use ion_harness::{
     config::{ConfigError, default_model},
 };
 use ion_tui::PickerRow;
+use ion_ui::{
+    ForkTarget, ModelCatalog, ModelMeta, ModelRoute, ModelSwitch, SessionRows, SessionSwitch,
+    SessionTarget, SkillCommand, TreeSource, TreeTarget, TuiHost, UiPrefs, unavailable_route,
+};
 
 use crate::{
     args::{Cli, Tuning},
@@ -168,7 +168,7 @@ impl TuiHost for Host<'_> {
         discover::refresh(&self.setup.home, &self.discovered, provider.as_deref()).await
     }
 
-    fn providers(&self) -> Result<Vec<ion::ProviderInfo>, String> {
+    fn providers(&self) -> Result<Vec<ion_ui::ProviderInfo>, String> {
         providers::list(&self.setup.home)
     }
 
@@ -215,7 +215,7 @@ impl TuiHost for Host<'_> {
         })
     }
 
-    async fn reload(&self, session: &Session) -> std::result::Result<ion::Reload, String> {
+    async fn reload(&self, session: &Session) -> std::result::Result<ion_ui::Reload, String> {
         self.reload_resources(session).await
     }
 
@@ -236,7 +236,7 @@ impl TuiHost for Host<'_> {
         self.cli.tuning.no_compaction
     }
 
-    fn tool_locked(&self, tool: ion::ToolSetting) -> bool {
+    fn tool_locked(&self, tool: ion_ui::ToolSetting) -> bool {
         let t = &self.cli.tuning;
         let selection = ion_harness::ToolSelection {
             access: self.setup.opts.access,
@@ -251,7 +251,7 @@ impl TuiHost for Host<'_> {
     async fn set_tool(
         &self,
         session: &Session,
-        tool: ion::ToolSetting,
+        tool: ion_ui::ToolSetting,
         enabled: bool,
     ) -> Result<(), String> {
         self.change_tool(session, tool, enabled).await
@@ -372,7 +372,7 @@ impl TuiHost for Host<'_> {
         &self,
         session: &Session,
         id: &str,
-        options: ion::ModelOptions,
+        options: ion_ui::ModelOptions,
     ) -> std::result::Result<ModelSwitch, String> {
         self.switch_route(session, id, options).await
     }

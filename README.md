@@ -625,7 +625,8 @@ workspace tools require a native host. See the [architecture guide](docs/archite
 
 | Crate | Responsibility |
 | --- | --- |
-| [ion](crates/ion/src) | Application startup, interactive workflows, transcript views and headless output. |
+| [ion](crates/ion/src) | CLI startup, host policy, terminal wiring and headless output. |
+| [ion-ui](crates/ion-ui/src) | Embeddable terminal client, interactive workflows and transcript views. |
 | [ion-proto](crates/ion-proto/src) | JSONL RPC and ACP adapters over the native SDK. No terminal or coding harness required. |
 | [ion-harness](crates/ion-harness/src) | `CodingHarness` binds tools, workspace instructions, skills and MCP recovery to the selected model runtime. |
 | [ion-agent](crates/ion-agent/src) | Async execution, tool scheduling, cancellation, session ownership and the Rust SDK. |

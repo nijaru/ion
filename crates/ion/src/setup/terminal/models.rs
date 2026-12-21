@@ -9,8 +9,8 @@ use ion_tui::PickerRow;
 use super::Host;
 
 impl Host<'_> {
-    pub(super) fn model_rows(&self) -> Result<ion::ModelCatalog, String> {
-        let mut facts = BTreeMap::<String, ion::ModelFacts>::new();
+    pub(super) fn model_rows(&self) -> Result<ion_ui::ModelCatalog, String> {
+        let mut facts = BTreeMap::<String, ion_ui::ModelFacts>::new();
         let mut offline = Vec::new();
         let mut seen = BTreeSet::new();
         let s = self.setup;
@@ -101,7 +101,7 @@ impl Host<'_> {
                 });
             }
         }
-        Ok(ion::ModelCatalog {
+        Ok(ion_ui::ModelCatalog {
             rows,
             offline,
             facts,

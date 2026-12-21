@@ -1,6 +1,6 @@
 use std::{cell::Cell, future::pending, path::PathBuf};
 
-use ion::{SkillCommand, TerminalStart, TuiHost, run_terminal_with_host};
+use ion_ui::{SkillCommand, TerminalStart, TuiHost, run_terminal_with_host};
 
 use super::*;
 

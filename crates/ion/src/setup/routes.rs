@@ -137,7 +137,7 @@ pub(super) fn select(
         .iter()
         .map(|r| format!("{}/{}", r.provider, r.model))
         .collect();
-    let query = ion::ModelQuery::resolve(spec, ids.iter().map(String::as_str));
+    let query = ion_ui::ModelQuery::resolve(spec, ids.iter().map(String::as_str));
     // A known literal ID wins over an effort suffix. A cached name may
     // disambiguate spelling, but must never pick a provider or connection.
     if query.effort.is_some() {
@@ -147,7 +147,7 @@ pub(super) fn select(
             .map_or(spec, |(_, m)| m);
         let literals = super::discover::cached_literals(home, cfg, query.provider, model);
         if !literals.is_empty() {
-            let literal = ion::ModelQuery::resolve(spec, literals.iter().map(String::as_str));
+            let literal = ion_ui::ModelQuery::resolve(spec, literals.iter().map(String::as_str));
             if let (Some(_), [i]) = (query.provider, literal.matches.as_slice())
                 && let Some((provider, model)) = literals[*i].split_once('/')
             {

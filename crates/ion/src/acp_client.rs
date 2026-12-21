@@ -16,7 +16,7 @@ use tokio::time::timeout;
 const MODE: &str = "ACP connect";
 
 fn images(paths: &[PathBuf]) -> io::Result<Vec<PromptBlock>> {
-    let mut images = ion::PromptImages::default();
+    let mut images = ion_ui::PromptImages::default();
     paths
         .iter()
         .map(|path| {

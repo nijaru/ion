@@ -1,0 +1,43 @@
+[package]
+name = "ion-ui"
+description = "Interactive terminal client and conversation views for Ion"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base64.workspace = true
+ion-ai.workspace = true
+ion-session.workspace = true
+ion-agent.workspace = true
+ion-harness.workspace = true
+unicode-segmentation = "1.13.3"
+linkify = "0.12"
+pulldown-cmark = { version = "0.13", default-features = false }
+ion-tui.workspace = true
+futures-util.workspace = true
+rusqlite.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-std", "io-util", "signal", "process", "time", "net", "fs", "sync"] }
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dev-dependencies]
+rustix = { version = "1.1.6", features = ["fs", "pty", "termios"] }
+vt100 = "0.16.2"
+
+[target.'cfg(unix)'.dependencies]
+signal-hook = "0.3.18"
+rustix = { version = "1.1.6", features = ["event", "fs", "process", "termios"] }
+
+[target.'cfg(windows)'.dependencies]
+crossterm = { version = "0.29.0", default-features = false, features = ["bracketed-paste", "events", "windows"] }
+crossterm_winapi = "0.9.1"

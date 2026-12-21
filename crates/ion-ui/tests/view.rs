@@ -1,8 +1,8 @@
 #![cfg(test)]
 #![allow(clippy::unwrap_used)]
 
-use ion::{Anchor, Projector, Viewport};
 use ion_session::{Item, ItemId, ItemKind, Seq, SessionId, ToolStatus};
+use ion_ui::{Anchor, Projector, Viewport};
 
 fn session() -> SessionId {
     SessionId("test".into())

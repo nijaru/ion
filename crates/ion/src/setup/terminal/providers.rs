@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 
-use ion::{ProviderAccess as Access, ProviderInfo};
 use ion_harness::{
     auth::{AuthStatus, AuthStore, CODEX_PROVIDER_ID},
     config::{ConfigError, Credential, IonHome, PROVIDERS},
 };
+use ion_ui::{ProviderAccess as Access, ProviderInfo};
 
 pub(super) fn list(home: &IonHome) -> Result<Vec<ProviderInfo>, String> {
     let cfg = home.load().map_err(|e| e.to_string())?;

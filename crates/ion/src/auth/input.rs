@@ -101,7 +101,7 @@ impl Drop for Hidden {
 }
 
 #[cfg(windows)]
-pub(super) type Hidden = ion::ConsoleInput;
+pub(super) type Hidden = ion_ui::ConsoleInput;
 
 #[cfg(windows)]
 pub(super) async fn console(tty: &Hidden) -> crate::Result<Line> {

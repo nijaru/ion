@@ -14,9 +14,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ion::{Mode, run_terminal_with_mode};
 use ion_agent::{Runtime, ScriptedProvider};
 use ion_ai::{ContentPart, ModelId, ModelRef, ProviderId, Response, StopReason};
+use ion_ui::{Mode, run_terminal_with_mode};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     fs::{Mode as Perms, OFlags, fcntl_getfl, fcntl_setfl, open},
@@ -99,7 +99,7 @@ async fn run(case: &str) {
     };
     tokio::select! {
         result = run_terminal_with_mode(&session, mode) => match (case, result) {
-            ("full", Err(ion::TuiError::Signal(143))) => {}
+            ("full", Err(ion_ui::TuiError::Signal(143))) => {}
             (_, res) => res.unwrap(),
         },
         _ = async {
@@ -155,6 +155,7 @@ async fn run(case: &str) {
 }
 
 struct Pty {
+    _workspace: tempfile::TempDir,
     child: Child,
     master: File,
     slave: File,
@@ -168,7 +169,13 @@ impl Pty {
         let (master, slave) = crate::pty::pair(w, h).unwrap();
         fcntl_setfl(&master, fcntl_getfl(&master).unwrap() | OFlags::NONBLOCK).unwrap();
         let saved = tcgetattr(&slave).unwrap().local_modes;
+        // Exact cursor positions depend on footer height. Don't let the
+        // checkout name or branch change how many rows this fixture needs.
+        let workspace = tempfile::tempdir().unwrap();
+        let cwd = workspace.path().join("ion");
+        std::fs::create_dir(&cwd).unwrap();
         let mut child = Command::new(std::env::current_exe().unwrap())
+            .current_dir(cwd)
             .args(["--exact", "fixture", "--nocapture"])
             .env("ION_TUI_NATIVE_FIXTURE", case)
             .env(
@@ -199,6 +206,7 @@ impl Pty {
             }
         });
         Self {
+            _workspace: workspace,
             child,
             master,
             slave,

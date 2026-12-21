@@ -8,11 +8,11 @@ use std::{
     time::Instant,
 };
 
-use ion::TuiApp;
 use ion_agent::Notice;
 use ion_ai::{ContentPart, Message, Role};
 use ion_session::{Entry, Record, Seq, TurnId, WallMs};
 use ion_tui::{Key, Paint, ShadowDiff, TermEvent};
+use ion_ui::TuiApp;
 
 #[derive(Default)]
 struct Out {
@@ -280,7 +280,7 @@ fn one_large_row_is_written_in_byte_budgeted_chunks() {
     let start = writer.borrow().buf.len();
     events.push_back(TermEvent::Key(Key::Escape));
     assert_eq!(app.pump(&mut events, now, &mut out).unwrap(), None);
-    assert_eq!(app.next_action(), Some(ion::Action::Interrupt));
+    assert_eq!(app.next_action(), Some(ion_ui::Action::Interrupt));
     assert_eq!(writer.borrow().buf.len() - start, 16 * 1024);
 
     for _ in 0..8 {

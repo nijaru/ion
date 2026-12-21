@@ -7,7 +7,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ion::{Action, Intent, Mode, Projector, TuiApp};
 use ion_agent::Notice;
 use ion_ai::{ContentPart, Message, Role};
 use ion_session::{Entry, LiveTail, Record, Seq, TurnId, WallMs};
@@ -15,6 +14,7 @@ use ion_tui::{
     Composer, Decoder, Frame, FrameScheduler, Key, Paint, Picker, PickerRow, ShadowDiff, Style,
     TermEvent, WriteStatus,
 };
+use ion_ui::{Action, Intent, Mode, Projector, TuiApp};
 
 fn key(key: Key) -> TermEvent {
     TermEvent::Key(key)

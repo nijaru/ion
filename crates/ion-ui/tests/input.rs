@@ -2,8 +2,8 @@
 
 use std::{collections::VecDeque, time::Instant};
 
-use ion::TuiApp;
 use ion_tui::{Composer, Decoder, Frame, Key, ShadowDiff, Style, TermEvent};
+use ion_ui::TuiApp;
 
 #[test]
 fn incomplete_and_oversized_csi_recover_without_inserting_parameters() {
@@ -341,8 +341,8 @@ fn word_keys_are_atomic_and_edit_the_draft_during_a_turn() {
     }
     assert_eq!(
         app.next_action(),
-        Some(ion::Action::Submit {
-            intent: ion::Intent::Steer(ion_session::TurnId(1)),
+        Some(ion_ui::Action::Submit {
+            intent: ion_ui::Intent::Steer(ion_session::TurnId(1)),
             text: "\nline".into(),
         })
     );

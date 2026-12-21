@@ -4,13 +4,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ion::SessionTarget;
 use ion_ai::ModelRef;
 use ion_harness::config::IonHome;
 use ion_session::{
     Seq, SessionId, SqliteHistory, SqliteJournal,
     sqlite::{ForkCut, ReopenState},
 };
+use ion_ui::SessionTarget;
 
 use super::{input, recent, workspace};
 use crate::Result;

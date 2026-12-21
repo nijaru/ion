@@ -15,7 +15,7 @@ use ion_session::Seq;
 use super::*;
 use crate::setup::{Open, Target, model_ref};
 use crate::setup::{profile::Options, reopen::Saved};
-use ion::ModelPricing;
+use ion_ui::ModelPricing;
 
 #[tokio::test]
 async fn tree_does_not_restore_a_prompt_before_an_intervening_model_change() {
@@ -91,7 +91,7 @@ async fn model_changes_keep_the_idle_loadout_until_resource_reload() {
             .collect::<Vec<_>>()
     };
     assert_eq!(names(), ["grep", "read"]);
-    host.set_tool(&session, ion::ToolSetting::Subagents, true)
+    host.set_tool(&session, ion_ui::ToolSetting::Subagents, true)
         .await
         .unwrap();
     assert_eq!(
@@ -119,7 +119,7 @@ async fn model_changes_keep_the_idle_loadout_until_resource_reload() {
     assert_eq!(names(), ["grep", "read", "subagent"]);
     host.reload(&session).await.unwrap();
     assert_eq!(names(), ["find", "grep"]);
-    host.set_tool(&session, ion::ToolSetting::Subagents, false)
+    host.set_tool(&session, ion_ui::ToolSetting::Subagents, false)
         .await
         .unwrap();
     edit("bash", "ION_TEST_SECOND_KEY");

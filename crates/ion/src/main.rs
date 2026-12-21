@@ -190,11 +190,11 @@ async fn run_session(mut cli: Cli, headless: bool) -> Result<u8> {
             }
             let host = setup::Host::new(&setup, scope, &cli, workspace);
             let mode = if cli.fullscreen || (!cli.inline && setup.fullscreen()) {
-                ion::Mode::Fullscreen
+                ion_ui::Mode::Fullscreen
             } else {
-                ion::Mode::Inline
+                ion_ui::Mode::Inline
             };
-            let start = ion::TerminalStart {
+            let start = ion_ui::TerminalStart {
                 prompt: prompts.pop(),
                 notice,
                 hold_prompt,
@@ -204,10 +204,12 @@ async fn run_session(mut cli: Cli, headless: bool) -> Result<u8> {
             // Only the terminal owns signals once it can hand the tty to a cooked-mode child.
             let out = match ready_stop(stop.as_mut()).await {
                 Some(reason) => Err(reason),
-                None => match ion::run_terminal_with_host(&mut session, mode, &host, start).await {
-                    Err(ion::TuiError::Signal(code)) => Err(Stop::Signal(code)),
-                    res => Ok(res),
-                },
+                None => {
+                    match ion_ui::run_terminal_with_host(&mut session, mode, &host, start).await {
+                        Err(ion_ui::TuiError::Signal(code)) => Err(Stop::Signal(code)),
+                        res => Ok(res),
+                    }
+                }
             };
             let binding = session.history_binding();
             let closed = session

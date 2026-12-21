@@ -1250,8 +1250,6 @@ version = "0.0.0"
 dependencies = [
  "base64",
  "clap",
- "crossterm",
- "crossterm_winapi",
  "futures-util",
  "ion-agent",
  "ion-ai",
@@ -1259,21 +1257,18 @@ dependencies = [
  "ion-proto",
  "ion-session",
  "ion-tui",
- "linkify",
+ "ion-ui",
  "monty-alloc",
  "nix",
- "pulldown-cmark",
  "reqwest",
  "rusqlite",
  "rustix",
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "signal-hook",
  "tempfile",
  "thiserror",
  "tokio",
- "unicode-segmentation",
  "url",
  "uuid",
  "vt100",
@@ -1390,6 +1385,32 @@ dependencies = [
  "crossterm",
  "unicode-segmentation",
  "unicode-width",
+]
+
+[[package]]
+name = "ion-ui"
+version = "0.0.0"
+dependencies = [
+ "base64",
+ "crossterm",
+ "crossterm_winapi",
+ "futures-util",
+ "ion-agent",
+ "ion-ai",
+ "ion-harness",
+ "ion-session",
+ "ion-tui",
+ "linkify",
+ "pulldown-cmark",
+ "rusqlite",
+ "rustix",
+ "serde_json",
+ "signal-hook",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "unicode-segmentation",
+ "vt100",
 ]
 
 [[package]]

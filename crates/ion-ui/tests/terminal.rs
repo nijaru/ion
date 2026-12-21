@@ -6,7 +6,7 @@ mod pty;
 
 #[path = "terminal/repair.rs"]
 mod repair;
-#[path = "support/shipping.rs"]
+#[path = "../../../tests/support/shipping.rs"]
 mod shipping;
 
 use std::{
@@ -19,7 +19,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ion::{Action, Intent, Mode, TuiApp, run_terminal_with_mode};
 use ion_agent::{EventStream, ModelProvider, Notice, Runtime, ScriptedProvider, StreamFuture};
 use ion_ai::{
     ContentPart, ModelId, ModelRef, ProviderId, Request, Response, StopReason, StreamEvent,
@@ -27,6 +26,7 @@ use ion_ai::{
 };
 use ion_session::{TurnId, TurnOutcome};
 use ion_tui::{Decoder, Key, ShadowDiff, TermEvent};
+use ion_ui::{Action, Intent, Mode, TuiApp, run_terminal_with_mode};
 use rustix::termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize};
 
 #[path = "terminal/resize.rs"]
@@ -168,7 +168,7 @@ async fn fixture() {
         Mode::Inline
     };
     match run_terminal_with_mode(&session, mode).await {
-        Ok(()) | Err(ion::TuiError::Signal(131 | 143)) => {}
+        Ok(()) | Err(ion_ui::TuiError::Signal(131 | 143)) => {}
         Err(err) => panic!("{err}"),
     }
     if scenario == "compact" {

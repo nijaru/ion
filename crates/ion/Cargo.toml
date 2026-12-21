@@ -12,21 +12,17 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-base64.workspace = true
+ion-ui.workspace = true
 ion-ai.workspace = true
 ion-session.workspace = true
 ion-agent.workspace = true
 ion-harness = { workspace = true, features = ["code-mode"] }
 ion-proto.workspace = true
-unicode-segmentation = "1.13.3"
-linkify = "0.12"
-pulldown-cmark = { version = "0.13", default-features = false }
 ion-tui.workspace = true
 clap.workspace = true
 futures-util.workspace = true
 reqwest.workspace = true
 monty-alloc.workspace = true
-rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -36,15 +32,13 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-std", "
 url.workspace = true
 uuid.workspace = true
 
+[dev-dependencies]
+base64.workspace = true
+rusqlite.workspace = true
+
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dev-dependencies]
 rustix = { version = "1.1.6", features = ["fs", "pty", "termios"] }
 vt100 = "0.16.2"
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.31.3", default-features = false, features = ["signal", "term", "event", "fs", "process"] }
-signal-hook = "0.3.18"
-rustix = { version = "1.1.6", features = ["event", "fs", "process", "termios"] }
-
-[target.'cfg(windows)'.dependencies]
-crossterm = { version = "0.29.0", default-features = false, features = ["bracketed-paste", "events", "windows"] }
-crossterm_winapi = "0.9.1"

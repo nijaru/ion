@@ -50,8 +50,8 @@ pub(super) async fn choose(title: &str, rows: &[ProviderItem]) -> Result<Option<
 
 #[cfg(windows)]
 pub(super) async fn choose(title: &str, rows: &[ProviderItem]) -> Result<Option<String>> {
-    let _out = ion::ConsoleOutput::enable()?;
-    let tty = ion::ConsoleInput::open()?;
+    let _out = ion_ui::ConsoleOutput::enable()?;
+    let tty = ion_ui::ConsoleInput::open()?;
     select(title, rows, async || tty.key().await.map(Some)).await
 }
 

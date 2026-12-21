@@ -1,9 +1,9 @@
-use ion::{ModelRoute, unavailable_route};
 use ion_ai::{ModelRef, WireError};
 use ion_harness::{
     auth::{AuthStatus, AuthStore, CODEX_PROVIDER_ID},
     config::{Config, ConfigError, IonHome, PROVIDERS, Route, default_model},
 };
+use ion_ui::{ModelRoute, unavailable_route};
 
 use super::{
     build_provider, model_ref, qualified_route,

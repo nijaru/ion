@@ -3,9 +3,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use ion::{ModelRoute, SessionTarget, TerminalStart, TuiHost, UiPrefs, run_terminal_with_host};
 use ion_agent::{CloseMode, Session};
 use ion_tui::PickerRow;
+use ion_ui::{ModelRoute, SessionTarget, TerminalStart, TuiHost, UiPrefs, run_terminal_with_host};
 
 use super::*;
 
@@ -35,7 +35,7 @@ impl TuiHost for Host<'_> {
         vec![format!("{name}-workspace.txt")]
     }
 
-    fn models(&self) -> Result<ion::ModelCatalog, String> {
+    fn models(&self) -> Result<ion_ui::ModelCatalog, String> {
         Ok(vec![
             row("workflow/switch-model"),
             PickerRow {
@@ -63,7 +63,7 @@ impl TuiHost for Host<'_> {
         Ok(())
     }
 
-    async fn sessions(&self, cwd: Option<PathBuf>) -> Result<ion::SessionRows, String> {
+    async fn sessions(&self, cwd: Option<PathBuf>) -> Result<ion_ui::SessionRows, String> {
         let all = cwd.is_none();
         self.scopes.borrow_mut().push(cwd.clone());
         let option = |path: PathBuf, label: &str| PickerRow {
@@ -91,7 +91,7 @@ impl TuiHost for Host<'_> {
         &self,
         _: &Session,
         id: Option<&SessionTarget>,
-    ) -> Result<ion::SessionSwitch, String> {
+    ) -> Result<ion_ui::SessionSwitch, String> {
         self.opens.borrow_mut().push(id.map(|t| t.id.0.clone()));
         let rt = runtime(
             self.provider.clone(),

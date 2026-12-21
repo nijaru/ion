@@ -9,7 +9,7 @@ The [workspace map](../README.md#workspace) lists the crates. These boundaries e
 - The [turn machine](../crates/ion-session/src/machine.rs) decides which transitions are legal without doing I/O. The journal records those transitions in memory or in SQLite.
 - The [portable driver](../crates/ion-agent/src/turn/driver.rs) coordinates model attempts and tool calls. The [owner](../crates/ion-agent/src/turn/owner.rs) carries prepared work across a commit acknowledgement. The [native actor](../crates/ion-agent/src/actor.rs) holds the writer lease and supervises work independently of a caller waiting for a reply.
 - The [coding harness](../crates/ion-harness/src/harness.rs) binds workspace instructions, permissions, tools and their recovery source. Provider codecs translate requests and streaming responses; they do not decide whether to run tools.
-- The application selects a workspace, model and session. The terminal renders a view and owns local editing state. An embedded caller needs neither a terminal nor a database to run an in-memory session.
+- The [CLI](../crates/ion/src) selects a workspace, model and session. The [interactive client](../crates/ion-ui/src) owns views, local editing and attachment-scoped reads. The [protocol adapters](../crates/ion-proto/src) can serve SDK sessions without linking the terminal or the coding harness. An embedded caller needs neither a terminal nor a database to run an in-memory session.
 
 The shared driver runs in native and scripted WASI tests. A constrained host supplies its own execution environment. This does not make the native filesystem tools, process supervision or SQLite portable to Wasm.
 
@@ -30,6 +30,14 @@ checks for shutdown before dispatching each ordinary command. Work past
 that cutoff keeps its admission and settlement semantics. Drain still accepts
 interrupts. Owner loss escalates a drain to stop, even with clients attached.
 Only an awaited close reports cleanup and release of writer custody.
+
+The [store worker](../crates/ion-agent/src/actor/store/worker.rs) separates
+admission from custody. An effect can retain the lease until cleanup ends
+without keeping admission open. Reads borrow the store immutably. Every
+commit path, including nested calls and compaction, shares a writer fence.
+[Publication](../crates/ion-agent/src/actor/store/publication.rs) runs on that
+same serial queue: a catch-up page, its live tail and the subscription that
+follows it must agree even when progress changes without a new revision.
 
 This lifecycle is native. The portable driver still takes a host that supplies
 execution, storage and control servicing; it needs no native session handle.

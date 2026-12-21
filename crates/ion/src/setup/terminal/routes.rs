@@ -7,10 +7,10 @@ use crate::{
         routes::{check_effort, custom_model, model_ref},
     },
 };
-use ion::{ModelMeta, ModelPricing, ModelRoute, ModelSwitch};
 use ion_agent::Session;
 use ion_ai::{Effort, ModelRef};
 use ion_harness::config::{Config, Route};
+use ion_ui::{ModelMeta, ModelPricing, ModelRoute, ModelSwitch};
 
 impl Host<'_> {
     pub(super) fn route(&self, id: &str, summary: bool) -> Option<Route> {
@@ -128,9 +128,9 @@ impl Host<'_> {
         &self,
         session: &Session,
         id: &str,
-        options: ion::ModelOptions,
+        options: ion_ui::ModelOptions,
     ) -> std::result::Result<ModelSwitch, String> {
-        let ion::ModelOptions { effort, save, fast } = options;
+        let ion_ui::ModelOptions { effort, save, fast } = options;
         let (cfg, route) = self.configured(id).map_err(|e| e.to_string())?;
         let client = (
             super::super::provider_with_speed(&self.setup.home, &route, fast)

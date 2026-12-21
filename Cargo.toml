@@ -7,6 +7,7 @@ members = [
   "crates/ion-harness",
   "crates/ion-proto",
   "crates/ion-tui",
+  "crates/ion-ui",
   "crates/ion",
 ]
 
@@ -35,6 +36,7 @@ ion-agent = { path = "crates/ion-agent" }
 ion-harness = { path = "crates/ion-harness" }
 ion-proto = { path = "crates/ion-proto" }
 ion-tui = { path = "crates/ion-tui" }
+ion-ui = { path = "crates/ion-ui" }
 
 base64 = "0.23.1"
 bytes = "1.12.1"
