@@ -14,6 +14,7 @@ impl Menu {
     pub fn placeholder(&self) -> &'static str {
         match self.kind {
             MenuKind::Model | MenuKind::Scoped => "Search models…",
+            MenuKind::Settings => "Type to filter · tools display status context",
             _ => "Type to filter…",
         }
     }
@@ -146,6 +147,14 @@ impl Menu {
             }
         } else if self.kind == MenuKind::Scoped {
             models::rank_in(&self.all_rows, &self.all_rows, &self.query)
+        } else if self.kind == MenuKind::Settings
+            && let Some(section) = super::Setting::section(&self.query)
+        {
+            self.all_rows
+                .iter()
+                .filter(|row| matches!(row.id, Choice::Setting(s) if section.contains(&s)))
+                .cloned()
+                .collect()
         } else {
             let query = self.query.to_lowercase();
             let mut matches: Vec<_> = self

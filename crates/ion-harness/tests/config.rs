@@ -574,18 +574,24 @@ fn api_key_login_checks_every_route_that_would_receive_the_key() {
 #[test]
 fn ui_settings_default_each_field_and_round_trip_through_config_json() {
     for (json, group_tools, inline_diffs, show_tokens, show_cache_hit) in [
-        ("{}", true, true, false, false),
-        (r#"{"ui":{}}"#, true, true, false, false),
-        (r#"{"ui":{"group_tools":false}}"#, false, true, false, false),
+        ("{}", true, false, false, false),
+        (r#"{"ui":{}}"#, true, false, false, false),
         (
-            r#"{"ui":{"inline_diffs":false}}"#,
-            true,
+            r#"{"ui":{"group_tools":false}}"#,
+            false,
             false,
             false,
             false,
         ),
-        (r#"{"ui":{"show_tokens":true}}"#, true, true, true, false),
-        (r#"{"ui":{"show_cache_hit":true}}"#, true, true, false, true),
+        (r#"{"ui":{"inline_diffs":true}}"#, true, true, false, false),
+        (r#"{"ui":{"show_tokens":true}}"#, true, false, true, false),
+        (
+            r#"{"ui":{"show_cache_hit":true}}"#,
+            true,
+            false,
+            false,
+            true,
+        ),
     ] {
         let cfg: Config = serde_json::from_str(json).unwrap();
         assert_eq!(

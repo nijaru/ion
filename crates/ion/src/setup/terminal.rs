@@ -44,22 +44,7 @@ pub struct Host<'a> {
 }
 
 fn prefs(cfg: &super::Config) -> UiPrefs {
-    UiPrefs {
-        group_tools: cfg.ui.group_tools,
-        inline_diffs: cfg.ui.inline_diffs,
-        show_tokens: cfg.ui.show_tokens,
-        show_cache_hit: cfg.ui.show_cache_hit,
-        show_thinking: cfg.ui.show_thinking,
-        auto_compact: cfg.compaction.enabled,
-        default_fullscreen: cfg.ui.fullscreen,
-        compaction_hints: cfg.compaction.hints,
-        hints_override: None,
-        subagents: false,
-        code_exec: false,
-        web_search: false,
-        web_fetch: false,
-        file_search: false,
-    }
+    UiPrefs::from_settings(cfg.ui, &cfg.compaction)
 }
 
 impl<'a> Host<'a> {

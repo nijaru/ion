@@ -3,11 +3,11 @@ Running 120×36 cursor=Some((20, 33))
 │
 │ • 3 tool calls
 │ ├ Read cart.py
-│ ├ Edit cart.py (+1 -1)
-│ │   @@ -2 +2 @@
-│ │   -    return subtotal - discount
-│ │   +    return max(0, subtotal - discount)
+│ ├ Edit cart.py
 │ └ Bash python -m unittest
+│
+│
+│
 │
 │
 │
@@ -40,13 +40,13 @@ Conversation 120×36 cursor=Some((20, 33))
 │
 │ • 3 tool calls
 │ ├ Read cart.py
-│ ├ Edit cart.py (+1 -1)
-│ │   @@ -2 +2 @@
-│ │   -    return subtotal - discount
-│ │   +    return max(0, subtotal - discount)
+│ ├ Edit cart.py
 │ └ Bash python -m unittest
 │
 │ Clamped the total in cart.py. Both tests passed.
+│
+│
+│
 │
 │
 │
@@ -77,13 +77,13 @@ Recall 120×36 cursor=Some((1, 30))
 │
 │ • 3 tool calls
 │ ├ Read cart.py
-│ ├ Edit cart.py (+1 -1)
-│ │   @@ -2 +2 @@
-│ │   -    return subtotal - discount
-│ │   +    return max(0, subtotal - discount)
+│ ├ Edit cart.py
 │ └ Bash python -m unittest
 │
 │ Clamped the total in cart.py. Both tests passed.
+│
+│
+│
 │
 │
 │
@@ -114,10 +114,7 @@ Settings 120×36 cursor=Some((1, 20))
 │
 │ • 3 tool calls
 │ ├ Read cart.py
-│ ├ Edit cart.py (+1 -1)
-│ │   @@ -2 +2 @@
-│ │   -    return subtotal - discount
-│ │   +    return max(0, subtotal - discount)
+│ ├ Edit cart.py
 │ └ Bash python -m unittest
 │
 │ Clamped the total in cart.py. Both tests passed.
@@ -128,9 +125,12 @@ Settings 120×36 cursor=Some((1, 20))
 │
 │
 │
+│
+│
+│
 │─── Settings (1/13) ────────────────────────────────────────────────────────────────────────────────────────────────────
 │
-│ Type to filter…
+│ Type to filter · tools display status context
 │
 │ › Code Mode            [off]  on
 │   Subagents            [off]  on
@@ -138,7 +138,7 @@ Settings 120×36 cursor=Some((1, 20))
 │   Web search           [off]  on   locked
 │   Web fetch            [off]  on   locked
 │   Group tool calls      off  [on]
-│   Show diffs            off  [on]
+│   Inline diffs         [off]  on
 │   Show thinking        [off]  on
 │   Fullscreen default   [off]  on
 │   Show tokens          [off]  on

@@ -486,7 +486,7 @@ mod tests {
             app.tool_display,
             ToolDisplay {
                 grouped: false,
-                inline_diffs: true
+                inline_diffs: false
             }
         );
         assert_eq!(app.next_action(), Some(Action::SaveUiPrefs(app.ui_prefs())));

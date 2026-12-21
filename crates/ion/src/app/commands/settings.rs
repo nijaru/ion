@@ -21,25 +21,35 @@ pub(in crate::app) enum Setting {
 }
 
 impl Setting {
-    const ALL: [Self; 13] = [
-        // Tools
-        Self::CodeExec,
-        Self::Subagents,
-        Self::FileSearch,
-        Self::WebSearch,
-        Self::WebFetch,
-        // Conversation
-        Self::GroupTools,
-        Self::InlineDiffs,
-        Self::ShowThinking,
-        Self::Fullscreen,
-        // Status line
-        Self::Tokens,
-        Self::CacheHit,
-        // Context
-        Self::AutoCompact,
-        Self::Hints,
+    const SECTIONS: &'static [(&'static str, &'static [Self])] = &[
+        (
+            "tools",
+            &[
+                Self::CodeExec,
+                Self::Subagents,
+                Self::FileSearch,
+                Self::WebSearch,
+                Self::WebFetch,
+            ],
+        ),
+        (
+            "display",
+            &[
+                Self::GroupTools,
+                Self::InlineDiffs,
+                Self::ShowThinking,
+                Self::Fullscreen,
+            ],
+        ),
+        ("status", &[Self::Tokens, Self::CacheHit]),
+        ("context", &[Self::AutoCompact, Self::Hints]),
     ];
+
+    pub(super) fn section(query: &str) -> Option<&'static [Self]> {
+        Self::SECTIONS
+            .iter()
+            .find_map(|&(name, settings)| name.eq_ignore_ascii_case(query).then_some(settings))
+    }
 
     fn text(self) -> (&'static str, &'static str) {
         match self {
@@ -47,7 +57,10 @@ impl Setting {
                 "Group tool calls",
                 "Group calls from the same model response",
             ),
-            Self::InlineDiffs => ("Show diffs", "Show added and removed lines below each edit"),
+            Self::InlineDiffs => (
+                "Inline diffs",
+                "Show edit and write previews. Ctrl+O expands tool output.",
+            ),
             Self::ShowThinking => (
                 "Show thinking",
                 "Show model reasoning in the conversation (Ctrl+T)",
@@ -135,8 +148,9 @@ impl Setting {
 
 impl TuiApp {
     pub(super) fn settings_menu(&mut self) {
-        let rows: Vec<_> = Setting::ALL
-            .into_iter()
+        let rows: Vec<_> = Setting::SECTIONS
+            .iter()
+            .flat_map(|&(_, rows)| rows.iter().copied())
             .map(|setting| PickerRow {
                 id: Choice::Setting(setting),
                 label: setting.text().0.into(),

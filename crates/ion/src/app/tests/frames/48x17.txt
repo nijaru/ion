@@ -4,11 +4,11 @@ Running 48×17 cursor=Some((20, 13))
 │
 │ • 3 tool calls
 │ ├ Read cart.py
-│ ├ Edit cart.py (+1 -1)
-│ │   @@ -2 +2 @@
-│ │   -    return subtotal - discount
-│ │   +    return max(0, subtotal - discount)
+│ ├ Edit cart.py
 │ └ Bash python -m unittest
+│
+│
+│
 │
 │
 │─── ⠋ Working ──────────────────────────────────
@@ -17,17 +17,17 @@ Running 48×17 cursor=Some((20, 13))
 │ cart (main)
 │ 1.6%/262k (auto)    local/qwen4-35b-a3b · high
 Conversation 48×17 cursor=Some((20, 13))
+│ ┃ Keep cart totals nonnegative after
+│ ┃ discounts.
 │
 │ • 3 tool calls
 │ ├ Read cart.py
-│ ├ Edit cart.py (+1 -1)
-│ │   @@ -2 +2 @@
-│ │   -    return subtotal - discount
-│ │   +    return max(0, subtotal - discount)
+│ ├ Edit cart.py
 │ └ Bash python -m unittest
 │
 │ Clamped the total in cart.py. Both tests
 │ passed.
+│
 │
 │────────────────────────────────────────────────
 │ Add a boundary test
@@ -35,12 +35,12 @@ Conversation 48×17 cursor=Some((20, 13))
 │ cart (main)
 │ 1.6%/262k (auto)    local/qwen4-35b-a3b · high
 Recall 48×17 cursor=Some((1, 12))
+│ ┃ Keep cart totals nonnegative after
+│ ┃ discounts.
+│
 │ • 3 tool calls
 │ ├ Read cart.py
-│ ├ Edit cart.py (+1 -1)
-│ │   @@ -2 +2 @@
-│ │   -    return subtotal - discount
-│ │   +    return max(0, subtotal - discount)
+│ ├ Edit cart.py
 │ └ Bash python -m unittest
 │
 │ Clamped the total in cart.py. Both tests
@@ -55,7 +55,7 @@ Recall 48×17 cursor=Some((1, 12))
 Settings 48×17 cursor=Some((1, 2))
 │─── Settings (1/13) ────────────────────────────
 │
-│ Type to filter…
+│ Type to filter · tools display status context
 │
 │ › Code Mode            [off]  on
 │   Subagents            [off]  on
@@ -63,7 +63,7 @@ Settings 48×17 cursor=Some((1, 2))
 │   Web search           [off]  on   locked
 │   Web fetch            [off]  on   locked
 │   Group tool calls      off  [on]
-│   Show diffs            off  [on]
+│   Inline diffs         [off]  on
 │   Show thinking        [off]  on
 │   Fullscreen default   [off]  on
 │

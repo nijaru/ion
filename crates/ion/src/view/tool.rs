@@ -22,9 +22,10 @@ pub struct ToolDisplay {
 
 impl Default for ToolDisplay {
     fn default() -> Self {
+        let ui = ion_harness::config::UiSettings::default();
         Self {
-            grouped: true,
-            inline_diffs: true,
+            grouped: ui.group_tools,
+            inline_diffs: ui.inline_diffs,
         }
     }
 }
@@ -913,9 +914,14 @@ mod tests {
                 operator: false,
             },
         };
-        let rows = super::super::project::Projector::compact(&item, 48);
+        assert_eq!(
+            super::super::project::Projector::compact(&item, 48).len(),
+            1
+        );
+        let rows = render(&item.kind, 48, Detail::Inline(true), None).rows;
         assert!(
-            rows.iter().any(|r| r.contains("lines clipped (Ctrl+O)")),
+            rows.iter()
+                .any(|r| r.text().contains("lines clipped (Ctrl+O)")),
             "{rows:?}"
         );
     }

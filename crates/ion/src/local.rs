@@ -303,7 +303,8 @@ pub fn config(json: bool) -> Result<()> {
         let ui = report.ui;
         for (label, on) in [
             ("Group tool calls", ui.group_tools),
-            ("Show diffs", ui.inline_diffs),
+            ("Inline diffs", ui.inline_diffs),
+            ("Input history", ui.input_history),
             ("Show tokens", ui.show_tokens),
             ("Cache hit rate", ui.show_cache_hit),
             ("Show thinking", ui.show_thinking),

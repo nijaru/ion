@@ -119,6 +119,12 @@ fn terminal_repairs_shipping() {
         frame.contains("exit 1 · FAIL shipping.sh:5 expected free shipping at 50, got 5"),
         "{frame}"
     );
+    assert!(
+        frame.contains("Edit shipping.sh") && !frame.contains("free_threshold"),
+        "{frame}"
+    );
+    pty.send("\x0f");
+    pty.wait_visible("Tool output expanded");
     pty.send("/quit\r");
     pty.wait_for("ION_FIXTURE_OK");
     pty.finish();

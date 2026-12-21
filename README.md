@@ -96,6 +96,12 @@ switch layouts without saving.
 
 Pastes longer than 10 lines or 1,000 characters appear as a single label in a prompt. Move across the block with an arrow key, remove it with Backspace or Delete, or restore it with `Ctrl+-`. Ion sends the text, not the label. Arguments to an explicit shell or slash command stay visible.
 
+By default, Ion groups tool calls and hides inline diffs. Press `Ctrl+O` to
+inspect tool output or `/changes` to review a recorded edit. Turn on
+**Inline diffs** in `/settings` for persistent edit and write previews.
+Filter settings by name or type `tools`, `display`, `status`, or `context` to
+see a whole section.
+
 With **Group tool calls** on, the heading counts all calls requested in one
 model response. Rows appear as the calls run, and the heading updates with
 any failures. A single call gets one heading. A new response starts a new group, even if it

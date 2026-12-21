@@ -167,7 +167,7 @@ impl Default for UiSettings {
         Self {
             input_history: true,
             group_tools: true,
-            inline_diffs: true,
+            inline_diffs: false,
             show_tokens: false,
             show_cache_hit: false,
             show_thinking: false,

@@ -259,15 +259,24 @@ pub struct UiPrefs {
 
 impl Default for UiPrefs {
     fn default() -> Self {
+        Self::from_settings(Default::default(), &Default::default())
+    }
+}
+
+impl UiPrefs {
+    pub fn from_settings(
+        ui: ion_harness::config::UiSettings,
+        compaction: &ion_harness::config::CompactionSettings,
+    ) -> Self {
         Self {
-            group_tools: true,
-            inline_diffs: true,
-            show_tokens: false,
-            show_cache_hit: false,
-            show_thinking: false,
-            auto_compact: true,
-            default_fullscreen: false,
-            compaction_hints: false,
+            group_tools: ui.group_tools,
+            inline_diffs: ui.inline_diffs,
+            show_tokens: ui.show_tokens,
+            show_cache_hit: ui.show_cache_hit,
+            show_thinking: ui.show_thinking,
+            auto_compact: compaction.enabled,
+            default_fullscreen: ui.fullscreen,
+            compaction_hints: compaction.hints,
             hints_override: None,
             subagents: false,
             code_exec: false,

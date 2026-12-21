@@ -339,6 +339,27 @@ fn settings_pages_use_the_new_height_before_a_resize_repaints() {
 }
 
 #[test]
+fn settings_filter_by_section_without_toggling() {
+    for (query, count, first) in [
+        ("tools", 5, "Code Mode"),
+        ("display", 4, "Group tool calls"),
+        ("status", 2, "Show tokens"),
+        ("context", 2, "Auto-compaction"),
+    ] {
+        let mut app = TuiApp::new(80, 24);
+        app.composer.insert("/settings");
+        app.submit_command();
+        for c in query.chars() {
+            app.key(Key::Char(c));
+        }
+        let menu = app.menu.as_ref().unwrap();
+        assert_eq!(menu.picker.len(), count);
+        assert_eq!(menu.picker.rows()[0].label, first);
+        assert!(app.next_action().is_none());
+    }
+}
+
+#[test]
 fn settings_filter_and_help_stay_put_as_results_narrow() {
     for (mode, width) in [Mode::Inline, Mode::Fullscreen]
         .into_iter()

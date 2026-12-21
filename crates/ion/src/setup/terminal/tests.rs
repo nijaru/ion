@@ -675,7 +675,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     assert_eq!(setup.home.load().unwrap().active().as_ref(), Some(&route));
     host.remember(selected, true, None).unwrap();
     let prefs = UiPrefs {
-        inline_diffs: false,
+        inline_diffs: true,
         show_cache_hit: true,
         show_thinking: true,
         auto_compact: false,
@@ -689,7 +689,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         UiSettings {
             input_history: true,
             group_tools: true,
-            inline_diffs: false,
+            inline_diffs: true,
             show_tokens: false,
             show_cache_hit: true,
             show_thinking: true,

@@ -162,7 +162,7 @@ pub(super) async fn fixture(dir: &Path) {
     assert_eq!(host.opens.into_inner(), [None, Some(saved_id.0)]);
     let prefs = UiPrefs {
         group_tools: false,
-        inline_diffs: false,
+        inline_diffs: true,
         ..UiPrefs::default()
     };
     assert_eq!(
@@ -207,7 +207,7 @@ fn slash_workflow_uses_live_pickers_and_quits_during_a_turn() {
     pty.send("/settings\r");
     pty.wait_for("Settings (1/");
     pty.send("diffs");
-    pty.wait_visible("Show added and removed lines below each edit");
+    pty.wait_visible("Show edit and write previews.");
     pty.send("\r");
     pty.wait_for("\x1b[?2026l");
     pty.send("\x1b");

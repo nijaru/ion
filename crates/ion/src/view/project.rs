@@ -30,7 +30,8 @@ impl Projector {
     }
 
     pub fn compact(item: &Item, w: u16) -> Vec<String> {
-        Layout::new(item, w, Detail::Inline(true), false, false, None)
+        let detail = Detail::Inline(tool::ToolDisplay::default().inline_diffs);
+        Layout::new(item, w, detail, false, false, None)
             .rows
             .into_iter()
             .map(|row| row.text())

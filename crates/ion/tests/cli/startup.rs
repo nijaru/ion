@@ -195,6 +195,13 @@ async fn config_shows_defaults_and_saved_settings_without_credentials() {
     assert_eq!(out["saved"], false);
     assert!(out["active"].is_null());
     assert_eq!(out["ui"]["show_thinking"], false);
+    assert_eq!(out["ui"]["group_tools"], true);
+    assert_eq!(out["ui"]["inline_diffs"], false);
+    let report = success(cli.run(&["config"]).await);
+    assert!(
+        report.contains("Input history: on") && report.contains("Inline diffs: off"),
+        "{report}"
+    );
     assert_eq!(out["compaction"]["enabled"], true);
     assert!(!path.exists());
 

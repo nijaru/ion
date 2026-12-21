@@ -298,6 +298,7 @@ mod tests {
             };
             session.prompt("edit").await.unwrap();
             let mut app = TuiApp::new(80, 24);
+            app.tool_display.inline_diffs = true;
             app.viewport.artifacts.enable();
             let snapshot = super::super::replay::Snapshot::new(
                 &mut app,
