@@ -9,7 +9,7 @@ use crate::{
     Entry, ExecutionNote, OccurrenceId,
     context::{Destination, Part, View},
     journal::tool_calls,
-    transcript::tool_target,
+    transcript::{call_paths, tool_target},
 };
 
 const MODEL_BYTES: usize = 2_000;
@@ -153,11 +153,18 @@ pub(super) fn recent(records: &[Record], previous: Option<&Record>) -> Vec<Execu
             "write" | "edit" => call.args.get("path")?.as_str()?,
             _ => return None,
         };
+        // Successful edits already list modified files. For a failed batch
+        // share the verdict budget so a long primary path can't hide the rest.
+        let target = if call.tool == "edit" && call.status != ToolStatus::Ok {
+            edit_targets(call.args)
+        } else {
+            preview(target, EXCERPT_BYTES).into_owned()
+        };
         Some(ExecutionNote {
             seq: call.seq,
             tool: call.tool.to_owned(),
             status: call.status,
-            target: preview(target, EXCERPT_BYTES).into_owned(),
+            target,
             excerpt: preview(call.view.unwrap_or_default().trim(), EXCERPT_BYTES).into_owned(),
         })
     });
@@ -165,6 +172,38 @@ pub(super) fn recent(records: &[Record], previous: Option<&Record>) -> Vec<Execu
     notes.reverse();
     fit_recent(&mut notes, 1536);
     notes
+}
+
+fn edit_targets(args: &serde_json::Value) -> String {
+    let mut paths = call_paths("edit", args).peekable();
+    let mut target = String::new();
+    while let Some(path) = paths.next() {
+        let remaining = EXCERPT_BYTES - target.len();
+        let limit = if paths.peek().is_some() {
+            remaining / 2
+        } else {
+            remaining
+        };
+        if limit <= GAP.len() {
+            target.push('…');
+            break;
+        }
+        target.push_str(&preview(path, limit));
+        if paths.peek().is_some() {
+            target.push_str(", ");
+        }
+    }
+    target
+}
+
+#[test]
+fn failed_edit_targets_share_the_excerpt_budget() {
+    let args = json!({"path":"長".repeat(100), "additional_files":[{"path":"usage.txt"}]});
+    let target = edit_targets(&args);
+    assert!(target.len() <= EXCERPT_BYTES && target.ends_with("usage.txt"));
+    let args = json!({"path":"a", "additional_files":vec![json!({"path":"長".repeat(100)}); 16]});
+    let target = edit_targets(&args);
+    assert!(target.len() <= EXCERPT_BYTES && target.ends_with('…'));
 }
 
 // Measure the same escaped text used by projection. Keep complete verdicts only.
@@ -221,8 +260,8 @@ impl Output<'_> {
 
 // Keep the initial context and the final diagnostic. The marker counts
 // against the allowance, including when a cut falls inside a UTF-8 scalar.
+const GAP: &str = "\n[… omitted …]\n";
 fn preview(text: &str, limit: usize) -> Cow<'_, str> {
-    const GAP: &str = "\n[… omitted …]\n";
     if text.len() <= limit {
         return text.into();
     }

@@ -947,6 +947,8 @@ async fn checkpoint_keeps_codemode_edits_and_failed_checks_after_reopen() {
     tty.send("Change the limit and check it\r").await;
     let (mut conn, _) = request(&sock).await;
     let code = r#"
+assert not call_tool("edit", {"path":"limit.txt","edits":[{"oldText":"8","newText":"99"}],
+    "additional_files":[{"path":"missing.txt","edits":[{"oldText":"private-old","newText":"private-new"}]}]})["ok"]
 assert "8" in call_tool("read", {"path":"limit.txt"})["output"]
 assert call_tool("edit", {"path":"limit.txt","edits":[{"oldText":"8","newText":"12"}]})["ok"]
 check = call_tool("bash", {"command":"printf x >> runs; echo hidden-diagnostic; test $(cat limit.txt) = 10"})
@@ -975,7 +977,15 @@ assert not check["ok"]
     assert_eq!(fs::read(cli.path().join("runs")).unwrap(), b"x");
     assert!(messages.contains("Recorded edits and writes"), "{messages}");
     assert!(messages.contains("limit.txt"), "{messages}");
+    assert!(!cli.path().join("missing.txt").exists());
+    assert!(!messages.contains("private-new"), "{messages}");
+    let attempted = messages.find("Error edit").unwrap();
     let edit = messages.find("Ok edit").unwrap();
+    assert!(
+        messages[attempted..edit].contains("missing.txt"),
+        "{messages}"
+    );
+    assert!(!messages[..attempted].contains("missing.txt"), "{messages}");
     let failed = messages.find("Error bash").unwrap();
     assert!(edit < failed, "{messages}");
     assert!(!messages.contains("hidden-diagnostic"), "{messages}");

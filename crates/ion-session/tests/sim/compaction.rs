@@ -476,7 +476,7 @@ fn compaction_plan_merges_file_lists_and_summarizes_only_the_new_prefix() {
     assert_eq!(recent, plan.recent);
     assert_eq!(recent.len(), 3);
     assert_eq!(recent[0].status, ToolStatus::Error);
-    assert_eq!(recent[0].target, "unchanged");
+    assert_eq!(recent[0].target, "unchanged, also-unchanged");
     assert_eq!(recent[0].excerpt, "path does not exist");
     assert!(recent.windows(2).all(|pair| pair[0].seq < pair[1].seq));
     assert!(fallback.contains("Tool (Error) read (unread)"));
