@@ -21,12 +21,14 @@ impl Arguments {
             return Vec::new();
         }
         if command == "/model" {
-            let effort = models::resolve(&self.rows, query).effort;
-            self.matches = models::rank_in(&self.rows, &self.rows, query)
+            let resolved = models::resolve(&self.rows, query);
+            let effort = resolved.effort;
+            self.matches = models::ranked(&self.rows, resolved)
                 .into_iter()
                 .filter(|r| r.available)
-                .filter_map(|r| match r.id {
-                    Item::Model(mut id) => {
+                .filter_map(|r| match &r.id {
+                    Item::Model(id) => {
+                        let mut id = id.clone();
                         if let Some(level) = effort {
                             id.push(':');
                             id.push_str(level.label());
