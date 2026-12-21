@@ -1450,6 +1450,37 @@ async fn interrupted_repair_reopens_on_responses_with_paired_results() {
             .contains("Command cancelled")
     );
     assert!(results[4]["output"].to_string().contains("skipped"));
+
+    // Parallel reads straddle a valid target. Neither failure should hide the
+    // successful result or leave the two missing inputs indistinguishable.
+    let paths = [
+        ("r1", "missing-defaults.txt"),
+        ("r2", "greet.sh"),
+        ("r3", "missing-examples.txt"),
+    ];
+    let reads = paths.map(|(id, path)| {
+        json!({
+            "type":"function_call","call_id":id,"name":"read",
+            "arguments":json!({"path":path}).to_string()
+        })
+    });
+    respond(
+        &mut conn,
+        &[json!({"type":"response.completed","response":{"output":reads}})],
+    )
+    .await;
+    let (mut conn, checked) = next_request().await;
+    let items = checked["input"].as_array().unwrap();
+    for (result, (id, path)) in items.last_chunk::<3>().unwrap().iter().zip(paths) {
+        assert_eq!(result["type"], "function_call_output");
+        assert_eq!(result["call_id"], id);
+        let expected = if path == "greet.sh" {
+            "echo hello"
+        } else {
+            path
+        };
+        assert!(result["output"].to_string().contains(expected), "{result}");
+    }
     let args =
         json!({"path":"greet.sh","edits":[{"old_text":"\"$1\"","new_text":"\"${1:-world}\""}]});
     let completed = |item: Value| json!({"type":"response.completed","response":{"output":[item]}});
@@ -1495,10 +1526,16 @@ async fn interrupted_repair_reopens_on_responses_with_paired_results() {
     );
     tty.done().await;
     use ToolStatus::{Error, Interrupted, Ok, Skipped};
+    // The journal records parallel reads in completion order, unlike the wire.
+    let statuses = tool_statuses(&history);
     assert_eq!(
-        tool_statuses(&history),
-        [Error, Error, Ok, Ok, Interrupted, Skipped, Ok]
+        &statuses[..6],
+        &[Error, Error, Ok, Ok, Interrupted, Skipped]
     );
+    assert_eq!(&statuses[9..], &[Ok]);
+    let reads = &statuses[6..9];
+    assert_eq!(reads.iter().filter(|&&s| s == Error).count(), 2);
+    assert!(reads.contains(&Ok));
     assert_eq!(fs::read(cli.path().join("checks")).unwrap(), b"hello Ada\n");
     for (args, expected) in [(vec!["Grace"], "hello Grace\n"), (vec![], "hello world\n")] {
         let out = std::process::Command::new("sh")

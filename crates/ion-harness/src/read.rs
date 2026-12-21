@@ -126,7 +126,10 @@ fn read(
         more: false,
     };
     let mut last = None;
-    let mut f = file::open_regular(&path)?;
+    let mut f = file::open_regular(&path).map_err(|err| match err {
+        ToolError::Failed(msg) => ToolError::Failed(format!("{msg}: {}", json!(a.path))),
+        err => err,
+    })?;
     let opened = f.metadata()?;
     let stamp = FileStamp::new(&path, &opened)?;
     if let Some(out) = image::read(&mut f, opened.len(), &a.path, &ctx.cancel)? {
