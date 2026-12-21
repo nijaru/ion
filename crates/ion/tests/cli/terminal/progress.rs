@@ -1186,6 +1186,58 @@ async fn checkpoint_dates_a_correction_between_a_pass_and_an_unchecked_write() {
 }
 
 #[tokio::test]
+async fn dropped_large_preview_keeps_the_draft_and_retries_only_the_model_step() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    save(&cli, vec![route("chat", sock.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd(["--session", "retry.db"]));
+    tty.ready().await;
+    tty.send("run once\r").await;
+    let (mut conn, _) = request(&sock).await;
+    bash_batch(&mut conn, &["printf x >> effects"]).await;
+    let (mut conn, before) = request(&sock).await;
+    conn.write_all(
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+    )
+    .await
+    .unwrap();
+    // Fill the preview exactly. The next delta changes only the disclosure.
+    for part in ["provisional row\n".repeat(3200), "overflow\n".repeat(1000)] {
+        let delta = json!({"choices":[{"index":0,"delta":{"content":part}}]});
+        conn.write_all(format!("data: {delta}\n\n").as_bytes())
+            .await
+            .unwrap();
+        if part.starts_with("provisional") {
+            tty.until_visible("provisional row").await;
+            assert!(!tty.parser.screen().contents().contains("Preview limited"));
+        }
+    }
+    tty.until_visible("Preview limited").await;
+    tty.send("draft stays").await;
+    tty.until_visible("draft stays").await;
+    let args = json!({"command":"printf y >> effects"});
+    let pending = json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"pending","function":{"name":"bash","arguments":args.to_string()}}]}}]});
+    conn.write_all(format!("data: {pending}\n\n").as_bytes())
+        .await
+        .unwrap();
+    conn.shutdown().await.unwrap();
+    let (mut conn, retry) = request(&sock).await;
+    assert_eq!(retry["messages"], before["messages"]);
+    say(&mut conn, "recovered answer").await;
+    tty.until_idle("recovered answer").await;
+    let frame = tty.parser.screen().contents();
+    assert!(frame.contains("draft stays"), "{frame}");
+    for stale in ["Preview limited", "provisional", "overflow", "Retrying"] {
+        assert!(!frame.contains(stale), "{frame}");
+    }
+    tty.send("\x15/quit\r").await;
+    tty.done().await;
+    let history = SqliteHistory::open(cli.path().join("retry.db")).unwrap();
+    assert_eq!(tool_statuses(&history), [ToolStatus::Ok]);
+    assert_eq!(fs::read(cli.path().join("effects")).unwrap(), b"x");
+}
+
+#[tokio::test]
 async fn interrupted_repair_reopens_on_responses_with_paired_results() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();

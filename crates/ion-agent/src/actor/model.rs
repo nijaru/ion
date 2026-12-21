@@ -122,10 +122,18 @@ async fn stream(
                     return Ok(resp);
                 }
                 _ if sink.is_none() => continue,
-                StreamEvent::TextDelta(text) => append(&mut live.text, &text, &mut text_room),
-                StreamEvent::ReasoningDelta(text) => {
-                    append(&mut live.reasoning, &text, &mut reasoning_room)
-                }
+                StreamEvent::TextDelta(text) => append(
+                    &mut live.text,
+                    &text,
+                    &mut text_room,
+                    &mut live.preview_limited,
+                ),
+                StreamEvent::ReasoningDelta(text) => append(
+                    &mut live.reasoning,
+                    &text,
+                    &mut reasoning_room,
+                    &mut live.preview_limited,
+                ),
                 StreamEvent::ToolCallDelta {
                     id,
                     name: Some(name),
@@ -166,10 +174,13 @@ pub(super) async fn cancelled<T>(
     }
 }
 
-fn append(out: &mut String, text: &str, room: &mut usize) -> bool {
+fn append(out: &mut String, text: &str, room: &mut usize, limited: &mut bool) -> bool {
     let n = text.floor_char_boundary(*room);
     // A shorter later delta must not fill a gap left by a split code point.
     *room = room.saturating_sub(text.len());
     out.push_str(&text[..n]);
-    n != 0
+    // A delta arriving just after an exact fit changes only the notice.
+    let changed = n != 0 || (!*limited && n < text.len());
+    *limited |= n < text.len();
+    changed
 }

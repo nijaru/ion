@@ -29,12 +29,14 @@ impl Activity {
         std::mem::replace(&mut self.tick, tick) != tick
     }
 
-    fn row(&self, w: u16) -> Row {
+    fn row(&self, w: u16, limited: bool) -> Row {
         let mut row = Row::plain(
             SPINNER[(self.tick % SPINNER.len() as u128) as usize],
             ACCENT,
         );
-        if w >= 15 {
+        if limited && w >= 17 {
+            row.push(" Preview limited", DIM);
+        } else if w >= 15 {
             row.push(" Working", DIM);
         }
         row
@@ -80,7 +82,11 @@ impl TuiApp {
                 .clipped(w),
             );
         }
-        (self.compacting || self.stopping() || self.active.is_some() && !self.passive)
-            .then(|| self.activity.row(w))
+        (self.compacting || self.stopping() || self.active.is_some() && !self.passive).then(|| {
+            self.activity.row(
+                w,
+                live.preview_limited && !self.stopping() && !self.compacting,
+            )
+        })
     }
 }

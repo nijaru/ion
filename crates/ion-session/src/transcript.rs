@@ -184,6 +184,8 @@ pub struct Item {
 pub struct LiveTail {
     /// Transient only: never project a retry as assistant text or a tool call.
     pub retry: Option<RetryProgress>,
+    /// The provisional text or reasoning hit its display cap, not a model stop.
+    pub preview_limited: bool,
     pub text: String,
     pub reasoning: String,
     pub active_tools: Vec<ActiveTool>,
