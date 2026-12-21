@@ -39,6 +39,7 @@ fn workflow(w: u16, h: u16) -> String {
         context_tokens: Some(4096),
         auto_compact: true,
         model_available: true,
+        quota: None,
         compaction_model: None,
         compaction_available: true,
     });

@@ -263,6 +263,7 @@ impl SessionActor {
                     .context_tokens()
                     .await
                     .map(|tokens| crate::SessionSettings {
+                        quota: self.profile.provider.quota(),
                         model: self.profile.model.clone(),
                         model_available: self.profile.provider.available(),
                         compaction_model: self

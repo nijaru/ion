@@ -48,6 +48,7 @@ fn app() -> TuiApp {
         context_tokens: None,
         auto_compact: false,
         model_available: true,
+        quota: None,
         compaction_model: None,
         compaction_available: true,
     });

@@ -84,6 +84,12 @@ means 4.29 seconds to the first text, reasoning or tool output, then 18.5
 reported output tokens per second from that point to stream completion.
 Retry waits and tool execution are excluded. Timings aren’t saved in history.
 
+On Codex subscriptions, `5h 82% (1h20m) · wk 67% (3d4h)` shows the remaining
+share of each reported window and time until reset, instead of dollar cost.
+Ion reads these limits from inference responses, including HTTP 429. It makes
+no background usage requests. The percentages are snapshots, not live account
+totals. Missing or expired windows disappear until reported again.
+
 In inline mode, scroll with your terminal to see earlier messages and shell
 output. Ion shows recent reasoning above the composer and folds it to
 `Thinking…` before publishing older replies to scrollback. For reasoning

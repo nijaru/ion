@@ -1005,6 +1005,7 @@ mod tests {
             context_tokens: None,
             auto_compact: true,
             model_available: true,
+            quota: None,
             compaction_model: None,
             compaction_available: true,
         });

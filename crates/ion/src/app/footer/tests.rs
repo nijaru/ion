@@ -27,6 +27,7 @@ fn footer() -> Snapshot {
             context_tokens: None,
             auto_compact: true,
             model_available: true,
+            quota: None,
             compaction_model: None,
             compaction_available: true,
         }),
@@ -133,6 +134,58 @@ fn usage_arriving_does_not_move_the_composer() {
             assert_eq!(after.len(), 2);
             assert!(after[0].text().ends_with("desktop/qwen · high"));
             assert!(after[1].text().ends_with("80.5%/262k"));
+        }
+    }
+}
+
+#[test]
+fn subscription_windows_use_reported_duration_and_expire_independently() {
+    let window = |minutes, used_percent, reset_unix| {
+        Some(ion_ai::http::QuotaWindow {
+            minutes,
+            used_percent,
+            reset_unix,
+        })
+    };
+    let weekly = window(10080, 20.0, 100 + 2 * 86400);
+    let both = [window(300, 99.0, 100 + 3660), weekly];
+    assert_eq!(
+        quota_label(both, 100).unwrap(),
+        "5h 1% (1h01m) · wk 80% (2d0h)"
+    );
+    assert_eq!(quota_label([weekly, None], 100).unwrap(), "wk 80% (2d0h)");
+    assert_eq!(quota_label(both, 3760).unwrap(), "wk 80% (1d22h)");
+    assert_eq!(quota_label(both, 200000), None);
+    assert_eq!(quota_label([window(300, 0., u64::MAX), None], 0), None);
+}
+
+#[test]
+fn subscription_replaces_cost_without_changing_footer_height() {
+    let mut f = footer();
+    let (tx, rx) = tokio::sync::watch::channel([None; 2]);
+    f.settings.as_mut().unwrap().quota = Some(ion_ai::http::QuotaFeed::new(rx));
+    let mut u = SessionUsage::default();
+    u.cost_usd = 1.23;
+    for w in 24..=120 {
+        tx.send_replace([None; 2]);
+        let before = f.lines(w, 24, &u, Default::default(), 0);
+        tx.send_replace([
+            Some(ion_ai::http::QuotaWindow {
+                minutes: 10080,
+                used_percent: 28.,
+                reset_unix: unix_now() + 600,
+            }),
+            None,
+        ]);
+        let after = f.lines(w, 24, &u, Default::default(), 0);
+        assert_eq!(before.len(), after.len(), "{w}");
+        assert!(
+            after
+                .iter()
+                .all(|r| cols(r, w) <= usize::from(w) && !r.text().contains('$'))
+        );
+        if w == 120 {
+            assert!(after[0].text().contains("wk 72%"));
         }
     }
 }

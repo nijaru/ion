@@ -72,6 +72,7 @@ impl SessionStatus {
 
 #[derive(Debug, Clone)]
 pub struct SessionSettings {
+    pub quota: Option<ion_ai::http::QuotaFeed>,
     pub model: ModelRef,
     pub model_available: bool,
     pub compaction_model: Option<ModelRef>,

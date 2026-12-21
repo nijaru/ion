@@ -61,6 +61,30 @@ async fn next(rx: &mut EventStream) -> Result<StreamEvent, ion_ai::WireError> {
 }
 
 #[tokio::test]
+async fn quota_is_passive_and_bound_to_the_requesting_provider() {
+    let server = Server::new().await;
+    let home = Home::new();
+    home.login(&server, "old", 3600).await;
+    let open = || CodexProvider::new(home.store(), server.oauth(), endpoint(&server)).unwrap();
+    let provider = open();
+    let limits = provider.quota().unwrap();
+    let other = open();
+    let serve = async {
+        let (conn, req) = server.accept("/backend-api/codex/responses").await;
+        assert_auth(&req, &jwt(ACCOUNT, "old"));
+        respond(conn, "429 Too Many Requests", "application/json\r\nx-codex-primary-window-minutes: 10080\r\nx-codex-primary-used-percent: 100\r\nx-codex-primary-reset-at: 1900000000", "{}").await;
+    };
+    let (out, ()) = timeout(WAIT, async {
+        tokio::join!(provider.stream(request()), serve)
+    })
+    .await
+    .unwrap();
+    assert!(out.is_err());
+    assert_eq!(limits.latest()[0].unwrap().minutes, 10080);
+    assert_eq!(other.quota().unwrap().latest(), [None; 2]);
+}
+
+#[tokio::test]
 async fn priority_is_opt_in_and_changes_execution_identity() {
     let server = Server::new().await;
     let home = Home::new();

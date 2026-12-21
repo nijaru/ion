@@ -42,7 +42,11 @@ impl Snapshot {
                 " (manual)"
             });
         }
-        let cost = usage.cost_label();
+        let subscription = self.settings.as_ref().and_then(|s| s.quota.as_ref());
+        let cost = match subscription {
+            Some(rx) => quota_label(rx.latest(), unix_now()),
+            None => usage.cost_label(),
+        };
         let tokens = opts.show_tokens.then(|| usage.tokens_label()).flatten();
         let cache = usage
             .last
@@ -92,7 +96,13 @@ impl Snapshot {
         let budget = cols(&workspace, w)
             + width(full, w)
             + if h < 10 { 2 } else { 8 }
-            + if self.meta.pricing.is_some() { 10 } else { 0 }
+            + if subscription.is_some() {
+                38
+            } else if self.meta.pricing.is_some() {
+                10
+            } else {
+                0
+            }
             + if opts.show_tokens { 16 } else { 0 }
             + if opts.show_cache_hit { 11 } else { 0 }
             + if opts.show_ttft { 10 } else { 0 }
@@ -163,7 +173,11 @@ impl Snapshot {
         if let Some(pct) = u.last.and_then(usage::cache_hit) {
             out.push(format!("Latest request {pct:.0}% cache hit"));
         }
-        if u.totals != Default::default() {
+        if let Some(rx) = self.settings.as_ref().and_then(|s| s.quota.as_ref()) {
+            if let Some(label) = quota_label(rx.latest(), unix_now()) {
+                out.push(format!("Subscription remaining (resets in) {label}"));
+            }
+        } else if u.totals != Default::default() {
             out.push(format!("Cost {}", u.session_cost()));
         }
         if let Some(s) = &self.settings {
@@ -282,6 +296,42 @@ fn clip_model(model: &str, right: &str, w: u16) -> String {
     } else {
         super::model_list::elide_model(model, w)
     }
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn quota_label(quota: ion_ai::http::Quota, now: u64) -> Option<String> {
+    let mut parts = Vec::new();
+    for window in quota.into_iter().flatten() {
+        let seconds = window.reset_unix.saturating_sub(now);
+        if seconds == 0 || seconds > u64::from(window.minutes) * 60 + 60 {
+            continue;
+        }
+        let duration = match window.minutes {
+            10080 => "wk".to_owned(),
+            m if m.is_multiple_of(1440) => format!("{}d", m / 1440),
+            m if m.is_multiple_of(60) => format!("{}h", m / 60),
+            m => format!("{m}m"),
+        };
+        let mins = seconds.div_ceil(60);
+        let reset = if mins >= 1440 {
+            format!("{}d{}h", mins / 1440, mins % 1440 / 60)
+        } else if mins >= 60 {
+            format!("{}h{:02}m", mins / 60, mins % 60)
+        } else {
+            format!("{mins}m")
+        };
+        parts.push(format!(
+            "{duration} {:.0}% ({reset})",
+            100.0 - window.used_percent
+        ));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 fn priority(

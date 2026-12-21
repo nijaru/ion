@@ -5,10 +5,12 @@ mod endpoint;
 mod exchange;
 mod headers;
 mod incoming;
+mod quota;
 mod retry;
 pub use client::{build_client, format_transport_error};
 pub use endpoint::Endpoint;
 pub use headers::RequestAuth;
+pub use quota::{Quota, QuotaFeed, QuotaWindow};
 pub use retry::HttpRetryConfig;
 
 use diagnostic::{Secrets, status};
@@ -69,6 +71,7 @@ pub struct HttpClient {
     chat_token_field: Option<String>,
     scope_headers: Vec<HeaderName>,
     codex_priority: bool,
+    quota: Option<tokio::sync::watch::Sender<Quota>>,
 }
 
 impl HttpClient {
@@ -115,6 +118,7 @@ impl HttpClient {
             chat_token_field,
             scope_headers: headers::default_scope_headers(),
             codex_priority: false,
+            quota: None,
         })
     }
 
@@ -226,6 +230,11 @@ impl HttpClient {
             .await
             .map_err(|_| WireError::Transport("provider response headers timed out".into()))?
             .map_err(|err| secrets.error(transport(err)))?;
+        if let Some(tx) = &self.quota
+            && (resp.status().is_success() || resp.status().as_u16() == 429)
+        {
+            tx.send_replace(quota::parse(resp.headers()));
+        }
         if !resp.status().is_success() {
             return Err(status(resp, secrets, self.timeouts.diagnostic).await);
         }

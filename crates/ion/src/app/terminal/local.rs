@@ -113,9 +113,17 @@ pub(super) async fn drive<W: Write>(
     // A startup picker has no underlying conversation to fall back to.
     let picking = app.sessions_scope().is_some();
     let mut branch = None;
+    let mut quota_tick = Instant::now();
     app.viewport.artifacts.enable();
     loop {
         let now = Instant::now();
+        if let Some(feed) = app.session.settings.as_mut().and_then(|s| s.quota.as_mut())
+            && (feed.take_changed()
+                || now >= quota_tick && feed.latest().iter().any(Option::is_some))
+        {
+            quota_tick = now + Duration::from_secs(15);
+            app.scheduler.immediate();
+        }
         if !tty.read(now, events)? {
             // No terminal remains to authorize new input or observe a reply.
             // Return custody to the session owner; the CLI stops and joins.

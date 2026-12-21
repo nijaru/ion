@@ -15,6 +15,11 @@ pub type CompactFuture<'a> =
     Pin<Box<dyn Future<Output = Result<crate::NativeSummary, WireError>> + Send + 'a>>;
 
 pub trait ModelProvider: Send + Sync {
+    /// Passive, account-bound subscription telemetry. Never replayed.
+    fn quota(&self) -> Option<crate::http::QuotaFeed> {
+        None
+    }
+
     /// Only opt in for routes supporting native checkpoint replay.
     fn supports_native_compaction(&self, _model: &str) -> bool {
         false
@@ -67,6 +72,10 @@ pub trait ModelProvider: Send + Sync {
 }
 
 impl<P: ModelProvider + ?Sized> ModelProvider for std::sync::Arc<P> {
+    fn quota(&self) -> Option<crate::http::QuotaFeed> {
+        (**self).quota()
+    }
+
     fn supports_native_compaction(&self, model: &str) -> bool {
         (**self).supports_native_compaction(model)
     }
