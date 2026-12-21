@@ -1,6 +1,9 @@
 use ion_session::{AttemptId, CommitPlan, Entry, MachineError, TurnId};
 use std::time::Duration;
-use tokio::{sync::mpsc, task::JoinHandle, time::timeout};
+use tokio::{
+    task::{JoinHandle, JoinSet},
+    time::timeout,
+};
 use tokio_util::sync::CancellationToken;
 
 use super::{
@@ -17,8 +20,8 @@ pub(super) enum Work {
         join: JoinHandle<Next>,
     },
     Tools {
-        results: mpsc::Receiver<(Call, ToolDone)>,
-        join: JoinHandle<Next>,
+        jobs: JoinSet<(Call, ToolDone)>,
+        updates: super::progress::Updates,
     },
 }
 
@@ -26,7 +29,7 @@ pub(super) enum Next {
     Ready,
     Compacted(Box<super::compact::Compacted>),
     Restored(super::recovery::Recovery, super::recovery::Restored),
-    Tool(Box<Result<(Call, ToolDone), MachineError>>),
+    Tool(Box<(Call, ToolDone)>),
 }
 
 impl Work {
@@ -43,19 +46,22 @@ impl Work {
     pub async fn next(&mut self, hook_running: bool) -> Result<Next, RuntimeError> {
         let join = match self {
             Self::Idle => return std::future::pending().await,
-            Self::Compact(join) | Self::Restore { join, .. } => join,
-            Self::Tools { results, join } => {
-                // The worker drops its sender before it joins. Drain in order even
-                // when the join is already ready, without racing two select arms.
-                if let Some(result) = results.recv().await {
-                    return Ok(Next::Tool(Box::new(Ok(result))));
+            Self::Compact(join) | Self::Restore { join, .. } if !hook_running => join,
+            // The last completion may advance the turn. Join the stop hook
+            // first so that cleanup belongs to this task, not its successor.
+            Self::Tools { jobs, updates } if !hook_running || jobs.len() > 1 => {
+                let result = updates
+                    .until(jobs.join_next())
+                    .await
+                    .ok_or_else(|| MachineError::InvalidEvent("empty tool group".into()))?
+                    .map_err(super::join_error)?;
+                if jobs.is_empty() {
+                    *self = Self::Idle;
                 }
-                join
+                return Ok(Next::Tool(Box::new(result)));
             }
+            _ => return std::future::pending().await,
         };
-        if hook_running {
-            return std::future::pending().await;
-        }
         let out = join.await;
         *self = Self::Idle;
         out.map_err(super::join_error)
@@ -69,9 +75,11 @@ impl Work {
                 cancel.cancel();
                 join
             }
-            Self::Tools { results, join } => {
-                drop(results);
-                join
+            Self::Tools { mut jobs, .. } => {
+                // The actor cancelled the group. Dropping JoinSet aborts tasks
+                // instead of letting each one reap its subprocesses.
+                while jobs.join_next().await.is_some() {}
+                return;
             }
         };
         let _ = join.await;

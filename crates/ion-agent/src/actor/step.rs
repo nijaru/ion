@@ -72,7 +72,7 @@ impl Host for Native<'_> {
         let Some(Next::Tool(result)) = self.actor.next_work(self.inbox).await? else {
             return Err(MachineError::InvalidEvent("missing tool completion".into()).into());
         };
-        let (call, done) = (*result)?;
+        let (call, done) = *result;
         if let Some(err) = self.actor.terminal.borrow().clone() {
             return Err(err);
         }

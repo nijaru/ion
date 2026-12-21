@@ -2,17 +2,16 @@ use std::sync::{Arc, Mutex};
 
 use super::{
     EffectTracker, Progress, SessionActor,
-    drive::{Next, Work},
+    drive::Work,
     execution::{self, Call, ToolDone},
     progress,
     store::Port,
 };
 use crate::{RuntimeError, RuntimeProfile, ToolContext};
-use futures_util::{StreamExt, stream::FuturesUnordered};
 use ion_session::{
     ActiveTool, ActiveTurnSummary, LiveTail, MachineError, PromptOrigin, ToolStatus,
 };
-use tokio::sync::{mpsc, watch};
+use tokio::{sync::watch, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 
 use crate::turn::{Group, Observation, Room};
@@ -97,48 +96,31 @@ impl SessionActor {
         let port = self.store.port();
         port.live(turn, live.clone()).await?;
         let (tx, rx) = watch::channel(live);
-        let mut jobs: FuturesUnordered<_> = calls
-            .into_iter()
-            .enumerate()
-            .map(|(i, mut call)| {
-                let mut ctx = self.tool_context(
-                    &call,
-                    active,
-                    compact,
-                    cancel.child_token(),
-                    budget,
-                    head.model_context.clone(),
-                );
-                ctx.progress = Progress::new(&tx, i);
-                let p = self.profile.clone();
-                async move {
-                    let done = if ctx.cancel.is_cancelled() {
-                        ToolDone::not_started(call.info(), crate::ToolError::Cancelled)
-                    } else {
-                        let args = call.take_args();
-                        execution::run_scoped(p, call.info(), args, turn, ctx).await
-                    };
-                    (call, done)
-                }
-            })
-            .collect();
-        let mut updates = progress::Updates::new(rx, port, turn);
-        let (results, recv) = mpsc::channel(1);
+        let mut jobs = JoinSet::new();
+        for (i, mut call) in calls.into_iter().enumerate() {
+            let mut ctx = self.tool_context(
+                &call,
+                active,
+                compact,
+                cancel.child_token(),
+                budget,
+                head.model_context.clone(),
+            );
+            ctx.progress = Progress::new(&tx, i);
+            let p = self.profile.clone();
+            jobs.spawn(async move {
+                let done = if ctx.cancel.is_cancelled() {
+                    ToolDone::not_started(call.info(), crate::ToolError::Cancelled)
+                } else {
+                    let args = call.take_args();
+                    execution::run_scoped(p, call.info(), args, turn, ctx).await
+                };
+                (call, done)
+            });
+        }
         self.work = Work::Tools {
-            results: recv,
-            join: tokio::spawn(async move {
-                while let Some(result) = updates.until(jobs.next()).await {
-                    // The last observation can advance the machine to another model call.
-                    // Deliver it with the join, never while this group still owns work.
-                    if jobs.is_empty() {
-                        return Next::Tool(Box::new(Ok(result)));
-                    }
-                    let _ = results.send(result).await;
-                }
-                Next::Tool(Box::new(Err(MachineError::InvalidEvent(
-                    "empty tool group".into(),
-                ))))
-            }),
+            jobs,
+            updates: progress::Updates::new(rx, port, turn),
         };
         Ok(())
     }
