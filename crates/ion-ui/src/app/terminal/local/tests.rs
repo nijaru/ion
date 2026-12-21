@@ -105,6 +105,8 @@ async fn model_action_refreshes_limits_and_prices_without_resetting_totals() {
     let s = rt.open_memory().await.unwrap();
     let mut app = TuiApp::new(100, 24);
     app.session = Snapshot::read(&s, &Host).await.unwrap();
+    app.usage.ttft = Some(std::time::Duration::from_millis(100));
+    app.usage.tps = Some(15.0);
     app.usage.totals = Usage {
         input: 42,
         ..Default::default()
@@ -125,6 +127,7 @@ async fn model_action_refreshes_limits_and_prices_without_resetting_totals() {
         .is_none()
     );
     assert_eq!(app.status.as_deref(), Some("Model: priced"));
+    assert!(app.usage.ttft.is_none() && app.usage.tps.is_none());
     assert_eq!(s.settings().await.unwrap().context_window, Some(262_144));
     assert_eq!(
         s.settings().await.unwrap().effort,

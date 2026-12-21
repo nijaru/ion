@@ -7,14 +7,11 @@ use std::{
 
 use ion_agent::Session;
 use ion_ai::{Effort, ModelRef};
-use ion_harness::{
-    auth::CODEX_PROVIDER_ID,
-    config::{ConfigError, default_model},
-};
+use ion_harness::{auth::CODEX_PROVIDER_ID, config::ConfigError};
 use ion_tui::PickerRow;
 use ion_ui::{
-    ForkTarget, ModelCatalog, ModelMeta, ModelRoute, ModelSwitch, SessionRows, SessionSwitch,
-    SessionTarget, SkillCommand, TreeSource, TreeTarget, TuiHost, UiPrefs, unavailable_route,
+    ForkTarget, ModelCatalog, ModelMeta, ModelSwitch, SessionRows, SessionSwitch, SessionTarget,
+    SkillCommand, TreeSource, TreeTarget, TuiHost, UiPrefs, unavailable_route,
 };
 
 use crate::{
@@ -22,8 +19,9 @@ use crate::{
     auth,
 };
 
-use super::{Setup, ToolScope, build_provider, discover, reopen::route_id};
+use super::{Setup, ToolScope, build_provider, discover};
 
+mod credentials;
 mod models;
 mod providers;
 mod routes;
@@ -331,41 +329,14 @@ impl TuiHost for Host<'_> {
         cfg.default_model
     }
 
-    fn default_model_for(&self, provider: &str) -> Option<String> {
-        if let Some(model) = default_model(provider) {
-            return Some(format!("{provider}/{model}"));
-        }
-        let cfg = self.setup.home.load().ok()?;
-        cfg.active()
-            .filter(|r| r.provider == provider)
-            .or_else(|| cfg.routes().find(|r| r.provider == provider))
-            .as_ref()
-            .map(models::route_key)
-    }
-
-    async fn auth_route(&self, id: &str, summary: bool) -> std::result::Result<ModelRoute, String> {
-        let route = self
-            .route(id, summary)
-            .ok_or_else(|| format!("unknown route {id}"))?;
-        self.client(&route)
-    }
-
-    fn model_credential_env(
+    async fn credentials_changed(
         &self,
-        model: &ModelRef,
-        summary: bool,
-    ) -> std::result::Result<Option<String>, String> {
-        let id = route_id(model);
-        let route = self
-            .route(&id, summary)
-            .ok_or_else(|| format!("unknown route {id}"))?;
-        Ok(self
-            .setup
-            .home
-            .route_credential(&route)
-            .map_err(|err| err.to_string())?
-            .filter(|c| c.present)
-            .map(|c| c.env))
+        session: &Session,
+        provider: &str,
+        change: ion_ui::CredentialChange,
+        message: String,
+    ) -> Result<String, ion_agent::RuntimeError> {
+        self.rebind(session, provider, change, message).await
     }
 
     async fn switch_model(

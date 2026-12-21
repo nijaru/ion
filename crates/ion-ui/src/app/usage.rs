@@ -20,6 +20,13 @@ pub(super) struct SessionUsage {
 }
 
 impl SessionUsage {
+    pub fn reset_request(&mut self) {
+        self.last = None;
+        self.pending_timing = None;
+        self.ttft = None;
+        self.tps = None;
+    }
+
     pub fn set_price(&mut self, model: ModelRef, price: Option<ModelPricing>) {
         self.prices.insert(model, price);
     }

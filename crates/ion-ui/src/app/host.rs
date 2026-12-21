@@ -132,6 +132,32 @@ pub struct ModelSwitch {
 }
 
 impl ModelSwitch {
+    /// The switch already took effect. Surface persistence and cleanup
+    /// failures without implying the old model is still selected.
+    pub fn check_saved(self, id: &str, save: bool) -> Result<(), String> {
+        let errors = [
+            self.saved.err().map(|err| {
+                if save {
+                    format!("could not save the default: {err}")
+                } else {
+                    format!("could not save the route for resume: {err}")
+                }
+            }),
+            self.retired
+                .err()
+                .map(|err| format!("could not retire old tools: {err}")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("Switched to {id}, but {}", errors.join("; ")))
+        }
+    }
+
     pub async fn apply(
         session: &Session,
         (client, model): ModelRoute,
@@ -333,6 +359,12 @@ pub struct SkillCommand {
 /// Newest first. Iterating may read previews; the terminal pulls pages off the input thread.
 pub type SessionRows = Box<dyn ExactSizeIterator<Item = PickerRow<SessionTarget>> + Send>;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CredentialChange {
+    Login,
+    Logout,
+}
+
 #[allow(async_fn_in_trait)]
 pub trait TuiHost {
     /// Explicit quit, before the final redraw. Embedded views detach by default.
@@ -476,24 +508,20 @@ pub trait TuiHost {
         None
     }
 
-    fn default_model_for(&self, _provider: &str) -> Option<String> {
-        None
+    /// Called after the prompt has closed and the terminal is restored.
+    /// Rebind affected routes here before the next submission.
+    async fn credentials_changed(
+        &self,
+        _session: &Session,
+        _provider: &str,
+        _change: CredentialChange,
+        message: String,
+    ) -> Result<String, RuntimeError> {
+        Ok(message)
     }
 
     async fn model(&self, _id: &str) -> Result<ModelRoute, String> {
         Err("No model routes available".into())
-    }
-
-    async fn auth_route(&self, id: &str, _summary: bool) -> Result<ModelRoute, String> {
-        self.model(id).await
-    }
-
-    fn model_credential_env(
-        &self,
-        _model: &ModelRef,
-        _summary: bool,
-    ) -> Result<Option<String>, String> {
-        Ok(None)
     }
 
     async fn switch_model(

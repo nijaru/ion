@@ -369,6 +369,17 @@ fn apply_model(app: &mut TuiApp, settings: ion_agent::SessionSettings, meta: cra
     app.session.meta = meta;
 }
 
+pub(super) fn rebind_model(
+    app: &mut TuiApp,
+    session: &Session,
+    settings: ion_agent::SessionSettings,
+    meta: crate::ModelMeta,
+) {
+    apply_model(app, settings, meta);
+    app.sync_tools(session);
+    app.usage.reset_request();
+}
+
 pub(super) async fn select_model(
     session: &Session,
     host: &impl TuiHost,
@@ -379,37 +390,16 @@ pub(super) async fn select_model(
     let selected = host.switch_model(session, id, options).await?;
     let crate::ModelOptions { save, fast, .. } = options;
     let settings = session.settings().await.map_err(notice)?;
-    apply_model(app, settings, selected.meta);
-    app.sync_tools(session);
-    app.usage.last = None;
-    let errors = [
-        selected.saved.err().map(|err| {
-            if save {
-                format!("could not save the default: {err}")
-            } else {
-                format!("could not save the route for resume: {err}")
-            }
-        }),
-        selected
-            .retired
-            .err()
-            .map(|err| format!("could not retire old tools: {err}")),
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>();
-    if errors.is_empty() {
-        let label = if save { "Default model" } else { "Model" };
-        let speed = if fast {
-            " · Fast for this session"
-        } else {
-            ""
-        };
-        app.status = Some(format!("{label}: {id}{speed}"));
-        Ok(())
+    rebind_model(app, session, settings, selected.meta);
+    selected.check_saved(id, save)?;
+    let label = if save { "Default model" } else { "Model" };
+    let speed = if fast {
+        " · Fast for this session"
     } else {
-        Err(format!("Switched to {id}, but {}", errors.join("; ")))
-    }
+        ""
+    };
+    app.status = Some(format!("{label}: {id}{speed}"));
+    Ok(())
 }
 
 pub(super) fn compact_status(out: Result<CompactOutcome, RuntimeError>) -> String {

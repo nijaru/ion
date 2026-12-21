@@ -1,10 +1,9 @@
 use std::io::Write;
 
+use crate::CredentialChange;
 use ion_agent::{Session, SessionClient};
-use ion_ai::ModelRef;
 
 use super::{
-    actions::select_model,
     local::{resume, suspend},
     tty::{Shutdown, Terminal},
 };
@@ -12,8 +11,7 @@ use crate::{
     ShadowDiff, TuiApp, TuiError, TuiHost,
     app::{
         commands::{Choice, MenuKind},
-        host::{is_unconfigured, unavailable_route},
-        session::Snapshot,
+        host::is_unconfigured,
     },
 };
 
@@ -88,64 +86,21 @@ pub(super) async fn login<W: Write>(
     };
     resume(app, tty, out)?;
     app.status = Some(match result {
-        Ok(msg)
-            if browse
-                && app.session.settings.as_ref().is_some_and(|s| {
-                    !is_unconfigured(&s.model) && s.model.provider.0 != provider
-                }) =>
-        {
-            let msg = reload(session, host, app, provider, msg, false).await?;
-            app.start_models(&format!("{provider}/"));
+        Ok(msg) => {
+            let show_models =
+                browse
+                    && app.session.settings.as_ref().is_some_and(|s| {
+                        !is_unconfigured(&s.model) && s.model.provider.0 != provider
+                    });
+            let msg = reload(session, host, app, provider, msg, CredentialChange::Login).await?;
+            if show_models {
+                app.start_models(&format!("{provider}/"));
+            }
             msg
         }
-        Ok(msg) => signed_in(session, host, app, provider, msg).await?,
         Err(err) => err,
     });
     Ok(())
-}
-
-async fn signed_in(
-    session: &Session,
-    host: &impl TuiHost,
-    app: &mut TuiApp,
-    provider: &str,
-    msg: String,
-) -> Result<String, TuiError> {
-    let model = session.settings().await?.model;
-    let mut msg = reload(session, host, app, provider, msg, false).await?;
-    if is_unconfigured(&model)
-        && session.passive_authority().await?.is_none()
-        && let Some(id) = host.default_model_for(provider)
-    {
-        msg = match select_model(
-            session,
-            host,
-            app,
-            &id,
-            crate::ModelOptions {
-                save: true,
-                ..Default::default()
-            },
-        )
-        .await
-        {
-            Ok(()) => login_notice(
-                host,
-                &session.settings().await?.model,
-                format!("{msg} · selected {id}"),
-            ),
-            Err(err) => format!("{msg} · {err}"),
-        };
-    }
-    Ok(msg)
-}
-
-fn login_notice(host: &impl TuiHost, model: &ModelRef, msg: String) -> String {
-    match host.model_credential_env(model, false) {
-        Ok(Some(env)) => format!("{msg} · {env} overrides the saved key"),
-        Ok(None) => msg,
-        Err(err) => format!("{msg} · Could not check credential source: {err}"),
-    }
 }
 
 async fn reload(
@@ -153,91 +108,26 @@ async fn reload(
     host: &impl TuiHost,
     app: &mut TuiApp,
     provider: &str,
-    mut msg: String,
-    logout: bool,
+    msg: String,
+    change: CredentialChange,
 ) -> Result<String, TuiError> {
-    let s = session.settings().await?;
-    let refresh_active = s.model.provider.0 == provider;
-    let mut active = None;
-    let mut summarizer = None;
-    for (model, summary) in s
-        .compaction_model
-        .into_iter()
-        .map(|m| (m, true))
-        .chain(std::iter::once((s.model, false)))
-        .filter(|(m, _)| m.provider.0 == provider)
+    let msg = host
+        .credentials_changed(session, provider, change, msg)
+        .await?;
+    let settings = session.settings().await?;
+    if settings.model.provider.0 == provider
+        || app
+            .session
+            .settings
+            .as_ref()
+            .is_none_or(|s| s.model != settings.model)
     {
-        let id = format!("{provider}/{}", model.model.0);
-        let label = if summary {
-            "Compaction model"
-        } else {
-            "Active model"
-        };
-        let mut env_override = None;
-        let configured = host.auth_route(&id, summary).await;
-        let route = if logout {
-            match host.model_credential_env(&model, summary) {
-                Ok(Some(env)) => {
-                    env_override = Some(env);
-                    configured
-                }
-                Ok(None) => Err("credentials removed".into()),
-                Err(err) => Err(err),
-            }
-        } else {
-            configured
-        };
-        let (client, model) = match route {
-            Ok(route) => {
-                if let Some(env) = env_override {
-                    msg = if summary {
-                        format!("{label} still using {env} · {msg}")
-                    } else {
-                        format!("Still using {env} · {msg}")
-                    };
-                } else if logout {
-                    msg = format!("{label} {id} reloaded · {msg}");
-                } else {
-                    match host.model_credential_env(&model, summary) {
-                        Ok(Some(env)) => {
-                            msg = format!("{msg} · {env} overrides the saved key");
-                        }
-                        Ok(None) => msg = format!("{msg} · {label} {id} reloaded"),
-                        Err(err) => {
-                            msg = format!("{msg} · Could not check credential source: {err}");
-                        }
-                    }
-                }
-                route
-            }
-            Err(err) => {
-                if summary {
-                    msg = if refresh_active {
-                        format!("{msg} · Compaction model unavailable")
-                    } else {
-                        format!("{label} {id} unavailable · {msg}")
-                    };
-                } else if logout {
-                    msg = format!("{msg} · No model configured");
-                } else {
-                    msg = format!("{msg} · {label} {id} unavailable: {err} · No model configured");
-                }
-                unavailable_route(Some(model))
-            }
-        };
-        if summary {
-            summarizer = Some((client, model));
-        } else {
-            active = Some((client, model));
-        }
+        let meta = host.model_meta(&settings.model);
+        super::actions::rebind_model(app, session, settings, meta);
+    } else {
+        // Preserve the live tier and metrics when only another provider changed.
+        app.session.settings = Some(settings);
     }
-    if active.is_some() || summarizer.is_some() {
-        session.refresh_providers(active, summarizer).await?;
-        if refresh_active {
-            app.usage.last = None;
-        }
-    }
-    app.session = Snapshot::read(session, host).await?;
     Ok(msg)
 }
 
@@ -256,7 +146,7 @@ pub(super) async fn logout(
         return Ok(());
     }
     app.status = Some(match host.logout(provider).await {
-        Ok(msg) => reload(session, host, app, provider, msg, true).await?,
+        Ok(msg) => reload(session, host, app, provider, msg, CredentialChange::Logout).await?,
         Err(msg) => msg,
     });
     Ok(())
