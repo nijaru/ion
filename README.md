@@ -42,6 +42,7 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 | `Alt+Enter` | Queue a follow-up for after the turn finishes. Pending messages appear under **Queued** above the draft, with steering first. |
 | `Alt+↑` | Restore unsent messages to the draft. Steering already accepted by the session cannot be withdrawn. |
 | `Esc` | Dismiss suggestions first, then stop the current turn or shell command. |
+| `Esc` twice | When idle with an empty draft, choose an earlier turn’s opening prompt to edit in a new branch. This doesn’t undo file changes. |
 | `Ctrl+C` | Clear the draft. Press twice quickly to quit. |
 | `Ctrl+-` | Undo a draft edit. |
 | `Ctrl+G` | Inspect or edit the full draft in an external editor. |
@@ -177,8 +178,11 @@ the call, not how the command exited. Collect the final result to see the
 exit status. Interrupting a launch stops and joins the command; interrupting
 a later wait leaves it running. The original `timeout_secs` still applies.
 
-Each open session holds up to eight such commands, including finished commands
-awaiting collection. They use pipes, not a terminal. After compaction, Ion reminds
+Each open session allows eight active commands and retains up to sixteen handles
+in total. Finished commands awaiting collection use a handle but not an active
+slot. At capacity, Ion lists eligible model command IDs, finished first. Poll
+with `command_id` to collect the result. Commands use pipes, not a terminal.
+After compaction, Ion reminds
 the model of uncollected IDs from direct `bash` calls, pairing each ID with a
 short command preview when space permits. If context is tight, Ion sends
 just the IDs or omits the reminder to preserve room for the reply.
@@ -516,7 +520,9 @@ Ion restores the queued input for review even if the skill is still loading.
 
 Checkpoints retain recent shell, edit and write outcomes separately from the generated summary. They show results in execution order so you can tell whether a check ran before or after an edit. For calls inside `codemode`, checkpoints record file paths and outcomes, not intermediate output or shell command text. Local-only `!!` commands stay out of model context.
 
-Automatic compaction is on by default. Use `--tools +compact` to let the model request compaction too. The model calls `compact` directly, not through `codemode`. SDK callers must add `CompactTool` to their tool catalog.
+Automatic compaction is on by default. When the model window and token estimate are available, Ion uses the remaining token budget for both automatic compaction and tool results. Otherwise it falls back to a byte budget. If no text fits, Ion marks the result as omitted rather than presenting it as empty.
+
+Use `--tools +compact` to let the model request compaction too. The model calls `compact` directly, not through `codemode`. SDK callers must add `CompactTool` to their tool catalog.
 
 During `/compact`, Esc cancels compaction and restores queued input for review.
 During automatic compaction, Esc stops the turn. If Ion uses local excerpts
