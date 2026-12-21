@@ -12,7 +12,8 @@ use crate::{
         style::{DIM, ERR, WARN},
     },
 };
-use std::path::Path;
+use ion_ai::QuotaWindow;
+use std::{path::Path, sync::Arc};
 
 pub(super) fn workspace(cwd: &Path, branch: Option<String>) -> String {
     let dir = cwd.file_name().unwrap_or(cwd.as_os_str());
@@ -44,7 +45,7 @@ impl Snapshot {
         }
         let subscription = self.settings.as_ref().and_then(|s| s.quota.as_ref());
         let cost = match subscription {
-            Some(rx) => quota_label(rx.latest(), unix_now()),
+            Some(feed) => quota_label(&feed.latest(), unix_now()),
             None => usage.cost_label(),
         };
         let tokens = opts.show_tokens.then(|| usage.tokens_label()).flatten();
@@ -173,8 +174,8 @@ impl Snapshot {
         if let Some(pct) = u.last.and_then(usage::cache_hit) {
             out.push(format!("Latest request {pct:.0}% cache hit"));
         }
-        if let Some(rx) = self.settings.as_ref().and_then(|s| s.quota.as_ref()) {
-            if let Some(label) = quota_label(rx.latest(), unix_now()) {
+        if let Some(feed) = self.settings.as_ref().and_then(|s| s.quota.as_ref()) {
+            if let Some(label) = quota_label(&feed.latest(), unix_now()) {
                 out.push(format!("Subscription remaining (resets in) {label}"));
             }
         } else if u.totals != Default::default() {
@@ -305,20 +306,73 @@ fn unix_now() -> u64 {
         .as_secs()
 }
 
-fn quota_label(quota: ion_ai::http::Quota, now: u64) -> Option<String> {
-    let mut parts = Vec::new();
-    for window in quota.into_iter().flatten() {
-        let seconds = window.reset_unix.saturating_sub(now);
-        if seconds == 0 || seconds > u64::from(window.minutes) * 60 + 60 {
-            continue;
+#[derive(Default)]
+pub(super) struct QuotaRefresh {
+    snapshot: Option<Arc<[QuotaWindow]>>,
+    next: Option<u64>,
+}
+
+impl QuotaRefresh {
+    pub(super) fn changed(&mut self, session: &Snapshot) -> bool {
+        let feed = session.settings.as_ref().and_then(|s| s.quota.as_ref());
+        self.update(feed.map(|f| f.latest()), unix_now)
+    }
+
+    fn update(
+        &mut self,
+        snapshot: Option<Arc<[QuotaWindow]>>,
+        clock: impl FnOnce() -> u64,
+    ) -> bool {
+        let Some(windows) = snapshot else {
+            self.next = None;
+            return self.snapshot.take().is_some();
+        };
+        // Compare the current snapshot, not a subscription retained from a
+        // previous provider. An empty or expired snapshot has no deadline.
+        let same = self
+            .snapshot
+            .as_ref()
+            .is_some_and(|old| Arc::ptr_eq(old, &windows));
+        if same && self.next.is_none() {
+            return false;
         }
+        let now = clock();
+        if same && self.next.is_some_and(|next| now < next) {
+            return false;
+        }
+        self.next = windows
+            .iter()
+            .filter_map(|w| countdown(w, now).map(|(_, next)| next))
+            .min();
+        self.snapshot = Some(windows);
+        true
+    }
+}
+
+// Minutes are rounded up. Day labels omit minutes, so they change only
+// when the rounded count falls below the displayed whole hour.
+fn countdown(window: &QuotaWindow, now: u64) -> Option<(u64, u64)> {
+    let seconds = window.reset_unix.saturating_sub(now);
+    if seconds == 0 || seconds > u64::from(window.minutes) * 60 + 60 {
+        return None;
+    }
+    let mins = seconds.div_ceil(60);
+    let first = if mins >= 1440 { mins / 60 * 60 } else { mins };
+    Some((mins, window.reset_unix - (first - 1) * 60))
+}
+
+fn quota_label(quota: &[QuotaWindow], now: u64) -> Option<String> {
+    let mut parts = Vec::new();
+    for window in quota {
+        let Some((mins, _)) = countdown(window, now) else {
+            continue;
+        };
         let duration = match window.minutes {
             10080 => "wk".to_owned(),
             m if m.is_multiple_of(1440) => format!("{}d", m / 1440),
             m if m.is_multiple_of(60) => format!("{}h", m / 60),
             m => format!("{m}m"),
         };
-        let mins = seconds.div_ceil(60);
         let reset = if mins >= 1440 {
             format!("{}d{}h", mins / 1440, mins % 1440 / 60)
         } else if mins >= 60 {

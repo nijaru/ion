@@ -16,7 +16,7 @@ pub type CompactFuture<'a> =
 
 pub trait ModelProvider: Send + Sync {
     /// Passive, account-bound subscription telemetry. Never replayed.
-    fn quota(&self) -> Option<crate::http::QuotaFeed> {
+    fn quota(&self) -> Option<crate::QuotaFeed> {
         None
     }
 
@@ -72,7 +72,7 @@ pub trait ModelProvider: Send + Sync {
 }
 
 impl<P: ModelProvider + ?Sized> ModelProvider for std::sync::Arc<P> {
-    fn quota(&self) -> Option<crate::http::QuotaFeed> {
+    fn quota(&self) -> Option<crate::QuotaFeed> {
         (**self).quota()
     }
 

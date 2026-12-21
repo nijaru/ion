@@ -49,7 +49,7 @@ impl CodexProvider {
         // The account id rides per-request as a header; declare it so the
         // replay partition stays bound to the account it routes by.
         let client = HttpClient::new(endpoint)?
-            .with_codex_quota()
+            .with_quota()
             .with_scope_headers(["chatgpt-account-id"])?
             .with_retry(HttpRetryConfig {
                 max_retries: 0,
@@ -82,7 +82,7 @@ impl CodexProvider {
 }
 
 impl ModelProvider for CodexProvider {
-    fn quota(&self) -> Option<ion_ai::http::QuotaFeed> {
+    fn quota(&self) -> Option<ion_ai::QuotaFeed> {
         self.client.quota()
     }
 

@@ -16,6 +16,8 @@ pub use continuation::{Continuation, ResponsePrefix, prefix_hash, prefix_hash_of
 pub mod http;
 mod json;
 pub use json::json_len;
+mod quota;
+pub use quota::{QuotaFeed, QuotaSource, QuotaWindow};
 mod replay;
 mod sse;
 mod types;

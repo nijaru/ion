@@ -140,43 +140,77 @@ fn usage_arriving_does_not_move_the_composer() {
 
 #[test]
 fn subscription_windows_use_reported_duration_and_expire_independently() {
-    let window = |minutes, used_percent, reset_unix| {
-        Some(ion_ai::http::QuotaWindow {
-            minutes,
-            used_percent,
-            reset_unix,
-        })
+    let window = |minutes, used_percent, reset_unix| QuotaWindow {
+        minutes,
+        used_percent,
+        reset_unix,
     };
     let weekly = window(10080, 20.0, 100 + 2 * 86400);
     let both = [window(300, 99.0, 100 + 3660), weekly];
     assert_eq!(
-        quota_label(both, 100).unwrap(),
+        quota_label(&both, 100).unwrap(),
         "5h 1% (1h01m) · wk 80% (2d0h)"
     );
-    assert_eq!(quota_label([weekly, None], 100).unwrap(), "wk 80% (2d0h)");
-    assert_eq!(quota_label(both, 3760).unwrap(), "wk 80% (1d22h)");
-    assert_eq!(quota_label(both, 200000), None);
-    assert_eq!(quota_label([window(300, 0., u64::MAX), None], 0), None);
+    assert_eq!(quota_label(&[weekly], 100).unwrap(), "wk 80% (2d0h)");
+    assert_eq!(quota_label(&both, 3760).unwrap(), "wk 80% (1d22h)");
+    assert_eq!(quota_label(&both, 200000), None);
+    assert_eq!(quota_label(&[window(300, 0., u64::MAX)], 0), None);
+}
+
+#[test]
+fn quota_refresh_tracks_the_current_provider_and_only_visible_transitions() {
+    let mut refresh = QuotaRefresh::default();
+    let old = ion_ai::QuotaSource::default();
+    let new = ion_ai::QuotaSource::default();
+    let short = QuotaWindow {
+        minutes: 300,
+        used_percent: 20.,
+        reset_unix: 171,
+    };
+    let weekly = QuotaWindow {
+        minutes: 10080,
+        used_percent: 40.,
+        reset_unix: 100 + 2 * 86400,
+    };
+    old.publish(vec![short, weekly]);
+    let feed = old.feed();
+    let mut tick = |now| refresh.update(Some(feed.latest()), || now);
+    assert!(tick(100));
+    old.publish(vec![short, weekly]); // identical response
+    assert!(!tick(110));
+    assert!(tick(111)); // 2m -> 1m
+    assert!(!tick(159));
+    assert!(tick(160)); // 2d0h -> 1d23h
+    assert!(tick(171)); // short window expires
+    assert!(!tick(180));
+
+    new.publish(vec![short]);
+    let mut session = footer();
+    session.settings.as_mut().unwrap().quota = Some(new.feed());
+    assert!(refresh.changed(&session));
+    old.publish(vec![]);
+    assert!(!refresh.changed(&session));
+    assert!(refresh.next.is_none());
+    session.settings.as_mut().unwrap().quota = None;
+    assert!(refresh.changed(&session));
+    assert!(!refresh.changed(&session));
 }
 
 #[test]
 fn subscription_replaces_cost_without_changing_footer_height() {
     let mut f = footer();
-    let (tx, rx) = tokio::sync::watch::channel([None; 2]);
-    f.settings.as_mut().unwrap().quota = Some(ion_ai::http::QuotaFeed::new(rx));
+    let tx = ion_ai::QuotaSource::default();
+    f.settings.as_mut().unwrap().quota = Some(tx.feed());
     let mut u = SessionUsage::default();
     u.cost_usd = 1.23;
     for w in 24..=120 {
-        tx.send_replace([None; 2]);
+        tx.publish(vec![]);
         let before = f.lines(w, 24, &u, Default::default(), 0);
-        tx.send_replace([
-            Some(ion_ai::http::QuotaWindow {
-                minutes: 10080,
-                used_percent: 28.,
-                reset_unix: unix_now() + 600,
-            }),
-            None,
-        ]);
+        tx.publish(vec![QuotaWindow {
+            minutes: 10080,
+            used_percent: 28.,
+            reset_unix: unix_now() + 600,
+        }]);
         let after = f.lines(w, 24, &u, Default::default(), 0);
         assert_eq!(before.len(), after.len(), "{w}");
         assert!(

@@ -80,8 +80,23 @@ async fn quota_is_passive_and_bound_to_the_requesting_provider() {
     .await
     .unwrap();
     assert!(out.is_err());
-    assert_eq!(limits.latest()[0].unwrap().minutes, 10080);
-    assert_eq!(other.quota().unwrap().latest(), [None; 2]);
+    assert!(other.quota().unwrap().latest().is_empty());
+
+    // A slow consumer can retain a snapshot through another request. Missing
+    // headers replace the whole report, including the previous weekly window.
+    let first = limits.latest();
+    let serve = async {
+        let (conn, _) = server.accept("/backend-api/codex/responses").await;
+        respond(conn, "429 Too Many Requests", "application/json", "{}").await;
+    };
+    let (out, ()) = timeout(WAIT, async {
+        tokio::join!(provider.stream(request()), serve)
+    })
+    .await
+    .unwrap();
+    assert!(out.is_err());
+    assert!(limits.latest().is_empty());
+    assert_eq!(first[0].minutes, 10080);
 }
 
 #[tokio::test]
