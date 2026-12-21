@@ -9,6 +9,8 @@ pub(in crate::app) enum Setting {
     InlineDiffs,
     Tokens,
     CacheHit,
+    Ttft,
+    Tps,
     ShowThinking,
     AutoCompact,
     Subagents,
@@ -41,7 +43,10 @@ impl Setting {
                 Self::Fullscreen,
             ],
         ),
-        ("status", &[Self::Tokens, Self::CacheHit]),
+        (
+            "status",
+            &[Self::Tokens, Self::CacheHit, Self::Ttft, Self::Tps],
+        ),
         ("context", &[Self::AutoCompact, Self::Hints]),
     ];
 
@@ -74,6 +79,11 @@ impl Setting {
                 "Cache hit rate",
                 "Show the last request’s cache hit rate in the status bar",
             ),
+            Self::Ttft => ("TTFT", "Time to first streamed output on the last request"),
+            Self::Tps => (
+                "Throughput",
+                "Output tokens per second (tok/s) on the last stream",
+            ),
             Self::AutoCompact => (
                 "Auto-compaction",
                 "Summarize older turns when context runs low",
@@ -99,6 +109,8 @@ impl Setting {
             Self::InlineDiffs => &mut prefs.inline_diffs,
             Self::Tokens => &mut prefs.show_tokens,
             Self::CacheHit => &mut prefs.show_cache_hit,
+            Self::Ttft => &mut prefs.show_ttft,
+            Self::Tps => &mut prefs.show_tps,
             Self::ShowThinking => &mut prefs.show_thinking,
             Self::AutoCompact => &mut prefs.auto_compact,
             Self::Subagents => &mut prefs.subagents,

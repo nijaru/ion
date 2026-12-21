@@ -62,15 +62,17 @@ async fn committed_usage_survives_compaction_and_uses_the_new_context_estimate()
             .lines(120, 24, &app.usage, app.status_options, 0)[0]
             .text()
     };
-    for (prompt, footer, summary) in [
+    for (prompt, context, cost, summary) in [
         (
             "one",
-            "0.5%/262k (auto) · $0.004",
+            "0.5%/262k",
+            "$0.004",
             "Context 1.4k/262k (1%) · Session tokens ↑1.2k ↓240 · Cache read 800 · Cache write 100 · Latest request 67% cache hit · Cost $0.004 · Auto-compaction on",
         ),
         (
             "two",
-            "1.3%/262k (auto) · $0.013",
+            "1.3%/262k",
+            "$0.013",
             "Context 3.5k/262k (1%) · Session tokens ↑4.2k ↓750 · Cache read 2300 · Cache write 100 · Latest request 50% cache hit · Cost $0.013 · Auto-compaction on",
         ),
     ] {
@@ -81,6 +83,18 @@ async fn committed_usage_survives_compaction_and_uses_the_new_context_estimate()
                 .unwrap()
                 .unwrap();
             let done = matches!(n, Notice::TurnSettled { .. });
+            if matches!(&n, Notice::Committed(r) if matches!(r.entry, ion_session::Entry::AssistantCommitted { .. }))
+            {
+                app.observe(
+                    Notice::StreamTiming {
+                        turn: app.observed.turn.unwrap(),
+                        first: std::time::Duration::from_millis(4290),
+                        generation: std::time::Duration::from_secs(13),
+                    },
+                    &Host,
+                )
+                .unwrap();
+            }
             unpriced.observe(n.clone(), &()).unwrap();
             app.observe(n, &Host).unwrap();
             if done {
@@ -88,18 +102,27 @@ async fn committed_usage_survives_compaction_and_uses_the_new_context_estimate()
             }
         }
         assert!(
-            line(&app).contains(&format!("{footer} · ephemeral")),
+            line(&app).contains(&format!("ephemeral · {cost}")) && line(&app).contains(context),
             "{}",
             line(&app)
         );
+        assert!(!line(&app).contains("4.29s") && !line(&app).contains("tok/s"));
+        if prompt == "one" {
+            app.status_options.show_ttft = true;
+            assert!(line(&app).contains("4.29s") && !line(&app).contains("tok/s"));
+            app.status_options.show_tps = true;
+            assert!(line(&app).contains("4.29s · 18.5 tok/s"), "{}", line(&app));
+            app.status_options = StatusOptions::default();
+        }
         assert_eq!(stats(&app), summary);
         assert!(stats(&unpriced).contains("Cost unpriced"));
     }
     app.status_options = StatusOptions {
         show_tokens: true,
         show_cache_hit: true,
+        ..Default::default()
     };
-    assert!(line(&app).contains("$0.013 · ↑4.2k ↓750 · 50% cached"));
+    assert!(line(&app).contains("$0.013 · ↑4.2k ↓750 · CH50.0%"));
     assert_eq!(s.compact(None).await.unwrap(), CompactOutcome::Compacted);
     loop {
         let n = tokio::time::timeout(std::time::Duration::from_secs(2), obs.recv())
@@ -129,7 +152,7 @@ async fn committed_usage_survives_compaction_and_uses_the_new_context_estimate()
     );
     let pct = 100.0 * estimate as f64 / 262_144.0;
     assert!(
-        line(&app).contains("$0.013 · ↑4.2k ↓750 · ephemeral"),
+        line(&app).contains("ephemeral · $0.013 · ↑4.2k ↓750"),
         "{}",
         line(&app)
     );

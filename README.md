@@ -73,10 +73,16 @@ Prompt recall restores text only. Accepted images stay in the session history,
 even if the provider rejects them. Ion won't retry that send as text alone.
 
 `Ctrl+T` and `Ctrl+O` change what you see without switching terminal modes.
-Collapsed reasoning appears as `Thinking…`. The status line shows the provider
-when it fits and context usage as a percentage of the model window. If the
-window is unknown, Ion shows the token count instead. Use `/settings` to
-toggle input/output totals and the last request’s cache hit rate.
+Collapsed reasoning appears as `Thinking…`. The footer uses one row when there’s room and
+at most two otherwise. The directory and branch sit on the left, with the
+model and context usage on the right. Ion shows the provider when it fits,
+a token count when the context window is unknown, and `manual` when automatic
+compaction is off. Use `/settings` to toggle input/output totals and the last
+request’s cache hit rate (`CH`), time to first token (`TTFT`) and throughput.
+Timing is off by default. For the latest completed stream, `4.29s · 18.5 tok/s`
+means 4.29 seconds to the first text, reasoning or tool output, then 18.5
+reported output tokens per second from that point to stream completion.
+Retry waits and tool execution are excluded. Timings aren’t saved in history.
 
 In inline mode, scroll with your terminal to see earlier messages and shell
 output. Ion shows recent reasoning above the composer and folds it to

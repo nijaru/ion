@@ -343,7 +343,7 @@ fn settings_filter_by_section_without_toggling() {
     for (query, count, first) in [
         ("tools", 5, "Code Mode"),
         ("display", 4, "Group tool calls"),
-        ("status", 2, "Show tokens"),
+        ("status", 4, "Show tokens"),
         ("context", 2, "Auto-compaction"),
     ] {
         let mut app = TuiApp::new(80, 24);
@@ -458,7 +458,7 @@ fn settings_toggle_in_place_with_keys_and_escape_clears_the_filter_first() {
     key(&mut app, Key::Enter);
     assert!(app.status_options.show_cache_hit);
     assert_eq!(app.menu.as_ref().unwrap().query, "cache");
-    assert!(!render(&mut app).last().unwrap().contains("cached"));
+    assert!(!render(&mut app).last().unwrap().contains("CH"));
     key(&mut app, Key::Ctrl('t'));
     assert!(app.thinking);
     assert_eq!(app.menu.as_ref().unwrap().query, "cache");
@@ -470,7 +470,7 @@ fn settings_toggle_in_place_with_keys_and_escape_clears_the_filter_first() {
         render(&mut app)
             .last()
             .unwrap()
-            .contains("↑12 ↓5 · 50% cached")
+            .contains("↑12 ↓5 · CH50.0%")
     );
     key(&mut app, Key::Ctrl('t'));
     assert!(!app.thinking);
@@ -491,7 +491,7 @@ fn settings_scroll_between_filter_and_help_and_keep_options_aligned() {
     app.render(Instant::now(), &mut out).unwrap();
     let frame = out.shadow().unwrap().clone();
     let rows: Vec<_> = (0..frame.size().1).map(|y| row(&frame, y)).collect();
-    assert!(rows.iter().any(|s| s.contains("Settings (1/13)")));
+    assert!(rows.iter().any(|s| s.contains("Settings (1/15)")));
     assert!(rows.iter().any(|s| s.contains("Subagents")));
     let filter = rows
         .iter()
@@ -587,7 +587,7 @@ fn both_composer_surfaces_use_the_same_dock_and_put_the_popup_below_the_draft() 
 }
 
 #[tokio::test]
-async fn footer_reserves_split_wrapped_and_cramped_rows_on_both_surfaces() {
+async fn footer_reserves_adaptive_and_cramped_rows_on_both_surfaces() {
     use ion_agent::{ModelId, ModelRef, ProviderId, Runtime, ScriptedProvider};
     use ion_ai::{Effort, Usage};
 
@@ -611,9 +611,7 @@ async fn footer_reserves_split_wrapped_and_cramped_rows_on_both_surfaces() {
     .await
     .unwrap();
     let ws = "project (main)";
-    let stats = "80.2%/262k (auto) · $0.039";
-    let left = format!("{ws} · {stats}");
-    let right = "qwen4-35b-a3b · high";
+    let left = format!("{ws} · $0.039");
     for mode in [Mode::Inline, Mode::Fullscreen] {
         let mut app = TuiApp::new(80, 24);
         app.set_mode(mode);
@@ -634,6 +632,7 @@ async fn footer_reserves_split_wrapped_and_cramped_rows_on_both_surfaces() {
             app.status_options = crate::StatusOptions {
                 show_tokens: w < 80,
                 show_cache_hit: w < 80,
+                ..Default::default()
             };
             app.resize(w, h);
             let layout = app.dock_layout();
@@ -643,30 +642,26 @@ async fn footer_reserves_split_wrapped_and_cramped_rows_on_both_surfaces() {
             assert!(row(&frame, h - n - 4).trim().is_empty());
             assert_eq!(frame.cursor(), Some((1, h - n - 2)));
             assert_eq!(row(&frame, h - n - 1), "─".repeat(w.into()));
+            let top = row(&frame, h - n);
+            let bottom = row(&frame, h - 1);
             match (w, n) {
                 (80, _) => {
-                    let right = "desktop/qwen4-35b-a3b · high";
-                    let row = row(&frame, h - 1);
+                    let right = "80.2%/262k · desktop/qwen4-35b-a3b · high";
                     let pad = usize::from(w - 2) - left.chars().count() - right.chars().count();
-                    assert_eq!(row, format!(" {left}{:pad$}{right} ", ""));
+                    assert_eq!(top, format!(" {left}{:pad$}{right} ", ""));
                 }
-                _ => {
-                    if n == 2 {
-                        assert_eq!(row(&frame, h - 2).trim(), ws);
-                    }
-                    let stats = if w == 40 {
-                        "80.2%/262k · $0.039"
-                    } else {
-                        stats
-                    };
-                    let model = if w == 40 {
-                        "qwen4…-a3b · high"
-                    } else {
-                        right
-                    };
-                    let pad = usize::from(w - 2) - stats.chars().count() - model.chars().count();
-                    assert_eq!(row(&frame, h - 1), format!(" {stats}{:pad$}{model} ", ""));
+                (_, 2) => {
+                    assert!(
+                        top.trim().starts_with(ws) && top.trim().ends_with("qwen4-35b-a3b · high"),
+                        "{top}"
+                    );
+                    assert!(
+                        bottom.trim().starts_with("$0.039")
+                            && bottom.trim().ends_with("80.2%/262k"),
+                        "{bottom}"
+                    );
                 }
+                _ => assert!(bottom.contains("$0.039") && bottom.contains(" · high")),
             }
             let text = row(&frame, h - 1);
             let (before, _) = text.split_once("80.2%/262k").unwrap();
@@ -682,27 +677,12 @@ async fn footer_reserves_split_wrapped_and_cramped_rows_on_both_surfaces() {
                 .clone()
                 .map(|y| row(&frame, y))
                 .collect::<Vec<_>>();
-            assert!((3..=5).contains(&rows.len()), "{w}: {rows:?}");
-            for field in [
-                ws,
-                "80.2%/262k (auto)",
-                "$0.039",
-                "↑210k ↓0",
-                "74% cached",
-                right,
-            ] {
-                assert!(
-                    rows.iter().any(|r| r.contains(field)),
-                    "{w}: {field}: {rows:?}"
-                );
-            }
+            assert_eq!(rows.len(), 2);
+            assert!(rows[0].contains("high"), "{rows:?}");
+            assert!(rows[1].contains("$0.039"), "{rows:?}");
+            let x = rows[1].split_once("80.2%/262k").unwrap().0.chars().count();
             assert_eq!(frame.cursor(), Some((1, layout.footer.start - 2)));
-            let y = layout.footer.start as usize
-                + rows
-                    .iter()
-                    .position(|r| r.trim_start().starts_with("80.2%/262k"))
-                    .unwrap();
-            assert_eq!(frame.cells()[y * usize::from(w) + 1].style, WARN);
+            assert_eq!(frame.cells()[43 * usize::from(w) + x].style, WARN);
         }
         app.status_options = crate::StatusOptions::default();
         app.resize(80, 24);
@@ -768,7 +748,7 @@ async fn footer_shows_only_active_badges_and_tracks_local_followups() {
         let layout = app.dock_layout();
         row(&app.frame(&layout), 23)
     };
-    assert!(footer(&mut app).starts_with(" project · 0.0%/262k (off) · read-only · ephemeral  "));
+    assert!(footer(&mut app).starts_with(" project · read-only · ephemeral  "));
     app.step(TermEvent::Key(Key::Ctrl('t')), None).unwrap();
     app.activate(TurnId(1));
     app.queue_prompt("one".into(), true);
@@ -778,11 +758,9 @@ async fn footer_shows_only_active_badges_and_tracks_local_followups() {
     assert!(!row(&frame, layout.dock.unwrap().top.unwrap()).contains("queued"));
     assert!(row(&frame, 23).trim_end().ends_with("model · default"));
     assert!(row(&frame, 23).contains("2 queued"));
+    assert!(row(&frame, 23).contains("0.0%/262k (manual)"));
     app.settle(TurnId(1));
-    assert!(
-        footer(&mut app)
-            .starts_with(" project · 0.0%/262k (off) · read-only · ephemeral · 2 queued  ")
-    );
+    assert!(footer(&mut app).starts_with(" project · read-only · ephemeral · 2 queued  "));
     s.close().await.unwrap();
 }
 

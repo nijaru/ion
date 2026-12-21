@@ -82,6 +82,7 @@ impl Feed {
                 note @ Notice::Live { rev, .. } if rev == self.after => return Ok(note),
                 Notice::Live { .. }
                 | Notice::Compacting(_)
+                | Notice::StreamTiming { .. }
                 | Notice::ContextTokens(_)
                 | Notice::TurnSettled { .. } => {}
             }

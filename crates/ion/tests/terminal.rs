@@ -503,8 +503,8 @@ fn phone_resize_preserves_draft_context_and_effort() {
     pty.wait_for("draft");
     pty.resize(22, 44);
     pty.wait_for("draft");
-    pty.wait_for("0.0%/262k");
-    pty.wait_for("fixture · high");
+    pty.wait_visible("0.0%/262k");
+    assert!(pty.parser.screen().contents().contains("fixture · high"));
     pty.resize(100, 24);
     pty.wait_for("draft");
     pty.wait_for("fixture · high");

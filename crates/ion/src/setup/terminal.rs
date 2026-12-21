@@ -278,6 +278,12 @@ impl TuiHost for Host<'_> {
                 if prefs.show_cache_hit != before.show_cache_hit {
                     ui.show_cache_hit = prefs.show_cache_hit;
                 }
+                if prefs.show_ttft != before.show_ttft {
+                    ui.show_ttft = prefs.show_ttft;
+                }
+                if prefs.show_tps != before.show_tps {
+                    ui.show_tps = prefs.show_tps;
+                }
                 if prefs.show_thinking != before.show_thinking {
                     ui.show_thinking = prefs.show_thinking;
                 }

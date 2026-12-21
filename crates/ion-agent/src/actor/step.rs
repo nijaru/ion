@@ -191,7 +191,16 @@ impl Host for Native<'_, '_> {
         let cancel = self.actor.token()?;
         let worker =
             tokio::spawn(async move { model::attempt(&p, delivery, &port, &cancel).await });
-        self.actor.join_step(self.inbox, worker).await
+        Ok(self
+            .actor
+            .join_step(self.inbox, worker)
+            .await?
+            .map(|(model, timing)| {
+                if let Some(note) = timing {
+                    self.actor.publish(note);
+                }
+                model
+            }))
     }
     async fn clear_live(&mut self, turn: TurnId) -> Result<(), RuntimeError> {
         self.actor

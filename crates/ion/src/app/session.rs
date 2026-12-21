@@ -7,7 +7,6 @@ pub(super) struct Snapshot {
     pub settings: Option<SessionSettings>,
     pub meta: ModelMeta,
     pub dir: String,
-    pub path: String,
     pub name: Option<String>,
     pub refresh: bool,
     pub ephemeral: bool,
@@ -36,7 +35,7 @@ impl Snapshot {
 
     pub fn set_branch(&mut self, branch: Option<String>) {
         if let Some(s) = &self.settings {
-            (self.dir, self.path) = super::footer::workspace(&s.cwd, branch);
+            self.dir = super::footer::workspace(&s.cwd, branch);
         }
     }
 }

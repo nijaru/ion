@@ -325,6 +325,8 @@ impl TuiApp {
             inline_diffs: self.tool_display.inline_diffs,
             show_tokens: self.status_options.show_tokens,
             show_cache_hit: self.status_options.show_cache_hit,
+            show_ttft: self.status_options.show_ttft,
+            show_tps: self.status_options.show_tps,
             show_thinking: self.thinking,
             auto_compact: self.auto_compact,
             default_fullscreen: self.default_fullscreen,
@@ -347,6 +349,8 @@ impl TuiApp {
         self.status_options = StatusOptions {
             show_tokens: prefs.show_tokens,
             show_cache_hit: prefs.show_cache_hit,
+            show_ttft: prefs.show_ttft,
+            show_tps: prefs.show_tps,
         };
         self.thinking = prefs.show_thinking;
         self.auto_compact = prefs.auto_compact;
@@ -445,6 +449,15 @@ impl TuiApp {
                 }
             }
             Notice::Compacting(active) => self.set_compacting(active),
+            Notice::StreamTiming {
+                turn,
+                first,
+                generation,
+            } => {
+                if self.observed.turn == Some(turn) {
+                    self.usage.pending_timing = Some((first, generation));
+                }
+            }
             Notice::ContextTokens(tokens) => {
                 if let Some(settings) = &mut self.session.settings {
                     settings.context_tokens = Some(tokens);

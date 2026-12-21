@@ -13,6 +13,7 @@ use crate::{
 };
 
 use super::store::Port;
+use std::sync::OnceLock;
 
 const CAP: usize = 50 * 1024;
 use super::execution::authorize;
@@ -22,11 +23,12 @@ pub(super) async fn attempt(
     delivery: Delivery,
     port: &Port,
     cancel: &CancellationToken,
-) -> Result<Model, WireError> {
+) -> Result<(Model, Option<crate::Notice>), WireError> {
+    let timing = OnceLock::new();
     let sink = Some((port, delivery.turn()));
     let delivered = delivery
         .execute(
-            |req| stream(p.provider.as_ref(), req, sink, cancel),
+            |req| stream(p.provider.as_ref(), req, sink, cancel, Some(&timing)),
             |progress, delay| async move {
                 publish(
                     sink,
@@ -40,7 +42,7 @@ pub(super) async fn attempt(
             || cancel.is_cancelled(),
         )
         .await?;
-    delivered
+    let model = delivered
         .prepare(
             cancel.is_cancelled(),
             |name| p.tools.toolbox().is_some() && p.tools.spec(name).is_some(),
@@ -53,7 +55,8 @@ pub(super) async fn attempt(
                     })
             },
         )
-        .await
+        .await?;
+    Ok((model, timing.into_inner()))
 }
 
 pub(super) async fn check_request(
@@ -75,7 +78,7 @@ pub(super) async fn summarize(
     p.retry
         .request(
             req,
-            |req| stream(provider, req, None, cancel),
+            |req| stream(provider, req, None, cancel, None),
             |_, delay| cancelled(cancel, sleep(delay)),
             || cancel.is_cancelled(),
         )
@@ -87,6 +90,7 @@ async fn stream(
     req: Request,
     sink: Option<(&Port, TurnId)>,
     cancel: &CancellationToken,
+    timing: Option<&OnceLock<crate::Notice>>,
 ) -> Result<Response, WireError> {
     let run = async {
         let source = ReplaySource {
@@ -94,6 +98,8 @@ async fn stream(
             api: provider.wire_format(),
             scope: provider.replay_scope(),
         };
+        let started = Instant::now();
+        let mut first = None;
         let mut events = provider.stream(req).await?;
         let mut live = LiveTail::default();
         let (mut text_room, mut reasoning_room) = (CAP, CAP);
@@ -116,8 +122,28 @@ async fn stream(
                 ev = events.next() => ev,
             };
             let Some(ev) = ev else { break };
-            dirty |= match ev? {
+            let ev = ev?;
+            if first.is_none()
+                && timing.is_some()
+                && match &ev {
+                    StreamEvent::TextDelta(s) | StreamEvent::ReasoningDelta(s) => !s.is_empty(),
+                    StreamEvent::ToolCallDelta {
+                        name, args_delta, ..
+                    } => name.as_ref().is_some_and(|n| !n.is_empty()) || !args_delta.is_empty(),
+                    StreamEvent::Done(_) => false,
+                }
+            {
+                first = Some(Instant::now());
+            }
+            dirty |= match ev {
                 StreamEvent::Done(mut resp) => {
+                    if let (Some(first), Some(timing), Some((_, turn))) = (first, timing, sink) {
+                        let _ = timing.set(crate::Notice::StreamTiming {
+                            turn,
+                            first: first - started,
+                            generation: first.elapsed(),
+                        });
+                    }
                     resp.bind_replay(&source);
                     return Ok(resp);
                 }

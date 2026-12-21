@@ -113,7 +113,7 @@ async fn model_action_refreshes_limits_and_prices_without_resetting_totals() {
             .text()
     };
     let row = line(&app);
-    assert!(row.contains("0.0%/262k (auto) · ↑42 ↓0"));
+    assert!(row.contains("0.0%/262k") && row.contains("↑42 ↓0"));
     assert!(!row.contains('$'));
     assert!(row.ends_with("priced · high"));
     host_action(

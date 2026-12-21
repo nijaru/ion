@@ -602,6 +602,8 @@ fn ui_settings_default_each_field_and_round_trip_through_config_json() {
                 inline_diffs,
                 show_tokens,
                 show_cache_hit,
+                show_ttft: false,
+                show_tps: false,
                 show_thinking: false,
                 fullscreen: false,
             }
@@ -617,6 +619,8 @@ fn ui_settings_default_each_field_and_round_trip_through_config_json() {
                 inline_diffs,
                 show_tokens: !group_tools,
                 show_cache_hit: !inline_diffs,
+                show_ttft: true,
+                show_tps: true,
                 show_thinking: !group_tools,
                 fullscreen: inline_diffs,
             };

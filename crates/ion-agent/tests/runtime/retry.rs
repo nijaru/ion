@@ -128,7 +128,18 @@ async fn dropped_stream_retries_without_committing_or_repeating_live_text() {
             Err(WireError::TruncatedStream("test drop".into()))
         })),
     );
-    let script = Arc::new(ScriptedProvider::from_streams([Ok(dropped), done("saved")]));
+    let saved: EventStream = Box::pin(
+        stream::iter([Ok(StreamEvent::TextDelta(String::new()))])
+            .chain(stream::once(async {
+                tokio::time::sleep(Duration::from_millis(12)).await;
+                Ok(StreamEvent::ReasoningDelta("thinking".into()))
+            }))
+            .chain(stream::once(async {
+                tokio::time::sleep(Duration::from_millis(15)).await;
+                Ok(StreamEvent::Done(say("saved")))
+            })),
+    );
+    let script = Arc::new(ScriptedProvider::from_streams([Ok(dropped), Ok(saved)]));
     let rt = Runtime::builder(script.clone(), model())
         .retry(RetryPolicy {
             initial_delay: Duration::ZERO,
@@ -157,6 +168,28 @@ async fn dropped_stream_retries_without_committing_or_repeating_live_text() {
     .await
     .unwrap();
     assert_eq!(s.wait(turn).await.unwrap().text, "saved");
+    let mut measured = false;
+    while let Some(note) = observer.recv().await {
+        match note {
+            Notice::StreamTiming {
+                turn: id,
+                first,
+                generation,
+            } => {
+                assert_eq!(turn, id);
+                assert!(!measured);
+                assert!(first >= Duration::from_millis(12));
+                assert!(generation >= Duration::from_millis(15));
+                measured = true;
+            }
+            Notice::Committed(r) if matches!(r.entry, Entry::AssistantCommitted { .. }) => {
+                assert!(measured);
+                break;
+            }
+            Notice::TurnSettled { .. } => panic!("missing response"),
+            _ => {}
+        }
+    }
     assert_eq!(*s.status_detail().await.unwrap().live, LiveTail::default());
     let req = script.requests();
     assert_eq!(req.len(), 2);

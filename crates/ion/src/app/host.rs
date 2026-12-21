@@ -207,6 +207,8 @@ impl ModelMeta {
 pub struct StatusOptions {
     pub show_tokens: bool,
     pub show_cache_hit: bool,
+    pub show_ttft: bool,
+    pub show_tps: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -245,6 +247,8 @@ pub struct UiPrefs {
     pub inline_diffs: bool,
     pub show_tokens: bool,
     pub show_cache_hit: bool,
+    pub show_ttft: bool,
+    pub show_tps: bool,
     pub show_thinking: bool,
     pub auto_compact: bool,
     pub default_fullscreen: bool,
@@ -273,6 +277,8 @@ impl UiPrefs {
             inline_diffs: ui.inline_diffs,
             show_tokens: ui.show_tokens,
             show_cache_hit: ui.show_cache_hit,
+            show_ttft: ui.show_ttft,
+            show_tps: ui.show_tps,
             show_thinking: ui.show_thinking,
             auto_compact: compaction.enabled,
             default_fullscreen: ui.fullscreen,

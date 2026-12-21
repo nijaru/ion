@@ -38,11 +38,7 @@ fn footer() -> Snapshot {
 #[test]
 fn workspace_and_session_name_fit_the_available_width() {
     let mut f = footer();
-    let cwd = env::var_os("HOME")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_default()
-        .join("work/project");
-    f.settings.as_mut().unwrap().cwd = cwd;
+    f.settings.as_mut().unwrap().cwd = "/work/project".into();
     f.set_branch(Some("topic".into()));
     f.name = Some("release\nplan".into());
     let rows = f.lines(
@@ -52,14 +48,7 @@ fn workspace_and_session_name_fit_the_available_width() {
         StatusOptions::default(),
         0,
     );
-    assert!(
-        rows[0]
-            .text()
-            .contains("work/project (topic) · release plan")
-    );
-    if env::var_os("HOME").is_some_and(|p| !p.is_empty()) {
-        assert!(rows[0].text().starts_with("~/"));
-    }
+    assert!(rows[0].text().starts_with("project (topic) · release plan"));
 }
 
 #[test]
@@ -70,7 +59,7 @@ fn context_is_visible_at_startup_and_styles_strict_thresholds() {
     let opts = StatusOptions::default();
     let line = |f: &Snapshot, u: &SessionUsage| f.lines(80, 24, u, opts, 0)[0].text();
     f.meta.pricing = Some(Default::default());
-    assert!(line(&f, &u).starts_with("project (main) · 0.0%/262k (auto)  "));
+    assert!(line(&f, &u).ends_with("0.0%/262k · desktop/qwen · high"));
     u.totals = ion_ai::Usage {
         input: 32_000,
         output: 2_000,
@@ -78,14 +67,7 @@ fn context_is_visible_at_startup_and_styles_strict_thresholds() {
         cache_write: 100,
     };
     u.last = Some(u.totals);
-    assert_eq!(
-        line(&f, &u),
-        format!(
-            "{:<61}desktop/qwen · high",
-            "project (main) · 13.0%/262k (auto)"
-        )
-    );
-
+    assert!(line(&f, &u).ends_with("13.0%/262k · desktop/qwen · high"));
     f.settings.as_mut().unwrap().context_window = Some(1000);
     for (input, pct, style) in [
         (700, "70.0", DIM),
@@ -103,19 +85,56 @@ fn context_is_visible_at_startup_and_styles_strict_thresholds() {
         assert!(
             row.spans
                 .iter()
-                .any(|s| s.style == style && s.text.contains(&format!("{pct}%/1.0k (auto)")))
+                .any(|s| s.style == style && s.text.contains(&format!("{pct}%/1.0k")))
         );
     }
     u.last = None;
     u.compacted = true;
-    assert!(line(&f, &u).contains(" · ?/1.0k (auto)  "));
+    assert!(line(&f, &u).contains("  ?/1.0k · "));
     f.settings.as_mut().unwrap().context_tokens = Some(0);
-    assert!(line(&f, &u).contains(" · 0.0%/1.0k (auto)  "));
+    assert!(line(&f, &u).contains("  0.0%/1.0k · "));
     f.meta.context_window = None;
     f.settings.as_mut().unwrap().context_window = None;
     assert!(line(&f, &u).starts_with("project (main)  "));
     f.settings.as_mut().unwrap().context_tokens = Some(250);
-    assert!(line(&f, &u).contains(" · 250 tokens  "));
+    assert!(line(&f, &u).contains("  250 tokens · "));
+}
+
+#[test]
+fn usage_arriving_does_not_move_the_composer() {
+    let mut f = footer();
+    f.meta.context_window = Some(262_144);
+    f.meta.pricing = Some(Default::default());
+    let opts = StatusOptions {
+        show_tokens: true,
+        show_cache_hit: true,
+        ..Default::default()
+    };
+    let mut u = SessionUsage::default();
+    u.totals = ion_ai::Usage {
+        input: 210_000,
+        output: 1000,
+        cache_read: 208_530,
+        ..Default::default()
+    };
+    u.last = Some(u.totals);
+    u.cost_usd = 12.34;
+    for w in 24..=120 {
+        let before = f.lines(w, 24, &SessionUsage::default(), opts, 0);
+        let after = f.lines(w, 24, &u, opts, 0);
+        assert_eq!(before.len(), after.len(), "{w}");
+        assert!(after.len() <= 2);
+        assert!(after.iter().all(|row| cols(row, w) <= usize::from(w)));
+        if w == 120 {
+            assert_eq!(after.len(), 1);
+            assert!(after[0].text().contains("CH99.3%"));
+        }
+        if w == 48 {
+            assert_eq!(after.len(), 2);
+            assert!(after[0].text().ends_with("desktop/qwen · high"));
+            assert!(after[1].text().ends_with("80.5%/262k"));
+        }
+    }
 }
 
 #[test]
@@ -132,12 +151,13 @@ fn cost_precision_and_telemetry_are_independent() {
     for (tokens, cache, expected) in [
         (false, false, ""),
         (true, false, " · ↑12k ↓1.8k"),
-        (false, true, " · 74% cached"),
-        (true, true, " · ↑12k ↓1.8k · 74% cached"),
+        (false, true, " · CH74.0%"),
+        (true, true, " · ↑12k ↓1.8k · CH74.0%"),
     ] {
         let opts = StatusOptions {
             show_tokens: tokens,
             show_cache_hit: cache,
+            ..Default::default()
         };
         for (cost, label) in [
             (-1.0, ""),
@@ -153,7 +173,7 @@ fn cost_precision_and_telemetry_are_independent() {
             let left = row.text();
             assert_eq!(
                 left.split_once("  ").unwrap().0,
-                format!("project (main) · 14k tokens{label}{expected}")
+                format!("project (main){label}{expected}")
             );
         }
     }
@@ -209,13 +229,14 @@ fn phone_footer_wraps_badges_and_keeps_effort_on_long_models() {
     let usage = SessionUsage::default();
     for w in 20..=44 {
         let rows = f.lines(w, 48, &usage, StatusOptions::default(), 2);
-        assert!(rows.len() <= 5);
+        assert_eq!(rows.len(), 2);
         let lines: Vec<_> = rows.iter().map(Row::text).collect();
-        for field in ["read-only", "ephemeral", "2 queued", "0.0%/262k", " · high"] {
-            assert!(
-                lines.iter().any(|l| l.contains(field)),
-                "{w}: {field}: {lines:?}"
-            );
+        assert!(lines[1].ends_with("0.0%/262k"));
+        if w >= 24 {
+            assert!(lines[0].ends_with(" · high"), "{lines:?}");
+        }
+        if w >= 40 {
+            assert!(lines[1].contains("read-only"));
         }
         assert!(lines.iter().all(|l| width(l, w) <= usize::from(w)));
     }
@@ -226,16 +247,11 @@ fn footer_uses_display_width_and_keeps_the_model_visible() {
     let mut f = footer();
     let u = SessionUsage::default();
     let opts = StatusOptions::default();
-    assert_eq!(
-        f.lines(40, 24, &u, opts, 0)[0].text(),
-        "project (main)       desktop/qwen · high"
-    );
-    let [ws, model] = &f.lines(23, 8, &u, opts, 0)[..] else {
-        unreachable!()
-    };
-    assert_eq!(ws.text(), "project (main)");
-    assert_eq!(model.text(), "qwen · high");
-
+    for w in [23, 40] {
+        let rows = f.lines(w, 24, &u, opts, 0);
+        assert_eq!(rows.len(), 2);
+        assert!(rows[1].text().ends_with("qwen · high"));
+    }
     f.dir = "猫猫".into();
     f.settings.as_mut().unwrap().model.model.0 = "猫a".into();
     for w in 1..30 {
@@ -262,8 +278,8 @@ fn short_height_footer_keeps_effort_fast_and_distinguishing_model_suffix() {
 
     for w in [40, 48, 55] {
         for h in [7, 8, 11, 24] {
-            let l1 = f1.lines(w, h, &u, opts, 0).last().unwrap().text();
-            let l2 = f2.lines(w, h, &u, opts, 0).last().unwrap().text();
+            let l1 = f1.lines(w, h, &u, opts, 0).first().unwrap().text();
+            let l2 = f2.lines(w, h, &u, opts, 0).first().unwrap().text();
             assert!(l1.contains(" · high · Fast"), "{w}x{h}: {l1}");
             assert!(l2.contains(" · high · Fast"), "{w}x{h}: {l2}");
             assert!(

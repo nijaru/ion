@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 
 use ion_ai::{ModelRef, Usage};
 use ion_session::Entry;
@@ -11,6 +11,9 @@ pub(super) struct SessionUsage {
     pub last: Option<Usage>,
     pub cost_usd: f64,
     pub compacted: bool,
+    pub pending_timing: Option<(Duration, Duration)>,
+    pub ttft: Option<Duration>,
+    pub tps: Option<f64>,
     unpriced: bool,
     model: Option<ModelRef>,
     prices: HashMap<ModelRef, Option<ModelPricing>>,
@@ -48,6 +51,20 @@ impl SessionUsage {
     }
 
     pub fn record(&mut self, entry: &Entry, host: &impl TuiHost) {
+        // Only pair transient timing with the committed response, never with
+        // replayed history or a subsequent turn after cancellation.
+        match entry {
+            Entry::AssistantCommitted { usage, .. } => {
+                let timing = self.pending_timing.take();
+                self.ttft = timing.map(|(first, _)| first);
+                self.tps = timing.and_then(|(_, elapsed)| {
+                    let n = usage.as_ref()?.output;
+                    (n > 0 && !elapsed.is_zero()).then(|| n as f64 / elapsed.as_secs_f64())
+                });
+            }
+            Entry::TurnEnded { .. } | Entry::TurnStarted { .. } => self.pending_timing = None,
+            _ => {}
+        }
         match entry {
             Entry::AuthorityUpdated { authority, .. } | Entry::TurnResumed { authority, .. } => {
                 self.model = Some(authority.model().clone());

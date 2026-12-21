@@ -12,6 +12,13 @@ pub enum Notice {
     },
     Compacting(bool),
     ContextTokens(u64),
+    /// Transient timing of a successful provider stream, excluding retry waits.
+    /// Output counts come only from the subsequent assistant commit.
+    StreamTiming {
+        turn: TurnId,
+        first: std::time::Duration,
+        generation: std::time::Duration,
+    },
     TurnSettled {
         turn: TurnId,
         outcome: TurnOutcome,

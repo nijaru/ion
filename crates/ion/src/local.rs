@@ -307,6 +307,8 @@ pub fn config(json: bool) -> Result<()> {
             ("Input history", ui.input_history),
             ("Show tokens", ui.show_tokens),
             ("Cache hit rate", ui.show_cache_hit),
+            ("TTFT", ui.show_ttft),
+            ("Throughput", ui.show_tps),
             ("Show thinking", ui.show_thinking),
             ("Fullscreen", ui.fullscreen),
         ] {

@@ -678,6 +678,8 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         inline_diffs: true,
         show_cache_hit: true,
         show_thinking: true,
+        show_ttft: true,
+        show_tps: true,
         auto_compact: false,
         ..UiPrefs::default()
     };
@@ -693,6 +695,8 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
             show_tokens: false,
             show_cache_hit: true,
             show_thinking: true,
+            show_ttft: true,
+            show_tps: true,
             fullscreen: false,
         }
     );

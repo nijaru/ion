@@ -278,6 +278,7 @@ async fn notices(
             Notice::Live { .. }
             | Notice::TurnSettled { .. }
             | Notice::Compacting(_)
+            | Notice::StreamTiming { .. }
             | Notice::ContextTokens(_) => {}
         }
     };

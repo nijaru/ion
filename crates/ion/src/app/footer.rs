@@ -12,28 +12,12 @@ use crate::{
         style::{DIM, ERR, WARN},
     },
 };
-use std::{env, path::Path};
+use std::path::Path;
 
-pub(super) fn workspace(cwd: &Path, branch: Option<String>) -> (String, String) {
-    let home = env::var_os("HOME");
-    let path = home
-        .as_deref()
-        .filter(|p| !p.is_empty())
-        .and_then(|p| cwd.strip_prefix(p).ok())
-        .map(|p| {
-            if p.as_os_str().is_empty() {
-                "~".into()
-            } else {
-                Path::new("~").join(p)
-            }
-        });
-    let path = path.as_deref().unwrap_or(cwd);
-    let dir = path.file_name().unwrap_or(path.as_os_str());
+pub(super) fn workspace(cwd: &Path, branch: Option<String>) -> String {
+    let dir = cwd.file_name().unwrap_or(cwd.as_os_str());
     let suffix = branch.map_or_else(String::new, |b| format!(" ({b})"));
-    (
-        single_line(&format!("{}{suffix}", dir.to_string_lossy())),
-        single_line(&format!("{}{suffix}", path.display())),
-    )
+    single_line(&format!("{}{suffix}", dir.to_string_lossy()))
 }
 
 impl Snapshot {
@@ -47,94 +31,117 @@ impl Snapshot {
     ) -> Vec<Row> {
         let queue = (queued > 0).then(|| format!("{queued} queued"));
         let ctx = self.context(usage);
-        let window = matches!(ctx, Some(Context::Window { .. }));
-        let badges = [
-            self.read_only.then_some("read-only"),
-            self.ephemeral.then_some("ephemeral"),
-            self.settings
-                .as_ref()
-                .is_some_and(|s| !window && !s.auto_compact)
-                .then_some("no-compact"),
-            queue.as_deref(),
-        ];
         let (model, right, qualified) = self.model();
-        let (short, style) = ctx.map_or_else(|| (String::new(), DIM), Context::status);
-        let text = match &self.settings {
-            Some(s) if window => {
-                format!("{short} ({})", if s.auto_compact { "auto" } else { "off" })
-            }
-            _ => short.clone(),
-        };
+        let full = qualified.as_deref().unwrap_or(&right);
+        let (mut context, style) = ctx.map_or_else(|| (String::new(), DIM), Context::status);
+        let manual = self.settings.as_ref().is_some_and(|s| !s.auto_compact);
+        if manual {
+            context.push_str(if context.is_empty() {
+                "manual"
+            } else {
+                " (manual)"
+            });
+        }
         let cost = usage.cost_label();
         let tokens = opts.show_tokens.then(|| usage.tokens_label()).flatten();
         let cache = usage
             .last
             .filter(|_| opts.show_cache_hit)
             .and_then(usage::cache_hit)
-            .map(|pct| format!("{pct:.0}% cached"));
-        let stats = std::iter::once((text.as_str(), style)).chain(
-            [cost.as_deref(), tokens.as_deref(), cache.as_deref()]
-                .into_iter()
-                .flatten()
-                .map(|s| (s, DIM)),
-        );
-        let badges = badges.into_iter().flatten().map(|s| (s, DIM));
+            .map(|pct| format!("CH{pct:.1}%"));
+        let ttft = usage
+            .ttft
+            .filter(|_| opts.show_ttft)
+            .map(|t| format!("{:.2}s", t.as_secs_f64()));
+        let tps = usage
+            .tps
+            .filter(|_| opts.show_tps)
+            .map(|n| format!("{n:.1} tok/s"));
+        let metrics = [
+            cost.as_deref(),
+            tokens.as_deref(),
+            cache.as_deref(),
+            ttft.as_deref(),
+            tps.as_deref(),
+        ];
+        let badges = [
+            self.read_only.then_some("read-only"),
+            self.ephemeral.then_some("ephemeral"),
+            queue.as_deref(),
+        ];
         let name = self
             .name
             .as_deref()
             .map(single_line)
-            .map(|s| clip(&s, (w / 3).max(1)));
-        let identity = |dir| std::iter::once((dir, DIM)).chain(name.as_deref().map(|s| (s, DIM)));
-        let full = (!self.path.is_empty() && self.path != self.dir).then_some(&self.path);
-        for dir in full.into_iter().chain([&self.dir]) {
-            let mut left = Row::default();
-            for (s, style) in identity(dir.as_str())
-                .chain(stats.clone())
-                .chain(badges.clone())
-            {
-                append(&mut left, s, style);
-            }
-            for label in qualified.as_deref().into_iter().chain([right.as_str()]) {
-                if fits(&left, label, w) {
-                    return vec![split(left, label, w)];
-                }
-            }
+            .map(|s| clip(&s, w / 3));
+        let mut workspace = Row::default();
+        for field in [Some(self.dir.as_str()), name.as_deref()]
+            .into_iter()
+            .chain(badges)
+            .flatten()
+        {
+            append(&mut workspace, field, DIM);
         }
-
-        let workspace = identity(self.dir.as_str()).chain(badges);
-        if h >= 12 {
-            return stack(
-                w,
-                usize::from((h / 4).min(5)),
-                wrap(w, workspace),
-                wrap(w, stats),
-                &model,
-                &right,
-                qualified.as_deref(),
-            );
-        }
-
-        let (mut left, right) =
-            priority(w, &right, &model, [&text, &short], style, cost.as_deref());
-        if h >= 8 {
-            let mut ws = Row::default();
-            for (s, style) in workspace {
-                append(&mut ws, s, style);
-            }
-            if ws.spans.is_empty() {
-                return vec![split(left, &right, w)];
-            }
-            for s in [tokens.as_deref(), cache.as_deref()].into_iter().flatten() {
-                let mut next = left.clone();
-                append(&mut next, s, DIM);
-                if fits(&next, &right, w) {
-                    left = next;
-                }
-            }
-            vec![Row::plain(clip(&ws.text(), w), DIM), split(left, &right, w)]
+        // Budget for the fields before the first usage report so streaming
+        // updates don't move the composer. Leave a visible gutter on wide rows.
+        let context_room = if (h < 10 || workspace.spans.is_empty()) && ctx.is_none() {
+            0
         } else {
-            vec![split(left, &right, w)]
+            14 + 9 * usize::from(manual)
+        };
+        let budget = cols(&workspace, w)
+            + width(full, w)
+            + if h < 10 { 2 } else { 8 }
+            + if self.meta.pricing.is_some() { 10 } else { 0 }
+            + if opts.show_tokens { 16 } else { 0 }
+            + if opts.show_cache_hit { 11 } else { 0 }
+            + if opts.show_ttft { 10 } else { 0 }
+            + if opts.show_tps { 15 } else { 0 }
+            + context_room.max(width(&context, w) + 3 * usize::from(!context.is_empty()));
+        let mut status = Row::default();
+        append(&mut status, &context, style);
+        if budget <= usize::from(w) {
+            append(&mut status, full, DIM);
+            add_fitting(&mut workspace, metrics, cols(&status, w), w);
+            return vec![align(workspace, status, w)];
         }
+        if h < 8 {
+            let (left, label) = priority(w, &right, &model, &context, style, cost.as_deref());
+            return vec![align(left, Row::plain(label, DIM), w)];
+        }
+        let mut details = Row::default();
+        let mut label = full.to_owned();
+        if !fits(&workspace, full, w) {
+            workspace = Row::plain(clip(&self.dir, w), DIM);
+            if !fits(&workspace, full, w) {
+                label = right.clone();
+            }
+            if !fits(&workspace, &label, w) {
+                let room = w.saturating_sub(2 + (w / 3).min(10)).max(w.min(22));
+                label = clip_model(&model, &right, room);
+                workspace = Row::plain(
+                    clip(&self.dir, w.saturating_sub(width(&label, w) as u16 + 2)),
+                    DIM,
+                );
+            }
+            add_fitting(&mut details, badges, cols(&status, w), w);
+        }
+        add_fitting(&mut details, metrics, cols(&status, w), w);
+        if details.spans.is_empty() && status.spans.is_empty() {
+            // Unknown window before the first usage report: keep the reserved
+            // row useful without inventing a token count.
+            if h >= 10 && !workspace.spans.is_empty() && !full.is_empty() {
+                let label = if width(full, w) <= usize::from(w) {
+                    full.to_owned()
+                } else {
+                    clip_model(&model, &right, w)
+                };
+                return vec![workspace, align(Row::default(), Row::plain(label, DIM), w)];
+            }
+            return vec![align(workspace, Row::plain(label, DIM), w)];
+        }
+        let top = align(workspace, Row::plain(label, DIM), w);
+        vec![top, align(details, status, w)]
     }
 
     pub fn stats(&self, u: &SessionUsage) -> String {
@@ -252,62 +259,13 @@ impl Context {
     }
 }
 
-fn wrap<'a>(w: u16, fields: impl Iterator<Item = (&'a str, Style)>) -> Vec<Row> {
-    let mut rows = Vec::new();
-    let mut row = Row::default();
-    for (s, style) in fields.filter(|(s, _)| !s.is_empty()) {
-        let s = clip(s, w);
-        if !row.spans.is_empty() && cols(&row, w) + 3 + width(&s, w) > usize::from(w) {
-            rows.push(std::mem::take(&mut row));
-        }
-        append(&mut row, &s, style);
-    }
-    if !row.spans.is_empty() {
-        rows.push(row);
-    }
-    rows
-}
-
-fn stack(
-    w: u16,
-    limit: usize,
-    mut rows: Vec<Row>,
-    mut usage: Vec<Row>,
-    model: &str,
-    right: &str,
-    qualified: Option<&str>,
-) -> Vec<Row> {
-    // Keep the workspace, context and model ahead of extra badges and telemetry.
-    let shared = rows.len() + usage.len() <= limit
-        && usage
-            .last()
-            .or(rows.last())
-            .is_some_and(|row| fits(row, right, w));
-    let room = limit - usize::from(!right.is_empty() && !shared);
-    if rows.len() + usage.len() == room + 1
-        && let (Some(last), Some(first)) = (rows.last_mut(), usage.first())
-        && cols(last, w) + 3 + cols(first, w) <= usize::from(w)
-    {
-        last.push(" · ", DIM);
-        last.spans.extend(usage.remove(0).spans);
-    }
-    rows.truncate(room.saturating_sub(usage.len()).max(1));
-    usage.truncate(room - rows.len());
-    rows.extend(usage);
-    if !right.is_empty() {
-        if let Some(last) = rows.last_mut()
-            && fits(last, right, w)
-        {
-            let label = qualified.filter(|s| fits(last, s, w)).unwrap_or(right);
-            *last = split(std::mem::take(last), label, w);
-        } else {
-            let label = qualified
-                .filter(|s| width(s, w) <= usize::from(w))
-                .map_or_else(|| clip_model(model, right, w), str::to_owned);
-            rows.push(Row::plain(label, DIM));
+fn add_fitting<const N: usize>(row: &mut Row, fields: [Option<&str>; N], reserved: usize, w: u16) {
+    for field in fields.into_iter().flatten() {
+        let separator = if row.spans.is_empty() { 0 } else { 3 };
+        if cols(row, w) + separator + width(field, w) + reserved + 2 <= usize::from(w) {
+            append(row, field, DIM);
         }
     }
-    rows
 }
 
 fn clip_model(model: &str, right: &str, w: u16) -> String {
@@ -330,45 +288,27 @@ fn priority(
     w: u16,
     right: &str,
     model: &str,
-    ctx: [&str; 2],
+    text: &str,
     style: Style,
     cost: Option<&str>,
 ) -> (Row, String) {
-    let suffix = if right.len() > model.len() {
-        &right[model.len()..]
-    } else {
-        ""
-    };
-    let suffix_w = width(suffix, w);
+    let min_model = 8 + width(&right[model.len()..], w);
     for cost in cost.into_iter().chain([""]) {
-        for text in ctx {
-            let mut row = Row::default();
-            append(&mut row, text, style);
-            append(&mut row, cost, DIM);
-            if fits(&row, right, w) {
-                return (row, right.into());
-            }
-            let room = usize::from(w).saturating_sub(cols(&row, w) + 2);
-            if !model.is_empty() && !suffix.is_empty() && room >= 8 + suffix_w {
-                return (row, clip_model(model, right, room as u16));
-            }
-        }
-    }
-    for text in ctx {
         let mut row = Row::default();
         append(&mut row, text, style);
-        if fits(&row, model, w) {
-            return (row, model.into());
+        append(&mut row, cost, DIM);
+        if fits(&row, right, w) {
+            return (row, right.into());
         }
         let room = usize::from(w).saturating_sub(cols(&row, w) + 2);
-        if text == ctx[1] && !model.is_empty() && room >= 8 {
-            return (row, super::model_list::elide_model(model, room as u16));
+        if !model.is_empty() && (room >= min_model || (cost.is_empty() && room >= 8)) {
+            return (row, clip_model(model, right, room as u16));
         }
     }
     (
         Row::default(),
         if model.is_empty() {
-            clip(ctx[0], w)
+            clip(text, w)
         } else {
             clip_model(model, right, w)
         },
@@ -393,14 +333,15 @@ fn fits(left: &Row, right: &str, w: u16) -> bool {
     cols(left, w) + gap + width(right, w) <= usize::from(w)
 }
 
-fn split(mut left: Row, right: &str, w: u16) -> Row {
-    if !right.is_empty() {
-        if left.spans.is_empty() {
-            return Row::plain(right, DIM);
-        }
-        let pad = usize::from(w) - width(right, w) - cols(&left, w);
+fn align(mut left: Row, right: Row, w: u16) -> Row {
+    let n = cols(&right, w);
+    if n > usize::from(w) {
+        return Row::plain(clip(&right.text(), w), DIM);
+    }
+    if n > 0 {
+        let pad = usize::from(w).saturating_sub(n + cols(&left, w));
         left.push(&" ".repeat(pad), DIM);
-        left.push(right, DIM);
+        left.spans.extend(right.spans);
     }
     left
 }
