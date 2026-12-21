@@ -1713,6 +1713,30 @@ async fn noisy_failed_check_keeps_the_traceback_location_in_the_model_request() 
     assert!(result.ends_with("cleanup 199\n"));
     say(&mut conn, "Missing config key").await;
     tty.until_idle("Missing config key").await;
+    tty.send("/compact\r").await;
+    let (mut conn, _) = request(&sock).await;
+    say(&mut conn, "Investigated build.").await;
+    tty.until_visible("Context compacted").await;
+    tty.send("What failed?\r").await;
+    let (mut conn, req) = request(&sock).await;
+    let checkpoint = req["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["content"].as_str())
+        .find(|s| s.contains("Error bash"))
+        .unwrap();
+    assert!(
+        checkpoint.contains("exit status: 1")
+            && checkpoint.contains("KeyError: 'name'")
+            && checkpoint.contains("build.py")
+            && checkpoint.contains("line 17")
+            && checkpoint.contains("cleanup 199")
+            && !checkpoint.contains("[Full output:"),
+        "{checkpoint}"
+    );
+    say(&mut conn, "Missing name").await;
+    tty.until_idle("Missing name").await;
     tty.send("/quit\r").await;
     tty.done().await;
 }

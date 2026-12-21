@@ -165,13 +165,36 @@ pub(super) fn recent(records: &[Record], previous: Option<&Record>) -> Vec<Execu
             tool: call.tool.to_owned(),
             status: call.status,
             target,
-            excerpt: preview(call.view.unwrap_or_default().trim(), EXCERPT_BYTES).into_owned(),
+            excerpt: execution_excerpt(call.tool, call.status, call.view.unwrap_or_default()),
         })
     });
     let mut notes: Vec<_> = new.chain(prior.iter().rev().cloned()).take(6).collect();
     notes.reverse();
     fit_recent(&mut notes, 1536);
     notes
+}
+
+fn execution_excerpt(tool: &str, status: ToolStatus, view: &str) -> String {
+    let text = view.trim();
+    // A spill path and read hint can consume the entire excerpt before the
+    // promoted diagnostic. Keep the exit status, then budget the output itself.
+    if tool == "bash"
+        && status == ToolStatus::Error
+        && text.len() > EXCERPT_BYTES
+        && let Some((header, rest)) = text.split_once('\n')
+        && header.starts_with("Command failed (")
+        && header.len() < EXCERPT_BYTES / 2
+        && let Some((location, rest)) = rest.split_once('\n')
+        && location.starts_with("[Full output: ")
+        && location.ends_with(']')
+        && let Some((hint, output)) = rest.split_once('\n')
+        && hint.starts_with("[read offset=")
+        && hint.ends_with(']')
+    {
+        let body = preview(output.trim_start(), EXCERPT_BYTES - header.len() - 1);
+        return format!("{header}\n{body}");
+    }
+    preview(text, EXCERPT_BYTES).into_owned()
 }
 
 fn edit_targets(args: &serde_json::Value) -> String {
