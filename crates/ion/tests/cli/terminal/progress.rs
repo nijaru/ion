@@ -1454,6 +1454,43 @@ async fn running_command_keeps_its_place_until_the_queued_steer_is_delivered() {
 }
 
 #[tokio::test]
+async fn noisy_failed_check_keeps_the_traceback_location_in_the_model_request() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    save(&cli, vec![route("build", sock.local_addr().unwrap())]);
+    let mut cmd = cli.cmd(["--no-session"]);
+    cmd.env("TMPDIR", cli.path());
+    let mut tty = Pty::open(&mut cmd);
+    tty.ready().await;
+    tty.send("diagnose the build\r").await;
+    let (mut conn, _) = request(&sock).await;
+    bash_batch(
+        &mut conn,
+        &[r#"{
+        echo 'Traceback (most recent call last):'
+        echo '  File "build.py", line 17, in check'
+        echo '    config["name"]'
+        echo "KeyError: 'name'"
+        awk 'BEGIN {for(i=0;i<200;i++) print "cleanup",i}'
+    } >&2; exit 1"#],
+    )
+    .await;
+    let (mut conn, req) = request(&sock).await;
+    let result = req["messages"].as_array().unwrap().last().unwrap()["content"]
+        .as_str()
+        .unwrap();
+    assert!(
+        result.contains("KeyError: 'name'") && result.contains("build.py\", line 17"),
+        "{result}"
+    );
+    assert!(result.ends_with("cleanup 199\n"));
+    say(&mut conn, "Missing config key").await;
+    tty.until_idle("Missing config key").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn progress_redraws_preserve_draft_and_final_update() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();

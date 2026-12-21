@@ -557,6 +557,35 @@ async fn bash_focuses_buried_failures_and_read_recovers_the_omitted_context() {
 }
 
 #[tokio::test]
+async fn buried_traceback_points_back_to_the_innermost_frame() {
+    let dir = tempdir().unwrap();
+    let command = r#"{
+        echo 'Traceback (most recent call last):'
+        echo '  File "main.py", line 3, in <module>'
+        echo '    parse()'
+        echo '  File "parser.py", line 42, in parse'
+        echo '    int("x")'
+        echo '    ^^^^^^^^'
+        echo 'ValueError: invalid literal'
+        awk 'BEGIN {for(i=0;i<200;i++) print "cleaning", i}'
+    } >&2; exit 1"#;
+    let out = BashTool::default()
+        .execute(json!({"command":command}), ctx(dir.path(), 4096))
+        .await
+        .unwrap();
+    let view = &out.model_view;
+    let path = spill(view).unwrap();
+    let raw = std::fs::read_to_string(path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let frame = raw.lines().nth(3).unwrap();
+    assert!(out.is_error() && out.truncated);
+    assert_eq!(view.matches(frame).count(), 1, "{view}");
+    assert!(view.contains("offset=4 limit=12"), "{view}");
+    assert_eq!(view.matches("ValueError: invalid literal").count(), 1);
+    assert!(view.ends_with("cleaning 199\n"));
+}
+
+#[tokio::test]
 async fn bash_truncated_failures_preserve_diagnostics_once() {
     let dir = tempdir().unwrap();
     let cwd = dir.path();

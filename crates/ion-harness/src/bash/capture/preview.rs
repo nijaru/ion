@@ -31,6 +31,7 @@ struct Pending {
 struct Row {
     stderr: bool,
     n: usize,
+    raw_line: usize,
     text: String,
 }
 
@@ -103,6 +104,7 @@ impl Preview {
         let row = Row {
             stderr: err,
             n: self.total,
+            raw_line,
             text,
         };
         if err && !row.text.trim().is_empty() {
@@ -111,7 +113,7 @@ impl Preview {
             }
             self.last_err = Some(row.clone());
         }
-        self.focus.observe(&row, err, raw_line);
+        self.focus.observe(&row, &self.last);
         self.last.push(row, self.cap);
     }
 
@@ -193,6 +195,14 @@ impl Preview {
                 {
                     break;
                 }
+                // The exception gets first claim on space, even if its
+                // source path is longer than the entire preview budget.
+                if ids.is_empty()
+                    && let Some(frame) = &self.focus.frame
+                    && frame.text.len() <= budget - diagnostics.len()
+                {
+                    diagnostics.insert_str(0, &frame.text);
+                }
                 ids.push(row.n);
             }
         } else if error && let Some(first) = &self.first_err {
@@ -242,8 +252,20 @@ impl Preview {
                 used_path = true;
                 n = room - note.len();
                 // A partial artifact may end before the promoted evidence.
-                if complete && focused && !ids.is_empty() {
-                    let hint = format!("[read offset={} limit=12]\n", self.focus.start);
+                if complete
+                    && focused
+                    && !ids.is_empty()
+                    && let Some(first) = self.focus.rows.first()
+                {
+                    // Interleaved output can put the frame and the exception
+                    // more than one read apart in the raw spill.
+                    let offset = self
+                        .focus
+                        .frame
+                        .as_ref()
+                        .filter(|r| first.raw_line.saturating_sub(r.raw_line) < 12)
+                        .map_or(first.raw_line, |r| r.raw_line);
+                    let hint = format!("[read offset={offset} limit=12]\n");
                     if hint.len() <= n.saturating_sub(16) {
                         note.push_str(&hint);
                         n -= hint.len();
@@ -343,13 +365,12 @@ impl Preview {
 #[derive(Default)]
 struct Focus {
     rank: usize,
-    stderr: bool,
-    start: usize,
+    frame: Option<Row>,
     rows: Vec<Row>,
 }
 
 impl Focus {
-    fn observe(&mut self, row: &Row, stderr: bool, start: usize) {
+    fn observe(&mut self, row: &Row, recent: &Rows) {
         // Higher indices replace lower ones, never an earlier equal match.
         const RULES: [&str; 3] = [
             r"(?i-u)^\s*(?:fail(?:ed)?(?:\s|:|$)|--- FAIL:|traceback \()|\.\.\. FAILED\s*$",
@@ -372,14 +393,23 @@ impl Focus {
                 .map_or(0, |i| i + 1)
         };
         if rank <= self.rank {
-            if self.rank != 0 && self.stderr == stderr && self.rows.len() < 5 {
+            if self.rows.len() < 5 && self.rows.first().is_some_and(|r| r.stderr == row.stderr) {
                 self.rows.push(row.clone());
             }
             return;
         }
         self.rank = rank;
-        self.stderr = stderr;
-        self.start = start;
+        // A Python traceback puts the innermost frame before the exception,
+        // optionally separated by source and caret lines on the same pipe.
+        self.frame = recent
+            .rows
+            .iter()
+            .rev()
+            .filter(|r| r.stderr == row.stderr)
+            .take(3)
+            .take_while(|r| r.text.starts_with(char::is_whitespace))
+            .find(|r| r.text.trim_start().starts_with("File \"") && r.text.contains("\", line "))
+            .cloned();
         self.rows.clear();
         self.rows.push(row.clone());
     }
@@ -482,6 +512,25 @@ mod tests {
             assert!(view.len() <= cap && !view.contains('�'));
             assert!(!view.contains("Full output") && !view.contains("offset="));
         }
+    }
+
+    #[test]
+    fn traceback_does_not_displace_the_exception_or_mix_streams() {
+        let mut p = Preview::new(4096);
+        p.push(b"  File \"actual.py\", line 42\n", true);
+        p.push(&b"noise\n".repeat(20), false);
+        p.push(b"  File \"other.py\", line 1\n", false);
+        p.push(b"ValueError: invalid input\n", true);
+        p.push(&b"cleanup\n".repeat(100), true);
+        p.end();
+        let view = p.render(4096, "", true, Some("log"), true).0;
+        assert!(view.contains("actual.py") && !view.contains("other.py"));
+        assert!(view.contains("offset=23 limit=12"));
+        let tiny = p.render(64, "", true, None, true).0;
+        assert!(
+            tiny.contains("ValueError: invalid input") && tiny.len() <= 64,
+            "{tiny}"
+        );
     }
 
     #[test]
