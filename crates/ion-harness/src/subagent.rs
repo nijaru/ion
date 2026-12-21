@@ -57,9 +57,7 @@ impl SubagentTool {
                 ToolError::InvalidArgs("subagent requires a runtime tool context".into())
             })?;
             let read_only = |names: Option<&[String]>| -> Vec<String> {
-                crate::READ_ONLY
-                    .iter()
-                    .copied()
+                crate::selection::read_only_names()
                     .filter(|name| {
                         active.get(name).is_some()
                             && names.is_none_or(|list| list.iter().any(|n| n == name))
