@@ -35,6 +35,9 @@ The [store worker](../crates/ion-agent/src/actor/store/worker.rs) separates
 admission from custody. An effect can retain the lease until cleanup ends
 without keeping admission open. Reads borrow the store immutably. Every
 commit path, including nested calls and compaction, shares a writer fence.
+After an uncertain commit the worker rejects queued reads and writes and
+discards live updates. The journal may have advanced beyond its in-memory
+projection; reopen before relying on either.
 [Publication](../crates/ion-agent/src/actor/store/publication.rs) runs on that
 same serial queue: a catch-up page, its live tail and the subscription that
 follows it must agree even when progress changes without a new revision.
