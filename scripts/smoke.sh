@@ -17,6 +17,7 @@ export ION_HOME
 ION_HOME=$(mktemp -d)
 trap 'rm -rf -- "$ION_HOME"' EXIT
 
+bash scripts/walkthrough.sh --check
 "$ion" --version
 "$ion" use local smoke --wire chat --endpoint http://127.0.0.1:8080/v1
 "$ion" models

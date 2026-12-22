@@ -9,6 +9,14 @@ bash scripts/walkthrough.sh "$BASE_URL" "$MODEL"
 
 The script creates a disposable Python cart project, config and session. It sends no prompts. Each prompt you submit uses the chosen model. Use a test machine or isolated account: `--workspace-write` restricts writes and shell commands, but native reads can still access host files. Web access and delegation are intentionally out of scope.
 
+Run `bash scripts/walkthrough.sh --check` to check the starting failure without Ion or inference. Pass `--keep` **before** the URL for a run you want to investigate. This retains the entire directory printed at startup, including files, configuration and journal. A nonzero exit from the interactive Ion process also retains it. `run.txt` records UTC time, checkout, executable checksum and size, OS, terminal type, starting dimensions and model. Rebuild before testing: the checkout alone doesn't identify the binary. Keep the directory private and delete it after review.
+
+## Choose the run before starting
+
+For a regression check, repeat the same steps below on the original and fixed revisions, using a fresh fixture each time. Run the coding loop first, then pick one interaction to stress. Don't mark the other interactions as checked.
+
+For exploratory use, skip the recipe. Give Ion a goal, for example: *“Add a second coupon type to the cart and make the checkout rules clear to the next maintainer.”* Let it choose its approach. Change a requirement after seeing the first result, continue through a real handoff or interruption, and check the files and tests yourself. Rotate projects and goals: passing this small fixture says little about a long repair in an unfamiliar repository.
+
 ## One coding loop
 
 1. Run `!python3 -m unittest -v`. Expect two tests and one failure. Press `Ctrl+O` to expand the output. Type a draft, find `-3 != 0` with `Ctrl+Shift+F`, then press `Esc` to close Find. Collapse with `Ctrl+O` and check that the draft survived. Clear it with `Ctrl+U`.
@@ -30,4 +38,20 @@ Quit with `/quit` and answer `y` to reopen. Check the resume command printed on 
 
 > Without changing files, check whether the example in CHECK.md agrees with the implementation. Give the input, expected result and actual result in a small table.
 
-For a longer run, use `/compact` before that last question. To check queueing, send a follow-up with `Alt+Enter` while the model is working. Confirm it runs once after the current turn. Quit and answer `n` to delete the fixture and journal. Record any failures before exiting.
+For a longer run, use `/compact` before that last question. To check queueing, send a follow-up with `Alt+Enter` while the model is working. Confirm it runs once after the current turn. Quit and answer `n` to finish. Unless retained, the fixture and journal are deleted.
+
+## Interaction checks
+
+| Exercise | What to verify |
+| --- | --- |
+| Steer and fork | During a model-run command, send a correction with Enter. Once idle, clear the draft, press Esc twice and select the correction. Only that draft returns. Earlier settled turns remain, no part of the selected turn is replayed, and files stay as they were. Check the original session separately. |
+| Managed command | Ask for `sleep 3; echo collected` with `yield_ms: 0`, then collection. Expect one launch and a matching handle, followed by a terminal result. A successful poll alone isn't a successful exit. |
+| Model and effort | Filter the picker by family and version, dismiss and reopen. Check the active route and draft before and after selection. Use only approved routes. |
+| Long context | Carry an early requirement through several repairs and a natural auto-compaction. Check the next request, tool output and final files. Manual compaction alone doesn't cover this. |
+| Slow or failed request | While waiting, type a draft. Observe retry or stop, then reopen. Compare committed tool intents and outcomes before retrying anything. Never infer that an uncertain operation didn't run. |
+
+## Record the result
+
+Record the revision and local changes, OS, terminal and dimensions, model/route, task, intervention and outcome. Separate live observations from scripted PTY checks. Mark partial or untested steps explicitly. For a failure, capture the frame, session ID and last known effect **before** retrying. Inspect a retained run with `target/debug/ion inspect /path/to/session.db`. Compare the journal with workspace changes; a completed turn can contain a failed command. Don't publish raw transcripts or configuration.
+
+Reduce a reproducible bug to a regression at the owning boundary. Rerun the failing interaction on the fix and record the revision. Keep an open-ended run in the rotation even when all regressions pass.

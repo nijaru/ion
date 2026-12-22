@@ -651,7 +651,7 @@ workspace tools require a native host. See the [architecture guide](docs/archite
 
 ## Checks
 
-For a manual session with a disposable project, follow the [terminal walkthrough](docs/terminal-walkthrough.md). It’s separate from the offline checks.
+The smoke check verifies the starting failure in the disposable cart project offline. Use the [terminal walkthrough](docs/terminal-walkthrough.md) for live coding, interruption, resume and exploratory checks. It never runs inference automatically.
 
 ```sh
 cargo fmt --all -- --check
