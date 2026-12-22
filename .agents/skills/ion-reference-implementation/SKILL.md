@@ -9,12 +9,7 @@ Start with what the user needs to finish. Trace the entry point through the [own
 
 ## Choose the design
 
-Compare only the references relevant to the decision:
-
-- Everyday workflows and terminal interaction: [Pi](https://github.com/earendil-works/pi) and [fx](https://github.com/vercel-labs/fx).
-- Model-facing instructions and results: [Oppi](https://github.com/huggingface/oppi) against Pi.
-- Rust scheduling and client lifetimes: [Codex](https://github.com/openai/codex).
-- Execution inside different hosts: Pi’s `packages/durable` and fx’s `sdk`, not their ordinary CLIs.
+Choose comparisons by the workflow or failure you need to understand. [Pi](https://github.com/earendil-works/pi), [fx](https://github.com/vercel-labs/fx), [Oppi](https://github.com/huggingface/oppi), [Codex](https://github.com/openai/codex) and [Goose](https://github.com/block/goose) are complete agents. Follow the same case across relevant implementations, from user input through execution to the visible result. Distinguish what ships in the terminal from what a separate SDK or host provides.
 
 Check `git ls-remote https://github.com/<owner>/<repo>.git HEAD` and inspect matching source and tests. For benchmark claims use the evaluated revision and settings instead. Rankings don't isolate mechanisms.
 
