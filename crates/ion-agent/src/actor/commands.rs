@@ -11,6 +11,7 @@ use tokio::{
     task::JoinHandle,
 };
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 type Outcome = Result<ToolOutput, ToolError>;
 type Input = (String, oneshot::Sender<Result<(), String>>);
@@ -21,7 +22,7 @@ pub(super) struct Commands(Arc<Mutex<Table>>);
 #[derive(Default)]
 struct Table {
     closed: bool,
-    entries: HashMap<String, Arc<Command>>,
+    entries: HashMap<Uuid, Arc<Command>>,
 }
 
 impl Table {
@@ -74,7 +75,7 @@ async fn command_limits_preserve_finished_results_and_only_expose_model_handles(
             tokio::task::yield_now().await;
         }
         table.entries.insert(
-            format!("job-{i:02}"),
+            Uuid::from_u128(i.into()),
             Arc::new(Command {
                 model_launch: (i != 0).then_some((ion_session::Seq(i), String::new())),
                 policy: Policy {
@@ -91,8 +92,10 @@ async fn command_limits_preserve_finished_results_and_only_expose_model_handles(
     let Err(ToolError::Failed(message)) = table.admit(&policy) else {
         panic!("unbounded results")
     };
-    assert!(message.contains("finished: job-02"));
-    assert!(!message.contains("job-00") && !message.contains("job-01"));
+    assert!(message.contains(&format!("finished: {}", Uuid::from_u128(2))));
+    for i in 0..2 {
+        assert!(!message.contains(&Uuid::from_u128(i).to_string()));
+    }
     table
         .entries
         .retain(|_, cmd| cmd.model_launch.as_ref().is_some_and(|(seq, _)| seq.0 >= 8));
@@ -136,7 +139,7 @@ impl Command {
 // A dropped launch must retain tool custody through process settlement.
 struct Launch<'a> {
     commands: &'a Commands,
-    id: &'a str,
+    id: Uuid,
     guard: Option<super::EffectGuard>,
     runtime: tokio::runtime::Handle,
 }
@@ -146,11 +149,11 @@ impl Drop for Launch<'_> {
         let Some(guard) = self.guard.take() else {
             return;
         };
-        let cmd = self.commands.lock().entries.get(self.id).cloned();
+        let cmd = self.commands.lock().entries.get(&self.id).cloned();
         if let Some(cmd) = cmd {
             cmd.stop.cancel();
             let commands = self.commands.clone();
-            let id = self.id.to_owned();
+            let id = self.id;
             self.runtime.spawn(async move {
                 if let Some(err) = cmd.join().await {
                     guard.record_cleanup(err);
@@ -219,7 +222,7 @@ impl Commands {
         let mut ids = Vec::new();
         for (id, label) in launches {
             labeled.push_str(&format!("\n{id}: {}", serde_json::json!(label)));
-            ids.push(id.as_str());
+            ids.push(id.to_string());
         }
         labeled.push(']');
         Some([
@@ -264,7 +267,7 @@ impl ToolContext {
     {
         let (scope, guard) = self.command_scope()?;
         let commands = &scope.commands;
-        let id = uuid::Uuid::now_v7().to_string();
+        let id = Uuid::now_v7();
         let (ready, started) = oneshot::channel();
         let cmd = {
             let mut table = commands.lock();
@@ -297,17 +300,17 @@ impl ToolContext {
                 input,
                 task: tokio::sync::Mutex::new(Some(task)),
             });
-            table.entries.insert(id.clone(), cmd.clone());
+            table.entries.insert(id, cmd.clone());
             cmd
         };
         let mut launch = Launch {
             commands,
-            id: &id,
+            id,
             guard: Some(guard),
             runtime: tokio::runtime::Handle::current(),
         };
         let result = commands
-            .collect(&id, cmd, wait, Action::Launch(started), &self.cancel)
+            .collect(id, cmd, wait, Action::Launch(started), &self.cancel)
             .await;
         match launch.guard.take() {
             Some(guard) => guard.finish(result),
@@ -324,12 +327,14 @@ impl ToolContext {
     ) -> Outcome {
         let (scope, guard) = self.command_scope()?;
         let commands = &scope.commands;
+        let missing = || ToolError::Failed("No such command in this open session".into());
+        let id = Uuid::try_parse(id).map_err(|_| missing())?;
         let cmd = commands
             .lock()
             .entries
-            .get(id)
+            .get(&id)
             .cloned()
-            .ok_or_else(|| ToolError::Failed("No such command in this open session".into()))?;
+            .ok_or_else(missing)?;
         if cmd.policy != self.policy {
             return Err(ToolError::Denied("command policy changed".into()));
         }
@@ -353,7 +358,7 @@ impl ToolContext {
 impl Commands {
     async fn collect(
         &self,
-        id: &str,
+        id: Uuid,
         cmd: Arc<Command>,
         wait: Duration,
         action: Action,
@@ -404,9 +409,9 @@ impl Commands {
                 true
             } => {
                 let (state, outcome) = if cmd.stop.is_cancelled() {
-                    ("Stopping", ToolOutcome::StopRequested)
+                    ("Stopping", ToolOutcome::StopRequested(id))
                 } else {
-                    ("Running", ToolOutcome::Yielded)
+                    ("Running", ToolOutcome::Yielded(id))
                 };
                 let tail = cmd.tail.lock().unwrap_or_else(|e| e.into_inner());
                 let model_view = format!("{state}: command_id={id}\nLatest output:\n{tail}");
@@ -414,7 +419,7 @@ impl Commands {
             }
         };
         slot.take();
-        self.lock().entries.remove(id);
+        self.lock().entries.remove(&id);
         result.map_err(|e| ToolError::Cleanup(e.to_string()))?
     }
 }

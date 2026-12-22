@@ -228,6 +228,33 @@ fn spec(name: &str) -> ToolSpec {
 }
 
 #[tokio::test]
+async fn code_mode_can_collect_a_managed_command_without_parsing_output() {
+    let script = r#"
+job = call_tool("bash", {"command": "read value; echo got-$value", "yield_ms": 0})
+assert job["ok"] and job["command_id"]
+result = call_tool("bash", {"command_id": job["command_id"], "stdin": "ok\n", "yield_ms": 5000})
+assert result["ok"] and result["command_id"] is None
+"got-ok" in result["output"]
+"#;
+    let rt = Runtime::builder(provider(json!({"code":script})), model())
+        .tools(vec![
+            Arc::new(ion_harness::BashTool::default()),
+            Arc::new(CodeExecTool::new(
+                CodeLimits::default().allow_untracked_memory(),
+            )),
+        ])
+        .build()
+        .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    s.prompt("run").await.unwrap();
+    let page = s.page(Seq(0), 64).await.unwrap();
+    let (status, view) = result(&page);
+    assert_eq!(status, ToolStatus::Ok, "{view}");
+    assert_eq!(read_result(view), true);
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn bash_truncation_depends_on_capture_not_stdout() {
     let script = r#"
 literal = call_tool("bash", {"command": "echo '[Truncated]'"})
@@ -296,7 +323,9 @@ async fn nested_tool_discloses_clipping_after_a_child_spends_shared_budget() {
             ..Default::default()
         })
     });
-    let script = "call_tool('probe')['truncated']";
+    // The probe spends the shared budget. Even a single omitted byte on the
+    // next call must be marked, despite the longer replacement notice.
+    let script = "call_tool('probe')['truncated'] and call_tool('child')['truncated']";
     let rt = Runtime::builder(provider(json!({"code": script})), model())
         .tools(vec![
             Arc::new(CodeExecTool::new(

@@ -8,8 +8,8 @@ use ion_session::ToolStatus;
 pub enum ToolOutcome {
     #[default]
     Success,
-    Yielded,
-    StopRequested,
+    Yielded(uuid::Uuid),
+    StopRequested(uuid::Uuid),
     Failure,
     Interrupted,
 }
@@ -18,8 +18,8 @@ impl ToolOutcome {
     pub(crate) fn status(self) -> ToolStatus {
         match self {
             Self::Success => ToolStatus::Ok,
-            Self::Yielded => ToolStatus::Yielded,
-            Self::StopRequested => ToolStatus::StopRequested,
+            Self::Yielded(_) => ToolStatus::Yielded,
+            Self::StopRequested(_) => ToolStatus::StopRequested,
             Self::Failure => ToolStatus::Error,
             Self::Interrupted => ToolStatus::Interrupted,
         }

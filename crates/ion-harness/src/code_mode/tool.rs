@@ -148,7 +148,7 @@ impl Tool for CodeExecTool {
             NAME,
             "Combine tool results in sandboxed Python. Use call_tool for workspace access, not open() or subprocess. A script error does not undo earlier calls.",
             json!({
-                "code": {"type": "string", "description": "Python script, no code fences. Built-ins (no imports): print(list_tools()) shows callable tools (up to 128; optional query; excludes compact and codemode). api(name) gives the schema. call_tool(name, args) takes a dict and returns {ok, output, omitted_images, truncated}. Use print(...) or a final expression, not a top-level return."},
+                "code": {"type": "string", "description": "Python script, no code fences. Built-ins (no imports): print(list_tools()) shows callable tools (up to 128; optional query; excludes compact and codemode). api(name) gives the schema. call_tool(name, args) takes a dict and returns {ok, output, omitted_images, truncated, command_id}. A non-null command_id means the job still needs collection, even if ok. Use print(...) or a final expression, not a top-level return."},
                 "input": {"type": "object", "description": "Values available to the script as INPUT."}
             }),
             &["code"],
@@ -200,10 +200,18 @@ impl Tool for CodeExecTool {
 
 fn tool_result(out: ToolOutput, max_bytes: usize) -> Value {
     let ok = !out.is_error();
+    // A successful poll is not a successful exit. Preserve the handle even
+    // when the output budget cuts off the text receipt.
+    let command_id = match out.outcome {
+        ion_agent::ToolOutcome::Yielded(id) | ion_agent::ToolOutcome::StopRequested(id) => {
+            Some(id.to_string())
+        }
+        _ => None,
+    };
     let omitted_images = out.images.len();
     let mut truncated = out.truncated;
     let mut output = out.model_view;
-    let make = |output: &str, truncated: bool| json!({"ok": ok, "output": output, "omitted_images": omitted_images, "truncated": truncated});
+    let make = |output: &str, truncated: bool| json!({"ok": ok, "command_id":command_id, "output": output, "omitted_images": omitted_images, "truncated": truncated});
     let val = make(&output, truncated);
     if ion_ai::json_len(&val).is_ok_and(|n| n <= max_bytes) {
         return val;

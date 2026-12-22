@@ -49,7 +49,7 @@ impl Room {
         status: &mut ToolStatus,
         view: &mut String,
         images: &mut Vec<ion_ai::ImageData>,
-    ) -> usize {
+    ) -> (usize, bool) {
         let mut n = image_bytes(images);
         if n > self.images.min(self.bytes) {
             images.clear();
@@ -69,13 +69,15 @@ impl Room {
             }
         }
         let end = view.floor_char_boundary(limit.min(view.len()));
-        if end == 0 && !view.is_empty() {
+        // The omission notice may be longer than the content it replaces.
+        let truncated = end < view.len();
+        if end == 0 && truncated {
             // A successful command with omitted output isn't a silent command.
             *view = "[Tool output omitted: context budget exhausted.]".into();
         } else {
             view.truncate(end);
         }
-        n
+        (n, truncated)
     }
 
     pub(super) fn observe(
@@ -85,7 +87,7 @@ impl Room {
         mut result: Observation,
         wall_ms: WallMs,
     ) -> Event {
-        let images = slot.admit(
+        let (images, _) = slot.admit(
             &mut result.status,
             &mut result.model_view,
             &mut result.images,

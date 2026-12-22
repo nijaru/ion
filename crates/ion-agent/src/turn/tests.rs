@@ -926,7 +926,8 @@ fn exhausted_tool_room_distinguishes_omitted_output_from_silence() {
     for (bytes, text) in [(0, "result"), (1, "λ"), (0, "")] {
         let mut view = text.to_owned();
         let mut status = ToolStatus::Ok;
-        Room::new(bytes).admit(&mut status, &mut view, &mut vec![]);
+        let (_, truncated) = Room::new(bytes).admit(&mut status, &mut view, &mut vec![]);
+        assert_eq!(truncated, !text.is_empty());
         assert_eq!(status, ToolStatus::Ok);
         if text.is_empty() {
             assert!(view.is_empty());
