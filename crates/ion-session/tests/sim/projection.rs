@@ -9,6 +9,28 @@ pub(super) fn config(max_input_bytes: usize) -> ContextConfig {
 }
 
 #[test]
+fn search_targets_distinguish_patterns_and_explicit_roots() {
+    use ion_session::transcript::tool_target;
+    use serde_json::json;
+
+    for (tool, args, target) in [
+        ("grep", json!({"pattern":"TODO|FIXME"}), "TODO|FIXME"),
+        (
+            "grep",
+            json!({"pattern":"pub fn prompt","path":"crates"}),
+            "pub fn prompt in crates",
+        ),
+        (
+            "find",
+            json!({"pattern":"docs/*.md","path":"."}),
+            "docs/*.md",
+        ),
+    ] {
+        assert_eq!(tool_target(tool, &args, None).as_deref(), Some(target));
+    }
+}
+
+#[test]
 fn multiline_bash_targets_show_the_command_after_setup_on_one_row() {
     use ion_session::transcript::tool_target;
 

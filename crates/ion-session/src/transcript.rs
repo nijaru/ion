@@ -128,6 +128,17 @@ pub fn tool_target(tool: &str, args: &Value, cwd: Option<&std::path::Path>) -> O
                 bounded_target(id).replace(['\r', '\n'], "↵")
             ));
         }
+        "grep" | "find" => {
+            let pattern = args.get("pattern")?.as_str()?;
+            return Some(match args.get("path").and_then(Value::as_str) {
+                None | Some("" | ".") => single_line_target(pattern),
+                Some(path) => single_line_target(&format!(
+                    "{} in {}",
+                    bounded_target(pattern),
+                    bounded_target(path)
+                )),
+            });
+        }
         "bash" => &["command"],
         "read" | "edit" | "write" | "ls" => &["path"],
         "subagent" => &["prompt", "child_id"],
@@ -141,12 +152,7 @@ pub fn tool_target(tool: &str, args: &Value, cwd: Option<&std::path::Path>) -> O
     // Shell scripts often begin with identical setup lines. Keep the final
     // command visible in both transcript rows and live reminders.
     if tool == "bash" {
-        let target = bounded_target(text);
-        return Some(if target.contains(['\r', '\n']) {
-            target.replace("\r\n", "\n").replace(['\r', '\n'], "↵")
-        } else {
-            target
-        });
+        return Some(single_line_target(text));
     }
     let mut line = text.lines().next()?;
     if matches!(tool, "read" | "edit" | "write" | "ls")
@@ -157,6 +163,15 @@ pub fn tool_target(tool: &str, args: &Value, cwd: Option<&std::path::Path>) -> O
         line = if path.is_empty() { "." } else { path };
     }
     Some(bounded_target(line))
+}
+
+fn single_line_target(text: &str) -> String {
+    let target = bounded_target(text);
+    if target.contains(['\r', '\n']) {
+        target.replace("\r\n", "\n").replace(['\r', '\n'], "↵")
+    } else {
+        target
+    }
 }
 
 // Scan from both ends before flattening even a very large script.
