@@ -112,6 +112,20 @@ mod seatbelt {
     use super::*;
 
     #[tokio::test]
+    async fn shell_redirection_to_dev_null_succeeds() {
+        let dir = tempdir().unwrap();
+        let out = bash(dir.path())
+            .execute(
+                json!({"command": "echo ignored >/dev/null && echo ok"}),
+                ctx(dir.path(), policy(HostPermissions::Seatbelt)),
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error(), "{}", out.model_view);
+        assert_eq!(out.model_view.trim(), "ok");
+    }
+
+    #[tokio::test]
     async fn writes_inside_the_granted_root_succeed() {
         let dir = tempdir().unwrap();
         let out = bash(dir.path())

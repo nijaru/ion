@@ -35,7 +35,7 @@ fn home() -> Option<std::path::PathBuf> {
 /// follow the write deny and read allows follow the home read deny.
 fn profile(root: &Path, home: Option<&Path>) -> String {
     let mut out = format!(
-        "(version 1)\n(allow default)\n(deny network*)\n(deny file-write*)\n(allow file-write* (subpath {}))\n",
+        "(version 1)\n(allow default)\n(deny network*)\n(deny file-write*)\n(allow file-write-data (literal \"/dev/null\"))\n(allow file-write* (subpath {}))\n",
         quote(root)
     );
     if let Some(home) = home {
