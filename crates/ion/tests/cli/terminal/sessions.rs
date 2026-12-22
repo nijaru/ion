@@ -1540,7 +1540,16 @@ async fn fork_clone_and_tree_switch_branches() {
         say(&mut conn, answer).await;
         tty.until_idle(answer).await;
     }
-    tty.send("/fork\r").await;
+    tty.send("\x1b[27u\x1b[27u").await;
+    tty.until_visible("Fork session (1/2)").await;
+    let frame = tty.parser.screen().contents();
+    assert!(
+        frame.contains("Prompt · two") && frame.contains("Prompt · one"),
+        "{frame}"
+    );
+    tty.send("\x1b[27u/fork").await;
+    tty.until_visible("/fork").await;
+    tty.send("\r").await;
     tty.until_visible("Fork session (1/2)").await;
     tty.send("\x1b[27usource only").await;
     tty.until_visible("source only").await;
