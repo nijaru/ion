@@ -80,9 +80,11 @@ pub(in crate::app) fn ranked<'a>(
                 if qualified.is_none() && term == &provider {
                     continue;
                 }
+                // Match a term within one field. Otherwise "opus" can borrow
+                // "op" from anthropic and "us" from claude-sonnet.
                 let (kind, distance, pos) = qualified
                     .is_none()
-                    .then_some(id)
+                    .then_some(provider)
                     .into_iter()
                     .chain([model])
                     .chain((leaf != model).then_some(leaf))

@@ -53,6 +53,11 @@ fn version_search_prefers_the_model_word_over_scattered_vendor_and_date_digits()
         .to_vec(),
         Choice::Model,
     );
+    assert!(
+        !rank(&rows, "opus55")
+            .iter()
+            .any(|r| r.label.contains("sonnet"))
+    );
     for query in ["opus55", "opus5", "55opus", "bedrock/55OPUS:high"] {
         assert_eq!(
             rank(&rows, query).first().map(|r| r.label.as_str()),
