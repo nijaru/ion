@@ -134,6 +134,26 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "http")]
+    #[test]
+    fn eof_dispatches_only_complete_nonempty_data_lines_once() {
+        for (raw, expected) in [
+            ("data: done\n", Some("done")),
+            ("data: a\r\ndata: b\r\n", Some("a\nb")),
+            ("data: done", None),
+            ("data: a\ndata: unfinished", None),
+            ("data:\n", None),
+        ] {
+            for i in 0..=raw.len() {
+                let mut dec = SseDecoder::new();
+                assert!(dec.feed(&raw.as_bytes()[..i]).is_empty());
+                assert!(dec.feed(&raw.as_bytes()[i..]).is_empty());
+                assert_eq!(dec.finish().map(|ev| ev.data).as_deref(), expected);
+                assert_eq!(dec.finish(), None);
+            }
+        }
+    }
+
     #[test]
     fn malformed_utf8_inside_arguments_is_rejected_at_every_split() {
         let raw = b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"a\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"x\\\":\\\"\xc3(\\\"}\"}}]}}]}\n\n";
