@@ -83,6 +83,10 @@ pub struct SessionTarget {
 }
 
 impl SessionTarget {
+    pub(super) fn is_current(&self, session: &ion_agent::SessionClient) -> bool {
+        session.id() == &self.id && session.history_path() == Some(self.path.as_path())
+    }
+
     pub(super) fn creation_key(&self) -> Option<&str> {
         // Ion IDs are UUIDv7, including the UUID after a fork prefix. Keep
         // untimed host IDs in activity order rather than guessing from mtime.

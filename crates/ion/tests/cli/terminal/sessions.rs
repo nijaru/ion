@@ -857,7 +857,7 @@ async fn unavailable_paused_route_reopens_passively_and_recovers_after_login() {
         tty.reply_cursor().await;
         if flag == "-r" {
             tty.until_frame("paused session ready to select", |screen| {
-                screen.contains("unfinished fixture") && screen.contains("Enter select")
+                screen.contains("unfinished fixture") && screen.contains("Enter resume")
             })
             .await;
             tty.send("\r").await;
@@ -1215,16 +1215,20 @@ async fn resume_active_row_is_a_no_op_but_same_id_backup_switches() {
     tty.until("Sessions · folder (").await;
     tty.until("/2)").await;
     tty.send("original.db").await;
-    tty.until("Sessions · folder (1/1)").await;
-    tty.until("\x1b[?2026l").await;
+    tty.until_frame("current journal", |s| {
+        s.contains("Sessions · folder (1/1)") && s.contains("Enter return") && s.contains('✓')
+    })
+    .await;
     tty.send("\r").await;
     let frame = tty.take_until("\x1b[?2026l").await;
     assert!(!String::from_utf8_lossy(&frame).contains("writer lease"));
     tty.send("/resume\r").await;
     tty.until("Sessions · folder (1/2)").await;
     tty.send("backup.db").await;
-    tty.until("Sessions · folder (1/1)").await;
-    tty.until("\x1b[?2026l").await;
+    tty.until_frame("different journal", |s| {
+        s.contains("Sessions · folder (1/1)") && s.contains("Enter resume") && !s.contains('✓')
+    })
+    .await;
     tty.send("\r").await;
     tty.until("backup-only reply").await;
     tty.send("/quit\r").await;
@@ -1494,7 +1498,7 @@ async fn branch_search_finds_later_lines_and_restores_the_whole_prompt() {
     let cli = Cli::new();
     let home = save(&cli, vec![route("branch", sock.local_addr().unwrap())]);
     let db = home.sessions().join("search.db");
-    let prompt = format!("Review {}\nsrc/parser.rs", "details ".repeat(20));
+    let prompt = format!("Review · {}\nsrc/parser.rs", "details ".repeat(20));
     for (menu, title) in [("/fork", "Fork session"), ("/tree", "Session tree")] {
         let mut tty = Pty::open(&mut cli.cmd(["--session", db.to_str().unwrap()]));
         tty.ready().await;
@@ -1513,6 +1517,18 @@ async fn branch_search_finds_later_lines_and_restores_the_whole_prompt() {
                     .any(|l| l.contains('…') && l.contains("parser.rs"))
         })
         .await;
+        let screen = tty.parser.screen().contents();
+        let selected = screen
+            .lines()
+            .find(|l| l.contains('›') && l.contains("parser.rs"))
+            .unwrap();
+        if menu == "/fork" {
+            assert!(selected.trim_start().starts_with("› …"), "{selected}");
+            assert!(screen.contains("Enter fork and edit"));
+        } else {
+            assert!(selected.contains(" · …"), "{selected}");
+            assert!(screen.contains("Enter open and edit"));
+        }
         tty.send("\r").await;
         tty.until_visible("edit the restored prompt").await;
         tty.send("\r").await;
@@ -1544,7 +1560,9 @@ async fn fork_clone_and_tree_switch_branches() {
     tty.until_visible("Fork session (1/2)").await;
     let frame = tty.parser.screen().contents();
     assert!(
-        frame.contains("Prompt · two") && frame.contains("Prompt · one"),
+        frame.lines().any(|line| line.trim() == "› two")
+            && frame.lines().any(|line| line.trim() == "one")
+            && frame.contains("Enter fork and edit"),
         "{frame}"
     );
     tty.send("\x1b[27u/fork").await;

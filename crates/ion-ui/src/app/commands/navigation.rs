@@ -5,13 +5,38 @@ use ion_session::ItemKind;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::app) enum Target {
     Fork(ForkTarget),
+    Steer(ForkTarget),
     Tree(TreeTarget),
 }
 
 impl Target {
+    pub(super) fn text(&self) -> &str {
+        match self {
+            Self::Fork(t) | Self::Steer(t) => &t.text,
+            Self::Tree(t) => &t.text,
+        }
+    }
+
+    pub(super) fn preview(&self, start: usize) -> String {
+        let prefix = match self {
+            Self::Fork(_) => String::new(),
+            Self::Steer(_) => "Steer (before turn) · ".into(),
+            Self::Tree(t) => format!("{} · ", t.session.short()),
+        };
+        super::prompts::preview(prefix, self.text().trim(), start)
+    }
+
+    pub(in crate::app) fn enter_label(&self) -> &'static str {
+        match self {
+            Self::Fork(_) | Self::Steer(_) => "fork and edit",
+            Self::Tree(t) if t.text.is_empty() => "open",
+            Self::Tree(_) => "open and edit",
+        }
+    }
+
     pub(super) fn select(self) -> Action {
         match self {
-            Self::Fork(t) => Action::Fork(t),
+            Self::Fork(t) | Self::Steer(t) => Action::Fork(t),
             Self::Tree(t) => Action::Tree(t),
         }
     }
@@ -31,20 +56,23 @@ impl TuiApp {
             .filter_map(|item| {
                 // A steer can be displayed with a later result. Fork before its
                 // admission, never after the turn that flushed it to the UI.
-                let (msg, seq, prefix) = match &item.kind {
-                    ItemKind::User(msg) => (msg, item.id.seq, "Prompt · "),
-                    ItemKind::Steer(msg) => {
-                        (msg, ion_session::Seq(item.id.sub), "Steer (before turn) · ")
-                    }
+                let id = match &item.kind {
+                    ItemKind::User(msg) => Target::Fork(ForkTarget {
+                        seq: item.id.seq,
+                        text: msg.text(),
+                    }),
+                    ItemKind::Steer(msg) => Target::Steer(ForkTarget {
+                        seq: ion_session::Seq(item.id.sub),
+                        text: msg.text(),
+                    }),
                     _ => return None,
                 };
-                let text = msg.text();
-                if text.is_empty() {
+                if id.text().trim().is_empty() {
                     return None;
                 }
-                let label = super::prompts::preview(prefix.into(), &text, 0);
+                let label = id.preview(0);
                 Some(PickerRow {
-                    id: Choice::Navigate(Target::Fork(ForkTarget { seq, text })),
+                    id: Choice::Navigate(id),
                     label,
                     available: true,
                 })
@@ -54,8 +82,7 @@ impl TuiApp {
             self.status = Some("No user messages to fork from".into());
             return;
         }
-        let active = rows.first().map(|row| row.id.clone());
-        self.open_menu(MenuKind::Fork, rows, active);
+        self.open_menu(MenuKind::Fork, rows, None);
     }
 
     pub(super) fn start_tree(&mut self) {

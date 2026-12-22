@@ -16,9 +16,7 @@ use std::{io, path::PathBuf, time::SystemTime};
 
 impl Listed {
     pub(super) fn row(mut self, now: SystemTime) -> PickerRow<SessionTarget> {
-        let session = &self.target.id.0;
-        let mut chars = session.char_indices().rev();
-        let short = &session[chars.nth(7).map_or(0, |(i, _)| i)..];
+        let short = self.target.id.short();
         let age = age(now, self.modified);
         let mut label = format!("{short} · {age}");
         if let Ok(history) = SqliteHistory::open(&self.target.path)

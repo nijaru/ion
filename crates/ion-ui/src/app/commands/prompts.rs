@@ -30,8 +30,7 @@ pub(super) fn filter(rows: &[PickerRow<Choice>], query: &str) -> Vec<PickerRow<C
             }
             let text = match &item.id {
                 Choice::Recall(entry) => entry.text(),
-                Choice::Navigate(Target::Fork(t)) => &t.text,
-                Choice::Navigate(Target::Tree(t)) => &t.text,
+                Choice::Navigate(target) => target.text(),
                 _ => return None,
             }
             .trim();
@@ -57,20 +56,14 @@ pub(super) fn filter(rows: &[PickerRow<Choice>], query: &str) -> Vec<PickerRow<C
                     })
                     .unwrap_or(0);
             }
-            if let Choice::Recall(entry) = &item.id {
-                return Some(recall(entry, start));
+            match &item.id {
+                Choice::Recall(entry) => Some(recall(entry, start)),
+                Choice::Navigate(target) => Some(PickerRow {
+                    label: target.preview(start),
+                    ..item.clone()
+                }),
+                _ => None,
             }
-            let mut result = item.clone();
-            let mut label = String::new();
-            // Keep the fork origin or tree branch visible on a shifted match.
-            if matches!(item.id, Choice::Navigate(_))
-                && let Some((branch, _)) = item.label.split_once(" · ")
-            {
-                label.push_str(branch);
-                label.push_str(" · ");
-            }
-            result.label = preview(label, text, start);
-            Some(result)
         })
         .collect()
 }

@@ -28,6 +28,21 @@ fn window_moves_only_at_an_edge_and_clamps_when_the_list_shrinks() {
 }
 
 #[test]
+fn clipping_keeps_the_active_marker_when_focus_moves() {
+    let mut frame = Frame::new(12, 1);
+    let row = ListRow {
+        label: "long session name",
+        detail: None,
+        selected: false,
+        available: true,
+        active: true,
+        elide_left: false,
+    };
+    paint_list(&mut frame, 0..1, 0, &[row], None);
+    assert_eq!(text(&frame, 0), "  long se… ✓");
+}
+
+#[test]
 fn descriptions_align_at_a_bounded_column_and_disappear_at_forty_cells() {
     let rows = [
         ListRow {

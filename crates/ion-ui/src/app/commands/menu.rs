@@ -15,6 +15,9 @@ impl Menu {
         match self.kind {
             MenuKind::Model | MenuKind::Scoped => "Search models…",
             MenuKind::Settings => "Type to filter · tools display status context",
+            MenuKind::Fork | MenuKind::Prompts => "Search prompts…",
+            MenuKind::Tree => "Search branches and prompts…",
+            MenuKind::Sessions => "Search sessions…",
             _ => "Type to filter…",
         }
     }

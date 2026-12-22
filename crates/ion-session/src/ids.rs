@@ -3,6 +3,14 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct SessionId(pub String);
 
+impl SessionId {
+    /// Display only: UUIDv7 prefixes are timestamps, so distinguish nearby sessions by their suffix.
+    pub fn short(&self) -> &str {
+        let start = self.0.char_indices().rev().nth(7).map_or(0, |(i, _)| i);
+        &self.0[start..]
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct TurnId(pub u64);
 

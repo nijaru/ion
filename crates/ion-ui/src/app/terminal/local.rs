@@ -366,7 +366,7 @@ pub(super) async fn drive<W: Write>(
                 }
             }
             // Keep a local navigation + confirmation pair on the same snapshot.
-            result = discovery.wait(app, host, picking), if !confirming => result?,
+            result = discovery.wait(app, host, session, picking), if !confirming => result?,
             loaded = readers.wait() => loaded.apply(app),
             _ = tokio::time::sleep_until((now + tick).into()) => {}
         }

@@ -270,10 +270,7 @@ async fn change(
         }
         Action::New | Action::Switch(_) => {
             let id = match &action {
-                Action::Switch(target)
-                    if session.id() == &target.id
-                        && session.history_path() == Some(target.path.as_path()) =>
-                {
+                Action::Switch(target) if target.is_current(session) => {
                     return Ok(None);
                 }
                 Action::Switch(target) => Some(target),

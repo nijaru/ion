@@ -184,15 +184,7 @@ fn branch(
 }
 
 fn label(target: &TreeTarget, tip: bool) -> String {
-    let short: String = target
-        .session
-        .0
-        .rsplit('-')
-        .next()
-        .unwrap_or_default()
-        .chars()
-        .take(8)
-        .collect();
+    let short = target.session.short();
     let head = target
         .text
         .trim_start()

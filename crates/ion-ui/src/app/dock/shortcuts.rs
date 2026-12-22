@@ -14,11 +14,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
         _ => format!("{} {verb}", label(key)),
     };
     let esc: &str = &label(BACK);
-    let select: &str = &hint(
-        ACCEPT,
-        menu.staged().map_or("select", |pick| pick.enter_label()),
-    );
-    let more: &str = &hint(ACCEPT, "load more");
+
     let path_hint: &str = &hint(PATH, "path");
     let selected = menu.picker.selected();
     let filtered = !menu.query.is_empty();
@@ -38,6 +34,24 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
     let conflict =
         matches!(selected.map(|r| &r.id), Some(Choice::Model(id)) if menu.models.conflict(id));
     let choice = selected.filter(|row| row.available).map(|row| &row.id);
+    let verb = match choice {
+        Some(Choice::Pick(pick)) => pick.enter_label(),
+        Some(Choice::Session(_)) if choice == menu.active.as_ref() => "return",
+        Some(Choice::Session(_)) => "resume",
+        Some(Choice::MoreSessions) => "load more",
+        Some(Choice::Navigate(target)) => target.enter_label(),
+        Some(Choice::Recall(_)) => "recall",
+        Some(Choice::Command(_) | Choice::Change(_)) => "inspect",
+        Some(Choice::Login(_)) => "sign in",
+        Some(Choice::Logout(_)) => "remove",
+        Some(Choice::Browse(_)) => "browse",
+        Some(Choice::Connect(_)) => "connect",
+        Some(Choice::ModelProvider(_)) => "filter",
+        Some(Choice::Provider(_)) => "manage",
+        Some(Choice::AddProvider) => "add",
+        _ => "select",
+    };
+    let select: &str = &hint(ACCEPT, verb);
     let clear: &str = if filtered { &hint(CLEAR, "clear") } else { "" };
     let saving = menu.staged().is_some_and(|pick| pick.save);
     let level = menu.kind == MenuKind::Thinking && menu.staged().is_none();
@@ -121,16 +135,11 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
             Some(Choice::Pick(pick)) => &[select, &hint(SAVE, pick.save_label()), exit],
             _ => &[exit],
         },
-        MenuKind::Manage => &[&hint(ACCEPT, "choose"), &hint(BACK, "back")],
-        MenuKind::Providers => match choice {
-            None => &[clear, exit],
-            Some(Choice::AddProvider) => &[&hint(ACCEPT, "add"), exit],
-            _ => &[&hint(ACCEPT, "manage"), exit],
-        },
+        MenuKind::Manage | MenuKind::Providers if choice.is_some() => &[select, exit],
         MenuKind::Sessions => {
             let (path, action): (&str, &str) = match choice {
                 Some(Choice::Session(_)) => (path_hint, select),
-                Some(Choice::MoreSessions) => ("", more),
+                Some(Choice::MoreSessions) => ("", select),
                 _ => ("", clear),
             };
             &[
@@ -143,24 +152,16 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
             ]
         }
         MenuKind::Commands | MenuKind::Changes if choice.is_none() => &[clear, &hint(BACK, "back")],
-        MenuKind::Commands => &[&hint(ACCEPT, "inspect"), &hint(BACK, "back")],
-        MenuKind::Changes => &[
-            &hint(ACCEPT, "inspect"),
-            &hint(REVISE, "revise"),
-            &hint(BACK, "back"),
-        ],
+        MenuKind::Commands => &[select, &hint(BACK, "back")],
+        MenuKind::Changes => &[select, &hint(REVISE, "revise"), &hint(BACK, "back")],
         MenuKind::Prompts => match choice.and(menu.picker.position()) {
             None => &[clear, &hint(BACK, "cancel")],
-            Some((_, 1)) => &[&hint(ACCEPT, "recall"), &hint(BACK, "cancel")],
-            Some((i, n)) if i == n => &["↑ newer", &hint(ACCEPT, "recall"), &hint(BACK, "cancel")],
-            _ => &[
-                &hint(OLDER, "older"),
-                &hint(ACCEPT, "recall"),
-                &hint(BACK, "cancel"),
-            ],
+            Some((_, 1)) => &[select, &hint(BACK, "cancel")],
+            Some((i, n)) if i == n => &["↑ newer", select, &hint(BACK, "cancel")],
+            _ => &[&hint(OLDER, "older"), select, &hint(BACK, "cancel")],
         },
+        _ if choice.is_none() => &[clear, exit],
         MenuKind::Help | MenuKind::SessionInfo => &["↑↓ navigate", "PgUp/PgDn scroll", exit],
-        _ if choice.is_none() => &[exit],
         _ => &["↑↓ navigate", select, exit],
     };
     let compact: &[&str] = match menu.kind {
@@ -181,8 +182,11 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
         MenuKind::Thinking | MenuKind::Speed if choice.is_some() => {
             &[select, &hint(SAVE, pin), exit]
         }
-        MenuKind::Sessions if choice == Some(&Choice::MoreSessions) => &[more, esc],
+        MenuKind::Sessions if choice == Some(&Choice::MoreSessions) => &[select, esc],
         MenuKind::Sessions if choice.is_none() && filtered => &[clear, &hint(SCOPE, "scope"), esc],
+        MenuKind::Sessions if choice.is_some() => {
+            &[&hint(SCOPE, "scope"), &hint(SORT, "sort"), select, esc]
+        }
         MenuKind::Sessions => &[&hint(SCOPE, "scope"), &hint(SORT, "sort"), esc],
         _ => actions,
     };
@@ -196,6 +200,9 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
         MenuKind::Model => &[scope, esc],
         MenuKind::Scoped => &[&hint(SAVE, "save"), esc],
         MenuKind::Settings if choice.is_some() => &[&hint(ACCEPT, "toggle"), esc],
+        MenuKind::Help | MenuKind::SessionInfo if choice.is_some() => &[esc],
+        _ if choice.is_some() => &[&hint(ACCEPT, verb.trim_end_matches(" and edit")), esc],
+        _ if filtered => &[clear, esc],
         MenuKind::Sessions => &[&hint(SCOPE, "scope"), esc],
         _ => &[esc],
     };
@@ -207,6 +214,8 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
         }
         MenuKind::Model => &[&label(PROVIDERS), esc],
         MenuKind::Scoped => &[&label(SAVE), esc],
+        MenuKind::Help | MenuKind::SessionInfo => &[esc],
+        _ if choice.is_some() => &[&label(ACCEPT), esc],
         _ => &[esc],
     };
     // A changing hint must not move the Settings filter or the focused row.

@@ -103,7 +103,7 @@ Recall 120×36 cursor=Some((1, 30))
 │
 │─── Prompt history (1/2) ───────────────────────────────────────────────────────────────────────────────────────────────
 │
-│ Type to filter…
+│ Search prompts…
 │
 │ › Keep cart totals nonnegative after discounts.
 │   /settings

@@ -496,6 +496,32 @@ fn fork_app() -> TuiApp {
 }
 
 #[test]
+fn short_fork_picker_keeps_the_action_or_clear_hint() {
+    let mut app = fork_app();
+    app.resize(24, 9);
+    burst(&mut app, b"/fork\r");
+    let screen = |app: &mut TuiApp| {
+        let layout = app.dock_layout();
+        app.frame(&layout)
+            .cells()
+            .iter()
+            .map(|cell| cell.ch)
+            .collect::<String>()
+    };
+    let first = screen(&mut app);
+    assert!(
+        first.contains("› second prompt") && first.contains("Enter fork") && first.contains("Esc"),
+        "{first}"
+    );
+    key(&mut app, Key::Char('x'));
+    let empty = screen(&mut app);
+    assert!(
+        empty.contains("Ctrl+U clear") && !empty.contains("Enter"),
+        "{empty}"
+    );
+}
+
+#[test]
 fn double_escape_only_arms_on_an_idle_empty_draft() {
     let mut app = fork_app();
     burst(&mut app, b"x\x1b\x1b");

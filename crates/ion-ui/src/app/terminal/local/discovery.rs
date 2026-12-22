@@ -72,6 +72,7 @@ impl<'a> Jobs<'a> {
         &mut self,
         app: &mut TuiApp,
         host: &impl TuiHost,
+        session: &SessionClient,
         picking: bool,
     ) -> Result<(), TuiError> {
         tokio::select! {
@@ -85,6 +86,13 @@ impl<'a> Jobs<'a> {
                 });
                 if picking && let Err(err) = &page {
                     return Err(io::Error::other(format!("Could not load sessions: {err}")).into());
+                }
+                if app.sessions_scope() == Some(id)
+                    && let Ok(rows) = &page
+                    && let Some(current) = rows.iter().find(|row| row.id.is_current(session))
+                    && let Some(menu) = &mut app.menu
+                {
+                    menu.active = Some(crate::app::commands::Choice::Session(current.id.clone()));
                 }
                 app.sessions_loaded(id, page, self.rest.is_some());
             }

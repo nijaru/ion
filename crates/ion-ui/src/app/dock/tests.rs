@@ -131,7 +131,7 @@ fn phone_picker_shortcuts_wrap_without_cutting_off_actions() {
                 "Tab scope",
                 "Ctrl+N named",
                 "Ctrl+P path",
-                "Enter",
+                "Enter resume",
                 "Esc close",
             ],
         ),

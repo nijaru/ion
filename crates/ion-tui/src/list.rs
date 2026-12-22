@@ -168,11 +168,13 @@ pub fn paint_list(
             frame.put_str(x, y, "›", if row.available { BRAND } else { DIM });
         }
         let label_room = col.map_or(room, |col| col - 2);
-        let active = row.active && width(row.label, label_room) + 2 <= usize::from(label_room);
+        // Keep the active marker distinct from the cursor even on clipped rows.
+        let active = row.active && label_room >= 4;
+        let text_room = label_room - 2 * u16::from(active);
         let mut label = if row.elide_left {
-            clip_left(row.label, label_room)
+            clip_left(row.label, text_room)
         } else {
-            clip(row.label, label_room)
+            clip(row.label, text_room)
         };
         if active {
             label.push_str(" ✓");
