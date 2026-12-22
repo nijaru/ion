@@ -1640,6 +1640,52 @@ async fn history_finds_and_copies_the_middle_of_a_saved_log_without_rerunning_it
 }
 
 #[tokio::test]
+async fn fork_from_a_steer_restores_only_its_draft_at_the_previous_settled_turn() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    save(&cli, vec![route("local", sock.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd([] as [&str; 0]));
+    tty.ready().await;
+    tty.send("first prompt\r").await;
+    let (mut conn, _) = request(&sock).await;
+    say(&mut conn, "saved answer").await;
+    tty.until_idle("saved answer").await;
+    tty.send("later prompt\r").await;
+    let (mut conn, _) = request(&sock).await;
+    bash_batch(
+        &mut conn,
+        &["printf 'wait%s\\n' ing; while [ ! -f release ]; do sleep 0.02; done"],
+    )
+    .await;
+    tty.until_visible("waiting").await;
+    tty.send("change direction\r").await;
+    tty.until_visible("Queued").await;
+    fs::write(cli.path().join("release"), "").unwrap();
+    let (mut conn, _) = request(&sock).await;
+    say(&mut conn, "later answer").await;
+    tty.until_idle("later answer").await;
+    tty.send("\x1b\x1b").await;
+    tty.until_visible("Steer (before turn) · change direction")
+        .await;
+    tty.send("\r").await;
+    tty.until_visible("Forked session").await;
+    tty.send("!\r").await;
+    let (mut conn, req) = request(&sock).await;
+    assert_eq!(
+        super::sessions::conversation(&req),
+        [
+            ("user", "first prompt"),
+            ("assistant", "saved answer"),
+            ("user", "change direction!")
+        ]
+    );
+    say(&mut conn, "branched").await;
+    tty.until_idle("branched").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn running_command_keeps_its_place_until_the_queued_steer_is_delivered() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();

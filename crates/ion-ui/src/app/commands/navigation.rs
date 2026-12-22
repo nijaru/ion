@@ -29,19 +29,22 @@ impl TuiApp {
             .iter()
             .rev()
             .filter_map(|item| {
-                let ItemKind::User(msg) = &item.kind else {
-                    return None;
+                // A steer can be displayed with a later result. Fork before its
+                // admission, never after the turn that flushed it to the UI.
+                let (msg, seq, prefix) = match &item.kind {
+                    ItemKind::User(msg) => (msg, item.id.seq, "Prompt · "),
+                    ItemKind::Steer(msg) => {
+                        (msg, ion_session::Seq(item.id.sub), "Steer (before turn) · ")
+                    }
+                    _ => return None,
                 };
                 let text = msg.text();
                 if text.is_empty() {
                     return None;
                 }
-                let label: String = text.lines().next().unwrap_or("").chars().take(80).collect();
+                let label = super::prompts::preview(prefix.into(), &text, 0);
                 Some(PickerRow {
-                    id: Choice::Navigate(Target::Fork(ForkTarget {
-                        seq: item.id.seq,
-                        text,
-                    })),
+                    id: Choice::Navigate(Target::Fork(ForkTarget { seq, text })),
                     label,
                     available: true,
                 })

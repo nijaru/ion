@@ -23,7 +23,8 @@ pub(super) fn filter(rows: &[PickerRow<Choice>], query: &str) -> Vec<PickerRow<C
     rows.iter()
         .filter_map(|item| {
             // Keep branch identifiers and tip/revision labels searchable.
-            if matches!(item.id, Choice::Navigate(_)) && item.label.to_lowercase().contains(&query)
+            if matches!(item.id, Choice::Navigate(Target::Tree(_)))
+                && item.label.to_lowercase().contains(&query)
             {
                 return Some(item.clone());
             }
@@ -60,9 +61,9 @@ pub(super) fn filter(rows: &[PickerRow<Choice>], query: &str) -> Vec<PickerRow<C
                 return Some(recall(entry, start));
             }
             let mut result = item.clone();
-            // The host may prefix tree rows with a branch identifier.
             let mut label = String::new();
-            if matches!(item.id, Choice::Navigate(Target::Tree(_)))
+            // Keep the fork origin or tree branch visible on a shifted match.
+            if matches!(item.id, Choice::Navigate(_))
                 && let Some((branch, _)) = item.label.split_once(" · ")
             {
                 label.push_str(branch);
@@ -90,7 +91,7 @@ fn recall(entry: &HistoryEntry, start: usize) -> PickerRow<Choice> {
     }
 }
 
-fn preview(mut label: String, text: &str, start: usize) -> String {
+pub(super) fn preview(mut label: String, text: &str, start: usize) -> String {
     let offset = text.floor_char_boundary(start.saturating_sub(18));
     if offset != 0 {
         label.push('…');

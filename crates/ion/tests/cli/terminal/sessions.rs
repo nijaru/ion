@@ -1313,7 +1313,7 @@ async fn fork_checks_the_prefix_workspace_before_publication() {
     assert!(SqliteHistory::open(src).unwrap().rev().unwrap().0 > 0);
 }
 
-fn conversation(req: &Value) -> Vec<(&str, &str)> {
+pub(super) fn conversation(req: &Value) -> Vec<(&str, &str)> {
     req["messages"]
         .as_array()
         .unwrap()
