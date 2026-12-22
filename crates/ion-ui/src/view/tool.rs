@@ -5,7 +5,7 @@ use ion_session::{
 
 use crate::{
     Style,
-    display::{clip, clip_left, spans, width},
+    display::{clip, clip_left, clip_middle, spans, width},
 };
 
 use super::{
@@ -181,16 +181,11 @@ fn render_bounded(
     } else {
         captured.and_then(|p| p.tail.as_deref())
     };
-    let changes: Vec<_> = if diff {
-        changes(text).collect()
+    let (changes, extra) = if diff {
+        summarize_diff(&mut head, text, partial || clipped, !detail.expanded())
     } else {
-        Vec::new()
+        (Vec::new(), 0)
     };
-    stats(
-        &mut head,
-        changes.iter().map(|&(_, style)| style),
-        partial || clipped,
-    );
     // The recorded !/!! input already heads an operator command. Only
     // add a result heading when it carries a warning or other new detail.
     if detail == Detail::Preview
@@ -303,10 +298,9 @@ fn render_bounded(
             all => all,
         };
         let mut line_clipped = false;
-        for &(line, style) in preview.iter().take(8) {
+        for &(line, style) in preview {
             line_clipped |= line_row(&mut out, line, style, &rail, w);
         }
-        let extra = changes.len().saturating_sub(8);
         if extra > 0 {
             let more = if partial || clipped { "≥" } else { "" };
             line_row(
@@ -542,18 +536,26 @@ fn target_rows(out: &mut Rows, target: &str, w: u16, rail: &Row) {
 // Stored target previews already elide the middle. Shrink around that
 // omission instead of clipping the last operand a second time.
 pub(super) fn compact_title(head: &Row, w: u16) -> Row {
-    if let Some((target, prefix)) = head.spans.split_last()
-        && let Some((start, end)) = target.text.split_once('…')
-        && !end.is_empty()
-    {
+    if let Some((target, prefix)) = head.spans.split_last() {
         let used: usize = prefix.iter().map(|s| width(&s.text, w)).sum();
         let room = usize::from(w).saturating_sub(used) as u16;
-        if room >= 5 && width(&target.text, w) > usize::from(room) {
+        if room < 5 || width(&target.text, w) <= usize::from(room) {
+            return head.clipped(w);
+        }
+        if let Some((start, end)) = target.text.split_once('…')
+            && !end.is_empty()
+        {
             let left = clip(start, room / 2 + 1);
             let left = left.trim_end_matches('…');
             let right = clip_left(&target.text[start.len()..], room - width(left, room) as u16);
             let mut row = head.clone();
             row.spans[prefix.len()].text = format!("{left}{right}");
+            return row.clipped(w);
+        }
+        // Keep the final operand or distinguishing job ID suffix on one line.
+        if room >= 18 {
+            let mut row = head.clone();
+            row.spans[prefix.len()].text = clip_middle(&target.text, room);
             return row.clipped(w);
         }
     }
@@ -652,17 +654,25 @@ pub(super) fn name(row: &mut Row, tool: &str, target: Option<&str>) {
     }
 }
 
-fn changes(text: &str) -> impl Iterator<Item = (&str, Style)> {
+// Count the entire diff without allocating a row per line. Expanded views
+// already render the original text, so only collapsed views need the preview.
+fn summarize_diff<'a>(
+    head: &mut Row,
+    text: &'a str,
+    clipped: bool,
+    preview: bool,
+) -> (Vec<(&'a str, Style)>, usize) {
+    let mut rows = Vec::new();
     let mut hunk = false;
-    text.lines().filter_map(move |line| {
-        let style = diff_style(line, &mut hunk);
-        (style != Style::default()).then_some((line, style))
-    })
-}
-
-fn stats(head: &mut Row, styles: impl Iterator<Item = Style>, clipped: bool) {
     let (mut n, mut add, mut del) = (0, 0, 0);
-    for style in styles {
+    for line in text.lines() {
+        let style = diff_style(line, &mut hunk);
+        if style == Style::default() {
+            continue;
+        }
+        if preview && n < 8 {
+            rows.push((line, style));
+        }
         n += 1;
         add += usize::from(style == ADD);
         del += usize::from(style == REMOVE);
@@ -674,6 +684,8 @@ fn stats(head: &mut Row, styles: impl Iterator<Item = Style>, clipped: bool) {
         head.push(&format!("-{del}"), ERR);
         head.push(if clipped { "…)" } else { ")" }, DIM);
     }
+    let extra = n - rows.len();
+    (rows, extra)
 }
 
 /// A recorded assistant response fixes the heading before any result arrives.

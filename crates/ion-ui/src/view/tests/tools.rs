@@ -301,6 +301,27 @@ fn short_live_groups_never_show_diff_lines_without_their_branch() {
 }
 
 #[test]
+fn compact_commands_keep_the_job_suffix_and_status_without_losing_history() {
+    use crate::view::Detail;
+    use ion_session::ItemKind;
+    let mut call = kind("bash", ToolStatus::Yielded, "");
+    let ItemKind::Tool { target, .. } = &mut call else {
+        unreachable!()
+    };
+    let label = "wait for 01234567-89ab-71cd-8987-aabbccddeeff";
+    *target = Some(label.into());
+    let rows = tool::render(&call, 44, Detail::Single { diffs: false }, None).rows;
+    assert_eq!(rows.len(), 1);
+    let text = rows[0].text();
+    assert!(
+        text.starts_with("• Bash wait for") && text.ends_with("ccddeeff · yielded"),
+        "{text}"
+    );
+    let expanded = tool::render(&call, 80, Detail::Expanded, None).rows;
+    assert!(expanded[0].text().contains(label));
+}
+
+#[test]
 fn expanded_command_and_every_output_line_share_a_text_column() {
     use crate::view::Detail;
     use ion_session::ItemKind;
