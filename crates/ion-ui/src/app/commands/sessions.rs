@@ -153,11 +153,7 @@ impl Menu {
                 available: w.next.is_none(),
             });
         }
-        self.picker.select(
-            next.or(preferred)
-                .filter(|id| rows.iter().any(|r| &r.id == id)),
-        );
-        self.picker.replace(rows);
+        self.picker.reset(rows, next.or(preferred).as_ref());
     }
 
     pub(super) fn more_sessions(&mut self) {

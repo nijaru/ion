@@ -194,20 +194,18 @@ impl Menu {
         } else if self.kind == MenuKind::Scoped {
             self.models.measure_rows(&rows);
         }
-        let preferred = preferred.filter(|id| rows.iter().any(|row| &row.id == id));
-        let preferred = if self.kind == MenuKind::Model && self.query.trim().is_empty() {
-            preferred.or_else(|| {
-                [self.active.as_ref(), self.default_model.as_ref()]
-                    .into_iter()
-                    .flatten()
-                    .find(|id| rows.iter().any(|r| r.available && &r.id == *id))
-                    .cloned()
-            })
-        } else {
-            preferred
-        };
-        self.picker.select(preferred);
-        self.picker.replace(rows);
+        let mut preferred = preferred.as_ref();
+        if self.kind == MenuKind::Model && self.query.trim().is_empty() {
+            preferred = preferred
+                .filter(|id| rows.iter().any(|row| &row.id == *id))
+                .or_else(|| {
+                    [self.active.as_ref(), self.default_model.as_ref()]
+                        .into_iter()
+                        .flatten()
+                        .find(|id| rows.iter().any(|r| r.available && &r.id == *id))
+                });
+        }
+        self.picker.reset(rows, preferred);
     }
 
     pub(super) fn toggle_model_scope(&mut self) {

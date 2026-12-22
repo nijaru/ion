@@ -14,18 +14,19 @@ pub struct PickerRow<Id> {
 
 pub struct Picker<Id> {
     rows: Vec<PickerRow<Id>>,
-    anchor: Option<Id>,
+    // Only progressive results can temporarily lose the focused row.
+    missing: Option<Id>,
     index: usize,
     window: Window,
     limit: usize,
-    choice: crate::screen::Presentation<PickerRow<Id>>,
+    choice: crate::screen::Presentation<usize>,
 }
 
 impl<Id: Eq + Clone> Default for Picker<Id> {
     fn default() -> Self {
         Self {
             rows: Vec::new(),
-            anchor: None,
+            missing: None,
             index: 0,
             window: Window::default(),
             limit: Self::MAX_VISIBLE,
@@ -36,10 +37,6 @@ impl<Id: Eq + Clone> Default for Picker<Id> {
 
 impl<Id: Eq + Clone> Picker<Id> {
     pub const MAX_VISIBLE: usize = 10;
-
-    pub fn select(&mut self, id: Option<Id>) {
-        self.anchor = id;
-    }
 
     pub fn rows(&self) -> &[PickerRow<Id>] {
         &self.rows
@@ -53,24 +50,36 @@ impl<Id: Eq + Clone> Picker<Id> {
         self.rows.len()
     }
 
-    pub fn replace(&mut self, rows: Vec<PickerRow<Id>>) {
+    /// Start a new result set, falling back to the first row if the preference is absent.
+    pub fn reset(&mut self, rows: Vec<PickerRow<Id>>, preferred: Option<&Id>) {
+        let index = preferred.and_then(|id| rows.iter().position(|row| &row.id == id));
         self.rows = rows;
-        if self.anchor.is_none() {
-            self.anchor = self.rows.first().map(|row| row.id.clone());
-        }
-        self.index = self
-            .anchor
+        self.focus(index.unwrap_or(0), None);
+    }
+
+    /// Refresh progressive results. Never substitute a different choice while
+    /// the focused identity is missing; it may reappear on the next page.
+    pub fn replace(&mut self, rows: Vec<PickerRow<Id>>) {
+        let anchor = self
+            .missing
             .as_ref()
-            .and_then(|id| self.rows.iter().position(|row| &row.id == id))
-            .unwrap_or(0);
+            .or_else(|| self.selected().map(|row| &row.id));
+        let index = anchor.and_then(|id| rows.iter().position(|row| &row.id == id));
+        let missing = anchor.filter(|_| index.is_none()).cloned();
+        self.rows = rows;
+        self.focus(index.unwrap_or(0), missing);
+    }
+
+    fn focus(&mut self, index: usize, missing: Option<Id>) {
+        // Even the same index needs a fresh paint after the rows change.
         self.invalidate_paint();
-        self.window.reveal(self.index, self.rows.len(), self.limit);
+        self.index = index;
+        self.missing = missing;
+        self.window.reveal(index, self.rows.len(), self.limit);
     }
 
     pub fn selected(&self) -> Option<&PickerRow<Id>> {
-        self.rows
-            .get(self.index)
-            .filter(|row| self.anchor.as_ref().is_none_or(|id| &row.id == id))
+        self.rows.get(self.index).filter(|_| self.missing.is_none())
     }
 
     pub fn position(&self) -> Option<(usize, usize)> {
@@ -89,15 +98,12 @@ impl<Id: Eq + Clone> Picker<Id> {
         if i == self.index && self.selected().is_some() {
             return;
         }
-        self.index = i;
-        self.anchor = Some(self.rows[self.index].id.clone());
-        self.invalidate_paint();
-        self.window.reveal(self.index, self.rows.len(), self.limit);
+        self.focus(i, None);
     }
 
     pub fn painted_selection(&self) -> Option<&PickerRow<Id>> {
         self.selected()
-            .filter(|row| Some(*row) == self.choice.visible())
+            .filter(|_| self.choice.visible() == Some(&self.index))
     }
 
     pub fn key(&mut self, key: Key) -> Option<Id> {
@@ -191,15 +197,10 @@ impl<Id: Eq + Clone> Picker<Id> {
             self.reveal(limit);
         }
         let range = self.window.range(self.rows.len(), limit);
-        let selected = self.selected();
-        paint(
-            frame,
-            area,
-            &self.rows[range.clone()],
-            selected.map(|_| self.index - range.start),
-        );
-        if let Some(row) = selected.filter(|_| range.contains(&self.index)) {
-            self.choice.stage(frame, row.clone());
+        let selected = self.selected().map(|_| self.index - range.start);
+        paint(frame, area, &self.rows[range], selected);
+        if selected.is_some() {
+            self.choice.stage(frame, self.index);
         } else {
             self.choice.invalidate();
         }
@@ -216,4 +217,35 @@ impl<Id: Eq + Clone> Picker<Id> {
     pub fn invalidate_paint(&mut self) {
         self.choice.invalidate();
     }
+}
+
+#[test]
+fn reset_cannot_confirm_a_new_row_with_an_old_frame() -> std::io::Result<()> {
+    let row = |id| PickerRow {
+        id,
+        label: format!("item {id}"),
+        available: true,
+    };
+    let mut picker = Picker::default();
+    let mut out = ShadowDiff::new(Vec::new());
+    picker.reset(vec![row(1), row(2)], Some(&2));
+    assert_eq!(picker.position(), Some((2, 2)));
+    let mut frame = Frame::new(20, 2);
+    picker.paint(&mut frame, 0, 0);
+    out.paint(frame)?;
+    picker.acknowledge(&out);
+    assert_eq!(picker.key(Key::Enter), Some(2));
+
+    let mut pending = Frame::new(20, 2);
+    picker.paint(&mut pending, 0, 0);
+    picker.reset(vec![row(1), row(3)], Some(&3));
+    assert_eq!(picker.key(Key::Enter), None);
+    out.paint(pending)?;
+    picker.acknowledge(&out);
+    assert_eq!(picker.key(Key::Enter), None);
+
+    picker.reset(vec![row(4)], Some(&3));
+    assert_eq!(picker.selected().map(|row| row.id), Some(4));
+    assert_eq!(picker.key(Key::Enter), None);
+    Ok(())
 }

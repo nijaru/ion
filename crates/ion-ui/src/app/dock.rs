@@ -300,7 +300,7 @@ impl TuiApp {
                 }
                 let empty = menu.empty_text();
                 if menu.kind == MenuKind::Settings {
-                    let selected = menu.picker.selected().map(|row| row.id.clone());
+                    let selected = menu.picker.selected().map(|row| &row.id);
                     let rows: Vec<_> = menu
                         .picker
                         .visible()
@@ -323,7 +323,7 @@ impl TuiApp {
                             Some(SettingsRow {
                                 label: &row.label,
                                 value,
-                                selected: selected.as_ref() == Some(&row.id),
+                                selected: selected == Some(&row.id),
                             })
                         })
                         .collect();
@@ -565,10 +565,10 @@ fn paint_details(frame: &mut Frame, menu: &super::commands::Menu, area: Range<u1
     let pad = margin(w);
     let room = content_width(w).saturating_sub(2).max(1);
     let lines = lines.min(area.len());
-    let selected = menu.picker.selected().map(|row| row.id.clone());
+    let selected = menu.picker.selected().map(|row| &row.id);
     let mut y = area.start;
     for row in menu.picker.visible() {
-        if Some(&row.id) == selected.as_ref() {
+        if Some(&row.id) == selected {
             frame.put_str(pad, y, "›", BRAND);
             for (i, range) in crate::view::flow(&row.label, room).take(lines).enumerate() {
                 let text = if i + 1 == lines {
