@@ -1456,7 +1456,7 @@ fn narrow_model_and_staged_pickers_keep_default_persistence_and_primary_shortcut
         app.render(Instant::now(), &mut out).unwrap();
         let frame = out.shadow().unwrap();
         let screen = (0..h).map(|y| row(frame, y)).collect::<Vec<_>>().join("\n");
-        assert!(screen.contains("speed not saved"), "{w}x{h}:\n{screen}");
+        assert!(screen.contains("session only"), "{w}x{h}:\n{screen}");
         assert!(
             screen.contains("save model+effort") || screen.contains("save model + effort"),
             "{w}x{h}:\n{screen}"
@@ -1469,7 +1469,7 @@ fn narrow_model_and_staged_pickers_keep_default_persistence_and_primary_shortcut
             .collect::<Vec<_>>()
             .join(" ");
         assert!(
-            hints.contains("Enter save") && hints.contains("Ctrl+S") && hints.contains("Esc"),
+            hints.contains("Enter save") && !hints.contains("Ctrl+S") && hints.contains("Esc"),
             "{w}x{h}: {hints}"
         );
     }

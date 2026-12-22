@@ -39,7 +39,9 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
         matches!(selected.map(|r| &r.id), Some(Choice::Model(id)) if menu.models.conflict(id));
     let choice = selected.filter(|row| row.available).map(|row| &row.id);
     let clear: &str = if filtered { &hint(CLEAR, "clear") } else { "" };
+    let saving = menu.staged().is_some_and(|pick| pick.save);
     let actions: &[&str] = match menu.kind {
+        _ if saving => &[select, exit],
         MenuKind::Settings if selected.is_none() => &[exit],
         MenuKind::Settings if selected.is_some_and(|r| !r.available) => {
             &["↑↓ move", "Locked", exit]
@@ -150,6 +152,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
         _ => &["↑↓ navigate", select, exit],
     };
     let compact: &[&str] = match menu.kind {
+        _ if saving => actions,
         MenuKind::Settings if choice.is_some() => &["↑↓ move", &hint(ACCEPT, "toggle"), exit],
         MenuKind::Model if conflict => &["Conflict: ion use", exit],
         MenuKind::Model if choice.is_some() => &[
@@ -172,6 +175,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
         _ => actions,
     };
     let minimal: &[&str] = match menu.kind {
+        _ if saving => &[select, esc],
         MenuKind::Model if conflict => &["ion use", esc],
         MenuKind::Model | MenuKind::Thinking | MenuKind::Speed if choice.is_some() => {
             &[select, &hint(SAVE, "save"), esc]
@@ -183,6 +187,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
         _ => &[esc],
     };
     let tiny: &[&str] = match menu.kind {
+        _ if saving => &[&label(ACCEPT), esc],
         MenuKind::Model if conflict => &["ion use", esc],
         MenuKind::Model | MenuKind::Thinking | MenuKind::Speed if choice.is_some() => {
             &[&label(ACCEPT), &label(SAVE), esc]

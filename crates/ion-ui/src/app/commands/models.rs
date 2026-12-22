@@ -6,7 +6,7 @@ pub(in crate::app) struct Pick {
     id: String,
     effort: Option<ion_ai::Effort>,
     default_effort: Option<ion_ai::Effort>,
-    pub(super) save: bool,
+    pub(in crate::app) save: bool,
     fast: Option<bool>,
 }
 
@@ -73,34 +73,15 @@ impl Pick {
             (None, Some(level)) => format!("default ({})", super::effort(Some(level))),
             (None, None) => "default".into(),
         };
-        let save_clause = if self.save { self.save_label() } else { "" };
-        let one_line = if save_clause.is_empty() {
-            format!("{} · {effort_label} · speed not saved", self.id)
-        } else {
-            format!(
-                "{} · {effort_label} · {save_clause} · speed not saved",
-                self.id
-            )
-        };
-        if width(&one_line, room) <= usize::from(room) {
-            return vec![one_line];
-        }
         let identity = fit_with_suffix(&format!(" · {effort_label}"));
-        let policy = if save_clause.is_empty() {
-            "Speed not saved".to_owned()
-        } else {
-            let long = format!("{save_clause} · speed not saved");
-            if width(&long, room) <= usize::from(room) {
-                long
-            } else {
-                long.replace(" + ", "+")
-            }
-        };
-        if max_lines > 1 {
-            return vec![identity, clip(&policy, room)];
+        if !self.save {
+            return vec![identity];
         }
-        // Single-line constrained height: keep persistence & speed notice ahead of model length.
-        let suffix = format!(" · {policy}");
+        let policy = self.save_label();
+        let suffix = format!(" · {effort_label} · {policy}");
+        if max_lines > 1 && width(&format!("{short_id}{suffix}"), room) > usize::from(room) {
+            return vec![identity, clip(policy, room)];
+        }
         vec![fit_with_suffix(&suffix)]
     }
 
@@ -204,8 +185,8 @@ impl TuiApp {
                 })
             });
             let default_label = match meta.default_effort {
-                Some(level) => format!("Default ({})", super::effort(Some(level))),
-                None => "Default".into(),
+                Some(level) => format!("default ({})", super::effort(Some(level))),
+                None => "default".into(),
             };
             let rows = meta
                 .thinking_choices()
@@ -238,24 +219,26 @@ impl TuiApp {
             });
             return;
         }
-        let fast_now = self.current_model().as_ref() == Some(&Choice::Model(pick.id.clone()))
-            && self.session.meta.fast;
-        let fast_label = if fast_now {
-            "Fast (active) · increased usage"
-        } else {
-            "Fast · increased usage"
-        };
-        let rows = [(false, "Default"), (true, fast_label)]
-            .into_iter()
-            .map(|(fast, label)| {
-                Pick {
-                    fast: Some(fast),
-                    ..pick.clone()
-                }
-                .row(label)
+        let active = (self.current_model() == Some(Choice::Model(pick.id.clone()))).then(|| {
+            Choice::Pick(Pick {
+                fast: Some(self.session.meta.fast),
+                ..pick.clone()
             })
-            .collect();
-        self.stage(MenuKind::Speed, rows, None);
+        });
+        let rows = [
+            (false, "standard", "normal usage"),
+            (true, "fast", "increased usage"),
+        ]
+        .into_iter()
+        .map(|(fast, name, usage)| {
+            Pick {
+                fast: Some(fast),
+                ..pick.clone()
+            }
+            .row(format!("{name:<8}  {usage}"))
+        })
+        .collect();
+        self.stage(MenuKind::Speed, rows, active);
     }
 
     pub(in crate::app) fn start_models(&mut self, query: &str) {

@@ -702,6 +702,27 @@ async fn missing_qualified_model_does_not_silently_select_a_proxy() {
 }
 
 #[tokio::test]
+async fn completed_model_command_reopens_from_up_arrow_history() {
+    let cli = Cli::new();
+    save(
+        &cli,
+        vec![route("alpha", "127.0.0.1:1"), route("beta", "127.0.0.1:1")],
+    );
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    tty.send("/model\r").await;
+    tty.until_model_row("beta", "local").await;
+    tty.send("beta").await;
+    tty.until_visible("Model (1/1)").await;
+    tty.send("\r").await;
+    tty.until_visible("Model: local/beta").await;
+    tty.send("\x1b[A\r").await;
+    tty.until_model_row("alpha", "local").await;
+    tty.send("\x1b[27u\x04").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn model_browsing_groups_providers_and_preserves_version_order_during_search() {
     let cli = Cli::new();
     let routes = [

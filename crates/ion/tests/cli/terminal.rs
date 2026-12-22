@@ -223,6 +223,18 @@ async fn fullscreen_steers_the_active_turn_and_holds_follow_up_until_settlement(
     .await;
     let frame = tty.parser.screen().contents();
     assert!(frame.contains("2 queued"), "{frame}");
+
+    // Recall must leave the admitted steer alone and return only the editable follow-up.
+    tty.send("\x1b[1;3A").await;
+    tty.until_frame("only unsent text restored", |frame| {
+        frame.contains("Accepted: correction")
+            && !frame.contains("Follow-up: later")
+            && frame.lines().any(|line| line.trim() == "later")
+            && !frame.contains("edit unsent")
+    })
+    .await;
+    tty.send("\x1b\r").await;
+    tty.until_visible("Follow-up: later").await;
     assert!(
         !frame.lines().any(|line| line.trim() == "┃ correction"),
         "{frame}"
@@ -871,7 +883,20 @@ async fn model_search_explains_offline_routes_and_reflects_login() {
     tty.send("\x1b[27u").await;
     tty.until_visible("Thinking (").await;
     tty.send("\r").await;
-    tty.until_visible("Fast · increased usage").await;
+    tty.until_frame("aligned speed choices", |frame| {
+        let column = |name: &str, description: &str| {
+            frame
+                .lines()
+                .find(|line| line.contains(name))?
+                .split_once(description)
+                .map(|(prefix, _)| prefix.chars().count())
+        };
+        let normal = column("standard", "normal usage");
+        normal.is_some()
+            && normal == column("fast ", "increased usage")
+            && frame.contains("session only")
+    })
+    .await;
     tty.send("\x1b[B\r").await;
     tty.until("Default model: openai-codex/gpt-6.2-sol").await;
     assert_eq!(active(&home).default_effort, Some(Effort::XHigh));

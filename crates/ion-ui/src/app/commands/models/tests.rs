@@ -494,7 +494,7 @@ fn returning_from_staged_picker_requires_repaint_before_confirming() {
 
     let thinking = app.menu.as_ref().unwrap();
     assert!(thinking.active.is_none());
-    assert_eq!(thinking.picker.selected().unwrap().label, "Default");
+    assert_eq!(thinking.picker.selected().unwrap().label, "default");
 
     // Returning to Model stays on Surface::Picker; it must still wait for a fresh paint.
     app.step(crate::TermEvent::Key(Key::Escape), None).unwrap();
@@ -593,7 +593,7 @@ fn staged_thinking_and_speed_show_route_default_effort_and_accurate_save_state()
         .unwrap();
     let thinking = app.menu.as_ref().unwrap();
     assert_eq!(thinking.kind, MenuKind::Thinking);
-    assert_eq!(thinking.picker.rows()[0].label, "Default (high)");
+    assert_eq!(thinking.picker.rows()[0].label, "default (high)");
     let selected = thinking.picker.selected().unwrap();
     assert_eq!(selected.label, "high");
     assert_eq!(thinking.active.as_ref(), Some(&selected.id));
@@ -604,16 +604,16 @@ fn staged_thinking_and_speed_show_route_default_effort_and_accurate_save_state()
     app.step(crate::TermEvent::Key(Key::Enter), None).unwrap();
     let speed = app.menu.as_ref().unwrap();
     assert_eq!(speed.kind, MenuKind::Speed);
-    assert_eq!(speed.picker.selected().unwrap().label, "Default");
-    assert_eq!(
-        speed.picker.rows()[1].label,
-        "Fast (active) · increased usage"
-    );
+    assert!(speed.title().contains("session only"));
+    let selected = speed.picker.selected().unwrap();
+    assert_eq!(speed.active.as_ref(), Some(&selected.id));
+    assert!(selected.label.starts_with("fast "));
+    assert_eq!(speed.picker.rows()[0].label.find("normal usage"), Some(10));
+    assert_eq!(selected.label.find("increased usage"), Some(10));
     let detail = speed.staged().unwrap().lines(speed.kind, 36, 2).join(" | ");
     assert!(detail.contains("default (high)"), "{detail}");
     assert!(detail.contains("save model"), "{detail}");
     assert!(!detail.contains("effort"), "{detail}");
-    assert!(detail.contains("speed not saved"), "{detail}");
 
     // Back to Thinking and choosing explicit Low says "save model+effort" / "save model + effort".
     app.step(crate::TermEvent::Key(Key::Escape), None).unwrap();
@@ -635,7 +635,6 @@ fn staged_thinking_and_speed_show_route_default_effort_and_accurate_save_state()
         detail.contains("save model+effort") || detail.contains("save model + effort"),
         "{detail}"
     );
-    assert!(detail.contains("speed not saved"), "{detail}");
 }
 
 #[test]
