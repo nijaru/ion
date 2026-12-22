@@ -42,7 +42,7 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 | `Alt+Enter` | Queue a follow-up for after the turn finishes. Pending messages appear under **Queued** above the draft, with steering first. |
 | `Alt+↑` | Restore unsent messages to the draft. Steering already accepted by the session cannot be withdrawn. |
 | `Esc` | Dismiss suggestions first, then stop the current turn or shell command. |
-| `Esc` twice | When idle with an empty draft, choose an earlier turn’s opening prompt to edit in a new branch. This doesn’t undo file changes. |
+| `Esc` twice | When idle with an empty draft, choose a prompt or steering message to edit in a new branch. The branch starts before the selected turn. File changes aren’t undone. |
 | `Ctrl+C` | Clear the draft. Press twice quickly to quit. |
 | `Ctrl+-` | Undo a draft edit. |
 | `Ctrl+G` | Inspect or edit the full draft in an external editor. |
@@ -444,7 +444,9 @@ access through an unsandboxed shell.
 
 `codemode` runs bounded Python (Monty). Scripts use `call_tool("read", {"path": "README.md"})` for
 workspace access, not Python's `open()`. `list_tools()` shows what the script can
-call and `api(name)` returns the argument schema.
+call and `api(name)` returns the argument schema. For a managed Bash call,
+`result["ok"]` describes the call. If `result["command_id"]` is not `None`,
+pass it back to Bash to collect the job before using its exit status.
 
 Set `default_tools` in `config.json` or pass `--tools` with a comma-separated allowlist or
 signed changes (`+ls,-bash`). An allowlist replaces the previous selection; signed
