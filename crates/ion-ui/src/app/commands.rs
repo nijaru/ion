@@ -167,6 +167,7 @@ impl Command {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum Choice {
     Model(String),
+    ModelProvider(Option<String>),
     Pick(models::Pick),
     Thinking(Option<Effort>),
     Session(crate::SessionTarget),
@@ -188,6 +189,7 @@ pub(super) enum Choice {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MenuKind {
     Model,
+    ModelProvider,
     Speed,
     Scoped,
     Thinking,
@@ -602,13 +604,9 @@ impl TuiApp {
             menu.query_changed();
         } else if key == PATH && menu.kind == MenuKind::Sessions {
             menu.show_path = !menu.show_path;
-        } else if menu.kind == MenuKind::Model
-            && (key == PROVIDER
-                || (key == SCOPE && menu.scoped_rows.is_none())
-                || key == Key::ShiftTab)
-        {
-            menu.cycle_provider(key == Key::ShiftTab);
-        } else if key == SCOPE && menu.kind == MenuKind::Model {
+        } else if menu.kind == MenuKind::Model && matches!(key, PROVIDER | SCOPE | Key::ShiftTab) {
+            self.choose_model_provider();
+        } else if key == ALL && menu.kind == MenuKind::Model {
             menu.toggle_model_scope();
         } else if key == SCOPE && menu.kind == MenuKind::Sessions {
             self.menu_token += 1;
@@ -628,6 +626,16 @@ impl TuiApp {
             };
             let save = key == SAVE;
             let action = match choice {
+                Choice::ModelProvider(provider) => {
+                    if let Some(mut parent) = menu.parent.take() {
+                        if parent.models.filter != provider {
+                            parent.models.filter = provider;
+                            parent.query_changed();
+                        }
+                        self.menu = Some(*parent);
+                    }
+                    return true;
+                }
                 Choice::Model(id) => {
                     let level = models::resolve(&menu.all_rows, &menu.query).effort;
                     self.pick_model(id, level, save);

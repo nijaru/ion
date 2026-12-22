@@ -273,7 +273,7 @@ async fn model_picker_returns_from_providers_and_list_edits_with_its_filter_and_
     tty.until_visible("› ✓ 3. beta").await;
     tty.send("\r\x1b[27u").await;
     tty.until_visible("No matches in selection").await;
-    tty.send("\t").await;
+    tty.send("\x01").await;
     tty.until_model_row("beta", "local").await;
     tty.send("\x1b[27u").await;
     tty.until_visible(" draft").await;

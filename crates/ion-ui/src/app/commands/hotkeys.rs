@@ -14,9 +14,9 @@ pub(super) fn rows() -> Vec<PickerRow<Choice>> {
         ),
         help(NEXT_MODEL, "Next model"),
         format!(
-            "/model · {} filter provider · {} previous provider · {} back",
-            label(PROVIDER),
-            label(EFFORT),
+            "/model · {} choose provider · {} selected/all · {} back",
+            label(SCOPE),
+            label(ALL),
             label(BACK)
         ),
         format!(

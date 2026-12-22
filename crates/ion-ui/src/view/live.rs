@@ -530,14 +530,8 @@ impl LiveRows {
         } else {
             completed(room)
         };
-        // Limit speculative reasoning, not completed calls or running tools.
-        let live = if self.text_len == 0 && self.tool_height() == 0 {
-            self.len().min(6)
-        } else {
-            self.len()
-        };
         LiveWindow {
-            height: cap.min(group.len() + live),
+            height: cap.min(group.len() + self.len()),
             group,
             hold: None,
             held: Vec::new(),

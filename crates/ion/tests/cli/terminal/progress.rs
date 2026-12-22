@@ -841,7 +841,7 @@ async fn queue_recall_and_branch_refresh_follow_the_turn() {
     tty.until_visible("Working").await;
     tty.send("next task\x1b[13;3u").await;
     tty.until_frame("queued preview", |frame| {
-        frame.contains("Queued") && frame.lines().any(|line| line.trim() == "next task")
+        frame.contains("Alt+↑ edit unsent") && frame.contains("Follow-up: next task")
     })
     .await;
     tty.send("\x1b[1;3A").await;
@@ -1702,7 +1702,7 @@ async fn running_command_keeps_its_place_until_the_queued_steer_is_delivered() {
     tty.until_visible("stageone").await;
     tty.send("check again\r").await;
     tty.until_frame("queued preview", |frame| {
-        frame.contains("Queued") && frame.lines().any(|line| line.trim() == "check again")
+        frame.contains("Queued") && frame.contains("Accepted: check again")
     })
     .await;
     let row = |frame: &str| frame.lines().position(|line| line.contains("Bash printf"));

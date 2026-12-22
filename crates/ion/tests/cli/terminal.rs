@@ -218,15 +218,10 @@ async fn fullscreen_steers_the_active_turn_and_holds_follow_up_until_settlement(
     tty.send("correction\r").await;
     tty.send("later\x1b\r").await;
     tty.until_frame("both messages queued", |frame| {
-        frame.lines().any(|line| line.trim() == "later")
-            && frame.lines().any(|line| line.trim() == "correction")
+        frame.contains("Follow-up: later") && frame.contains("Accepted: correction")
     })
     .await;
     let frame = tty.parser.screen().contents();
-    assert!(
-        frame.lines().any(|line| line.trim() == "correction"),
-        "{frame}"
-    );
     assert!(frame.contains("2 queued"), "{frame}");
     assert!(
         !frame.lines().any(|line| line.trim() == "┃ correction"),
@@ -251,11 +246,8 @@ async fn fullscreen_steers_the_active_turn_and_holds_follow_up_until_settlement(
     })
     .await;
     let frame = tty.parser.screen().contents();
-    assert!(
-        !frame.lines().any(|line| line.trim() == "correction"),
-        "{frame}"
-    );
-    assert!(frame.lines().any(|line| line.trim() == "later"), "{frame}");
+    assert!(!frame.contains("Accepted: correction"), "{frame}");
+    assert!(frame.contains("Follow-up: later"), "{frame}");
     assert!(
         frame.find("initial").unwrap() < frame.find("correction").unwrap(),
         "{frame}"

@@ -29,16 +29,11 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
     } else {
         &hint(BACK, "close")
     };
-    let scope: &str = match (menu.scoped_rows.is_some(), menu.show_all_models) {
-        (false, _) if menu.kind == MenuKind::Model => &hint(SCOPE, "provider"),
+    let scope: &str = &hint(SCOPE, "provider");
+    let provider_filter: &str = match (menu.scoped_rows.is_some(), menu.show_all_models) {
         (false, _) => "",
-        (true, true) => &hint(SCOPE, "selected"),
-        (true, false) => &hint(SCOPE, "all"),
-    };
-    let provider_filter: &str = if menu.kind == MenuKind::Model && menu.scoped_rows.is_some() {
-        &hint(PROVIDER, "provider")
-    } else {
-        ""
+        (true, true) => &hint(ALL, "selected"),
+        (true, false) => &hint(ALL, "all"),
     };
     let conflict =
         matches!(selected.map(|r| &r.id), Some(Choice::Model(id)) if menu.models.conflict(id));
@@ -181,7 +176,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
         MenuKind::Model | MenuKind::Thinking | MenuKind::Speed if choice.is_some() => {
             &[select, &hint(SAVE, "save"), esc]
         }
-        MenuKind::Model => &[&hint(PROVIDERS, "providers"), esc],
+        MenuKind::Model => &[scope, esc],
         MenuKind::Scoped => &[&hint(SAVE, "save"), esc],
         MenuKind::Settings if choice.is_some() => &[&hint(ACCEPT, "toggle"), esc],
         MenuKind::Sessions => &[&hint(SCOPE, "scope"), esc],

@@ -39,8 +39,8 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 | Key or command | Action |
 | --- | --- |
 | `Enter` | Send the draft, or steer a running turn. |
-| `Alt+Enter` | Queue a follow-up for after the turn finishes. Pending messages appear under **Queued** above the draft, with steering first. |
-| `Alt+↑` | Restore unsent messages to the draft. Steering already accepted by the session cannot be withdrawn. |
+| `Alt+Enter` | Queue a follow-up for after the turn finishes. The queue shows steering first, then follow-ups. |
+| `Alt+↑` | Restore unsent messages to the draft (`Option+↑` on macOS). Steering marked **Accepted** cannot be withdrawn. |
 | `Esc` | Dismiss suggestions first, then stop the current turn or shell command. |
 | `Esc` twice | When idle with an empty draft, choose a prompt or steering message to edit in a new branch. The branch starts before the selected turn. File changes aren’t undone. |
 | `Ctrl+C` | Clear the draft. Press twice quickly to quit. |
@@ -317,7 +317,7 @@ in the editor. Sign in or switch models, then press `Enter` to send it.
 ### Select a model
 
 - **TUI:** Use `/model provider/model` or a unique catalog ID. Partial, ambiguous, or unavailable names search across providers, including unconfigured catalog entries. Try `astra openai`.
-- **Picker:** Open with `Ctrl+L`. Filter by provider with `Ctrl+P` or `Shift+Tab` (reverse). `Tab` also advances providers unless it switches between Selected and All. Choose a model, then a thinking level and speed when offered. `Esc` goes back. Nothing changes until the final confirmation.
+- **Picker:** Open with `Ctrl+L`. Press `Tab` to choose a provider or return to **All providers**. `Esc` returns without changing the filter. Choose a model, then a thinking level and speed when offered. `Esc` goes back. Nothing changes until the final confirmation.
 - **Defaults:** `Enter` switches this session. `Ctrl+S` also saves the model and any explicit thinking level as defaults after confirmation. Ion saves discovered routes for reuse on resume. An exact `/model provider/model` or `Ctrl+P` from the editor switches directly.
 - **Speed:** On supported Codex models, Fast requests priority service and may increase usage. It lasts until a model switch, reload or session restart. Saving a default never opts future sessions into Fast.
 - **CLI:** `--model PROVIDER/MODEL` overrides one launch. Unique substrings and unqualified IDs (even `vendor/model`) work. Known provider prefixes take precedence. Qualify ambiguous names.
@@ -348,7 +348,7 @@ before replacing that pattern with individual models.
 
 `Ctrl+P` follows pattern order. Each route appears under its first matching pattern,
 sorted by `provider/model` within that group. `/model` and `Ctrl+L` open the picker
-on your selected models by default; `Tab` switches between Selected and All.
+on your selected models by default; `Ctrl+A` switches between Selected and All.
 Rows show the model and provider. The highlighted model’s details include the
 context window and release date when known.
 Search by model or provider. For a family and version, try `opus56` or `56opus`.

@@ -197,7 +197,7 @@ async fn scoped_models_edit_cli_order_without_restricting_the_picker() {
     tty.check_model("local/b").await;
     tty.send("\x0c").await;
     tty.until_visible("· Selected").await;
-    tty.send("\tlocal/d").await;
+    tty.send("\x01local/d").await;
     tty.until_visible("1/1) · All").await;
     tty.send("\r").await;
     tty.until("Model: local/d").await;
@@ -279,7 +279,11 @@ async fn removing_the_last_selected_model_of_a_provider_returns_to_remaining_mod
     tty.ready().await;
     tty.send("\x0c").await;
     tty.until_model_row("test", "lab").await;
-    tty.send("\x10").await;
+    tty.send("\t").await;
+    tty.until_visible("All providers").await;
+    tty.send("lab").await;
+    tty.until_visible("Filter by provider (1/1)").await;
+    tty.send("\r").await;
     tty.until_visible("lab · Selected").await;
     tty.send("\x05").await;
     tty.until_visible("2 enabled").await;

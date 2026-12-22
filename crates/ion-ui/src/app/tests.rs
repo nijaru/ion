@@ -418,7 +418,10 @@ fn mixed_input_is_dispatched_or_recalled_once_across_turn_boundaries() {
                     .chain(&later)
                     .map(|&i| inputs[i])
                     .collect();
-                assert_eq!(app.previews().collect::<Vec<_>>(), remaining);
+                assert_eq!(
+                    app.previews().map(|(_, text)| text).collect::<Vec<_>>(),
+                    remaining
+                );
                 app.settle(turn);
                 assert_eq!(app.dispatch(false), None, "task has not joined");
                 app.dequeue();
@@ -957,7 +960,7 @@ fn ctrl_t_reveals_and_hides_literally_rendered_reasoning() {
         turn,
         Seq(0),
         LiveTail {
-            reasoning: "**thought**".into(),
+            reasoning: format!("**thought**{}", "\nmore".repeat(12)),
             ..LiveTail::default()
         },
     );
@@ -974,6 +977,7 @@ fn ctrl_t_reveals_and_hides_literally_rendered_reasoning() {
             let row = &app.live_rows.slices()[1][0];
             assert_eq!(row.text(), "**thought**");
             assert_eq!(row.spans[0].style, THINK);
+            assert!(app.dock_layout().live.len() >= 13);
             assert_eq!(
                 app.session.lines(80, 24, &app.usage, app.status_options, 0)[0].text(),
                 ""

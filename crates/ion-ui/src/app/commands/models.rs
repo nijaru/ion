@@ -141,30 +141,29 @@ impl super::Menu {
             _ => None,
         })
     }
-
-    pub(super) fn cycle_provider(&mut self, reverse: bool) {
-        let providers: std::collections::BTreeSet<_> = self.providers().collect();
-        if providers.len() < 2 {
-            if self.models.filter.take().is_some() {
-                let selected = self.picker.selected().map(|row| row.id.clone());
-                self.filter(selected);
-            }
-            return;
-        }
-        let tabs: Vec<_> = std::iter::once(None)
-            .chain(providers.into_iter().map(Some))
-            .collect();
-        let at = tabs
-            .iter()
-            .position(|p| *p == self.models.filter.as_deref())
-            .unwrap_or(0);
-        let next = if reverse { at + tabs.len() - 1 } else { at + 1 };
-        self.models.filter = tabs[next % tabs.len()].map(str::to_owned);
-        self.query_changed();
-    }
 }
 
 impl TuiApp {
+    pub(super) fn choose_model_provider(&mut self) {
+        let Some(menu) = self.menu.as_ref() else {
+            return;
+        };
+        let providers = menu.providers().collect::<std::collections::BTreeSet<_>>();
+        let rows = std::iter::once(None)
+            .chain(providers.into_iter().map(Some))
+            .map(|provider| PickerRow {
+                label: provider.unwrap_or("All providers").to_owned(),
+                id: Choice::ModelProvider(provider.map(str::to_owned)),
+                available: true,
+            })
+            .collect();
+        self.stage(
+            MenuKind::ModelProvider,
+            rows,
+            Some(Choice::ModelProvider(menu.models.filter.clone())),
+        );
+    }
+
     fn stage(&mut self, kind: MenuKind, rows: Vec<PickerRow<Choice>>, active: Option<Choice>) {
         let parent = self.menu.take().map(|mut menu| {
             // Returning from a staged picker stays on Surface::Picker; invalidate
@@ -376,7 +375,9 @@ impl TuiApp {
             let selected = menu
                 .picker
                 .selected()
-                .filter(|row| row.available)
+                .filter(|row| {
+                    row.available && (menu.models.navigated || !menu.query.trim().is_empty())
+                })
                 .map(|row| row.id.clone());
             menu.all_rows = rows;
             // A scope edit or discovery refresh can remove the entire provider.

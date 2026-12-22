@@ -30,6 +30,7 @@ impl Menu {
     pub fn title(&self) -> String {
         let title = match self.kind {
             MenuKind::Model => "Model",
+            MenuKind::ModelProvider => "Filter by provider",
             MenuKind::Scoped => "Selected models",
             MenuKind::Thinking => "Thinking",
             MenuKind::Speed => "Speed",
@@ -190,8 +191,19 @@ impl Menu {
         } else if self.kind == MenuKind::Scoped {
             self.models.measure_rows(&rows);
         }
-        self.picker
-            .select(preferred.filter(|id| rows.iter().any(|row| &row.id == id)));
+        let preferred = preferred.filter(|id| rows.iter().any(|row| &row.id == id));
+        let preferred = if self.kind == MenuKind::Model && self.query.trim().is_empty() {
+            preferred.or_else(|| {
+                [self.active.as_ref(), self.default_model.as_ref()]
+                    .into_iter()
+                    .flatten()
+                    .find(|id| rows.iter().any(|r| r.available && &r.id == *id))
+                    .cloned()
+            })
+        } else {
+            preferred
+        };
+        self.picker.select(preferred);
         self.picker.replace(rows);
     }
 
@@ -205,17 +217,18 @@ impl Menu {
     }
 
     pub(super) fn query_changed(&mut self) {
+        self.models.navigated = false;
         let preferred = match self.kind {
-            MenuKind::Model if self.query.trim().is_empty() => self
-                .active
-                .clone()
-                .filter(|id| self.all_rows.iter().any(|r| r.available && &r.id == id)),
             MenuKind::Model
             | MenuKind::Scoped
             | MenuKind::Prompts
             | MenuKind::Changes
             | MenuKind::Commands => None,
-            MenuKind::Providers | MenuKind::Sessions | MenuKind::Login | MenuKind::Logout
+            MenuKind::ModelProvider
+            | MenuKind::Providers
+            | MenuKind::Sessions
+            | MenuKind::Login
+            | MenuKind::Logout
                 if !self.query.trim().is_empty() =>
             {
                 None
@@ -296,7 +309,12 @@ impl Menu {
                         .map_or(0, |(head, _)| head.trim_end().len());
                     self.query.truncate(n);
                 }
-                _ => return self.picker.key(key),
+                _ => {
+                    let before = self.picker.position();
+                    let result = self.picker.key(key);
+                    self.models.navigated |= before != self.picker.position();
+                    return result;
+                }
             }
             if self.query.len() != before {
                 self.query_changed();

@@ -100,11 +100,11 @@ impl Pending {
         self.steers.len() + self.follow_ups.len()
     }
 
-    pub(super) fn previews(&self) -> impl Iterator<Item = &str> {
+    pub(super) fn previews(&self) -> impl Iterator<Item = (&'static str, &str)> {
         self.steers
             .iter()
-            .map(|s| s.preview())
-            .chain(self.follow_ups.iter().map(|s| s.preview()))
+            .map(|s| ("Steer", s.preview()))
+            .chain(self.follow_ups.iter().map(|s| ("Follow-up", s.preview())))
     }
 
     fn defer_steers(&mut self) {

@@ -144,7 +144,9 @@ impl TuiApp {
                     && !self.inline()
                     && let Some(menu) = &mut self.menu =>
             {
+                let before = menu.picker.position();
                 menu.picker.scroll_by(isize::from(n));
+                menu.models.navigated |= before != menu.picker.position();
                 true
             }
             TermEvent::MouseWheel(n) if !self.inline() => {

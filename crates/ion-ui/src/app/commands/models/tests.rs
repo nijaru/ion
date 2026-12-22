@@ -159,7 +159,9 @@ fn staged_selection_keeps_the_draft_and_commits_only_on_final_confirmation() {
     app.model_rows(&(), token, Ok(catalog), Some(Ok(())));
     let mut out = crate::ShadowDiff::new(Vec::new());
     for key in [
-        Key::ShiftTab,
+        Key::Tab,
+        Key::End,
+        Key::Enter,
         Key::Enter,
         Key::End,
         Key::Enter,
@@ -267,7 +269,33 @@ impl crate::TuiHost for ScopedHost {
 }
 
 #[test]
-fn model_picker_defaults_to_the_configured_scope_and_tab_switches_to_all() {
+fn discovery_prefers_active_over_default_unless_the_user_moved() {
+    for moved in [false, true] {
+        let mut app = TuiApp::new(80, 24);
+        app.start_models("");
+        app.menu.as_mut().unwrap().active = Some(Choice::Model("local/c".into()));
+        let token = app.models_request().unwrap();
+        let mut cached = vec![row("local/a"), row("local/b")];
+        app.menu.as_mut().unwrap().show_all_models = true;
+        app.model_rows(&ScopedHost, token, Ok(cached.clone().into()), None);
+        assert_eq!(
+            app.menu.as_ref().unwrap().picker.selected().unwrap().label,
+            "local/b"
+        );
+        if moved {
+            app.key(Key::Up);
+        }
+        cached.push(row("local/c"));
+        app.model_rows(&ScopedHost, token, Ok(cached.into()), Some(Ok(())));
+        assert_eq!(
+            app.menu.as_ref().unwrap().picker.selected().unwrap().label,
+            if moved { "local/a" } else { "local/c" }
+        );
+    }
+}
+
+#[test]
+fn model_picker_defaults_to_the_configured_scope_and_ctrl_a_switches_to_all() {
     let mut app = TuiApp::new(80, 24);
     app.composer.insert("draft");
     app.start_models("");
@@ -288,6 +316,9 @@ fn model_picker_defaults_to_the_configured_scope_and_tab_switches_to_all() {
         ]
     );
     app.key(Key::Tab);
+    assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::ModelProvider);
+    app.key(Key::Escape);
+    app.key(Key::Ctrl('a'));
     let menu = app.menu.as_ref().unwrap();
     assert_eq!(menu.title(), "Model (1/4) · All");
     assert_eq!(
@@ -305,7 +336,7 @@ fn model_picker_defaults_to_the_configured_scope_and_tab_switches_to_all() {
     );
     assert_eq!(app.composer.text(), "draft");
     app.menu.as_mut().unwrap().paste("c");
-    app.key(Key::Tab);
+    app.key(Key::Ctrl('a'));
     assert!(app.menu.as_ref().unwrap().title().ends_with(" · Selected"));
     assert_eq!(app.menu.as_ref().unwrap().query, "c");
     assert_eq!(app.composer.text(), "draft");
@@ -338,6 +369,40 @@ fn scoped_picker_never_selects_an_unavailable_or_offline_route() {
 }
 
 #[test]
+fn provider_menu_preserves_search_and_requires_confirmation() {
+    let mut app = TuiApp::new(45, 14);
+    app.composer.insert("draft");
+    app.start_models("beta");
+    let token = app.models_request().unwrap();
+    app.model_rows(
+        &(),
+        token,
+        Ok(vec![row("lab/beta"), row("peer/beta")].into()),
+        Some(Ok(())),
+    );
+    choose_provider(&mut app, "peer");
+    let menu = app.menu.as_ref().unwrap();
+    assert_eq!(menu.query, "beta");
+    assert_eq!(menu.picker.len(), 1);
+    assert_eq!(menu.picker.selected().unwrap().label, "peer/beta");
+    choose_provider(&mut app, "All providers");
+    assert_eq!(app.menu.as_ref().unwrap().picker.len(), 2);
+    assert_eq!(app.composer.text(), "draft");
+    assert_eq!(app.next_action(), None);
+}
+
+fn choose_provider(app: &mut TuiApp, name: &str) {
+    app.key(Key::Tab);
+    app.menu.as_mut().unwrap().paste(name);
+    app.key(Key::Enter);
+    assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::ModelProvider);
+    let mut out = crate::ShadowDiff::new(Vec::new());
+    app.render(std::time::Instant::now(), &mut out).unwrap();
+    app.key(Key::Enter);
+    assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::Model);
+}
+
+#[test]
 fn refresh_drops_only_a_vanished_provider_filter() {
     let mut app = TuiApp::new(80, 24);
     app.start_models("beta");
@@ -347,7 +412,7 @@ fn refresh_drops_only_a_vanished_provider_filter() {
         app.model_rows(&(), token, Ok(rows.into()), refresh);
     };
     load(&mut app, &["lab/alpha", "peer/beta"], None);
-    app.key(Key::Ctrl('p'));
+    choose_provider(&mut app, "lab");
     load(&mut app, &["lab/other", "peer/beta"], None);
     let menu = app.menu.as_ref().unwrap();
     assert_eq!(menu.models.filter.as_deref(), Some("lab"));
@@ -447,7 +512,7 @@ fn returning_from_staged_picker_requires_repaint_before_confirming() {
 }
 
 #[test]
-fn single_provider_cycling_keeps_selection_and_offline_filter_clears_on_empty_query() {
+fn cancelling_provider_selection_keeps_highlight_and_offline_filter_clears_on_empty_query() {
     let mut app = TuiApp::new(80, 24);
     app.start_models("");
     let token = app.models_request().unwrap();
@@ -465,6 +530,8 @@ fn single_provider_cycling_keeps_selection_and_offline_filter_clears_on_empty_qu
     );
     for key in [Key::Ctrl('p'), Key::Tab, Key::ShiftTab] {
         app.key(key);
+        assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::ModelProvider);
+        app.key(Key::Escape);
         assert_eq!(
             app.menu.as_ref().unwrap().picker.selected().unwrap().label,
             "local/b",
@@ -472,14 +539,8 @@ fn single_provider_cycling_keeps_selection_and_offline_filter_clears_on_empty_qu
         );
     }
 
-    // Searching brings offline providers into the search/cycle domain.
     app.menu.as_mut().unwrap().paste("m1");
-    app.key(Key::Ctrl('p'));
-    assert_eq!(
-        app.menu.as_ref().unwrap().models.filter.as_deref(),
-        Some("local")
-    );
-    app.key(Key::Ctrl('p'));
+    choose_provider(&mut app, "offline");
     assert_eq!(
         app.menu.as_ref().unwrap().models.filter.as_deref(),
         Some("offline")

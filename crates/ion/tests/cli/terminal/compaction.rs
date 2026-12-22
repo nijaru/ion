@@ -63,14 +63,17 @@ async fn compaction_auth_is_guarded_disabled_reloaded_and_fresh_in_new_sessions(
     );
     tty.send("after summary\r").await;
     tty.until_frame("queued preview", |frame| {
-        frame.contains("Queued") && frame.lines().any(|line| line.trim() == "after summary")
+        frame.contains("Queued")
+            && frame
+                .lines()
+                .any(|line| line.trim() == "Follow-up: after summary")
     })
     .await;
     tty.send("\x1b[27u").await;
     tty.until_frame("restored compaction follow-up", |frame| {
         frame.contains("Compaction cancelled — queued prompt restored")
             && frame.contains("after summary")
-            && !frame.lines().any(|line| line.trim() == "Queued")
+            && !frame.contains("Follow-up: after summary")
     })
     .await;
     tty.send("\x03/logout summary-local\r").await;
@@ -132,7 +135,7 @@ async fn overflow_fallback_is_visible_after_reopen_and_preserves_the_retry() {
         frame.contains("Queued")
             && frame
                 .lines()
-                .any(|line| line.trim() == "keep existing names")
+                .any(|line| line.trim() == "Accepted: keep existing names")
     })
     .await;
     say(&mut summary, "").await;
