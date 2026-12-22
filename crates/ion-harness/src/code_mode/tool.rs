@@ -218,17 +218,21 @@ fn tool_result(out: ToolOutput, max_bytes: usize) -> Value {
     }
     // JSON escaping (e.g. control chars expanding 6x) can push an otherwise
     // within-budget tool output over the VM's serialized result limit.
+    // `true` is one byte shorter than `false`. Don't claim a complete
+    // result was clipped just to fit that last byte.
+    let mut hi = if truncated {
+        output.len()
+    } else {
+        output.floor_char_boundary(output.len().saturating_sub(1))
+    };
     truncated = true;
     let overhead = ion_ai::json_len(&make("", true)).unwrap_or(64);
     let budget = max_bytes.saturating_sub(overhead);
     let mut lo = 0usize;
-    let mut hi = output.len();
     while lo < hi {
-        let mid = output.floor_char_boundary(lo + (hi - lo).div_ceil(2));
-        if mid == lo {
-            break;
-        }
-        let encoded = serde_json::to_string(&output[..mid]).map_or(usize::MAX, |s| s.len() - 2);
+        // Round up so the next scalar is tested even when it spans the midpoint.
+        let mid = output.ceil_char_boundary(lo + (hi - lo).div_ceil(2));
+        let encoded = ion_ai::json_len(&output[..mid]).map_or(usize::MAX, |n| n - 2);
         if encoded <= budget {
             lo = mid;
         } else {
@@ -237,6 +241,31 @@ fn tool_result(out: ToolOutput, max_bytes: usize) -> Value {
     }
     output.truncate(lo);
     make(&output, truncated)
+}
+
+#[test]
+fn nested_result_keeps_the_longest_utf8_prefix_that_fits_json() {
+    let source = "🐈a\u{1}界🍵";
+    let empty = tool_result(crate::text(source.into()), 0);
+    let overhead = ion_ai::json_len(&empty).unwrap();
+    let full = tool_result(crate::text(source.into()), usize::MAX);
+    for cap in overhead..=ion_ai::json_len(&full).unwrap() {
+        let result = tool_result(crate::text(source.into()), cap);
+        assert!(ion_ai::json_len(&result).unwrap() <= cap);
+        let expected = source
+            .char_indices()
+            .map(|(i, _)| &source[..i])
+            .chain([source])
+            .rfind(|prefix| {
+                let mut candidate = full.clone();
+                candidate["output"] = json!(prefix);
+                candidate["truncated"] = json!(*prefix != source);
+                ion_ai::json_len(&candidate).unwrap() <= cap
+            })
+            .unwrap();
+        assert_eq!(result["output"], expected, "cap {cap}");
+        assert_eq!(result["truncated"], expected != source);
+    }
 }
 
 #[test]
