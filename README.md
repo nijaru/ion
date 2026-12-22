@@ -115,9 +115,10 @@ inspect tool output or `/changes` to review a recorded edit. Turn on
 Filter settings by name or type `tools`, `display`, `status`, or `context` to
 see a whole section.
 
-With **Group tool calls** on, the heading counts all calls requested in one
-model response. Rows appear as the calls run, and the heading updates with
-any failures. A single call gets one heading. A new response starts a new group, even if it
+With **Group tool calls** on, the heading counts requests by type, such as
+`1 read · 2 searches`. Rows appear as calls run. Failures and unfinished jobs
+take priority over the breakdown on narrow screens. A single call gets one
+heading. A new response starts a new group, even if it
 contains no visible prose. Inline mode moves a completed batch into scrollback
 without waiting for the final answer. `Ctrl+O` temporarily shows individual
 results with a blank line between calls. Web Search and Fetch show short

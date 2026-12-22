@@ -1,7 +1,7 @@
 Running 120×36 cursor=Some((20, 33))
 │ ┃ Keep cart totals nonnegative after discounts.
 │
-│ • 3 tool calls
+│ • 1 read · 1 edit · 1 command
 │ ├ Read cart.py
 │ ├ Edit cart.py
 │ └ Bash python -m unittest
@@ -38,7 +38,7 @@ Running 120×36 cursor=Some((20, 33))
 Conversation 120×36 cursor=Some((20, 33))
 │ ┃ Keep cart totals nonnegative after discounts.
 │
-│ • 3 tool calls
+│ • 1 read · 1 edit · 1 command
 │ ├ Read cart.py
 │ ├ Edit cart.py
 │ └ Bash python -m unittest
@@ -75,7 +75,7 @@ Conversation 120×36 cursor=Some((20, 33))
 Recall 120×36 cursor=Some((1, 30))
 │ ┃ Keep cart totals nonnegative after discounts.
 │
-│ • 3 tool calls
+│ • 1 read · 1 edit · 1 command
 │ ├ Read cart.py
 │ ├ Edit cart.py
 │ └ Bash python -m unittest
@@ -112,7 +112,7 @@ Recall 120×36 cursor=Some((1, 30))
 Settings 120×36 cursor=Some((1, 20))
 │ ┃ Keep cart totals nonnegative after discounts.
 │
-│ • 3 tool calls
+│ • 1 read · 1 edit · 1 command
 │ ├ Read cart.py
 │ ├ Edit cart.py
 │ └ Bash python -m unittest

@@ -628,20 +628,55 @@ fn label(tool: &str) -> &str {
     }
 }
 
-fn batch_title<'a>(mut names: impl ExactSizeIterator<Item = &'a str>) -> String {
-    let n = names.len();
-    let Some(first) = names
-        .next()
-        .filter(|first| names.all(|name| name == *first))
-    else {
-        return format!("{n} tool calls");
-    };
-    match first {
-        "read" | "write" | "edit" => format!("{n} {first}s"),
-        "bash" => format!("{n} commands"),
-        "subagent" => format!("{n} subagents"),
-        _ => format!("{n} {} calls", label(first)),
+fn batch_title<'a>(names: impl ExactSizeIterator<Item = &'a str>) -> String {
+    use std::fmt::Write;
+
+    // Declared calls and completed results can arrive in different orders.
+    // Count operations, not inferred effects (a Bash call can be a poll).
+    let total = names.len();
+    let mut counts = [
+        ("read", "read", 0),
+        ("grep", "search", 0),
+        ("ls", "listing", 0),
+        ("edit", "edit", 0),
+        ("write", "write", 0),
+        ("bash", "command", 0),
+        ("codemode", "Code Mode call", 0),
+        ("subagent", "subagent", 0),
+        ("web_search", "web search", 0),
+        ("web_fetch", "fetch", 0),
+    ];
+    let mut names = names.enumerate();
+    while let Some((i, name)) = names.next() {
+        let key = match name {
+            "find" => "grep",
+            "code_exec" => "codemode",
+            _ => name,
+        };
+        let Some((_, _, count)) = counts.iter_mut().find(|(k, ..)| *k == key) else {
+            if i == 0 && names.all(|(_, other)| other == name) {
+                return format!("{total} {} calls", label(name));
+            }
+            return format!("{total} tool calls");
+        };
+        *count += 1;
     }
+    let mut title = String::new();
+    for (_, noun, n) in counts {
+        if n == 0 {
+            continue;
+        }
+        if !title.is_empty() {
+            title.push_str(" · ");
+        }
+        let plural = match (n, noun) {
+            (1, _) => "",
+            (_, "search" | "web search" | "fetch") => "es",
+            _ => "s",
+        };
+        let _ = write!(title, "{n} {noun}{plural}");
+    }
+    title
 }
 
 pub(super) fn name(row: &mut Row, tool: &str, target: Option<&str>) {
@@ -810,12 +845,15 @@ pub(crate) fn render_group(
 
 pub(super) fn group_head(items: &[Item], w: u16, open: Option<&OpenBatch>) -> Row {
     let (mut failed, mut unknown, mut skipped, mut interrupted) = (0, 0, 0, 0);
+    let (mut yielded, mut stopping) = (0, 0);
     for item in items {
         let ItemKind::Tool { status, .. } = &item.kind else {
             unreachable!()
         };
         match status {
-            ToolStatus::Ok | ToolStatus::Yielded | ToolStatus::StopRequested => {}
+            ToolStatus::Ok => {}
+            ToolStatus::Yielded => yielded += 1,
+            ToolStatus::StopRequested => stopping += 1,
             ToolStatus::Error => failed += 1,
             ToolStatus::Unknown => unknown += 1,
             ToolStatus::Skipped => skipped += 1,
@@ -860,6 +898,8 @@ pub(super) fn group_head(items: &[Item], w: u16, open: Option<&OpenBatch>) -> Ro
         (failed, "failed", "!"),
         (interrupted, "interrupted", "I"),
         (skipped, "skipped", "–"),
+        (stopping, "stop requested", "S"),
+        (yielded, "yielded", "Y"),
     ];
     let Some((_, _, mark)) = outcomes.iter().find(|(n, ..)| *n != 0) else {
         return fit_head(w);

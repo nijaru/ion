@@ -174,13 +174,16 @@ fn tool_display_options_are_independent_and_history_is_always_expanded() {
         line(&rows, &format!("{diag}failed once"));
         line(&rows, &format!("{diag}output lost"));
         let head = if grouped {
-            "• 2 tool calls"
+            "• 1 read · 1 edit"
         } else {
             "• Read src/**main**.rs"
         };
         assert_eq!(rows[0].text(), head);
         if grouped {
-            line(&rows, "• 4 tool calls · 1 unknown · 1 failed");
+            line(
+                &rows,
+                "• 1 read · 1 write · 2 commands · 1 unknown · 1 failed",
+            );
         }
         if inline_diffs {
             let edit = rows
@@ -286,14 +289,14 @@ fn short_live_groups_never_show_diff_lines_without_their_branch() {
     let rows = tool::render_group(&items, 80, true, true, &Default::default(), 3, None).rows;
     assert_eq!(
         rows.iter().map(Row::text).collect::<Vec<_>>(),
-        ["", "• 2 tool calls", "└ Write src/**main**.rs (+1 -0)",]
+        ["", "• 1 edit · 1 write", "└ Write src/**main**.rs (+1 -0)",]
     );
     let rows = tool::render_group(&items, 80, true, true, &Default::default(), 4, None).rows;
     assert_eq!(
         rows.iter().map(Row::text).collect::<Vec<_>>(),
         [
             "",
-            "• 2 tool calls",
+            "• 1 edit · 1 write",
             "└ Write src/**main**.rs (+1 -0)",
             "    +last",
         ]
@@ -461,7 +464,7 @@ fn single_completed_tool_is_one_row_and_becomes_a_connected_group() {
     ];
     let rows = view.snapshot(&items, [&[]; 5], 20);
     let texts: Vec<_> = rows.iter().map(Row::text).collect();
-    assert_eq!(texts[0], "• 3 tool calls");
+    assert_eq!(texts[0], "• 1 read · 1 write · 1 command");
     assert_eq!(texts[1], "├ Read README.md");
     assert_eq!(texts[2], "├ Write src/**main**.rs");
     assert_eq!(texts[3], "└ Bash src/**main**.rs");
@@ -482,6 +485,28 @@ fn single_completed_tool_is_one_row_and_becomes_a_connected_group() {
             "prefix {end}"
         );
     }
+}
+
+#[test]
+fn compact_headers_keep_search_counts_and_nonterminal_receipts() {
+    let mut calls = [
+        item(1, kind("grep", ToolStatus::Ok, "(no matches)")),
+        item(2, kind("find", ToolStatus::Ok, "README.md")),
+        item(3, kind("bash", ToolStatus::Yielded, "Running")),
+        item(4, kind("bash", ToolStatus::StopRequested, "Stopping")),
+    ];
+    let title = "• 2 searches · 2 commands · 1 stop requested · 1 yielded";
+    assert_eq!(tool::group_head(&calls, 80, None).text(), title);
+    calls.reverse();
+    assert_eq!(tool::group_head(&calls, 80, None).text(), title);
+    assert_eq!(tool::group_head(&calls, 10, None).text(), "4 1S 1Y");
+    calls[0] = item(5, kind("bash", ToolStatus::Error, "exit 1"));
+    assert_eq!(tool::group_head(&calls, 1, None).text(), "!");
+    calls[0] = item(5, kind("custom", ToolStatus::Ok, "done"));
+    assert_eq!(
+        tool::group_head(&calls, 80, None).text(),
+        "• 4 tool calls · 1 yielded"
+    );
 }
 
 #[test]
@@ -524,7 +549,7 @@ fn group_headers_are_compact_and_keep_failures_and_unknown_children() {
     let rows = tool::render_group(&mixed, 80, true, false, &Default::default(), 2, None).rows;
     assert_eq!(
         rows.iter().map(Row::text).collect::<Vec<_>>(),
-        ["", "• 3 tool calls"]
+        ["", "• 1 read · 1 edit · 1 command"]
     );
     let wide = tool::render_group(
         &mixed,
@@ -536,7 +561,7 @@ fn group_headers_are_compact_and_keep_failures_and_unknown_children() {
         None,
     )
     .rows;
-    assert_eq!(wide[0].text(), "• 3 tool calls");
+    assert_eq!(wide[0].text(), "• 1 read · 1 edit · 1 command");
 }
 
 #[test]

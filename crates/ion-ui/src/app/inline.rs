@@ -509,7 +509,10 @@ mod tests {
         assert_eq!(published.len(), 10, "{published:?}");
         assert!(published[0].contains("ion"));
         assert!(published[1].is_ascii());
-        assert_eq!(published[2].matches("2 tool calls").count(), 1);
+        // The terminal may reposition the cursor between the two counts.
+        for count in ["1 read", "1 write"] {
+            assert_eq!(published[2].matches(count).count(), 1, "{:?}", published[2]);
+        }
         // The first batch is redrawn without its heading, before the new calls.
         assert!(published[5].is_ascii());
         for (row, text) in published[3..5]

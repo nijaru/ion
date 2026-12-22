@@ -2,7 +2,7 @@ Running 48×17 cursor=Some((20, 13))
 │ ┃ Keep cart totals nonnegative after
 │ ┃ discounts.
 │
-│ • 3 tool calls
+│ • 1 read · 1 edit · 1 command
 │ ├ Read cart.py
 │ ├ Edit cart.py
 │ └ Bash python -m unittest
@@ -20,7 +20,7 @@ Conversation 48×17 cursor=Some((20, 13))
 │ ┃ Keep cart totals nonnegative after
 │ ┃ discounts.
 │
-│ • 3 tool calls
+│ • 1 read · 1 edit · 1 command
 │ ├ Read cart.py
 │ ├ Edit cart.py
 │ └ Bash python -m unittest
@@ -38,7 +38,7 @@ Recall 48×17 cursor=Some((1, 12))
 │ ┃ Keep cart totals nonnegative after
 │ ┃ discounts.
 │
-│ • 3 tool calls
+│ • 1 read · 1 edit · 1 command
 │ ├ Read cart.py
 │ ├ Edit cart.py
 │ └ Bash python -m unittest
