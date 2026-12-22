@@ -38,6 +38,10 @@ impl Activity {
             row.push(" Preview limited", DIM);
         } else if w >= 15 {
             row.push(" Working", DIM);
+            let seconds = self.tick * STEP.as_millis() / 1000;
+            if seconds >= 5 && w >= 28 {
+                row.push(&format!(" · {seconds}s"), DIM);
+            }
         }
         row
     }

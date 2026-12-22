@@ -383,7 +383,9 @@ impl Pty {
 
     async fn until_idle(&mut self, answer: &str) {
         self.until_frame(answer, |frame| {
-            frame.contains(answer) && !frame.contains(" Working ─")
+            frame.contains(answer)
+                && !frame.contains(" Working ─")
+                && !frame.contains(" Working · ")
         })
         .await;
     }

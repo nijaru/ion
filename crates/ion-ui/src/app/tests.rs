@@ -927,11 +927,19 @@ fn composer_rules_and_activity_only_animate_during_work() {
             .map(|c| c.ch)
             .collect();
         assert!(text.contains("⠹ Working ─"));
+        app.render(now + Duration::from_secs(8), &mut out).unwrap();
+        assert!(
+            app.activity_row(72)
+                .unwrap()
+                .text()
+                .contains("Working · 5s")
+        );
+        assert!(!app.activity_row(20).unwrap().text().contains("5s"));
         app.set_compacting(false);
         app.settle(TurnId(1));
-        app.render(now + Duration::from_secs(5), &mut out).unwrap();
+        app.render(now + Duration::from_secs(9), &mut out).unwrap();
         assert!(
-            app.render(now + Duration::from_secs(6), &mut out)
+            app.render(now + Duration::from_secs(10), &mut out)
                 .unwrap()
                 .is_none()
         );
