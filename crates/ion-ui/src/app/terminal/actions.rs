@@ -125,9 +125,9 @@ async fn change(
             {
                 Action::Model {
                     id: rows[*i].id.clone(),
-                    fast: false,
+                    fast: None,
                     effort: found.effort,
-                    save: false,
+                    save: crate::ModelSave::Remember,
                 }
             } else {
                 app.start_models(&query);
@@ -136,9 +136,9 @@ async fn change(
         }
         Action::CycleModel { backward } => Action::Model {
             id: cycle(app, host, backward)?,
-            fast: false,
+            fast: None,
             effort: None,
-            save: false,
+            save: crate::ModelSave::Temporary,
         },
         action => action,
     };
@@ -388,16 +388,17 @@ pub(super) async fn select_model(
     options: crate::ModelOptions,
 ) -> Result<(), String> {
     let selected = host.switch_model(session, id, options).await?;
-    let crate::ModelOptions { save, fast, .. } = options;
+    let save = options.save;
+    let fast = selected.meta.fast;
     let settings = session.settings().await.map_err(notice)?;
     rebind_model(app, session, settings, selected.meta);
-    selected.check_saved(id, save)?;
-    let label = if save { "Default model" } else { "Model" };
-    let speed = if fast {
-        " · Fast for this session"
-    } else {
-        ""
+    selected.check_saved(id, save != crate::ModelSave::Temporary)?;
+    let label = match save {
+        crate::ModelSave::Pin => "Default model",
+        crate::ModelSave::Unpin => "Unpinned model",
+        _ => "Model",
     };
+    let speed = if fast { " · fast" } else { "" };
     app.status = Some(format!("{label}: {id}{speed}"));
     Ok(())
 }

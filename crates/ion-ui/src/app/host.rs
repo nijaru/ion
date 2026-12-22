@@ -117,11 +117,20 @@ pub struct Reload {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ModelSave {
+    #[default]
+    Temporary,
+    Remember,
+    Pin,
+    Unpin,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ModelOptions {
     pub effort: Option<Effort>,
-    /// Save the model and explicit effort, never a premium tier.
-    pub save: bool,
-    pub fast: bool,
+    pub save: ModelSave,
+    /// None uses the model's saved speed.
+    pub fast: Option<bool>,
 }
 
 pub struct ModelSwitch {
@@ -138,7 +147,7 @@ impl ModelSwitch {
         let errors = [
             self.saved.err().map(|err| {
                 if save {
-                    format!("could not save the default: {err}")
+                    format!("could not save model preferences: {err}")
                 } else {
                     format!("could not save the route for resume: {err}")
                 }
@@ -531,10 +540,10 @@ pub trait TuiHost {
         options: ModelOptions,
     ) -> Result<ModelSwitch, String> {
         let ModelOptions { effort, save, fast } = options;
-        if fast {
+        if fast == Some(true) {
             return Err("Fast mode is unavailable".into());
         }
-        if save {
+        if matches!(save, ModelSave::Pin | ModelSave::Unpin) {
             return Err("Saving model defaults is unavailable".into());
         }
         let route = self.model(id).await?;

@@ -88,6 +88,8 @@ pub struct Route {
     pub pricing: Option<Pricing>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_effort: Option<ion_ai::Effort>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fast: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -96,6 +98,9 @@ pub struct Config {
     pub cache_retention: ion_ai::CacheRetention,
     /// Literal provider/model reference, never a query or effort suffix.
     pub default_model: Option<String>,
+    /// Last deliberate selection when there is no pinned default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_model: Option<String>,
     pub providers: Vec<Connection>,
     pub enabled_models: Vec<String>,
     pub default_tools: Vec<String>,
@@ -321,6 +326,7 @@ impl Route {
             reported_context_window: None,
             pricing: None,
             default_effort: None,
+            fast: false,
         }
     }
 

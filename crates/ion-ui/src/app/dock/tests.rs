@@ -119,15 +119,12 @@ fn phone_picker_shortcuts_wrap_without_cutting_off_actions() {
             MenuKind::Model,
             &[
                 "Enter select",
-                "Ctrl+S save as default",
+                "Ctrl+S pin default",
                 "Ctrl+L providers",
                 "Esc close",
             ][..],
         ),
-        (
-            MenuKind::Thinking,
-            &["Enter select", "Ctrl+S save as default", "Esc close"][..],
-        ),
+        (MenuKind::Thinking, &["Enter save level", "Esc close"][..]),
         (
             MenuKind::Sessions,
             &[
@@ -240,7 +237,7 @@ fn model_save_requires_a_painted_enabled_match_and_hints_follow_the_filter() {
             .collect(),
         None,
     );
-    assert!(hints(&mut app).contains("Ctrl+S save as default"));
+    assert!(hints(&mut app).contains("Ctrl+S pin default"));
     feed(&mut app, b"offline");
     let disabled = hints(&mut app);
     assert!(disabled.contains("Unavailable") && !disabled.contains("Ctrl+S"));
@@ -250,15 +247,15 @@ fn model_save_requires_a_painted_enabled_match_and_hints_follow_the_filter() {
     assert!(!empty.contains("Enter") && !empty.contains("Ctrl+S"));
     feed(&mut app, b"\x13\x15two\x13");
     assert_eq!(app.next_action(), None);
-    assert!(hints(&mut app).contains("Ctrl+S save as default"));
+    assert!(hints(&mut app).contains("Ctrl+S pin default"));
     feed(&mut app, b"\x13");
     assert_eq!(
         app.next_action(),
         Some(crate::Action::Model {
             id: "local/two".into(),
-            fast: false,
+            fast: Some(false),
             effort: None,
-            save: true,
+            save: crate::ModelSave::Pin,
         })
     );
 }
@@ -701,7 +698,7 @@ async fn footer_reserves_adaptive_and_cramped_rows_on_both_surfaces() {
         assert_eq!(layout.footer, 7..8);
         let hint = row(&app.frame(&layout), 7);
         assert!(
-            hint.contains("Enter select") && hint.contains("Ctrl+S save") && hint.contains("Esc"),
+            hint.contains("Enter select") && hint.contains("Ctrl+S pin") && hint.contains("Esc"),
             "{hint}"
         );
     }
@@ -1361,9 +1358,9 @@ fn modal_picker_filters_isolates_paste_and_wheel_and_invalidates_paint_on_resize
         app.next_action(),
         Some(Action::Model {
             id: "beta/two".into(),
-            fast: false,
+            fast: Some(false),
             effort: None,
-            save: false
+            save: crate::ModelSave::Remember
         })
     );
     assert_eq!(app.composer.text(), "draft stays safe");
@@ -1456,11 +1453,7 @@ fn narrow_model_and_staged_pickers_keep_default_persistence_and_primary_shortcut
         app.render(Instant::now(), &mut out).unwrap();
         let frame = out.shadow().unwrap();
         let screen = (0..h).map(|y| row(frame, y)).collect::<Vec<_>>().join("\n");
-        assert!(screen.contains("session only"), "{w}x{h}:\n{screen}");
-        assert!(
-            screen.contains("save model+effort") || screen.contains("save model + effort"),
-            "{w}x{h}:\n{screen}"
-        );
+        assert!(screen.contains("unpin default"), "{w}x{h}:\n{screen}");
         let layout = app.dock_layout();
         let hints = layout
             .footer
@@ -1469,7 +1462,7 @@ fn narrow_model_and_staged_pickers_keep_default_persistence_and_primary_shortcut
             .collect::<Vec<_>>()
             .join(" ");
         assert!(
-            hints.contains("Enter save") && !hints.contains("Ctrl+S") && hints.contains("Esc"),
+            hints.contains("Enter unpin") && !hints.contains("Ctrl+S") && hints.contains("Esc"),
             "{w}x{h}: {hints}"
         );
     }

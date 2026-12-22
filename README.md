@@ -279,7 +279,7 @@ limits, prices and thinking defaults on the individual models. For example:
 }
 ```
 
-`default_model` names a saved model exactly. Only the first slash separates
+`default_model` pins a saved model. Without a pin, `last_model` tracks the last selection. Both use exact IDs. Only the first slash separates
 the provider from the model ID. Changing the default doesn't move the models.
 Use one entry per connection, even if several connections have the same
 provider ID. Each provider/model pair must be unique. To move just one model,
@@ -318,11 +318,11 @@ in the editor. Sign in or switch models, then press `Enter` to send it.
 
 - **TUI:** Use `/model provider/model` or a unique catalog ID. Partial, ambiguous, or unavailable names search across providers, including unconfigured catalog entries. Try `astra openai`.
 - **Picker:** Open with `Ctrl+L`. Press `Tab` to choose a provider or return to **All providers**. `Esc` returns without changing the filter. Choose a model, then a thinking level and speed when offered. `Esc` goes back. Nothing changes until the final confirmation.
-- **Defaults:** `Enter` switches this session. `Ctrl+S` also saves the model and any explicit thinking level as defaults after confirmation. Ion saves discovered routes for reuse on resume. An exact `/model provider/model` or `Ctrl+P` from the editor switches directly.
-- **Speed:** On supported Codex models, `standard` uses regular service. `fast` requests priority service and may increase usage. It lasts until a model switch, reload or session restart. Saving a default never opts future sessions into Fast.
+- **Startup model:** Without a pin, new sessions use your last confirmed picker choice or direct `/model` selection. `Ctrl+S` pins a model as the default; use it again on the pinned model to unpin. With a pin, `Enter` switches only the current session. `Ctrl+P` cycling never changes the startup model. Resuming uses the session's own model.
+- **Speed:** Ion remembers speed per model. On supported Codex models, `standard` uses regular service and `fast` requests priority service, which may increase usage on future runs too.
 - **CLI:** `--model PROVIDER/MODEL` overrides one launch. Unique substrings and unqualified IDs (even `vendor/model`) work. Known provider prefixes take precedence. Qualify ambiguous names.
 - **Effort:** Both forms accept `model:effort` (for example, `provider/model:high`). Literal IDs containing colons win first. Qualify discovered IDs such as `local/next:high` with the provider. To request high effort on `local/next` instead, use `--model local/next --thinking high`. An explicit `--thinking` overrides the suffix.
-- **Thinking level:** `Shift+Tab` cycles levels without changing the default. In `/thinking`, `Enter` applies a level and `Ctrl+S` also saves it as that model's default. `/thinking default` removes the session override. To clear the saved level too, select `default` in `/thinking` and press `Ctrl+S`.
+- **Thinking level:** The picker and `/thinking LEVEL` remember explicit levels per model, regardless of the pin. `/thinking default` clears the saved level. `Shift+Tab` cycles temporarily.
 
 `--thinking` (`--effort`) accepts `off`, `minimal`, `low`, `medium`, `high`, or
 `xhigh`, subject to model support. `off` requests no reasoning where supported. On Gemini

@@ -488,7 +488,7 @@ async fn discovered_literal_effort_suffix_is_the_same_request_on_cli_and_termina
 }
 
 #[tokio::test]
-async fn thinking_default_clears_the_session_then_the_saved_override() {
+async fn thinking_default_clears_the_session_and_saved_override() {
     let sock = listen().await;
     let cli = Cli::new();
     let mut base = route("base", sock.local_addr().unwrap());
@@ -501,9 +501,9 @@ async fn thinking_default_clears_the_session_then_the_saved_override() {
     assert!(req.get("reasoning_effort").is_none());
     say(&mut conn, "checked").await;
     tty.until("checked").await;
-    assert_eq!(active(&home), base);
+    assert_eq!(active(&home).default_effort, None);
     tty.send("/thinking\r").await;
-    tty.until_visible("Ctrl+S save as default").await;
+    tty.until_visible("Enter save level").await;
     tty.send("\x13").await;
     tty.until("Cleared default thinking level").await;
     assert_eq!(active(&home).default_effort, None);
@@ -521,7 +521,7 @@ async fn thinking_default_clears_the_session_then_the_saved_override() {
 }
 
 #[tokio::test]
-async fn model_suffix_switches_effort_without_overriding_literal_ids_or_defaults() {
+async fn model_suffix_remembers_effort_without_overriding_literal_ids() {
     let sock = listen().await;
     let cli = Cli::new();
     let addr = sock.local_addr().unwrap();
@@ -562,6 +562,7 @@ async fn model_suffix_switches_effort_without_overriding_literal_ids_or_defaults
         say(&mut conn, "checked").await;
         tty.until("checked").await;
     }
+    base.default_effort = Some(Effort::Off);
     assert_eq!(active(&home), base);
     tty.send("/quit\r").await;
     tty.done().await;
@@ -702,6 +703,62 @@ async fn missing_qualified_model_does_not_silently_select_a_proxy() {
 }
 
 #[tokio::test]
+async fn model_pin_and_last_selection_survive_restarts_but_cycling_does_not() {
+    let cli = Cli::new();
+    let home = save(
+        &cli,
+        vec![route("alpha", "127.0.0.1:1"), route("beta", "127.0.0.1:1")],
+    );
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    tty.send("/model beta\r").await;
+    tty.until_visible("Model: local/beta").await;
+    assert_eq!(active(&home).model, "alpha");
+    tty.send("/new\r").await;
+    tty.check_model("local/alpha").await;
+    tty.send("\x0calpha").await;
+    tty.until_frame("filtered unpin target", |frame| {
+        frame.contains("Model (1/1)")
+            && frame.contains("Ctrl+S unpin default")
+            && model_row(frame, "alpha", "local")
+    })
+    .await;
+    tty.send("\x13").await;
+    tty.until_visible("Unpinned model: local/alpha").await;
+    assert!(home.load().unwrap().default_model.is_none());
+    tty.send("\x0cbeta").await;
+    tty.until_visible("Model (1/1)").await;
+    tty.send("\r").await;
+    tty.until_visible("Model: local/beta").await;
+    assert_eq!(
+        home.load().unwrap().last_model.as_deref(),
+        Some("local/beta")
+    );
+    tty.send("\x10").await;
+    tty.check_model("local/alpha").await;
+    tty.send("\x04").await;
+    tty.done().await;
+
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    tty.check_model("local/beta").await;
+    tty.send("\x0calpha").await;
+    tty.until_frame("filtered pin target", |frame| {
+        frame.contains("Model (1/1)")
+            && frame.contains("Ctrl+S pin default")
+            && model_row(frame, "alpha", "local")
+    })
+    .await;
+    tty.send("\x13").await;
+    tty.until_visible("Default model: local/alpha").await;
+    let cfg = home.load().unwrap();
+    assert_eq!(cfg.default_model.as_deref(), Some("local/alpha"));
+    assert!(cfg.last_model.is_none());
+    tty.send("\x04").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn completed_model_command_reopens_from_up_arrow_history() {
     let cli = Cli::new();
     save(
@@ -752,7 +809,7 @@ async fn model_browsing_groups_providers_and_preserves_version_order_during_sear
         "qwen4.9 local",
         "qwen4 local",
         "› ✓ qwen3 local",
-        "seed zulu default",
+        "seed zulu ★ default",
         "other alpha",
     ] {
         rest = rest

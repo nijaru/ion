@@ -158,7 +158,7 @@ pub(super) fn paint(frame: &mut Frame, menu: &mut Menu, list: Range<u16>) {
                         ("unavailable", "!")
                     }
                 } else if default {
-                    ("default", "★")
+                    ("★ default", "★")
                 } else {
                     ("", "")
                 };

@@ -55,9 +55,10 @@ impl ToolScope {
         Arc::make_mut(&mut self.current.cfg).set_optional_tools(names, enabled);
     }
 
-    pub fn saved_effort(&mut self, route: &Route) {
+    pub fn saved_preferences(&mut self, route: &Route) {
         if let Some(mut accepted) = self.current.route(&route.provider, &route.model, false) {
             accepted.default_effort = route.default_effort;
+            accepted.fast = route.fast;
             Arc::make_mut(&mut self.current.cfg).update_route(accepted);
         }
     }

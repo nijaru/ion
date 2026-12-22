@@ -135,13 +135,14 @@ impl Host<'_> {
         } else if let Some(spec) = explicit {
             let (route, effort) = select(&setup.home, &cfg, Some(spec))?;
             (Some(model_ref(&route)), Some(route), effort)
+        } else if target.saved().is_none()
+            && let Some(route) = cfg.active()
+        {
+            (Some(model_ref(&route)), Some(route), None)
         } else {
-            let model = if target.saved().is_none() && !settings.model_available {
-                cfg.active().as_ref().map(model_ref)
-            } else {
-                (settings.model.provider.0 != UNCONFIGURED_PROVIDER)
-                    .then_some(settings.model.clone())
-            };
+            let model = (settings.model.provider.0 != UNCONFIGURED_PROVIDER
+                && (target.saved().is_some() || settings.model_available))
+                .then_some(settings.model.clone());
             let route = model
                 .as_ref()
                 .and_then(|m| self.binding(&cfg, &m.provider.0, &m.model.0));
@@ -152,9 +153,8 @@ impl Host<'_> {
             .and_then(|r| self.client(r).ok())
             .unwrap_or_else(|| unavailable_route(model));
         let window = route.as_ref().and_then(Route::effective_context_window);
-        // New sessions and forks can inherit the current controls. A resumed
-        // journal must resolve effort just as it would on a cold launch.
-        setup.opts.effort = if !matches!(target, Target::Existing(..))
+        // Only a fork inherits temporary effort. New and resumed sessions use startup policy.
+        setup.opts.effort = if matches!(target, Target::Fork(..))
             && setup.model == settings.model
             && suffix.is_none()
         {

@@ -40,6 +40,17 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
     let choice = selected.filter(|row| row.available).map(|row| &row.id);
     let clear: &str = if filtered { &hint(CLEAR, "clear") } else { "" };
     let saving = menu.staged().is_some_and(|pick| pick.save);
+    let level = menu.kind == MenuKind::Thinking && menu.staged().is_none();
+    let pin = menu.staged().map_or_else(
+        || {
+            if choice.is_some() && choice == menu.default_model.as_ref() {
+                "unpin default"
+            } else {
+                "pin default"
+            }
+        },
+        |pick| pick.save_label(),
+    );
     let actions: &[&str] = match menu.kind {
         _ if saving => &[select, exit],
         MenuKind::Settings if selected.is_none() => &[exit],
@@ -58,7 +69,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
                 scope,
                 provider_filter,
                 select,
-                &hint(SAVE, "save as default"),
+                &hint(SAVE, pin),
                 &hint(EDIT_LIST, "edit list"),
                 &hint(PROVIDERS, "providers"),
                 exit,
@@ -104,7 +115,8 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
             exit,
         ],
         MenuKind::Thinking | MenuKind::Manage if choice.is_none() => &[clear, exit],
-        MenuKind::Thinking => &[select, &hint(SAVE, "save as default"), exit],
+        MenuKind::Thinking if level => &[&hint(ACCEPT, "save level"), exit],
+        MenuKind::Thinking => &[select, &hint(SAVE, pin), exit],
         MenuKind::Speed => match choice {
             Some(Choice::Pick(pick)) => &[select, &hint(SAVE, pick.save_label()), exit],
             _ => &[exit],
@@ -152,13 +164,13 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
         _ => &["↑↓ navigate", select, exit],
     };
     let compact: &[&str] = match menu.kind {
-        _ if saving => actions,
+        _ if saving || level => actions,
         MenuKind::Settings if choice.is_some() => &["↑↓ move", &hint(ACCEPT, "toggle"), exit],
         MenuKind::Model if conflict => &["Conflict: ion use", exit],
         MenuKind::Model if choice.is_some() => &[
             scope,
             &label(ACCEPT),
-            &hint(SAVE, "set default"),
+            &hint(SAVE, pin),
             &hint(EDIT_LIST, "edit list"),
             &hint(PROVIDERS, "providers"),
             exit,
@@ -167,7 +179,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
             &[&hint(ACCEPT, "toggle"), &hint(SAVE, "save"), esc]
         }
         MenuKind::Thinking | MenuKind::Speed if choice.is_some() => {
-            &[select, &hint(SAVE, "save"), exit]
+            &[select, &hint(SAVE, pin), exit]
         }
         MenuKind::Sessions if choice == Some(&Choice::MoreSessions) => &[more, esc],
         MenuKind::Sessions if choice.is_none() && filtered => &[clear, &hint(SCOPE, "scope"), esc],
@@ -176,9 +188,10 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
     };
     let minimal: &[&str] = match menu.kind {
         _ if saving => &[select, esc],
+        _ if level => &[&hint(ACCEPT, "save"), esc],
         MenuKind::Model if conflict => &["ion use", esc],
         MenuKind::Model | MenuKind::Thinking | MenuKind::Speed if choice.is_some() => {
-            &[select, &hint(SAVE, "save"), esc]
+            &[select, &hint(SAVE, pin.trim_end_matches(" default")), esc]
         }
         MenuKind::Model => &[scope, esc],
         MenuKind::Scoped => &[&hint(SAVE, "save"), esc],
@@ -187,7 +200,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
         _ => &[esc],
     };
     let tiny: &[&str] = match menu.kind {
-        _ if saving => &[&label(ACCEPT), esc],
+        _ if saving || level => &[&label(ACCEPT), esc],
         MenuKind::Model if conflict => &["ion use", esc],
         MenuKind::Model | MenuKind::Thinking | MenuKind::Speed if choice.is_some() => {
             &[&label(ACCEPT), &label(SAVE), esc]

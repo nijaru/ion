@@ -34,6 +34,8 @@ pub struct SavedModel {
     pub pricing: Option<Pricing>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_effort: Option<Effort>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fast: bool,
 }
 
 /// Everything that identifies a connection, independent of its models.
@@ -81,6 +83,7 @@ impl Connection {
             reported_context_window: model.reported_context_window,
             pricing: model.pricing,
             default_effort: model.default_effort,
+            fast: model.fast,
             ..self.key().route(&model.id)
         }
     }
@@ -100,7 +103,11 @@ impl Route {
 
 impl Config {
     pub fn active(&self) -> Option<Route> {
-        let (provider, model) = self.default_model.as_deref()?.split_once('/')?;
+        let (provider, model) = self
+            .default_model
+            .as_deref()
+            .or(self.last_model.as_deref())?
+            .split_once('/')?;
         self.route(provider, model)
     }
 
@@ -168,15 +175,24 @@ impl Config {
                 )));
             }
         }
-        if let Some(id) = &self.default_model
-            && self.active().is_none()
-        {
-            return Err(invalid(format!("default_model: unknown saved route {id}")));
+        for (field, id) in [
+            ("default_model", &self.default_model),
+            ("last_model", &self.last_model),
+        ] {
+            if let Some(id) = id
+                && id
+                    .split_once('/')
+                    .and_then(|(p, m)| self.route(p, m))
+                    .is_none()
+            {
+                return Err(invalid(format!("{field}: unknown saved route {id}")));
+            }
         }
         Ok(())
     }
 
     pub fn select_route(&mut self, route: Route) {
+        self.last_model = None;
         self.default_model = Some(format!("{}/{}", route.provider, route.model));
         self.update_route(route);
     }
@@ -188,6 +204,7 @@ impl Config {
             reported_context_window: route.reported_context_window,
             pricing: route.pricing,
             default_effort: route.default_effort,
+            fast: route.fast,
         };
         // Rebinding one model must not change the connection of its siblings.
         for p in self.providers.iter_mut().filter(|p| p.id == route.provider) {

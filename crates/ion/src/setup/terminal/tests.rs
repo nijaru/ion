@@ -668,12 +668,25 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     let mut stale = selected.clone();
     stale.endpoint = "http://127.0.0.1:1111/v1".into();
     assert!(
-        host.remember(stale, true, None)
-            .unwrap_err()
-            .contains("route changed")
+        host.remember(
+            stale,
+            ion_ui::ModelOptions {
+                save: ion_ui::ModelSave::Pin,
+                ..Default::default()
+            }
+        )
+        .unwrap_err()
+        .contains("route changed")
     );
     assert_eq!(setup.home.load().unwrap().active().as_ref(), Some(&route));
-    host.remember(selected, true, None).unwrap();
+    host.remember(
+        selected,
+        ion_ui::ModelOptions {
+            save: ion_ui::ModelSave::Pin,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     let prefs = UiPrefs {
         inline_diffs: true,
         show_cache_hit: true,
@@ -770,7 +783,9 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     let fresh = host.open(&source, None).await.unwrap().session;
     assert_ne!(source.id(), fresh.id());
     assert!(fresh.page(Seq(0), 1).await.unwrap().is_empty());
-    assert_eq!(fresh.settings().await.unwrap().effort, Some(Effort::High));
+    let fresh_settings = fresh.settings().await.unwrap();
+    assert_eq!(fresh_settings.model, model_ref(&alt));
+    assert_eq!(fresh_settings.effort, Some(Effort::Low));
     assert!(!fresh.settings().await.unwrap().auto_compact);
     let id = source.id().clone();
     source.close().await.unwrap();
@@ -844,7 +859,14 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         host.model_meta(&model_ref(&alt)).context_window,
         Some(150_000)
     );
-    host.remember(route.clone(), true, None).unwrap();
+    host.remember(
+        route.clone(),
+        ion_ui::ModelOptions {
+            save: ion_ui::ModelSave::Pin,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     let next = reopened.page(rev, 10).await.unwrap();
     assert!(
         matches!(next.as_slice(), [ion_session::Record { entry: ion_session::Entry::ModelSelected { model }, .. }] if model == &model_ref(&alt))

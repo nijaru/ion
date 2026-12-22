@@ -53,7 +53,7 @@ fn slash_filters_paints_completes_and_executes() {
     feed(&mut app, b"high\r");
     assert_eq!(
         app.next_action(),
-        Some(Action::Think(Some(ion_ai::Effort::High)))
+        Some(Action::SaveThinking(Some(ion_ai::Effort::High)))
     );
 
     feed(&mut app, b"/set\t");

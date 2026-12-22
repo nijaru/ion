@@ -180,8 +180,8 @@ fn staged_selection_keeps_the_draft_and_commits_only_on_final_confirmation() {
         Some(crate::Action::Model {
             id: "b/model".into(),
             effort: Some(ion_ai::Effort::High),
-            save: true,
-            fast: true
+            save: crate::ModelSave::Pin,
+            fast: Some(true)
         })
     );
     assert_eq!(app.composer.text(), "draft");
@@ -214,9 +214,9 @@ fn confirmation_preserves_effort_but_refresh_can_reveal_a_literal_id() {
                     "local/same"
                 }
                 .into(),
-                fast: false,
+                fast: Some(false),
                 effort: (!literal).then_some(ion_ai::Effort::Low),
-                save: false,
+                save: crate::ModelSave::Remember,
             })
         );
     }
@@ -598,13 +598,12 @@ fn staged_thinking_and_speed_show_route_default_effort_and_accurate_save_state()
     assert_eq!(selected.label, "high");
     assert_eq!(thinking.active.as_ref(), Some(&selected.id));
 
-    // Selecting Default (no explicit effort) into Speed says "save model", not "+ effort".
+    // Selecting Default (no explicit effort) into Speed says "pin default", not "+ effort".
     app.step(crate::TermEvent::Key(Key::Home), None).unwrap();
     app.render(std::time::Instant::now(), &mut out).unwrap();
     app.step(crate::TermEvent::Key(Key::Enter), None).unwrap();
     let speed = app.menu.as_ref().unwrap();
     assert_eq!(speed.kind, MenuKind::Speed);
-    assert!(speed.title().contains("session only"));
     let selected = speed.picker.selected().unwrap();
     assert_eq!(speed.active.as_ref(), Some(&selected.id));
     assert!(selected.label.starts_with("fast "));
@@ -612,10 +611,10 @@ fn staged_thinking_and_speed_show_route_default_effort_and_accurate_save_state()
     assert_eq!(selected.label.find("increased usage"), Some(10));
     let detail = speed.staged().unwrap().lines(speed.kind, 36, 2).join(" | ");
     assert!(detail.contains("default (high)"), "{detail}");
-    assert!(detail.contains("save model"), "{detail}");
+    assert!(detail.contains("pin default"), "{detail}");
     assert!(!detail.contains("effort"), "{detail}");
 
-    // Back to Thinking and choosing explicit Low says "save model+effort" / "save model + effort".
+    // Revising effort keeps the pending pin.
     app.step(crate::TermEvent::Key(Key::Escape), None).unwrap();
     app.render(std::time::Instant::now(), &mut out).unwrap();
     app.step(crate::TermEvent::Key(Key::Down), None).unwrap();
@@ -631,10 +630,7 @@ fn staged_thinking_and_speed_show_route_default_effort_and_accurate_save_state()
         .lines(MenuKind::Speed, 36, 2)
         .join(" | ");
     assert!(detail.contains("low"), "{detail}");
-    assert!(
-        detail.contains("save model+effort") || detail.contains("save model + effort"),
-        "{detail}"
-    );
+    assert!(detail.contains("pin default"), "{detail}");
 }
 
 #[test]

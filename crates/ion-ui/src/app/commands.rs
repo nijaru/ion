@@ -358,7 +358,7 @@ impl TuiApp {
                     ));
                     return;
                 };
-                Action::Think(level)
+                Action::SaveThinking(level)
             }
             Kind::Providers => Action::Providers(None),
             Kind::Login if args.is_empty() => Action::ShowLogin,
@@ -646,8 +646,7 @@ impl TuiApp {
                     self.finish_pick(pick);
                     return true;
                 }
-                Choice::Thinking(level) if save => Action::SaveThinking(level),
-                Choice::Thinking(level) => Action::Think(level),
+                Choice::Thinking(level) => Action::SaveThinking(level),
                 Choice::Session(id) => Action::Switch(id),
                 Choice::Navigate(target) => target.select(),
                 Choice::MoreSessions => {

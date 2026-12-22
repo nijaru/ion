@@ -618,7 +618,7 @@ async fn busy_model_switch_leaves_config_unchanged_then_cycles_and_saves_effort(
         Some(Effort::High)
     );
     tty.send("/thinking\r").await;
-    tty.until_visible("Ctrl+S save as default").await;
+    tty.until_visible("Enter save level").await;
     tty.send("\x13").await;
     tty.until("Default thinking level: xhigh").await;
     assert_eq!(
@@ -647,8 +647,8 @@ async fn busy_model_switch_leaves_config_unchanged_then_cycles_and_saves_effort(
     tty.send("/quit later\r").await;
     tty.until("/quit takes no arguments").await;
     tty.send("\x03/thinking Low\r").await;
-    tty.until("Thinking level: low").await;
-    assert_eq!(active(&home).default_effort, None);
+    tty.until_visible("Default thinking level: low").await;
+    assert_eq!(active(&home).default_effort, Some(Effort::Low));
     tty.send("\x04").await;
     tty.done().await;
 }
@@ -894,12 +894,13 @@ async fn model_search_explains_offline_routes_and_reflects_login() {
         let normal = column("standard", "normal usage");
         normal.is_some()
             && normal == column("fast ", "increased usage")
-            && frame.contains("session only")
+            && frame.contains("pin default")
     })
     .await;
     tty.send("\x1b[B\r").await;
     tty.until("Default model: openai-codex/gpt-6.2-sol").await;
     assert_eq!(active(&home).default_effort, Some(Effort::XHigh));
+    assert!(active(&home).fast);
     let route = active(&home);
     assert_eq!(route.provider, "openai-codex");
     assert_eq!(route.effective_context_window(), Some(500_000));
@@ -909,6 +910,20 @@ async fn model_search_explains_offline_routes_and_reflects_login() {
     tty.send("\x1b[27u\x0cgemini").await;
     tty.until_model_row("gemini-4-neon", "google").await;
     tty.send("\x1b[27u\x04").await;
+    tty.done().await;
+
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--read-only"]));
+    tty.ready().await;
+    tty.send("\x0c").await;
+    tty.until_model_row("gpt-6.2-sol", "openai-codex").await;
+    tty.send("\r").await;
+    tty.until_visible("› xhigh").await;
+    tty.send("\r").await;
+    tty.until_visible("› fast").await;
+    tty.send("\x1b[A\r").await;
+    tty.until_visible("Model: openai-codex/gpt-6.2-sol").await;
+    assert!(!active(&home).fast);
+    tty.send("\x04").await;
     tty.done().await;
 }
 

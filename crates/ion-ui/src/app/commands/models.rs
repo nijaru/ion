@@ -7,6 +7,8 @@ pub(in crate::app) struct Pick {
     effort: Option<ion_ai::Effort>,
     default_effort: Option<ion_ai::Effort>,
     pub(in crate::app) save: bool,
+    pinned: bool,
+    saved_fast: bool,
     fast: Option<bool>,
 }
 
@@ -15,17 +17,17 @@ impl Pick {
         if self.fast.is_none() {
             "next"
         } else if self.save {
-            "save"
+            if self.pinned { "unpin" } else { "pin" }
         } else {
             "select"
         }
     }
 
     pub(in crate::app) fn save_label(&self) -> &'static str {
-        if self.effort.is_some() {
-            "save model + effort"
+        if self.pinned {
+            "unpin default"
         } else {
-            "save model"
+            "pin default"
         }
     }
 
@@ -58,31 +60,27 @@ impl Pick {
                 clip(suffix.trim_start_matches(" · "), room)
             }
         };
-        if kind == MenuKind::Thinking {
-            if !self.save {
-                return vec![fit_with_suffix("")];
-            }
-            let suffix = " · save default";
-            if max_lines > 1 && width(&format!("{short_id}{suffix}"), room) > usize::from(room) {
-                return vec![fit_with_suffix(""), clip("Save default", room)];
-            }
-            return vec![fit_with_suffix(suffix)];
-        }
-        let effort_label = match (self.effort, self.default_effort) {
-            (Some(level), _) => super::effort(Some(level)).to_owned(),
-            (None, Some(level)) => format!("default ({})", super::effort(Some(level))),
-            (None, None) => "default".into(),
+        let identity = if kind == MenuKind::Thinking {
+            fit_with_suffix("")
+        } else {
+            let effort = match (self.effort, self.default_effort) {
+                (None, Some(level)) => format!("default ({})", super::effort(Some(level))),
+                _ => super::effort(self.effort).to_owned(),
+            };
+            fit_with_suffix(&format!(" · {effort}"))
         };
-        let identity = fit_with_suffix(&format!(" · {effort_label}"));
         if !self.save {
             return vec![identity];
         }
         let policy = self.save_label();
-        let suffix = format!(" · {effort_label} · {policy}");
-        if max_lines > 1 && width(&format!("{short_id}{suffix}"), room) > usize::from(room) {
+        let combined = format!("{identity} · {policy}");
+        if width(&combined, room) <= usize::from(room) {
+            return vec![combined];
+        }
+        if max_lines > 1 {
             return vec![identity, clip(policy, room)];
         }
-        vec![fit_with_suffix(&suffix)]
+        vec![fit_with_suffix(&format!(" · {policy}"))]
     }
 
     fn row(self, label: impl Into<String>) -> PickerRow<Choice> {
@@ -170,6 +168,8 @@ impl TuiApp {
             id: id.clone(),
             effort,
             default_effort,
+            pinned: menu.default_model.as_ref() == Some(&Choice::Model(id.clone())),
+            saved_fast: facts.and_then(|f| f.controls).is_some_and(|m| m.fast),
             save,
             fast: (!facts.is_some_and(|f| f.priority)).then_some(false),
         };
@@ -214,14 +214,23 @@ impl TuiApp {
             self.actions.push_back(super::Action::Model {
                 id: pick.id,
                 effort: pick.effort,
-                save: pick.save,
-                fast,
+                save: match (pick.save, pick.pinned) {
+                    (false, _) => crate::ModelSave::Remember,
+                    (true, true) => crate::ModelSave::Unpin,
+                    (true, false) => crate::ModelSave::Pin,
+                },
+                fast: Some(fast),
             });
             return;
         }
-        let active = (self.current_model() == Some(Choice::Model(pick.id.clone()))).then(|| {
+        let current = self.current_model() == Some(Choice::Model(pick.id.clone()));
+        let active = (current || pick.saved_fast).then(|| {
             Choice::Pick(Pick {
-                fast: Some(self.session.meta.fast),
+                fast: Some(if current {
+                    self.session.meta.fast
+                } else {
+                    pick.saved_fast
+                }),
                 ..pick.clone()
             })
         });

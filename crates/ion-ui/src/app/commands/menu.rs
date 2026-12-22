@@ -74,9 +74,6 @@ impl Menu {
                 " · Recent activity"
             });
         }
-        if self.kind == MenuKind::Speed {
-            title.push_str(" · session only");
-        }
         if let Some(provider) = &self.models.filter {
             title.push_str(" · ");
             title.push_str(provider);

@@ -358,9 +358,15 @@ fn reasoning_picker_cycle_and_direct_input_share_route_efforts() {
     let mut app = TuiApp::new(80, 24);
     app.session.meta.efforts = Some(&[Effort::Low, Effort::Medium, Effort::High, Effort::XHigh]);
     feed(&mut app, b"/thinking off\r");
-    assert_eq!(app.next_action(), Some(Action::Think(Some(Effort::Off))));
+    assert_eq!(
+        app.next_action(),
+        Some(Action::SaveThinking(Some(Effort::Off)))
+    );
     feed(&mut app, b"/thinking XHigh\r");
-    assert_eq!(app.next_action(), Some(Action::Think(Some(Effort::XHigh))));
+    assert_eq!(
+        app.next_action(),
+        Some(Action::SaveThinking(Some(Effort::XHigh)))
+    );
     for input in ["minimal", "extra"] {
         feed(&mut app, format!("/thinking {input}\r").as_bytes());
         assert!(app.next_action().is_none());
@@ -398,7 +404,7 @@ fn hotkeys_show_draft_aliases_and_contextual_actions() {
         "Ctrl+L again for providers, Ctrl+E to edit the list",
         "Alt+I · Attach or remove a local image; Alt+S sends with text",
         "/resume: Ctrl+S · Sort",
-        "Ctrl+S · Save the selection",
+        "Ctrl+S · Pin or unpin",
     ] {
         assert!(rows.iter().any(|row| row.label.contains(hint)), "{hint}");
     }

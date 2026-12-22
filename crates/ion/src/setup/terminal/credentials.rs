@@ -110,7 +110,7 @@ impl Host<'_> {
                     session,
                     &id,
                     ModelOptions {
-                        save: true,
+                        save: ion_ui::ModelSave::Remember,
                         ..Default::default()
                     },
                 )

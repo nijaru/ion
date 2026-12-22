@@ -452,7 +452,7 @@ impl Setup {
 }
 
 pub(crate) fn build_provider(home: &IonHome, route: &Route) -> Result<Arc<dyn ModelProvider>> {
-    provider_with_speed(home, route, false)
+    provider_with_speed(home, route, route.fast && route.supports_priority())
 }
 
 fn provider_with_speed(

@@ -10,7 +10,7 @@ use crate::{
 use ion_agent::Session;
 use ion_ai::{Effort, ModelRef};
 use ion_harness::config::{Config, Route};
-use ion_ui::{ModelMeta, ModelPricing, ModelRoute, ModelSwitch};
+use ion_ui::{ModelMeta, ModelPricing, ModelRoute, ModelSave, ModelSwitch};
 
 impl Host<'_> {
     pub(super) fn route(&self, id: &str, summary: bool) -> Option<Route> {
@@ -84,7 +84,7 @@ impl Host<'_> {
             default_effort: route.and_then(Route::supported_default_effort),
             efforts: route.map(Route::supported_efforts),
             requires_thinking: route.is_some_and(|r| !r.supports_effort(Effort::Off)),
-            fast: false,
+            fast: route.is_some_and(|r| r.fast && r.supports_priority()),
             pricing: route
                 .and_then(|r| r.effective_pricing())
                 .map(|p| ModelPricing {
@@ -99,8 +99,7 @@ impl Host<'_> {
     pub(super) fn remember(
         &self,
         mut selected: Route,
-        save: bool,
-        effort: Option<Effort>,
+        options: ion_ui::ModelOptions,
     ) -> std::result::Result<(), String> {
         self.setup
             .home
@@ -109,18 +108,34 @@ impl Host<'_> {
                 if current.as_ref() != Some(&selected) {
                     return Err(input("route changed during selection").into());
                 }
-                if save {
-                    selected.default_effort = effort.or(selected.default_effort);
-                    cfg.select_route(selected.clone());
-                } else {
-                    cfg.update_route(selected.clone());
+                if options.save != ModelSave::Temporary {
+                    selected.default_effort = options.effort.or(selected.default_effort);
+                    if let Some(fast) = options.fast {
+                        selected.fast = fast;
+                    }
+                    let id = format!("{}/{}", selected.provider, selected.model);
+                    match options.save {
+                        ModelSave::Pin => {
+                            cfg.default_model = Some(id.clone());
+                            cfg.last_model = None;
+                        }
+                        ModelSave::Unpin => {
+                            if cfg.default_model.as_ref() != Some(&id) {
+                                return Err(input("pinned model changed during selection").into());
+                            }
+                            cfg.default_model = None;
+                        }
+                        _ => {}
+                    }
+                    if cfg.default_model.is_none() {
+                        cfg.last_model = Some(id);
+                    }
                 }
+                cfg.update_route(selected.clone());
                 Ok(())
             })
             .map_err(|err| err.to_string())?;
-        if save && effort.is_some() {
-            self.scope.borrow_mut().saved_effort(&selected);
-        }
+        self.scope.borrow_mut().saved_preferences(&selected);
         Ok(())
     }
 
@@ -132,6 +147,7 @@ impl Host<'_> {
     ) -> std::result::Result<ModelSwitch, String> {
         let ion_ui::ModelOptions { effort, save, fast } = options;
         let (cfg, route) = self.configured(id).map_err(|e| e.to_string())?;
+        let fast = fast.unwrap_or_else(|| route.fast && route.supports_priority());
         let client = (
             super::super::provider_with_speed(&self.setup.home, &route, fast)
                 .map_err(|e| e.to_string())?,
@@ -140,8 +156,8 @@ impl Host<'_> {
         let mut meta = self.meta(&cfg, Some(&route));
         meta.fast = fast;
         // A discovered endpoint must be resolvable on resume without rediscovery.
-        let persist =
-            save || self.binding(&cfg, &route.provider, &route.model).as_ref() != Some(&route);
+        let persist = save != ModelSave::Temporary
+            || self.binding(&cfg, &route.provider, &route.model).as_ref() != Some(&route);
         let (tools, next) = self
             .prepare_tools(session, cfg, &route)
             .map_err(|e| e.to_string())?;
@@ -153,8 +169,8 @@ impl Host<'_> {
         match selected {
             Ok(mut selected) => {
                 if persist {
-                    selected.saved = self.remember(route, save, effort);
-                    if save && selected.saved.is_ok() {
+                    selected.saved = self.remember(route, options);
+                    if save != ModelSave::Temporary && selected.saved.is_ok() {
                         selected.meta.default_effort = effort.or(selected.meta.default_effort);
                     }
                 }
@@ -186,7 +202,7 @@ impl Host<'_> {
                 Ok(route)
             })
             .map_err(|err| err.to_string())?;
-        self.scope.borrow_mut().saved_effort(&saved);
+        self.scope.borrow_mut().saved_preferences(&saved);
         Ok(())
     }
 }

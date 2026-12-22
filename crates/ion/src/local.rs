@@ -190,7 +190,7 @@ pub fn config(json: bool) -> Result<()> {
             .validate_endpoints(&cfg)
             .err()
             .map(|err| err.to_string()),
-        active: cfg.default_model,
+        active: cfg.default_model.or(cfg.last_model),
         compaction: cfg.compaction,
         subagents: tools.iter().any(|name| name == "subagent"),
         agent_compaction: tools.iter().any(|name| name == "compact"),
