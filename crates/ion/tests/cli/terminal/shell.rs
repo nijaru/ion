@@ -27,7 +27,7 @@ async fn ended(h: &SqliteHistory, count: usize) {
 
 #[tokio::test]
 async fn ephemeral_and_disabled_recall_leave_no_input_store() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let home = save(&cli, vec![route("shell", sock.local_addr().unwrap())]);
     for flag in ["--no-session", "--inline"] {
@@ -52,7 +52,7 @@ async fn ephemeral_and_disabled_recall_leave_no_input_store() {
 
 #[tokio::test]
 async fn escape_at_input_batch_boundary_prevents_shell_launch() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     save(&cli, vec![route("shell", sock.local_addr().unwrap())]);
     let db = cli.path().join("cancel.db");
@@ -83,7 +83,7 @@ async fn escape_at_input_batch_boundary_prevents_shell_launch() {
 
 #[tokio::test]
 async fn reload_changes_recall_persistence_without_backfilling_private_input() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let home = save(&cli, vec![route("shell", sock.local_addr().unwrap())]);
     let mut tty = Pty::open(&mut cli.cmd(["--inline"]));
@@ -123,7 +123,7 @@ async fn reload_changes_recall_persistence_without_backfilling_private_input() {
 
 #[tokio::test]
 async fn fresh_session_recalls_workspace_input_without_running_it() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     save(&cli, vec![route("shell", sock.local_addr().unwrap())]);
     let mut tty = Pty::open(&mut cli.cmd(["--inline"]));
@@ -169,7 +169,7 @@ async fn fresh_session_recalls_workspace_input_without_running_it() {
 
 #[tokio::test]
 async fn shell_context_and_local_output_survive_reopen_without_a_model_call() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let home = save(&cli, vec![route("shell", sock.local_addr().unwrap())]);
     let db = home.sessions().join("shell.db");
@@ -243,7 +243,7 @@ async fn shell_context_and_local_output_survive_reopen_without_a_model_call() {
 #[tokio::test]
 async fn route_reload_scrubs_new_credentials_from_bash() {
     const ENV: &str = "ION_TEST_CANARY_CRED";
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let addr = sock.local_addr().unwrap();
     for switch in [true, false] {
         let cli = Cli::new();

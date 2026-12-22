@@ -36,7 +36,7 @@ fn answer(text: &str, reason: &str) -> [Value; 2] {
 async fn headless_sse_repairs_a_failing_check_and_preserves_evidence() {
     use super::super::shipping;
 
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
         .await;
@@ -86,7 +86,7 @@ async fn headless_sse_repairs_a_failing_check_and_preserves_evidence() {
 
 #[tokio::test]
 async fn reopening_on_another_route_does_not_export_the_previous_models_reasoning() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let url = format!("http://{}/v1", sock.local_addr().unwrap());
     for (provider, model) in [("local", "a"), ("local", "b"), ("peer", "a")] {
@@ -161,7 +161,7 @@ async fn reopening_on_another_route_does_not_export_the_previous_models_reasonin
             );
         }
     }
-    let Some(peer) = listen().await else { return };
+    let peer = listen().await;
     let replacement = format!("http://{}/v1", peer.local_addr().unwrap());
     success(
         cli.run(&[
@@ -199,7 +199,7 @@ async fn reopening_on_another_route_does_not_export_the_previous_models_reasonin
 
 #[tokio::test]
 async fn settled_reopen_prefers_the_recorded_model_except_for_an_explicit_override() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let url = format!("http://{}/v1", sock.local_addr().unwrap());
     cli.use_local(&url).await;
@@ -246,7 +246,7 @@ async fn settled_reopen_prefers_the_recorded_model_except_for_an_explicit_overri
 
 #[tokio::test]
 async fn custom_launch_binds_only_for_saved_sessions_and_never_rebinds_on_resume() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let url = format!("http://{}/v1", sock.local_addr().unwrap());
     cli.use_local(&url).await;
@@ -284,7 +284,7 @@ async fn custom_launch_binds_only_for_saved_sessions_and_never_rebinds_on_resume
 
 #[tokio::test]
 async fn routes_prefer_literal_ids_then_suffixes_then_explicit_thinking() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let url = format!("http://{}/v1", sock.local_addr().unwrap());
     success(
@@ -323,7 +323,7 @@ async fn routes_prefer_literal_ids_then_suffixes_then_explicit_thinking() {
 
 #[tokio::test]
 async fn model_selection_accepts_literal_slashes_without_rebinding_saved_routes() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let url = format!("http://{}/v1", sock.local_addr().unwrap());
     for (provider, model) in [("local", "vendor/model"), ("peer", "other")] {
@@ -389,7 +389,7 @@ fn tools(req: &Value) -> Vec<&str> {
 
 #[tokio::test]
 async fn print_accepts_positionals_pipes_and_option_terminator() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
         .await;
@@ -409,7 +409,7 @@ async fn print_accepts_positionals_pipes_and_option_terminator() {
 
 #[tokio::test]
 async fn print_runs_turns_in_order_and_stops_on_noncompletion() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
         .await;
@@ -450,7 +450,7 @@ async fn print_runs_turns_in_order_and_stops_on_noncompletion() {
 
 #[tokio::test]
 async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
         .await;
@@ -602,7 +602,7 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
 
 #[tokio::test]
 async fn system_prompt_uses_files_literal_addenda_and_discovered_skills() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
         .await;
@@ -752,7 +752,7 @@ async fn system_prompt_uses_files_literal_addenda_and_discovered_skills() {
 
 #[tokio::test]
 async fn print_enforces_step_limit_before_admitting_the_next_prompt() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
         .await;
@@ -792,7 +792,7 @@ async fn print_enforces_step_limit_before_admitting_the_next_prompt() {
 
 #[tokio::test]
 async fn print_timeout_cancels_the_request_and_releases_the_writer() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
         .await;
@@ -829,7 +829,7 @@ async fn print_timeout_cancels_the_request_and_releases_the_writer() {
 
 #[tokio::test]
 async fn compaction_uses_the_cli_context_window_and_summary_route() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let url = format!("http://{}/v1", sock.local_addr().unwrap());
     cli.use_local(&url).await;

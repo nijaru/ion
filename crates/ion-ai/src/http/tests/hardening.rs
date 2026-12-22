@@ -40,7 +40,7 @@ fn keyless_plain_http_and_custom_auth_follow_endpoint_policy() {
 
 #[test]
 fn stalled_response_headers_time_out() {
-    let Some(sock) = listener() else { return };
+    let sock = listener();
     let url = format!("http://{}", sock.local_addr().unwrap());
     let join = thread::spawn(move || {
         let (mut conn, _) = sock.accept().unwrap();

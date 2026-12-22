@@ -35,7 +35,7 @@ async fn finish(sock: &TcpListener) -> Value {
 
 #[tokio::test]
 async fn continue_never_promotes_a_delegated_journal_to_a_parent_session() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
         .await;
@@ -66,7 +66,7 @@ async fn continue_never_promotes_a_delegated_journal_to_a_parent_session() {
 
 #[tokio::test]
 async fn code_mode_uses_the_same_workspace_tools_as_direct_calls() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
         .await;
@@ -113,7 +113,7 @@ call_tool("read", {"path": "tree.txt"})["output"]
 
 #[tokio::test]
 async fn read_only_codemode_journals_nested_read() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
         .await;
@@ -202,7 +202,7 @@ out["output"]
 async fn code_mode_sees_activated_mcp_tools_and_cli_reaps_server() {
     use nix::{errno::Errno, sys::signal::kill, unistd::Pid};
 
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let url = format!("http://{}/v1", sock.local_addr().unwrap());
     success(

@@ -208,7 +208,7 @@ async fn picker_recovers_an_interrupted_operator_offline_without_rerunning_it() 
 
 #[tokio::test]
 async fn operator_recovery_keeps_the_previous_model_even_without_credentials() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     for offline in [false, true] {
         let cli = Cli::new();
         let addr = sock.local_addr().unwrap();
@@ -292,7 +292,7 @@ async fn pause(cli: &Cli, sock: &TcpListener) -> PathBuf {
 
 #[tokio::test]
 async fn paused_mcp_catalog_is_restored_only_on_explicit_recovery() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let path = pause(&cli, &sock).await;
     let file = path.to_str().unwrap();
@@ -351,7 +351,7 @@ async fn stop_during_discovery(terminal: bool) {
         unistd::Pid,
     };
 
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let path = pause(&cli, &sock).await;
     let file = path.to_str().unwrap();

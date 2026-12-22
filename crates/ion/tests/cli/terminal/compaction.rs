@@ -32,9 +32,7 @@ async fn settled(tty: &mut Pty, home: &IonHome, chat: &TcpListener) {
 
 #[tokio::test]
 async fn compaction_auth_is_guarded_disabled_reloaded_and_fresh_in_new_sessions() {
-    let (Some(chat), Some(summary)) = (listen().await, listen().await) else {
-        return;
-    };
+    let (chat, summary) = (listen().await, listen().await);
     let cli = Cli::new();
     let mut r = route("summarizer", summary.local_addr().unwrap());
     r.provider = "summary-local".into();
@@ -107,7 +105,7 @@ async fn compaction_auth_is_guarded_disabled_reloaded_and_fresh_in_new_sessions(
 #[tokio::test]
 async fn overflow_fallback_is_visible_after_reopen_and_preserves_the_retry() {
     use tokio::io::AsyncWriteExt;
-    let Some(chat) = listen().await else { return };
+    let chat = listen().await;
     let cli = Cli::new();
     save(&cli, vec![route("chat", chat.local_addr().unwrap())]);
     let mut tty = Pty::open(&mut cli.cmd(["--read-only"]));

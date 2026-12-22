@@ -78,18 +78,8 @@ fn listener_manager(listener: &TcpListener) -> Arc<McpManager> {
     }))
 }
 
-async fn listen() -> Option<TcpListener> {
-    match TcpListener::bind("127.0.0.1:0").await {
-        Ok(listener) => Some(listener),
-        Err(err)
-            if err.kind() == std::io::ErrorKind::PermissionDenied
-                && std::env::var_os("CI").is_none() =>
-        {
-            eprintln!("skipping MCP HTTP loopback, could not bind: {err}");
-            None
-        }
-        Err(err) => panic!("could not bind MCP HTTP loopback: {err}"),
-    }
+async fn listen() -> TcpListener {
+    TcpListener::bind("127.0.0.1:0").await.unwrap()
 }
 
 async fn http_mock(listener: TcpListener) {
@@ -167,9 +157,7 @@ async fn http_mock(listener: TcpListener) {
 
 #[tokio::test]
 async fn http_session_pagination_sse_and_redacted_errors() {
-    let Some(listener) = listen().await else {
-        return;
-    };
+    let listener = listen().await;
     let mcp = listener_manager(&listener);
     let task = tokio::spawn(http_mock(listener));
     let (rt, _) = runtime(
@@ -226,9 +214,7 @@ async fn http_session_pagination_sse_and_redacted_errors() {
 
 #[tokio::test]
 async fn http_cancel_notifies_the_request_id_then_deletes_the_session() {
-    let Some(listener) = listen().await else {
-        return;
-    };
+    let listener = listen().await;
     let mcp = listener_manager(&listener);
     let (tx, rx) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(async move {

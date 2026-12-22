@@ -39,7 +39,7 @@ async fn gone(pid: Pid) {
 
 #[tokio::test]
 async fn external_edit_keeps_a_folded_shell_example_literal() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     save(&cli, vec![route("first", sock.local_addr().unwrap())]);
     let editor = cli.path().join("append.sh");

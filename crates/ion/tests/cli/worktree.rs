@@ -72,9 +72,7 @@ fn worktrees(dir: PathBuf) -> Vec<PathBuf> {
 
 #[tokio::test]
 async fn worktree_binds_tools_and_preserves_clean_tree() {
-    let Some(sock) = loopback::listen().await else {
-        return;
-    };
+    let sock = loopback::listen().await;
     let cli = Cli::new();
     cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
         .await;
@@ -114,9 +112,7 @@ async fn worktree_preserves_tracked_package_and_falls_back_for_untracked_dir() {
         ("repo/packages/foo", "packages/foo"),
         ("repo/untracked", ""),
     ] {
-        let Some(sock) = loopback::listen().await else {
-            return;
-        };
+        let sock = loopback::listen().await;
         let cli = Cli::new();
         let repo = repo(cli.path());
         fs::create_dir(repo.join("untracked")).unwrap();
@@ -144,9 +140,7 @@ async fn worktree_preserves_tracked_package_and_falls_back_for_untracked_dir() {
 
 #[tokio::test]
 async fn dirty_worktree_is_kept_and_reported() {
-    let Some(sock) = loopback::listen().await else {
-        return;
-    };
+    let sock = loopback::listen().await;
     let cli = Cli::new();
     cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
         .await;
@@ -191,9 +185,7 @@ async fn dirty_worktree_is_kept_and_reported() {
 
 #[tokio::test]
 async fn worktree_config_enables_isolation_without_flag() {
-    let Some(sock) = loopback::listen().await else {
-        return;
-    };
+    let sock = loopback::listen().await;
     let cli = Cli::new();
     cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
         .await;
@@ -231,9 +223,7 @@ async fn worktree_config_enables_isolation_without_flag() {
 
 #[tokio::test]
 async fn worktree_saved_default_can_be_disabled_for_one_launch() {
-    let Some(sock) = loopback::listen().await else {
-        return;
-    };
+    let sock = loopback::listen().await;
     let cli = Cli::new();
     cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
         .await;

@@ -49,7 +49,7 @@ async fn bash_batch_with_reasoning(
 
 #[tokio::test]
 async fn folded_paste_edits_and_submits_the_original_text() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     save(&cli, vec![route("local", sock.local_addr().unwrap())]);
     let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
@@ -83,7 +83,7 @@ async fn folded_paste_edits_and_submits_the_original_text() {
 
 #[tokio::test]
 async fn scoped_completion_and_grep_share_workspace_exclusions() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     save(&cli, vec![route("local", sock.local_addr().unwrap())]);
     fs::create_dir(cli.path().join("src")).unwrap();
@@ -121,7 +121,7 @@ async fn scoped_completion_and_grep_share_workspace_exclusions() {
 
 #[tokio::test]
 async fn grep_shows_the_full_diagnostic_inside_a_generated_line() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     save(&cli, vec![route("local", sock.local_addr().unwrap())]);
     let hit = format!("error: {} at src/main.rs:42", "x".repeat(440));
@@ -153,7 +153,7 @@ async fn grep_shows_the_full_diagnostic_inside_a_generated_line() {
 #[tokio::test]
 async fn completion_survives_a_tool_result_and_find_without_submitting_the_draft() {
     for mode in ["--inline", "--fullscreen"] {
-        let Some(sock) = listen().await else { return };
+        let sock = listen().await;
         let cli = Cli::new();
         save(&cli, vec![route("local", sock.local_addr().unwrap())]);
         fs::write(cli.path().join("unique_fixture.rs"), "").unwrap();
@@ -201,7 +201,7 @@ async fn completion_survives_a_tool_result_and_find_without_submitting_the_draft
 #[tokio::test]
 async fn short_screen_keeps_the_live_target_and_failure_count() {
     for mode in ["--inline", "--fullscreen"] {
-        let Some(sock) = listen().await else { return };
+        let sock = listen().await;
         let cli = Cli::new();
         save(&cli, vec![route("local", sock.local_addr().unwrap())]);
         let mut tty = Pty::sized(&mut cli.cmd([mode, "--no-session"]), None, 48, 9);
@@ -237,7 +237,7 @@ async fn short_screen_keeps_the_live_target_and_failure_count() {
 #[tokio::test]
 async fn command_group_keeps_its_heading_and_positions_through_failure() {
     for mode in ["--inline", "--fullscreen"] {
-        let Some(sock) = listen().await else { return };
+        let sock = listen().await;
         let cli = Cli::new();
         save(&cli, vec![route("local", sock.local_addr().unwrap())]);
         let mut tty = Pty::open(&mut cli.cmd([mode, "--no-session"]));
@@ -330,7 +330,7 @@ async fn command_group_keeps_its_heading_and_positions_through_failure() {
 
 #[tokio::test]
 async fn batch_boundaries_survive_the_next_request_and_fullscreen_reopen() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let home = save(&cli, vec![route("local", sock.local_addr().unwrap())]);
     let db = home.sessions().join("batch.db");
@@ -410,7 +410,7 @@ async fn batch_boundaries_survive_the_next_request_and_fullscreen_reopen() {
 
 #[tokio::test]
 async fn regrouping_visible_tools_keeps_the_whole_batch_and_answer_in_frame() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     save(&cli, vec![route("local", sock.local_addr().unwrap())]);
     let mut tty = Pty::sized(&mut cli.cmd(["--inline", "--no-session"]), None, 80, 48);
@@ -452,7 +452,7 @@ async fn regrouping_visible_tools_keeps_the_whole_batch_and_answer_in_frame() {
 #[tokio::test]
 async fn inline_tool_disclosure_is_reversible_even_after_a_long_reply() {
     for long_reply in [false, true] {
-        let Some(sock) = listen().await else { return };
+        let sock = listen().await;
         let cli = Cli::new();
         save(&cli, vec![route("local", sock.local_addr().unwrap())]);
         let mut tty = Pty::open(&mut cli.cmd(["--inline", "--no-session"]));
@@ -584,7 +584,7 @@ async fn inline_tool_disclosure_is_reversible_even_after_a_long_reply() {
 
 #[tokio::test]
 async fn long_tool_runs_publish_before_the_reply_without_repeating_rows() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     save(&cli, vec![route("local", sock.local_addr().unwrap())]);
     let mut tty = Pty::open(&mut cli.cmd(["--inline", "--no-session"]));
@@ -622,7 +622,7 @@ fn managed_bash(args: Value) -> [Value; 2] {
 
 #[tokio::test]
 async fn compacted_readers_can_be_identified_and_collected_in_reverse_order() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     save(&cli, vec![route("local", sock.local_addr().unwrap())]);
     let args = ["--session", "reader.db"];
@@ -701,7 +701,7 @@ async fn compacted_readers_can_be_identified_and_collected_in_reverse_order() {
 
 #[tokio::test]
 async fn model_can_yield_and_finish_a_command_on_the_next_turn() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     save(&cli, vec![route("local", sock.local_addr().unwrap())]);
     let mut tty = Pty::open(&mut cli.cmd(["--session", "managed.db"]));
@@ -784,7 +784,7 @@ async fn model_can_yield_and_finish_a_command_on_the_next_turn() {
 
 #[tokio::test]
 async fn prompt_search_recalls_for_editing_then_returns_to_the_draft() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     save(&cli, vec![route("local", sock.local_addr().unwrap())]);
     let mut tty = Pty::open(&mut cli.cmd(["--session", "recall.db"]));
@@ -824,7 +824,7 @@ async fn prompt_search_recalls_for_editing_then_returns_to_the_draft() {
 
 #[tokio::test]
 async fn queue_recall_and_branch_refresh_follow_the_turn() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     save(&cli, vec![route("local", sock.local_addr().unwrap())]);
     let git = cli.path().join(".git");
@@ -855,7 +855,7 @@ async fn queue_recall_and_branch_refresh_follow_the_turn() {
 
 #[tokio::test]
 async fn copy_replays_the_committed_answer_after_stopping_a_tool_batch() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     save(&cli, vec![route("local", sock.local_addr().unwrap())]);
     let mut tty = Pty::open(&mut cli.cmd(["--session", "copy.db"]));
@@ -940,7 +940,7 @@ async fn checkpoint_keeps_codemode_edits_and_failed_checks_after_reopen() {
         ]).await;
     }
 
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     save(&cli, vec![route("local", sock.local_addr().unwrap())]);
     let args = ["--session", "repair.db", "--tools", "+codemode"];
@@ -1012,7 +1012,7 @@ assert call_tool("bash", {"command":"printf y >> runs; test $(cat limit.txt) = 1
 
 #[tokio::test]
 async fn failed_edit_identifies_the_missing_parent_before_a_coordinated_retry() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     save(&cli, vec![route("local", sock.local_addr().unwrap())]);
     let files = ["main.txt", "usage.txt"].map(|name| cli.path().join(name));
@@ -1067,7 +1067,7 @@ async fn failed_edit_identifies_the_missing_parent_before_a_coordinated_retry() 
 
 #[tokio::test]
 async fn directory_write_can_be_corrected_without_cleanup() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     save(&cli, vec![route("local", sock.local_addr().unwrap())]);
     let mut tty = Pty::open(&mut cli.cmd(["--session", "write.db"]));
@@ -1108,7 +1108,7 @@ async fn directory_write_can_be_corrected_without_cleanup() {
 
 #[tokio::test]
 async fn checkpoint_dates_a_correction_between_a_pass_and_an_unchecked_write() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     save(&cli, vec![route("local", sock.local_addr().unwrap())]);
     let args = ["--session", "correction.db"];
@@ -1190,7 +1190,7 @@ async fn checkpoint_dates_a_correction_between_a_pass_and_an_unchecked_write() {
 
 #[tokio::test]
 async fn escape_during_retry_keeps_draft_and_settles_before_next_prompt() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     save(&cli, vec![route("chat", sock.local_addr().unwrap())]);
     let mut tty = Pty::open(&mut cli.cmd(["--session", "retry.db"]));
@@ -1232,7 +1232,7 @@ async fn escape_during_retry_keeps_draft_and_settles_before_next_prompt() {
 
 #[tokio::test]
 async fn dropped_large_preview_keeps_the_draft_and_retries_only_the_model_step() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     save(&cli, vec![route("chat", sock.local_addr().unwrap())]);
     let mut tty = Pty::open(&mut cli.cmd(["--session", "retry.db"]));
@@ -1284,7 +1284,7 @@ async fn dropped_large_preview_keeps_the_draft_and_retries_only_the_model_step()
 
 #[tokio::test]
 async fn interrupted_repair_reopens_on_responses_with_paired_results() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let addr = sock.local_addr().unwrap();
     save(
@@ -1555,7 +1555,7 @@ async fn interrupted_repair_reopens_on_responses_with_paired_results() {
 
 #[tokio::test]
 async fn history_finds_and_copies_the_middle_of_a_saved_log_without_rerunning_it() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let home = save(&cli, vec![route("build", sock.local_addr().unwrap())]);
     let db = home.sessions().join("paged.db");
@@ -1641,7 +1641,7 @@ async fn history_finds_and_copies_the_middle_of_a_saved_log_without_rerunning_it
 
 #[tokio::test]
 async fn fork_from_a_steer_restores_only_its_draft_at_the_previous_settled_turn() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     save(&cli, vec![route("local", sock.local_addr().unwrap())]);
     let mut tty = Pty::open(&mut cli.cmd([] as [&str; 0]));
@@ -1687,7 +1687,7 @@ async fn fork_from_a_steer_restores_only_its_draft_at_the_previous_settled_turn(
 
 #[tokio::test]
 async fn running_command_keeps_its_place_until_the_queued_steer_is_delivered() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     save(&cli, vec![route("local", sock.local_addr().unwrap())]);
     let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
@@ -1735,7 +1735,7 @@ async fn running_command_keeps_its_place_until_the_queued_steer_is_delivered() {
 
 #[tokio::test]
 async fn noisy_failed_check_keeps_the_traceback_location_in_the_model_request() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     save(&cli, vec![route("build", sock.local_addr().unwrap())]);
     let mut cmd = cli.cmd(["--no-session"]);
@@ -1796,7 +1796,7 @@ async fn noisy_failed_check_keeps_the_traceback_location_in_the_model_request() 
 
 #[tokio::test]
 async fn progress_redraws_preserve_draft_and_final_update() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let _home = save(&cli, vec![route("build", sock.local_addr().unwrap())]);
     let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
@@ -1834,7 +1834,7 @@ async fn progress_redraws_preserve_draft_and_final_update() {
 
 #[tokio::test]
 async fn running_bash_output_previews_then_commits_once() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     for stop in [false, true] {
         let cli = Cli::new();
         let home = save(&cli, vec![route("build", sock.local_addr().unwrap())]);

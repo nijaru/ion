@@ -24,7 +24,7 @@ async fn ended(h: &SqliteHistory, count: usize) {
 
 #[tokio::test]
 async fn history_copies_top_prompt_as_osc52() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let home = save(&cli, vec![route("shell", sock.local_addr().unwrap())]);
     let db = home.sessions().join("copy.db");
@@ -56,7 +56,7 @@ async fn history_copies_top_prompt_as_osc52() {
 // offline `ion-session` search fixtures, where budgets are directly controllable.)
 #[tokio::test]
 async fn transcript_find_scans_the_journal_and_jumps_to_a_match() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let home = save(&cli, vec![route("shell", sock.local_addr().unwrap())]);
     let db = home.sessions().join("find.db");

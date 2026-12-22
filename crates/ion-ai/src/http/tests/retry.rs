@@ -54,7 +54,7 @@ fn retries_transients_and_falls_back_with_full_input() {
             "data: {\"type\":\"error\",\"code\":\"previous_response_not_found\"}\n\n",
         ),
     ] {
-        let Some(sock) = listener() else { return };
+        let sock = listener();
         let (url, join) = serve(
             sock,
             vec![
@@ -97,7 +97,7 @@ fn retries_transients_and_falls_back_with_full_input() {
 
 #[test]
 fn fallback_401_is_not_a_pre_stream_rejection() {
-    let Some(sock) = listener() else { return };
+    let sock = listener();
     let mut req = request("openai");
     req.store_responses = true;
     req.continuation = Some(crate::Continuation {
@@ -223,7 +223,7 @@ fn respects_retry_budget_and_stops_on_terminal_errors() {
         ),
         ("413 Payload Too Large", "", "body too large", 0, None),
     ] {
-        let Some(sock) = listener() else { return };
+        let sock = listener();
         let check = sock.try_clone().unwrap();
         let (url, join) = serve(sock, vec![reply(status, hdr, body); 1 + retries]);
         let client = HttpClient::new(endpoint(&url, WireFormat::Responses))
@@ -267,7 +267,7 @@ fn error_request_ids_are_bounded_and_redacted() {
         ("OpenAI-Request-Id: req-secret\r\n".into(), "req-[redacted]"),
         (format!("CF-Ray: {long}\r\n"), clipped.as_str()),
     ] {
-        let Some(sock) = listener() else { return };
+        let sock = listener();
         let (url, join) = server(sock, reply("400 Bad Request", &hdr, "denied"));
         let client = HttpClient::new(endpoint(url.as_str(), WireFormat::Responses)).unwrap();
         let err =
@@ -289,7 +289,7 @@ fn unsupported_image_requests_are_sent_once() {
         ),
         ("400 Bad Request", "model does not support image"),
     ] {
-        let Some(sock) = listener() else { return };
+        let sock = listener();
         let check = sock.try_clone().unwrap();
         let body = json!({"error":{"message":msg}}).to_string();
         let (url, join) = serve(sock, vec![reply(status, "X-Should-Retry: true\r\n", &body)]);
@@ -320,7 +320,7 @@ fn unsupported_image_requests_are_sent_once() {
 
 #[test]
 fn classifies_a_long_body_and_redacts_across_the_display_window() {
-    let Some(sock) = listener() else { return };
+    let sock = listener();
     let key = "test-credential";
     let body = format!(
         "diagnostic {}{key}{} insufficient_quota {}",
@@ -345,7 +345,7 @@ fn gemini_sends_native_xhigh_only_for_supported_models() {
         ("gemini-4-hydrogen-custom", "HIGH"),
         ("gemini-4-carbon", "HIGH"),
     ] {
-        let Some(sock) = listener() else { return };
+        let sock = listener();
         let body =
             json!({"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"ok"}]}}]});
         let (url, join) = serve(
@@ -379,7 +379,7 @@ fn gemini_model_selects_signature_validation_over_http() {
         {"functionCall":{"id":"id","name":"run","args":{}}}
     ]}}]});
     for (model, legacy) in [("gemini-2.5-pro", true), ("gemini-3-pro-preview", false)] {
-        let Some(sock) = listener() else { return };
+        let sock = listener();
         let (url, join) = serve(
             sock,
             vec![reply("200 OK", "", &format!("data: {body}\n\n"))],

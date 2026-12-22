@@ -34,7 +34,7 @@ async fn attach(tty: &mut Pty, path: &str) {
 #[tokio::test]
 async fn image_review_is_reversible_and_only_explicit_send_includes_bytes() {
     for fullscreen in [false, true] {
-        let Some(sock) = listen().await else { return };
+        let sock = listen().await;
         let cli = Cli::new();
         let addr = sock.local_addr().unwrap();
         save(&cli, vec![route("first", addr), route("other", addr)]);
@@ -126,7 +126,7 @@ async fn image_review_is_reversible_and_only_explicit_send_includes_bytes() {
 #[tokio::test]
 async fn image_refusal_never_retries_as_text_or_consumes_the_next_draft() {
     use tokio::io::AsyncWriteExt;
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     save(&cli, vec![route("text", sock.local_addr().unwrap())]);
     fs::write(cli.path().join("bad.png"), b"not an image").unwrap();

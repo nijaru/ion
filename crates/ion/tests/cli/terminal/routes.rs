@@ -27,7 +27,7 @@ async fn temporary_custom_launch_survives_reload_but_not_connection_replacement(
 
 #[tokio::test]
 async fn reload_applies_new_prices_only_to_subsequent_usage() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let home = save(&cli, vec![route("first", sock.local_addr().unwrap())]);
     let price = |input| {
@@ -133,7 +133,7 @@ async fn compaction_hint_flags_lock_the_effective_value() {
 
 #[tokio::test]
 async fn reload_picks_up_external_changes_after_saving_the_model_list() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let addr = sock.local_addr().unwrap();
     let home = save(
@@ -431,7 +431,7 @@ async fn model_cycle_follows_the_first_matching_pattern_in_both_directions() {
 
 #[tokio::test]
 async fn discovered_literal_effort_suffix_is_the_same_request_on_cli_and_terminal() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let home = save(&cli, vec![route("next", sock.local_addr().unwrap())]);
     let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
@@ -485,7 +485,7 @@ async fn discovered_literal_effort_suffix_is_the_same_request_on_cli_and_termina
 
 #[tokio::test]
 async fn thinking_default_clears_the_session_then_the_saved_override() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let mut base = route("base", sock.local_addr().unwrap());
     base.default_effort = Some(Effort::High);
@@ -518,7 +518,7 @@ async fn thinking_default_clears_the_session_then_the_saved_override() {
 
 #[tokio::test]
 async fn model_suffix_switches_effort_without_overriding_literal_ids_or_defaults() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let addr = sock.local_addr().unwrap();
     let mut base = route("vendor/model", addr);
@@ -763,7 +763,7 @@ async fn picker_prefers_the_named_provider_over_a_proxy_model_id() {
 
 #[tokio::test]
 async fn completing_a_directory_mid_prompt_keeps_the_instructions_after_it() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     save(&cli, vec![route("alpha", sock.local_addr().unwrap())]);
     fs::create_dir(cli.path().join("my dir")).unwrap();
@@ -851,7 +851,7 @@ async fn picker_reports_broken_config_and_reopens_after_repair() {
 
 #[tokio::test]
 async fn selected_models_refresh_preserves_edits_and_a_cleared_list() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let routes = ["alpha", "beta"]
         .into_iter()
@@ -937,8 +937,8 @@ async fn conflicting_connections_require_a_binding_before_selection() {
 }
 
 async fn check_connection_conflict(same_server: bool) {
-    let Some(a) = listen().await else { return };
-    let Some(b) = listen().await else { return };
+    let a = listen().await;
+    let b = listen().await;
     let cli = Cli::new();
     let seed = |model, sock: &TcpListener| Route {
         api_key_env: Some("ION_TEST_LIST_KEY".into()),
@@ -994,7 +994,7 @@ async fn unusable_catalog_does_not_erase_cached_models() {
 }
 
 async fn check_failed_refresh(wire: WireFormat, status: &str, failure: Value) {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let mut base = route("base", sock.local_addr().unwrap());
     base.wire = wire;
@@ -1087,7 +1087,7 @@ async fn check_failed_refresh(wire: WireFormat, status: &str, failure: Value) {
 
 #[tokio::test]
 async fn rejected_model_switch_does_not_cancel_a_live_mcp_call() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let addr = sock.local_addr().unwrap();
     let a = route("a", addr);
@@ -1143,7 +1143,7 @@ async fn rotating_credentials_keeps_old_and_new_names_out_of_bash() {
 
 #[tokio::test]
 async fn missing_child_provider_never_delegates_to_a_matching_proxy_id() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let addr = sock.local_addr().unwrap();
     save(
@@ -1174,7 +1174,7 @@ async fn missing_child_provider_never_delegates_to_a_matching_proxy_id() {
 
 #[tokio::test]
 async fn exhausted_retries_identify_the_server_without_the_request_path() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let addr = sock.local_addr().unwrap();
     drop(sock);
     let cli = Cli::new();
@@ -1195,7 +1195,7 @@ async fn exhausted_retries_identify_the_server_without_the_request_path() {
 
 #[tokio::test]
 async fn refused_connection_shows_bounded_retries_and_recovers() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let addr = sock.local_addr().unwrap();
     drop(sock);
     let cli = Cli::new();
@@ -1219,7 +1219,7 @@ async fn refused_connection_shows_bounded_retries_and_recovers() {
 
 #[tokio::test]
 async fn web_settings_advertise_only_the_selected_network_tools() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let home = save(&cli, vec![route("first", sock.local_addr().unwrap())]);
     let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
@@ -1266,7 +1266,7 @@ async fn web_settings_advertise_only_the_selected_network_tools() {
 
 #[tokio::test]
 async fn file_search_setting_changes_the_whole_group_and_respects_partial_overrides() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let home = save(&cli, vec![route("first", sock.local_addr().unwrap())]);
     let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
@@ -1333,7 +1333,7 @@ async fn file_search_setting_changes_the_whole_group_and_respects_partial_overri
 
 #[tokio::test]
 async fn code_mode_setting_updates_requests_and_respects_launch_policy() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let home = save(&cli, vec![route("first", sock.local_addr().unwrap())]);
     for (flags, enabled) in [
@@ -1403,9 +1403,7 @@ async fn code_mode_setting_updates_requests_and_respects_launch_policy() {
 
 #[tokio::test]
 async fn enabling_subagents_does_not_reload_routes_from_disk() {
-    let (Some(active), Some(edited)) = (listen().await, listen().await) else {
-        return;
-    };
+    let (active, edited) = (listen().await, listen().await);
     let cli = Cli::new();
     let addr = active.local_addr().unwrap();
     let save_child = |child| save(&cli, vec![route("parent", addr), route("child", child)]);
@@ -1447,8 +1445,8 @@ async fn enabling_subagents_does_not_reload_routes_from_disk() {
 
 #[tokio::test]
 async fn endpoint_only_reload_changes_the_explicit_subagent_route() {
-    let Some(old) = listen().await else { return };
-    let Some(new) = listen().await else { return };
+    let old = listen().await;
+    let new = listen().await;
     let cli = Cli::new();
     let save_routes = |addr| {
         let mut parent = route("parent", addr);

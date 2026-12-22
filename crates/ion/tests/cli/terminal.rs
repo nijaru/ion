@@ -71,7 +71,7 @@ fn fullscreen(cli: &Cli, sock: &TcpListener) -> Command {
 
 #[tokio::test]
 async fn word_cut_crosses_a_trailing_hebrew_apostrophe() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let mut tty = Pty::open(&mut fullscreen(&cli, &sock));
     tty.ready().await;
@@ -95,7 +95,7 @@ async fn word_cut_crosses_a_trailing_hebrew_apostrophe() {
 
 #[tokio::test]
 async fn character_jumps_skip_hidden_paste_matches_in_both_directions() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let mut tty = Pty::open(&mut fullscreen(&cli, &sock));
     tty.ready().await;
@@ -119,9 +119,7 @@ async fn character_jumps_skip_hidden_paste_matches_in_both_directions() {
 
 #[tokio::test]
 async fn paste_spanning_reads_keeps_the_following_keystrokes() {
-    let Some(sock) = listen().await else {
-        return;
-    };
+    let sock = listen().await;
     let cli = Cli::new();
     let mut tty = Pty::open(&mut fullscreen(&cli, &sock));
     tty.ready().await;
@@ -141,9 +139,7 @@ async fn paste_spanning_reads_keeps_the_following_keystrokes() {
 
 #[tokio::test]
 async fn fullscreen_keeps_draft_during_stream_and_restores_terminal() {
-    let Some(sock) = listen().await else {
-        return;
-    };
+    let sock = listen().await;
     let cli = Cli::new();
     let mut cmd = fullscreen(&cli, &sock);
     let mut tty = Pty::open(&mut cmd);
@@ -212,9 +208,7 @@ async fn fullscreen_keeps_draft_during_stream_and_restores_terminal() {
 
 #[tokio::test]
 async fn fullscreen_steers_the_active_turn_and_holds_follow_up_until_settlement() {
-    let Some(sock) = listen().await else {
-        return;
-    };
+    let sock = listen().await;
     let cli = Cli::new();
     let mut tty = Pty::open(&mut fullscreen(&cli, &sock));
     tty.ready().await;
@@ -288,7 +282,7 @@ async fn fullscreen_steers_the_active_turn_and_holds_follow_up_until_settlement(
 
 #[tokio::test]
 async fn fullscreen_restores_follow_up_on_output_limit_instead_of_dispatching_it() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let mut tty = Pty::open(&mut fullscreen(&cli, &sock));
     tty.ready().await;
@@ -575,7 +569,7 @@ impl Pty {
 
 #[tokio::test]
 async fn busy_model_switch_leaves_config_unchanged_then_cycles_and_saves_effort() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let addr = sock.local_addr().unwrap();
     let cli = Cli::new();
     let mut alt = route("second", addr);
@@ -657,8 +651,8 @@ async fn busy_model_switch_leaves_config_unchanged_then_cycles_and_saves_effort(
 
 #[tokio::test]
 async fn ambiguous_model_needs_confirmation_but_qualified_id_routes_typeahead() {
-    let Some(a) = listen().await else { return };
-    let Some(b) = listen().await else { return };
+    let a = listen().await;
+    let b = listen().await;
     let cli = Cli::new();
     let first = route("same", a.local_addr().unwrap());
     let mut second = route("same", b.local_addr().unwrap());
@@ -721,7 +715,7 @@ async fn model_list_request(sock: &TcpListener, authenticated: bool) -> tokio::n
 
 #[tokio::test]
 async fn model_discovery_merges_in_place_and_persists_runtime_windows() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let addr = sock.local_addr().unwrap();
     let cli = Cli::new();
     let mut base = route("qwen-base", addr);

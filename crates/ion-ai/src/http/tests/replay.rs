@@ -237,9 +237,7 @@ fn filtering_private_replies_preserves_inline_change_positions() {
 
 #[test]
 fn per_request_declared_headers_partition_streamed_replay() {
-    let Some(sock) = listener() else {
-        return;
-    };
+    let sock = listener();
     let auth = |acct: &str| RequestAuth {
         headers: vec![("chatgpt-account-id".into(), acct.into())],
         ..RequestAuth::default()
@@ -268,9 +266,7 @@ fn per_request_declared_headers_partition_streamed_replay() {
 
 #[test]
 fn http_scopes_native_items_and_stateful_prefixes_independently() {
-    let (Some(a), Some(b)) = (listener(), listener()) else {
-        return;
-    };
+    let (a, b) = (listener(), listener());
     let mut req = request("same");
     let (_, resp) = send(
         &a,

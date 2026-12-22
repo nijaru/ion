@@ -70,23 +70,13 @@ fn usage(input: u64, output: u64, read: u64, write: u64) -> Value {
     }})
 }
 
-pub(super) async fn listen() -> Option<TcpListener> {
-    match TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await {
-        Ok(sock) => Some(sock),
-        Err(err)
-            if err.kind() == io::ErrorKind::PermissionDenied
-                && std::env::var_os("CI").is_none() =>
-        {
-            eprintln!("loopback unavailable: {err}");
-            None
-        }
-        Err(err) => panic!("loopback bind failed: {err}"),
-    }
+pub(super) async fn listen() -> TcpListener {
+    TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap()
 }
 
 #[tokio::test]
 async fn print_continue_reopens_the_latest_session_in_this_folder() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
         .await;
@@ -135,7 +125,7 @@ async fn print_continue_reopens_the_latest_session_in_this_folder() {
 
 #[tokio::test]
 async fn killed_during_summary_leaves_one_recoverable_continuation() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
         .await;
@@ -203,7 +193,7 @@ async fn killed_during_summary_leaves_one_recoverable_continuation() {
 
 #[tokio::test]
 async fn refusal_after_a_streamed_write_prevents_the_file_effect() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
         .await;
@@ -230,7 +220,7 @@ async fn refusal_after_a_streamed_write_prevents_the_file_effect() {
 
 #[tokio::test]
 async fn nested_edit_error_guides_a_retry_without_executing_the_bad_call() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
         .await;
@@ -299,7 +289,7 @@ async fn nested_edit_error_guides_a_retry_without_executing_the_bad_call() {
 
 #[tokio::test]
 async fn edit_shorthand_is_validated_and_replayed_as_canonical_edits() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
         .await;
@@ -402,7 +392,7 @@ async fn edit_shorthand_is_validated_and_replayed_as_canonical_edits() {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test]
 async fn workspace_write_scopes_the_stock_catalog_and_real_effects() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
         .await;
@@ -481,9 +471,7 @@ async fn workspace_write_scopes_the_stock_catalog_and_real_effects() {
 
 #[tokio::test]
 async fn headless_sse_executes_coding_tools_and_inspects_saved_results() {
-    let Some(mut sock) = listen().await else {
-        return;
-    };
+    let mut sock = listen().await;
     let cli = Cli::new();
     let url = format!("http://{}/v1", sock.local_addr().unwrap());
     cli.use_local(&url).await;
@@ -627,7 +615,7 @@ async fn headless_sse_executes_coding_tools_and_inspects_saved_results() {
 #[cfg(unix)]
 #[tokio::test]
 async fn prompt_model_override_keeps_slashes_and_scrubs_configured_keys() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let url = format!("http://{}/v1", sock.local_addr().unwrap());
     for (name, extra) in [
@@ -687,9 +675,7 @@ async fn signal_reaps_running_shell_in_each_stdio_mode() {
         unistd::Pid,
     };
 
-    let Some(mut sock) = listen().await else {
-        return;
-    };
+    let mut sock = listen().await;
     let cli = Cli::new();
     cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
         .await;

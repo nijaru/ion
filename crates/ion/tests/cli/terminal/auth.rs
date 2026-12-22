@@ -35,7 +35,7 @@ async fn prompt_with_key(tty: &mut Pty, sock: &TcpListener, key: &str) {
 
 #[tokio::test]
 async fn tui_login_rotates_the_key_on_the_next_turn() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let home = save(&cli, vec![route("first", sock.local_addr().unwrap())]);
     let config = fs::read(home.path().join("config.json")).unwrap();
@@ -54,7 +54,7 @@ async fn tui_login_rotates_the_key_on_the_next_turn() {
 
 #[tokio::test]
 async fn tui_logout_disables_the_live_route_without_credentials() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let home = save(&cli, vec![route("first", sock.local_addr().unwrap())]);
     let config = fs::read(home.path().join("config.json")).unwrap();
@@ -92,7 +92,7 @@ async fn tui_logout_disables_the_live_route_without_credentials() {
 
 #[tokio::test]
 async fn logout_disables_the_route_even_if_config_broke_after_launch() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let home = save(&cli, vec![route("first", sock.local_addr().unwrap())]);
     let path = home.path().join("config.json");
@@ -124,7 +124,7 @@ async fn logout_disables_the_route_even_if_config_broke_after_launch() {
 
 #[tokio::test]
 async fn tui_auth_reports_env_precedence_and_logout_keeps_the_env_key() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let mut r = route("first", sock.local_addr().unwrap());
     r.api_key_env = Some(KEY_ENV.into());
@@ -168,7 +168,7 @@ async fn tui_login_refuses_plain_http_lan_without_prompting_for_a_key() {
 #[tokio::test]
 async fn providers_add_a_route_then_switch_without_changing_the_draft_or_default() {
     let cli = Cli::new();
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let first = route("first", "127.0.0.1:1");
     let home = save(&cli, vec![first.clone()]);
     let db = home.sessions().join("switch.db");
@@ -459,7 +459,7 @@ async fn first_run_never_retries_a_saved_default_with_catalog_credentials() {
 
 #[tokio::test]
 async fn explicit_model_login_preserves_the_literal_draft_and_global_default() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let first = route("first", "127.0.0.1:1");
     let mut second = route("second", sock.local_addr().unwrap());
@@ -539,7 +539,7 @@ async fn login_reactivates_the_exact_unavailable_saved_route() {
 
 #[tokio::test]
 async fn unavailable_active_route_holds_the_initial_prompt_without_falling_back() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let home = save(
         &cli,
@@ -572,7 +572,7 @@ async fn unavailable_active_route_holds_the_initial_prompt_without_falling_back(
 
 #[tokio::test]
 async fn first_run_holds_the_initial_prompt_until_confirmation() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let home = IonHome::new(cli.home());
     home.update_config::<_, ConfigError>(|cfg| {
@@ -660,7 +660,7 @@ async fn auth_selectors_pick_providers_hide_keys_and_restore_the_terminal() {
 
 #[tokio::test]
 async fn provider_setup_does_not_suspend_during_a_turn() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let home = save(&cli, vec![route("first", sock.local_addr().unwrap())]);
     let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--read-only"]));
@@ -739,7 +739,7 @@ async fn sigquit_restores_hidden_login_terminal_without_saving() {
 async fn browser_callback_keeps_terminal_hidden_through_token_exchange() {
     use url::Url;
 
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let mut tty = Pty::open(
         cli.cmd(["login", "openai-codex", "--no-browser"])

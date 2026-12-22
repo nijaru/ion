@@ -68,7 +68,7 @@ fn partial_terminal_lines_are_discarded_at_eof() {
         (WireFormat::ChatCompletions, chat),
         (WireFormat::Responses, DONE.trim_end()),
     ] {
-        let Some(sock) = listener() else { return };
+        let sock = listener();
         let (url, join) = server(sock, reply("200 OK", raw));
         let client = HttpClient::new(endpoint(url.as_str(), wire)).unwrap();
         runtime().block_on(async {
@@ -87,7 +87,7 @@ fn partial_terminal_lines_are_discarded_at_eof() {
 #[test]
 fn sse_invalid_request_context_errors_use_the_http_classification() {
     for msg in ["The prompt is too long.", "Context length exceeded"] {
-        let Some(sock) = listener() else { return };
+        let sock = listener();
         let err = json!({"type":"error","error":{"type":"invalid_request_error","message":msg}});
         let (url, join) = server(sock, reply("200 OK", &format!("data: {err}\n\n")));
         let client = HttpClient::new(endpoint(url.as_str(), WireFormat::Responses)).unwrap();
@@ -110,7 +110,7 @@ fn stale_continuations_retry_with_full_input_for_http_and_early_sse_errors() {
         ("400 Bad Request", MISSING.into()),
         ("200 OK", format!("data: {MISSING}\n\n")),
     ] {
-        let Some(sock) = listener() else { return };
+        let sock = listener();
         let url = format!("http://{}", sock.local_addr().unwrap());
         let join = thread::spawn(move || {
             let mut bodies = Vec::new();
@@ -148,7 +148,7 @@ fn stale_continuations_retry_with_full_input_for_http_and_early_sse_errors() {
 
 #[test]
 fn stale_continuation_fails_without_a_retry_after_a_delta() {
-    let Some(sock) = listener() else { return };
+    let sock = listener();
     let check = sock.try_clone().unwrap();
     let (url, join) = server(
         sock,

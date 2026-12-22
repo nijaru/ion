@@ -23,7 +23,7 @@ pub(super) async fn say(conn: &mut tokio::net::TcpStream, text: &str) {
 
 #[tokio::test]
 async fn reload_does_not_widen_saved_access_and_overrides_are_temporary() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     save(&cli, vec![route("local", sock.local_addr().unwrap())]);
     success(cli.run(&["access", "read-only"]).await);
@@ -193,7 +193,7 @@ async fn startup_picker_does_not_create_a_journal_or_worktree() {
 
 #[tokio::test]
 async fn inline_session_headers_separate_content_not_empty_sessions() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     save(&cli, vec![route("first", sock.local_addr().unwrap())]);
     let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
@@ -213,7 +213,7 @@ async fn inline_session_headers_separate_content_not_empty_sessions() {
 
 #[tokio::test]
 async fn new_session_keeps_reloaded_prompt_files() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     save(&cli, vec![route("first", sock.local_addr().unwrap())]);
     let write = |version: &str| {
@@ -292,7 +292,7 @@ async fn failed_settings_save_does_not_invert_the_next_toggle() {
 
 #[tokio::test]
 async fn thinking_toggle_repaints_completed_replies_in_both_layouts() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     for fullscreen in [false, true] {
         let cli = Cli::new();
         save(&cli, vec![route("local", sock.local_addr().unwrap())]);
@@ -392,7 +392,7 @@ async fn thinking_toggle_repaints_completed_replies_in_both_layouts() {
 
 #[tokio::test]
 async fn older_thoughts_fold_before_they_reach_native_scrollback() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     save(&cli, vec![route("local", sock.local_addr().unwrap())]);
     let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--inline"]));
@@ -443,7 +443,7 @@ async fn older_thoughts_fold_before_they_reach_native_scrollback() {
 
 #[tokio::test]
 async fn inline_thinking_repaints_multiple_turns_after_visiting_settings() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let home = save(&cli, vec![route("local", sock.local_addr().unwrap())]);
     home.update_config::<_, ion_harness::config::ConfigError>(|cfg| {
@@ -579,7 +579,7 @@ async fn tty_continuity_and_settings_use_the_saved_config() {
 
 #[tokio::test]
 async fn resume_on_the_same_model_uses_cold_start_effort_not_the_previous_session() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let mut base = route("base", sock.local_addr().unwrap());
     base.default_effort = Some(Effort::Medium);
@@ -656,7 +656,7 @@ async fn resume_picker_checks_cli_thinking_against_the_saved_model() {
 
 #[tokio::test]
 async fn initial_cli_and_stdin_prompts_are_literal() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     save(&cli, vec![route("first", sock.local_addr().unwrap())]);
     for piped in [false, true] {
@@ -736,7 +736,7 @@ async fn paused(home: &IonHome, route: &Route, cwd: &Path, saved_cwd: &Path) -> 
 
 #[tokio::test]
 async fn reopen_recovers_with_the_saved_route_and_workspace() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let addr = sock.local_addr().unwrap();
     for flag in ["-c", "-r", "/resume"] {
         let cli = Cli::new();
@@ -831,7 +831,7 @@ async fn reopen_recovers_with_the_saved_route_and_workspace() {
 async fn unavailable_paused_route_reopens_passively_and_recovers_after_login() {
     use ion_harness::auth::AuthStore;
 
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     for flag in ["-c", "-r"] {
         let cli = Cli::new();
         let cwd = cli.path().join("workspace");
@@ -889,7 +889,7 @@ async fn unavailable_paused_route_reopens_passively_and_recovers_after_login() {
 #[tokio::test]
 async fn new_moves_queued_follow_ups_into_the_draft_without_sending() {
     for saved in [false, true] {
-        let Some(sock) = listen().await else { return };
+        let sock = listen().await;
         let cli = Cli::new();
         let home = save(&cli, vec![route("first", sock.local_addr().unwrap())]);
         let mut cmd = cli.cmd(["--read-only"]);
@@ -951,7 +951,7 @@ async fn new_moves_queued_follow_ups_into_the_draft_without_sending() {
 
 #[tokio::test]
 async fn compact_reports_no_op_success_local_fallback_and_busy_error() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let home = save(&cli, vec![route("first", sock.local_addr().unwrap())]);
     let mut tty = Pty::open(&mut cli.cmd(["--read-only"]));
@@ -1364,7 +1364,7 @@ fn journal_inputs(path: &Path) -> Vec<String> {
 
 #[tokio::test]
 async fn resume_keeps_unsent_input_with_its_journal() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let home = save(&cli, vec![route("test", sock.local_addr().unwrap())]);
     let dir = home.sessions();
@@ -1488,7 +1488,7 @@ async fn resume_keeps_unsent_input_with_its_journal() {
 
 #[tokio::test]
 async fn branch_search_finds_later_lines_and_restores_the_whole_prompt() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let home = save(&cli, vec![route("branch", sock.local_addr().unwrap())]);
     let db = home.sessions().join("search.db");
@@ -1526,7 +1526,7 @@ async fn branch_search_finds_later_lines_and_restores_the_whole_prompt() {
 
 #[tokio::test]
 async fn fork_clone_and_tree_switch_branches() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let home = save(&cli, vec![route("fork", sock.local_addr().unwrap())]);
     let db = home.sessions().join("fork-src.db");

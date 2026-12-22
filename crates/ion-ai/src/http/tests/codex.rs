@@ -68,7 +68,7 @@ fn sends_request_auth_and_redacts_http_and_sse_errors() {
             ),
         ),
     ] {
-        let Some(sock) = listener() else { return };
+        let sock = listener();
         let (mut url, join) = server(
             sock,
             format!(

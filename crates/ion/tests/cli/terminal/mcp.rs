@@ -45,7 +45,7 @@ with open('shutdown', 'w') as f: f.write(str(os.getpid()))
 #[tokio::test]
 async fn reload_reaps_started_mcp_server_and_replaces_catalog() {
     use super::sessions::{request, say};
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let home = save(&cli, vec![route("a", sock.local_addr().unwrap())]);
     configure(&cli, &home);

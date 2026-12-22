@@ -66,7 +66,7 @@ async fn next(rx: &mut BufReader<ChildStdout>) -> Value {
 
 #[tokio::test]
 async fn attaches_images_only_to_the_first_prompt() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let peer = Cli::new();
     setup(&peer, &sock).await;
@@ -186,7 +186,7 @@ async fn rejects_unsupported_and_oversized_images_before_spawn() {
 
 #[tokio::test]
 async fn plain_tool_and_sequential_prompts_without_local_config() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let peer = Cli::new();
     setup(&peer, &sock).await;
@@ -246,7 +246,7 @@ async fn plain_tool_and_sequential_prompts_without_local_config() {
 
 #[tokio::test]
 async fn json_streams_before_settlement_and_loads_a_saved_session() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let peer = Cli::new();
     setup(&peer, &sock).await;
@@ -378,7 +378,7 @@ async fn json_streams_before_settlement_and_loads_a_saved_session() {
 
 #[tokio::test]
 async fn sigterm_cancels_an_inflight_turn_and_reaps_peer() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let peer = Cli::new();
     setup(&peer, &sock).await;
@@ -449,7 +449,7 @@ async fn sigterm_cancels_an_inflight_turn_and_reaps_peer() {
 
 #[tokio::test]
 async fn non_end_turn_stop_reason_fails_and_stops_batch() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let peer = Cli::new();
     setup(&peer, &sock).await;

@@ -53,7 +53,7 @@ fn responses_tool_items_require_a_qualified_native_route() {
 #[test]
 fn responses_compact_sends_full_input_and_replays_every_returned_item() {
     use serde_json::{Value, json};
-    let Some(sock) = listener() else { return };
+    let sock = listener();
     let output = json!([
         {"role":"user","content":"task"},
         {"type":"compaction","id":"c1","encrypted_content":"opaque"},
@@ -119,7 +119,7 @@ fn responses_compact_sends_full_input_and_replays_every_returned_item() {
 
 #[test]
 fn native_summary_request_and_replay_are_scoped_and_preserve_evidence() {
-    let Some(sock) = listener() else { return };
+    let sock = listener();
     let reply = r#"{"content":[{"type":"compaction","content":" Keep this. ","signature":"sig"}],"stop_reason":"compaction"}"#;
     let (url, join) = server(
         sock,
@@ -312,15 +312,8 @@ fn parses_both_retry_after_forms() {
     assert_eq!(retry_after(&h, now), None);
 }
 
-fn listener() -> Option<TcpListener> {
-    match TcpListener::bind((Ipv4Addr::LOCALHOST, 0)) {
-        Ok(sock) => Some(sock),
-        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
-            eprintln!("loopback unavailable: {err}");
-            None
-        }
-        Err(err) => panic!("loopback bind failed: {err}"),
-    }
+fn listener() -> TcpListener {
+    TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap()
 }
 
 fn server(sock: TcpListener, reply: String) -> (Url, thread::JoinHandle<(String, String)>) {
@@ -375,7 +368,7 @@ fn retries_builder_error_with_bundled_roots_and_keeps_http_settings() {
     .unwrap();
     assert_eq!(n.get(), 2);
 
-    let Some(sock) = listener() else { return };
+    let sock = listener();
     let (url, join) = server(
         sock,
         "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".into(),
@@ -431,9 +424,7 @@ fn transport_error_omits_attached_request_url() {
 
 #[test]
 fn refuses_redirect_without_forwarding_headers() {
-    let (Some(target), Some(sock)) = (listener(), listener()) else {
-        return;
-    };
+    let (target, sock) = (listener(), listener());
     target.set_nonblocking(true).unwrap();
     let (url, join) = server(
         sock,
@@ -462,7 +453,7 @@ fn refuses_redirect_without_forwarding_headers() {
 
 #[test]
 fn streams_sse_through_the_http_entry_point() {
-    let Some(sock) = listener() else { return };
+    let sock = listener();
     let sse = concat!(
         "data: {\"choices\":[{\"delta\":{\"content\":\"hi 🦀\"}}]}\r\n\r\n",
         "data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\n",
@@ -643,7 +634,7 @@ fn reply_chunked(conn: &mut TcpStream, eof: bool) {
 }
 
 fn two_streams(delay_eof: bool) {
-    let Some(sock) = listener() else { return };
+    let sock = listener();
     let url = format!("http://{}", sock.local_addr().unwrap());
     let join = thread::spawn(move || {
         let (mut conn, _) = sock.accept().unwrap();

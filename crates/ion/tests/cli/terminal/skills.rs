@@ -22,7 +22,7 @@ async fn interactive_skill_completion_expands_only_the_exact_unescaped_name() {
     const OTHER: &str = "Use the unrelated report procedure.";
     const TASK: &str = "Summarize the sample.";
 
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     save(&cli, vec![route("first", sock.local_addr().unwrap())]);
     let cwd = cli.path().join("workspace");
@@ -107,7 +107,7 @@ async fn interactive_skill_completion_expands_only_the_exact_unescaped_name() {
 
 #[tokio::test]
 async fn instruction_warnings_follow_the_loaded_workspace() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     save(&cli, vec![route("first", sock.local_addr().unwrap())]);
     let path = cli.path().join("AGENTS.md");
@@ -127,7 +127,7 @@ async fn instruction_warnings_follow_the_loaded_workspace() {
 
 #[tokio::test]
 async fn skill_commands_and_prompt_share_the_accepted_workspace() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     save(&cli, vec![route("first", sock.local_addr().unwrap())]);
     let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--read-only"]));
@@ -176,7 +176,7 @@ fn assert_literal(req: &Value) {
 
 #[tokio::test]
 async fn queued_skill_previews_and_restores_the_editable_invocation() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     save(&cli, vec![route("first", sock.local_addr().unwrap())]);
     skill(&cli, "private-report", true, BODY);
@@ -215,7 +215,7 @@ async fn queued_skill_previews_and_restores_the_editable_invocation() {
 
 #[tokio::test]
 async fn memory_recall_rereads_the_skill_instead_of_resending_its_expansion() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     for flag in ["--no-session", "--inline"] {
         let cli = Cli::new();
         let home = save(&cli, vec![route("first", sock.local_addr().unwrap())]);
@@ -258,7 +258,7 @@ async fn memory_recall_rereads_the_skill_instead_of_resending_its_expansion() {
 
 #[tokio::test]
 async fn fresh_recall_keeps_the_invocation_not_the_expansion_or_conversation() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     save(&cli, vec![route("first", sock.local_addr().unwrap())]);
     skill(&cli, "private-report", true, BODY);
@@ -298,7 +298,7 @@ async fn fresh_recall_keeps_the_invocation_not_the_expansion_or_conversation() {
 
 #[tokio::test]
 async fn history_distinguishes_a_skill_from_the_same_text_sent_literally() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     save(&cli, vec![route("first", sock.local_addr().unwrap())]);
     skill(&cli, "private-report", true, BODY);
@@ -348,7 +348,7 @@ async fn history_distinguishes_a_skill_from_the_same_text_sent_literally() {
 
 #[tokio::test]
 async fn escaped_skills_stay_literal_in_history_and_after_reopen() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     save(&cli, vec![route("first", sock.local_addr().unwrap())]);
     skill(&cli, "private-report", true, BODY);
@@ -386,7 +386,7 @@ async fn escaped_skills_stay_literal_in_history_and_after_reopen() {
 
 #[tokio::test]
 async fn rejected_skill_prompt_stays_literal_when_recalled_and_retried() {
-    let Some(sock) = listen().await else { return };
+    let sock = listen().await;
     let cli = Cli::new();
     let home = save(&cli, vec![route("first", sock.local_addr().unwrap())]);
     let store = ion_harness::auth::AuthStore::new(home);
