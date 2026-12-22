@@ -98,6 +98,17 @@ struct Args {
     timeout_secs: Option<f64>,
 }
 
+fn yield_wait(ms: u64) -> Duration {
+    Duration::from_millis(ms.min(60_000))
+}
+
+#[test]
+fn yield_wait_caps_only_long_waits() {
+    for (requested, actual) in [(0, 0), (59_999, 59_999), (60_000, 60_000), (70_000, 60_000)] {
+        assert_eq!(yield_wait(requested), Duration::from_millis(actual));
+    }
+}
+
 impl Tool for BashTool {
     // Every spawn goes through the sandbox launch seam, which enforces
     // the requested policy or hard-refuses; never a silent downgrade.
@@ -117,14 +128,14 @@ impl Tool for BashTool {
     fn spec(&self) -> ToolSpec {
         spec(
             "bash",
-            "Run command until exit or timeout_secs (no default). Nonzero exit fails. yield_ms (0–60000) limits the wait, not runtime. Collect running jobs by command_id (default wait 1s; 0 polls). Send stdin with newline (empty closes) or stop:true to request cancellation. Session close stops jobs. Limits: 8 active, 16 handles.",
+            "Run a shell command. Nonzero exit fails. If still running, collect by command_id. Send stdin with newline (empty closes) or stop:true to request cancellation. Session close stops jobs. Limits: 8 active, 16 handles.",
             json!({
                 "command": {"type": ["string","null"]},
                 "command_id": {"type": ["string","null"]},
-                "yield_ms": {"type": ["integer","null"], "minimum":0,"maximum":60000},
+                "yield_ms": {"type": ["integer","null"], "minimum":0, "description":"Wait before returning, capped at 60000 ms. Omit to wait for exit on launch or 1s on follow-up. 0 polls."},
                 "stdin": {"type": ["string","null"], "maxLength":65536},
                 "stop": {"type": ["boolean","null"]},
-                "timeout_secs": {"type": ["number", "null"], "exclusiveMinimum": 0}
+                "timeout_secs": {"type": ["number", "null"], "exclusiveMinimum": 0, "description":"Runtime limit in seconds, set at launch. No default."}
             }),
             &[],
         )
@@ -138,14 +149,10 @@ impl Tool for BashTool {
     fn execute(&self, val: Value, ctx: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move {
             let a: Args = args(val)?;
-            if a.yield_ms.is_some_and(|ms| ms > 60000)
-                || a.stdin.as_ref().is_some_and(|s| s.len() > 65536)
-            {
-                return Err(ToolError::InvalidArgs(
-                    "yield_ms exceeds 60000 or stdin exceeds 65536 bytes".into(),
-                ));
+            if a.stdin.as_ref().is_some_and(|s| s.len() > 65536) {
+                return Err(ToolError::InvalidArgs("stdin exceeds 65536 bytes".into()));
             }
-            let wait = a.yield_ms.map(Duration::from_millis);
+            let wait = a.yield_ms.map(yield_wait);
             if let Some(id) = a.command_id {
                 let stop = a.stop.unwrap_or(false);
                 if a.command.is_some() || a.timeout_secs.is_some() {

@@ -51,6 +51,25 @@ async fn start(s: &Session, command: &str) -> String {
 }
 
 #[tokio::test]
+async fn oversized_waits_do_not_reject_launch_or_collection() {
+    let dir = tempdir().unwrap();
+    let rt = runtime(dir.path());
+    let s = rt.open_memory().await.unwrap();
+    let (status, view) = execute(&s, json!({"command":"printf ready", "yield_ms":70000})).await;
+    assert_eq!(status, ToolStatus::Ok, "{view}");
+    assert!(view.contains("ready"));
+    let id = start(&s, "read line; echo received-$line").await;
+    let (status, view) = execute(
+        &s,
+        json!({"command_id":id, "stdin":"ok\n", "yield_ms":70000}),
+    )
+    .await;
+    assert_eq!(status, ToolStatus::Ok, "{view}");
+    assert!(view.contains("received-ok"));
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn managed_input_and_collection_are_scoped_to_the_open_session() {
     let dir = tempdir().unwrap();
     let rt = runtime(dir.path());
