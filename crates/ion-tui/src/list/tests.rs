@@ -1,5 +1,18 @@
 use super::*;
 
+#[test]
+fn arrows_wrap_only_with_focus_and_pages_clamp() {
+    use crate::Key::*;
+    assert_eq!(navigate(Up, Some(0), 5, 3), Some(4));
+    assert_eq!(navigate(Down, Some(4), 5, 3), Some(0));
+    assert_eq!(navigate(Up, None, 5, 3), Some(0));
+    assert_eq!(navigate(Down, None, 0, 3), None);
+    assert_eq!(navigate(PageDown, Some(0), 5, 3), Some(3));
+    assert_eq!(navigate(PageDown, Some(3), 5, 3), Some(4));
+    assert_eq!(navigate(PageUp, Some(1), 5, 3), Some(0));
+    assert_eq!(navigate(Enter, Some(0), 5, 3), None);
+}
+
 fn text(frame: &Frame, y: usize) -> String {
     let w = usize::from(frame.size().0);
     frame.cells()[y * w..(y + 1) * w]

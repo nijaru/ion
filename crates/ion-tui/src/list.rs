@@ -6,6 +6,28 @@ use crate::{
     style::{BOLD, BRAND, DIM, SELECT},
 };
 
+/// Arrows wrap a focused list; paging stops at the ends. A temporarily
+/// missing selection starts at the top without wrapping to the last row.
+pub fn navigate(
+    key: crate::Key,
+    selected: Option<usize>,
+    len: usize,
+    page: usize,
+) -> Option<usize> {
+    use crate::Key;
+    let last = len.checked_sub(1)?;
+    let index = selected.unwrap_or(0).min(last);
+    Some(match key {
+        Key::Up if selected == Some(0) => last,
+        Key::Up => index.saturating_sub(1),
+        Key::Down if selected == Some(last) => 0,
+        Key::Down => (index + 1).min(last),
+        Key::PageUp => index.saturating_sub(page),
+        Key::PageDown => index.saturating_add(page).min(last),
+        _ => return None,
+    })
+}
+
 #[derive(Default)]
 pub struct Window {
     top: usize,

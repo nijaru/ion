@@ -28,18 +28,11 @@ impl Complete {
         match key {
             BACK => self.dismiss(editor),
             _ if self.choices.is_empty() => return Response::Pass,
-            Key::Up | Key::Down | Key::PageUp | Key::PageDown => {
+            _ if let Some(i) =
+                ion_tui::list::navigate(key, Some(self.selected), self.choices.len(), visible) =>
+            {
                 self.window
                     .reveal(self.selected, self.choices.len(), visible);
-                let last = self.choices.len() - 1;
-                let i = match key {
-                    Key::PageUp => self.selected.saturating_sub(visible),
-                    Key::PageDown => (self.selected + visible).min(last),
-                    Key::Up if self.selected == 0 => last,
-                    Key::Up => self.selected - 1,
-                    _ if self.selected == last => 0,
-                    _ => self.selected + 1,
-                };
                 if i != self.selected {
                     self.invalidate_paint();
                     self.selected = i;

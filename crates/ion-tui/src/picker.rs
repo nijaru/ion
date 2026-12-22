@@ -115,17 +115,15 @@ impl<Id: Eq + Clone> Picker<Id> {
                     .filter(|row| row.available)
                     .map(|row| row.id.clone());
             }
-            Key::Up if self.index == 0 && self.selected().is_some() => self.scroll_by(isize::MAX),
-            Key::Down if self.index + 1 == self.len() && self.selected().is_some() => {
-                self.scroll_by(-isize::MAX)
-            }
-            Key::Up => self.scroll_by(-1),
-            Key::Down => self.scroll_by(1),
             Key::Home => self.scroll_by(-isize::MAX),
             Key::End => self.scroll_by(isize::MAX),
-            Key::PageUp => self.scroll_by(-(self.limit as isize)),
-            Key::PageDown => self.scroll_by(self.limit as isize),
-            _ => {}
+            _ => {
+                let selected = self.selected().map(|_| self.index);
+                let index = crate::list::navigate(key, selected, self.len(), self.limit)?;
+                if selected != Some(index) {
+                    self.focus(index, None);
+                }
+            }
         }
         None
     }
