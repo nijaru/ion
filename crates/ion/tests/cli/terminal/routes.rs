@@ -4,6 +4,33 @@ use super::{
 };
 
 #[tokio::test]
+async fn new_reapplies_launch_model_and_thinking_without_saving_them() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("base", sock.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd([
+        "--no-session",
+        "--model",
+        "local/sibling",
+        "--thinking",
+        "high",
+    ]));
+    tty.ready().await;
+    tty.send("\x10").await;
+    tty.check_model("local/base").await;
+    tty.send("/new\rcheck\r").await;
+    let (mut conn, req) = request(&sock).await;
+    assert_eq!(req["model"], "sibling");
+    assert_eq!(req["reasoning_effort"], "high");
+    say(&mut conn, "checked").await;
+    tty.until_idle("checked").await;
+    tty.send("\x04").await;
+    tty.done().await;
+    assert_eq!(active(&home).model, "base");
+    assert!(home.load().unwrap().route("local", "sibling").is_none());
+}
+
+#[tokio::test]
 async fn temporary_custom_launch_survives_reload_but_not_connection_replacement() {
     let cli = Cli::new();
     let home = save(&cli, vec![route("base", "127.0.0.1:1")]);

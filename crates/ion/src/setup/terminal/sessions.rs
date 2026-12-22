@@ -126,7 +126,7 @@ impl Host<'_> {
             .is_none_or(|s| s.cwd.is_none())
             .then_some(settings.cwd);
         let cfg = setup.home.load()?;
-        let explicit = target.saved().and(self.cli.model.as_deref());
+        let explicit = self.cli.model.as_deref();
         let binding = target.saved().and_then(|s| s.model.as_ref());
         let (model, route, suffix) = if let Some(binding) = binding.filter(|b| b.wins(explicit)) {
             let saved = binding.model();
@@ -167,6 +167,7 @@ impl Host<'_> {
         };
         check_effort(route.as_ref(), setup.opts.effort)?;
         if explicit.is_some()
+            && !matches!(target, Target::Memory)
             && let Some(route) = &route
             && cfg.bound_route(&route.provider, &route.model).is_none()
         {
