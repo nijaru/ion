@@ -38,7 +38,6 @@ pub(super) fn rows() -> Vec<PickerRow<Choice>> {
             label(ALT_PREV_MODEL)
         ),
         help(EFFORT, "Choose thinking effort"),
-        help(PICK_EFFORT, "Choose thinking effort"),
         help(SAVE, "Pin or unpin the default model"),
         help(COPY_REPLY, "Copy the last assistant reply"),
         help(THINKING, "Show or hide thinking"),

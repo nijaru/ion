@@ -385,7 +385,7 @@ fn reasoning_picker_and_direct_input_share_route_efforts() {
     assert_eq!(app.next_action(), None);
     app.key(Key::Escape);
     app.composer.insert("keep draft");
-    app.key(Key::AltChar('t'));
+    app.key(Key::ShiftTab);
     assert_eq!(app.menu.as_ref().unwrap().picker.len(), 6);
     app.key(Key::Escape);
     assert_eq!(app.composer.text(), "keep draft");

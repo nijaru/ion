@@ -7,7 +7,6 @@ pub(super) const NEXT_MODEL: Key = Key::Ctrl('p');
 pub(super) const PREV_MODEL: Key = Key::CtrlShift('p');
 pub(super) const ALT_PREV_MODEL: Key = Key::AltChar('p');
 pub(super) const EFFORT: Key = Key::ShiftTab;
-pub(super) const PICK_EFFORT: Key = Key::AltChar('t');
 pub(super) const COPY_REPLY: Key = Key::Ctrl('x');
 pub(super) const THINKING: Key = Key::Ctrl('t');
 pub(super) const COMMANDS: Key = Key::AltChar('e');
