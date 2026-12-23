@@ -376,14 +376,21 @@ fn reasoning_picker_and_direct_input_share_route_efforts() {
             "{status}"
         );
     }
+    let mut out = crate::ShadowDiff::new(Vec::new());
     app.key(Key::ShiftTab);
+    app.render(std::time::Instant::now(), &mut out).unwrap();
     app.key(Key::ShiftTab);
+    assert!(app.menu.is_none());
     assert_eq!(
-        app.menu.as_ref().unwrap().picker.selected().unwrap().label,
-        "off"
+        app.next_action(),
+        Some(Action::SaveThinking(Some(Effort::Off)))
     );
-    assert_eq!(app.next_action(), None);
-    app.key(Key::Escape);
+    app.key(Key::ShiftTab);
+    app.key(Key::Down);
+    app.key(Key::Up);
+    app.render(std::time::Instant::now(), &mut out).unwrap();
+    app.key(Key::ShiftTab);
+    assert_eq!(app.next_action(), Some(Action::SaveThinking(None)));
     app.composer.insert("keep draft");
     app.key(Key::ShiftTab);
     assert_eq!(app.menu.as_ref().unwrap().picker.len(), 6);

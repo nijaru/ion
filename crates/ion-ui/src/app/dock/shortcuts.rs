@@ -129,7 +129,13 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
             exit,
         ],
         MenuKind::Thinking | MenuKind::Manage if choice.is_none() => &[clear, exit],
-        MenuKind::Thinking if level => &[&hint(ACCEPT, "save level"), exit],
+        MenuKind::Thinking if level && menu.models.navigated => &["Shift+Tab / Enter save", exit],
+        MenuKind::Thinking if level => &[
+            &hint(EFFORT, "cycle"),
+            "↑↓ navigate",
+            &hint(ACCEPT, "save level"),
+            exit,
+        ],
         MenuKind::Thinking => &[select, &hint(SAVE, pin), exit],
         MenuKind::Speed => match choice {
             Some(Choice::Pick(pick)) => &[select, &hint(SAVE, pick.save_label()), exit],
@@ -179,6 +185,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
         MenuKind::Scoped if selected.is_some() => {
             &[&hint(ACCEPT, "toggle"), &hint(SAVE, "save"), esc]
         }
+        MenuKind::Thinking if level => actions,
         MenuKind::Thinking | MenuKind::Speed if choice.is_some() => {
             &[select, &hint(SAVE, pin), exit]
         }

@@ -525,11 +525,6 @@ impl TuiApp {
         let Some(menu) = &mut self.menu else {
             return false;
         };
-        let key = if menu.kind == MenuKind::Thinking && key == Key::ShiftTab {
-            Key::Down
-        } else {
-            key
-        };
         if matches!(
             menu.kind,
             MenuKind::Settings | MenuKind::Model | MenuKind::Scoped

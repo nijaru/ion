@@ -266,12 +266,13 @@ impl Menu {
 
     // A secondary confirmation needs the same painted row as Enter.
     pub(in crate::app) fn confirms(&self, key: Key) -> bool {
-        matches!(
-            (self.kind, key),
-            (_, ACCEPT)
-                | (MenuKind::Model | MenuKind::Thinking | MenuKind::Speed, SAVE)
-                | (MenuKind::Changes, REVISE)
-        )
+        (key == EFFORT && self.kind == MenuKind::Thinking && self.staged().is_none())
+            || matches!(
+                (self.kind, key),
+                (_, ACCEPT)
+                    | (MenuKind::Model | MenuKind::Thinking | MenuKind::Speed, SAVE)
+                    | (MenuKind::Changes, REVISE)
+            )
     }
 
     pub(super) fn key(&mut self, key: Key) -> Option<Choice> {
@@ -286,6 +287,21 @@ impl Menu {
                 || (self.query.is_empty() && key == Key::Char(' ')))
         {
             return Some(self.picker.selected()?.id.clone());
+        }
+        if self.kind == MenuKind::Thinking && self.staged().is_none() {
+            if key == EFFORT && !self.models.navigated {
+                self.picker.painted_selection()?;
+                let (position, count) = self.picker.position()?;
+                return Some(self.picker.rows()[position % count].id.clone());
+            }
+            let before = self.picker.position();
+            let result = self.picker.key(if matches!(key, EFFORT | SAVE) {
+                ACCEPT
+            } else {
+                key
+            });
+            self.models.navigated |= before != self.picker.position();
+            return result;
         }
         if self.confirms(key) {
             return self.picker.key(Key::Enter);

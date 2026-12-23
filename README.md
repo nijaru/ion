@@ -54,7 +54,7 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 | `Ctrl+Z` | Suspend Ion in a Unix shell with job control. Run `fg` to resume. |
 | `Ctrl+L`, `/model` | Open the model picker. Press `Ctrl+L` again to manage providers without losing your draft. |
 | `Ctrl+P` | Cycle model routes. |
-| `Shift+Tab` | Choose thinking effort. Repeat `Shift+Tab` to advance, `Enter` to save, `Esc` to cancel. |
+| `Shift+Tab` | Choose thinking effort. Press again to cycle and close, or navigate and press `Shift+Tab` or `Enter` to save. `Esc` cancels. |
 | `Ctrl+O` | Expand or collapse tool output without leaving the composer. |
 | `Ctrl+T` | Show or hide reasoning without changing the model’s effort. |
 | `Ctrl+X`, `/copy` | Request a clipboard copy of the latest committed assistant text via OSC 52. |

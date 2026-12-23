@@ -607,8 +607,6 @@ async fn busy_model_switch_leaves_config_unchanged_then_cycles_and_saves_effort(
     );
     tty.send("\x1b[Z").await;
     tty.until_visible("Enter save level").await;
-    tty.send("\x1b[Z").await;
-    tty.until_visible("› xhigh").await;
     assert_eq!(
         home.load()
             .unwrap()
@@ -617,7 +615,7 @@ async fn busy_model_switch_leaves_config_unchanged_then_cycles_and_saves_effort(
             .default_effort,
         Some(Effort::High)
     );
-    tty.send("\r").await;
+    tty.send("\x1b[Z").await;
     tty.until_visible("applies to the next request").await;
     tty.send("\x1b").await;
     tty.until("Turn stopped").await;
