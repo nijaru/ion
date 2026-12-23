@@ -227,13 +227,7 @@ async fn change(
                     format!("Thinking set to {label}, but could not save the default: {err}")
                 })?;
             app.session.meta.default_effort = effort;
-            app.status = Some(if app.busy() {
-                format!("Thinking: {label} · applies to the next request")
-            } else if effort.is_none() {
-                "Thinking: model default".into()
-            } else {
-                format!("Default thinking level: {label}")
-            });
+            app.status = Some(format!("Thinking level: {label}"));
         }
         Action::Tree(target) => {
             let next = host.tree(session, &target).await?;

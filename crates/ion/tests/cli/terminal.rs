@@ -616,7 +616,7 @@ async fn busy_model_switch_leaves_config_unchanged_then_cycles_and_saves_effort(
         Some(Effort::High)
     );
     tty.send("\x1b[Z").await;
-    tty.until_visible("applies to the next request").await;
+    tty.until_visible("Thinking level: xhigh").await;
     tty.send("\x1b").await;
     tty.until("Turn stopped").await;
     assert_eq!(
@@ -647,7 +647,7 @@ async fn busy_model_switch_leaves_config_unchanged_then_cycles_and_saves_effort(
     tty.send("/quit later\r").await;
     tty.until("/quit takes no arguments").await;
     tty.send("\x03/thinking Low\r").await;
-    tty.until_visible("Default thinking level: low").await;
+    tty.until_visible("Thinking level: low").await;
     assert_eq!(active(&home).default_effort, Some(Effort::Low));
     tty.send("\x04").await;
     tty.done().await;
