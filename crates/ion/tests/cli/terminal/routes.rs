@@ -532,7 +532,7 @@ async fn thinking_default_clears_the_session_and_saved_override() {
     tty.send("/thinking\r").await;
     tty.until_visible("Enter save level").await;
     tty.send("\x13").await;
-    tty.until("Cleared default thinking level").await;
+    tty.until("Thinking: model default").await;
     assert_eq!(active(&home).default_effort, None);
     tty.send("/quit\r").await;
     tty.done().await;

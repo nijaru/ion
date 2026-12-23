@@ -230,7 +230,7 @@ async fn change(
             app.status = Some(if app.busy() {
                 format!("Thinking: {label} · applies to the next request")
             } else if effort.is_none() {
-                "Cleared default thinking level".into()
+                "Thinking: model default".into()
             } else {
                 format!("Default thinking level: {label}")
             });
