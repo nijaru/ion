@@ -7,7 +7,7 @@ use crate::{
 
 // Prefer one line. On phones, wrap whole actions rather than clipping the
 // action or hiding the way out. A short terminal needs the rows for choices.
-pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
+pub(super) fn rows(menu: &Menu, w: u16, h: u16, saved: Option<ion_ai::Effort>) -> Vec<Row> {
     let hint = |key, verb: &str| match key {
         crate::Key::Left => format!("← {verb}"),
         crate::Key::Right => format!("→ {verb}"),
@@ -53,6 +53,11 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
     };
     let select: &str = &hint(ACCEPT, verb);
     let clear: &str = if filtered { &hint(CLEAR, "clear") } else { "" };
+    let preference = match choice {
+        Some(Choice::Thinking(Some(e))) if Some(*e) == saved => "Backspace remove default",
+        Some(Choice::Thinking(Some(_))) => "Ctrl+S save default",
+        _ => "",
+    };
     let saving = menu.staged().is_some_and(|pick| pick.save);
     let level = menu.kind == MenuKind::Thinking && menu.staged().is_none();
     let pin = menu.staged().map_or_else(
@@ -129,13 +134,10 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
             exit,
         ],
         MenuKind::Thinking | MenuKind::Manage if choice.is_none() => &[clear, exit],
-        MenuKind::Thinking if level && menu.models.navigated => &["Shift+Tab / Enter save", exit],
-        MenuKind::Thinking if level => &[
-            &hint(EFFORT, "cycle"),
-            "↑↓ navigate",
-            &hint(ACCEPT, "save level"),
-            exit,
-        ],
+        MenuKind::Thinking if level && menu.models.navigated => {
+            &["Shift+Tab / Enter select", preference, "Esc close"]
+        }
+        MenuKind::Thinking if level => &[&hint(EFFORT, "cycle"), select, preference, "Esc close"],
         MenuKind::Thinking => &[select, &hint(SAVE, pin), exit],
         MenuKind::Speed => match choice {
             Some(Choice::Pick(pick)) => &[select, &hint(SAVE, pick.save_label()), exit],
@@ -199,7 +201,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
     };
     let minimal: &[&str] = match menu.kind {
         _ if saving => &[select, esc],
-        _ if level => &[&hint(ACCEPT, "save"), esc],
+        _ if level => &[select, preference, esc],
         MenuKind::Model if conflict => &["ion use", esc],
         MenuKind::Model | MenuKind::Thinking | MenuKind::Speed if choice.is_some() => {
             &[select, &hint(SAVE, pin.trim_end_matches(" default")), esc]

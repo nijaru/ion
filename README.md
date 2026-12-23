@@ -54,7 +54,7 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 | `Ctrl+Z` | Suspend Ion in a Unix shell with job control. Run `fg` to resume. |
 | `Ctrl+L`, `/model` | Open the model picker. Press `Ctrl+L` again to manage providers without losing your draft. |
 | `Ctrl+P` | Cycle model routes. |
-| `Shift+Tab` | Choose thinking effort. Press again to cycle and close, or navigate and press `Shift+Tab` or `Enter` to save. `Esc` cancels. |
+| `Shift+Tab` | Choose thinking effort. Press again to cycle and close, or navigate and press `Shift+Tab` or `Enter` to select. `Esc` closes. |
 | `Ctrl+O` | Expand or collapse tool output without leaving the composer. |
 | `Ctrl+T` | Show or hide reasoning without changing the model’s effort. |
 | `Ctrl+X`, `/copy` | Request a clipboard copy of the latest committed assistant text via OSC 52. |
@@ -322,7 +322,7 @@ in the editor. Sign in or switch models, then press `Enter` to send it.
 - **Speed:** Ion remembers speed per model. On supported Codex models, `standard` uses regular service and `fast` requests priority service, which may increase usage on future runs too.
 - **CLI:** `--model PROVIDER/MODEL` and `--thinking LEVEL` apply at launch and again on `/new` without changing saved preferences. Unique substrings and unqualified IDs (even `vendor/model`) work. Known provider prefixes take precedence. Qualify ambiguous names.
 - **Effort:** Both forms accept `model:effort` (for example, `provider/model:high`). Literal IDs containing colons win first. Qualify discovered IDs such as `local/next:high` with the provider. To request high effort on `local/next` instead, use `--model local/next --thinking high`. An explicit `--thinking` overrides the suffix.
-- **Thinking level:** The picker and `/thinking LEVEL` remember explicit levels per model, regardless of the pin. `/thinking default` clears the saved level. During a turn, changes apply to the next request, not one already in progress.
+- **Thinking level:** The picker and `/thinking LEVEL` change only this session. `/thinking default` restores the configured level. In the thinking picker, `Ctrl+S` saves the highlighted level for the model and `Backspace` removes the highlighted default. Neither changes the current effort. During a turn, changes apply to the next request, not one already in progress.
 
 `--thinking` (`--effort`) accepts `off`, `minimal`, `low`, `medium`, `high`, or
 `xhigh`, subject to model support. `off` requests no reasoning where supported. On Gemini

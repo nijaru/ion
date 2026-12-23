@@ -606,7 +606,7 @@ async fn busy_model_switch_leaves_config_unchanged_then_cycles_and_saves_effort(
         "kept draft"
     );
     tty.send("\x1b[Z").await;
-    tty.until_visible("Enter save level").await;
+    tty.until_visible("Enter select").await;
     assert_eq!(
         home.load()
             .unwrap()
@@ -625,10 +625,10 @@ async fn busy_model_switch_leaves_config_unchanged_then_cycles_and_saves_effort(
             .route("local", "second")
             .unwrap()
             .default_effort,
-        Some(Effort::XHigh)
+        Some(Effort::High)
     );
     tty.send("\x1b[Z").await;
-    tty.until_visible("Enter save level").await;
+    tty.until_visible("Enter select").await;
     tty.send("\x1b").await;
     tty.until_visible("Turn stopped").await;
     tty.send("\x10").await;
@@ -648,7 +648,7 @@ async fn busy_model_switch_leaves_config_unchanged_then_cycles_and_saves_effort(
     tty.until("/quit takes no arguments").await;
     tty.send("\x03/thinking Low\r").await;
     tty.until_visible("Thinking level: low").await;
-    assert_eq!(active(&home).default_effort, Some(Effort::Low));
+    assert_eq!(active(&home).default_effort, None);
     tty.send("\x04").await;
     tty.done().await;
 }

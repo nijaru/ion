@@ -124,7 +124,7 @@ fn phone_picker_shortcuts_wrap_without_cutting_off_actions() {
                 "Esc close",
             ][..],
         ),
-        (MenuKind::Thinking, &["Enter save level", "Esc close"][..]),
+        (MenuKind::Thinking, &["Enter select", "Esc close"][..]),
         (
             MenuKind::Sessions,
             &[

@@ -594,7 +594,7 @@ async fn resume_on_the_same_model_uses_cold_start_effort_not_the_previous_sessio
     assert_eq!(req["reasoning_effort"], "medium");
 
     for (args, expected) in [
-        (vec!["--no-session"], "low"),
+        (vec!["--no-session"], "medium"),
         (vec!["--no-session", "--thinking", "high"], "high"),
     ] {
         let mut tty = Pty::open(&mut cli.cmd(args));
@@ -602,7 +602,7 @@ async fn resume_on_the_same_model_uses_cold_start_effort_not_the_previous_sessio
         tty.send("/thinking low\r").await;
         tty.until_visible("Thinking level: low").await;
         tty.send("\x1b[Z").await;
-        tty.until_visible("Enter save level").await;
+        tty.until_visible("Enter select").await;
         tty.send("\x1b[B").await;
         tty.until_visible("› medium").await;
         tty.send("\x1b").await;

@@ -108,6 +108,7 @@ pub enum Action {
     SendImage,
     #[cfg(unix)]
     Suspend,
+    Think(Option<Effort>),
     SaveThinking(Option<Effort>),
     SaveUiPrefs(UiPrefs),
     SetTool(ToolSetting, bool),

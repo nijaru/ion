@@ -215,19 +215,21 @@ async fn change(
             let state = if enabled { "enabled" } else { "disabled" };
             app.status = Some(format!("{} {state}", tool.label()));
         }
-        Action::SaveThinking(effort) => {
+        Action::Think(effort) => {
             session.set_effort(effort).await.map_err(notice)?;
-            let settings = app
-                .session
-                .settings
-                .insert(session.settings().await.map_err(notice)?);
-            let label = crate::app::commands::effort(effort);
-            host.save_model_effort(&settings.model, effort)
-                .map_err(|err| {
-                    format!("Thinking set to {label}, but could not save the default: {err}")
-                })?;
+            app.session.settings = Some(session.settings().await.map_err(notice)?);
+            app.status = Some(format!(
+                "Thinking level: {}",
+                crate::app::commands::effort(effort)
+            ));
+        }
+        Action::SaveThinking(effort) => {
+            let settings = session.settings().await.map_err(notice)?;
+            host.save_model_effort(&settings.model, effort)?;
             app.session.meta.default_effort = effort;
-            app.status = Some(format!("Thinking level: {label}"));
+            if let Some(menu) = &mut app.menu {
+                menu.refresh_effort(effort);
+            }
         }
         Action::Tree(target) => {
             let next = host.tree(session, &target).await?;

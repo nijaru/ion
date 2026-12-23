@@ -515,7 +515,7 @@ async fn discovered_literal_effort_suffix_is_the_same_request_on_cli_and_termina
 }
 
 #[tokio::test]
-async fn thinking_default_clears_the_session_and_saved_override() {
+async fn thinking_preferences_are_independent_of_session_effort() {
     let sock = listen().await;
     let cli = Cli::new();
     let mut base = route("base", sock.local_addr().unwrap());
@@ -523,17 +523,23 @@ async fn thinking_default_clears_the_session_and_saved_override() {
     let home = save(&cli, vec![base.clone()]);
     let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
     tty.ready().await;
-    tty.send("/thinking default\rcheck\r").await;
+    tty.send("/thinking low\r").await;
+    tty.until_visible("Thinking level: low").await;
+    tty.send("\x1b[Z").await;
+    tty.until_visible("Ctrl+S save default").await;
+    tty.send("\x1b[B").await;
+    tty.until_visible("› medium").await;
+    tty.send("\x13").await;
+    tty.until_visible("Backspace remove default").await;
+    assert_eq!(active(&home).default_effort, Some(Effort::Medium));
+    tty.send("\x7f").await;
+    tty.until_visible("Ctrl+S save default").await;
+    assert_eq!(active(&home).default_effort, None);
+    tty.send("\x1b[27ucheck\r").await;
     let (mut conn, req) = request(&sock).await;
-    assert!(req.get("reasoning_effort").is_none());
+    assert_eq!(req["reasoning_effort"], "low");
     say(&mut conn, "checked").await;
     tty.until("checked").await;
-    assert_eq!(active(&home).default_effort, None);
-    tty.send("/thinking\r").await;
-    tty.until_visible("Enter save level").await;
-    tty.send("\x13").await;
-    tty.until("Thinking level: default").await;
-    assert_eq!(active(&home).default_effort, None);
     tty.send("/quit\r").await;
     tty.done().await;
 

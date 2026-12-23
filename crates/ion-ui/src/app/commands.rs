@@ -21,6 +21,16 @@ pub(super) use settings::Setting;
 
 pub(super) const SKILL: &str = "/skill:";
 
+pub(super) fn effort_label(level: Option<Effort>, saved: Option<Effort>) -> String {
+    if level.is_none() && saved.is_some() {
+        "provider default".into()
+    } else if level.is_some() && level == saved {
+        format!("{}  default", effort(level))
+    } else {
+        effort(level).into()
+    }
+}
+
 pub(in crate::app) fn effort(level: Option<Effort>) -> &'static str {
     level.map_or("default", Effort::label)
 }
@@ -358,7 +368,7 @@ impl TuiApp {
                     ));
                     return;
                 };
-                Action::SaveThinking(level)
+                Action::Think(level.or(self.session.meta.default_effort))
             }
             Kind::Providers => Action::Providers(None),
             Kind::Login if args.is_empty() => Action::ShowLogin,
@@ -456,7 +466,7 @@ impl TuiApp {
             .thinking_choices()
             .map(|level| PickerRow {
                 id: Choice::Thinking(level),
-                label: effort(level).into(),
+                label: effort_label(level, self.session.meta.default_effort),
                 available: true,
             })
             .collect();
@@ -627,7 +637,20 @@ impl TuiApp {
                     self.finish_pick(pick);
                     return true;
                 }
-                Choice::Thinking(level) => Action::SaveThinking(level),
+                Choice::Thinking(level) if matches!(key, SAVE | Key::Backspace) => {
+                    let saved = self.session.meta.default_effort;
+                    match level {
+                        Some(_) if save && level != saved => {
+                            self.actions.push_back(Action::SaveThinking(level))
+                        }
+                        Some(_) if !save && level == saved => {
+                            self.actions.push_back(Action::SaveThinking(None))
+                        }
+                        _ => {}
+                    }
+                    return true;
+                }
+                Choice::Thinking(level) => Action::Think(level),
                 Choice::Session(id) => Action::Switch(id),
                 Choice::Navigate(target) => target.select(),
                 Choice::MoreSessions => {

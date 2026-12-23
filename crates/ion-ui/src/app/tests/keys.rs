@@ -357,15 +357,9 @@ fn reasoning_picker_and_direct_input_share_route_efforts() {
     let mut app = TuiApp::new(80, 24);
     app.session.meta.efforts = Some(&[Effort::Low, Effort::Medium, Effort::High, Effort::XHigh]);
     feed(&mut app, b"/thinking off\r");
-    assert_eq!(
-        app.next_action(),
-        Some(Action::SaveThinking(Some(Effort::Off)))
-    );
+    assert_eq!(app.next_action(), Some(Action::Think(Some(Effort::Off))));
     feed(&mut app, b"/thinking XHigh\r");
-    assert_eq!(
-        app.next_action(),
-        Some(Action::SaveThinking(Some(Effort::XHigh)))
-    );
+    assert_eq!(app.next_action(), Some(Action::Think(Some(Effort::XHigh))));
     for input in ["minimal", "extra"] {
         feed(&mut app, format!("/thinking {input}\r").as_bytes());
         assert!(app.next_action().is_none());
@@ -381,16 +375,13 @@ fn reasoning_picker_and_direct_input_share_route_efforts() {
     app.render(std::time::Instant::now(), &mut out).unwrap();
     app.key(Key::ShiftTab);
     assert!(app.menu.is_none());
-    assert_eq!(
-        app.next_action(),
-        Some(Action::SaveThinking(Some(Effort::Off)))
-    );
+    assert_eq!(app.next_action(), Some(Action::Think(Some(Effort::Off))));
     app.key(Key::ShiftTab);
     app.key(Key::Down);
     app.key(Key::Up);
     app.render(std::time::Instant::now(), &mut out).unwrap();
     app.key(Key::ShiftTab);
-    assert_eq!(app.next_action(), Some(Action::SaveThinking(None)));
+    assert_eq!(app.next_action(), Some(Action::Think(None)));
     app.composer.insert("keep draft");
     app.key(Key::ShiftTab);
     assert_eq!(app.menu.as_ref().unwrap().picker.len(), 6);

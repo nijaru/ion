@@ -4,6 +4,19 @@ use unicode_segmentation::UnicodeSegmentation;
 use super::{Choice, Key, Menu, MenuKind, models};
 
 impl Menu {
+    pub(in crate::app) fn refresh_effort(&mut self, saved: Option<ion_ai::Effort>) {
+        let Some(Choice::Thinking(current)) = self.picker.selected().map(|r| &r.id) else {
+            return;
+        };
+        let selected = Choice::Thinking(*current);
+        for row in &mut self.all_rows {
+            if let Choice::Thinking(level) = row.id {
+                row.label = super::effort_label(level, saved);
+            }
+        }
+        self.picker.reset(self.all_rows.clone(), Some(&selected));
+    }
+
     pub fn filterable(&self) -> bool {
         !matches!(
             self.kind,
@@ -266,7 +279,9 @@ impl Menu {
 
     // A secondary confirmation needs the same painted row as Enter.
     pub(in crate::app) fn confirms(&self, key: Key) -> bool {
-        (key == EFFORT && self.kind == MenuKind::Thinking && self.staged().is_none())
+        (matches!(key, EFFORT | Key::Backspace)
+            && self.kind == MenuKind::Thinking
+            && self.staged().is_none())
             || matches!(
                 (self.kind, key),
                 (_, ACCEPT)
@@ -295,11 +310,13 @@ impl Menu {
                 return Some(self.picker.rows()[position % count].id.clone());
             }
             let before = self.picker.position();
-            let result = self.picker.key(if matches!(key, EFFORT | SAVE) {
-                ACCEPT
-            } else {
-                key
-            });
+            let result = self
+                .picker
+                .key(if matches!(key, EFFORT | SAVE | Key::Backspace) {
+                    ACCEPT
+                } else {
+                    key
+                });
             self.models.navigated |= before != self.picker.position();
             return result;
         }
