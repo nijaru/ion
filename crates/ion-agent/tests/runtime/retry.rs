@@ -53,6 +53,7 @@ async fn a_new_step_reopens_steering_after_the_previous_request_was_frozen() {
     let run = s.submit(input("start")).await.unwrap();
     tokio::time::timeout(Duration::from_secs(3), async {
         streaming.await.unwrap();
+        s.set_effort(Some(ion_ai::Effort::High)).await.unwrap();
         s.steer(run.turn(), None, input("during stream"))
             .await
             .unwrap();
@@ -68,6 +69,8 @@ async fn a_new_step_reopens_steering_after_the_previous_request_was_frozen() {
     .unwrap();
     let requests = provider.requests();
     assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].effort, None);
+    assert_eq!(requests[1].effort, Some(ion_ai::Effort::High));
     assert_eq!(requests[0].messages, [input("start")]);
     assert!(
         requests[1]

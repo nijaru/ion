@@ -602,7 +602,11 @@ async fn resume_on_the_same_model_uses_cold_start_effort_not_the_previous_sessio
         tty.send("/thinking low\r").await;
         tty.until_visible("Default thinking level: low").await;
         tty.send("\x1b[Z").await;
-        tty.until_visible("Thinking level: medium").await;
+        tty.until_visible("Enter save level").await;
+        tty.send("\x1b[Z").await;
+        tty.until_visible("› medium").await;
+        tty.send("\x1b").await;
+        tty.until_visible("Default thinking level: low").await;
         tty.send("/resume\r").await;
         tty.until_visible("original prompt").await;
         tty.send("\r").await;

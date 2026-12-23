@@ -215,27 +215,25 @@ async fn change(
             let state = if enabled { "enabled" } else { "disabled" };
             app.status = Some(format!("{} {state}", tool.label()));
         }
-        Action::Think(effort) | Action::SaveThinking(effort) => {
+        Action::SaveThinking(effort) => {
             session.set_effort(effort).await.map_err(notice)?;
             let settings = app
                 .session
                 .settings
                 .insert(session.settings().await.map_err(notice)?);
             let label = crate::app::commands::effort(effort);
-            if matches!(action, Action::SaveThinking(_)) {
-                host.save_model_effort(&settings.model, effort)
-                    .map_err(|err| {
-                        format!("Thinking set to {label}, but could not save the default: {err}")
-                    })?;
-                app.session.meta.default_effort = effort;
-                app.status = Some(if effort.is_none() {
-                    "Cleared default thinking level".into()
-                } else {
-                    format!("Default thinking level: {label}")
-                });
+            host.save_model_effort(&settings.model, effort)
+                .map_err(|err| {
+                    format!("Thinking set to {label}, but could not save the default: {err}")
+                })?;
+            app.session.meta.default_effort = effort;
+            app.status = Some(if app.busy() {
+                format!("Thinking: {label} · applies to the next request")
+            } else if effort.is_none() {
+                "Cleared default thinking level".into()
             } else {
-                app.status = Some(format!("Thinking level: {label}"));
-            }
+                format!("Default thinking level: {label}")
+            });
         }
         Action::Tree(target) => {
             let next = host.tree(session, &target).await?;

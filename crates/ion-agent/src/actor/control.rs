@@ -407,7 +407,15 @@ impl SessionActor {
                 reply(tx, Ok(()))?;
             }
             Command::SetEffort { effort, tx } => {
-                let out = self.idle().await.map(|()| {
+                // Requests already prepared retain their effort. The next
+                // request reads the updated profile, even within this turn.
+                let ready =
+                    if self.owner.running() && !self.work.restoring() && !self.work.compacting() {
+                        Ok(())
+                    } else {
+                        self.idle().await
+                    };
+                let out = ready.map(|()| {
                     Arc::make_mut(&mut self.profile).effort = effort;
                 });
                 reply(tx, out)?;

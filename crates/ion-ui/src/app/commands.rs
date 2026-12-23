@@ -445,19 +445,6 @@ impl TuiApp {
         true
     }
 
-    pub(super) fn cycle_thinking(&mut self) {
-        if !self.can_think() {
-            return;
-        }
-        let level = self.session.settings.as_ref().and_then(|s| s.effort);
-        let mut levels = self.session.meta.levels();
-        let first = levels.clone().next();
-        levels.position(|l| l == level.or(Some(Effort::Off)));
-        if let Some(next) = levels.next().or(first) {
-            self.actions.push_back(Action::Think(next));
-        }
-    }
-
     pub(super) fn thinking_menu(&mut self) {
         if !self.can_think() {
             return;
@@ -537,6 +524,11 @@ impl TuiApp {
         }
         let Some(menu) = &mut self.menu else {
             return false;
+        };
+        let key = if menu.kind == MenuKind::Thinking && key == Key::ShiftTab {
+            Key::Down
+        } else {
+            key
         };
         if matches!(
             menu.kind,

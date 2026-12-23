@@ -331,7 +331,7 @@ fn unexpected_arguments_never_execute_a_command_or_discard_the_draft() {
 }
 
 #[test]
-fn mandatory_thinking_never_offers_or_cycles_to_off() {
+fn mandatory_thinking_never_offers_off() {
     use ion_ai::Effort;
 
     let mut app = TuiApp::new(80, 24);
@@ -346,13 +346,12 @@ fn mandatory_thinking_never_offers_or_cycles_to_off() {
             .ends_with("Available: default, low, high")
     );
     app.key(Key::ShiftTab);
-    assert_eq!(app.next_action(), Some(Action::Think(Some(Effort::Low))));
-    feed(&mut app, b"/thinking\r");
+    assert_eq!(app.next_action(), None);
     assert_eq!(app.menu.as_ref().unwrap().picker.len(), 3);
 }
 
 #[test]
-fn reasoning_picker_cycle_and_direct_input_share_route_efforts() {
+fn reasoning_picker_and_direct_input_share_route_efforts() {
     use ion_ai::Effort;
 
     let mut app = TuiApp::new(80, 24);
@@ -378,7 +377,13 @@ fn reasoning_picker_cycle_and_direct_input_share_route_efforts() {
         );
     }
     app.key(Key::ShiftTab);
-    assert_eq!(app.next_action(), Some(Action::Think(Some(Effort::Low))));
+    app.key(Key::ShiftTab);
+    assert_eq!(
+        app.menu.as_ref().unwrap().picker.selected().unwrap().label,
+        "off"
+    );
+    assert_eq!(app.next_action(), None);
+    app.key(Key::Escape);
     app.composer.insert("keep draft");
     app.key(Key::AltChar('t'));
     assert_eq!(app.menu.as_ref().unwrap().picker.len(), 6);
