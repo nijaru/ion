@@ -89,14 +89,19 @@ fn numeric_stream_errors_are_retryable() {
 }
 
 #[test]
-fn off_requests_zero_or_the_lowest_level_while_default_omits_thinking() {
+fn off_requires_zero_budget_support() {
     let mut req = fixture::request("google");
-    for (model, expected) in [
-        ("gemini-2.5-pro", json!({"thinkingBudget":128})),
-        ("gemini-2.5-flash", json!({"thinkingBudget":0})),
-        ("gemini-3-flash-preview", json!({"thinkingLevel":"MINIMAL"})),
-        ("models/gemini-4-neon", json!({"thinkingLevel":"LOW"})),
-        ("gemini-3.8-flash", json!({"thinkingLevel":"LOW"})),
+    req.effort = Some(Effort::Off);
+    req.model.model.0 = "gemini-2.5-flash".into();
+    assert_eq!(
+        encode_request(&req).unwrap()["generationConfig"]["thinkingConfig"],
+        json!({"thinkingBudget":0})
+    );
+    for model in [
+        "gemini-2.5-pro",
+        "gemini-3-flash-preview",
+        "models/gemini-4-neon",
+        "gemini-3.8-flash",
     ] {
         req.model.model.0 = model.into();
         req.effort = None;
@@ -106,10 +111,7 @@ fn off_requests_zero_or_the_lowest_level_while_default_omits_thinking() {
                 .is_none()
         );
         req.effort = Some(Effort::Off);
-        assert_eq!(
-            encode_request(&req).unwrap()["generationConfig"]["thinkingConfig"],
-            expected
-        );
+        assert!(encode_request(&req).is_err());
     }
 }
 

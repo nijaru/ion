@@ -63,6 +63,37 @@ pub fn default_model(provider: &str) -> Option<&'static str> {
     })
 }
 
+fn supports_max(model: &str, codex: bool) -> bool {
+    matches!(
+        model,
+        "gpt-5.6-luna"
+            | "gpt-5.6-sol"
+            | "gpt-5.6-terra"
+            | "gpt-6-astra"
+            | "gpt-6-luna"
+            | "gpt-6-sol"
+            | "gpt-6.1-sol"
+            | "gpt-6.1-terra"
+            | "gpt-6.2-astra"
+            | "gpt-6.2-sol"
+            | "gpt-6.3-astra"
+    ) || (!codex
+        && matches!(
+            model,
+            "gpt-5.6-cyber"
+                | "gpt-6-cyber"
+                | "gpt-daybreak-blue-latest"
+                | "gpt-daybreak-red-latest"
+                | "gpt-6-astra-healthcare"
+                | "gpt-6-luna-healthcare"
+                | "gpt-6.1-sol-healthcare"
+                | "gpt-6.1-terra-healthcare"
+                | "gpt-6.2-astra-healthcare"
+                | "gpt-6.2-sol-healthcare"
+                | "gpt-6.3-astra-healthcare"
+        ))
+}
+
 impl Route {
     pub fn supports_priority(&self) -> bool {
         self.wire == WireFormat::CodexResponses
@@ -73,8 +104,16 @@ impl Route {
     }
 
     pub fn supported_efforts(&self) -> &'static [Effort] {
-        if self.wire == WireFormat::CodexResponses {
+        let codex = self.wire == WireFormat::CodexResponses;
+        if (codex
+            || (self.wire == WireFormat::Responses
+                && matches!(self.cloud_model(), Some(("openai", _)))))
+            && supports_max(&self.model, codex)
+        {
             return &Effort::ALL[1..];
+        }
+        if codex {
+            return &Effort::STANDARD[1..];
         }
         if self.wire == WireFormat::Anthropic {
             return ion_ai::codec::anthropic::supported_efforts(&self.model);
@@ -88,28 +127,30 @@ impl Route {
             return levels;
         }
         match self.cloud_model() {
-            Some(("openai", m)) if family(m, "gpt-5.5-pro") => &Effort::ALL[2..],
-            Some(("openai", m)) if family(m, "gpt-5.6") => &Effort::ALL[1..],
+            Some(("openai", m)) if family(m, "gpt-5.5-pro") => &Effort::STANDARD[2..],
+            Some(("openai", m)) if family(m, "gpt-5.6") => &Effort::STANDARD[1..],
             Some(("openai", m))
                 if family(m, "gpt-5.4") || family(m, "gpt-5.5") || m.starts_with("gpt-6") =>
             {
-                &Effort::ALL[1..]
+                &Effort::STANDARD[1..]
             }
             Some(("openai", m)) if family(m, "gpt-5-mini") || family(m, "gpt-5-nano") => {
-                &Effort::ALL[..4]
+                &Effort::STANDARD[..4]
             }
-            Some(("openai", m)) if family(m, "o3") || family(m, "o4-mini") => &Effort::ALL[1..4],
-            _ => Effort::ALL,
+            Some(("openai", m)) if family(m, "o3") || family(m, "o4-mini") => {
+                &Effort::STANDARD[1..4]
+            }
+            _ => Effort::STANDARD,
         }
     }
 
     pub fn supports_effort(&self, level: Effort) -> bool {
         if level == Effort::Off {
             return match self.wire {
-                WireFormat::Gemini => !self.model.contains("2.5-pro"),
+                WireFormat::Gemini => ion_ai::codec::gemini::supports_off(&self.model),
                 WireFormat::Responses if self.provider == "meta" => false,
                 WireFormat::Responses | WireFormat::CodexResponses => {
-                    !ion_ai::codec::responses::requires_reasoning(&self.model)
+                    ion_ai::codec::responses::supports_off(&self.model)
                 }
                 WireFormat::ChatCompletions => self.chat_completions_off_supported(),
                 WireFormat::Anthropic => !matches!(
@@ -322,6 +363,12 @@ fn responses_models_that_require_reasoning_reject_off() {
 
 #[test]
 fn gemini_pro_requires_thinking() {
+    assert!(
+        !Provider::find("google")
+            .unwrap()
+            .route("gemini-4-neon")
+            .supports_effort(Effort::Off)
+    );
     let google = Provider::find("google").unwrap();
     let route = google.route("models/gemini-2.5-pro");
     assert!(!route.supports_effort(Effort::Off));
@@ -340,9 +387,17 @@ fn catalog_rates_and_efforts_are_route_specific() {
         ("gemini-3.8-flash", (0.75, 3.75, 0.075), &Effort::ALL[1..4]),
         ("gemini-4-argon", (4.0, 20.0, 0.20), &Effort::ALL[1..4]),
         ("gemini-4-carbon", (4.0, 20.0, 0.20), &Effort::ALL[1..4]),
-        ("gemini-4-hydrogen", (1.5, 7.5, 0.075), &Effort::ALL[1..]),
-        ("gemini-helium", (1.5, 7.5, 0.075), Effort::ALL),
-        ("models/gemini-4-neon", (3.0, 15.0, 0.15), &Effort::ALL[1..]),
+        (
+            "gemini-4-hydrogen",
+            (1.5, 7.5, 0.075),
+            &Effort::STANDARD[1..],
+        ),
+        ("gemini-helium", (1.5, 7.5, 0.075), Effort::STANDARD),
+        (
+            "models/gemini-4-neon",
+            (3.0, 15.0, 0.15),
+            &Effort::STANDARD[1..],
+        ),
     ] {
         let mut route = Provider::find("google").unwrap().route(model);
         let price = route.effective_pricing().unwrap();
@@ -350,7 +405,7 @@ fn catalog_rates_and_efforts_are_route_specific() {
         assert_eq!(route.effective_context_window(), Some(1_048_576));
         assert_eq!(route.supported_efforts(), levels);
         route.wire = WireFormat::ChatCompletions;
-        assert_eq!(route.supported_efforts(), Effort::ALL);
+        assert_eq!(route.supported_efforts(), Effort::STANDARD);
         assert_eq!(route.effective_pricing(), None);
         assert_eq!(route.effective_context_window(), None);
     }
@@ -381,7 +436,11 @@ fn reasoning_levels_match_the_route_not_the_global_picker() {
         route.default_effort = Some(Effort::Minimal);
         assert_eq!(
             route.supported_efforts(),
-            [Effort::Low, Effort::Medium, Effort::High, Effort::XHigh]
+            if provider == CODEX_PROVIDER_ID {
+                &Effort::ALL[1..]
+            } else {
+                &Effort::STANDARD[1..]
+            }
         );
         assert_eq!(route.supported_default_effort(), None);
     }
@@ -398,14 +457,25 @@ fn reasoning_levels_match_the_route_not_the_global_picker() {
     );
     assert_eq!(
         anthropic.route("claude-opus-4-8").supported_efforts(),
-        &Effort::ALL[1..]
+        &Effort::STANDARD[1..]
     );
     for model in ["claude-opus-5-6", "claude-sonnet-5-6"] {
         let route = anthropic.route(model);
-        assert_eq!(route.supported_efforts(), &Effort::ALL[1..]);
+        assert_eq!(route.supported_efforts(), &Effort::STANDARD[1..]);
         assert!(!route.supports_effort(Effort::Off));
     }
-    let mini = Provider::find("openai").unwrap().route("gpt-5-mini");
+    let openai = Provider::find("openai").unwrap();
+    for model in [
+        "o3",
+        "gpt-5-mini",
+        "gpt-5.3-codex",
+        "gpt-6-astra",
+        "gpt-6.3-astra",
+    ] {
+        assert!(!openai.route(model).supports_effort(Effort::Off), "{model}");
+    }
+    assert!(openai.route("gpt-5.6-sol").supports_effort(Effort::Max));
+    let mini = openai.route("gpt-5-mini");
     assert!(mini.supported_efforts().contains(&Effort::Minimal));
     assert!(!mini.supported_efforts().contains(&Effort::XHigh));
 }

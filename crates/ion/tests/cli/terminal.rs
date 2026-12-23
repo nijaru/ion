@@ -899,7 +899,7 @@ async fn model_search_explains_offline_routes_and_reflects_login() {
     .await;
     tty.send("\x1b[B\r").await;
     tty.until("Default model: openai-codex/gpt-6.2-sol").await;
-    assert_eq!(active(&home).default_effort, Some(Effort::XHigh));
+    assert_eq!(active(&home).default_effort, Some(Effort::Max));
     assert!(active(&home).fast);
     let route = active(&home);
     assert_eq!(route.provider, "openai-codex");
@@ -917,7 +917,7 @@ async fn model_search_explains_offline_routes_and_reflects_login() {
     tty.send("\x0c").await;
     tty.until_model_row("gpt-6.2-sol", "openai-codex").await;
     tty.send("\r").await;
-    tty.until_visible("› xhigh").await;
+    tty.until_visible("› max").await;
     tty.send("\r").await;
     tty.until_visible("› fast").await;
     tty.send("\x1b[A\r").await;

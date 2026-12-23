@@ -81,9 +81,14 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
         out["systemInstruction"] = json!({"parts":sys});
     }
     if let Some(e) = req.effort {
+        if e == Effort::Max || (e == Effort::Off && !super::supports_off(model)) {
+            return Err(WireError::InvalidRequest(format!(
+                "Unsupported thinking level for {model}: {}",
+                e.label()
+            )));
+        }
         let mut thinking = if legacy {
             let budget = match e {
-                Effort::Off if model.contains("2.5-pro") => 128,
                 Effort::Off => 0,
                 _ if !model.contains("2.5-pro") && !model.contains("2.5-flash") => -1,
                 Effort::Minimal if model.contains("2.5-flash-lite") => 512,
@@ -91,14 +96,15 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
                 Effort::Low => 2048,
                 Effort::Medium => 8192,
                 Effort::High | Effort::XHigh if model.contains("2.5-pro") => 32768,
-                Effort::High | Effort::XHigh => 24576,
+                Effort::High | Effort::XHigh | Effort::Max => 24576,
             };
             json!({"thinkingBudget":budget})
         } else {
             let levels = super::supported_efforts(model);
             let level = match e {
-                Effort::Off | Effort::Minimal if levels.contains(&Effort::Minimal) => "MINIMAL",
-                Effort::Minimal | Effort::Low | Effort::Off => "LOW",
+                Effort::Minimal if levels.contains(&Effort::Minimal) => "MINIMAL",
+                Effort::Minimal | Effort::Low => "LOW",
+                Effort::Max | Effort::Off => unreachable!(),
                 Effort::Medium => "MEDIUM",
                 Effort::XHigh if levels.contains(&e) => "XHIGH",
                 Effort::High | Effort::XHigh => "HIGH",

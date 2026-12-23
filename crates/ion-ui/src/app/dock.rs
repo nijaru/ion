@@ -235,7 +235,7 @@ impl TuiApp {
             },
             None | Some(Effort::Medium) => ACCENT,
             Some(Effort::High) => CODE,
-            Some(Effort::XHigh) => Style { bold: true, ..CODE },
+            Some(Effort::XHigh | Effort::Max) => Style { bold: true, ..CODE },
         }
     }
 

@@ -1,6 +1,6 @@
 mod complete;
 mod request;
-pub use request::{encode_codex_request, encode_request, requires_reasoning};
+pub use request::{encode_codex_request, encode_request, requires_reasoning, supports_off};
 #[cfg(feature = "http")]
 pub(crate) use request::{encode_compact, encode_full};
 

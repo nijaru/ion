@@ -347,6 +347,7 @@ pub enum Thinking {
     High,
     #[value(name = "xhigh")]
     XHigh,
+    Max,
 }
 
 impl Thinking {
@@ -360,6 +361,7 @@ impl Thinking {
             Self::Medium => Effort::Medium,
             Self::High => Effort::High,
             Self::XHigh => Effort::XHigh,
+            Self::Max => Effort::Max,
         }
     }
 }

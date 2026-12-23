@@ -161,26 +161,37 @@ fn gpt_version(model: &str) -> Option<(u32, u32)> {
 
 pub fn requires_reasoning(model: &str) -> bool {
     let name = model.rsplit('/').next().unwrap_or(model);
-    ["gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol"]
-        .iter()
-        .any(|id| {
-            name == *id
-                || name
-                    .strip_prefix(id)
-                    .is_some_and(|suffix| suffix.starts_with('-'))
-        })
+    [
+        "gpt-5.6-cyber",
+        "gpt-6-astra",
+        "gpt-6-cyber",
+        "gpt-6.1-sol",
+        "gpt-6.2-astra",
+        "gpt-6.2-sol",
+        "gpt-6.3-astra",
+    ]
+    .iter()
+    .any(|id| {
+        name == *id
+            || name
+                .strip_prefix(id)
+                .is_some_and(|suffix| suffix.starts_with('-'))
+    })
+}
+
+pub fn supports_off(model: &str) -> bool {
+    !requires_reasoning(model)
+        && matches!(gpt_version(model), Some((5, 1..) | (6, 0..=1)))
+        && !model
+            .split('-')
+            .any(|s| matches!(s, "pro" | "codex" | "chat"))
 }
 
 fn reasoning(out: &mut Value, model: &str, level: Option<Effort>) {
     let Some(e) = level else { return };
     if e != Effort::Off {
         out["reasoning"] = json!({"effort": effort(e), "summary": "auto"});
-    } else if !requires_reasoning(model)
-        && matches!(gpt_version(model), Some((5, 1..) | (6, 0..=1)))
-        && !model
-            .split('-')
-            .any(|s| matches!(s, "pro" | "codex" | "chat"))
-    {
+    } else if supports_off(model) {
         out["reasoning"] = json!({"effort":"none"});
     }
 }

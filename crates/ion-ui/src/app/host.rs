@@ -230,10 +230,7 @@ impl ModelMeta {
     }
 
     pub(super) fn levels(self) -> impl Iterator<Item = Option<Effort>> + Clone {
-        let enabled = Effort::ALL
-            .iter()
-            .copied()
-            .filter(move |level| self.efforts.is_none_or(|levels| levels.contains(level)));
+        let enabled = self.efforts.unwrap_or(Effort::STANDARD).iter().copied();
         (!self.requires_thinking)
             .then_some(Effort::Off)
             .into_iter()

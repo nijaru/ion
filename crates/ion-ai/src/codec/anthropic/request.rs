@@ -352,7 +352,7 @@ fn boundary(
 
 pub fn supported_efforts(model: &str) -> &'static [Effort] {
     if adaptive_effort(model, Effort::Low).is_some() {
-        &Effort::ALL[1..]
+        &Effort::STANDARD[1..]
     } else if thinking_budget(model, Effort::Low).is_some() {
         // High and XHigh map to the same fixed budget. Offer it only once.
         &Effort::ALL[..4]
@@ -380,7 +380,7 @@ fn thinking_budget(model: &str, level: Effort) -> Option<u32> {
         Effort::Minimal => 1024,
         Effort::Low => 2048,
         Effort::Medium => 8192,
-        Effort::High | Effort::XHigh => 16384,
+        Effort::High | Effort::XHigh | Effort::Max => 16384,
         Effort::Off => return None,
     })
 }

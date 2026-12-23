@@ -324,10 +324,10 @@ in the editor. Sign in or switch models, then press `Enter` to send it.
 - **Effort:** Both forms accept `model:effort` (for example, `provider/model:high`). Literal IDs containing colons win first. Qualify discovered IDs such as `local/next:high` with the provider. To request high effort on `local/next` instead, use `--model local/next --thinking high`. An explicit `--thinking` overrides the suffix.
 - **Thinking level:** The picker and `/thinking LEVEL` change only this session. `/thinking default` restores the configured level. In the thinking picker, `Ctrl+S` saves the highlighted level for the model and `Backspace` removes the highlighted default. Neither changes the current effort. During a turn, changes apply to the next request, not one already in progress.
 
-`--thinking` (`--effort`) accepts `off`, `minimal`, `low`, `medium`, `high`, or
-`xhigh`, subject to model support. `off` requests no reasoning where supported. On Gemini
-models with mandatory thinking levels, it requests the lowest supported level
-without asking for thought summaries. Leaving the level unset uses the route default.
+`--thinking` (`--effort`) accepts `off`, `minimal`, `low`, `medium`, `high`, `xhigh`,
+or `max`, subject to model support. Ion offers `off` only on Gemini routes that accept
+a zero thinking budget and Responses routes that support `none`. Leaving the level
+unset uses the route default.
 
 ### Selected models
 

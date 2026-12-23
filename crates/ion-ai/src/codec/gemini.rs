@@ -20,19 +20,24 @@ pub(crate) fn unversioned_levels(model: &str) -> Option<&'static [Effort]> {
     match model_id(model) {
         "gemini-flash-latest" | "gemini-pro-latest" => Some(&Effort::ALL[1..4]),
         "gemini-flash-lite-latest" | "gemini-robotics-er-2-preview" => Some(&Effort::ALL[..4]),
-        "gemini-helium" => Some(Effort::ALL),
+        "gemini-helium" => Some(Effort::STANDARD),
         _ => None,
     }
 }
 
 pub fn supported_efforts(model: &str) -> &'static [Effort] {
     match model_id(model) {
-        "gemini-4-hydrogen" | "gemini-4-neon" => &Effort::ALL[1..],
+        "gemini-4-hydrogen" | "gemini-4-neon" => &Effort::STANDARD[1..],
         "gemini-4-argon" | "gemini-4-carbon" | "gemini-3.8-flash" | "gemini-3.1-pro-preview" => {
             &Effort::ALL[1..4]
         }
         _ => unversioned_levels(model).unwrap_or(&Effort::ALL[..4]),
     }
+}
+
+pub fn supports_off(model: &str) -> bool {
+    let model = model_id(model);
+    major(model).is_some_and(|v| v < 3) && !model.contains("2.5-pro")
 }
 
 fn major(model: &str) -> Option<u32> {

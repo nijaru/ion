@@ -47,7 +47,7 @@ async fn controls_require_explicit_values_and_reject_invalid_updates() {
         .unwrap();
     let session = rt.open_or_create(dir.0.join("journal.db")).await.unwrap();
     let (mut client, task) = rpc(session, 4096);
-    for level in ["off", "minimal", "low", "medium", "high", "xhigh"] {
+    for level in ["off", "minimal", "low", "medium", "high", "xhigh", "max"] {
         client
             .send(json!({"id":"e","cmd":"set_thinking","effort":level}))
             .await;
@@ -56,7 +56,7 @@ async fn controls_require_explicit_values_and_reject_invalid_updates() {
         assert_eq!(client.reply("s").await["effort"], level);
     }
     for req in [
-        json!({"id":"bad","cmd":"set_thinking","effort":"max"}),
+        json!({"id":"bad","cmd":"set_thinking","effort":"unknown"}),
         json!({"id":"bad","cmd":"set_thinking"}),
         json!({"id":"bad","cmd":"set_name"}),
         json!({"id":"bad","cmd":"set_name","name":"  "}),
@@ -65,7 +65,7 @@ async fn controls_require_explicit_values_and_reject_invalid_updates() {
         assert_eq!(client.reply("bad").await["type"], "error");
     }
     client.send(json!({"id":"s","cmd":"status"})).await;
-    assert_eq!(client.reply("s").await["effort"], "xhigh");
+    assert_eq!(client.reply("s").await["effort"], "max");
     client
         .send(json!({"id":"reset","cmd":"set_thinking","effort":null}))
         .await;

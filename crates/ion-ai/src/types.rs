@@ -134,11 +134,20 @@ pub enum Effort {
     XHigh,
     Minimal,
     Off,
+    Max,
 }
 
 impl Effort {
     /// Enabled levels, ordered from least to most reasoning.
     pub const ALL: &'static [Self] = &[
+        Self::Minimal,
+        Self::Low,
+        Self::Medium,
+        Self::High,
+        Self::XHigh,
+        Self::Max,
+    ];
+    pub const STANDARD: &'static [Self] = &[
         Self::Minimal,
         Self::Low,
         Self::Medium,
@@ -154,6 +163,7 @@ impl Effort {
             Self::Medium => "medium",
             Self::High => "high",
             Self::XHigh => "xhigh",
+            Self::Max => "max",
         }
     }
 }

@@ -138,6 +138,16 @@ fn cache_keys_stop_at_64_unicode_characters() {
 }
 
 #[test]
+fn max_is_preserved_on_both_responses_wires() {
+    let mut req = fixture::request("openai");
+    req.model.model.0 = "gpt-6.2-astra".into();
+    req.effort = Some(Effort::Max);
+    for out in [encode_request(&req).unwrap(), encode_codex_request(&req)] {
+        assert_eq!(out["reasoning"]["effort"], "max");
+    }
+}
+
+#[test]
 fn explicit_off_requires_none_support() {
     let mut req = fixture::request("openai");
     req.effort = Some(Effort::Off);
