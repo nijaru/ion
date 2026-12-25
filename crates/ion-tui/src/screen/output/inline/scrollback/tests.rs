@@ -487,7 +487,7 @@ struct Cut {
 
 impl Write for Cut {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if self.block && buf.starts_with(b"\x1bD") {
+        if self.block && (buf.starts_with(b"\x1bD") || buf.starts_with(b"\n")) {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         self.buf.extend_from_slice(buf);
@@ -497,6 +497,43 @@ impl Write for Cut {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+#[test]
+fn width_shrink_before_scroll_retries_without_leaking_a_partial_line() {
+    let mut term = Terminal::new(32, 12);
+    let mut out = ShadowDiff::new(Cut::default());
+    out.set_geometry((32, 12));
+    out.set_inline_origin(Some((0, 8)));
+    out.enter_inline(4).unwrap();
+    repaint(&mut out, 4);
+    out.out.block = true;
+    let prior = "abcdefghijklmnopqrstuv";
+    out.commit_row(&[Span::new(prior, Style::default())], 0)
+        .unwrap();
+    term.feed(&std::mem::take(&mut out.out.buf));
+    term.resize(16, 12);
+    out.set_geometry((16, 12));
+    out.out.block = false;
+    out.drain().unwrap();
+    assert!(matches!(out.take_row(), Some(RowStatus::Cancelled)));
+    term.feed(&std::mem::take(&mut out.out.buf));
+    out.clear_resized_dock(|| Some(term.cursor())).unwrap();
+    publish(&mut out, &["abcdefghijklmno", "pqrstuv", "Thinking..."]);
+    repaint(&mut out, 4);
+    term.feed(&out.into_inner().buf);
+    assert_eq!(
+        content(&term),
+        [
+            "abcdefghijklmno",
+            "pqrstuv",
+            "Thinking...",
+            "dock",
+            "dock",
+            "dock",
+            "dock"
+        ]
+    );
 }
 
 #[test]

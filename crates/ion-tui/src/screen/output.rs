@@ -109,8 +109,15 @@ impl Dock {
 
 #[derive(Clone, Copy)]
 enum RowWrite {
-    Scroll { lf: usize, anchor: usize },
-    Slack { ind: usize, anchor: usize },
+    Scroll {
+        lf: usize,
+        anchor: usize,
+        width: u16,
+    },
+    Slack {
+        ind: usize,
+        anchor: usize,
+    },
     Cancelled,
 }
 
@@ -344,7 +351,7 @@ impl<W: Write> ShadowDiff<W> {
             });
         }
         let advance = match p.row {
-            Some(RowWrite::Scroll { lf: at, anchor } | RowWrite::Slack { ind: at, anchor })
+            Some(RowWrite::Scroll { lf: at, anchor, .. } | RowWrite::Slack { ind: at, anchor })
                 if p.min_height.is_some() && p.off < at =>
             {
                 // Before the first completed cursor move the old dock is still
@@ -492,6 +499,14 @@ impl<W: Write> ShadowDiff<W> {
                 {
                     dock.top += 1;
                     dock.cursor = dock.top;
+                }
+                // A blocked LF leaves the painted row inside the dock. If it
+                // reflowed above the bottom cursor, erase every fragment before retrying.
+                if !p.advanced
+                    && let RowWrite::Scroll { width, .. } = row
+                    && let Some(dock) = &mut p.dock
+                {
+                    dock.lines.push(DockRow { width, entered: 0 });
                 }
                 self.rows_left -= u16::from(p.advanced);
                 self.row = Some(match (p.min_height, p.advanced) {

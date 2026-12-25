@@ -272,6 +272,7 @@ impl<W: Write> ShadowDiff<W> {
             buf.extend_from_slice(b"\x1b[J");
         }
         let mut at = Some(pad);
+        let mut width = 0;
         let reset = self.reset_style();
         let mut style = reset;
         position(&mut buf, pad, top)?;
@@ -286,7 +287,8 @@ impl<W: Write> ShadowDiff<W> {
                 attributes(&mut buf, next, self.palette.as_ref())?;
             }
             buf.extend_from_slice(g.as_bytes());
-            at = g.is_ascii().then_some(x + n as u16);
+            width = x + n as u16;
+            at = g.is_ascii().then_some(width);
             Ok::<_, io::Error>(())
         })?;
         if style != reset {
@@ -307,7 +309,7 @@ impl<W: Write> ShadowDiff<W> {
             // Only LF at the physical bottom publishes one row above the inline dock.
             let lf = buf.len();
             buf.push(b'\n');
-            RowWrite::Scroll { lf, anchor }
+            RowWrite::Scroll { lf, anchor, width }
         };
         buf.extend_from_slice(b"\x1b[?7h");
         if self.row_bytes != ROW_BYTES && buf.len() > self.row_bytes {
