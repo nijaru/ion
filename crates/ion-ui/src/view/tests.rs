@@ -365,7 +365,7 @@ fn prompts_wrap_literally_and_visible_assistant_replies_follow_a_separator() {
             let layout = Layout::new(&item, 13, detail, false, false, None);
             for row in &layout.rows {
                 assert_eq!(row.spans[0].style, PROMPT);
-                assert!(row.spans[1..].iter().all(|s| s.style == Style::default()));
+                assert!(row.spans[1..].iter().all(|s| s.style == PROMPT));
                 assert!(!row.content().contains('┃'));
             }
             assert_eq!(

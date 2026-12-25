@@ -103,8 +103,8 @@ impl Pending {
     pub(super) fn previews(&self) -> impl Iterator<Item = (&'static str, &str)> {
         self.steers
             .iter()
-            .map(|s| ("Steer", s.preview()))
-            .chain(self.follow_ups.iter().map(|s| ("Follow-up", s.preview())))
+            .map(|s| ("", s.preview()))
+            .chain(self.follow_ups.iter().map(|s| ("Follow-up: ", s.preview())))
     }
 
     fn defer_steers(&mut self) {
@@ -348,7 +348,7 @@ impl TuiApp {
         self.status = Some(
             match self.recall_queue() {
                 0 if self.transcript.queued_steers().len() != 0 => {
-                    "Steering already accepted; only unsent prompts can be restored"
+                    "Steering is already part of this turn"
                 }
                 0 => "No queued prompts to restore",
                 1 => "Queued prompt restored",

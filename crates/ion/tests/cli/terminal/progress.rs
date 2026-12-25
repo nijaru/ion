@@ -1702,7 +1702,7 @@ async fn running_command_keeps_its_place_until_the_queued_steer_is_delivered() {
     tty.until_visible("stageone").await;
     tty.send("check again\r").await;
     tty.until_frame("queued preview", |frame| {
-        frame.contains("Queued") && frame.contains("Accepted: check again")
+        frame.contains("Queued") && frame.lines().any(|line| line.trim() == "check again")
     })
     .await;
     let row = |frame: &str| frame.lines().position(|line| line.contains("Bash printf"));
@@ -1717,7 +1717,7 @@ async fn running_command_keeps_its_place_until_the_queued_steer_is_delivered() {
         assert_eq!(row(frame), Some(before), "{frame}");
         assert_eq!(frame.matches("Bash printf").count(), 1, "{frame}");
         frame.lines().any(|line| line.trim() == "┃ check again")
-            && !frame.lines().any(|line| line.trim() == "Queued")
+            && !frame.lines().any(|line| line.trim() == "Queued:")
     })
     .await;
     say(&mut conn, "verified").await;

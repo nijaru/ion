@@ -490,22 +490,26 @@ impl TuiApp {
         }
         let slots = (room - 1).min(3);
         let n = queued.min(slots);
-        let mut heading = Row::plain("Queued", DIM);
+        let mut heading = Row::plain("Queued:", DIM);
         if queued > n {
-            heading.push(&format!(" · +{} more", queued - n), DIM);
+            heading.push(&format!(" +{} more", queued - n), DIM);
         }
-        if self.pending.len() > 0 {
-            let hint = " · Alt+↑ edit unsent";
-            if width(&heading.text(), w) + width(hint, w) <= usize::from(w) {
-                heading.push(hint, DIM);
+        let editable = self.pending.len();
+        if editable > 0 {
+            let hint = if editable == queued {
+                "  Alt+↑ edit unsent".to_owned()
+            } else {
+                format!("  Alt+↑ edit {editable} unsent")
+            };
+            if width(&heading.text(), w) + width(&hint, w) <= usize::from(w) {
+                heading.push(&hint, DIM);
             }
         }
         rows.push(heading.clipped(w));
         // Give a single pending message two lines. With multiple messages
         // prioritize seeing each one over wrapping the first.
         let lines = if queued == 1 { slots.min(2) } else { 1 };
-        for (kind, text) in self.previews().take(n) {
-            let prefix = format!("{kind}: ");
+        for (prefix, text) in self.previews().take(n) {
             let w = w.saturating_sub(prefix.len() as u16);
             let preview: String = text
                 .chars()
@@ -526,16 +530,12 @@ impl TuiApp {
                 } else {
                     line.to_owned()
                 };
-                let mut row = Row::plain(
-                    if i == 0 {
-                        prefix.clone()
-                    } else {
-                        " ".repeat(prefix.len())
-                    },
-                    DIM,
-                );
-                row.push(&text, Style::default());
-                rows.push(row);
+                let indent = if i == 0 {
+                    prefix.to_owned()
+                } else {
+                    " ".repeat(prefix.len())
+                };
+                rows.push(Row::plain(format!("{indent}{text}"), DIM));
             }
         }
         rows

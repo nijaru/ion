@@ -155,7 +155,7 @@ fn part_text(part: &ContentPart) -> Option<Cow<'_, str>> {
 fn prompt(out: &mut Rows, text: &str, w: u16, at: usize) {
     let rail = Row::plain("┃ ", PROMPT);
     out.wrap(
-        &[crate::Span::new(text, Style::default())],
+        &[crate::Span::new(text, PROMPT)],
         |_, off| at + off,
         (&rail, &rail),
         w,

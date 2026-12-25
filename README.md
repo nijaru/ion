@@ -40,9 +40,9 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 | --- | --- |
 | `Enter` | Send the draft, or steer a running turn. |
 | `Alt+Enter` | Queue a follow-up for after the turn finishes. The queue shows steering first, then follow-ups. |
-| `Alt+↑` | Restore unsent messages to the draft (`Option+↑` on macOS). Steering marked **Accepted** cannot be withdrawn. |
+| `Alt+↑` | Restore unsent messages to the draft (`Option+↑` on macOS). Steering already part of the turn cannot be withdrawn. |
 | `Esc` | Dismiss suggestions first, then stop the current turn or shell command. |
-| `Esc` twice | When idle with an empty draft, choose a prompt or steering message to edit in a new branch. The branch starts before the selected turn. File changes aren’t undone. |
+| `Esc` twice | When idle with an empty draft, choose a prompt or steering message to edit in a new branch. Prompts run oldest to newest with the latest selected. The branch starts before the selected turn and opens the prompt in the editor. File changes aren’t undone. |
 | `Ctrl+C` | Clear the draft. Press twice quickly to quit. |
 | `Ctrl+-` | Undo a draft edit. |
 | `Ctrl+G` | Inspect or edit the full draft in an external editor. |

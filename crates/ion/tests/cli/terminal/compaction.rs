@@ -135,7 +135,7 @@ async fn overflow_fallback_is_visible_after_reopen_and_preserves_the_retry() {
         frame.contains("Queued")
             && frame
                 .lines()
-                .any(|line| line.trim() == "Accepted: keep existing names")
+                .any(|line| line.trim() == "keep existing names")
     })
     .await;
     say(&mut summary, "").await;

@@ -811,8 +811,13 @@ fn queue_previews_are_bounded_and_do_not_edit_recalled_drafts() {
     }
     let rows = app.status_rows(6, true);
     assert_eq!(rows.len(), 4);
-    assert_eq!(rows[0].text(), "Queued · +3 more · Alt+↑ edit unsent");
-    assert_eq!(rows[1].text(), "Steer: one two");
+    assert_eq!(rows[0].text(), "Queued: +3 more  Alt+↑ edit unsent");
+    assert_eq!(rows[1].text(), "one two");
+    assert!(
+        rows.iter()
+            .flat_map(|row| &row.spans)
+            .all(|span| span.style == DIM)
+    );
     assert!(rows[2].text().starts_with("Follow-up: 猫"));
     assert!(rows[2].text().ends_with('…'));
     assert_eq!(rows[3].text(), "Follow-up: 1");
@@ -842,9 +847,9 @@ fn pending_message_wraps_once_and_leaves_the_composer_separate() {
     let layout = app.dock_layout();
     let frame = app.frame(&layout);
     let top = layout.dock.unwrap().top.unwrap();
-    assert_eq!(row(&frame, top - 4).trim(), "Queued · Alt+↑ edit unsent");
-    assert_eq!(row(&frame, top - 3).trim_end(), " Steer: First line");
-    assert_eq!(row(&frame, top - 2).trim_end(), "        Second line…");
+    assert_eq!(row(&frame, top - 4).trim(), "Queued:  Alt+↑ edit unsent");
+    assert_eq!(row(&frame, top - 3).trim_end(), " First line");
+    assert_eq!(row(&frame, top - 2).trim_end(), " Second line…");
     assert!(row(&frame, top - 1).trim().is_empty());
     assert!(row(&frame, top).contains("Working"));
 }
