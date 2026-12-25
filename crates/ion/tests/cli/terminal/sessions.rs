@@ -1547,6 +1547,54 @@ async fn branch_search_finds_later_lines_and_restores_the_whole_prompt() {
 }
 
 #[tokio::test]
+async fn tree_prompt_does_not_replace_a_parked_tip_draft() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("fork", sock.local_addr().unwrap())]);
+    let db = home.sessions().join("tree-src.db");
+    let mut tty = Pty::open(&mut cli.cmd(["--session", db.to_str().unwrap()]));
+    tty.ready().await;
+    for (prompt, answer) in [("one", "first-answer"), ("two", "second-answer")] {
+        tty.send(&format!("{prompt}\r")).await;
+        let (mut conn, _) = request(&sock).await;
+        say(&mut conn, answer).await;
+        tty.until_idle(answer).await;
+    }
+    tty.send("/fork\r").await;
+    tty.until_visible("Fork session (2/2)").await;
+    tty.send("\r").await;
+    tty.until_visible("Forked session").await;
+    let tip = fs::read_dir(home.sessions())
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path != &db && path.extension().is_some_and(|ext| ext == "db"))
+        .unwrap();
+    tty.send("\x15/resume\r").await;
+    tty.until_visible("Sessions · folder").await;
+    tty.send("\x1b[27uparked draft").await;
+    tty.until_visible("parked draft").await;
+    // Use history so the unsent draft stays parked behind the command.
+    recall_command(&mut tty, "/resume").await;
+    select_session(&mut tty, "tree-src.db").await;
+    tty.until("second-answer").await;
+    tty.send("/tree\r").await;
+    tty.until_visible("Session tree").await;
+    tty.send("TWO").await;
+    tty.until_frame("filtered prompt", |s| {
+        s.contains("TWO") && s.contains("· two")
+    })
+    .await;
+    tty.send("\r").await;
+    tty.until_visible("Navigated session tree").await;
+    tty.send("\x15/resume\r").await;
+    select_session(&mut tty, tip.file_name().unwrap().to_str().unwrap()).await;
+    tty.until_visible("parked draft").await;
+    tty.send("\x15/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn fork_clone_and_tree_switch_branches() {
     let sock = listen().await;
     let cli = Cli::new();

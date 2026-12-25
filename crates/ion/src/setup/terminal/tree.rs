@@ -213,15 +213,16 @@ pub(super) fn target(
         through,
         session,
         sig,
-        ..
+        text,
     } = point;
     let history = SqliteHistory::open(&src)?;
     let cut = history.fork_cut(through)?;
     if cut.session != session || cut.digest != sig {
         return Err(input("Tree point changed; list sessions again").into());
     }
-    // The picker already prefers an existing journal at this cut.
-    if history.rev()? == through {
+    // A sibling prompt can share this cut with a parked session. Editing it
+    // needs a new draft owner; only an explicit tip visit reuses the journal.
+    if text.is_empty() && history.rev()? == through {
         return Target::listed(dir, branch_target(&src, cut.session, through)?);
     }
     Target::fork(src, &history, cut)
