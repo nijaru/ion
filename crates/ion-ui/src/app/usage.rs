@@ -66,7 +66,11 @@ impl SessionUsage {
                 self.ttft = timing.map(|(first, _)| first);
                 self.tps = timing.and_then(|(_, elapsed)| {
                     let n = usage.as_ref()?.output;
-                    (n > 0 && !elapsed.is_zero()).then(|| n as f64 / elapsed.as_secs_f64())
+                    if n == 0 || elapsed.is_zero() {
+                        None
+                    } else {
+                        Some(n as f64 / elapsed.as_secs_f64())
+                    }
                 });
             }
             Entry::TurnEnded { .. } | Entry::TurnStarted { .. } => self.pending_timing = None,
@@ -116,7 +120,10 @@ pub(super) fn context(u: Usage) -> u64 {
 
 pub(super) fn cache_hit(u: Usage) -> Option<f64> {
     let input = u.input.max(u.cache_read.saturating_add(u.cache_write));
-    (input > 0).then(|| 100.0 * u.cache_read as f64 / input as f64)
+    if input == 0 {
+        return None;
+    }
+    Some(100.0 * u.cache_read as f64 / input as f64)
 }
 
 pub(super) fn count(n: u64) -> String {
