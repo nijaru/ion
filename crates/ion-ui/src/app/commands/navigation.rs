@@ -52,7 +52,6 @@ impl TuiApp {
             .transcript
             .items()
             .iter()
-            .rev()
             .filter_map(|item| {
                 // A steer can be displayed with a later result. Fork before its
                 // admission, never after the turn that flushed it to the UI.

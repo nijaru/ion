@@ -57,6 +57,12 @@ impl<Id: Eq + Clone> Picker<Id> {
         self.focus(index.unwrap_or(0), None);
     }
 
+    /// Chronological lists open at the newest matching entry.
+    pub fn reset_last(&mut self, rows: Vec<PickerRow<Id>>) {
+        self.rows = rows;
+        self.focus(self.rows.len().saturating_sub(1), None);
+    }
+
     /// Refresh progressive results. Never substitute a different choice while
     /// the focused identity is missing; it may reappear on the next page.
     pub fn replace(&mut self, rows: Vec<PickerRow<Id>>) {

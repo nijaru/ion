@@ -537,7 +537,7 @@ fn double_escape_only_arms_on_an_idle_empty_draft() {
     key(&mut app, Key::Escape);
     assert!(app.menu.is_none());
     key(&mut app, Key::Escape);
-    assert_eq!(app.menu.as_ref().unwrap().title(), "Fork session (1/2)");
+    assert_eq!(app.menu.as_ref().unwrap().title(), "Fork session (2/2)");
     assert_eq!(app.next_action(), None);
 
     // Dismissing a picker must not count as the first press.
@@ -551,10 +551,27 @@ fn double_escape_only_arms_on_an_idle_empty_draft() {
 }
 
 #[test]
-fn fork_menu_lists_user_messages_newest_first_and_returns_target() {
+fn fork_up_edits_the_previous_prompt() {
     let mut app = fork_app();
     burst(&mut app, b"/fork\r");
-    assert_eq!(app.menu.as_ref().unwrap().title(), "Fork session (1/2)");
+    key(&mut app, Key::Up);
+    let mut out = crate::ShadowDiff::new(Vec::new());
+    app.render(std::time::Instant::now(), &mut out).unwrap();
+    key(&mut app, Key::Enter);
+    assert_eq!(
+        app.next_action(),
+        Some(Action::Fork(crate::ForkTarget {
+            seq: ion_session::Seq(1),
+            text: "first prompt".into(),
+        }))
+    );
+}
+
+#[test]
+fn fork_menu_opens_at_latest_and_returns_matching_target() {
+    let mut app = fork_app();
+    burst(&mut app, b"/fork\r");
+    assert_eq!(app.menu.as_ref().unwrap().title(), "Fork session (2/2)");
     burst(&mut app, "Δ.RS".as_bytes());
     assert_eq!(app.menu.as_ref().unwrap().title(), "Fork session (1/1)");
     let mut out = crate::ShadowDiff::new(Vec::new());

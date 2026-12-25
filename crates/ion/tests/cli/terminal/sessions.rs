@@ -1561,7 +1561,7 @@ async fn fork_clone_and_tree_switch_branches() {
         tty.until_idle(answer).await;
     }
     tty.send("\x1b[27u\x1b[27u").await;
-    tty.until_visible("Fork session (1/2)").await;
+    tty.until_visible("Fork session (2/2)").await;
     let frame = tty.parser.screen().contents();
     assert!(
         frame.lines().any(|line| line.trim() == "› two")
@@ -1572,11 +1572,11 @@ async fn fork_clone_and_tree_switch_branches() {
     tty.send("\x1b[27u/fork").await;
     tty.until_visible("/fork").await;
     tty.send("\r").await;
-    tty.until_visible("Fork session (1/2)").await;
+    tty.until_visible("Fork session (2/2)").await;
     tty.send("\x1b[27usource only").await;
     tty.until_visible("source only").await;
     recall_command(&mut tty, "/fork").await;
-    tty.until_visible("Fork session (1/2)").await;
+    tty.until_visible("Fork session (2/2)").await;
     let db_count = |dir: &std::path::Path| {
         fs::read_dir(dir)
             .unwrap()
@@ -1589,6 +1589,10 @@ async fn fork_clone_and_tree_switch_branches() {
     // The forked session replays its prefix history on install; that
     // replay is the observable switch-complete sync point.
     tty.until("first-answer").await;
+    tty.until_frame("fork opens the selected draft", |frame| {
+        frame.contains("Forked session") && frame.lines().any(|line| line.trim() == "two")
+    })
+    .await;
     assert_eq!(db_count(&home.sessions()), before + 1);
     // Branch with a distinct prompt at the same settled prefix. Both choices
     // must remain searchable in /tree even when the newer one has a clone.

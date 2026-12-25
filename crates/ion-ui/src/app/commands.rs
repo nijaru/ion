@@ -481,7 +481,11 @@ impl TuiApp {
     ) {
         self.menu_token += 1;
         let mut picker = Picker::default();
-        picker.reset(rows.clone(), active.as_ref());
+        if kind == MenuKind::Fork {
+            picker.reset_last(rows.clone());
+        } else {
+            picker.reset(rows.clone(), active.as_ref());
+        }
         let mut models = super::model_list::Models::default();
         if matches!(kind, MenuKind::Model | MenuKind::Scoped) {
             models.measure_rows(&rows);

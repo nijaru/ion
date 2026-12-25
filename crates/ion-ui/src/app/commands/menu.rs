@@ -218,7 +218,11 @@ impl Menu {
                         .find(|id| rows.iter().any(|r| r.available && &r.id == *id))
                 });
         }
-        self.picker.reset(rows, preferred);
+        if self.kind == MenuKind::Fork {
+            self.picker.reset_last(rows);
+        } else {
+            self.picker.reset(rows, preferred);
+        }
     }
 
     pub(super) fn toggle_model_scope(&mut self) {
@@ -236,6 +240,7 @@ impl Menu {
             MenuKind::Model
             | MenuKind::Scoped
             | MenuKind::Prompts
+            | MenuKind::Fork
             | MenuKind::Changes
             | MenuKind::Commands => None,
             MenuKind::ModelProvider
