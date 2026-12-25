@@ -169,9 +169,13 @@ impl Pending {
                 .rposition(|line| line.entered != 0 && line.entered <= self.off)
             {
                 // Paint runs top to bottom with autowrap disabled. All preceding
-                // widths are final. Don't count any wraps in the unfinished row.
+                // widths are final. The unfinished row can itself reflow above the caret.
                 next.cursor = next.top + row as u16;
-                next.x = 0;
+                next.x = ansi::interrupted_column(
+                    &self.buf[..self.off],
+                    next.lines[row].entered,
+                    next.size.0,
+                );
                 // A height shrink scrolls according to the last occupied row.
                 // Unwritten rows still contain the old dock, not the new frame.
                 for (i, line) in next.lines.iter_mut().enumerate().skip(row + 1) {

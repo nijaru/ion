@@ -17,6 +17,40 @@ pub(super) fn position(buf: &mut Vec<u8>, x: u16, y: u16) -> io::Result<()> {
     write!(buf, "\x1b[{};{}H", u32::from(y) + 1, u32::from(x) + 1)
 }
 
+/// Replay only the cursor moves and styled text emitted by frame painting.
+/// This runs on interrupted writes, not on every cell of every frame.
+pub(super) fn interrupted_column(buf: &[u8], entered: usize, w: u16) -> u16 {
+    let Some(start) = buf[..entered].iter().rposition(|&b| b == 0x1b) else {
+        return 0;
+    };
+    // A split scalar completes after the resize, not before reflow.
+    let prefix = buf[start..]
+        .utf8_chunks()
+        .next()
+        .map_or("", |chunk| chunk.valid());
+    let mut x = 0;
+    for seq in prefix.split('\x1b').skip(1) {
+        let Some(run) = seq.strip_prefix('[') else {
+            break;
+        };
+        let Some(end) = run.find(['H', 'm']) else {
+            break;
+        };
+        if run.as_bytes()[end] == b'H' {
+            // position() uses one-based CUP; attributes() emits SGR only.
+            let Some((_, col)) = run[..end].split_once(';') else {
+                break;
+            };
+            let Ok(col) = col.parse::<u16>() else {
+                break;
+            };
+            x = usize::from(col.saturating_sub(1));
+        }
+        x += crate::display::width(&run[end + 1..], w);
+    }
+    x.min(usize::from(w.saturating_sub(1))) as u16
+}
+
 fn use_color(clicolor: Option<&OsStr>) -> bool {
     clicolor != Some(OsStr::new("0"))
 }
@@ -53,6 +87,16 @@ pub(super) fn attributes(
         }
     }
     Ok(())
+}
+
+#[test]
+fn interrupted_row_counts_cells_from_the_last_completed_move() {
+    let first = "\x1b[2;4H";
+    let row = format!("{first}abc\x1b[0m猫\x1b[2;21Hé");
+    let column = |buf: &[u8]| interrupted_column(buf, first.len(), 80);
+    assert_eq!(column(row.as_bytes()), 21);
+    assert_eq!(column(&row.as_bytes()[..row.len() - 1]), 20);
+    assert_eq!(column(&row.as_bytes()[..row.len() - 3]), 8);
 }
 
 #[test]

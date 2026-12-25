@@ -122,7 +122,11 @@ fn interrupt_stream(w: u16, h: u16, probe: bool, cut: usize) -> bool {
     term.feed(&std::mem::take(&mut out.out.buf));
 
     let mut frame = crate::Frame::new(80, 24);
-    frame.put_str(0, 20, "streamé", Default::default());
+    // Exercise one and two reflow boundaries. Keep the whole old dock visible:
+    // fragments already pushed into native scrollback can't be erased.
+    let len = if h == 5 { 30 } else { 52 };
+    frame.put_str(0, 20, &"X".repeat(len), Default::default());
+    frame.put_str(len as u16, 20, "streamé", crate::style::DIM);
     out.out.allowance = cut;
     if out.paint(frame).unwrap() == WriteStatus::Drained {
         return false;
