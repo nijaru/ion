@@ -233,6 +233,11 @@ pub(super) fn completed(
         (Action::Submit { text, .. }, Err(RuntimeError::Wire(ion_ai::WireError::Auth(msg)))) => {
             app.restore(text, &msg);
         }
+        // Busy is a refused admission. An uncertain commit must still propagate:
+        // returning its text for resubmission could duplicate the input.
+        (Action::Submit { text, .. }, Err(err @ RuntimeError::Journal(JournalError::Busy(_)))) => {
+            app.restore(text, &err.to_string());
+        }
         (Action::Submit { text, .. }, Err(RuntimeError::AdmissionCancelled)) => {
             app.restore(text, "Prompt cancelled");
         }

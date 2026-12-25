@@ -609,6 +609,37 @@ async fn compaction_conflict_keeps_dependent_input_with_the_retried_start() {
 }
 
 #[test]
+fn uncertain_admission_does_not_offer_the_prompt_for_resubmission() {
+    let mut app = TuiApp::new(80, 24);
+    app.queue_prompt("possibly committed".into(), false);
+    let action = app.next_action().unwrap();
+    let uncertain = ion_session::JournalError::CommitUncertain("lost receipt".into());
+    assert!(completed(&mut app, action, Err(RuntimeError::Journal(uncertain))).is_err());
+    assert!(app.composer.text().is_empty());
+    assert_eq!(app.next_action(), None);
+}
+
+#[test]
+fn busy_journal_returns_a_dispatched_follow_up_without_retrying() {
+    let mut app = TuiApp::new(80, 24);
+    app.activate(TurnId(7));
+    app.queue_prompt("next".into(), true);
+    app.settle(TurnId(7));
+    let action = app.next_action().unwrap();
+    assert!(matches!(
+        action,
+        Action::Submit {
+            intent: Intent::FollowUp,
+            ..
+        }
+    ));
+    let busy = ion_session::JournalError::Busy("writer busy".into());
+    completed(&mut app, action, Err(RuntimeError::Journal(busy))).unwrap();
+    assert_eq!(app.composer.text(), "next");
+    assert_eq!(app.next_action(), None);
+}
+
+#[test]
 fn refused_start_returns_the_entire_dependency_chain_to_the_user() {
     for err in [
         RuntimeError::PassiveTurn(TurnId(7)),
