@@ -60,6 +60,32 @@ impl FencePrefix {
                 out.literal(lang, CODE, &rail, &rail, w, at);
             }
         } else {
+            // Keep the last two rows mutable for grapheme changes. A closing
+            // marker can start after up to three spaces, so don't freeze those
+            // alone on narrow screens. Newlines still checkpoint the full line.
+            let keep = out.rows.len().saturating_sub(2);
+            if self.syntax.is_none()
+                && containers.is_empty()
+                && keep > self.rows
+                && out.starts[keep] > self.end + 3
+                && !src[out.starts[keep]..].contains('\n')
+            {
+                let start = out.starts[keep];
+                let incoming = (out.rows[keep].wrap, out.rows[keep].continuation);
+                out.rows.truncate(keep);
+                out.starts.truncate(keep);
+                let tail = &src[start..];
+                out.literal(
+                    tail.strip_suffix('\r').unwrap_or(tail),
+                    Default::default(),
+                    &rail,
+                    &rail,
+                    w,
+                    start,
+                );
+                (out.rows[keep].wrap, out.rows[keep].continuation) = incoming;
+                return;
+            }
             out.rows.truncate(self.rows);
             out.starts.truncate(self.rows);
         }
@@ -878,6 +904,31 @@ mod tests {
                         live.text
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn long_unfinished_fence_matches_fresh_rows_and_offsets() {
+        for size in [16384, 32768, 65536] {
+            let mut rows = LiveRows::default();
+            let mut live = LiveTail {
+                text: "intro\n\n```\n".into(),
+                ..LiveTail::default()
+            };
+            let chunk = "x".repeat(64);
+            for _ in 0..size / 64 {
+                live.text.push_str(&chunk);
+                rows.update(&live, 80, false, true);
+            }
+            for delta in ["", "é", "\u{301}", " 猫", "\nmore", "\n```\n"] {
+                live.text.push_str(delta);
+                rows.update(&live, 80, false, true);
+                let mut fresh = LiveRows::default();
+                fresh.update(&live, 80, false, false);
+                assert_eq!(rows.held.rows, fresh.held.rows);
+                assert_eq!(rows.held.starts, fresh.held.starts);
+                assert_eq!(rows.stable.rows, fresh.stable.rows);
             }
         }
     }
