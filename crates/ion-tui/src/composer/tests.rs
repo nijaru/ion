@@ -120,6 +120,23 @@ fn folded_text_cannot_turn_into_commands_or_forge_another_paste() {
 }
 
 #[test]
+fn end_before_a_wrapped_paste_does_not_delete_the_fold() {
+    for width in [20, 9] {
+        let mut c = Composer::default();
+        c.set_wrap_width(width);
+        c.insert("界界");
+        let paste = "x\n".repeat(12);
+        c.paste(&paste);
+        c.key(Key::Ctrl('a'));
+        c.key(Key::End);
+        assert_eq!(c.layout().row, 0);
+        assert_eq!(c.caret(), "界界".len());
+        c.key(Key::Backspace);
+        assert_eq!(c.text(), format!("界{paste}"));
+    }
+}
+
+#[test]
 fn folded_paste_reflows_without_exposing_an_interior_caret() {
     let mut c = Composer::default();
     c.insert("before ");

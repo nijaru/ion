@@ -102,10 +102,10 @@ impl Composer {
                 *r = r.start - old_end + end..r.end - old_end + end;
             }
             let mut changed = Vec::new();
-            wrap_lines(text, start..end, w, &mut changed);
+            wrap_lines(text, start..end, w, &self.projection, &mut changed);
             rows.splice(first..after, changed);
         } else if rows.is_empty() {
-            wrap_lines(text, 0..text.len(), w, rows);
+            wrap_lines(text, 0..text.len(), w, &self.projection, rows);
         }
         &self.layout.rows
     }
@@ -180,7 +180,13 @@ impl Composer {
     }
 }
 
-fn wrap_lines(text: &str, range: Range<usize>, w: u16, rows: &mut Vec<Range<usize>>) {
+fn wrap_lines(
+    text: &str,
+    range: Range<usize>,
+    w: u16,
+    projection: &super::paste::Projection,
+    rows: &mut Vec<Range<usize>>,
+) {
     let mut start = range.start;
     for line in text[range].split('\n') {
         let end = start + line.len();
@@ -189,12 +195,18 @@ fn wrap_lines(text: &str, range: Range<usize>, w: u16, rows: &mut Vec<Range<usiz
         } else {
             line
         };
-        wrap_line(visible, start, w, rows);
+        wrap_line(visible, start, w, projection, rows);
         start = end + 1;
     }
 }
 
-fn wrap_line(text: &str, base: usize, w: u16, rows: &mut Vec<Range<usize>>) {
+fn wrap_line(
+    text: &str,
+    base: usize,
+    w: u16,
+    projection: &super::paste::Projection,
+    rows: &mut Vec<Range<usize>>,
+) {
     let mut start = 0;
     loop {
         let mut col = 0;
@@ -223,6 +235,15 @@ fn wrap_line(text: &str, base: usize, w: u16, rows: &mut Vec<Range<usize>>) {
             }
             word |= !sep;
             space = sep;
+        }
+        // A folded paste has no editable interior. Move a split label onto
+        // its own row so End on the preceding text cannot cross the paste.
+        // Labels wider than the viewport must still make progress.
+        if end < text.len() {
+            let before = projection.display(projection.original(base + end, false));
+            if before > base + start {
+                end = before - base;
+            }
         }
         rows.push(base + start..base + end);
         // After a final hanging space the caret belongs on the next row,
