@@ -166,7 +166,9 @@ impl Owner {
         let source = if active.is_operator() {
             Source::Operator(auth)
         } else {
-            if !available() {
+            // A durable stop resolves outstanding intents and ends the turn in
+            // the resume commit. It still needs matching authority, not inference.
+            if !active.stopping && !available() {
                 return Err(Refusal::PausedModelUnavailable);
             }
             Source::Model(auth)

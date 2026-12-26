@@ -165,6 +165,71 @@ fn commit_intent(db: &mut SqliteJournal) {
 }
 
 #[tokio::test]
+async fn durable_stop_settles_offline_without_replaying_a_tool() {
+    use ion_agent::{
+        Entry, ExecutionId, ModelProvider, Request, Seq, StreamFuture, ToolStatus, TurnOutcome,
+    };
+    struct Offline;
+    impl ModelProvider for Offline {
+        fn available(&self) -> bool {
+            false
+        }
+        fn stream(&self, _: Request) -> StreamFuture<'_> {
+            panic!("stopped turn cannot infer")
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stopping.db");
+    let tool = fn_tool(
+        ToolSpec {
+            name: "effect".into(),
+            description: String::new(),
+            schema: json!({"type":"object"}),
+        },
+        |_: Value, _| async { panic!("stopped turn cannot replay tools") },
+    )
+    .with_replay(ReplayPolicy::Idempotent);
+    let rt = Runtime::builder(Offline, model())
+        .tools(vec![Arc::new(tool)])
+        .build()
+        .unwrap();
+    let mut db = interrupted(&rt, &path);
+    commit_intent(&mut db);
+    let head = db.head().unwrap();
+    let stop = TurnMachine::step(
+        &head,
+        None,
+        Event::StopRequested {
+            target: ExecutionId::current(&head).unwrap(),
+            wall_ms: WallMs(3),
+        },
+    )
+    .unwrap();
+    db.commit(stop.into_plan().unwrap()).unwrap();
+    assert!(db.head().unwrap().active.unwrap().stopping);
+    drop(db);
+    let s = rt.open_existing(&path).await.unwrap();
+    let proof = s.recovery().await.unwrap().unwrap();
+    let run = s.resume(proof, Default::default()).await.unwrap().unwrap();
+    assert_eq!(run.wait().await.unwrap().outcome, TurnOutcome::Stopped);
+    s.close().await.unwrap();
+    let s = rt.open_existing(path).await.unwrap();
+    assert!(s.recovery().await.unwrap().is_none());
+    let records = s.page(Seq(0), 32).await.unwrap();
+    assert_eq!(
+        records
+            .iter()
+            .filter_map(|r| match &r.entry {
+                Entry::ToolResult { status, .. } => Some(*status),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        [ToolStatus::Unknown]
+    );
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn refusing_a_retry_does_not_resolve_the_previous_effect() {
     use ion_agent::{
         Entry, Hook, HookDecision, HookFuture, HookPipeline, PreToolCall, Seq, ToolStatus,
