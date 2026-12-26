@@ -294,8 +294,9 @@ local server, omit `--api-key-env`. Otherwise pass a variable name such as
 **Providers.** Run `/providers` to browse models by provider, check which
 credential source is in use, sign in, or remove a saved key. Choose **Add custom
 provider** to save an endpoint and an initial model without changing the active
-session or default. Enter an environment variable *name*, not a key. Use the
-separate hidden key prompt to store a credential. A saved key applies to every
+session or default. Enter an environment variable *name*, not a key. If no
+model is configured, Ion opens the new provider’s actions. Select **Choose a
+model** to browse or **Save API key** to enter a credential privately. A saved key applies to every
 route with that provider ID. An environment variable takes precedence over it.
 The list reports local configuration, not whether the service accepts a key.
 Saved keys remain removable even after you delete the provider's last route.

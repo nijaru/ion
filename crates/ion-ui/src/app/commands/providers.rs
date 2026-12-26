@@ -152,6 +152,19 @@ impl TuiApp {
         }
     }
 
+    pub(in crate::app) fn provider_added(&mut self, host: &impl TuiHost, id: String) {
+        self.providers(host, Some(id.clone()));
+        // Saving a connection isn't permission to contact it or submit a held draft.
+        // On first run, offer the next explicit action and keep Providers behind Esc.
+        if self.current_model().is_none()
+            && let Some(menu) = &self.menu
+            && let Some(Choice::Provider(p)) = menu.picker.selected().map(|r| &r.id)
+            && p.id == id
+        {
+            self.manage_provider(p.clone());
+        }
+    }
+
     pub(super) fn manage_provider(&mut self, p: ProviderInfo) {
         let oauth = matches!(p.access, ProviderAccess::Subscription { .. });
         let connect = match (oauth, p.saved) {
@@ -164,7 +177,11 @@ impl TuiApp {
         if !matches!(p.access, ProviderAccess::Unrouted) {
             rows.push(row(
                 Choice::Browse(p.id.clone()),
-                "Browse and refresh models",
+                if self.current_model().is_none() {
+                    "Choose a model"
+                } else {
+                    "Browse and refresh models"
+                },
             ));
             rows.push(row(Choice::Connect(p.id.clone()), connect));
             if !p.configured() {

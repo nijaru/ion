@@ -247,7 +247,7 @@ pub(super) async fn drive<W: Write>(
                     };
                     resume(app, tty, out)?;
                     match result {
-                        Ok(id) => app.providers(host, Some(id)),
+                        Ok(id) => app.provider_added(host, id),
                         Err(err) => app.status = Some(err),
                     }
                 }

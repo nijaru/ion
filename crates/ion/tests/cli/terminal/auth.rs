@@ -166,6 +166,69 @@ async fn tui_login_refuses_plain_http_lan_without_prompting_for_a_key() {
 }
 
 #[tokio::test]
+async fn first_custom_provider_offers_the_next_step_without_selecting_or_sending() {
+    for needs_key in [false, true] {
+        let cli = Cli::new();
+        let home = IonHome::new(cli.home());
+        let sock = listen().await;
+        let mut tty = Pty::open(&mut cli.cmd(["--read-only", "review this"]));
+        tty.reply_cursor().await;
+        tty.until_visible("+ Add custom provider").await;
+        tty.send("add custom\r").await;
+        tty.until("Provider name: ").await;
+        let env = if needs_key { "ION_MISSING_LAB_KEY" } else { "" };
+        tty.send(&format!(
+            "lab\rhttp://{}/v1\rchat\r{env}\rbeacon\r64000\r",
+            sock.local_addr().unwrap()
+        ))
+        .await;
+        tty.until("Save provider lab?").await;
+        tty.send("y\r").await;
+        tty.reply_cursor().await;
+        tty.until_visible(if needs_key {
+            "› Save API key"
+        } else {
+            "› Choose a model"
+        })
+        .await;
+        assert!(home.load().unwrap().active().is_none());
+        assert!(
+            timeout(Duration::from_millis(100), sock.accept())
+                .await
+                .is_err()
+        );
+        if needs_key {
+            tty.send("\x1b[27u").await;
+            tty.until_visible("›   lab").await;
+            tty.send("\x1b[27u").await;
+            tty.until_visible("review this").await;
+        } else {
+            tty.send("\r").await;
+            drop(model_list_request(&sock, false).await);
+            tty.until_model_row("beacon", "lab").await;
+            tty.send("\r").await;
+            tty.until_frame("held draft on selected model", |s| {
+                s.contains("Model: lab/beacon") && s.contains("review this")
+            })
+            .await;
+            assert_eq!(active(&home).model, "beacon");
+            tty.send("\r").await;
+            let (mut conn, req) = super::sessions::request(&sock).await;
+            assert_eq!(req["model"], "beacon");
+            assert_eq!(
+                req["messages"].as_array().unwrap().last().unwrap()["content"],
+                "review this"
+            );
+            assert_read_only_tools(&req);
+            super::sessions::say(&mut conn, "checked").await;
+            tty.until_idle("checked").await;
+        }
+        tty.send("\x15/quit\r").await;
+        tty.done().await;
+    }
+}
+
+#[tokio::test]
 async fn providers_add_a_route_then_switch_without_changing_the_draft_or_default() {
     let cli = Cli::new();
     let sock = listen().await;
