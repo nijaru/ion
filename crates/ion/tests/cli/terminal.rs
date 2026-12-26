@@ -636,7 +636,11 @@ async fn busy_model_switch_leaves_config_unchanged_then_cycles_and_saves_effort(
     tty.send("\x1b[Z").await;
     tty.until_visible("Enter select").await;
     tty.send("\x1b").await;
-    tty.until_visible("Turn stopped").await;
+    // The earlier stop notice can still be visible behind the picker.
+    tty.until_frame("thinking picker dismissed", |frame| {
+        frame.contains("Turn stopped") && !frame.contains("Enter select")
+    })
+    .await;
     tty.send("\x10").await;
     tty.until("/third").await;
     tty.send("after switch\r").await;
