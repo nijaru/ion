@@ -269,6 +269,76 @@ async fn operator_recovery_keeps_the_previous_model_even_without_credentials() {
     }
 }
 
+#[tokio::test]
+async fn killed_while_streaming_recovers_committed_steering_but_not_an_unsent_follow_up() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("local-model", sock.local_addr().unwrap())]);
+    let path = home.sessions().join("steering.db");
+    let args = ["--session", path.to_str().unwrap()];
+    let mut tty = Pty::open(&mut cli.cmd(args));
+    tty.ready().await;
+    tty.send("original task\r").await;
+    let (mut pending, first) = request(&sock).await;
+    assert_eq!(sessions::conversation(&first), [("user", "original task")]);
+
+    use tokio::io::AsyncWriteExt;
+    let delta = json!({"choices":[{"index":0,"delta":{"content":"unfinished reply"}}]});
+    pending.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {delta}\n\n").as_bytes()).await.unwrap();
+    tty.until_visible("unfinished reply").await;
+
+    // The edit count changes only once the steer has left the local queue.
+    tty.send("correction\rlater task\x1b\r").await;
+    tty.until_frame("one committed steer and one editable follow-up", |s| {
+        s.contains("edit 1 unsent")
+            && s.contains("correction")
+            && s.contains("Follow-up: later task")
+    })
+    .await;
+    let history = SqliteHistory::open(&path).unwrap();
+    let rev = history.rev().unwrap();
+    assert_eq!(
+        history
+            .page(Seq(0), 32)
+            .unwrap()
+            .iter()
+            .filter(|r| matches!(r.entry, Entry::SteerAdmitted { .. }))
+            .count(),
+        1
+    );
+    tty.child.kill().await.unwrap();
+    drop((tty, pending));
+
+    let mut tty = Pty::open(&mut cli.cmd(args));
+    tty.reply_cursor().await;
+    tty.until("/recover").await;
+    assert_eq!(history.rev().unwrap(), rev);
+    tty.send("/recover\r").await;
+    let (mut conn, recovered) = request(&sock).await;
+    assert_eq!(
+        sessions::conversation(&recovered),
+        [("user", "original task"), ("user", "correction")]
+    );
+    say(&mut conn, "recovered answer").await;
+    tty.until_idle("recovered answer").await;
+    tty.send("check history\r").await;
+    let (mut conn, next) = request(&sock).await;
+    assert_eq!(
+        sessions::conversation(&next),
+        [
+            ("user", "original task"),
+            ("user", "correction"),
+            ("assistant", "recovered answer"),
+            ("user", "check history")
+        ]
+    );
+    say(&mut conn, "done checking").await;
+    tty.until_idle("done checking").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+    assert!(history.unfinished_turn().unwrap().is_none());
+}
+
 async fn pause(cli: &Cli, sock: &TcpListener) -> PathBuf {
     let home = save(cli, vec![route("a", sock.local_addr().unwrap())]);
     mcp::configure(cli, &home);
