@@ -4,8 +4,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use ion_harness::SessionTarget;
 use ion_session::SqliteHistory;
-use ion_ui::SessionTarget;
 
 pub(super) struct Listed {
     pub target: SessionTarget,

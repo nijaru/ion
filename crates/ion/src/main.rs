@@ -89,25 +89,7 @@ async fn run(mut cli: Cli, headless: bool) -> Result<u8> {
             return acp_client::run(args, cli.cwd, cli.json).await;
         }
         Some(Command::Acp(AcpArgs { cmd: None })) => {
-            let Launch { setup, cli, .. } = Launch::prepare(cli, false).await.map_err(|err| {
-                if matches!(
-                    err.downcast_ref::<ion_harness::config::ConfigError>(),
-                    Some(
-                        ion_harness::config::ConfigError::NoRoute
-                            | ion_harness::config::ConfigError::Credential(_)
-                    )
-                ) || matches!(
-                    err.downcast_ref::<ion_ai::WireError>(),
-                    Some(ion_ai::WireError::Auth(_))
-                ) {
-                    return std::io::Error::other(format!(
-                        "ACP model unavailable: {err}; run ion login or ion use PROVIDER MODEL"
-                    ))
-                    .into();
-                }
-                err
-            })?;
-            ion_proto::acp::serve_stdio(setup.acp(&cli).await?).await?;
+            ion_proto::acp::serve_stdio(setup::acp(cli).await?).await?;
         }
         None => return run_session(cli, headless).await,
     }

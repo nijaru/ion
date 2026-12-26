@@ -4,7 +4,8 @@ use super::{Host, models};
 use crate::setup::reopen::route_id;
 use ion_agent::{RuntimeError, Session};
 use ion_harness::config::{Route, default_model};
-use ion_ui::{CredentialChange, ModelOptions, UNCONFIGURED_PROVIDER, unavailable_route};
+use ion_harness::routes::{UNCONFIGURED_PROVIDER, unavailable_route};
+use ion_ui::{CredentialChange, ModelOptions};
 
 impl Host<'_> {
     fn default_model_for(&self, provider: &str) -> Option<String> {

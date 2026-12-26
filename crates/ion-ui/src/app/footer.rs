@@ -1,6 +1,5 @@
 use super::{
     StatusOptions,
-    host::is_unconfigured,
     session::Snapshot,
     usage::{self, SessionUsage, count},
 };
@@ -13,6 +12,7 @@ use crate::{
     },
 };
 use ion_ai::QuotaWindow;
+use ion_harness::routes::is_unconfigured;
 use std::{path::Path, sync::Arc};
 
 pub(super) fn workspace(cwd: &Path, branch: Option<String>) -> String {

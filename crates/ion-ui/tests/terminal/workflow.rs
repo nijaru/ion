@@ -4,8 +4,10 @@ use std::{
 };
 
 use ion_agent::{CloseMode, Session};
+use ion_harness::SessionTarget;
+use ion_harness::routes::ModelRoute;
 use ion_tui::PickerRow;
-use ion_ui::{ModelRoute, SessionTarget, TerminalStart, TuiHost, UiPrefs, run_terminal_with_host};
+use ion_ui::{TerminalStart, TuiHost, UiPrefs, run_terminal_with_host};
 
 use super::*;
 

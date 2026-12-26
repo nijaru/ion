@@ -66,8 +66,9 @@ async fn switch_releases_old_writer_before_retirement_and_keeps_the_new_session(
 
 #[tokio::test]
 async fn model_action_refreshes_limits_and_prices_without_resetting_totals() {
-    use crate::{ModelMeta, ModelPricing, ModelRoute};
+    use crate::{ModelMeta, ModelPricing};
     use ion_ai::Usage;
+    use ion_harness::routes::ModelRoute;
     use std::sync::Arc;
 
     struct Host;
@@ -164,9 +165,10 @@ async fn model_action_refreshes_limits_and_prices_without_resetting_totals() {
 
 #[tokio::test]
 async fn explicit_model_lookup_crosses_the_picker_scope_but_offline_does_not_select() {
+    use crate::PickerRow;
     use crate::app::terminal::actions::host_action;
-    use crate::{ModelRoute, PickerRow};
     use ion_ai::{ModelId, ModelRef, ProviderId};
+    use ion_harness::routes::ModelRoute;
     use std::sync::Arc;
 
     struct Host;

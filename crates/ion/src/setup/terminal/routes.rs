@@ -10,7 +10,8 @@ use crate::{
 use ion_agent::Session;
 use ion_ai::{Effort, ModelRef};
 use ion_harness::config::{Config, Route};
-use ion_ui::{ModelMeta, ModelPricing, ModelRoute, ModelSave, ModelSwitch};
+use ion_harness::routes::ModelRoute;
+use ion_ui::{ModelMeta, ModelPricing, ModelSave, ModelSwitch};
 
 impl Host<'_> {
     pub(super) fn route(&self, id: &str, summary: bool) -> Option<Route> {

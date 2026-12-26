@@ -4,7 +4,7 @@ pub mod app;
 mod images;
 pub use images::PromptImages;
 mod models;
-pub use models::ModelQuery;
+use ion_harness::{SessionTarget, routes::ModelQuery};
 pub mod view;
 
 use ion_tui::{
@@ -14,10 +14,10 @@ use ion_tui::{
 
 pub use app::{
     Action, CredentialChange, ForkTarget, Intent, Mode, ModelCatalog, ModelFacts, ModelMeta,
-    ModelOptions, ModelPricing, ModelRoute, ModelSave, ModelSwitch, ProviderAccess, ProviderInfo,
-    Reload, SessionRows, SessionSwitch, SessionTarget, SkillCommand, StatusOptions, TerminalStart,
-    ToolSetting, TreeSource, TreeTarget, TuiApp, TuiError, TuiHost, UNCONFIGURED_PROVIDER, UiPrefs,
-    run_terminal, run_terminal_with_host, run_terminal_with_mode, unavailable_route,
+    ModelOptions, ModelPricing, ModelSave, ModelSwitch, ProviderAccess, ProviderInfo, Reload,
+    SessionRows, SessionSwitch, SkillCommand, StatusOptions, TerminalStart, ToolSetting,
+    TreeSource, TreeTarget, TuiApp, TuiError, TuiHost, UiPrefs, run_terminal,
+    run_terminal_with_host, run_terminal_with_mode,
 };
 #[cfg(windows)]
 pub use app::{ConsoleInput, ConsoleOutput};

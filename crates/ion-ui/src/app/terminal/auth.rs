@@ -1,3 +1,4 @@
+use ion_harness::routes::is_unconfigured;
 use std::io::Write;
 
 use crate::CredentialChange;
@@ -9,10 +10,7 @@ use super::{
 };
 use crate::{
     ShadowDiff, TuiApp, TuiError, TuiHost,
-    app::{
-        commands::{Choice, MenuKind},
-        host::is_unconfigured,
-    },
+    app::commands::{Choice, MenuKind},
 };
 
 pub(super) fn menu(app: &mut TuiApp, host: &impl TuiHost, logout: bool) {

@@ -1,7 +1,8 @@
-use std::{path::PathBuf, sync::Arc};
+use std::path::PathBuf;
 
-use ion_agent::{ModelProvider, RuntimeError, Session, StreamFuture, ToolUpdate};
-use ion_ai::{Effort, ModelId, ModelRef, ProviderId, Request, WireError};
+use ion_agent::{RuntimeError, Session, ToolUpdate};
+use ion_ai::{Effort, ModelRef};
+use ion_harness::{SessionTarget, routes::ModelRoute};
 
 use crate::PickerRow;
 
@@ -70,30 +71,6 @@ pub struct TreeTarget {
 }
 
 pub use ion_session::sqlite::HistoryBinding as TreeSource;
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SessionTarget {
-    /// Use the same canonical parent as `SessionClient::history_path` for an open journal.
-    pub path: PathBuf,
-    pub id: ion_session::SessionId,
-    pub rev: ion_session::Seq,
-    pub named: bool,
-    /// Workspace recorded at the listed revision, even in an all-folders listing.
-    pub workspace: Option<String>,
-}
-
-impl SessionTarget {
-    pub(super) fn is_current(&self, session: &ion_agent::SessionClient) -> bool {
-        session.id() == &self.id && session.history_path() == Some(self.path.as_path())
-    }
-
-    pub(super) fn creation_key(&self) -> Option<&str> {
-        // Ion IDs are UUIDv7, including the UUID after a fork prefix. Keep
-        // untimed host IDs in activity order rather than guessing from mtime.
-        let id = self.id.0.strip_prefix("fork-").unwrap_or(&self.id.0);
-        (id.len() == 36 && id.as_bytes()[14] == b'7').then_some(id)
-    }
-}
 
 type Retirement = std::pin::Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
 
@@ -203,8 +180,6 @@ impl ModelSwitch {
         })
     }
 }
-
-pub type ModelRoute = (Arc<dyn ModelProvider>, ModelRef);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ModelPricing {
@@ -337,37 +312,6 @@ impl UiPrefs {
             file_search: false,
         }
     }
-}
-
-// Runtime profiles require a nonempty provider ID; this one cannot name a saved route.
-pub const UNCONFIGURED_PROVIDER: &str = "@unconfigured";
-
-struct UnconfiguredProvider;
-
-impl ModelProvider for UnconfiguredProvider {
-    fn available(&self) -> bool {
-        false
-    }
-
-    fn stream(&self, _req: Request) -> StreamFuture<'_> {
-        Box::pin(std::future::ready(Err(WireError::Auth(
-            "No model configured; run /providers".into(),
-        ))))
-    }
-}
-
-pub fn unavailable_route(model: Option<ModelRef>) -> ModelRoute {
-    (
-        Arc::new(UnconfiguredProvider),
-        model.unwrap_or_else(|| ModelRef {
-            provider: ProviderId(UNCONFIGURED_PROVIDER.into()),
-            model: ModelId("no model".into()),
-        }),
-    )
-}
-
-pub(super) fn is_unconfigured(model: &ModelRef) -> bool {
-    model.provider.0.is_empty() || model.provider.0 == UNCONFIGURED_PROVIDER
 }
 
 #[derive(Clone, Debug)]

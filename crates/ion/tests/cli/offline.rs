@@ -387,21 +387,63 @@ async fn use_saves_context_window_and_preserves_pricing_when_reselecting() {
 }
 
 #[tokio::test]
-async fn acp_without_a_route_or_credentials_explains_how_to_configure_one() {
+async fn acp_resolves_the_model_per_session_not_at_handshake() {
+    use ion_session::{CommitPlan, Entry, Journal, SqliteJournal};
     let cli = Cli::new();
-    for missing_auth in [false, true] {
-        if missing_auth {
-            success(cli.run(&["use", "openai", "fixture"]).await);
-        }
-        let out = cli.run(&["acp"]).await;
-        assert!(!out.status.success());
-        assert!(out.stdout.is_empty());
-        let err = String::from_utf8_lossy(&out.stderr);
+    let connect = || async {
+        let mut acp = Pipe::spawn(&cli, &["acp"]);
+        let init = acp
+            .request(json!({
+                "jsonrpc":"2.0", "id":1, "method":"initialize", "params":{"protocolVersion":1}
+            }))
+            .await;
+        assert_eq!(init["result"]["protocolVersion"], 1, "{init}");
+        acp
+    };
+    let new = json!({"jsonrpc":"2.0", "id":2, "method":"session/new",
+        "params":{"cwd":cli.path(), "mcpServers":[]}});
+    let unavailable = |reply: Value| {
+        let err = reply["error"]["message"].as_str().unwrap();
         assert!(
             err.contains("ion login") && err.contains("ion use PROVIDER MODEL"),
             "{err}"
         );
+    };
+
+    let mut acp = connect().await;
+    unavailable(acp.request(new.clone()).await);
+    acp.finish().await;
+
+    cli.use_local("http://127.0.0.1:1/v1").await;
+    let mut acp = connect().await;
+    let created = acp.request(new.clone()).await;
+    let id = created["result"]["sessionId"].as_str().unwrap();
+    acp.finish().await;
+    // Bind the journal without contacting a provider.
+    {
+        let mut db =
+            SqliteJournal::open_existing(cli.home().join("sessions").join(id).join("journal.db"))
+                .unwrap();
+        let model = ion_ai::ModelRef {
+            provider: ion_ai::ProviderId("local".into()),
+            model: ion_ai::ModelId("test".into()),
+        };
+        db.commit(CommitPlan::new(
+            &db.head().unwrap(),
+            vec![Entry::ModelSelected { model }],
+        ))
+        .unwrap();
     }
+
+    success(cli.run(&["use", "openai", "fixture"]).await);
+    let mut acp = connect().await;
+    unavailable(acp.request(new).await);
+    let loaded = acp
+        .request(json!({"jsonrpc":"2.0", "id":3, "method":"session/load",
+        "params":{"cwd":cli.path(), "sessionId":id, "mcpServers":[]}}))
+        .await;
+    assert!(loaded["result"].is_object(), "{loaded}");
+    acp.finish().await;
 }
 
 #[tokio::test]

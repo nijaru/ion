@@ -531,8 +531,7 @@ async fn validates_connect_before_spawning_and_preserves_server_flags() {
     let out = cli.run(&["acp", "--json"]).await;
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("--json applies"));
-    let out = cli.run(&["acp", "--no-session"]).await;
-    assert!(String::from_utf8_lossy(&out.stderr).contains("ACP model unavailable"));
+    success(cli.run(&["acp", "--no-session"]).await);
 }
 
 #[tokio::test]

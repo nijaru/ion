@@ -41,9 +41,8 @@ mod usage;
 use controls::Surface;
 pub use host::{
     CredentialChange, ForkTarget, ModelCatalog, ModelFacts, ModelMeta, ModelOptions, ModelPricing,
-    ModelRoute, ModelSave, ModelSwitch, ProviderAccess, ProviderInfo, Reload, SessionRows,
-    SessionSwitch, SessionTarget, SkillCommand, StatusOptions, ToolSetting, TreeSource, TreeTarget,
-    TuiHost, UNCONFIGURED_PROVIDER, UiPrefs, unavailable_route,
+    ModelSave, ModelSwitch, ProviderAccess, ProviderInfo, Reload, SessionRows, SessionSwitch,
+    SkillCommand, StatusOptions, ToolSetting, TreeSource, TreeTarget, TuiHost, UiPrefs,
 };
 #[cfg(windows)]
 pub use terminal::{ConsoleInput, ConsoleOutput};
@@ -116,7 +115,7 @@ pub enum Action {
     SessionName(String),
     Reload,
     New,
-    Switch(SessionTarget),
+    Switch(ion_harness::SessionTarget),
     Fork(ForkTarget),
     Tree(TreeTarget),
     CloneSession,

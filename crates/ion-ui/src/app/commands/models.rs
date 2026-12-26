@@ -264,7 +264,7 @@ impl TuiApp {
         self.session
             .settings
             .as_ref()
-            .filter(|s| !crate::app::host::is_unconfigured(&s.model))
+            .filter(|s| !ion_harness::routes::is_unconfigured(&s.model))
             .map(|s| Choice::Model(format!("{}/{}", s.model.provider.0, s.model.model.0)))
     }
 

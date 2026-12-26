@@ -589,7 +589,7 @@ and cleanup to finish, so it may exit later.
 
 - `ion -p --json` streams JSONL. Each turn ends with `turn_settled`: `session_id`, outcome, committed token usage, and `final_text` (the final answer, if present).
 - `ion rpc` serves JSONL over stdio. `status` returns `session_id`, `model`, `effort`, and `name`. `follow_up` queues a prompt, `compact` summarizes older context while idle, and `set_thinking` and `set_name` update session effort and name.
-- Configure an ACP editor to launch `ion acp`. Each connection can create or load up to eight distinct sessions. Open another connection for a ninth. Ion rejects editor-provided MCP servers.
+- Configure an ACP editor to launch `ion acp`. Ion resolves the model on `session/new` or `session/load`, so an unavailable default does not block a saved session with a usable model. Each connection can create or load up to eight distinct sessions. Open another connection for a ninth. Ion rejects editor-provided MCP servers.
 - `ion acp connect --prompt "Describe the project" -- PROGRAM [ARGS...]` prompts another ACP agent.
   Repeat `--image PATH` to attach PNG, JPEG, GIF, or WebP images to the first prompt (2 MiB total).
   `--auth METHOD_ID` authenticates and `--session-id ID` loads a session if supported.
@@ -666,7 +666,7 @@ workspace tools require a native host. See the [architecture guide](docs/archite
 | [ion](crates/ion/src) | CLI startup, host policy, terminal wiring and headless output. |
 | [ion-ui](crates/ion-ui/src) | Embeddable terminal client, interactive workflows and transcript views. |
 | [ion-proto](crates/ion-proto/src) | JSONL RPC and ACP adapters over the native SDK. No terminal or coding harness required. |
-| [ion-harness](crates/ion-harness/src) | `CodingHarness` binds tools, workspace instructions, skills and MCP recovery to the selected model runtime. |
+| [ion-harness](crates/ion-harness/src) | Model selection rules, saved session targets and the `CodingHarness` that binds tools, instructions, skills and MCP recovery to a runtime. |
 | [ion-agent](crates/ion-agent/src) | Async execution, tool scheduling, cancellation, session ownership and the Rust SDK. |
 | [ion-ai](crates/ion-ai/src) | Model providers, requests, streaming, codecs and provider-specific continuation data. Disable `http` for a transport-free build. |
 | [ion-session](crates/ion-session/src) | Conversation history, sans-I/O turn transitions, context projection and replay. The `sqlite` feature adds persistent journals, artifacts and detached history reads. |

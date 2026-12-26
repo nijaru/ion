@@ -9,10 +9,12 @@ use crate::{
     },
 };
 use ion_agent::Session;
+use ion_harness::SessionTarget;
 use ion_harness::config::Route;
+use ion_harness::routes::{UNCONFIGURED_PROVIDER, unavailable_route};
 use ion_session::{Seq, SqliteHistory};
 use ion_tui::PickerRow;
-use ion_ui::{SessionRows, SessionSwitch, SessionTarget, UNCONFIGURED_PROVIDER, unavailable_route};
+use ion_ui::{SessionRows, SessionSwitch};
 use std::{io, path::PathBuf, time::SystemTime};
 
 impl Listed {

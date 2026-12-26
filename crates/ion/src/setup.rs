@@ -21,6 +21,7 @@ use std::{
 use ion_agent::{HttpProvider, ModelProvider, RuntimeError, Session};
 use ion_ai::{ModelId, ModelRef, ProviderId, http::WireFormat};
 use ion_harness::prompt::WorkspaceResources;
+use ion_harness::routes::unavailable_route;
 use ion_harness::{
     ChildEnv, RouteResolver,
     auth::{AuthStore, CodexProvider, OAuthEndpoints, codex_endpoint_override},
@@ -30,7 +31,6 @@ use ion_harness::{
     worktree::Worktree,
 };
 use ion_proto::acp::SessionFactory;
-use ion_ui::unavailable_route;
 use uuid::Uuid;
 
 use crate::{Result, args::Cli, setup::profile::Options};
@@ -121,8 +121,53 @@ impl Setup {
         mode: startup::Mode,
         saved: Option<&reopen::Saved>,
     ) -> Result<(Self, Option<String>)> {
-        let cfg = home.load()?;
-        let mut opts = Options::new(cli, cfg.access);
+        LaunchPolicy::load(home, cli)?.resolve(mode, saved)
+    }
+}
+
+/// Freeze workspace authority at launch, but bind providers per session.
+#[derive(Clone)]
+struct LaunchPolicy {
+    home: IonHome,
+    model: Option<String>,
+    memory: bool,
+    cfg: Arc<Config>,
+    opts: Options,
+    mcp_cfg: McpConfig,
+}
+
+impl LaunchPolicy {
+    fn load(home: IonHome, cli: &Cli) -> Result<Self> {
+        let cfg = Arc::new(home.load()?);
+        let opts = Options::new(cli, cfg.access);
+        let mcp_cfg = if !opts.external_tools() {
+            McpConfig::default()
+        } else {
+            McpConfig::load(&home)?
+        };
+        Ok(Self {
+            home,
+            model: cli.model.clone(),
+            memory: cli.no_session,
+            cfg,
+            opts,
+            mcp_cfg,
+        })
+    }
+
+    fn resolve(
+        self,
+        mode: startup::Mode,
+        saved: Option<&reopen::Saved>,
+    ) -> Result<(Setup, Option<String>)> {
+        let Self {
+            home,
+            model,
+            memory,
+            cfg,
+            mut opts,
+            mcp_cfg,
+        } = self;
         // Delegated sessions reuse this callback after the TUI owns stderr.
         opts.warn_instructions &= mode != startup::Mode::Terminal;
         let binding = saved.and_then(|s| s.model.as_ref());
@@ -131,22 +176,17 @@ impl Setup {
             provider: (client, model),
             effort,
             notice,
-        } = startup::resolve(&home, &cfg, cli.model.as_deref(), binding, mode)?;
+        } = startup::resolve(&home, &cfg, model.as_deref(), binding, mode)?;
         let route = route.as_ref();
         let route_window = route.and_then(Route::effective_context_window);
         opts.effort = routes::resolve_effort(opts.effort, effort, route, None)?;
         let mut env = ChildEnv::default();
         env.deny(credential_names(&cfg, route));
-        let mcp_cfg = if !opts.external_tools() {
-            McpConfig::default()
-        } else {
-            McpConfig::load(&home)?
-        };
-        let mut setup = Self {
+        let mut setup = Setup {
             home,
             client,
             model,
-            cfg: Arc::new(cfg),
+            cfg,
             temporary_model: false,
             opts,
             env,
@@ -164,7 +204,7 @@ impl Setup {
                 .bound_route(&route.provider, &route.model)
                 .is_none()
         {
-            if cli.no_session {
+            if memory {
                 setup.temporary_model = true;
             } else {
                 routes::remember_binding(&setup.home, route)?;
@@ -173,7 +213,61 @@ impl Setup {
         }
         Ok((setup, notice))
     }
+}
 
+pub async fn acp(cli: Cli) -> Result<SessionFactory> {
+    tokio::task::spawn_blocking(move || {
+        let policy = LaunchPolicy::load(IonHome::resolve()?, &cli)?;
+        if policy.opts.worktree_enabled(&policy.cfg.worktree) {
+            return Err(input("ACP uses the client workspace; disable worktree.enabled in config.json or pass --no-worktree to start ACP").into());
+        }
+        let limit = cli.cwd.as_deref().map(Path::canonicalize).transpose()?;
+        let dir = (!policy.memory).then(|| policy.home.sessions());
+        Ok(acp_factory(dir, limit, move |saved| {
+            policy.clone().resolve(startup::Mode::Headless, saved.as_ref()).map(|(setup, _)| setup)
+        }))
+    }).await?
+}
+
+fn acp_factory(
+    dir: Option<PathBuf>,
+    limit: Option<PathBuf>,
+    resolve: impl Fn(Option<reopen::Saved>) -> Result<Setup> + Send + Sync + 'static,
+) -> SessionFactory {
+    SessionFactory::with_runtime_cleanup(dir, move |cwd, saved| {
+        if limit.as_ref().is_some_and(|path| path != &cwd) {
+            return Err(input("ACP session cwd must match --cwd").into());
+        }
+        let setup = resolve(saved.map(reopen::Saved::from)).map_err(|err| {
+            if matches!(
+                err.downcast_ref::<ion_harness::config::ConfigError>(),
+                Some(
+                    ion_harness::config::ConfigError::NoRoute
+                        | ion_harness::config::ConfigError::Credential(_)
+                )
+            ) || matches!(
+                err.downcast_ref::<ion_ai::WireError>(),
+                Some(ion_ai::WireError::Auth(_))
+            ) {
+                io::Error::other(format!(
+                    "ACP model unavailable: {err}; run ion login or ion use PROVIDER MODEL"
+                ))
+            } else {
+                io::Error::other(err)
+            }
+        })?;
+        let mcp = setup.mcp();
+        let (runtime, _) = setup.runtime(cwd, mcp.as_ref())?;
+        Ok((runtime, move || async move {
+            if let Some(mcp) = mcp {
+                mcp.close().await.map_err(RuntimeError::from)?;
+            }
+            Ok(())
+        }))
+    })
+}
+
+impl Setup {
     pub fn needs_login(&self) -> bool {
         !self.client.available()
     }
@@ -362,61 +456,6 @@ impl Setup {
             Ok(notice)
         })
         .await?
-    }
-
-    pub async fn acp(&self, cli: &Cli) -> Result<SessionFactory> {
-        if self.opts.worktree_enabled(&self.cfg.worktree) {
-            return Err(input("ACP uses the client workspace; disable worktree.enabled in config.json or pass --no-worktree to start ACP").into());
-        }
-        let cwd = cli.cwd.clone();
-        let limit =
-            tokio::task::spawn_blocking(move || cwd.as_deref().map(Path::canonicalize).transpose())
-                .await??;
-        let dir = (!cli.no_session).then(|| self.home.sessions());
-        let explicit_model = cli.model.clone();
-        let explicit_effort = cli.tuning.thinking.map(crate::args::Thinking::effort);
-        let setup = self.clone();
-        Ok(SessionFactory::with_runtime_cleanup(
-            dir,
-            move |cwd, saved| {
-                if limit.as_ref().is_some_and(|path| path != &cwd) {
-                    return Err(input("ACP session cwd must match --cwd").into());
-                }
-                let mut setup = setup.clone();
-                if let Some(saved) = saved.map(reopen::Saved::from)
-                    && let Some(binding) = saved.model.as_ref()
-                    && binding.wins(explicit_model.as_deref())
-                {
-                    let selected = startup::resolve(
-                        &setup.home,
-                        &setup.cfg,
-                        None,
-                        Some(binding),
-                        startup::Mode::Headless,
-                    )
-                    .map_err(|err| io::Error::other(err.to_string()))?;
-                    let route = selected.route.as_ref();
-                    let effort =
-                        routes::resolve_effort(explicit_effort, selected.effort, route, None)?;
-                    setup.client = selected.provider.0;
-                    setup.model = selected.provider.1;
-                    setup.opts.effort = effort;
-                    setup.opts.prepare_compaction(
-                        &setup.cfg.compaction,
-                        route.and_then(Route::effective_context_window),
-                        setup.resolver(false),
-                    )?;
-                }
-                let mcp = setup.mcp();
-                let (runtime, _) = setup.runtime(cwd, mcp.as_ref())?;
-                Ok((runtime, move || async move {
-                    if let Some(mcp) = mcp {
-                        mcp.close().await.map_err(RuntimeError::from)?;
-                    }
-                    Ok(())
-                }))
-            },
-        ))
     }
 
     /// Bind a fresh session to a managed worktree; reopened sessions stay put.

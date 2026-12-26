@@ -452,7 +452,7 @@ impl TuiApp {
             .session
             .settings
             .as_ref()
-            .is_some_and(|s| super::host::is_unconfigured(&s.model))
+            .is_some_and(|s| ion_harness::routes::is_unconfigured(&s.model))
         {
             self.status = Some("Select a model with /model before changing thinking".into());
             return false;
