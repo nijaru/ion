@@ -178,6 +178,7 @@ async fn forward(
                     Some(Notice::TurnSettled { turn, outcome, rev, continuation }) => Notification::TurnSettled { turn, outcome, rev, continuation },
                     Some(Notice::Live { rev, turn, tail: live }) => Notification::Live { rev, turn, live },
                     Some(Notice::Compacting(active)) => Notification::Compacting { active },
+                    Some(Notice::CompactionFailed(message)) => Notification::CompactionFailed { message },
                     Some(Notice::ContextTokens(_) | Notice::StreamTiming { .. }) => continue,
                     Some(Notice::Lagged { dropped: n }) => {
                         dropped = dropped.saturating_add(n);

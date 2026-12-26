@@ -271,6 +271,10 @@ async fn notices(
                 })
                 .await?;
             }
+            Notice::CompactionFailed(message) => {
+                out.event(Event::CompactionFailed { message: &message })
+                    .await?
+            }
             Notice::Lagged { dropped } => {
                 live = false;
                 out.event(Event::Lagged { dropped }).await?;
@@ -319,6 +323,9 @@ enum Event<'a> {
         outcome: &'a TurnOutcome,
         #[serde(skip_serializing_if = "Option::is_none")]
         final_text: Option<String>,
+    },
+    CompactionFailed {
+        message: &'a str,
     },
     Lagged {
         dropped: u64,

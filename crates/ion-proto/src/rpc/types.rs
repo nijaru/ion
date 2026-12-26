@@ -185,6 +185,9 @@ pub enum Notification {
     Compacting {
         active: bool,
     },
+    CompactionFailed {
+        message: String,
+    },
     TurnSettled {
         turn: TurnId,
         #[serde(default, skip_serializing_if = "Option::is_none")]

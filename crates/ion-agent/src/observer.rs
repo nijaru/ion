@@ -11,6 +11,9 @@ pub enum Notice {
         tail: Arc<LiveTail>,
     },
     Compacting(bool),
+    /// Automatic summarization failed and no local checkpoint could be saved.
+    /// Nonfatal: the driver may still recover by pruning the request.
+    CompactionFailed(String),
     ContextTokens(u64),
     /// Transient timing of a successful provider stream, excluding retry waits.
     /// Output counts come only from the subsequent assistant commit.

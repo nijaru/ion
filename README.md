@@ -534,7 +534,9 @@ Use `--tools +compact` to let the model request compaction too. The model calls 
 During `/compact`, Esc cancels compaction and restores queued input for review.
 During automatic compaction, Esc stops the turn. If Ion uses local excerpts
 instead of a model summary, History marks the checkpoint as **local fallback**.
-Press Ctrl+O to inspect it, even after reopening the session.
+Press Ctrl+O to inspect it, even after reopening the session. If automatic
+summarization fails and no fallback fits, Ion reports the error without stopping
+other recovery attempts. The `compaction_failed` notification is transient.
 
 Ion uses native compaction on these direct API routes:
 

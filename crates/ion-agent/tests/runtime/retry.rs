@@ -378,6 +378,51 @@ async fn retry_limits_and_permanent_errors_are_respected() {
 }
 
 #[tokio::test]
+async fn failed_overflow_summary_does_not_disappear_when_fallback_cannot_fit() {
+    let task = Arc::new(ScriptedProvider::from_streams([
+        done("initial"),
+        Err(overflow()),
+    ]));
+    let summaries = Arc::new(ScriptedProvider::new([say("")]));
+    let rt = Runtime::builder(task.clone(), model())
+        .compaction(CompactionPolicy {
+            summarizer: Some((summaries.clone(), model())),
+            ..Default::default()
+        })
+        .context(ContextConfig {
+            max_input_bytes: 65,
+            reply_reserve_bytes: 64,
+            keep_recent_turns: 0,
+        })
+        .build()
+        .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    s.prompt("original").await.unwrap();
+    let mut obs = s.observe();
+    assert_eq!(
+        s.prompt("next").await.unwrap().outcome,
+        TurnOutcome::Failed(overflow().to_string())
+    );
+    assert_eq!(summaries.requests().len(), 1);
+    assert!(!s.status_detail().await.unwrap().compacting);
+    assert!(
+        !s.page(Seq(0), 40)
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| matches!(r.entry, Entry::Compaction { .. }))
+    );
+    s.close().await.unwrap();
+    let mut failures = Vec::new();
+    while let Some(note) = obs.recv().await {
+        if let Notice::CompactionFailed(message) = note {
+            failures.push(message);
+        }
+    }
+    assert_eq!(failures, ["protocol error: summarizer returned no text"]);
+}
+
+#[tokio::test]
 async fn overflow_does_not_install_an_oversized_summary_on_disk() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("cut.db");

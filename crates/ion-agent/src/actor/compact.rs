@@ -142,7 +142,15 @@ impl SessionActor {
         };
         self.publish(Notice::Compacting(false));
         match out.mode {
-            Mode::BeforeModel | Mode::Overflow(_) => Ok(saved.is_some()),
+            Mode::BeforeModel | Mode::Overflow(_) => {
+                if !cancelled
+                    && saved.is_none()
+                    && let Some(err) = err
+                {
+                    self.publish(Notice::CompactionFailed(err.to_string()));
+                }
+                Ok(saved.is_some())
+            }
             Mode::Manual { tx, .. } => {
                 self.cancel = None;
                 if let Some(tx) = tx {

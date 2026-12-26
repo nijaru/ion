@@ -451,6 +451,10 @@ impl TuiApp {
                 }
             }
             Notice::Compacting(active) => self.set_compacting(active),
+            Notice::CompactionFailed(reason) => {
+                self.status = Some(format!("Compaction failed: {reason}"));
+                self.scheduler.immediate();
+            }
             Notice::StreamTiming {
                 turn,
                 first,
