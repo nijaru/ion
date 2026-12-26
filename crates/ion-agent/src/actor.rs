@@ -95,11 +95,19 @@ impl SessionActor {
         profile: Arc<RuntimeProfile>,
         path: Option<Disk>,
     ) -> Result<Session, RuntimeError> {
+        Self::open_with_id(profile, path, None).await
+    }
+
+    pub(crate) async fn open_with_id(
+        profile: Arc<RuntimeProfile>,
+        path: Option<Disk>,
+        session: Option<SessionId>,
+    ) -> Result<Session, RuntimeError> {
         let children = Arc::new(Semaphore::new(scope::MAX_ACTIVE_CHILDREN));
         Self::open_scoped(
             profile,
             path,
-            None,
+            session,
             CancellationToken::new(),
             children,
             0,

@@ -1,6 +1,29 @@
 use super::*;
 
 #[tokio::test]
+async fn generated_session_filename_matches_its_recorded_session_id() {
+    let cli = Cli::new();
+    cli.use_local("http://127.0.0.1:1/v1").await;
+    let mut tty = Pty::open(&mut cli.cmd([] as [&str; 0]));
+    tty.ready().await;
+    tty.send("/name auto\r").await;
+    tty.until("Session name saved").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+
+    let dir = cli.home().join("sessions");
+    let path = fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "db"))
+        .unwrap();
+    let stem = path.file_stem().unwrap().to_str().unwrap();
+    let doc = decode(&success(cli.run(&["inspect", stem, "--json"]).await));
+    assert_eq!(doc["session"], stem);
+    assert_eq!(doc["name"], "auto");
+}
+
+#[tokio::test]
 async fn incomplete_id_scan_prints_the_exact_path_without_breaking_explicit_lookup() {
     let cli = Cli::new();
     cli.use_local("http://127.0.0.1:1/v1").await;

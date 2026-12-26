@@ -279,9 +279,19 @@ impl Setup {
         let (path, saved) = match target {
             Target::Picker | Target::Memory => return rt.open_memory().await.map_err(opened),
             Target::New(path) => {
-                let path = path
-                    .unwrap_or_else(|| self.home.sessions().join(format!("{}.db", Uuid::now_v7())));
-                return rt.open_new(&path).await.map_err(|err| {
+                let (path, id) = match path {
+                    Some(path) => (path, None),
+                    None => {
+                        let id = Uuid::now_v7().to_string();
+                        let path = self.home.sessions().join(format!("{id}.db"));
+                        (path, Some(ion_session::SessionId(id)))
+                    }
+                };
+                let result = match id {
+                    Some(id) => rt.open_new_with_id(&path, id).await,
+                    None => rt.open_new(&path).await,
+                };
+                return result.map_err(|err| {
                     let err = opened(err);
                     io::Error::other(format!("{err}; journal destination: {}", path.display()))
                         .into()

@@ -59,6 +59,20 @@ impl Runtime {
         SessionActor::open(self.profile.clone(), Some(Disk::New(path.as_ref().into()))).await
     }
 
+    /// Create a new journal exclusively with an explicit session identity.
+    pub async fn open_new_with_id(
+        &self,
+        path: impl AsRef<Path>,
+        id: ion_session::SessionId,
+    ) -> Result<Session, RuntimeError> {
+        SessionActor::open_with_id(
+            self.profile.clone(),
+            Some(Disk::New(path.as_ref().into())),
+            Some(id),
+        )
+        .await
+    }
+
     pub async fn open_or_create(&self, path: impl AsRef<Path>) -> Result<Session, RuntimeError> {
         SessionActor::open(
             self.profile.clone(),
