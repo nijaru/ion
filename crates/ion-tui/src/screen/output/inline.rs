@@ -4,7 +4,7 @@ use std::io::{self, Write};
 use crate::Style;
 
 use super::{
-    super::{Span, geometry, glyphs},
+    super::{Span, geometry, glyphs, padded_width},
     Dock, END, ROW_BYTES, RowWrite, ShadowDiff, Surface, WriteStatus, attributes, position,
 };
 
@@ -271,13 +271,14 @@ impl<W: Write> ShadowDiff<W> {
             anchor = Some(buf.len());
             buf.extend_from_slice(b"\x1b[J");
         }
+        let pad = pad.min(w);
         let mut at = Some(pad);
         let mut width = 0;
         let reset = self.reset_style();
         let mut style = reset;
         position(&mut buf, pad, top)?;
         let anchor = anchor.unwrap_or(buf.len());
-        glyphs(line, w.saturating_sub(2 * pad), |x, g, n, next| {
+        glyphs(line, padded_width(w, pad), |x, g, n, next| {
             let x = x + pad;
             if at != Some(x) {
                 position(&mut buf, x, top)?;

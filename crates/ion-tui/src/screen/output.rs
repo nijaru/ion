@@ -553,16 +553,36 @@ impl<W: Write> ShadowDiff<W> {
             dock.lines.clear();
         }
         let old = self.shadow.as_ref().filter(|_| !resized);
+        let previous = self.dock.as_ref().filter(|_| old.is_some());
         buf.extend_from_slice(b"\x1b[?25l\x1b[?7l");
         let reset = self.reset_style();
         let mut style = reset;
         for y in top..h {
             let row = usize::from(y) * usize::from(w);
-            let mut painted = 0;
+            // Printed spaces can wrap on resize. Erase the blank suffix instead
+            // so the terminal reflows exactly the width tracked by the dock.
+            let painted = if dock.is_some() {
+                frame.cells[row..row + usize::from(w)]
+                    .iter()
+                    .enumerate()
+                    .rposition(|(x, cell)| {
+                        *cell != super::Cell::default() || frame.extra.contains_key(&(row + x))
+                    })
+                    .map_or(0, |x| x as u16 + 1)
+            } else {
+                w
+            };
             let mut entered = 0;
             let mut x = 0;
             let mut at = None;
-            while x < w {
+            let mut move_to = |buf: &mut Vec<u8>, x| -> io::Result<()> {
+                position(buf, x, physical + (y - top))?;
+                if entered == 0 {
+                    entered = buf.len();
+                }
+                Ok(())
+            };
+            while x < painted {
                 let i = row + usize::from(x);
                 let cell = frame.cells[i];
                 if cell.width == 0 {
@@ -571,22 +591,12 @@ impl<W: Write> ShadowDiff<W> {
                 }
                 let n = u16::from(cell.width);
                 let end = i + usize::from(n);
-                if dock.is_some()
-                    && (cell.ch != ' '
-                        || cell.style != Style::default()
-                        || frame.extra.contains_key(&i))
-                {
-                    painted = x + n;
-                }
                 if old.is_none_or(|old| {
                     old.cells[i..end] != frame.cells[i..end]
                         || old.extra.get(&i) != frame.extra.get(&i)
                 }) {
                     if at != Some(x) {
-                        position(&mut buf, x, physical + (y - top))?;
-                        if entered == 0 {
-                            entered = buf.len();
-                        }
+                        move_to(&mut buf, x)?;
                     }
                     if style != Some(cell.style) {
                         style = Some(cell.style);
@@ -603,6 +613,17 @@ impl<W: Write> ShadowDiff<W> {
                 x += n;
             }
             if let Some(dock) = &mut dock {
+                let prior = previous.and_then(|d| d.lines.get(dock.lines.len()));
+                if painted < w && prior.is_none_or(|line| line.width > painted) {
+                    if at != Some(painted) {
+                        move_to(&mut buf, painted)?;
+                    }
+                    if style != reset {
+                        buf.extend_from_slice(b"\x1b[0m");
+                        style = reset;
+                    }
+                    buf.extend_from_slice(b"\x1b[K");
+                }
                 dock.lines.push(DockRow {
                     width: painted,
                     entered,

@@ -47,6 +47,10 @@ impl Span {
     }
 }
 
+fn padded_width(w: u16, pad: u16) -> u16 {
+    w.saturating_sub(pad.saturating_mul(2))
+}
+
 fn glyphs<E>(
     spans: &[Span],
     w: u16,
@@ -230,7 +234,7 @@ impl Frame {
     }
 
     pub fn put_row(&mut self, pad: u16, y: u16, spans: &[Span], marked: bool) {
-        self.paint_spans(pad, y, spans, self.w - 2 * pad, marked);
+        self.paint_spans(pad, y, spans, padded_width(self.w, pad), marked);
     }
 
     fn paint_spans(&mut self, x: u16, y: u16, spans: &[Span], width: u16, marked: bool) {

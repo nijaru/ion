@@ -124,7 +124,8 @@ impl Terminal {
                     c => panic!("unexpected escape {c:?}"),
                 },
                 c if !c.is_control() => {
-                    self.view.rows[self.view.y][self.view.x] = c;
+                    // Like Rex, reflow printed spaces but not erased cells.
+                    self.view.rows[self.view.y][self.view.x] = if c == ' ' { '\0' } else { c };
                     self.view.x = (self.view.x + 1).min(self.w - 1);
                 }
                 _ => panic!("unexpected output {c:?}"),
@@ -139,6 +140,7 @@ impl Terminal {
                 self.view.x = (x.parse::<usize>().unwrap() - 1).min(self.w - 1);
                 self.view.y = (y.parse::<usize>().unwrap() - 1).min(self.h - 1);
             }
+            b'K' if args.is_empty() => self.view.rows[self.view.y][self.view.x..].fill(' '),
             b'A' => self.view.y = self.view.y.saturating_sub(args.parse().unwrap_or(1)),
             b'J' if args == "2" && self.primary.is_some() => {
                 for row in &mut self.view.rows {
@@ -178,8 +180,11 @@ impl Terminal {
 }
 
 fn line(row: &[char]) -> String {
-    let n = row.iter().rposition(|&c| c != ' ').map_or(0, |i| i + 1);
-    row[..n].iter().collect()
+    row.iter()
+        .map(|&c| if c == '\0' { ' ' } else { c })
+        .collect::<String>()
+        .trim_end()
+        .to_owned()
 }
 
 fn repaint(out: &mut ShadowDiff<impl Write>, rows: u16) {

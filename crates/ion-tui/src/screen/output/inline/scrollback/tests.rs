@@ -284,6 +284,64 @@ fn width_shrink_uses_reflowed_cursor_without_overwriting_transcript() {
 }
 
 #[test]
+fn oversized_padding_clips_rows_on_both_surfaces() {
+    let spans = [Span::new("hidden", Style::default())];
+    for pad in [5, u16::MAX] {
+        let mut frame = Frame::new(8, 6);
+        frame.put_row(pad, 0, &spans, false);
+        assert_eq!(frame, Frame::new(8, 6));
+        let mut term = Terminal::new(8, 6);
+        let mut out = start(&term, Some((0, 0)));
+        out.commit_row(&spans, pad).unwrap();
+        term.drain(&mut out);
+        assert!(term.lines().all(|line| line.is_empty()));
+    }
+}
+
+#[test]
+fn width_shrink_clears_live_reasoning_above_the_draft() {
+    for probe in [false, true] {
+        let mut term = Terminal::new(80, 24);
+        term.feed(b"prompt-end\r\n");
+        let mut out = start(&term, Some((0, 1)));
+        out.enter_inline(6).unwrap();
+        for text in [
+            "Thinking… with a longer temporary preview that wraps at 41",
+            "Thinking…",
+        ] {
+            let mut f = Frame::new(80, 24);
+            f.put_str(1, 18, text, Style::default());
+            f.put_str(0, 20, &"─".repeat(80), Style::default());
+            f.put_str(1, 21, "draft", Style::default());
+            f.set_cursor(Some((6, 21)));
+            out.paint(f).unwrap();
+            term.drain(&mut out);
+        }
+        term.resize(41, 15);
+        out.set_geometry((41, 15));
+        out.clear_resized_dock(|| probe.then(|| term.cursor()))
+            .unwrap();
+        publish(&mut out, &["answer"]);
+        repaint(&mut out, 6);
+        term.drain(&mut out);
+        let lines: Vec<_> = term.lines().filter(|l| !l.is_empty()).collect();
+        assert_eq!(
+            lines,
+            [
+                "prompt-end",
+                "answer",
+                "dock",
+                "dock",
+                "dock",
+                "dock",
+                "dock",
+                "dock"
+            ]
+        );
+    }
+}
+
+#[test]
 fn full_width_dock_reflows_on_shrink_without_leaving_hairlines() {
     fn draft(w: u16, h: u16, x: u16) -> Frame {
         let style = Style::default();
