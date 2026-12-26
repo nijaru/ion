@@ -35,6 +35,12 @@ pub struct OccurrenceId {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DelegationOrigin {
+    pub parent: SessionId,
+    pub occurrence: OccurrenceId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArtifactRef {
     pub id: ArtifactId,
     pub bytes: u64,

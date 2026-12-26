@@ -13,8 +13,8 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Params, Rows, Transacti
 use super::{FORMAT, artifact, int, permissions::verify_regular, sqlite, uint};
 use crate::journal::{apply_entry, storage, validate_cut};
 use crate::{
-    ActiveTurnSummary, ArtifactId, Entry, JournalError, JournalHead, KeyReceipt, Record,
-    RequestKey, Seq, SessionId, TurnId, WallMs,
+    ActiveTurnSummary, ArtifactId, DelegationOrigin, Entry, JournalError, JournalHead, KeyReceipt,
+    OccurrenceId, Record, RequestKey, Seq, SessionId, TurnId, WallMs,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -24,6 +24,7 @@ pub struct SessionHeader {
     pub has_turns: bool,
     pub workspace: Option<String>,
     pub last_activity_ms: Option<WallMs>,
+    pub delegation: Option<DelegationOrigin>,
 }
 
 pub struct SessionPreview {
@@ -37,6 +38,48 @@ pub struct ReopenState {
     pub model: Option<ion_ai::ModelRef>,
     /// Last turn's execution scope, even after settlement clears active custody.
     pub last_authority: Option<crate::Authority>,
+    pub delegation: Option<DelegationOrigin>,
+}
+
+pub(super) fn delegation(
+    db: &Connection,
+    session: &SessionId,
+) -> Result<Option<DelegationOrigin>, JournalError> {
+    let exists: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'delegation_origin')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(sqlite)?;
+    if !exists {
+        return Ok(None);
+    }
+    db.query_row(
+        "SELECT parent_session_id, parent_seq, parent_idx FROM delegation_origin WHERE id = 1",
+        [],
+        |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        },
+    )
+    .optional()
+    .map_err(sqlite)?
+    .map(|(parent, seq, idx)| {
+        if parent.is_empty() || parent == session.0 {
+            return Err(storage("invalid delegation parent session"));
+        }
+        let seq = Seq(uint(seq)?);
+        let idx = u16::try_from(idx).map_err(|_| storage("invalid delegation occurrence"))?;
+        Ok(DelegationOrigin {
+            parent: SessionId(parent),
+            occurrence: OccurrenceId { seq, idx },
+        })
+    })
+    .transpose()
 }
 
 pub(super) fn name(db: &Connection) -> Result<Option<String>, JournalError> {
@@ -148,12 +191,14 @@ impl SqliteHistory {
         let tx = self.db.unchecked_transaction().map_err(sqlite)?;
         let meta = meta(&tx)?;
         let rev = rev(&tx)?;
+        let delegation = delegation(&tx, &meta.session)?;
         Ok(SessionHeader {
             session: meta.session,
             rev,
             has_turns: uint(meta.last_turn)? != 0,
             workspace: last_binding(&tx, meta.last_turn, rev)?.0,
             last_activity_ms: meta.last_activity_ms,
+            delegation,
         })
     }
 
@@ -243,11 +288,13 @@ pub(super) fn reopen_state(
     };
     let (workspace, last_authority) =
         last_binding(db, super::int(head.next_turn.0 - 1)?, head.rev)?;
+    let delegation = delegation(db, &head.session)?;
     Ok(ReopenState {
         head,
         workspace,
         model,
         last_authority,
+        delegation,
     })
 }
 

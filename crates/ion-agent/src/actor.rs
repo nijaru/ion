@@ -96,12 +96,22 @@ impl SessionActor {
         path: Option<Disk>,
     ) -> Result<Session, RuntimeError> {
         let children = Arc::new(Semaphore::new(scope::MAX_ACTIVE_CHILDREN));
-        Self::open_scoped(profile, path, CancellationToken::new(), children, 0, None).await
+        Self::open_scoped(
+            profile,
+            path,
+            None,
+            CancellationToken::new(),
+            children,
+            0,
+            None,
+        )
+        .await
     }
 
     async fn open_scoped(
         mut profile: Arc<RuntimeProfile>,
         path: Option<Disk>,
+        session: Option<SessionId>,
         root: CancellationToken,
         children: Arc<Semaphore>,
         depth: u8,
@@ -117,7 +127,7 @@ impl SessionActor {
                 history,
                 output,
             },
-        ) = Store::open(path, notices.clone(), workspace).await?;
+        ) = Store::open(path, session, notices.clone(), workspace).await?;
 
         // Read under the writer lease, before fixing the child's catalog ceiling.
         if let Some(inheritance) = inheritance {

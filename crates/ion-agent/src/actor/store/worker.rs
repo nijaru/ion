@@ -32,6 +32,7 @@ impl std::ops::Deref for Store {
 impl Store {
     pub(in crate::actor) async fn open(
         path: Option<Disk>,
+        session: Option<ion_session::SessionId>,
         notices: broadcast::Sender<Notice>,
         workspace: Option<String>,
     ) -> Result<(Self, Opened), RuntimeError> {
@@ -47,7 +48,7 @@ impl Store {
         let thread = thread::Builder::new()
             .name("ion-store".into())
             .spawn(
-                move || match Owner::open(path, notices, workspace.as_deref()) {
+                move || match Owner::open(path, session, notices, workspace.as_deref()) {
                     Ok((mut owner, opened)) => {
                         if ready.send(Ok(opened)).is_ok() {
                             while let Some(job) = rx.blocking_recv() {

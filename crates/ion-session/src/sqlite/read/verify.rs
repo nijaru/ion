@@ -47,6 +47,7 @@ pub(in crate::sqlite) fn fork_state(
             .query_row(
                 "SELECT last_turn = 0 AND last_activity_ms IS NULL AND root_workspace IS NULL
                 AND NOT EXISTS (SELECT 1 FROM fork_origin)
+                AND NOT EXISTS (SELECT 1 FROM delegation_origin)
                 AND NOT EXISTS (SELECT 1 FROM entries)
                 AND NOT EXISTS (SELECT 1 FROM artifacts)
                 AND NOT EXISTS (SELECT 1 FROM artifact_chunks)
@@ -114,6 +115,12 @@ fn fold(
     }
     let meta = meta(db)?;
     let parent = lineage(db, &meta)?.parent;
+    let delegation = delegation(db, &meta.session)?;
+    if parent.is_some() && delegation.is_some() {
+        return Err(storage(
+            "journal cannot have both fork and delegation origins",
+        ));
+    }
     let inherited = parent.as_ref().map_or(Seq(0), |p| p.through);
     if let Some(p) = &parent
         && (p.session == meta.session

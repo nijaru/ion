@@ -43,7 +43,7 @@ impl SqliteJournal {
         let dst = new_path(dst)?;
         let (lease, _) = Lease::open(dst, permissions::Open::New)?;
         // A crash before the copy commits must not publish an empty session.
-        let mut dest = Self::create(lease, session.clone(), true, FORK_PENDING, None)?;
+        let mut dest = Self::create(lease, session.clone(), true, FORK_PENDING, None, None)?;
         let copied = (|| -> Result<JournalHead, JournalError> {
             let tx = dest.db.transaction().map_err(sqlite)?;
             let head = copy_prefix(&source, &tx, session.clone(), through)?;

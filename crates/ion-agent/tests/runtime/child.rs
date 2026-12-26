@@ -319,7 +319,19 @@ async fn resume_child(stop: StopReason) {
 
     let hash = Sha256::digest(s.id().0.as_bytes());
     let path = dir.path().join(format!("child-{hash:x}-{id}.db"));
-    let mut db = SqliteJournal::open_new(&path, SessionId("lost-child".into())).unwrap();
+    let mut db = SqliteJournal::open_new_delegated(
+        &path,
+        SessionId(id.into()),
+        None,
+        ion_session::DelegationOrigin {
+            parent: s.id().clone(),
+            occurrence: ion_session::OccurrenceId {
+                seq: ion_session::Seq(1),
+                idx: 0,
+            },
+        },
+    )
+    .unwrap();
     let mut profile = (**rt.profile()).clone();
     profile.tools = ToolCatalog::new([leaf.clone() as Arc<dyn Tool>]).unwrap();
     let start = TurnMachine::step(
@@ -393,4 +405,89 @@ async fn resume_child(stop: StopReason) {
         &rec.entry, Entry::ToolResult { call_id, status: ToolStatus::Unknown, .. } if call_id == "lost"
     )));
     s.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn resume_rejects_mismatched_child_session_or_parent_origin() {
+    use sha2::{Digest, Sha256};
+
+    for wrong_session in [true, false] {
+        let dir = tempdir().unwrap();
+        let id = "00000000-0000-0000-0000-000000000456";
+        let parent_tool = Arc::new(fn_tool(
+            spec("parent"),
+            move |_: Value, ctx: ToolContext| async move {
+                let err = ctx
+                    .spawn_child(ChildSession {
+                        resume: Some(id.into()),
+                        ..ChildSession::new("follow up")
+                    })
+                    .await
+                    .unwrap_err();
+                Ok(ToolOutput {
+                    model_view: err.to_string(),
+                    ..ToolOutput::default()
+                })
+            },
+        ));
+        let script = Arc::new(ScriptedProvider::new([
+            calls(vec![call("p", "parent", json!({}))]),
+            say("done"),
+        ]));
+        let rt = Runtime::builder(script.clone(), model())
+            .cwd(dir.path())
+            .tools(vec![parent_tool])
+            .build()
+            .unwrap();
+        let s = rt
+            .open_or_create(dir.path().join("parent.db"))
+            .await
+            .unwrap();
+        let hash = Sha256::digest(s.id().0.as_bytes());
+        let path = dir.path().join(format!("child-{hash:x}-{id}.db"));
+        let session = if wrong_session {
+            SessionId("different-child".into())
+        } else {
+            SessionId(id.into())
+        };
+        let parent = if wrong_session {
+            s.id().clone()
+        } else {
+            SessionId("different-parent".into())
+        };
+        drop(
+            SqliteJournal::open_new_delegated(
+                &path,
+                session,
+                None,
+                ion_session::DelegationOrigin {
+                    parent,
+                    occurrence: ion_session::OccurrenceId {
+                        seq: ion_session::Seq(1),
+                        idx: 0,
+                    },
+                },
+            )
+            .unwrap(),
+        );
+
+        s.prompt("try").await.unwrap();
+        let last = script
+            .requests()
+            .last()
+            .unwrap()
+            .messages
+            .last()
+            .unwrap()
+            .clone();
+        let [ContentPart::ToolResult { text, .. }] = last.parts.as_slice() else {
+            panic!("expected tool result: {last:?}");
+        };
+        if wrong_session {
+            assert!(text.contains("session ID does not match"), "{text}");
+        } else {
+            assert!(text.contains("does not belong to this parent"), "{text}");
+        }
+        s.close().await.unwrap();
+    }
 }

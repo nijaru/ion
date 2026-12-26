@@ -358,6 +358,8 @@ pub fn inspect(path: &Path, json: bool) -> Result<()> {
         serde_json::to_writer(&mut out, &state.workspace)?;
         out.write_all(b",\"model\":")?;
         serde_json::to_writer(&mut out, &state.model)?;
+        out.write_all(b",\"delegation\":")?;
+        serde_json::to_writer(&mut out, &state.delegation)?;
         write!(
             out,
             ",\"rev\":{},\"turns\":{turns},\"entries\":[",
@@ -381,6 +383,13 @@ pub fn inspect(path: &Path, json: bool) -> Result<()> {
         }
         if let Some(model) = state.model {
             writeln!(out, "Model: {}/{}", model.provider.0, model.model.0)?;
+        }
+        if let Some(delegation) = state.delegation {
+            writeln!(
+                out,
+                "Delegated from: {} (seq {}, idx {})",
+                delegation.parent.0, delegation.occurrence.seq.0, delegation.occurrence.idx
+            )?;
         }
         writeln!(
             out,

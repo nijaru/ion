@@ -39,7 +39,8 @@ pub(super) fn list(
             }
             let history = SqliteHistory::open(&path).ok()?;
             let hdr = history.header().ok()?;
-            if (!hdr.has_turns && history.name().ok().flatten().is_none())
+            if hdr.delegation.is_some()
+                || (!hdr.has_turns && history.name().ok().flatten().is_none())
                 || cwd.as_ref().is_some_and(|cwd| {
                     hdr.workspace
                         .as_deref()

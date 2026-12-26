@@ -18,8 +18,8 @@ use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 
 use crate::journal::{PreparedCommit, input_hash, prepare_commit, storage};
 use crate::{
-    ArtifactId, ArtifactRef, CommitOutcome, CommitPlan, Journal, JournalError, JournalHead,
-    KeyReceipt, Record, RequestKey, Seq, SessionId,
+    ArtifactId, ArtifactRef, CommitOutcome, CommitPlan, DelegationOrigin, Journal, JournalError,
+    JournalHead, KeyReceipt, Record, RequestKey, Seq, SessionId,
 };
 
 pub use read::{ForkCut, Lineage, ReopenState, SessionHeader, SessionPreview, SqliteHistory};
@@ -41,6 +41,12 @@ const SCHEMA: &str = "
         root_session_id TEXT NOT NULL,
         parent_revision INTEGER NOT NULL,
         digest BLOB NOT NULL
+    );
+    CREATE TABLE delegation_origin (
+        id INTEGER PRIMARY KEY CHECK(id = 1),
+        parent_session_id TEXT NOT NULL,
+        parent_seq INTEGER NOT NULL,
+        parent_idx INTEGER NOT NULL
     );
     CREATE TABLE entries (
         seq INTEGER PRIMARY KEY,
@@ -115,7 +121,22 @@ impl SqliteJournal {
         workspace: Option<&str>,
     ) -> Result<Self, JournalError> {
         let (lease, _) = Lease::open(new_path(path.as_ref())?, permissions::Open::New)?;
-        Self::create(lease, session, true, FORMAT, workspace)
+        Self::create(lease, session, true, FORMAT, workspace, None)
+    }
+
+    pub fn open_new_delegated(
+        path: impl AsRef<Path>,
+        session: SessionId,
+        workspace: Option<&str>,
+        delegation: DelegationOrigin,
+    ) -> Result<Self, JournalError> {
+        if delegation.parent.0.is_empty() || delegation.parent == session {
+            return Err(storage(
+                "delegation requires a distinct parent session identity",
+            ));
+        }
+        let (lease, _) = Lease::open(new_path(path.as_ref())?, permissions::Open::New)?;
+        Self::create(lease, session, true, FORMAT, workspace, Some(&delegation))
     }
 
     pub fn open_or_create(
@@ -143,7 +164,7 @@ impl SqliteJournal {
     ) -> Result<Self, JournalError> {
         let (lease, created) = Lease::open(new_path(path)?, permissions::Open::Either)?;
         if created || fs::metadata(lease.path()).map_err(storage)?.len() == 0 {
-            Self::create(lease, session, created, FORMAT, workspace)
+            Self::create(lease, session, created, FORMAT, workspace, None)
         } else {
             Self::reopen(lease, visit)
         }
@@ -155,10 +176,11 @@ impl SqliteJournal {
         created: bool,
         format: i64,
         workspace: Option<&str>,
+        delegation: Option<&DelegationOrigin>,
     ) -> Result<Self, JournalError> {
-        match ensure_empty_sidecars(lease.path())
-            .and_then(|()| Self::persistent(&lease, Some((&session, format, workspace))))
-        {
+        match ensure_empty_sidecars(lease.path()).and_then(|()| {
+            Self::persistent(&lease, Some((&session, format, workspace, delegation)))
+        }) {
             Ok(db) => Ok(Self::new(db, Some(lease), JournalHead::empty(session))),
             Err(err) if !created || lease.verify_lease().is_err() => Err(err),
             Err(err) => match fs::remove_file(lease.path()) {
@@ -198,7 +220,7 @@ impl SqliteJournal {
     pub fn in_memory(session: SessionId) -> Result<Self, JournalError> {
         let mut db = Connection::open_in_memory().map_err(sqlite)?;
         Self::configure(&db)?;
-        Self::init(&mut db, &session, FORMAT, None)?;
+        Self::init(&mut db, &session, FORMAT, None, None)?;
         Ok(Self::new(db, None, JournalHead::empty(session)))
     }
 
@@ -215,7 +237,7 @@ impl SqliteJournal {
 
     fn persistent(
         lease: &Lease,
-        session: Option<(&SessionId, i64, Option<&str>)>,
+        session: Option<(&SessionId, i64, Option<&str>, Option<&DelegationOrigin>)>,
     ) -> Result<Connection, JournalError> {
         lease.verify_lease()?;
         let mut db = Connection::open_with_flags(
@@ -226,8 +248,8 @@ impl SqliteJournal {
         lease.verify_lease()?;
         permissions::verify_db(&db)?;
         Self::configure(&db)?;
-        if let Some((session, format, workspace)) = session {
-            Self::init(&mut db, session, format, workspace)?;
+        if let Some((session, format, workspace, delegation)) = session {
+            Self::init(&mut db, session, format, workspace, delegation)?;
         } else {
             read::session(&db)?;
         }
@@ -256,6 +278,7 @@ impl SqliteJournal {
         session: &SessionId,
         format: i64,
         workspace: Option<&str>,
+        delegation: Option<&DelegationOrigin>,
     ) -> Result<(), JournalError> {
         let tx = db.transaction().map_err(sqlite)?;
         tx.execute_batch(SCHEMA).map_err(sqlite)?;
@@ -264,6 +287,18 @@ impl SqliteJournal {
             params![session.0, format, workspace],
         )
         .map_err(sqlite)?;
+        if let Some(d) = delegation {
+            tx.execute(
+                "INSERT INTO delegation_origin (id, parent_session_id, parent_seq, parent_idx)
+                 VALUES (1, ?1, ?2, ?3)",
+                params![
+                    d.parent.0,
+                    int(d.occurrence.seq.0)?,
+                    i64::from(d.occurrence.idx)
+                ],
+            )
+            .map_err(sqlite)?;
+        }
         tx.commit().map_err(sqlite)
     }
 

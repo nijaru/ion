@@ -166,6 +166,7 @@ fn detached_header_skips_active_payloads_and_does_not_hold_the_writer() {
         has_turns: true,
         workspace: Some("/work".into()),
         last_activity_ms: Some(WallMs(1)),
+        delegation: None,
     };
     assert_eq!(history.header().unwrap(), hdr);
     drop(db);
@@ -867,4 +868,66 @@ fn fork_rejects_a_tampered_source_row() {
         Err(JournalError::Storage(_))
     ));
     assert!(!dst.exists());
+}
+
+#[test]
+fn delegated_journal_persists_origin_and_rejects_self_or_dual_lineage() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let origin = crate::DelegationOrigin {
+        parent: SessionId("parent-1".into()),
+        occurrence: crate::OccurrenceId {
+            seq: Seq(7),
+            idx: 2,
+        },
+    };
+    assert!(matches!(
+        SqliteJournal::open_new_delegated(
+            dir.join("self.db"),
+            SessionId("parent-1".into()),
+            None,
+            origin.clone(),
+        ),
+        Err(JournalError::Storage(_))
+    ));
+    assert!(matches!(
+        SqliteJournal::open_new_delegated(
+            dir.join("empty.db"),
+            SessionId("child-1".into()),
+            None,
+            crate::DelegationOrigin {
+                parent: SessionId(String::new()),
+                occurrence: origin.occurrence,
+            },
+        ),
+        Err(JournalError::Storage(_))
+    ));
+
+    let path = dir.join("child.db");
+    let db = SqliteJournal::open_new_delegated(
+        &path,
+        SessionId("child-1".into()),
+        Some("/tmp/work"),
+        origin.clone(),
+    )
+    .unwrap();
+    drop(db);
+
+    let history = SqliteHistory::open(&path).unwrap();
+    assert_eq!(history.header().unwrap().delegation, Some(origin.clone()));
+    assert_eq!(history.reopen_state().unwrap().delegation, Some(origin));
+    drop(history);
+
+    let conn = Connection::open(&path).unwrap();
+    conn.execute(
+        "INSERT INTO fork_origin (id, parent_session_id, root_session_id, parent_revision, digest)
+         VALUES (1, 'other', 'other', 0, zeroblob(32))",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    assert!(matches!(
+        SqliteJournal::open_existing(&path),
+        Err(JournalError::Storage(_))
+    ));
 }

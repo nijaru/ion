@@ -16,7 +16,8 @@ pub use context::{
     project_messages, project_pruned, project_with_envelope, select_compaction_cut,
 };
 pub use ids::{
-    ArtifactId, ArtifactRef, AttemptId, OccurrenceId, RequestKey, Seq, SessionId, TurnId,
+    ArtifactId, ArtifactRef, AttemptId, DelegationOrigin, OccurrenceId, RequestKey, Seq, SessionId,
+    TurnId,
 };
 pub use journal::{
     ActiveTurnSummary, CheckpointFiles, CommitOutcome, CommitPlan, CompactRequest, Entry,

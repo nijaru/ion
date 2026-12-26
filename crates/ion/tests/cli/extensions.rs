@@ -64,6 +64,14 @@ async fn continue_never_promotes_a_delegated_journal_to_a_parent_session() {
     let path = child["journal"].as_str().unwrap();
     let doc = decode(&success(cli.run(&["inspect", path, "--json"]).await));
     assert_eq!(doc["turns"], 1);
+    assert_eq!(doc["session"], child["resume"]);
+    let id = child["resume"].as_str().unwrap();
+    assert_eq!(
+        doc,
+        decode(&success(cli.run(&["inspect", id, "--json"]).await))
+    );
+    assert!(doc["delegation"]["parent"].is_string());
+    assert_eq!(doc["delegation"]["occurrence"]["idx"], 0);
     drop(sock);
     let out = cli.run(&["--cwd", "nested", "-c", "-p", "continue"]).await;
     let err = String::from_utf8_lossy(&out.stderr);

@@ -76,6 +76,8 @@ pub(in crate::actor) fn finish<T>(
 }
 
 pub(in crate::actor) struct Inheritance {
+    parent: ion_session::SessionId,
+    child: ion_session::SessionId,
     model: bool,
     cwd: bool,
     tools: bool,
@@ -87,6 +89,16 @@ impl Inheritance {
         profile: &mut RuntimeProfile,
         saved: ion_session::sqlite::ReopenState,
     ) -> Result<(), RuntimeError> {
+        if saved.head.session != self.child {
+            return Err(RuntimeError::InvalidConfig(
+                "child journal session ID does not match resume ID".into(),
+            ));
+        }
+        if saved.delegation.as_ref().map(|d| &d.parent) != Some(&self.parent) {
+            return Err(RuntimeError::InvalidConfig(
+                "child journal does not belong to this parent session".into(),
+            ));
+        }
         if self.model
             && let Some(model) = saved.model
             && model != profile.model
@@ -189,7 +201,24 @@ impl Scope {
         if self.cancel.is_cancelled() {
             return Err(ToolError::Cancelled.into());
         }
-        let inheritance = spec.resume.as_ref().map(|_| Inheritance {
+        let parent = self.path.as_ref().filter(|_| !spec.memory);
+        let (id, create) = match spec.resume {
+            Some(id) => {
+                if parent.is_none() {
+                    return Err(RuntimeError::InvalidConfig(
+                        "child resume requires a persisted parent and child".into(),
+                    ));
+                }
+                let id = Uuid::parse_str(&id)
+                    .map_err(|_| RuntimeError::InvalidConfig("invalid child resume ID".into()))?;
+                (id.to_string(), false)
+            }
+            None => (Uuid::now_v7().to_string(), true),
+        };
+        let session = ion_session::SessionId(id.clone());
+        let inheritance = (!create).then(|| Inheritance {
+            parent: self.session.clone(),
+            child: session.clone(),
             model: spec.model.is_none(),
             cwd: spec.cwd.is_none(),
             tools: spec.tools.is_none(),
@@ -223,25 +252,18 @@ impl Scope {
             ));
         }
         profile.max_steps = max.min(profile.max_steps);
-        let parent = self.path.as_ref().filter(|_| !spec.memory);
-        let (id, create) = match spec.resume {
-            Some(id) => {
-                if parent.is_none() {
-                    return Err(RuntimeError::InvalidConfig(
-                        "child resume requires a persisted parent and child".into(),
-                    ));
-                }
-                let id = Uuid::parse_str(&id)
-                    .map_err(|_| RuntimeError::InvalidConfig("invalid child resume ID".into()))?;
-                (id.to_string(), false)
-            }
-            None => (Uuid::now_v7().to_string(), true),
-        };
         let path = parent.map(|path| {
             let parent = Sha256::digest(self.session.0.as_bytes());
             let path = path.with_file_name(format!("{CHILD_PREFIX}{parent:x}-{id}.db"));
             if create {
-                Disk::New(path)
+                Disk::NewChild {
+                    path,
+                    session: session.clone(),
+                    delegation: ion_session::DelegationOrigin {
+                        parent: self.session.clone(),
+                        occurrence: self.occ,
+                    },
+                }
             } else {
                 Disk::Existing(path)
             }
@@ -274,6 +296,7 @@ impl Scope {
             let child = SessionActor::open_scoped(
                 Arc::new(profile),
                 path,
+                Some(session),
                 cancel,
                 children,
                 depth,
