@@ -79,6 +79,13 @@ pub(super) fn builtin(name: &str) -> Option<BuildTool> {
         .map(|b| b.build)
 }
 
+pub fn builtin_tools(env: &ChildEnv, names: &[&str]) -> Option<Vec<Arc<dyn Tool>>> {
+    names
+        .iter()
+        .map(|name| builtin(name).map(|build| build(env)))
+        .collect()
+}
+
 fn build(preset: &[Builtin], env: &ChildEnv) -> Vec<Arc<dyn Tool>> {
     preset.iter().map(|b| (b.build)(env)).collect()
 }

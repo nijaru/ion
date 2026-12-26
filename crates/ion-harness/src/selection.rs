@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 mod presets;
 pub use presets::{
-    FILE_SEARCH, base_tools_with_env, file_search_tools, read_only_tools, tools, tools_with_env,
+    FILE_SEARCH, base_tools_with_env, builtin_tools, file_search_tools, read_only_tools, tools,
+    tools_with_env,
 };
 use presets::{builtin, read_only_defaults};
 pub(crate) use presets::{read_only_names, stock_names};

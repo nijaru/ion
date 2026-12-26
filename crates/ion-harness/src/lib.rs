@@ -49,8 +49,8 @@ pub use ls::LsTool;
 pub use read::{ReadTool, image::image_mime};
 pub use search::workspace_files;
 pub use selection::{
-    Access, FILE_SEARCH, ToolSelection, base_tools_with_env, file_search_tools, read_only_tools,
-    select_tools, tools, tools_with_env,
+    Access, FILE_SEARCH, ToolSelection, base_tools_with_env, builtin_tools, file_search_tools,
+    read_only_tools, select_tools, tools, tools_with_env,
 };
 pub use subagent::{RouteResolver, SubagentTool};
 pub use write::WriteTool;

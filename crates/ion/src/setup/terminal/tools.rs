@@ -21,18 +21,14 @@ impl Host<'_> {
             return Err(format!("{} is fixed by launch options", setting.label()));
         }
         let tools: Vec<Arc<dyn ion_agent::Tool>> = match setting {
-            ToolSetting::WebSearch => vec![Arc::new(ion_harness::WebTool::Search)],
-            ToolSetting::WebFetch => vec![Arc::new(ion_harness::WebTool::Fetch)],
             ToolSetting::Subagents => {
                 // Use accepted routes, not an unreviewed disk profile.
                 let mut setup = self.setup.clone();
                 setup.cfg = self.scope.borrow().current().cfg.clone();
                 vec![setup.subagent()]
             }
-            ToolSetting::FileSearch => ion_harness::file_search_tools(),
-            ToolSetting::CodeExec => {
-                vec![Arc::new(ion_harness::code_mode::CodeExecTool::default())]
-            }
+            _ => ion_harness::builtin_tools(&self.setup.env, setting.names())
+                .ok_or_else(|| format!("{} is unavailable in this build", setting.label()))?,
         };
         session
             .set_tools_enabled(tools, enabled)
