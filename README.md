@@ -499,6 +499,13 @@ worktrees for concurrent edits; children share the filesystem.
   resuming keeps only previously selected tools that are still active and
   read-only. In-memory children cannot be resumed.
 
+If Ion exits before the parent receives a report, run
+`ion inspect PARENT --children` with the parent's ID or journal path. It lists
+direct child IDs and journal paths by the tool call that created them. Match
+`seq` and `idx` to the parent intent, then run `ion inspect CHILD_PATH`.
+Add `--json` for scripts. A nonzero `skipped` count means some journals
+couldn't be verified. A listed journal doesn't prove the work finished.
+
 With MCP servers configured, `mcp_search` loads matching tools for the next
 model request. The model can then call them by name, directly or from
 `codemode`. Search loads up to five new matches by default, subject to a byte

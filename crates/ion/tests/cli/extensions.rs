@@ -72,6 +72,9 @@ async fn continue_never_promotes_a_delegated_journal_to_a_parent_session() {
     );
     assert!(doc["delegation"]["parent"].is_string());
     assert_eq!(doc["delegation"]["occurrence"]["idx"], 0);
+    let parent = doc["delegation"]["parent"].as_str().unwrap();
+    let listing = success(cli.run(&["inspect", parent, "--children"]).await);
+    assert!(listing.contains(id) && listing.contains(path), "{listing}");
     drop(sock);
     let out = cli.run(&["--cwd", "nested", "-c", "-p", "continue"]).await;
     let err = String::from_utf8_lossy(&out.stderr);
@@ -91,6 +94,89 @@ async fn continue_never_promotes_a_delegated_journal_to_a_parent_session() {
         "{}",
         String::from_utf8_lossy(&by_id.stderr)
     );
+}
+
+#[tokio::test]
+async fn inspect_finds_parallel_children_after_process_loss_before_either_result() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
+        .await;
+    let mut app = cli
+        .cmd([
+            "--session",
+            "parent.db",
+            "--tools",
+            "+subagent",
+            "-p",
+            "delegate",
+        ])
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap();
+    let prompts = ["investigate maple", "investigate elm"];
+    let list = ["inspect", "parent.db", "--children", "--json"];
+    let live = timeout(WAIT, async {
+        let calls = prompts
+            .iter()
+            .enumerate()
+            .map(|(index, prompt)| {
+                json!({
+                    "index":index, "id":format!("child_{index}"),
+                    "function":{"name":"subagent","arguments":json!({"prompt":prompt}).to_string()}
+                })
+            })
+            .collect::<Vec<_>>();
+        request(
+            &sock,
+            &[
+                json!({"choices":[{"index":0,"delta":{"tool_calls":calls}}]}),
+                json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
+            ],
+        )
+        .await;
+        // Hold both requests open so neither child can report before the kill.
+        let (mut first, _) = sock.accept().await.unwrap();
+        read_request(&mut first).await;
+        let (mut second, _) = sock.accept().await.unwrap();
+        read_request(&mut second).await;
+        let live = cli.run(&list).await;
+        app.kill().await.unwrap();
+        decode(&success(live))
+    })
+    .await
+    .unwrap();
+
+    let parent = decode(&success(cli.run(&["inspect", "parent.db", "--json"]).await));
+    let entries = parent["entries"].as_array().unwrap();
+    assert!(!entries.iter().any(|r| r["entry"]["kind"] == "tool_result"));
+    let intents: Vec<_> = entries
+        .iter()
+        .map(|r| &r["entry"])
+        .filter(|e| e["kind"] == "tool_intent")
+        .collect();
+    assert_eq!(intents.len(), 2);
+    let listing = decode(&success(cli.run(&list).await));
+    assert_eq!(listing, live);
+    assert_eq!(listing["skipped"], 0);
+    assert_eq!(listing["session"], parent["session"]);
+    let children = listing["children"].as_array().unwrap();
+    assert_eq!(children.len(), 2);
+    for (idx, child) in children.iter().enumerate() {
+        let occ = &child["occurrence"];
+        assert_eq!(occ["idx"], idx);
+        assert!(
+            intents
+                .iter()
+                .any(|e| e["occ"] == *occ && e["args"]["prompt"] == prompts[idx])
+        );
+        let path = child["journal"].as_str().unwrap();
+        let doc = decode(&success(cli.run(&["inspect", path, "--json"]).await));
+        assert_eq!(doc["session"], child["child_id"]);
+        assert_eq!(doc["delegation"]["parent"], parent["session"]);
+        assert_eq!(doc["delegation"]["occurrence"], *occ);
+        assert!(doc["entries"].to_string().contains(prompts[idx]));
+    }
 }
 
 #[tokio::test]

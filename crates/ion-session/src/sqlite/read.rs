@@ -125,6 +125,16 @@ impl SqliteHistory {
         Self::open_with(path, None, Duration::ZERO).map(|(_, id)| id)
     }
 
+    /// Read immutable identity and origin for discovery without waiting for
+    /// a busy journal or loading turn data.
+    pub fn try_identity(
+        path: &Path,
+    ) -> Result<(SessionId, Option<DelegationOrigin>), JournalError> {
+        let (history, id) = Self::open_with(path, None, Duration::ZERO)?;
+        let origin = delegation(&history.db, &id)?;
+        Ok((id, origin))
+    }
+
     pub(super) fn open_bound(
         path: &Path,
         binding: Option<&super::HistoryBinding>,

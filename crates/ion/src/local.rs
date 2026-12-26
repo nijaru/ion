@@ -15,6 +15,8 @@ use serde::Serialize;
 
 use crate::{Result, args::RouteArgs, setup};
 
+mod children;
+
 #[derive(Serialize)]
 struct Model<'a, T> {
     #[serde(flatten)]
@@ -333,19 +335,29 @@ pub(crate) fn credential_label(c: &Credential) -> String {
     }
 }
 
-pub fn inspect(path: &Path, json: bool) -> Result<()> {
+pub fn inspect(path: &Path, children: bool, json: bool) -> Result<()> {
     let explicit = path.to_str().is_some_and(|p| p.starts_with("id:"));
     let resolved = if explicit || !path.try_exists()? {
         setup::resolve_inspect_arg(&IonHome::resolve()?, path)?
     } else {
         None
     };
-    let db = SqliteHistory::open(resolved.as_ref().map_or(path, |(p, _)| p.as_path()))?;
+    let path = resolved.as_ref().map_or(path, |(p, _)| p.as_path());
+    let verify = |session: &ion_session::SessionId| {
+        if resolved.as_ref().is_some_and(|(_, id)| id != session) {
+            return Err(io::Error::other("session changed during ID lookup; retry"));
+        }
+        Ok(())
+    };
+    if children {
+        let (session, origin) = SqliteHistory::try_identity(path)?;
+        verify(&session)?;
+        return children::list(path, session, origin.is_some(), json);
+    }
+    let db = SqliteHistory::open(path)?;
     let state = db.reopen_state()?;
     let head = state.head;
-    if resolved.as_ref().is_some_and(|(_, id)| id != &head.session) {
-        return Err(io::Error::other("session changed during ID lookup; retry").into());
-    }
+    verify(&head.session)?;
     let turns = head.next_turn.0.saturating_sub(1);
     let name = db.name()?;
     let mut out = io::BufWriter::new(io::stdout().lock());

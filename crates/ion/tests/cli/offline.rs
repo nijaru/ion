@@ -572,6 +572,72 @@ async fn concurrent_use_preserves_all_routes_and_models_lists_builtin_routes() {
 }
 
 #[tokio::test]
+async fn child_inspection_lists_only_direct_origins_and_reports_unverified_files() {
+    use ion_session::{DelegationOrigin, OccurrenceId, Seq, SessionId, SqliteJournal};
+
+    let cli = Cli::new();
+    let root = SessionId("parent".into());
+    let _writer = SqliteJournal::open_new(cli.path().join("root.db"), root.clone()).unwrap();
+    let list = ["inspect", "root.db", "--children", "--json"];
+    let empty = decode(&success(cli.run(&list).await));
+    assert_eq!(empty["children"], json!([]));
+    let dir = cli.path().join(".ion-children");
+    assert!(!dir.exists());
+    fs::create_dir(&dir).unwrap();
+    let create = |parent: &SessionId| {
+        let id = SessionId(uuid::Uuid::now_v7().to_string());
+        SqliteJournal::open_new_delegated(
+            dir.join(format!("{}.db", id.0)),
+            id.clone(),
+            None,
+            DelegationOrigin {
+                parent: parent.clone(),
+                occurrence: OccurrenceId {
+                    seq: Seq(4),
+                    idx: 0,
+                },
+            },
+        )
+        .unwrap();
+        id
+    };
+    let first = create(&root);
+    let second = create(&root); // One SDK call can spawn multiple children.
+    let grandchild = create(&first);
+    create(&SessionId("another-parent".into()));
+    fs::write(dir.join("broken.db"), b"not a journal").unwrap();
+    let renamed = create(&root);
+    fs::rename(dir.join(format!("{}.db", renamed.0)), dir.join("copy.db")).unwrap();
+    let view = decode(&success(cli.run(&list).await));
+    assert_eq!(view["skipped"], 2);
+    let ids: Vec<_> = view["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| &c["child_id"])
+        .collect();
+    let mut expected = [&first.0, &second.0];
+    expected.sort();
+    assert_eq!(ids, expected);
+    let path = format!(".ion-children/{}.db", first.0);
+    let view = decode(&success(
+        cli.run(&["inspect", &path, "--children", "--json"]).await,
+    ));
+    assert_eq!(view["children"].as_array().unwrap().len(), 1);
+    assert_eq!(view["children"][0]["child_id"], grandchild.0);
+
+    #[cfg(unix)]
+    {
+        let moved = cli.path().join("moved");
+        fs::rename(&dir, &moved).unwrap();
+        std::os::unix::fs::symlink(moved, dir).unwrap();
+        let out = cli.run(&list).await;
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("symlink"));
+    }
+}
+
+#[tokio::test]
 async fn detached_inspect_reads_a_populated_journal_with_an_active_writer() {
     use ion_agent::{
         ContentPart, Message, ModelId, ModelProvider, ModelRef, ProviderId, Request, Role, Runtime,

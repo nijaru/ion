@@ -376,6 +376,9 @@ pub enum Command {
     Inspect {
         #[arg(value_name = "PATH_OR_ID")]
         path: PathBuf,
+        /// List direct child journals by originating tool call instead of printing the transcript.
+        #[arg(long)]
+        children: bool,
     },
     /// List provider defaults, saved routes and built-in models offline.
     Models,
