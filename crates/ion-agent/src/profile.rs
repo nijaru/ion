@@ -185,7 +185,24 @@ impl RuntimeProfile {
         }
     }
 
+    pub(crate) fn validate_effort(
+        provider: &dyn ModelProvider,
+        model: &ModelRef,
+        effort: Option<Effort>,
+    ) -> Result<(), RuntimeError> {
+        if let Some(level) = effort
+            && !provider.supports_effort(&model.model.0, level)
+        {
+            return Err(RuntimeError::InvalidConfig(format!(
+                "Thinking level {} is unsupported by this model",
+                level.label()
+            )));
+        }
+        Ok(())
+    }
+
     pub(crate) fn validate(&self) -> Result<(), RuntimeError> {
+        Self::validate_effort(self.provider.as_ref(), &self.model, self.effort)?;
         if self.reserved.contains_key("") {
             return Err(RuntimeError::InvalidConfig(
                 "empty reserved tool name".into(),

@@ -82,6 +82,11 @@ impl CodexProvider {
 }
 
 impl ModelProvider for CodexProvider {
+    fn supports_effort(&self, model: &str, level: ion_ai::Effort) -> bool {
+        crate::config::Provider::find(super::CODEX_PROVIDER_ID)
+            .is_some_and(|provider| provider.route(model).supports_effort(level))
+    }
+
     fn quota(&self) -> Option<ion_ai::QuotaFeed> {
         self.client.quota()
     }

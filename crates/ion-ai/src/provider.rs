@@ -15,6 +15,12 @@ pub type CompactFuture<'a> =
     Pin<Box<dyn Future<Output = Result<crate::NativeSummary, WireError>> + Send + 'a>>;
 
 pub trait ModelProvider: Send + Sync {
+    /// Reject unsupported explicit settings before the runtime changes a session.
+    /// Providers with no declared limits retain control over their own vocabulary.
+    fn supports_effort(&self, _model: &str, _level: crate::Effort) -> bool {
+        true
+    }
+
     /// Passive, account-bound subscription telemetry. Never replayed.
     fn quota(&self) -> Option<crate::QuotaFeed> {
         None
@@ -72,6 +78,10 @@ pub trait ModelProvider: Send + Sync {
 }
 
 impl<P: ModelProvider + ?Sized> ModelProvider for std::sync::Arc<P> {
+    fn supports_effort(&self, model: &str, level: crate::Effort) -> bool {
+        (**self).supports_effort(model, level)
+    }
+
     fn quota(&self) -> Option<crate::QuotaFeed> {
         (**self).quota()
     }
@@ -122,6 +132,7 @@ pub struct HttpProvider {
     client: HttpClient,
     route: String,
     store_responses: bool,
+    efforts: Option<(String, Vec<crate::Effort>)>,
 }
 
 impl HttpProvider {
@@ -169,7 +180,18 @@ impl HttpProvider {
             client,
             route,
             store_responses: false,
+            efforts: None,
         }
+    }
+
+    /// Bind the accepted levels (including Off, if supported) to this model.
+    pub fn with_efforts(
+        mut self,
+        model: String,
+        levels: impl IntoIterator<Item = crate::Effort>,
+    ) -> Self {
+        self.efforts = Some((model, levels.into_iter().collect()));
+        self
     }
 
     /// Opt in to provider-side retention for Responses continuation. This
@@ -184,6 +206,30 @@ impl HttpProvider {
 }
 
 impl ModelProvider for HttpProvider {
+    fn supports_effort(&self, model: &str, level: crate::Effort) -> bool {
+        if let Some((bound, levels)) = &self.efforts
+            && bound == model
+        {
+            return levels.contains(&level);
+        }
+        match self.client.route().1 {
+            WireFormat::Anthropic if level == crate::Effort::Off => {
+                crate::codec::anthropic::supports_off(model)
+            }
+            WireFormat::Anthropic => {
+                crate::codec::anthropic::supported_efforts(model).contains(&level)
+            }
+            WireFormat::Gemini if level == crate::Effort::Off => {
+                crate::codec::gemini::supports_off(model)
+            }
+            WireFormat::Gemini => crate::codec::gemini::supported_efforts(model).contains(&level),
+            WireFormat::Responses | WireFormat::CodexResponses if level == crate::Effort::Off => {
+                crate::codec::responses::supports_off(model)
+            }
+            _ => true,
+        }
+    }
+
     fn supports_native_compaction(&self, model: &str) -> bool {
         self.client.supports_native_compaction(model)
     }

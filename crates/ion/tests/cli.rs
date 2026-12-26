@@ -269,6 +269,18 @@ async fn rpc_pipes_and_detached_inspect_while_writer_is_held() {
         rpc.request(json!({"id":"status","cmd":"status"})).await["rev"],
         0
     );
+    let set = |level| json!({"id":"set","cmd":"set_thinking","effort":level});
+    assert_eq!(rpc.request(set("high")).await["type"], "thinking_set");
+    assert_eq!(rpc.request(set("max")).await["type"], "error");
+    assert_eq!(
+        rpc.request(json!({"id":"status","cmd":"status"})).await["effort"],
+        "high"
+    );
+    assert_eq!(
+        rpc.request(json!({"id":"reset","cmd":"set_thinking","effort":null}))
+            .await["type"],
+        "thinking_set"
+    );
     fs::write(cli.home().join("config.json"), b"{broken").unwrap();
     let out = success(cli.run(&["inspect", "rpc.db", "--json"]).await);
     assert_eq!(decode(&out)["entries"], json!([]));

@@ -298,6 +298,7 @@ impl SessionActor {
                             "context window must be positive".into(),
                         ));
                     }
+                    crate::RuntimeProfile::validate_effort(provider.as_ref(), &model, effort)?;
                     let entry = ion_session::Entry::ModelSelected {
                         model: model.clone(),
                     };
@@ -345,6 +346,13 @@ impl SessionActor {
                     match self.idle().await {
                         Ok(()) | Err(RuntimeError::PassiveTurn(_)) => {}
                         Err(err) => return Err(err),
+                    }
+                    if let Some((provider, model)) = &active {
+                        crate::RuntimeProfile::validate_effort(
+                            provider.as_ref(),
+                            model,
+                            self.profile.effort,
+                        )?;
                     }
                     let profile = Arc::make_mut(&mut self.profile);
                     if let Some((provider, _)) = active {
@@ -415,8 +423,14 @@ impl SessionActor {
                     } else {
                         self.idle().await
                     };
-                let out = ready.map(|()| {
+                let out = ready.and_then(|()| {
+                    crate::RuntimeProfile::validate_effort(
+                        self.profile.provider.as_ref(),
+                        &self.profile.model,
+                        effort,
+                    )?;
                     Arc::make_mut(&mut self.profile).effort = effort;
+                    Ok(())
                 });
                 reply(tx, out)?;
             }

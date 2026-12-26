@@ -92,6 +92,44 @@ async fn passive_steer_and_wait_return_passive_turn() {
 }
 
 #[tokio::test]
+async fn unsupported_effort_cannot_change_a_profile_or_commit_a_model_switch() {
+    struct Limited;
+    impl ModelProvider for Limited {
+        fn supports_effort(&self, _: &str, level: Effort) -> bool {
+            level == Effort::High
+        }
+        fn stream(&self, _: Request) -> StreamFuture<'_> {
+            panic!("no inference expected")
+        }
+    }
+    let provider = Arc::new(Limited);
+    assert!(matches!(
+        Runtime::builder(provider.clone(), model())
+            .effort(Effort::Max)
+            .build(),
+        Err(RuntimeError::InvalidConfig(_))
+    ));
+    let rt = Runtime::builder(provider.clone(), model())
+        .effort(Effort::High)
+        .build()
+        .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    let rev = s.status().await.unwrap().0;
+    let mut other = model();
+    other.model.0.push_str("-other");
+    assert!(matches!(
+        s.set_model(provider, other, None, Some(Effort::Max), None)
+            .await,
+        Err(RuntimeError::InvalidConfig(_))
+    ));
+    assert_eq!(s.status().await.unwrap().0, rev);
+    let settings = s.settings().await.unwrap();
+    assert_eq!(settings.model, model());
+    assert_eq!(settings.effort, Some(Effort::High));
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn open_validates_mutated_profile_before_creating_a_journal() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("session.db");

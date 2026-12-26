@@ -477,7 +477,12 @@ fn provider_with_speed(
             .with_priority(fast),
         ));
     }
-    Ok(Arc::new(HttpProvider::new(ep)?))
+    let levels = std::iter::once(ion_ai::Effort::Off)
+        .chain(ion_ai::Effort::ALL.iter().copied())
+        .filter(|level| route.supports_effort(*level));
+    Ok(Arc::new(
+        HttpProvider::new(ep)?.with_efforts(route.model.clone(), levels),
+    ))
 }
 
 fn kept_worktree(err: impl std::fmt::Display, path: &Path) -> io::Error {
