@@ -562,7 +562,12 @@ pub trait TuiHost {
         ModelSwitch::apply(session, route, meta, effort, None).await
     }
 
-    fn save_model_effort(&self, _model: &ModelRef, _effort: Option<Effort>) -> Result<(), String> {
+    async fn save_model_effort(
+        &self,
+        _session: &Session,
+        _model: &ModelRef,
+        _effort: Option<Effort>,
+    ) -> Result<(), String> {
         Err("Saving model defaults is unavailable".into())
     }
 

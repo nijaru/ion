@@ -340,12 +340,13 @@ impl TuiHost for Host<'_> {
     ) -> std::result::Result<ModelSwitch, String> {
         self.switch_route(session, id, options).await
     }
-    fn save_model_effort(
+    async fn save_model_effort(
         &self,
+        session: &Session,
         model: &ModelRef,
         effort: Option<Effort>,
     ) -> std::result::Result<(), String> {
-        self.save_effort(model, effort)
+        self.save_effort(session, model, effort).await
     }
     async fn sessions(&self, cwd: Option<PathBuf>) -> std::result::Result<SessionRows, String> {
         self.session_rows(cwd).await

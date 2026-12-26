@@ -10,6 +10,23 @@ use ion_harness::{
 use super::Host;
 
 impl Host<'_> {
+    pub(super) fn accepted_setup(&self) -> crate::setup::Setup {
+        let mut setup = self.setup.clone();
+        let current = self.scope.borrow();
+        let current = current.current();
+        setup.cfg = current.cfg.clone();
+        setup.env = current.env.clone();
+        setup
+    }
+
+    pub(super) async fn refresh_subagent(&self, session: &Session) {
+        if !session.catalog().iter_specs().any(|s| s.name == "subagent") {
+            return;
+        }
+        let subagent = self.accepted_setup().subagent();
+        let _ = session.set_tools_enabled(vec![subagent], true).await;
+    }
+
     pub(super) async fn change_tool(
         &self,
         session: &Session,
@@ -20,14 +37,10 @@ impl Host<'_> {
         if self.tool_locked(setting) {
             return Err(format!("{} is fixed by launch options", setting.label()));
         }
+        let setup = self.accepted_setup();
         let tools: Vec<Arc<dyn ion_agent::Tool>> = match setting {
-            ToolSetting::Subagents => {
-                // Use accepted routes, not an unreviewed disk profile.
-                let mut setup = self.setup.clone();
-                setup.cfg = self.scope.borrow().current().cfg.clone();
-                vec![setup.subagent()]
-            }
-            _ => ion_harness::builtin_tools(&self.setup.env, setting.names())
+            ToolSetting::Subagents => vec![setup.subagent()],
+            _ => ion_harness::builtin_tools(&setup.env, setting.names())
                 .ok_or_else(|| format!("{} is unavailable in this build", setting.label()))?,
         };
         session

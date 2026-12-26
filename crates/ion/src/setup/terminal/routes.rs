@@ -170,8 +170,11 @@ impl Host<'_> {
             Ok(mut selected) => {
                 if persist {
                     selected.saved = self.remember(route, options);
-                    if save != ModelSave::Temporary && selected.saved.is_ok() {
-                        selected.meta.default_effort = effort.or(selected.meta.default_effort);
+                    if selected.saved.is_ok() {
+                        self.refresh_subagent(session).await;
+                        if save != ModelSave::Temporary {
+                            selected.meta.default_effort = effort.or(selected.meta.default_effort);
+                        }
                     }
                 }
                 selected.retired = retired;
@@ -184,8 +187,9 @@ impl Host<'_> {
         }
     }
 
-    pub(super) fn save_effort(
+    pub(super) async fn save_effort(
         &self,
+        session: &Session,
         model: &ModelRef,
         effort: Option<Effort>,
     ) -> std::result::Result<(), String> {
@@ -218,6 +222,7 @@ impl Host<'_> {
             })
             .map_err(|err| err.to_string())?;
         self.scope.borrow_mut().saved_preferences(&saved);
+        self.refresh_subagent(session).await;
         Ok(())
     }
 }

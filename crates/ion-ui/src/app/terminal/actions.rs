@@ -225,7 +225,8 @@ async fn change(
         }
         Action::SaveThinking(effort) => {
             let settings = session.settings().await.map_err(notice)?;
-            host.save_model_effort(&settings.model, effort)?;
+            host.save_model_effort(session, &settings.model, effort)
+                .await?;
             app.session.meta.default_effort = effort;
             if let Some(menu) = &mut app.menu {
                 menu.refresh_effort(app.session.meta);
