@@ -417,13 +417,15 @@ async fn compaction_drops_continuation_and_sends_a_full_projection() {
 }
 
 #[tokio::test]
-async fn scope_and_model_switches_drop_continuation() {
+async fn scope_model_and_effort_changes_each_require_a_fresh_continuation() {
     let scope = ReplayScope::new("loopback-c", None);
     let p = Arc::new(Scoped {
         inner: Arc::new(ScriptedProvider::new([
             said("first", "resp_1"),
             said("second", "resp_2"),
             said("third", "resp_3"),
+            said("fourth", "resp_4"),
+            said("fifth", "resp_5"),
         ])),
         scope: Mutex::new(scope),
     });
@@ -437,13 +439,20 @@ async fn scope_and_model_switches_drop_continuation() {
     s.set_model(p.clone(), other, None, None, None)
         .await
         .unwrap();
-    *p.scope.lock().unwrap() = scope;
     s.prompt("three").await.unwrap();
+    s.set_effort(Some(Effort::High)).await.unwrap();
+    s.prompt("four").await.unwrap();
+    s.prompt("five").await.unwrap();
     let reqs = p.requests();
-    assert_eq!(reqs.len(), 3);
-    assert_eq!(reqs[0].continuation, None);
-    assert_eq!(reqs[1].continuation, None);
-    assert_eq!(reqs[2].continuation, None);
+    assert_eq!(reqs.len(), 5);
+    for (i, req) in reqs.iter().take(4).enumerate() {
+        assert_eq!(req.continuation, None, "request {i}");
+        assert_eq!(req.messages.len(), 2 * i + 1);
+    }
+    assert_eq!(reqs[2].model.model.0, "other");
+    assert_eq!(reqs[2].effort, None);
+    assert_eq!(reqs[3].effort, Some(Effort::High));
+    assert_eq!(reqs[4].continuation.as_ref().unwrap().response_id, "resp_4");
     s.close().await.unwrap();
 }
 
