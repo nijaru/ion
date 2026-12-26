@@ -131,7 +131,7 @@ pub(crate) struct Scope {
     pub(super) profile: Arc<RuntimeProfile>,
     pub(super) catalog: CatalogHandle,
     pub(super) context: Option<Arc<ion_ai::ModelContext>>,
-    pub(super) path: Option<PathBuf>,
+    pub(super) children_dir: Option<PathBuf>,
     pub(super) session: SessionId,
     pub(super) children: Arc<Semaphore>,
     pub(super) session_depth: u8,

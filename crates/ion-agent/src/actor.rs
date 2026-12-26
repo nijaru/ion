@@ -69,7 +69,7 @@ pub(crate) struct SessionActor {
     commands: commands::Commands,
     profile: Arc<RuntimeProfile>,
     catalog: CatalogHandle,
-    path: Option<PathBuf>,
+    children_dir: Option<PathBuf>,
     root: CancellationToken,
     id: SessionId,
     children: Arc<Semaphore>,
@@ -108,6 +108,7 @@ impl SessionActor {
             profile,
             path,
             session,
+            None,
             CancellationToken::new(),
             children,
             0,
@@ -116,10 +117,12 @@ impl SessionActor {
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn open_scoped(
         mut profile: Arc<RuntimeProfile>,
         path: Option<Disk>,
         session: Option<SessionId>,
+        children_dir: Option<PathBuf>,
         root: CancellationToken,
         children: Arc<Semaphore>,
         depth: u8,
@@ -166,12 +169,18 @@ impl SessionActor {
             p.reserved.retain(|name, _| p.tools.spec(name).is_some());
             CatalogHandle::restricted(p.tools.clone())
         };
+        let children_dir = children_dir.or_else(|| {
+            history
+                .as_ref()
+                .and_then(|h| h.path().parent())
+                .map(|dir| dir.join(crate::ChildSession::CHILDREN_DIR))
+        });
         let follow_ups = Arc::default();
         let actor = Self {
             commands: Default::default(),
             follow_ups: Arc::clone(&follow_ups),
             catalog: catalog.clone(),
-            path: history.as_ref().map(|h| h.path().to_owned()),
+            children_dir,
             root,
             id: id.clone(),
             children,

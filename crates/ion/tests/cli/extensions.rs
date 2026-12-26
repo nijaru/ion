@@ -76,6 +76,21 @@ async fn continue_never_promotes_a_delegated_journal_to_a_parent_session() {
     let out = cli.run(&["--cwd", "nested", "-c", "-p", "continue"]).await;
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("No previous session"), "{err}");
+    // Delegated child journals are inspectable by ID or path, never opened as root sessions.
+    let by_path = cli.run(&["--session", path, "-p", "hijack"]).await;
+    assert!(!by_path.status.success());
+    assert!(
+        String::from_utf8_lossy(&by_path.stderr).contains("cannot be opened as root sessions"),
+        "{}",
+        String::from_utf8_lossy(&by_path.stderr)
+    );
+    let by_id = cli.run(&["--session", id, "-p", "hijack"]).await;
+    assert!(!by_id.status.success());
+    assert!(
+        String::from_utf8_lossy(&by_id.stderr).contains("No saved session matches"),
+        "{}",
+        String::from_utf8_lossy(&by_id.stderr)
+    );
 }
 
 #[tokio::test]

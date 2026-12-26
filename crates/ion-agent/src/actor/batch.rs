@@ -169,7 +169,7 @@ impl SessionActor {
                 .catalog
                 .scoped(self.profile.tools.clone(), tracker.clone()),
             tracker,
-            path: self.path.clone(),
+            children_dir: self.children_dir.clone(),
             session: self.id.clone(),
             children: self.children.clone(),
             session_depth: self.depth,

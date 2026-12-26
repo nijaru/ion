@@ -77,7 +77,14 @@ impl From<ReopenState> for Saved {
 
 impl Saved {
     pub fn read(path: &Path) -> Result<Self> {
-        Ok(SqliteHistory::open(path)?.reopen_state()?.into())
+        let state = SqliteHistory::open(path)?.reopen_state()?;
+        if state.delegation.is_some() {
+            return Err(input(
+                "Delegated child journals cannot be opened as root sessions; use ion inspect",
+            )
+            .into());
+        }
+        Ok(state.into())
     }
 
     fn listed(target: &SessionTarget) -> Result<Self> {
@@ -237,15 +244,29 @@ fn bare_id(raw: &str) -> bool {
             .all(|c| c.is_ascii_hexdigit() || c == b'-')
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LookupScope {
+    Roots,
+    Inspectable,
+}
+
 /// A path is still a path, except for an explicit id: selector or a bare session ID fragment.
 /// The latter must refer to an existing journal; it can never create a file.
 pub(crate) fn resolve_arg(home: &IonHome, arg: &Path) -> Result<Option<(PathBuf, SessionId)>> {
-    lookup(home, arg, None)
+    lookup(home, arg, LookupScope::Roots, None)
+}
+
+pub(crate) fn resolve_inspect_arg(
+    home: &IonHome,
+    arg: &Path,
+) -> Result<Option<(PathBuf, SessionId)>> {
+    lookup(home, arg, LookupScope::Inspectable, None)
 }
 
 fn lookup(
     home: &IonHome,
     arg: &Path,
+    scope: LookupScope,
     deadline: Option<Instant>,
 ) -> Result<Option<(PathBuf, SessionId)>> {
     let Some(raw) = arg.to_str() else {
@@ -261,40 +282,59 @@ fn lookup(
     if query.is_empty() {
         return Err(input("provide a session ID").into());
     }
-    let dir = home.sessions();
-    let files = match dir.canonicalize().and_then(fs::read_dir) {
-        Ok(files) => files,
+    let dir = match home.sessions().canonicalize() {
+        Ok(dir) => dir,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
             return Err(input(format!("No saved session matches {query}")).into());
         }
         Err(err) => return Err(err.into()),
     };
+    let mut dirs = vec![dir.clone()];
+    if scope == LookupScope::Inspectable {
+        let children = dir.join(ion_agent::ChildSession::CHILDREN_DIR);
+        if fs::symlink_metadata(&children)
+            .ok()
+            .is_some_and(|meta| meta.file_type().is_dir())
+        {
+            dirs.push(children);
+        }
+    }
     let mut exact = Vec::new();
     let mut partial = Vec::new();
-    for file in files {
-        if deadline.is_some_and(|end| Instant::now() >= end) {
-            return Ok(None);
-        }
-        let file = file?;
-        let path = file.path();
-        if path.extension().is_none_or(|ext| ext != "db") || !file.file_type()?.is_file() {
-            continue;
-        }
-        let session = if deadline.is_some() {
-            // An unreadable journal could be a backup with the same ID.
-            // Don't advertise a bare selector on incomplete evidence.
-            SqliteHistory::try_session_id(&path)?
-        } else {
-            let Ok(hdr) = SqliteHistory::open(&path).and_then(|h| h.header()) else {
-                continue;
-            };
-            hdr.session
+    for dir in dirs {
+        let files = match fs::read_dir(&dir) {
+            Ok(files) => files,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(err.into()),
         };
-        let id = &session.0;
-        if id == query {
-            exact.push((path, session));
-        } else if query.len() >= 8 && (id.starts_with(query) || id.ends_with(query)) {
-            partial.push((path, session));
+        for file in files {
+            if deadline.is_some_and(|end| Instant::now() >= end) {
+                return Ok(None);
+            }
+            let file = file?;
+            let path = file.path();
+            if path.extension().is_none_or(|ext| ext != "db") || !file.file_type()?.is_file() {
+                continue;
+            }
+            let session = if deadline.is_some() {
+                // An unreadable journal could be a backup with the same ID.
+                // Don't advertise a bare selector on incomplete evidence.
+                SqliteHistory::try_session_id(&path)?
+            } else {
+                let Ok(hdr) = SqliteHistory::open(&path).and_then(|h| h.header()) else {
+                    continue;
+                };
+                if scope == LookupScope::Roots && hdr.delegation.is_some() {
+                    continue;
+                }
+                hdr.session
+            };
+            let id = &session.0;
+            if id == query {
+                exact.push((path, session));
+            } else if query.len() >= 8 && (id.starts_with(query) || id.ends_with(query)) {
+                partial.push((path, session));
+            }
         }
     }
     let matches = if exact.is_empty() { partial } else { exact };
@@ -334,7 +374,10 @@ impl super::Setup {
             if bare_id(&id)
                 && path.extension().is_some_and(|ext| ext == "db")
                 && path.parent() == home.sessions().canonicalize().ok().as_deref()
-                && matches!(lookup(&home, Path::new(&id), Some(deadline)), Ok(Some((p,_))) if p == path)
+                && matches!(
+                    lookup(&home, Path::new(&id), LookupScope::Roots, Some(deadline)),
+                    Ok(Some((p, _))) if p == path
+                )
             {
                 return Some(format!("ion --session {id}"));
             }

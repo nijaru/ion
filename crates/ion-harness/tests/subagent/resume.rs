@@ -175,15 +175,17 @@ async fn resume_reopens_journal_and_seals_full_truncated_output() {
     let journal = std::path::PathBuf::from(view["journal"].as_str().unwrap());
     assert_eq!(
         journal.parent(),
-        Some(dir.path().canonicalize().unwrap().as_path())
+        Some(
+            dir.path()
+                .canonicalize()
+                .unwrap()
+                .join(ion_agent::ChildSession::CHILDREN_DIR)
+                .as_path()
+        )
     );
-    assert!(
-        journal
-            .file_name()
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .ends_with(&format!("-{id}.db"))
+    assert_eq!(
+        journal.file_name().unwrap().to_str().unwrap(),
+        format!("{id}.db")
     );
     assert!(journal.is_file());
     let preview = view["text"].as_str().unwrap();

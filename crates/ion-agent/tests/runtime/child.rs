@@ -87,18 +87,11 @@ async fn child_inherits_profile_and_joins_on_parent_cancellation() {
     assert!(futures_util::poll!(&mut stop).is_pending());
     started(&cancel).await;
     assert!(futures_util::poll!(&mut stop).is_pending());
-    let child = std::fs::read_dir(dir.path())
+    let child = std::fs::read_dir(dir.path().join(ChildSession::CHILDREN_DIR))
         .unwrap()
         .flatten()
         .map(|e| e.path())
-        .find(|path| {
-            path.extension().is_some_and(|ext| ext == "db")
-                && path
-                    .file_name()
-                    .unwrap()
-                    .to_string_lossy()
-                    .starts_with("child-")
-        })
+        .find(|path| path.extension().is_some_and(|ext| ext == "db"))
         .unwrap();
     assert!(SqliteJournal::open_existing(&child).is_err());
     exit.add_permits(1);
@@ -264,7 +257,6 @@ async fn truncated_child_recovery_does_not_admit_the_follow_up() {
 }
 
 async fn resume_child(stop: StopReason) {
-    use sha2::{Digest, Sha256};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     let dir = tempdir().unwrap();
@@ -317,8 +309,9 @@ async fn resume_child(stop: StopReason) {
         .await
         .unwrap();
 
-    let hash = Sha256::digest(s.id().0.as_bytes());
-    let path = dir.path().join(format!("child-{hash:x}-{id}.db"));
+    let children = dir.path().join(ChildSession::CHILDREN_DIR);
+    std::fs::create_dir_all(&children).unwrap();
+    let path = children.join(format!("{id}.db"));
     let mut db = SqliteJournal::open_new_delegated(
         &path,
         SessionId(id.into()),
@@ -409,8 +402,6 @@ async fn resume_child(stop: StopReason) {
 
 #[tokio::test]
 async fn resume_rejects_mismatched_child_session_or_parent_origin() {
-    use sha2::{Digest, Sha256};
-
     for wrong_session in [true, false] {
         let dir = tempdir().unwrap();
         let id = "00000000-0000-0000-0000-000000000456";
@@ -443,8 +434,9 @@ async fn resume_rejects_mismatched_child_session_or_parent_origin() {
             .open_or_create(dir.path().join("parent.db"))
             .await
             .unwrap();
-        let hash = Sha256::digest(s.id().0.as_bytes());
-        let path = dir.path().join(format!("child-{hash:x}-{id}.db"));
+        let children = dir.path().join(ChildSession::CHILDREN_DIR);
+        std::fs::create_dir_all(&children).unwrap();
+        let path = children.join(format!("{id}.db"));
         let session = if wrong_session {
             SessionId("different-child".into())
         } else {

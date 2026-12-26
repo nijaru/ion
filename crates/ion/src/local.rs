@@ -336,7 +336,7 @@ pub(crate) fn credential_label(c: &Credential) -> String {
 pub fn inspect(path: &Path, json: bool) -> Result<()> {
     let explicit = path.to_str().is_some_and(|p| p.starts_with("id:"));
     let resolved = if explicit || !path.try_exists()? {
-        setup::resolve_session_arg(&IonHome::resolve()?, path)?
+        setup::resolve_inspect_arg(&IonHome::resolve()?, path)?
     } else {
         None
     };

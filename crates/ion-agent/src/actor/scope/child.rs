@@ -1,9 +1,9 @@
 use std::{
+    fs, io,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
-use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -14,24 +14,27 @@ use crate::{
     actor::{CloseMode, Disk, Progress, SessionActor, join_error},
 };
 
-const CHILD_PREFIX: &str = "child-";
-
 impl ChildSession {
-    /// Recognizes generated filenames for session listings, not proof of parentage.
-    pub fn is_journal_path(path: &Path) -> bool {
-        let Some((parent, id)) = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .and_then(|name| name.strip_prefix(CHILD_PREFIX))
-            .and_then(|name| name.strip_suffix(".db"))
-            .and_then(|name| name.split_once('-'))
-        else {
-            return false;
-        };
-        parent.len() == 64
-            && parent.bytes().all(|b| b.is_ascii_hexdigit())
-            && id.len() == 36
-            && Uuid::parse_str(id).is_ok()
+    /// Dedicated directory under a root session's parent folder for delegated child journals.
+    pub const CHILDREN_DIR: &str = ".ion-children";
+}
+
+fn ensure_child_dir(dir: &Path, create: bool) -> io::Result<()> {
+    if create {
+        match ion_session::sqlite::create_private_dir(dir) {
+            Ok(()) => return Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(err),
+        }
+    }
+    let meta = fs::symlink_metadata(dir)?;
+    if meta.file_type().is_dir() {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "child session directory must not be a symlink or file",
+        ))
     }
 }
 
@@ -245,10 +248,10 @@ impl Scope {
         if self.cancel.is_cancelled() {
             return Err(ToolError::Cancelled.into());
         }
-        let parent = self.path.as_ref().filter(|_| !spec.memory);
+        let children_dir = self.children_dir.as_ref().filter(|_| !spec.memory).cloned();
         let (id, create) = match spec.resume {
             Some(id) => {
-                if parent.is_none() {
+                if children_dir.is_none() {
                     return Err(RuntimeError::InvalidConfig(
                         "child resume requires a persisted parent and child".into(),
                     ));
@@ -296,22 +299,25 @@ impl Scope {
             ));
         }
         profile.max_steps = max.min(profile.max_steps);
-        let path = parent.map(|path| {
-            let parent = Sha256::digest(self.session.0.as_bytes());
-            let path = path.with_file_name(format!("{CHILD_PREFIX}{parent:x}-{id}.db"));
-            if create {
-                Disk::NewChild {
-                    path,
-                    session: session.clone(),
-                    delegation: ion_session::DelegationOrigin {
-                        parent: self.session.clone(),
-                        occurrence: self.occ,
-                    },
-                }
-            } else {
-                Disk::Existing(path)
-            }
-        });
+        let path = children_dir
+            .as_ref()
+            .map(|dir| {
+                ensure_child_dir(dir, create)?;
+                let path = dir.join(format!("{id}.db"));
+                Ok::<_, io::Error>(if create {
+                    Disk::NewChild {
+                        path,
+                        session: session.clone(),
+                        delegation: ion_session::DelegationOrigin {
+                            parent: self.session.clone(),
+                            occurrence: self.occ,
+                        },
+                    }
+                } else {
+                    Disk::Existing(path)
+                })
+            })
+            .transpose()?;
         let children = self.children.clone();
         let permit = children.clone().try_acquire_owned().map_err(|_| {
             RuntimeError::InvalidConfig("active child session limit reached".into())
@@ -341,6 +347,7 @@ impl Scope {
                 Arc::new(profile),
                 path,
                 Some(session),
+                children_dir,
                 cancel,
                 children,
                 depth,
