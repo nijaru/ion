@@ -30,10 +30,14 @@ pub fn index_record(rec: Cow<'_, Record>) -> Option<Record> {
         | Entry::TurnResumed { .. }
         | Entry::AuthorityUpdated { .. }
         | Entry::AssistantCommitted { .. }
-        | Entry::ToolResult { .. }
         | Entry::ContextPruned { .. }
         | Entry::Compaction { .. }
         | Entry::TurnEnded { .. } => return Some(rec.into_owned()),
+        Entry::ToolResult { .. } => {
+            let mut record = rec.into_owned();
+            record.redact();
+            return Some(record);
+        }
         Entry::ChildToolIntent {
             turn,
             generation,

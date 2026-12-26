@@ -91,6 +91,8 @@ pub enum HostRequest {
     CallTool { name: String, args: Value },
     ListTools { query: Option<String> },
     DescribeTool { name: String },
+    Store { key: String, value: Value },
+    Load { key: String },
 }
 
 pub enum CodeStep<S> {

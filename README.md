@@ -478,6 +478,14 @@ call and `api(name)` returns the argument schema. For a managed Bash call,
 `result["ok"]` describes the call. If `result["command_id"]` is not `None`,
 pass it back to Bash to collect the job before using its exit status.
 
+In a direct `codemode` call, `store("paths", paths)` saves a small JSON value
+for later scripts in the same session. `load("paths")` returns a copy or
+`None` if absent. Store `None` to delete a key. The limit is 128 keys and
+128 KiB total. A failed script discards its scratchpad changes, **not** any
+tool effects. Saved sessions keep the values across reopen and compaction.
+Forks inherit the values at the cut. New sessions and children start empty.
+Values are in the journal; don't use this for secrets.
+
 Set `default_tools` in `config.json` or pass `--tools` with a comma-separated allowlist or
 signed changes (`+ls,-bash`). An allowlist replaces the previous selection; signed
 changes modify it. Ion applies saved settings first, then CLI options.

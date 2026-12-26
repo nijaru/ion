@@ -25,14 +25,21 @@ impl CodeExecTool {
         Self { limits }
     }
 
-    async fn run(&self, a: Args, ctx: &ToolContext) -> Result<CodeOutcome, CodeError> {
+    async fn run(&self, a: Args, ctx: &ToolContext) -> Result<ToolOutput, CodeError> {
+        // Stage writes locally. Only the successful, committed observation
+        // replaces the session snapshot, never a host call in mid-script.
+        let mut staged: Option<ion_session::Scratchpad> = None;
         let mut step = MontyRuntime
             .start(a.code, Value::Object(a.input), self.limits, ctx)
             .await?;
         loop {
             check_cancel(ctx)?;
             let (request, state) = match step {
-                CodeStep::Complete(outcome) => return Ok(outcome),
+                CodeStep::Complete(outcome) => {
+                    let mut out = render(outcome, ctx.byte_budget.min(CAP), capture_limit());
+                    out.scratch = staged;
+                    return Ok(out);
+                }
                 CodeStep::Yield { request, state } => (request, state),
             };
             let max_result_bytes = self.limits.max_result_bytes;
@@ -51,6 +58,24 @@ impl CodeExecTool {
                         }
                         _ => err.into(),
                     }),
+                HostRequest::Load { key } => {
+                    let pad = staged
+                        .as_ref()
+                        .or(ctx.scratch.as_ref())
+                        .ok_or_else(no_scratch)?;
+                    Ok(pad.load(&key).cloned().unwrap_or(Value::Null))
+                }
+                HostRequest::Store { key, value } => {
+                    let pad = staged
+                        .take()
+                        .or_else(|| ctx.scratch.clone())
+                        .ok_or_else(no_scratch)?;
+                    staged = Some(
+                        pad.store(key, value)
+                            .map_err(|s| CodeError::LimitExceeded(s.into()))?,
+                    );
+                    Ok(Value::Null)
+                }
                 HostRequest::ListTools { query } => Ok(self.list_tools(ctx, query.as_deref())),
                 HostRequest::DescribeTool { name } => self.describe_tool(ctx, &name),
             };
@@ -85,6 +110,10 @@ impl CodeExecTool {
         }
         Ok(out)
     }
+}
+
+fn no_scratch() -> CodeError {
+    CodeError::HostCall("store and load require a direct session codemode call".into())
 }
 
 fn unavailable() -> CodeError {
@@ -148,7 +177,7 @@ impl Tool for CodeExecTool {
             NAME,
             "Combine tool results in sandboxed Python. Use call_tool for workspace access, not open() or subprocess. A script error does not undo earlier calls.",
             json!({
-                "code": {"type": "string", "description": "Python script, no code fences. Built-ins (no imports): print(list_tools()) shows callable tools (up to 128; optional query; excludes compact and codemode). api(name) gives the schema. call_tool(name, args) takes a dict and returns {ok, output, omitted_images, truncated, command_id}. A non-null command_id means the job still needs collection, even if ok. Use print(...) or a final expression, not a top-level return."},
+                "code": {"type": "string", "description": "Python script, no code fences. Built-ins (no imports): print(list_tools()) shows callable tools (up to 128; optional query; excludes compact and codemode). api(name) gives the schema. call_tool(name, args) takes a dict and returns {ok, output, omitted_images, truncated, command_id}. A non-null command_id means the job still needs collection, even if ok. store(key, value) saves small JSON values for later direct codemode calls in this session only on script success. load(key) returns None if missing. Store None to delete. Use print(...) or a final expression, not a top-level return."},
                 "input": {"type": "object", "description": "Values available to the script as INPUT."}
             }),
             &["code"],
@@ -187,13 +216,12 @@ impl Tool for CodeExecTool {
 
     fn execute(&self, val: Value, ctx: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move {
-            let out = self.run(args(val)?, &ctx).await.map_err(|err| match err {
+            self.run(args(val)?, &ctx).await.map_err(|err| match err {
                 CodeError::Cancelled => ToolError::Cancelled,
                 CodeError::Unknown(err) => ToolError::Unknown(err),
                 CodeError::Cleanup(err) => ToolError::Cleanup(err),
                 err => ToolError::Failed(err.to_string()),
-            })?;
-            Ok(render(out, ctx.byte_budget.min(CAP), capture_limit()))
+            })
         })
     }
 }

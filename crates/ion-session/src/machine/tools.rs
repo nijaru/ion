@@ -333,5 +333,6 @@ fn result(turn: TurnId, occ: OccurrenceId, call_id: &str, tool: &str, status: To
         artifact: None,
         images: Vec::new(),
         compact: None,
+        scratch: None,
     }
 }

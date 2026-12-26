@@ -384,6 +384,7 @@ mod tests {
                 model_view: String::new(),
                 artifact: None,
                 compact: None,
+                scratch: None,
                 images: vec![],
             },
         }))

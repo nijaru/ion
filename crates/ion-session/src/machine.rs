@@ -114,6 +114,7 @@ pub enum Event {
         artifact: Option<ArtifactRef>,
         images: Vec<ImageData>,
         compact: Option<crate::CompactRequest>,
+        scratch: Option<crate::Scratchpad>,
         wall_ms: WallMs,
     },
     StopRequested {
@@ -423,6 +424,7 @@ impl TurnMachine {
                 artifact,
                 images,
                 compact,
+                scratch,
                 wall_ms,
             } => {
                 if generation != active.generation {
@@ -446,6 +448,7 @@ impl TurnMachine {
                     artifact,
                     images,
                     compact: compact.clone(),
+                    scratch,
                 });
                 tools::after_observation(&mut step, active, compact.as_ref(), wall_ms)?;
             }

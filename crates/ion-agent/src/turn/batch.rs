@@ -101,6 +101,7 @@ impl Room {
         // journal only accepts a compaction request on a successful result.
         if result.status != ToolStatus::Ok {
             result.compact = None;
+            result.scratch = None;
         }
         self.bytes = self
             .bytes
@@ -113,6 +114,7 @@ impl Room {
             call_id: call.call_id,
             tool: call.tool,
             compact: result.compact,
+            scratch: result.scratch,
             status: result.status,
             model_view: result.model_view,
             artifact: result.artifact,
@@ -135,6 +137,7 @@ pub struct Observation {
     pub model_view: String,
     pub images: Vec<ion_ai::ImageData>,
     pub compact: Option<CompactRequest>,
+    pub scratch: Option<ion_session::Scratchpad>,
     pub artifact: Option<ArtifactRef>,
 }
 
@@ -225,6 +228,7 @@ impl CallInfo {
             model_view,
             images: vec![],
             compact: None,
+            scratch: None,
             artifact: None,
         }
     }

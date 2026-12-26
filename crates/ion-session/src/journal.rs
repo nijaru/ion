@@ -1,5 +1,7 @@
 mod fold;
 mod mem;
+mod scratch;
+pub use scratch::Scratchpad;
 
 use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
 
@@ -171,6 +173,8 @@ pub enum Entry {
         images: Vec<ImageData>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         compact: Option<CompactRequest>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scratch: Option<Scratchpad>,
     },
     ChildToolIntent {
         turn: TurnId,
@@ -350,6 +354,9 @@ impl Record {
 
     /// External streams keep the cursor, not private instructions and declarations.
     pub fn redact(&mut self) {
+        if let Entry::ToolResult { scratch, .. } = &mut self.entry {
+            *scratch = None;
+        }
         if let Entry::Compaction { proof, .. } = &mut self.entry {
             *proof = None;
         }
@@ -500,6 +507,7 @@ pub struct JournalHead {
     pub active: Option<Arc<ActiveTurnSummary>>,
     pub authority_hash: Option<[u8; 32]>,
     pub model_context: Option<Arc<ion_ai::ModelContext>>,
+    pub scratch: Scratchpad,
     pub(crate) covered: Seq,
 }
 

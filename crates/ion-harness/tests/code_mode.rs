@@ -89,6 +89,67 @@ async fn complete(code: &str, limits: CodeLimits) -> Result<CodeOutcome, CodeErr
 }
 
 #[tokio::test]
+async fn scratchpad_commits_only_successful_scripts_and_follows_the_fork_cut() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("parent.db");
+    let fork = dir.path().join("fork.db");
+    let run = async |db: &std::path::Path, code: &str| {
+        let rt = Runtime::builder(provider(json!({"code":code})), model())
+            .tools(vec![Arc::new(CodeExecTool::new(
+                CodeLimits::default().allow_untracked_memory(),
+            )) as Arc<dyn Tool>])
+            .build()
+            .unwrap();
+        let s = rt.open_or_create(db).await.unwrap();
+        let history = SqliteHistory::open(db).unwrap();
+        let start = history.rev().unwrap();
+        s.prompt("run").await.unwrap();
+        s.close().await.unwrap();
+        let page = history.page(start, 64).unwrap();
+        assert!(!page.iter().any(|r| matches!(
+            r.entry,
+            Entry::ToolResult {
+                scratch: Some(_),
+                ..
+            }
+        )));
+        let (status, view) = result(&page);
+        (status, view.to_owned())
+    };
+    let check = async |db: &std::path::Path, code: &str, expected: Value| {
+        let (status, view) = run(db, code).await;
+        assert_eq!(status, ToolStatus::Ok, "{view}");
+        assert_eq!(read_result(&view), expected);
+    };
+    check(
+        &db,
+        "store('k', {'a': [1]})\nx = load('k')\nx['a'].append(2)\nload('k')",
+        json!({"a":[1]}),
+    )
+    .await;
+    let history = SqliteHistory::open(&db).unwrap();
+    let cut = history.fork_cut(history.rev().unwrap()).unwrap();
+    for script in [
+        "store('k', 99)\nraise ValueError('boom')",
+        "store('k', 99)\nstore('a', 'a'*70000)\nstore('b', 'b'*70000)",
+    ] {
+        let (status, view) = run(&db, script).await;
+        assert_eq!(status, ToolStatus::Error, "{view}");
+    }
+    check(&db, "load('k')", json!({"a":[1]})).await;
+    check(&db, "store('k', None)\nload('k')", Value::Null).await;
+    check(&db, "load('k')", Value::Null).await;
+    ion_session::SqliteJournal::fork_journal(
+        &db,
+        &fork,
+        ion_session::SessionId("fork".into()),
+        &cut,
+    )
+    .unwrap();
+    check(&fork, "load('k')", json!({"a":[1]})).await;
+}
+
+#[tokio::test]
 async fn reads_and_aggregates_under_wal_custody() {
     let dir = tempdir().unwrap();
     for (path, text) in [

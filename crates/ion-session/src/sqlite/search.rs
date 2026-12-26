@@ -168,6 +168,7 @@ mod tests {
             model_view: view.into(),
             artifact: None,
             compact: None,
+            scratch: None,
             images: Vec::new(),
         }
     }

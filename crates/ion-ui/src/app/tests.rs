@@ -76,6 +76,7 @@ fn review_uses_the_successful_occurrence_and_full_path_not_the_display_target() 
                 model_view: "result".into(),
                 artifact: None,
                 compact: None,
+                scratch: None,
                 images: vec![],
             },
         });

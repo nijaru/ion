@@ -399,6 +399,7 @@ fn tool_projection_keeps_targets_and_image_metadata_from_committed_records() {
                     complete: true,
                 }),
                 compact: None,
+                scratch: None,
                 images: if name == "write" {
                     vec![ImageData {
                         media_type: "image/png".into(),

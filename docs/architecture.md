@@ -88,6 +88,13 @@ A persisted child cancelled by its parent retains its journal identity in the to
 
 A saved model binding identifies a connection. Two discoveries with the same provider and model name cannot disambiguate different endpoints, API formats, credential sources or Chat token fields. A reported context limit belongs to the connection; a user override takes precedence. Picker availability is advisory. The application resolves credentials again when building a client.
 
+Code Mode stages a bounded scratchpad during a direct script call. Only a
+successful tool result can replace the snapshot. The journal head folds that
+result like any other committed observation, so reopening and forking need
+neither a second write nor script replay. The context index and public record
+streams omit the snapshot. The script and its ordinary tool output remain
+visible. Deleting a key does not erase older journal records.
+
 ## Three views of the same work
 
 - **Model:** Compaction shortens working context. Tool results can be clipped; retrieving more evidence still requires current permissions.

@@ -21,6 +21,8 @@ use super::{
 const CALL_TOOL: &str = "call_tool";
 const LIST_TOOLS: &str = "list_tools";
 const API: &str = "api";
+const STORE: &str = "store";
+const LOAD: &str = "load";
 const VM_ALLOCATION_LIMIT: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -64,6 +66,8 @@ impl CodeRuntime for MontyRuntime {
                     CALL_TOOL.into(),
                     LIST_TOOLS.into(),
                     API.into(),
+                    STORE.into(),
+                    LOAD.into(),
                 ],
                 CompileOptions::default(),
             )
@@ -87,6 +91,8 @@ impl CodeRuntime for MontyRuntime {
                 MontyObject::function(CALL_TOOL, None),
                 MontyObject::function(LIST_TOOLS, None),
                 MontyObject::function(API, None),
+                MontyObject::function(STORE, None),
+                MontyObject::function(LOAD, None),
             ];
             Run {
                 limits,
@@ -221,6 +227,35 @@ impl Run {
 fn request(call: &FunctionCall, limits: CodeLimits) -> Result<HostRequest, CodeError> {
     let args = &call.args;
     match call.function_name.as_str() {
+        STORE | LOAD => {
+            let store = call.function_name == STORE;
+            if args.kwargs().next().is_some() || args.args().len() != if store { 2 } else { 1 } {
+                return Err(CodeError::HostCall(
+                    "expected store(key, value) or load(key)".into(),
+                ));
+            }
+            let key = args
+                .arg(0)
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty() && s.len() <= 256)
+                .ok_or_else(|| {
+                    CodeError::HostCall("expected a nonempty key of up to 256 bytes".into())
+                })?
+                .to_owned();
+            if let Some(value) = args.arg(1) {
+                let value = convert::to_json(
+                    value,
+                    CodeLimits {
+                        max_recursion_depth: limits.max_recursion_depth.min(64),
+                        max_result_bytes: limits.max_result_bytes.min(128 * 1024),
+                        ..limits
+                    },
+                )?;
+                Ok(HostRequest::Store { key, value })
+            } else {
+                Ok(HostRequest::Load { key })
+            }
+        }
         LIST_TOOLS | API => {
             let listing = call.function_name == LIST_TOOLS;
             let param = if listing { "query" } else { "name" };

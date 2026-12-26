@@ -122,6 +122,7 @@ pub(super) fn done(
                     artifact: None,
                     images: Vec::new(),
                     compact: None,
+                    scratch: None,
                 }),
             }
         }

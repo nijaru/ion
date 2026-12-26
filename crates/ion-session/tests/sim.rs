@@ -190,6 +190,7 @@ fn observe(call: &DispatchedCall, view: &str, artifact: Option<ArtifactRef>) -> 
         model_view: view.into(),
         artifact,
         compact: None,
+        scratch: None,
         images: Vec::new(),
         wall_ms: WallMs(120),
     }

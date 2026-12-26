@@ -22,8 +22,8 @@ pub use ids::{
 pub use journal::{
     ActiveTurnSummary, CheckpointFiles, CommitOutcome, CommitPlan, CompactRequest, Entry,
     ExecutionNote, Journal, JournalError, JournalHead, KeyReceipt, MemJournal, OperatorCall,
-    PendingIntent, PromptOrigin, QueuedCall, Record, ReplayPolicy, ToolStatus, TurnOutcome,
-    fold_head, validate_tool_batch,
+    PendingIntent, PromptOrigin, QueuedCall, Record, ReplayPolicy, Scratchpad, ToolStatus,
+    TurnOutcome, fold_head, validate_tool_batch,
 };
 pub use machine::{
     AppliedStep, Authority, Committed, DispatchedCall, Effect, Event, ExecutionId, MachineError,

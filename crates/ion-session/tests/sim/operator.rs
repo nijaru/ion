@@ -177,6 +177,7 @@ fn operator_output_is_user_context_only_when_included() {
                 .into(),
                 artifact: None,
                 compact: None,
+                scratch: None,
                 images: Vec::new(),
                 wall_ms: WallMs(110),
             },

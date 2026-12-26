@@ -298,6 +298,7 @@ mod tests {
                         status: ToolStatus::Ok,
                         model_view: "Read image file".into(),
                         compact: None,
+                        scratch: None,
                         images: vec![ImageData {
                             media_type: "image/png".into(),
                             data_b64: "A".repeat(MAX_LINE_BYTES + 1024),

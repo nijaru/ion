@@ -20,6 +20,7 @@ impl JournalHead {
             active: None,
             authority_hash: None,
             model_context: None,
+            scratch: Default::default(),
             covered: Seq(0),
         }
     }
@@ -317,6 +318,19 @@ pub(crate) fn apply_entry(
                 | Entry::ChildToolIntent { .. }
                 | Entry::ChildToolObserved { .. } => {
                     custody::apply(active, seq, head.model_context.as_deref(), entry)?;
+                    if let Entry::ToolResult {
+                        scratch: Some(next),
+                        tool,
+                        status,
+                        ..
+                    } = entry
+                    {
+                        if tool != "codemode" || *status != crate::ToolStatus::Ok {
+                            return Err(transition("invalid scratchpad update"));
+                        }
+                        next.validate().map_err(transition)?;
+                        head.scratch = next.clone();
+                    }
                 }
                 Entry::TurnStopRequested { .. } if !active.stopping => active.stopping = true,
                 _ => return Err(transition("unexpected journal entry")),

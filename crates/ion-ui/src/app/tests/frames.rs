@@ -114,6 +114,7 @@ fn workflow(w: u16, h: u16, session: &ion_agent::Session) -> String {
         model_view: text.into(),
         artifact: None,
         compact: None,
+        scratch: None,
         images: vec![],
     };
     commit(&mut app, 3, result(0, "return subtotal - discount"));

@@ -44,6 +44,7 @@ pub struct ToolOutput {
     pub capture: Option<ToolCapture>,
     pub images: Vec<ImageData>,
     pub outcome: ToolOutcome,
+    pub scratch: Option<ion_session::Scratchpad>,
 }
 
 impl ToolOutput {

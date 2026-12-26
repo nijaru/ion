@@ -67,6 +67,7 @@ impl ToolDone {
         };
         Ok(Observation {
             compact: self.compact,
+            scratch: out.scratch,
             status: self.status,
             model_view: out.model_view,
             artifact,
@@ -120,6 +121,9 @@ impl SessionActor {
                 budget,
                 head.model_context.clone(),
             );
+            if call.info().tool == "codemode" {
+                ctx.scratch = Some(head.scratch.clone());
+            }
             ctx.progress = Progress::new(&tx, i);
             let p = self.profile.clone();
             jobs.spawn(async move {

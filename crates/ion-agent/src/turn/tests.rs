@@ -836,6 +836,7 @@ impl Host for Activation<'_> {
                         data_b64: "A".repeat(size),
                     }],
                     compact: None,
+                    scratch: None,
                     artifact: None,
                 }));
             }
@@ -872,6 +873,7 @@ impl Host for Activation<'_> {
             model_view,
             images: vec![],
             compact,
+            scratch: None,
             artifact: None,
         }));
         Ok(())
@@ -969,6 +971,7 @@ fn rejected_attachments_cannot_schedule_a_continuation() {
             media_type: "image/png".into(),
             data_b64: "AAAA".into(),
         }],
+        scratch: None,
         compact: Some(ion_session::CompactRequest {
             instructions: None,
             continue_after_compaction: true,

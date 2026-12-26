@@ -66,6 +66,8 @@ pub struct ToolContext {
     pub byte_budget: usize,
     pub policy: crate::policy::Policy,
     pub(crate) scope: Option<crate::actor::Scope>,
+    /// Only direct Code Mode calls can replace this session's scratchpad.
+    pub scratch: Option<ion_session::Scratchpad>,
     pub(crate) compact: Option<crate::compact_tool::CompactSlot>,
     pub(crate) progress: Option<crate::actor::Progress>,
 }
@@ -167,6 +169,7 @@ impl ToolContext {
             policy: crate::policy::Policy::default(),
             scope: None,
             compact: None,
+            scratch: None,
             progress: None,
         }
     }
