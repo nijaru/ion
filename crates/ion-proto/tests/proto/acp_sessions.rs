@@ -283,7 +283,7 @@ async fn disconnect_stops_active_work_before_idle_cleanup_finishes() {
     let (mut client, rx, tx) = Client::connect(4096);
     let builds = AtomicUsize::new(0);
     let joined = Arc::new(tokio::sync::Notify::new());
-    let factory = SessionFactory::with_runtime_cleanup(Some(dir.0.clone()), move |cwd| {
+    let factory = SessionFactory::with_runtime_cleanup(Some(dir.0.clone()), move |cwd, _| {
         let first = builds.fetch_add(1, Ordering::Relaxed) == 0;
         let joined = joined.clone();
         let runtime = Runtime::new((**rt.profile()).clone().with_cwd(cwd)?);
@@ -316,7 +316,7 @@ async fn cancel_returns_interrupt_cleanup_failure() {
     let dir = Dir::new();
     let (mut client, rx, tx) = Client::connect(4096);
     let builds = AtomicUsize::new(0);
-    let factory = SessionFactory::with_runtime_cleanup(Some(dir.0.clone()), move |cwd| {
+    let factory = SessionFactory::with_runtime_cleanup(Some(dir.0.clone()), move |cwd, _| {
         let n = builds.fetch_add(1, Ordering::Relaxed);
         let runtime = Runtime::new((**rt.profile()).clone().with_cwd(cwd)?);
         Ok((runtime, move || async move {
@@ -350,4 +350,82 @@ async fn cancel_returns_interrupt_cleanup_failure() {
             "{message}"
         );
     }
+}
+
+#[tokio::test]
+async fn load_passes_saved_model_binding_to_runtime_factory() {
+    let dir = Dir::new();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let provider_a = Arc::new(ScriptedProvider::new([say("from-a-1"), say("from-a-2")]));
+    let provider_b = Arc::new(ScriptedProvider::new([say("from-b")]));
+    let model_a = ion_ai::ModelRef {
+        provider: ion_ai::ProviderId("alpha".into()),
+        model: ion_ai::ModelId("model-a".into()),
+    };
+    let model_b = ion_ai::ModelRef {
+        provider: ion_ai::ProviderId("beta".into()),
+        model: ion_ai::ModelId("model-b".into()),
+    };
+
+    let (mut client, rx, tx) = Client::connect(4096);
+    let factory_a = SessionFactory::with_runtime_cleanup(Some(dir.0.clone()), {
+        let p = provider_a.clone();
+        let m = model_a.clone();
+        let seen = seen.clone();
+        move |cwd, saved| {
+            seen.lock().unwrap().push(saved);
+            let rt = Runtime::builder(p.clone(), m.clone())
+                .cwd(cwd)
+                .build()
+                .unwrap();
+            Ok((rt, || async { Ok(()) }))
+        }
+    });
+    let task = tokio::spawn(acp::serve(factory_a, rx, tx));
+    init(&mut client).await;
+    let id = create(&mut client, &dir).await;
+    client.send(prompt("p1", &id, "first")).await;
+    let reply = client.reply("p1").await;
+    assert_eq!(reply["result"]["stopReason"], "end_turn");
+    client.eof().await;
+    timeout(DEADLINE, task).await.unwrap().unwrap().unwrap();
+
+    let (mut client, rx, tx) = Client::connect(4096);
+    let factory_b = SessionFactory::with_runtime_cleanup(Some(dir.0.clone()), {
+        let pa = provider_a.clone();
+        let pb = provider_b.clone();
+        let ma = model_a.clone();
+        let mb = model_b.clone();
+        let seen = seen.clone();
+        move |cwd, saved| {
+            seen.lock().unwrap().push(saved.clone());
+            let (p, m) = if saved.as_ref() == Some(&ma) {
+                (pa.clone(), ma.clone())
+            } else {
+                (pb.clone(), mb.clone())
+            };
+            let rt = Runtime::builder(p, m).cwd(cwd).build().unwrap();
+            Ok((rt, || async { Ok(()) }))
+        }
+    });
+    let task = tokio::spawn(acp::serve(factory_b, rx, tx));
+    init(&mut client).await;
+    client
+        .send(json!({
+            "jsonrpc": "2.0",
+            "id": "load",
+            "method": "session/load",
+            "params": {"sessionId": id, "cwd": dir.0, "mcpServers": []}
+        }))
+        .await;
+    assert!(client.reply("load").await.get("error").is_none());
+    client.send(prompt("p2", &id, "second")).await;
+    let reply = client.reply("p2").await;
+    assert_eq!(reply["result"]["stopReason"], "end_turn");
+    client.eof().await;
+    timeout(DEADLINE, task).await.unwrap().unwrap().unwrap();
+
+    assert_eq!(*seen.lock().unwrap(), vec![None, Some(model_a)]);
+    assert_eq!(provider_a.requests().len(), 2);
+    assert_eq!(provider_b.requests().len(), 0);
 }

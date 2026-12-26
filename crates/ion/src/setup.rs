@@ -376,20 +376,52 @@ impl Setup {
             tokio::task::spawn_blocking(move || cwd.as_deref().map(Path::canonicalize).transpose())
                 .await??;
         let dir = (!cli.no_session).then(|| self.home.sessions());
+        let explicit_model = cli.model.clone();
+        let explicit_effort = cli.tuning.thinking.map(crate::args::Thinking::effort);
         let setup = self.clone();
-        Ok(SessionFactory::with_runtime_cleanup(dir, move |cwd| {
-            if limit.as_ref().is_some_and(|path| path != &cwd) {
-                return Err(input("ACP session cwd must match --cwd").into());
-            }
-            let mcp = setup.mcp();
-            let (runtime, _) = setup.runtime(cwd, mcp.as_ref())?;
-            Ok((runtime, move || async move {
-                if let Some(mcp) = mcp {
-                    mcp.close().await.map_err(RuntimeError::from)?;
+        Ok(SessionFactory::with_runtime_cleanup(
+            dir,
+            move |cwd, saved_model| {
+                if limit.as_ref().is_some_and(|path| path != &cwd) {
+                    return Err(input("ACP session cwd must match --cwd").into());
                 }
-                Ok(())
-            }))
-        }))
+                let mut setup = setup.clone();
+                if let Some(model) = saved_model
+                    && explicit_model.is_none()
+                {
+                    let binding = reopen::Binding::Previous(model);
+                    let selected = startup::resolve(
+                        &setup.home,
+                        &setup.cfg,
+                        None,
+                        Some(&binding),
+                        startup::Mode::Headless,
+                    )
+                    .map_err(|err| io::Error::other(err.to_string()))?;
+                    let effort = explicit_effort.or(selected.effort);
+                    routes::check_effort(selected.route.as_ref(), effort)?;
+                    setup.client = selected.provider.0;
+                    setup.model = selected.provider.1;
+                    setup.opts.effort = effort;
+                    setup.opts.prepare_compaction(
+                        &setup.cfg.compaction,
+                        selected
+                            .route
+                            .as_ref()
+                            .and_then(Route::effective_context_window),
+                        setup.resolver(false),
+                    )?;
+                }
+                let mcp = setup.mcp();
+                let (runtime, _) = setup.runtime(cwd, mcp.as_ref())?;
+                Ok((runtime, move || async move {
+                    if let Some(mcp) = mcp {
+                        mcp.close().await.map_err(RuntimeError::from)?;
+                    }
+                    Ok(())
+                }))
+            },
+        ))
     }
 
     /// Bind a fresh session to a managed worktree; reopened sessions stay put.

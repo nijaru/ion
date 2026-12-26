@@ -17,7 +17,9 @@ use crate::{ProtoError, with_cleanup};
 
 type CleanupFuture = Pin<Box<dyn Future<Output = Result<(), ProtoError>> + Send>>;
 type Cleanup = Box<dyn FnOnce() -> CleanupFuture + Send + Sync>;
-type Build = dyn Fn(PathBuf) -> Result<(Runtime, Option<Cleanup>), ProtoError> + Send + Sync;
+type Build = dyn Fn(PathBuf, Option<ion_ai::ModelRef>) -> Result<(Runtime, Option<Cleanup>), ProtoError>
+    + Send
+    + Sync;
 
 pub(super) struct Opened {
     pub session: Session,
@@ -53,7 +55,7 @@ impl SessionFactory {
         runtime: impl Fn(PathBuf) -> Result<Runtime, ProtoError> + Send + Sync + 'static,
     ) -> Self {
         Self {
-            runtime: Arc::new(move |cwd| Ok((runtime(cwd)?, None))),
+            runtime: Arc::new(move |cwd, _| Ok((runtime(cwd)?, None))),
             dir,
             images: true,
         }
@@ -61,15 +63,18 @@ impl SessionFactory {
 
     pub fn with_runtime_cleanup<C, F>(
         dir: Option<PathBuf>,
-        runtime: impl Fn(PathBuf) -> Result<(Runtime, C), ProtoError> + Send + Sync + 'static,
+        runtime: impl Fn(PathBuf, Option<ion_ai::ModelRef>) -> Result<(Runtime, C), ProtoError>
+        + Send
+        + Sync
+        + 'static,
     ) -> Self
     where
         C: FnOnce() -> F + Send + Sync + 'static,
         F: Future<Output = Result<(), ProtoError>> + Send + 'static,
     {
         Self {
-            runtime: Arc::new(move |cwd| {
-                let (runtime, cleanup) = runtime(cwd)?;
+            runtime: Arc::new(move |cwd, saved_model| {
+                let (runtime, cleanup) = runtime(cwd, saved_model)?;
                 Ok((runtime, Some(Box::new(move || Box::pin(cleanup())))))
             }),
             dir,
@@ -99,7 +104,7 @@ impl SessionFactory {
         let dir = self.dir.clone();
         let (cwd, path, runtime, cleanup) = crate::blocking(move || {
             let cwd = canonical_workspace(&cwd)?;
-            let (runtime, cleanup) = build(cwd.clone())?;
+            let (runtime, cleanup) = build(cwd.clone(), None)?;
             let path = match dir {
                 Some(dir) => {
                     allocate(&dir, &cwd).map(|(id, dir)| (id, Some(dir.join("journal.db"))))
@@ -136,11 +141,12 @@ impl SessionFactory {
             .ok_or_else(|| io::Error::other("session storage is disabled"))?
             .join(id);
         let build = self.runtime.clone();
-        let (dir, cwd, pinned, runtime, cleanup) = crate::blocking(move || {
+        let (dir, cwd, pinned, saved_model, runtime, cleanup) = crate::blocking(move || {
             let cwd = canonical_workspace(&cwd)?;
             let pin = pin(&dir, &cwd)?;
-            let (runtime, cleanup) = build(cwd.clone())?;
-            Ok((dir, cwd, pin, runtime, cleanup))
+            let saved = ion_session::SqliteHistory::open(dir.join("journal.db"))?.reopen_state()?;
+            let (runtime, cleanup) = build(cwd.clone(), saved.model.clone())?;
+            Ok((dir, cwd, pin, saved.model, runtime, cleanup))
         })
         .await?;
         let ((), opened) = finish_open(cleanup, async {
@@ -149,13 +155,22 @@ impl SessionFactory {
         })
         .await?;
         let workspace = cwd.clone();
-        let verified = crate::blocking(move || {
-            let after = pin(&dir, &workspace)?;
-            if after != pinned {
+        let verified = async {
+            let after_model = opened.session.reopen_state().await?.model;
+            if after_model != saved_model {
                 return Err(io::Error::other("saved session binding changed while opening").into());
             }
-            Ok(())
-        })
+            crate::blocking(move || {
+                let after = pin(&dir, &workspace)?;
+                if after != pinned {
+                    return Err(
+                        io::Error::other("saved session binding changed while opening").into(),
+                    );
+                }
+                Ok(())
+            })
+            .await
+        }
         .await;
         if let Err(err) = verified {
             return with_cleanup(Err(err), opened.close().await);
