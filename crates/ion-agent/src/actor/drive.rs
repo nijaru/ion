@@ -67,7 +67,7 @@ impl Work {
         out.map_err(super::join_error)
     }
 
-    pub async fn shutdown(self) {
+    pub async fn shutdown(self, cleanup: &mut Vec<String>) {
         let join = match self {
             Self::Idle => return,
             Self::Compact(join) => join,
@@ -78,7 +78,12 @@ impl Work {
             Self::Tools { mut jobs, .. } => {
                 // The actor cancelled the group. Dropping JoinSet aborts tasks
                 // instead of letting each one reap its subprocesses.
-                while jobs.join_next().await.is_some() {}
+                while let Some(res) = jobs.join_next().await {
+                    match res {
+                        Ok((_, done)) => cleanup.extend(done.cleanup),
+                        Err(err) => cleanup.push(err.to_string()),
+                    }
+                }
                 return;
             }
         };

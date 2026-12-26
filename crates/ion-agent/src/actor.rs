@@ -220,7 +220,7 @@ impl SessionActor {
             if let Some(cancel) = &self.cancel {
                 cancel.cancel();
             }
-            self.work.shutdown().await;
+            self.work.shutdown(&mut self.report.cleanup_errors).await;
             if let Some(job) = self.stop_hook.take() {
                 job.abort();
                 let _ = job.await;
@@ -239,14 +239,32 @@ impl SessionActor {
             Ok(())
         };
         // Join commands before releasing writer custody, even on failure.
-        // A store shutdown error must not replace the original terminal error.
+        // Preserve simultaneous cleanup failures without discarding the primary error.
         self.commands.close(&mut self.report.cleanup_errors).await;
         let closed = self.store.close().await;
-        result?;
-        closed.inspect_err(|err| {
-            self.terminal.send_replace(Some(err.clone()));
-        })?;
-        Ok(self.report)
+        match result {
+            Ok(()) => {
+                closed.inspect_err(|err| {
+                    self.terminal.send_replace(Some(err.clone()));
+                })?;
+                Ok(self.report)
+            }
+            Err(primary) => {
+                if let Err(err) = closed {
+                    self.report.cleanup_errors.push(err.to_string());
+                }
+                if self.report.cleanup_errors.is_empty() {
+                    Err(primary)
+                } else {
+                    Err(RuntimeError::ChildCleanup {
+                        primary: Box::new(primary),
+                        cleanup: Box::new(
+                            crate::ToolError::Cleanup(self.report.cleanup_errors.join("; ")).into(),
+                        ),
+                    })
+                }
+            }
+        }
     }
 
     async fn admission_state(
