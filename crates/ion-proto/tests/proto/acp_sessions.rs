@@ -373,7 +373,7 @@ async fn load_passes_saved_model_binding_to_runtime_factory() {
         let m = model_a.clone();
         let seen = seen.clone();
         move |cwd, saved| {
-            seen.lock().unwrap().push(saved);
+            seen.lock().unwrap().push(saved.and_then(|s| s.model));
             let rt = Runtime::builder(p.clone(), m.clone())
                 .cwd(cwd)
                 .build()
@@ -398,6 +398,7 @@ async fn load_passes_saved_model_binding_to_runtime_factory() {
         let mb = model_b.clone();
         let seen = seen.clone();
         move |cwd, saved| {
+            let saved = saved.and_then(|s| s.model);
             seen.lock().unwrap().push(saved.clone());
             let (p, m) = if saved.as_ref() == Some(&ma) {
                 (pa.clone(), ma.clone())

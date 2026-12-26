@@ -32,6 +32,7 @@ pub struct SessionPreview {
     pub prompt: Option<String>,
 }
 
+#[derive(Clone)]
 pub struct ReopenState {
     pub head: JournalHead,
     pub workspace: Option<String>,

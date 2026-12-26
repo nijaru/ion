@@ -4,6 +4,20 @@ use ion_ai::{Effort, ModelId, ModelRef, ProviderId};
 use ion_harness::config::{Config, ConfigError, IonHome, PROVIDERS, Route};
 use std::io;
 
+pub(super) fn resolve_effort(
+    explicit: Option<Effort>,
+    suffix: Option<Effort>,
+    route: Option<&Route>,
+    fork_inherited: Option<Effort>,
+) -> io::Result<Option<Effort>> {
+    let effort = fork_inherited
+        .or(explicit)
+        .or(suffix)
+        .or_else(|| route.and_then(Route::supported_default_effort));
+    check_effort(route, effort)?;
+    Ok(effort)
+}
+
 pub(super) fn check_effort(route: Option<&Route>, effort: Option<Effort>) -> io::Result<()> {
     if let Some((route, level)) = route.zip(effort)
         && !route.supports_effort(level)

@@ -4,7 +4,8 @@ use crate::{
     setup::{
         Open, Target,
         recent::{self, Listed},
-        routes::{check_effort, model_ref, remember_binding, select},
+        routes::{remember_binding, resolve_effort},
+        startup,
     },
 };
 use ion_agent::Session;
@@ -126,44 +127,46 @@ impl Host<'_> {
         let cfg = setup.home.load()?;
         let explicit = self.cli.model.as_deref();
         let binding = target.saved().and_then(|s| s.model.as_ref());
-        let (model, route, suffix) = if let Some(binding) = binding.filter(|b| b.wins(explicit)) {
-            let saved = binding.model();
-            let route = cfg.bound_route(&saved.provider.0, &saved.model.0);
-            (Some(saved.clone()), route, None)
-        } else if let Some(spec) = explicit {
-            let (route, effort) = select(&setup.home, &cfg, Some(spec))?;
-            (Some(model_ref(&route)), Some(route), effort)
-        } else if target.saved().is_none()
-            && let Some(route) = cfg.active()
+        let selected = startup::resolve(
+            &setup.home,
+            &cfg,
+            explicit,
+            binding,
+            startup::Mode::Terminal,
+        )?;
+        let (mut route, mut client, mut model, suffix) = (
+            selected.route,
+            selected.provider.0,
+            selected.provider.1,
+            selected.effort,
+        );
+        // If no default route is configured, keep a live temporary custom binding.
+        if model.provider.0 == UNCONFIGURED_PROVIDER
+            && settings.model.provider.0 != UNCONFIGURED_PROVIDER
+            && let Some(temp) = self.temporary_route(&cfg)
+            && temp.provider == settings.model.provider.0
+            && temp.model == settings.model.model.0
         {
-            (Some(model_ref(&route)), Some(route), None)
-        } else {
-            let model = (settings.model.provider.0 != UNCONFIGURED_PROVIDER
-                && (target.saved().is_some() || settings.model_available))
-                .then_some(settings.model.clone());
-            let route = model
-                .as_ref()
-                .and_then(|m| self.binding(&cfg, &m.provider.0, &m.model.0));
-            (model, route, None)
-        };
-        (setup.client, setup.model) = route
-            .as_ref()
-            .and_then(|r| self.client(r).ok())
-            .unwrap_or_else(|| unavailable_route(model));
+            (client, model) = self
+                .client(&temp)
+                .unwrap_or_else(|_| unavailable_route(Some(settings.model.clone())));
+            route = Some(temp);
+        }
+        setup.client = client;
+        setup.model = model;
         let window = route.as_ref().and_then(Route::effective_context_window);
         // Only a fork inherits temporary effort. New and resumed sessions use startup policy.
-        setup.opts.effort = if matches!(target, Target::Fork(..))
+        let fork_effort = (matches!(target, Target::Fork(..))
             && setup.model == settings.model
-            && suffix.is_none()
-        {
-            settings.effort
-        } else {
-            match self.cli.tuning.thinking {
-                Some(level) => Some(level.effort()),
-                None => suffix.or_else(|| route.as_ref().and_then(Route::supported_default_effort)),
-            }
-        };
-        check_effort(route.as_ref(), setup.opts.effort)?;
+            && suffix.is_none())
+        .then_some(settings.effort)
+        .flatten();
+        setup.opts.effort = resolve_effort(
+            self.cli.tuning.thinking.map(crate::args::Thinking::effort),
+            suffix,
+            route.as_ref(),
+            fork_effort,
+        )?;
         if explicit.is_some()
             && !matches!(target, Target::Memory)
             && let Some(route) = &route

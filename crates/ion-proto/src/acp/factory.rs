@@ -17,7 +17,10 @@ use crate::{ProtoError, with_cleanup};
 
 type CleanupFuture = Pin<Box<dyn Future<Output = Result<(), ProtoError>> + Send>>;
 type Cleanup = Box<dyn FnOnce() -> CleanupFuture + Send + Sync>;
-type Build = dyn Fn(PathBuf, Option<ion_ai::ModelRef>) -> Result<(Runtime, Option<Cleanup>), ProtoError>
+type Build = dyn Fn(
+        PathBuf,
+        Option<ion_session::sqlite::ReopenState>,
+    ) -> Result<(Runtime, Option<Cleanup>), ProtoError>
     + Send
     + Sync;
 
@@ -63,7 +66,10 @@ impl SessionFactory {
 
     pub fn with_runtime_cleanup<C, F>(
         dir: Option<PathBuf>,
-        runtime: impl Fn(PathBuf, Option<ion_ai::ModelRef>) -> Result<(Runtime, C), ProtoError>
+        runtime: impl Fn(
+            PathBuf,
+            Option<ion_session::sqlite::ReopenState>,
+        ) -> Result<(Runtime, C), ProtoError>
         + Send
         + Sync
         + 'static,
@@ -73,8 +79,8 @@ impl SessionFactory {
         F: Future<Output = Result<(), ProtoError>> + Send + 'static,
     {
         Self {
-            runtime: Arc::new(move |cwd, saved_model| {
-                let (runtime, cleanup) = runtime(cwd, saved_model)?;
+            runtime: Arc::new(move |cwd, saved| {
+                let (runtime, cleanup) = runtime(cwd, saved)?;
                 Ok((runtime, Some(Box::new(move || Box::pin(cleanup())))))
             }),
             dir,
@@ -141,12 +147,12 @@ impl SessionFactory {
             .ok_or_else(|| io::Error::other("session storage is disabled"))?
             .join(id);
         let build = self.runtime.clone();
-        let (dir, cwd, pinned, saved_model, runtime, cleanup) = crate::blocking(move || {
+        let (dir, cwd, pinned, saved, runtime, cleanup) = crate::blocking(move || {
             let cwd = canonical_workspace(&cwd)?;
             let pin = pin(&dir, &cwd)?;
             let saved = ion_session::SqliteHistory::open(dir.join("journal.db"))?.reopen_state()?;
-            let (runtime, cleanup) = build(cwd.clone(), saved.model.clone())?;
-            Ok((dir, cwd, pin, saved.model, runtime, cleanup))
+            let (runtime, cleanup) = build(cwd.clone(), Some(saved.clone()))?;
+            Ok((dir, cwd, pin, saved, runtime, cleanup))
         })
         .await?;
         let ((), opened) = finish_open(cleanup, async {
@@ -156,8 +162,13 @@ impl SessionFactory {
         .await?;
         let workspace = cwd.clone();
         let verified = async {
-            let after_model = opened.session.reopen_state().await?.model;
-            if after_model != saved_model {
+            let after = opened.session.reopen_state().await?;
+            if after.head.session != saved.head.session
+                || after.head.rev != saved.head.rev
+                || after.model != saved.model
+                || after.workspace != saved.workspace
+                || after.head.active.is_some() != saved.head.active.is_some()
+            {
                 return Err(io::Error::other("saved session binding changed while opening").into());
             }
             crate::blocking(move || {

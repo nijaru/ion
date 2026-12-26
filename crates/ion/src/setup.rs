@@ -8,7 +8,7 @@ mod reopen;
 mod startup;
 use reopen::Target;
 mod terminal;
-pub(crate) use reopen::resolve_arg as resolve_session_arg;
+pub(crate) use reopen::resolve_inspect_arg;
 pub use terminal::Host;
 
 use std::{
@@ -134,10 +134,7 @@ impl Setup {
         } = startup::resolve(&home, &cfg, cli.model.as_deref(), binding, mode)?;
         let route = route.as_ref();
         let route_window = route.and_then(Route::effective_context_window);
-        if opts.tuning.thinking.is_none() {
-            opts.effort = effort.or_else(|| route.and_then(Route::supported_default_effort));
-        }
-        check_effort(route, opts.effort)?;
+        opts.effort = routes::resolve_effort(opts.effort, effort, route, None)?;
         let mut env = ChildEnv::default();
         env.deny(credential_names(&cfg, route));
         let mcp_cfg = if !opts.external_tools() {
@@ -381,34 +378,32 @@ impl Setup {
         let setup = self.clone();
         Ok(SessionFactory::with_runtime_cleanup(
             dir,
-            move |cwd, saved_model| {
+            move |cwd, saved| {
                 if limit.as_ref().is_some_and(|path| path != &cwd) {
                     return Err(input("ACP session cwd must match --cwd").into());
                 }
                 let mut setup = setup.clone();
-                if let Some(model) = saved_model
-                    && explicit_model.is_none()
+                if let Some(saved) = saved.map(reopen::Saved::from)
+                    && let Some(binding) = saved.model.as_ref()
+                    && binding.wins(explicit_model.as_deref())
                 {
-                    let binding = reopen::Binding::Previous(model);
                     let selected = startup::resolve(
                         &setup.home,
                         &setup.cfg,
                         None,
-                        Some(&binding),
+                        Some(binding),
                         startup::Mode::Headless,
                     )
                     .map_err(|err| io::Error::other(err.to_string()))?;
-                    let effort = explicit_effort.or(selected.effort);
-                    routes::check_effort(selected.route.as_ref(), effort)?;
+                    let route = selected.route.as_ref();
+                    let effort =
+                        routes::resolve_effort(explicit_effort, selected.effort, route, None)?;
                     setup.client = selected.provider.0;
                     setup.model = selected.provider.1;
                     setup.opts.effort = effort;
                     setup.opts.prepare_compaction(
                         &setup.cfg.compaction,
-                        selected
-                            .route
-                            .as_ref()
-                            .and_then(Route::effective_context_window),
+                        route.and_then(Route::effective_context_window),
                         setup.resolver(false),
                     )?;
                 }
