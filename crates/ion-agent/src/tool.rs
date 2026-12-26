@@ -185,7 +185,7 @@ impl ToolContext {
         let scope = self.scope.as_ref().ok_or_else(|| {
             RuntimeError::InvalidConfig("child session requires a runtime tool context".into())
         })?;
-        scope.child(spec).await
+        scope.child(spec, self.progress.clone()).await
     }
 
     pub async fn invoke_tool(

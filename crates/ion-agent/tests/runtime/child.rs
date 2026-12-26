@@ -491,3 +491,81 @@ async fn resume_rejects_mismatched_child_session_or_parent_origin() {
         s.close().await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn child_progress_surfaces_in_parent_live_output() {
+    use tokio::sync::Notify;
+
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let leaf = Arc::new(fn_tool(spec("inspect_leaf"), {
+        let entered = entered.clone();
+        let release = release.clone();
+        move |_: Value, _| {
+            let entered = entered.clone();
+            let release = release.clone();
+            async move {
+                entered.notify_one();
+                release.notified().await;
+                Ok(ToolOutput {
+                    model_view: "leaf ok".into(),
+                    ..ToolOutput::default()
+                })
+            }
+        }
+    }));
+    let parent_tool = Arc::new(fn_tool(
+        spec("delegate"),
+        move |_: Value, ctx: ToolContext| async move {
+            let out = ctx
+                .spawn_child(ChildSession {
+                    tools: Some(vec!["inspect_leaf".into()]),
+                    ..ChildSession::new("run leaf")
+                })
+                .await
+                .unwrap();
+            Ok(ToolOutput {
+                model_view: out.summary.text,
+                ..ToolOutput::default()
+            })
+        },
+    ));
+    let script = Arc::new(ScriptedProvider::new([
+        calls(vec![call("p", "delegate", json!({}))]),
+        calls(vec![call("c", "inspect_leaf", json!({}))]),
+        say("child done"),
+        say("parent done"),
+    ]));
+    let s = Runtime::builder(script, model())
+        .tools(vec![parent_tool, leaf])
+        .build()
+        .unwrap()
+        .open_memory()
+        .await
+        .unwrap();
+    let mut observer = s.observe();
+    let prompt = tokio::spawn({
+        let s = s.client();
+        async move { s.prompt("go").await.unwrap() }
+    });
+    entered.notified().await;
+    let saw_child_tool = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while let Some(notice) = observer.recv().await {
+            if let ion_agent::Notice::Live { tail, .. } = notice
+                && tail
+                    .active_tools
+                    .iter()
+                    .any(|t| t.output.contains("inspect_leaf"))
+            {
+                return true;
+            }
+        }
+        false
+    })
+    .await
+    .unwrap();
+    assert!(saw_child_tool);
+    release.notify_one();
+    assert_eq!(prompt.await.unwrap().text, "parent done");
+    s.close().await.unwrap();
+}

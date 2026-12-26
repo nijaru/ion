@@ -9,9 +9,9 @@ use uuid::Uuid;
 
 use super::{MAX_DEPTH, Scope};
 use crate::{
-    ChildOutcome, ChildSession, RuntimeError, RuntimeProfile, SessionClient, ToolError,
-    TurnOutcome,
-    actor::{CloseMode, Disk, SessionActor, join_error},
+    ChildOutcome, ChildSession, Notice, Observer, RuntimeError, RuntimeProfile, SessionClient,
+    ToolError, TurnOutcome,
+    actor::{CloseMode, Disk, Progress, SessionActor, join_error},
 };
 
 const CHILD_PREFIX: &str = "child-";
@@ -191,8 +191,52 @@ fn child_cleanup_keeps_both_typed_errors() {
     ));
 }
 
+fn format_progress(tail: &ion_session::LiveTail) -> Option<String> {
+    if !tail.active_tools.is_empty() {
+        let mut lines: Vec<&str> = tail
+            .active_tools
+            .iter()
+            .take(3)
+            .map(|t| t.label.as_str())
+            .collect();
+        if let [only] = tail.active_tools.as_slice()
+            && let Some(last) = only.output.lines().rev().find(|l| !l.trim().is_empty())
+        {
+            lines.push(last);
+        }
+        return Some(lines.join("\n"));
+    }
+    let lines: Vec<&str> = tail
+        .text
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .rev()
+        .take(3)
+        .collect();
+    if !lines.is_empty() {
+        return Some(lines.into_iter().rev().collect::<Vec<_>>().join("\n"));
+    }
+    (!tail.reasoning.is_empty()).then(|| "Thinking…".into())
+}
+
+fn forward_progress(mut observer: Observer, progress: Progress) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        while let Some(notice) = observer.recv().await {
+            if let Notice::Live { tail, .. } = notice
+                && let Some(preview) = format_progress(&tail)
+            {
+                progress.report(&preview);
+            }
+        }
+    })
+}
+
 impl Scope {
-    pub(crate) async fn child(&self, spec: ChildSession) -> Result<ChildOutcome, RuntimeError> {
+    pub(crate) async fn child(
+        &self,
+        spec: ChildSession,
+        progress: Option<Progress>,
+    ) -> Result<ChildOutcome, RuntimeError> {
         if self.session_depth >= MAX_DEPTH {
             return Err(RuntimeError::InvalidConfig(
                 "child session depth limit reached".into(),
@@ -304,6 +348,7 @@ impl Scope {
             )
             .await?;
             let journal = child.history_path().map(PathBuf::from);
+            let forward = progress.map(|p| forward_progress(child.observe(), p));
             let result = tokio::select! {
                 biased;
                 () = signal.cancelled() => Err(ToolError::Cancelled.into()),
@@ -314,6 +359,9 @@ impl Scope {
                     child.prompt(spec.prompt).await
                 } => result,
             };
+            if let Some(forward) = forward {
+                forward.abort();
+            }
             let close = child.close_with(CloseMode::StopAndJoin).await;
             // A cancelled caller may already have dropped the child future.
             // Record shutdown failures while the parent still owns this lease.
