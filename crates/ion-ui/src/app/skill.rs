@@ -57,10 +57,10 @@ impl Submit {
 
 impl TuiApp {
     pub(super) fn cancel_skill(&mut self) -> bool {
-        if self.skill_submit.current(self.composer.rev()).is_none() {
+        if self.pending.skill.current(self.composer.rev()).is_none() {
             return false;
         }
-        self.skill_submit.clear();
+        self.pending.skill.clear();
         self.status = Some("Skill invocation cancelled".into());
         self.dismiss_complete();
         true
@@ -78,7 +78,7 @@ impl TuiApp {
     }
 
     fn skill_finished(&mut self, req: Request, res: Result<String, String>) {
-        self.skill_submit.clear();
+        self.pending.skill.clear();
         match res {
             Ok(text) if self.can_submit_prompt(req.delivery == Delivery::FollowUp) => {
                 let invocation = self.composer.take();
@@ -110,7 +110,7 @@ pub(super) struct Jobs<'a> {
 
 impl<'a> Jobs<'a> {
     pub(super) fn sync(&mut self, app: &mut TuiApp, input_empty: bool, host: &'a impl TuiHost) {
-        let req = app.skill_submit.current(app.composer.rev());
+        let req = app.pending.skill.current(app.composer.rev());
         self.load
             .sync_with(app.complete.skill_scan(req.is_some()), |cwd| {
                 host.discover_skills(cwd.into())

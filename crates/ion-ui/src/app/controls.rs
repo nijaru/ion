@@ -535,7 +535,8 @@ impl TuiApp {
         }
         if skill {
             // A slow expansion must still depend on the work active at Enter.
-            self.skill_submit
+            self.pending
+                .skill
                 .start(self.composer.rev(), self.delivery(follow_up));
             return;
         }

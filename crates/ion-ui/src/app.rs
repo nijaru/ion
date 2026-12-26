@@ -205,7 +205,6 @@ pub struct TuiApp {
     model_scope: Option<Vec<String>>,
     menu_token: u64,
     complete: complete::Complete,
-    skill_submit: skill::Submit,
     search: Option<history::Search>,
     /// Detached read-only journal snapshot for full-content transcript Find.
     history: Option<history::Reader>,
@@ -285,7 +284,6 @@ impl TuiApp {
             model_scope: None,
             menu_token: 0,
             complete: complete::Complete::default(),
-            skill_submit: skill::Submit::default(),
             search: None,
             history: None,
             log: None,

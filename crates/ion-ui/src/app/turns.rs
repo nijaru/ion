@@ -39,6 +39,7 @@ impl Action {
 #[derive(Default)]
 pub(super) struct Pending {
     start: Admission,
+    pub(super) skill: super::skill::Submit,
     steers: VecDeque<Prompt>,
     follow_ups: VecDeque<Prompt>,
     // Only one admission can be outstanding in the terminal driver.
@@ -108,6 +109,8 @@ impl Pending {
     }
 
     fn defer_steers(&mut self) {
+        // An expansion in progress belongs to the same turn as queued steers.
+        self.skill.defer_steer();
         while let Some(text) = self.steers.pop_back() {
             self.follow_ups.push_front(text);
         }
@@ -189,19 +192,12 @@ impl TuiApp {
         !self.occupied() && !self.pending.follow_ups.is_empty()
     }
 
-    fn defer_steers(&mut self) {
-        // Reads in progress belong to the same turn or admission as queued
-        // steers. Neither can steer whichever turn happens to start next.
-        self.skill_submit.defer_steer();
-        self.pending.defer_steers();
-    }
-
     pub fn admitted(&mut self, turn: TurnId) {
         self.activate(turn);
         if self.pending.in_flight() {
             self.pending.start = Admission::Idle;
             if self.active != Some(turn) || self.stopping() {
-                self.defer_steers();
+                self.pending.defer_steers();
             }
         }
     }
@@ -225,10 +221,17 @@ impl TuiApp {
         self.queue_input(text, self.delivery(follow_up), None);
     }
 
+    fn can_steer(&self) -> bool {
+        (self.active.is_some() || self.pending.starting())
+            && !self.operator
+            && !self.stopping()
+            && self.manual_compact == ManualCompact::Idle
+    }
+
     pub(super) fn delivery(&self, follow_up: bool) -> Delivery {
         if !self.busy() {
             Delivery::Start
-        } else if follow_up || (self.active.is_none() && !self.pending.starting()) {
+        } else if follow_up || !self.can_steer() {
             Delivery::FollowUp
         } else {
             Delivery::Steer
@@ -244,12 +247,7 @@ impl TuiApp {
         let text = Prompt { text, invocation };
         if delivery == Delivery::Start && !self.busy() {
             self.pending.start = Admission::Queued(Start::Prompt(text));
-        } else if delivery == Delivery::Steer
-            && !self.operator
-            && !self.stopping()
-            && self.manual_compact == ManualCompact::Idle
-            && (self.active.is_some() || self.pending.starting())
-        {
+        } else if delivery == Delivery::Steer && self.can_steer() {
             self.pending.steers.push_back(text);
         } else {
             self.pending.follow_ups.push_back(text);
@@ -290,7 +288,7 @@ impl TuiApp {
             // the user has already acted on the stopped transcript.
             self.status = None;
             self.stop = Stop::Requested;
-            self.defer_steers();
+            self.pending.defer_steers();
             self.actions.push_front(Action::Interrupt);
         }
     }
@@ -317,7 +315,7 @@ impl TuiApp {
         }
         if self.pending.in_flight() {
             self.pending.start = Admission::Idle;
-            self.defer_steers();
+            self.pending.defer_steers();
         }
         self.pending.follow_ups.push_front(Prompt {
             text,
@@ -398,7 +396,7 @@ impl TuiApp {
     fn recall_queue(&mut self) -> usize {
         self.pending.withdrawn = true;
         // An unexpanded invocation is still editable in the composer.
-        let skill = usize::from(self.skill_submit.withdraw(self.composer.rev()));
+        let skill = usize::from(self.pending.skill.withdraw(self.composer.rev()));
         let n = self.pending.len();
         if n == 0 {
             return skill;
@@ -447,7 +445,7 @@ impl TuiApp {
             self.settled = Some(turn);
         }
         if self.active == Some(turn) {
-            self.defer_steers();
+            self.pending.defer_steers();
             self.active = None;
             self.operator = false;
             self.passive = false;

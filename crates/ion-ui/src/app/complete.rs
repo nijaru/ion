@@ -431,7 +431,7 @@ impl TuiApp {
             if !c.dismissed {
                 c.token = None;
             }
-            self.skill_submit.clear();
+            self.pending.skill.clear();
         }
         if self.surface() != super::Surface::Draft {
             return;
