@@ -42,10 +42,9 @@ async fn resume_does_not_silently_change_model_workspace_or_expand_tools() {
         }
     };
     let (_, first) =
-        run(json!({"prompt":"start", "model":"other/child", "cwd":"nested", "read_only":true}))
-            .await;
+        run(json!({"prompt":"start", "model":"other/child", "cwd":"nested", "tools":[]})).await;
     let first: Value = serde_json::from_str(&first).unwrap();
-    let id = &first["child_id"];
+    let id = &first["resume"];
     let (status, msg) = run(json!({"prompt":"wrong model", "resume":id, "cwd":"nested"})).await;
     assert_eq!(status, ToolStatus::Error);
     assert!(msg.contains("other/child"), "{msg}");
@@ -58,7 +57,7 @@ async fn resume_does_not_silently_change_model_workspace_or_expand_tools() {
             .await;
     assert_eq!(status, ToolStatus::Ok, "{msg}");
     let (status, _) =
-        run(json!({"prompt":"continue", "resume":id, "model":"other/child", "cwd":"nested", "read_only":true})).await;
+        run(json!({"prompt":"continue", "resume":id, "model":"other/child", "cwd":"nested", "tools":[]})).await;
     assert_eq!(status, ToolStatus::Ok);
     let (status, _) = run(json!({
         "prompt":"explicit", "resume":id, "model":"other/child", "cwd":"nested", "tools":["write"]
@@ -77,12 +76,87 @@ async fn resume_does_not_silently_change_model_workspace_or_expand_tools() {
 }
 
 #[tokio::test]
+async fn step_limited_child_resumes_with_the_observed_result_not_the_effect() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("parent.db");
+    let first = Arc::new(ScriptedProvider::new([
+        delegate(json!({"prompt":"record the marker", "tools":["read", "write"]})),
+        calls(vec![
+            ContentPart::Text("Writing marker".into()),
+            call("w", "write", json!({"path":"marker", "content":"once"})),
+        ]),
+        calls(vec![call("r", "read", json!({"path":"marker"}))]),
+        say("parent paused"),
+    ]));
+    let child_tools = || {
+        let mut t = tools();
+        t.push(Arc::new(SubagentTool::new()));
+        t
+    };
+    let s = rt(first.clone())
+        .cwd(dir.path())
+        .tools(child_tools())
+        .max_steps(2)
+        .build()
+        .unwrap()
+        .open_or_create(&db)
+        .await
+        .unwrap();
+    s.prompt("delegate").await.unwrap();
+    let [(status, result)] = results(&s).await.try_into().unwrap();
+    assert_eq!(status, ToolStatus::Error);
+    let report: Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(report["outcome"], "incomplete");
+    assert_eq!(report["text"], "Writing marker");
+    assert!(report["error"].as_str().unwrap().contains("step limit"));
+    let id = report["resume"].as_str().unwrap();
+    assert_eq!(first.requests().len(), 4);
+    s.close().await.unwrap();
+    let marker = dir.path().join("marker");
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "once");
+    std::fs::write(&marker, "changed").unwrap();
+
+    let next = Arc::new(ScriptedProvider::new([
+        delegate(json!({"prompt":"report what you read", "resume":id})),
+        say("read once"),
+        say("verified"),
+    ]));
+    let s = rt(next.clone())
+        .cwd(dir.path())
+        .tools(child_tools())
+        .max_steps(2)
+        .build()
+        .unwrap()
+        .open_existing(&db)
+        .await
+        .unwrap();
+    s.prompt("continue").await.unwrap();
+    let reqs = next.requests();
+    assert_eq!(reqs.len(), 3);
+    assert_eq!(
+        reqs[1].tools.iter().map(|t| &*t.name).collect::<Vec<_>>(),
+        ["read"]
+    );
+    assert!(text_parts(&reqs[1], Role::Tool).join("\n").contains("once"));
+    assert_eq!(
+        text_parts(&reqs[1], Role::User),
+        ["record the marker", "report what you read"]
+    );
+    let report: Value = serde_json::from_str(&results(&s).await[1].1).unwrap();
+    assert_eq!(report["outcome"], "completed");
+    assert_eq!(report["text"], "read once");
+    assert_eq!(report["resume"], id);
+    assert_eq!(std::fs::read_to_string(marker).unwrap(), "changed");
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn resume_reopens_journal_and_seals_full_truncated_output() {
     let dir = tempdir().unwrap();
     let db = dir.path().join("parent.db");
     let answer = "\"🦀\n".repeat(3000);
     let p = Arc::new(ScriptedProvider::new([
-        delegate(json!({"prompt":"remember the first task"})),
+        delegate(json!({"prompt":"remember the first task", "tools":[]})),
         say(&answer),
         say("parent finished"),
     ]));
@@ -97,7 +171,7 @@ async fn resume_reopens_journal_and_seals_full_truncated_output() {
     let first = s.prompt("first").await.unwrap();
     let rows = results(&s).await;
     let view: Value = serde_json::from_str(&rows[0].1).unwrap();
-    let id = view["child_id"].as_str().unwrap();
+    let id = view["resume"].as_str().unwrap();
     let journal = std::path::PathBuf::from(view["journal"].as_str().unwrap());
     assert_eq!(
         journal.parent(),
@@ -179,7 +253,7 @@ async fn resume_reopens_journal_and_seals_full_truncated_output() {
     assert_eq!(text_parts(&reqs[1], Role::Assistant), [answer.as_str()]);
     let rows = results(&s).await;
     let next: Value = serde_json::from_str(&rows[1].1).unwrap();
-    assert_eq!(next["child_id"], id);
+    assert_eq!(next["resume"], id);
     assert_eq!(next["journal"], view["journal"]);
     assert_eq!(next["turn"], 2);
     assert_eq!(next["text"], "continued");
@@ -205,7 +279,7 @@ async fn resuming_read_only_child_without_tools_preserves_narrowed_selection() {
         calls(vec![call(
             "a",
             "subagent",
-            json!({"prompt": "first", "read_only": true, "tools": ["read"]}),
+            json!({"prompt": "first", "tools": ["read"]}),
         )]),
         say("first child done"),
         say("parent turn 1"),
@@ -225,19 +299,19 @@ async fn resuming_read_only_child_without_tools_preserves_narrowed_selection() {
         .unwrap();
     s.prompt("start").await.unwrap();
     let view: Value = serde_json::from_str(&results(&s).await[0].1).unwrap();
-    let id = view["child_id"].as_str().unwrap().to_owned();
+    let id = view["resume"].as_str().unwrap().to_owned();
     let reqs = p.requests();
     let first_tools: Vec<_> = reqs[1].tools.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(first_tools, ["read"]);
     s.close().await.unwrap();
 
-    // Resuming with read_only:true and no explicit tools must intersect the
+    // Resuming with no explicit tools must intersect the
     // previous narrowed tool set rather than expanding to all read-only tools.
     let p = Arc::new(ScriptedProvider::new([
         calls(vec![call(
             "b",
             "subagent",
-            json!({"prompt": "continue", "resume": id, "read_only": true}),
+            json!({"prompt": "continue", "resume": id}),
         )]),
         say("second child done"),
         say("parent turn 2"),

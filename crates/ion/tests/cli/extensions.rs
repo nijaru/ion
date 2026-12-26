@@ -44,12 +44,18 @@ async fn continue_never_promotes_a_delegated_journal_to_a_parent_session() {
         call(
             &sock,
             "subagent",
-            json!({"prompt":"delegated task", "cwd":"nested", "read_only":true}),
+            json!({"prompt":"delegated task", "cwd":"nested"}),
         )
         .await;
         let child = finish(&sock).await;
         assert!(child["messages"].to_string().contains("delegated task"));
+        assert_eq!(names(&child), ["read"]);
         let parent = finish(&sock).await;
+        assert!(
+            parent["messages"]
+                .to_string()
+                .contains("New child defaults: read.")
+        );
         let result = parent["messages"].as_array().unwrap().last().unwrap();
         decode(result["content"].as_str().unwrap())
     };

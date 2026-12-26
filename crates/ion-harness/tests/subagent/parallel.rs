@@ -21,8 +21,12 @@ async fn fan_out_runs_two_children_before_either_finishes() {
     });
     let p = Arc::new(ScriptedProvider::new([
         calls(vec![
-            call("a", "subagent", json!({"prompt":"first"})),
-            call("b", "subagent", json!({"prompt":"second"})),
+            call("a", "subagent", json!({"prompt":"first", "tools":["gate"]})),
+            call(
+                "b",
+                "subagent",
+                json!({"prompt":"second", "tools":["gate"]}),
+            ),
             call("serial", "serial", json!({})),
         ]),
         calls(vec![call("g1", "gate", json!({}))]),
@@ -61,7 +65,7 @@ async fn fan_out_runs_two_children_before_either_finishes() {
             serde_json::from_str(s).unwrap()
         })
         .collect();
-    assert_ne!(views[0]["child_id"], views[1]["child_id"]);
+    assert!(views.iter().all(|view| view.get("resume").is_none()));
     let mut summaries = views
         .iter()
         .map(|v| v["text"].as_str().unwrap())
@@ -72,12 +76,11 @@ async fn fan_out_runs_two_children_before_either_finishes() {
 }
 
 #[tokio::test]
-async fn recursion_stops_at_depth_eight() {
-    let p = Arc::new(ScriptedProvider::new(
-        (0..9)
-            .map(|_| delegate(json!({"prompt":"delegate again"})))
-            .chain((0..9).map(|_| say("finished"))),
-    ));
+async fn children_cannot_delegate_even_when_requested_explicitly() {
+    let p = Arc::new(ScriptedProvider::new([
+        delegate(json!({"prompt":"delegate again","tools":["subagent"]})),
+        say("finished"),
+    ]));
     let s = rt(p.clone())
         .tools(vec![Arc::new(SubagentTool::new())])
         .build()
@@ -85,21 +88,9 @@ async fn recursion_stops_at_depth_eight() {
         .open_memory()
         .await
         .unwrap();
-    assert_eq!(
-        timeout(WAIT, s.prompt("parent"))
-            .await
-            .unwrap()
-            .unwrap()
-            .outcome,
-        TurnOutcome::Completed
-    );
-    let reqs = p.requests();
-    assert_eq!(reqs.len(), 18);
-    assert!(
-        text_parts(&reqs[9], Role::Tool)
-            .join("\n")
-            .contains("child session depth limit reached")
-    );
+    s.prompt("parent").await.unwrap();
+    assert_eq!(p.requests().len(), 2);
+    assert!(results(&s).await[0].1.contains("cannot delegate"));
     s.close().await.unwrap();
 }
 
@@ -124,8 +115,12 @@ async fn interrupt_joins_all_active_subagents_before_settling() {
     });
     let p = Arc::new(ScriptedProvider::new([
         calls(vec![
-            call("a", "subagent", json!({"prompt":"first"})),
-            call("b", "subagent", json!({"prompt":"second"})),
+            call("a", "subagent", json!({"prompt":"first", "tools":["gate"]})),
+            call(
+                "b",
+                "subagent",
+                json!({"prompt":"second", "tools":["gate"]}),
+            ),
         ]),
         calls(vec![call("g1", "gate", json!({}))]),
         calls(vec![call("g2", "gate", json!({}))]),

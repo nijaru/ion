@@ -350,7 +350,7 @@ fn tool_projection_keeps_targets_and_image_metadata_from_committed_records() {
         ),
         (
             "subagent",
-            r#"{"prompt":"Read the report"}"#,
+            r#"{"label":"Check evidence","prompt":"Read the report"}"#,
             ToolStatus::Ok,
             r#"{"outcome":"completed","text":"Child answer"}"#,
         ),
@@ -414,7 +414,7 @@ fn tool_projection_keeps_targets_and_image_metadata_from_committed_records() {
         "• Write hello.py",
         "• Bash python3 hello.py",
         "× Edit src/lib.rs · error",
-        "✓ Subagent Read the report",
+        "✓ Subagent Check evidence",
     ]) {
         assert_eq!(Projector::compact(item, 80)[0], label);
     }

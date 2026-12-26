@@ -142,7 +142,7 @@ pub fn tool_target(tool: &str, args: &Value, cwd: Option<&std::path::Path>) -> O
         }
         "bash" => &["command"],
         "read" | "edit" | "write" | "ls" => &["path"],
-        "subagent" => &["prompt", "child_id"],
+        "subagent" => &["label", "prompt", "resume"],
         _ => &["path", "file_path", "command", "query", "url", "name"],
     };
     let text = keys

@@ -111,13 +111,11 @@ where
 }
 
 #[tokio::test]
-async fn read_only_intersects_tools_and_blocks_writes_and_shell() {
+async fn default_child_can_search_but_not_write_or_run_shell() {
     let dir = tempdir().unwrap();
     std::fs::write(dir.path().join("input"), "child can read this").unwrap();
     let p = Arc::new(ScriptedProvider::new([
-        delegate(
-            json!({"prompt":"inspect", "read_only":true, "tools":["read","grep","find","ls","write","bash","subagent","codemode"]}),
-        ),
+        delegate(json!({"prompt":"inspect"})),
         calls(vec![
             call("r", "read", json!({"path":"input"})),
             call("g", "grep", json!({"pattern":"child can"})),
@@ -202,7 +200,7 @@ except Exception:
 {"available": available, "blocked": blocked}
 "#;
     let p = Arc::new(ScriptedProvider::new([
-        delegate(json!({"prompt":"inspect", "read_only":true})),
+        delegate(json!({"prompt":"inspect"})),
         calls(vec![call("c", "codemode", json!({"code":code}))]),
         say("inspected"),
         say("parent finished"),
@@ -287,6 +285,50 @@ async fn catalog_staging_cannot_expand_child_authority() {
 }
 
 #[tokio::test]
+async fn four_rounds_of_discovery_leave_room_for_the_final_report() {
+    let dir = tempdir().unwrap();
+    std::fs::write(dir.path().join("input"), "evidence").unwrap();
+    let mut steps = vec![delegate(
+        json!({"prompt":"investigate", "label":"Check boundaries"}),
+    )];
+    for i in 0..4 {
+        steps.push(calls(vec![
+            ContentPart::Text("progress 界 ".repeat(200)),
+            call(&format!("read{i}"), "read", json!({"path":"input"})),
+        ]));
+    }
+    steps.extend([say("verified input:1"), say("parent finished")]);
+    let p = Arc::new(ScriptedProvider::new(steps));
+    let mut ts = tools();
+    ts.push(Arc::new(SubagentTool::new()));
+    let s = rt(p.clone())
+        .cwd(dir.path())
+        .tools(ts)
+        .build()
+        .unwrap()
+        .open_memory()
+        .await
+        .unwrap();
+    s.prompt("parent").await.unwrap();
+    let requests = p.requests();
+    assert_eq!(requests.len(), 7);
+    let schema = &requests[0]
+        .tools
+        .iter()
+        .find(|t| t.name == "subagent")
+        .unwrap()
+        .schema;
+    for name in ["max_steps", "read_only", "role"] {
+        assert!(schema["properties"].get(name).is_none());
+    }
+    let report: Value = serde_json::from_str(text_parts(&requests[6], Role::Tool)[0]).unwrap();
+    assert_eq!(report["text"], "verified input:1");
+    assert_eq!(report["truncated"], false);
+    assert!(report.get("resume").is_none());
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn explicit_subset_rejects_absent_tools_and_invalid_overrides() {
     let p = Arc::new(ScriptedProvider::new([
         calls(vec![
@@ -308,7 +350,7 @@ async fn explicit_subset_rejects_absent_tools_and_invalid_overrides() {
             call(
                 "zero",
                 "subagent",
-                json!({"prompt":"inspect", "max_steps":0}),
+                json!({"prompt":"inspect", "max_steps":4}),
             ),
             call(
                 "e",
@@ -325,9 +367,9 @@ async fn explicit_subset_rejects_absent_tools_and_invalid_overrides() {
         calls(vec![call(
             "d",
             "subagent",
-            json!({"prompt":"inspect", "max_steps":5}),
+            json!({"prompt":"inspect", "tools":[]}),
         )]),
-        say("clamped child finished"),
+        say("reasoning child finished"),
         say("parent finished"),
     ]));
     let mut ts = tools();
@@ -350,8 +392,9 @@ async fn explicit_subset_rejects_absent_tools_and_invalid_overrides() {
             .contains("unknown tool")
     );
     assert!(!dir.path().join("marker").exists());
+    assert!(reqs[4].tools.is_empty());
     let rows = results(&s).await;
-    for want in ["inspected", "clamped child finished"] {
+    for want in ["inspected", "reasoning child finished"] {
         assert!(
             rows.iter()
                 .any(|(status, view)| *status == ToolStatus::Ok && view.contains(want)),
@@ -361,7 +404,7 @@ async fn explicit_subset_rejects_absent_tools_and_invalid_overrides() {
     for want in [
         "unlisted",
         "no model route resolver",
-        "/max_steps: must be at least 1",
+        "max_steps",
         "requires a persisted parent",
     ] {
         assert!(
@@ -375,7 +418,7 @@ async fn explicit_subset_rejects_absent_tools_and_invalid_overrides() {
 }
 
 #[tokio::test]
-async fn model_override_dispatches_with_role_cwd_and_step_cap() {
+async fn model_override_dispatches_with_child_workspace_and_parent_instructions() {
     let dir = tempdir().unwrap();
     let parent = dir.path().join("parent");
     let root = dir.path().join("child");
@@ -403,8 +446,8 @@ async fn model_override_dispatches_with_role_cwd_and_step_cap() {
                 "a",
                 "subagent",
                 json!({
-                    "prompt":"review", "model":"oracle/m2", "role":"Reviewer",
-                    "cwd":"../child/nested", "max_steps":1, "read_only":true,
+                    "prompt":"review", "model":"oracle/m2", "label":"Reviewer",
+                    "cwd":"../child/nested",
                 }),
             ),
             call(
@@ -415,11 +458,10 @@ async fn model_override_dispatches_with_role_cwd_and_step_cap() {
         ]),
         say("parent finished"),
     ]));
-    let alternate = Arc::new(ScriptedProvider::new([calls(vec![call(
-        "r",
-        "read",
-        json!({"path":"input"}),
-    )])]));
+    let alternate = Arc::new(ScriptedProvider::new([
+        calls(vec![call("r", "read", json!({"path":"input"}))]),
+        say("reviewed"),
+    ]));
     let subagent = SubagentTool::with_resolver(Arc::new({
         let p = alternate.clone();
         move |route| match route {
@@ -456,13 +498,12 @@ async fn model_override_dispatches_with_role_cwd_and_step_cap() {
     s.prompt("parent").await.unwrap();
     assert_eq!(p.requests().len(), 2);
     let reqs = alternate.requests();
-    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs.len(), 2);
     assert_eq!(reqs[0].model, model("oracle", "m2"));
     assert_eq!(reqs[0].effort, None);
-    let [role, explicit, workspace] = reqs[0].system.as_slice() else {
-        panic!("expected role, explicit constraints, and workspace prompt");
+    let [explicit, workspace] = reqs[0].system.as_slice() else {
+        panic!("expected explicit constraints, and workspace prompt");
     };
-    assert_eq!(role, "Reviewer");
     assert_eq!(explicit, "Parent instructions");
     let cwd = cwd.canonicalize().unwrap();
     let parent = parent.canonicalize().unwrap();
@@ -482,12 +523,12 @@ async fn model_override_dispatches_with_role_cwd_and_step_cap() {
     assert!(p.requests()[0].system[1].contains(&format!("<cwd>{}</cwd>", parent.display())));
     assert!(p.requests()[0].system[1].contains("Parent repo rule"));
     let [(status, view), (missing, err)] = results(&s).await.try_into().unwrap();
-    assert_eq!(status, ToolStatus::Error);
+    assert_eq!(status, ToolStatus::Ok);
     assert_eq!(missing, ToolStatus::Error);
     assert!(err.contains("oracle/unknown") && err.contains("unknown route"));
     let view: Value = serde_json::from_str(&view).unwrap();
-    assert_eq!(view["outcome"], "failed");
-    assert!(view["error"].as_str().unwrap().contains("step limit"));
+    assert_eq!(view["outcome"], "completed");
+    assert_eq!(view["text"], "reviewed");
     let child = ion_agent::SqliteHistory::open(view["journal"].as_str().unwrap()).unwrap();
     assert!(child.page(Seq(0), 64).unwrap().iter().any(|rec| matches!(
         &rec.entry, Entry::ToolResult { status: ToolStatus::Ok, model_view, .. }
@@ -500,11 +541,7 @@ async fn model_override_dispatches_with_role_cwd_and_step_cap() {
 async fn same_cwd_read_only_child_rebuilds_the_workspace_tool_prompt() {
     let dir = tempdir().unwrap();
     let p = Arc::new(ScriptedProvider::new([
-        calls(vec![call(
-            "a",
-            "subagent",
-            json!({"prompt":"review","read_only":true}),
-        )]),
+        calls(vec![call("a", "subagent", json!({"prompt":"review"}))]),
         say("child done"),
         say("parent done"),
     ]));

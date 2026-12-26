@@ -8,7 +8,19 @@ pub struct TurnSummary {
     pub rev: Seq,
     pub outcome: TurnOutcome,
     pub text: String,
+    /// UTF-8 byte offset of the last assistant message, if it did not call tools.
+    pub answer_start: Option<usize>,
     pub usage: Usage,
+}
+
+impl TurnSummary {
+    /// The answer alone, without narration from earlier tool rounds.
+    /// Check the turn outcome separately: the answer may be incomplete.
+    pub fn final_text(&self) -> Option<&str> {
+        self.text
+            .get(self.answer_start?..)
+            .filter(|s| !s.is_empty())
+    }
 }
 
 /// Fold physical turns without acquiring logical run custody.
@@ -16,6 +28,7 @@ pub struct TurnSummary {
 #[derive(Default)]
 pub struct Output {
     text: String,
+    answer_start: Option<usize>,
     usage: Usage,
 }
 
@@ -36,6 +49,11 @@ impl Output {
     pub fn push(&mut self, rec: &Record) -> Option<TurnSummary> {
         match &rec.entry {
             Entry::AssistantCommitted { msg, usage, .. } => {
+                self.answer_start = (!msg
+                    .parts
+                    .iter()
+                    .any(|p| matches!(p, ion_ai::ContentPart::ToolCall { .. })))
+                .then_some(self.text.len());
                 self.text
                     .extend(msg.parts.iter().filter_map(ion_ai::ContentPart::text));
                 if let Some(u) = usage {
@@ -52,6 +70,7 @@ impl Output {
                 rev: rec.seq,
                 outcome: outcome.clone(),
                 text: std::mem::take(&mut self.text),
+                answer_start: self.answer_start.take(),
                 usage: std::mem::take(&mut self.usage),
             }),
             _ => None,
@@ -324,6 +343,7 @@ mod tests {
                         rev: Seq(1),
                         outcome: TurnOutcome::Completed,
                         text: String::new(),
+                        answer_start: None,
                         usage: Usage::default(),
                     },
                     next: TurnId(id + 1),
@@ -405,6 +425,7 @@ mod tests {
                 rev: Seq(9),
                 outcome: TurnOutcome::Stopped,
                 text: "partial".into(),
+                answer_start: Some(0),
                 usage,
             })]
         );

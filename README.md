@@ -478,6 +478,24 @@ Enabled built-ins are called directly, including `subagent`. Ion uses native
 tool controls where supported. On other routes, changing the tool list can
 invalidate the provider's prompt cache.
 
+**Delegation.** Enable `subagent` in `/settings` or with `--tools +subagent`.
+Each call waits for one child. Independent calls in the same batch can run
+in parallel. Children start with their own conversation and cannot delegate.
+They inherit the parent's step limit. They use the parent's model and workspace
+unless a configured model or existing directory is selected. Use separate
+worktrees for concurrent edits; children share the filesystem.
+
+- A new child gets the active read-only tools by default. If none are active,
+  specify tools. An explicit list replaces the defaults; `[]` means reasoning
+  only. Shell and write access always require explicit selection.
+- The parent receives the final answer, not the child's tool-round narration.
+  An incomplete report includes a reason and may contain partial work. Check
+  effects before retrying. A clipped preview is distinct from an unfinished turn.
+- Saved reports include a `resume` ID for follow-ups from the same parent.
+  Repeat a different model or directory. Without an explicit tool list,
+  resuming keeps only previously selected tools that are still active and
+  read-only. In-memory children cannot be resumed.
+
 With MCP servers configured, `mcp_search` loads matching tools for the next
 model request. The model can then call them by name, directly or from
 `codemode`. Search loads up to five new matches by default, subject to a byte

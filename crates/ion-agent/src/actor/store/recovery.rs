@@ -269,6 +269,7 @@ async fn lost_settlement_ack_returns_saved_answer_without_repeating_effects() {
         turn: old.turn(),
         rev: records.last().unwrap().seq,
         text: "saved answer".into(),
+        answer_start: Some(0),
         usage: Usage {
             input: 10,
             output: 3,

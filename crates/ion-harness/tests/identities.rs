@@ -15,7 +15,7 @@ fn builtins_have_stable_identities_and_scope_custom_settings() {
         (&GrepTool::default(), "grep:v3"),
         (&LsTool::default(), "ls:v3"),
         (&BashTool::default(), "bash:v2"),
-        (&SubagentTool::default(), "subagent:v3"),
+        (&SubagentTool::default(), "subagent:v4"),
     ];
     for (tool, id) in tools {
         assert_eq!(tool.execution_identity(), format!("ion-coding:{id}"));

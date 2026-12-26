@@ -197,7 +197,7 @@ fn preamble(active_tools: &[&str]) -> String {
         ),
         (
             "subagent",
-            "Give each child a self-contained task. Keep concurrent edits in separate workspaces.",
+            "Issue independent calls in the same turn. Keep tightly coupled work local. Give each child the scope, constraints and evidence to return. Use separate worktrees for concurrent writers. Verify reports. Resume incomplete work with the returned resume ID or finish it yourself.",
         ),
         (
             "toolbox",
@@ -213,6 +213,18 @@ fn preamble(active_tools: &[&str]) -> String {
                 listed = true;
             }
             let _ = write!(text, "\n- {name}: {advice}");
+            if name == "subagent" {
+                let defaults = crate::selection::read_only_names()
+                    .filter(|name| has(name))
+                    .collect::<Vec<_>>();
+                if defaults.is_empty() {
+                    text.push_str(
+                        " No read-only tools are active. Specify tools or [] for reasoning only.",
+                    );
+                } else {
+                    let _ = write!(text, " New child defaults: {}.", defaults.join(", "));
+                }
+            }
         }
     }
     if listed {
