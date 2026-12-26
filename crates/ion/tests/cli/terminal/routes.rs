@@ -619,20 +619,153 @@ async fn background_report_wakes_waiting_parent_without_submitting_the_draft() {
     tty.done().await;
 }
 
+async fn message(conn: &mut tokio::net::TcpStream, id: &str, args: Value) {
+    respond(
+        conn,
+        &[
+            json!({"choices":[{"index":0,"delta":{"tool_calls":[
+                {"index":0,"id":id,"function":{"name":"message","arguments":args.to_string()}}
+            ]}}]}),
+            json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn local_group_routes_between_independent_terminals_only_while_live() {
+    fn result(req: &Value) -> Value {
+        let tool = req["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|v| v["role"] == "tool")
+            .unwrap();
+        serde_json::from_str(tool["content"].as_str().unwrap()).unwrap()
+    }
+    let name = uuid::Uuid::now_v7().simple().to_string();
+    let dir = PathBuf::from(format!(
+        "/tmp/ion-peers-{}/{}",
+        nix::unistd::geteuid(),
+        name
+    ));
+    let a = Cli::new();
+    let b = Cli::new();
+    let private = Cli::new();
+    let alice = listen().await;
+    let bob = listen().await;
+    let other = listen().await;
+    for (cli, sock) in [(&a, &alice), (&b, &bob), (&private, &other)] {
+        save(cli, vec![route("base", sock.local_addr().unwrap())]);
+    }
+    let flags = ["--no-session", "--tools", "+message", "--peer-group", &name];
+    let mut one = Pty::open(&mut a.cmd(flags));
+    let mut two = Pty::open(&mut b.cmd(flags));
+    let mut isolated = Pty::open(&mut private.cmd(&flags[..3]));
+    for tty in [&mut one, &mut two, &mut isolated] {
+        tty.ready().await;
+        tty.send("independent task\r").await;
+    }
+    let (mut from, _) = request(&alice).await;
+    let (mut to, _) = request(&bob).await;
+    let (mut outside, _) = request(&other).await;
+    message(&mut outside, "private", json!({"action":"list"})).await;
+    let (mut outside, req) = request(&other).await;
+    assert_eq!(result(&req), json!([]));
+    message(&mut from, "here", json!({"action":"list","cwd":"."})).await;
+    let (mut from, req) = request(&alice).await;
+    assert_eq!(result(&req), json!([]));
+    message(&mut from, "all", json!({"action":"list"})).await;
+    let (mut from, req) = request(&alice).await;
+    let peers = result(&req);
+    assert_eq!(peers.as_array().unwrap().len(), 1);
+    assert_eq!(peers[0]["cwd"], json!(b.path().canonicalize().unwrap()));
+    let run = &peers[0]["run"];
+    message(
+        &mut outside,
+        "guess",
+        json!({"action":"send","to":run,"message":"private-marker"}),
+    )
+    .await;
+    let (mut outside, req) = request(&other).await;
+    assert!(
+        req["messages"]
+            .to_string()
+            .contains("not a live messaging peer")
+    );
+    say(&mut outside, "private done").await;
+    message(
+        &mut from,
+        "note",
+        json!({"action":"send","to":run,"message":"quiet-marker","quiet":true}),
+    )
+    .await;
+    let (mut from, req) = request(&alice).await;
+    assert_eq!(result(&req)["accepted"], true);
+    message(
+        &mut from,
+        "ask",
+        json!({"action":"ask","to":run,"message":"which branch?"}),
+    )
+    .await;
+    // Wait for acceptance before releasing the recipient's in-flight request.
+    two.until_visible("which branch?").await;
+    say(&mut to, "first answer").await;
+    let (mut to, req) = request(&bob).await;
+    let history = req["messages"].to_string();
+    assert!(!history.contains("private-marker"));
+    assert_eq!(history.matches("quiet-marker").count(), 1);
+    let header = history.split_once("Agent question ").unwrap().1;
+    let (id, from) = header.split_once(" from run ").unwrap();
+    let sender = from.split_once('.').unwrap().0;
+    message(
+        &mut to,
+        "reply",
+        json!({"action":"reply","question":id,"to":sender,"message":"use main"}),
+    )
+    .await;
+    let (mut to, req) = request(&bob).await;
+    assert_eq!(result(&req)["accepted"], true);
+    let (mut from, req) = request(&alice).await;
+    assert_eq!(result(&req)["wait"], "answered");
+    let history = req["messages"].to_string();
+    assert_eq!(history.matches("use main").count(), 1);
+    assert!(history.contains(&format!("reply to {id}")) && history.contains(run.as_str().unwrap()));
+    say(&mut to, "remote done").await;
+    two.until_idle("remote done").await;
+    two.send("another task\r").await;
+    let (mut next, _) = request(&bob).await;
+    message(
+        &mut from,
+        "old",
+        json!({"action":"send","to":run,"message":"stale-marker"}),
+    )
+    .await;
+    let (mut from, req) = request(&alice).await;
+    assert!(
+        req["messages"]
+            .to_string()
+            .contains("not a live messaging peer")
+    );
+    say(&mut from, "sender done").await;
+    say(&mut next, "second done").await;
+    for (tty, done) in [
+        (&mut one, "sender done"),
+        (&mut two, "second done"),
+        (&mut isolated, "private done"),
+    ] {
+        tty.until_idle(done).await;
+        tty.send("/quit\r").await;
+    }
+    one.done().await;
+    two.done().await;
+    isolated.done().await;
+    fs::remove_dir(dir).unwrap();
+}
+
 #[tokio::test]
 async fn agent_question_wakes_parent_and_reply_reaches_only_the_asking_run() {
-    async fn message(conn: &mut tokio::net::TcpStream, id: &str, args: Value) {
-        respond(
-            conn,
-            &[
-                json!({"choices":[{"index":0,"delta":{"tool_calls":[
-                    {"index":0,"id":id,"function":{"name":"message","arguments":args.to_string()}}
-                ]}}]}),
-                json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
-            ],
-        )
-        .await;
-    }
     let cli = Cli::new();
     let parent = listen().await;
     let worker = listen().await;

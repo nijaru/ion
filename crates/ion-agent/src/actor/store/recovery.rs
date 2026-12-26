@@ -374,7 +374,7 @@ async fn lost_message_ack_fences_only_the_uncertain_journal() {
             })
             .await
             .unwrap();
-        let peer = sender.peers().unwrap()[0].run;
+        let peer = sender.peers().await.unwrap()[0].run;
         let result = sender
             .send_message(peer, MailKind::Note { quiet: false }, "only once".into())
             .await;

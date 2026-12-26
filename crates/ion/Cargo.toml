@@ -41,4 +41,4 @@ rustix = { version = "1.1.6", features = ["fs", "pty", "termios"] }
 vt100 = "0.16.2"
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.31.3", default-features = false, features = ["signal", "term", "event", "fs", "process"] }
+nix = { version = "0.31.3", default-features = false, features = ["signal", "term", "event", "fs", "process", "user"] }

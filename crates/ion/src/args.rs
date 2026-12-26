@@ -14,6 +14,9 @@ pub struct Cli {
     /// Set the working directory for instructions and coding tools.
     #[arg(long, value_name = "DIR")]
     pub cwd: Option<PathBuf>,
+    /// Connect live message tools in this trusted local group (same OS user).
+    #[arg(long, value_name = "NAME")]
+    pub peer_group: Option<String>,
     /// Open or create a journal path, or reopen an existing session by ID.
     #[arg(long, value_name = "PATH_OR_ID")]
     pub session: Option<PathBuf>,
@@ -156,6 +159,7 @@ impl Cli {
         ) {
             for (set, flag) in self.tuning.flags().into_iter().chain([
                 (self.model.is_some(), "--model"),
+                (self.peer_group.is_some(), "--peer-group"),
                 (self.session.is_some(), "--session"),
                 (self.no_session, "--no-session"),
                 (self.continue_session, "--continue"),

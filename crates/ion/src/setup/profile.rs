@@ -24,6 +24,7 @@ pub(super) struct Options {
     pub(super) worktree_dir: Option<PathBuf>,
     pub(super) access: ion_harness::Access,
     pub(super) effort: Option<ion_ai::Effort>,
+    peer_group: Option<String>,
     no_instructions: bool,
     pub(super) warn_instructions: bool,
     compaction: CompactionPolicy,
@@ -52,6 +53,7 @@ impl Options {
                 default_access
             },
             effort: cli.tuning.thinking.map(crate::args::Thinking::effort),
+            peer_group: cli.peer_group.clone(),
             no_instructions: cli.no_instructions,
             warn_instructions: !cli.json,
             compaction: CompactionPolicy::default(),
@@ -197,14 +199,25 @@ impl Setup {
             builder = builder.max_output(n);
         }
         let warn = opts.warn_instructions;
-        harness.build(builder, self.workspace_prompt(), move |warning| {
-            if warn {
-                eprintln!(
-                    "ion: warning: {}",
-                    crate::terminal_text::Filter::default().strip(warning)
-                );
-            }
-        })
+        let (runtime, resources) =
+            harness.build(builder, self.workspace_prompt(), move |warning| {
+                if warn {
+                    eprintln!(
+                        "ion: warning: {}",
+                        crate::terminal_text::Filter::default().strip(warning)
+                    );
+                }
+            })?;
+        let Some(name) = &opts.peer_group else {
+            return Ok((runtime, resources));
+        };
+        if runtime.profile().tools.spec("message").is_none() {
+            return Err(RuntimeError::InvalidConfig(
+                "--peer-group requires an active message tool; use --tools +message".into(),
+            ));
+        }
+        let group = ion_agent::AgentGroup::local(name)?;
+        Ok((runtime.with_agent_group(group), resources))
     }
 }
 

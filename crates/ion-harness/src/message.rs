@@ -13,7 +13,9 @@ pub struct MessageTool;
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
 enum Action {
-    List {},
+    List {
+        cwd: Option<String>,
+    },
     Send {
         to: String,
         message: String,
@@ -47,6 +49,7 @@ impl Tool for MessageTool {
             "List live peers, send information, ask for a decision, or reply to a question. Use to and message except for list. Acceptance does not mean read. Replies arrive as separate input even if the wait ends first. Never grants control.",
             json!({
                 "action":{"type":"string","enum":["list","send","ask","reply"]},
+                "cwd":{"type":"string","description":"List only. Exact absolute workspace or . for yours. Omit for all live peers."},
                 "to":{"type":"string","description":"Exact live run ID or parent (your delegator)."},
                 "message":{"type":"string","description":"At most 8 KiB."},
                 "quiet":{"type":"boolean","description":"Send only. Leave for the next request without waking a waiting agent."},
@@ -60,15 +63,30 @@ impl Tool for MessageTool {
     fn execute(&self, value: Value, ctx: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move {
             let (to, message, kind, wait) = match args(value)? {
-                Action::List {} => {
+                Action::List { cwd } => {
+                    let workspace = cwd
+                        .as_deref()
+                        .map(|path| {
+                            if path == "." {
+                                Ok(ctx.cwd.as_path())
+                            } else if std::path::Path::new(path).is_absolute() {
+                                Ok(std::path::Path::new(path))
+                            } else {
+                                Err(ToolError::InvalidArgs("cwd must be absolute or .".into()))
+                            }
+                        })
+                        .transpose()?;
                     let parent = ctx.parent_run();
                     let peers: Vec<_> = ctx
-                        .peers()?
+                        .peers()
+                        .await?
                         .iter()
+                        .filter(|p| workspace.is_none_or(|cwd| p.workspace == cwd))
                         .map(|p| {
                             json!({
                                 "run": p.run.to_string(),
                                 "session": p.session.0,
+                                "cwd": p.workspace,
                                 "parent": Some(p.run) == parent,
                             })
                         })

@@ -69,6 +69,7 @@ pub struct RuntimeProfile {
     pub(crate) reserved: std::collections::BTreeMap<String, ion_ai::ToolSpec>,
     pub(crate) restorer: Option<Arc<dyn crate::RestoreTools>>,
     pub hooks: HookPipeline,
+    pub(crate) peer_group: Option<crate::AgentGroup>,
     pub(crate) cwd: PathBuf,
     pub clock: Arc<dyn Clock>,
     pub max_steps: u64,
@@ -172,6 +173,11 @@ impl RuntimeProfile {
             self.approval.as_ref().map(|a| a.execution_identity()),
             self.policy.execution_identity(),
         ]);
+        if let Some(group) = &self.peer_group
+            && let Some(scope) = scope.as_array_mut()
+        {
+            scope.push(serde_json::json!({"peer_group":group.name()}));
+        }
         if let Some((provider, model)) = &self.compaction.summarizer
             && let Some(scope) = scope.as_array_mut()
         {
@@ -356,6 +362,7 @@ impl RuntimeBuilder {
                 reserved: Default::default(),
                 restorer: None,
                 hooks: HookPipeline::default(),
+                peer_group: None,
                 cwd: PathBuf::new(),
                 clock: Arc::new(SystemClock::default()),
                 max_steps: 64,

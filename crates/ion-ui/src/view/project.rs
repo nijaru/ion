@@ -326,9 +326,11 @@ pub(crate) fn item_group(item: &Item) -> Option<ItemGroup> {
         ItemKind::Assistant(msg) if !msg.parts.iter().any(assistant_part) => {
             return None;
         }
-        ItemKind::User(_) | ItemKind::Steer(_) | ItemKind::Assistant(_) | ItemKind::Operator(_) => {
-            ItemGroup::Message
-        }
+        ItemKind::Peer { .. }
+        | ItemKind::User(_)
+        | ItemKind::Steer(_)
+        | ItemKind::Assistant(_)
+        | ItemKind::Operator(_) => ItemGroup::Message,
         ItemKind::Tool {
             operator: false, ..
         } => ItemGroup::Tool,
@@ -391,6 +393,20 @@ impl Layout {
         match &item.kind {
             ItemKind::User(msg) | ItemKind::Steer(msg) => {
                 message(&mut out, msg, w, thinking, true);
+            }
+            ItemKind::Peer { mail, text } => {
+                use ion_session::MailKind;
+                let kind = match &mail.kind {
+                    MailKind::Note { quiet: true } => "Quiet note",
+                    MailKind::Note { quiet: false } => "Note",
+                    MailKind::Question => "Question",
+                    MailKind::Reply { .. } => "Reply",
+                };
+                out.push(
+                    Row::plain(format!("{kind} from {}", mail.from), BRAND).clipped(w),
+                    0,
+                );
+                plain(&mut out, text, Style::default(), w, 1);
             }
             ItemKind::Operator(text) => prompt(&mut out, text, w, 1),
             ItemKind::Assistant(msg) => message(&mut out, msg, w, thinking, false),

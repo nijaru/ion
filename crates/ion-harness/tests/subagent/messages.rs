@@ -79,13 +79,13 @@ async fn siblings_exchange_questions_without_supervision_or_cyclic_waits() {
         let run = session.submit(start()).await.unwrap();
         let a = rx.recv().await.unwrap();
         let b = rx.recv().await.unwrap();
-        let sibling = |ctx: &ToolContext| {
-            let peers = ctx.peers().unwrap();
+        let sibling = async |ctx: &ToolContext| {
+            let peers = ctx.peers().await.unwrap();
             assert_eq!(peers.len(), 2);
             assert!(ctx.delegations().unwrap().is_empty());
             peers.iter().find(|p| p.parent.is_some()).unwrap().run
         };
-        let (to_a, to_b) = (sibling(&b.ctx), sibling(&a.ctx));
+        let (to_a, to_b) = (sibling(&b.ctx).await, sibling(&a.ctx).await);
         assert_ne!(to_a, to_b);
         let q = a
             .ctx
@@ -156,8 +156,8 @@ async fn explicit_group_connects_independent_runs_but_old_addresses_expire() {
         let second = rx.recv().await.unwrap();
         let isolated = private.submit(start()).await.unwrap();
         let outside = rx.recv().await.unwrap();
-        assert!(outside.ctx.peers().unwrap().is_empty());
-        let id = first.ctx.peers().unwrap()[0].run;
+        assert!(outside.ctx.peers().await.unwrap().is_empty());
+        let id = first.ctx.peers().await.unwrap()[0].run;
         let question = first
             .ctx
             .send_message(id, MailKind::Question, "status?".into())
@@ -168,7 +168,7 @@ async fn explicit_group_connects_independent_runs_but_old_addresses_expire() {
         two.wait().await.unwrap();
         let three = b.submit(start()).await.unwrap();
         let third = rx.recv().await.unwrap();
-        let new_id = first.ctx.peers().unwrap()[0].run;
+        let new_id = first.ctx.peers().await.unwrap()[0].run;
         assert_ne!(id, new_id);
         assert!(
             first
@@ -247,11 +247,11 @@ async fn late_reply_survives_compact_and_continue_and_membership_tracks_active_t
         let first = rx.recv().await.unwrap();
         let two = b.submit(start()).await.unwrap();
         let peer = rx.recv().await.unwrap();
-        let id = peer.ctx.peers().unwrap()[0].run;
+        let id = peer.ctx.peers().await.unwrap()[0].run;
         let question = first
             .ctx
             .send_message(
-                first.ctx.peers().unwrap()[0].run,
+                first.ctx.peers().await.unwrap()[0].run,
                 MailKind::Question,
                 "which file?".into(),
             )
@@ -271,7 +271,7 @@ async fn late_reply_survives_compact_and_continue_and_membership_tracks_active_t
         a.stage_tools(ToolCatalog::new([hold.clone()]).unwrap());
         next.done.send(()).unwrap();
         let revoked = rx.recv().await.unwrap();
-        assert!(peer.ctx.peers().unwrap().is_empty());
+        assert!(peer.ctx.peers().await.unwrap().is_empty());
         assert!(
             peer.ctx
                 .send_message(id, MailKind::Question, "no access".into())
@@ -281,7 +281,7 @@ async fn late_reply_survives_compact_and_continue_and_membership_tracks_active_t
         a.stage_tools(ToolCatalog::new([hold, Arc::new(MessageTool)]).unwrap());
         revoked.done.send(()).unwrap();
         let restored = rx.recv().await.unwrap();
-        assert_eq!(peer.ctx.peers().unwrap()[0].run, id);
+        assert_eq!(peer.ctx.peers().await.unwrap()[0].run, id);
         restored.done.send(()).unwrap();
         one.wait().await.unwrap();
         peer.done.send(()).unwrap();
@@ -362,8 +362,8 @@ async fn full_mailbox_reserves_the_reply_and_does_not_fail_cleanup() {
         let first = rx.recv().await.unwrap();
         let two = b.submit(start()).await.unwrap();
         let second = rx.recv().await.unwrap();
-        let peer = first.ctx.peers().unwrap()[0].run;
-        let from = second.ctx.peers().unwrap()[0].run;
+        let peer = first.ctx.peers().await.unwrap()[0].run;
+        let from = second.ctx.peers().await.unwrap()[0].run;
         let note = MailKind::Note { quiet: true };
         for _ in 0..126 {
             first

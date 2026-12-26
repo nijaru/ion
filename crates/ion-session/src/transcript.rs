@@ -21,6 +21,10 @@ pub enum ItemKind {
     User(Message),
     Operator(String),
     Steer(Message),
+    Peer {
+        mail: crate::Mail,
+        text: String,
+    },
     Assistant(Message),
     Tool {
         call_id: String,
@@ -546,16 +550,14 @@ impl Transcript {
                 }
                 None
             }
-            Entry::AgentMessage { mail, input, .. } => Some(ItemKind::Tool {
-                call_id: mail.id.clone(),
-                tool: "message".into(),
-                operator: false,
-                target: Some(format!("From {}", mail.from)),
-                status: ToolStatus::Ok,
-                preview: bounded_preview(&input.text()),
-                artifact: None,
-                images: Vec::new(),
-                children: Vec::new(),
+            Entry::AgentMessage { mail, input, .. } => Some(ItemKind::Peer {
+                mail: mail.clone(),
+                text: input
+                    .parts
+                    .last()
+                    .and_then(|p| p.text())
+                    .unwrap_or_default()
+                    .to_owned(),
             }),
             Entry::AgentReport {
                 run,

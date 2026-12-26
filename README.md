@@ -503,6 +503,7 @@ changes modify it. Ion applies saved settings first, then CLI options.
 | --- | --- |
 | `--tools +subagent` | Enable delegation for this launch. |
 | `--tools +subagent,+message` | Let the parent and participating children exchange messages. |
+| `--tools +message --peer-group review` | Connect active runs in independent Ion processes in the same trusted local group. |
 | `--full-access` | Run enabled tools with host permissions for one launch. |
 | `--workspace-write` | Limit native edits and writes to the session working directory. Sandbox shell commands, including commands that yield. Disable MCP and delegation. |
 | `--read-only` | Ignore saved defaults, start with `read,grep,find,ls`, omit MCP, and reject delegation and write or shell tools. `codemode` can call only the active read-only tools. |
@@ -580,7 +581,23 @@ that's waiting on it. Siblings can talk without gaining control of each other.
   working or up to 120 to wait longer. Other actionable input interrupts
   the wait. A late reply still reaches the same live run.
 - Messages are limited to 8 KiB each. They never start a session or turn.
-  The CLI connects only agents in this invocation.
+  Without a peer group, the CLI connects only agents in this invocation.
+
+To work across terminals on macOS or Linux, launch each with
+`ion --tools +message --peer-group review`. Choose a group name of 1–32
+lowercase ASCII letters, digits, hyphens or underscores. Add `+subagent`
+to the tool list if you also want delegation. Participating children are
+visible to the group. Use `{"action":"list","cwd":"."}` to see peers in
+your workspace, or pass an exact absolute directory. Omitting `cwd` lists
+all live peers, including those in other worktrees. Target one exact run,
+not a directory or session ID.
+
+Only join groups you trust. Members can see run and session IDs and workspace
+paths, and send input that may cause a model request in an active task. A
+group name is not a password. Ion checks the local OS user and sending process;
+it doesn't isolate programs running as your user. Workspace filtering is for
+discovery, not access control. Messaging doesn't grant steering or stop rights.
+Idle sessions don't listen. Use the same group to recover interrupted work.
 
 With MCP servers configured, `mcp_search` loads matching tools for the next
 model request. The model can then call them by name, directly or from

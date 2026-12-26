@@ -183,7 +183,7 @@ impl SessionActor {
         let follow_ups = Arc::default();
         let actor = Self {
             delegations: delegation::Delegations::new(),
-            membership: mail::Membership::new(group, child, tx.downgrade()),
+            membership: mail::Membership::new(group, child, tx.downgrade(), profile.cwd.clone()),
             commands: Default::default(),
             follow_ups: Arc::clone(&follow_ups),
             catalog: catalog.clone(),

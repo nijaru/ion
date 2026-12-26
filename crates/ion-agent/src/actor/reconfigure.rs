@@ -92,16 +92,31 @@ impl SessionActor {
                     self.provider_changed();
                 }
             }
-            Reconfigure::Reload(profile) => {
+            Reconfigure::Reload(mut profile) => {
                 self.require_idle_root("profile reload requires an idle root session")
                     .await?;
                 profile.validate()?;
-                if profile.model != self.profile.model || profile.cwd != self.profile.cwd {
+                if profile.model != self.profile.model
+                    || profile.cwd != self.profile.cwd
+                    || profile
+                        .peer_group
+                        .as_ref()
+                        .and_then(crate::AgentGroup::name)
+                        != self
+                            .profile
+                            .peer_group
+                            .as_ref()
+                            .and_then(crate::AgentGroup::name)
+                {
                     return Err(RuntimeError::InvalidConfig(
-                        "reload must preserve the session's model and workspace".into(),
+                        "reload must preserve the session's model, workspace and peer group".into(),
                     ));
                 }
                 let staged = self.catalog.staged();
+                // The launch owns membership, not a replacement tool catalog.
+                Arc::make_mut(&mut profile)
+                    .peer_group
+                    .clone_from(&self.profile.peer_group);
                 self.profile = profile;
                 self.publish_tools(staged.as_ref());
                 self.owner.requests = Default::default();

@@ -117,6 +117,23 @@ reserving space for replies. A tool may wait for an answer; neither actor
 waits on the other. A quiet note doesn't schedule inference, and a message
 never creates work for an idle or passive session.
 
+An explicit `AgentGroup::local(name)` also publishes one Unix socket per
+listening run in a private per-user group directory. The group is part of
+execution authority. [Local delivery](../crates/ion-agent/src/actor/mail/local.rs)
+checks OS ownership, calls back the sender's live endpoint and compares the
+kernel-reported process IDs. This assumes trusted processes under one OS
+account. An endpoint exposes discovery and message admission only. Paths are
+not proof of liveness: discovery asks the run directly. Only the publisher
+removes its socket. A stale path left by a crash can't answer.
+
+A sender probes the run before journaling intent, then reconnects to the same
+listener activation. Time spent committing doesn't consume the delivery
+deadline. After dispatch, a disconnect, timeout or lost acknowledgement
+leaves acceptance unknown. Cancellation closes the connection and can
+withdraw queued work but can't recall a committed input. A question keeps
+the socket open only for liveness; the reply is a new, independently
+journaled delivery in the opposite direction.
+
 Saved children share a `.ion-children/` directory beside the root journal. Inspection can read them, but root resume cannot take over a delegated journal. Child creation records the parent session and originating tool occurrence in the child journal. `ion inspect PARENT --children` reads those origins on demand. Even if the process dies before the parent records a result, the link survives without a second write or index. The listing is not a snapshot across journals or a record of subsequent resumes.
 
 A persisted child cancelled by its parent retains its journal identity in the tool result. After a verified open, runtime failures carry the child ID, journal path, typed cause and any available close report. A lost commit acknowledgement or failed cleanup produces an unknown tool result with an inspection ID, not a resume suggestion. The worker records settlement failures even if the parent drops its wait. Command dispositions in `CloseReport` describe joined outcomes, not just whether someone requested a stop.

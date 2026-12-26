@@ -32,7 +32,6 @@ use crate::{
 #[derive(Clone)]
 pub struct Runtime {
     profile: Arc<RuntimeProfile>,
-    group: Option<crate::AgentGroup>,
 }
 
 impl Runtime {
@@ -43,14 +42,13 @@ impl Runtime {
     pub fn new(profile: RuntimeProfile) -> Self {
         Self {
             profile: Arc::new(profile.bind_tools()),
-            group: None,
         }
     }
 
     /// Explicitly connect independent roots. Only runs with a listening
     /// tool participate; sharing providers or a runtime alone does not opt in.
     pub fn with_agent_group(mut self, group: crate::AgentGroup) -> Self {
-        self.group = Some(group);
+        Arc::make_mut(&mut self.profile).peer_group = Some(group);
         self
     }
 
@@ -63,7 +61,7 @@ impl Runtime {
             self.profile.clone(),
             disk,
             id,
-            self.group.clone().unwrap_or_default(),
+            self.profile.peer_group.clone().unwrap_or_default(),
         )
         .await
     }
