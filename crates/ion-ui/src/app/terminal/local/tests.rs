@@ -977,6 +977,43 @@ fn slow_skill_expansion_obeys_the_outcome_of_the_turn_it_was_queued_on() {
 }
 
 #[test]
+fn failed_automatic_summary_does_not_cancel_a_successful_turns_follow_up() {
+    let mut app = TuiApp::new(80, 24);
+    let turn = TurnId(1);
+    app.activate(turn);
+    app.notice(Notice::Compacting(true)).unwrap();
+    app.queue_prompt("next".into(), true);
+    app.notice(Notice::Compacting(false)).unwrap();
+    app.notice(Notice::CompactionFailed("summary unavailable".into()))
+        .unwrap();
+    assert_eq!(
+        app.status.as_deref(),
+        Some("Compaction failed: summary unavailable")
+    );
+    assert_eq!(app.next_action(), None);
+    app.settle(turn);
+    commands::joined(
+        &mut app,
+        Ok(ion_agent::TurnSummary {
+            turn,
+            rev: ion_session::Seq(2),
+            outcome: ion_session::TurnOutcome::Completed,
+            text: String::new(),
+            usage: Default::default(),
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        app.next_action(),
+        Some(Action::Submit {
+            intent: Intent::FollowUp,
+            text: "next".into()
+        })
+    );
+    assert_eq!(app.next_action(), None);
+}
+
+#[test]
 fn unsuccessful_join_returns_dependent_input_instead_of_sending_it() {
     use ion_session::TurnOutcome;
     for outcome in [

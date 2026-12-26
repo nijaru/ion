@@ -189,12 +189,19 @@ impl TuiApp {
         !self.occupied() && !self.pending.follow_ups.is_empty()
     }
 
+    fn defer_steers(&mut self) {
+        // Reads in progress belong to the same turn or admission as queued
+        // steers. Neither can steer whichever turn happens to start next.
+        self.skill_submit.defer_steer();
+        self.pending.defer_steers();
+    }
+
     pub fn admitted(&mut self, turn: TurnId) {
         self.activate(turn);
         if self.pending.in_flight() {
             self.pending.start = Admission::Idle;
             if self.active != Some(turn) || self.stopping() {
-                self.pending.defer_steers();
+                self.defer_steers();
             }
         }
     }
@@ -221,7 +228,7 @@ impl TuiApp {
     pub(super) fn delivery(&self, follow_up: bool) -> Delivery {
         if !self.busy() {
             Delivery::Start
-        } else if follow_up {
+        } else if follow_up || (self.active.is_none() && !self.pending.starting()) {
             Delivery::FollowUp
         } else {
             Delivery::Steer
@@ -283,7 +290,7 @@ impl TuiApp {
             // the user has already acted on the stopped transcript.
             self.status = None;
             self.stop = Stop::Requested;
-            self.pending.defer_steers();
+            self.defer_steers();
             self.actions.push_front(Action::Interrupt);
         }
     }
@@ -310,7 +317,7 @@ impl TuiApp {
         }
         if self.pending.in_flight() {
             self.pending.start = Admission::Idle;
-            self.pending.defer_steers();
+            self.defer_steers();
         }
         self.pending.follow_ups.push_front(Prompt {
             text,
@@ -440,7 +447,7 @@ impl TuiApp {
             self.settled = Some(turn);
         }
         if self.active == Some(turn) {
-            self.pending.defer_steers();
+            self.defer_steers();
             self.active = None;
             self.operator = false;
             self.passive = false;

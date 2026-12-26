@@ -29,6 +29,14 @@ impl Submit {
         self.pending = None;
     }
 
+    pub(super) fn defer_steer(&mut self) {
+        if let Some(req) = &mut self.pending
+            && req.delivery == Delivery::Steer
+        {
+            req.delivery = Delivery::FollowUp;
+        }
+    }
+
     pub(super) fn dependent(&self, rev: u64) -> bool {
         self.current(rev)
             .is_some_and(|r| r.delivery != Delivery::Start)

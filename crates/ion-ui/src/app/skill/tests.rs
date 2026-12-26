@@ -70,6 +70,62 @@ fn draft(app: &mut TuiApp, text: &str) {
 }
 
 #[tokio::test]
+async fn late_expansion_cannot_steer_the_next_turn() {
+    for retry in [false, true] {
+        let host = Host::default();
+        let mut app = app();
+        let mut jobs = Jobs::default();
+        let first = ion_session::TurnId(1);
+        let second = ion_session::TurnId(2);
+        app.activate(first);
+        app.queue_prompt("next".into(), true);
+        if retry {
+            app.settle(first);
+            assert!(matches!(
+                app.next_action(),
+                Some(Action::Submit {
+                    intent: Intent::FollowUp,
+                    ..
+                })
+            ));
+        }
+        draft(&mut app, "/skill:review changes");
+        key(&mut app, Key::Enter);
+        jobs.sync(&mut app, true, &host);
+        host.load.notify_one();
+        let (id, rows) = jobs.wait().await.unwrap();
+        app.skills_loaded(id, rows);
+        jobs.sync(&mut app, true, &host);
+        assert!(jobs.wait().now_or_never().is_none());
+        if retry {
+            app.retry_prompt("next".into());
+        } else {
+            app.settle(first);
+        }
+        assert!(matches!(
+            app.next_action(),
+            Some(Action::Submit {
+                intent: Intent::FollowUp,
+                ..
+            })
+        ));
+        app.admitted(second);
+        host.read.notify_one();
+        assert!(jobs.wait().await.is_none());
+        jobs.sync(&mut app, true, &host);
+        assert_eq!(app.next_action(), None);
+        app.settle(second);
+        assert_eq!(
+            app.next_action(),
+            Some(Action::Submit {
+                intent: Intent::FollowUp,
+                text: "first/review: changes".into()
+            })
+        );
+    }
+}
+
+#[tokio::test]
 async fn enter_uses_the_typed_name_and_keeps_failed_drafts() {
     let host = Host::default();
     let mut app = app();
