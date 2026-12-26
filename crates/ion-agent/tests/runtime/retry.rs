@@ -387,11 +387,20 @@ async fn retry_limits_and_permanent_errors_are_respected() {
 
 #[tokio::test]
 async fn failed_overflow_summary_does_not_disappear_when_fallback_cannot_fit() {
+    check_failed_summary("", "protocol error: summarizer returned no text").await;
+    check_failed_summary(
+        "valid summary",
+        "context overflow: Compacted context does not fit the input budget",
+    )
+    .await;
+}
+
+async fn check_failed_summary(text: &str, expected: &str) {
     let task = Arc::new(ScriptedProvider::from_streams([
         done("initial"),
         Err(overflow()),
     ]));
-    let summaries = Arc::new(ScriptedProvider::new([say("")]));
+    let summaries = Arc::new(ScriptedProvider::new([say(text)]));
     let rt = Runtime::builder(task.clone(), model())
         .compaction(CompactionPolicy {
             summarizer: Some((summaries.clone(), model())),
@@ -427,7 +436,7 @@ async fn failed_overflow_summary_does_not_disappear_when_fallback_cannot_fit() {
             failures.push(message);
         }
     }
-    assert_eq!(failures, ["protocol error: summarizer returned no text"]);
+    assert_eq!(failures, [expected]);
 }
 
 #[tokio::test]

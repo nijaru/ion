@@ -141,12 +141,17 @@ impl SessionActor {
                 .await?
         };
         self.publish(Notice::Compacting(false));
+        let outcome = match (saved, cancelled, err) {
+            (Some(out), _, _) => Ok(out),
+            (_, true, _) => Ok(CompactOutcome::Cancelled),
+            (_, _, Some(err)) => Err(err),
+            _ => Err(WireError::ContextOverflow(
+                "Compacted context does not fit the input budget".into(),
+            )),
+        };
         match out.mode {
             Mode::BeforeModel | Mode::Overflow(_) => {
-                if !cancelled
-                    && saved.is_none()
-                    && let Some(err) = err
-                {
+                if let Err(err) = outcome {
                     self.publish(Notice::CompactionFailed(err.to_string()));
                 }
                 Ok(saved.is_some())
@@ -154,18 +159,8 @@ impl SessionActor {
             Mode::Manual { tx, .. } => {
                 self.cancel = None;
                 if let Some(tx) = tx {
-                    let outcome = match (saved, cancelled, err) {
-                        (Some(out), _, _) => Ok(out),
-                        (_, true, _) => Ok(CompactOutcome::Cancelled),
-                        (_, _, Some(err)) => Err(err.into()),
-                        _ => Err(WireError::ContextOverflow(
-                            "Compacted context does not fit the input budget".into(),
-                        )
-                        .into()),
-                    };
-                    reply(tx, outcome)?;
+                    reply(tx, outcome.map_err(Into::into))?;
                 }
-
                 Ok(false)
             }
         }
