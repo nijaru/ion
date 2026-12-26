@@ -296,6 +296,58 @@ fn transcript_clears_live_tail_at_committed_boundaries() {
 }
 
 #[test]
+fn accepted_steering_precedes_the_turn_outcome() {
+    for stop in [true, false] {
+        let mut j = MemJournal::new(sid());
+        let attempt = model(&run(&mut j, submit("start")));
+        for input in ["first", "second"] {
+            run(
+                &mut j,
+                Event::Steer {
+                    turn: TurnId(1),
+                    key: None,
+                    input: msg(input),
+                    wall_ms: WallMs(101),
+                },
+            );
+        }
+        if stop {
+            let target = ion_session::ExecutionId::current(&j.head().unwrap()).unwrap();
+            run(
+                &mut j,
+                Event::StopRequested {
+                    target,
+                    wall_ms: WallMs(102),
+                },
+            );
+            run(&mut j, done(attempt, StopReason::EndTurn, vec![]));
+        } else {
+            run(
+                &mut j,
+                Event::ModelFailed {
+                    turn: TurnId(1),
+                    attempt,
+                    err: ion_ai::WireError::Transport("offline".into()),
+                    wall_ms: WallMs(102),
+                },
+            );
+        }
+        let mut transcript = Transcript::new();
+        for rec in j.all_records().unwrap() {
+            assert!(transcript.apply(&rec));
+        }
+        let items = transcript.items();
+        assert!(items.windows(2).all(|pair| pair[0].id < pair[1].id));
+        let [_, first, second, end] = items else {
+            panic!("{items:?}")
+        };
+        assert!(matches!(&first.kind, ItemKind::Steer(m) if m == &msg("first")));
+        assert!(matches!(&second.kind, ItemKind::Steer(m) if m == &msg("second")));
+        assert!(matches!(end.kind, ItemKind::Notice(_)));
+    }
+}
+
+#[test]
 fn steer_during_model_keeps_turn_open_without_a_tool_batch() {
     let mut j = MemJournal::new(sid());
     let first = model(&run(&mut j, submit("start")));

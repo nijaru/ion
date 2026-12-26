@@ -11,7 +11,8 @@ pub use output::OutputText;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ItemId {
     pub seq: Seq,
-    /// Zero for the primary item, admission sequence for a deferred steer.
+    /// Zero for the primary item, admission sequence for a deferred steer,
+    /// or the end sequence for a turn notice following those steers.
     pub sub: u64,
 }
 
@@ -374,7 +375,7 @@ impl Transcript {
         }
 
         // A deferred steer can share this revision, but never the result's evidence.
-        let primary = ItemId {
+        let mut primary = ItemId {
             seq: rec.seq,
             sub: 0,
         };
@@ -476,6 +477,12 @@ impl Transcript {
             Entry::TurnStopRequested { .. } => None,
             Entry::TurnEnded { outcome, .. } => {
                 self.live = Arc::default();
+                // A stop or failure can settle without a reply. Show accepted input
+                // inside that turn, before its notice, in ascending ItemId order.
+                if !self.steers.is_empty() {
+                    self.flush_steers(rec.seq);
+                    primary.sub = rec.seq.0;
+                }
                 match outcome {
                     crate::TurnOutcome::Completed => None,
                     crate::TurnOutcome::Stopped => Some(ItemKind::Notice("Turn stopped".into())),
@@ -535,7 +542,6 @@ impl Transcript {
         }
         // Pre-dispatch guidance precedes the reply. Later steering must not
         // split the reply or tool batch it interrupted.
-        // A stopped/failed turn still retains its accepted inputs in history.
         if self.outstanding == 0
             && matches!(
                 rec.entry,
@@ -545,19 +551,22 @@ impl Transcript {
                 } | Entry::ToolResult { .. }
                     | Entry::SteeringApplied { .. }
                     | Entry::TurnResumed { .. }
-                    | Entry::TurnEnded { .. }
             )
         {
-            self.items
-                .extend(self.steers.drain(..).map(|(seq, msg)| Item {
-                    id: ItemId {
-                        seq: rec.seq,
-                        sub: seq.0,
-                    },
-                    kind: ItemKind::Steer(msg),
-                }));
+            self.flush_steers(rec.seq);
         }
         self.rev = rec.seq;
         true
+    }
+
+    fn flush_steers(&mut self, seq: Seq) {
+        self.items
+            .extend(self.steers.drain(..).map(|(admitted, msg)| Item {
+                id: ItemId {
+                    seq,
+                    sub: admitted.0,
+                },
+                kind: ItemKind::Steer(msg),
+            }));
     }
 }
