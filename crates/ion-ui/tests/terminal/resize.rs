@@ -4,8 +4,7 @@ use super::*;
 
 #[test]
 fn narrow_inspection_preserves_draft_and_evidence() {
-    let home = tempfile::tempdir().unwrap();
-    let mut pty = Pty::open_in("shipping", Some(home.path()));
+    let mut pty = Pty::open("shipping");
     // Seed primary scrollback before Ion's first frame. vt100 crops rather
     // than reflows primary rows, so check short prefixes, not wrapped tails.
     pty.parser = vt100::Parser::new(24, 100, 512);

@@ -109,8 +109,7 @@ pub(super) async fn fixture(scenario: &str) {
 
 #[test]
 fn terminal_repairs_shipping() {
-    let home = tempfile::tempdir().unwrap();
-    let mut pty = Pty::open_in("shipping", Some(home.path()));
+    let mut pty = Pty::open("shipping");
     pty.wait_visible("shipping");
     pty.send(&format!("{}\r", shipping::PROMPT));
     pty.wait_visible(shipping::REPLY);
@@ -134,10 +133,9 @@ fn terminal_repairs_shipping() {
 fn review_reopened_shipping_repair_without_sending() {
     use ion_session::{Entry, Seq, SqliteHistory};
 
-    let home = tempfile::tempdir().unwrap();
-    let mut pty = Pty::open_in("review", Some(home.path()));
+    let mut pty = Pty::open("review");
     pty.wait_visible(shipping::REPLY);
-    let db = SqliteHistory::open(home.path().join("shipping.db")).unwrap();
+    let db = SqliteHistory::open(pty.home.path().join("shipping.db")).unwrap();
     let results = db.page(Seq(0), 64).unwrap();
     let seq = |id: &str| {
         results
@@ -232,8 +230,7 @@ fn review_reopened_shipping_repair_without_sending() {
 #[test]
 fn sdk_repairs_shipping() {
     // Run the SDK directly, but isolate process-wide shell spill paths as for the TUI.
-    let home = tempfile::tempdir().unwrap();
-    let mut pty = Pty::open_in("sdk", Some(home.path()));
+    let mut pty = Pty::open("sdk");
     pty.wait_for("ION_FIXTURE_OK");
     pty.finish();
 }

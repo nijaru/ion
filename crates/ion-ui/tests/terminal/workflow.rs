@@ -202,7 +202,6 @@ pub(super) async fn fixture(dir: &Path) {
         }
     )));
     assert_eq!(provider.0.requests().len(), 2);
-    std::fs::remove_dir_all(dir).unwrap();
     println!("ION_FIXTURE_OK");
 }
 

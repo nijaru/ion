@@ -13,7 +13,7 @@ use std::{
     collections::VecDeque,
     fs::File,
     io::{Read, Write},
-    process::{Child, Command, Stdio},
+    process::{Child, Command},
     sync::{Arc, mpsc},
     thread,
     time::{Duration, Instant},
@@ -99,7 +99,7 @@ async fn fixture() {
     let Ok(scenario) = std::env::var("ION_TUI_PTY_FIXTURE") else {
         return;
     };
-    let dir = std::env::temp_dir().join(format!("ion-tui-mismatch-{}", std::process::id()));
+    let dir = std::env::current_dir().unwrap();
     match scenario.as_str() {
         "shipping" | "sdk" | "review" => return repair::fixture(&scenario).await,
         "workflow" => return workflow::fixture(&dir).await,
@@ -137,7 +137,6 @@ async fn fixture() {
         }
     };
     let provider = Arc::new(Provider(ScriptedProvider::new([resp])));
-    let workspace = tempfile::tempdir().unwrap();
     let runtime = Runtime::builder(
         provider.clone(),
         ModelRef {
@@ -145,7 +144,7 @@ async fn fixture() {
             model: ModelId("fixture".into()),
         },
     )
-    .cwd(workspace.path());
+    .cwd(&dir);
     let runtime = match scenario.as_str() {
         "phone" => runtime.context_window(262_000).effort(ion_ai::Effort::High),
         "compact" => runtime.tools(vec![Arc::new(ion_agent::CompactTool)]),
@@ -155,7 +154,6 @@ async fn fixture() {
     .unwrap();
     let session = if scenario == "resume" {
         let path = dir.join("journal.db");
-        std::fs::create_dir(&dir).unwrap();
         seed_paused(&path);
         runtime.open_existing(path).await.unwrap()
     } else {
@@ -194,9 +192,6 @@ async fn fixture() {
         .close_with(ion_agent::CloseMode::StopAndJoin)
         .await
         .unwrap();
-    if scenario == "resume" {
-        std::fs::remove_dir_all(dir).unwrap();
-    }
 
     let requests = provider.0.requests();
     let expected = match scenario.as_str() {
@@ -253,6 +248,7 @@ fn seed_paused(path: &std::path::Path) {
 }
 
 struct Pty {
+    home: tempfile::TempDir,
     child: Child,
     master: File,
     slave: File,
@@ -264,28 +260,22 @@ struct Pty {
 
 impl Pty {
     fn open(scenario: &str) -> Self {
-        Self::open_in(scenario, None)
-    }
-
-    fn open_in(scenario: &str, home: Option<&std::path::Path>) -> Self {
+        // Keep the workspace alive until after the child and its SQLite readers exit.
+        let home = tempfile::tempdir().unwrap();
         let (master, slave) = crate::pty::pair(100, 24).unwrap();
         let saved = tcgetattr(&slave).unwrap().local_modes;
         let mut cmd = Command::new(std::env::current_exe().unwrap());
-        if let Some(home) = home {
-            cmd.env_clear()
-                .env("HOME", home)
-                .env("TMPDIR", home)
-                .env("PATH", "/usr/bin:/bin")
-                .current_dir(home)
-                .stderr(slave.try_clone().unwrap());
-        } else {
-            cmd.stderr(Stdio::null());
-        }
+        cmd.env_clear()
+            .env("HOME", home.path())
+            .env("TMPDIR", home.path())
+            .env("PATH", "/usr/bin:/bin")
+            .current_dir(home.path());
         let child = cmd
             .args(["--exact", "fixture", "--nocapture"])
             .env("ION_TUI_PTY_FIXTURE", scenario)
             .stdin(slave.try_clone().unwrap())
             .stdout(slave.try_clone().unwrap())
+            .stderr(slave.try_clone().unwrap())
             .spawn()
             .unwrap();
         let mut reader = master.try_clone().unwrap();
@@ -299,6 +289,7 @@ impl Pty {
             }
         });
         Self {
+            home,
             child,
             master,
             slave,
@@ -382,9 +373,6 @@ impl Drop for Pty {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let _ = std::fs::remove_dir_all(
-            std::env::temp_dir().join(format!("ion-tui-mismatch-{}", self.child.id())),
-        );
     }
 }
 
@@ -467,8 +455,7 @@ fn input_drained_after_settlement_cannot_overtake_a_follow_up() {
 #[test]
 #[ignore = "manual PTY latency measurement; run with --release --ignored --nocapture"]
 fn typing_with_a_large_live_answer() {
-    let home = tempfile::tempdir().unwrap();
-    let mut pty = Pty::open_in("latency", Some(home.path()));
+    let mut pty = Pty::open("latency");
     pty.wait_visible("fixture");
     pty.send("GATELOAD\r");
     // The provisional display is a bounded prefix of the full delta.
