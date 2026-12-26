@@ -78,8 +78,8 @@ Suppose Ion records an edit attempt, modifies a file and dies before recording t
 |---|---|---|
 | Reopen a settled session | Current launch settings, credentials and tool implementations apply to new work. | Committed history remains intact. The previous model is preferred unless explicitly overridden. |
 | `/reload` while idle | Reread configuration, instructions, skills and MCP definitions. | The active model, working directory and launch access boundary stay in place. |
-| Delegate with the built-in subagent | Start an independent conversation with active read-only tools or an explicit subset. The operator owns the step cap. | Children cannot delegate. A saved child can continue under the same parent. A report is not proof that effects succeeded. |
-| Resume a settled child | Resolve previous names against current tools under the caller's ceiling (read-only by default for built-in delegation). An explicit selection can change that subset. | The parent remains the permission ceiling. A different inherited model or workspace requires an explicit choice. |
+| Delegate with the built-in subagent | Start an independent conversation with active read-only tools and optional messaging, or an explicit subset. The operator owns the step cap. | Children cannot delegate. A saved child can continue under the same parent. A report is not proof that effects succeeded. |
+| Resume a settled child | Resolve previous names against current tools under the caller's ceiling (read-only tools and optional messaging by default). An explicit selection can change that subset. | The parent remains the permission ceiling. A different inherited model or workspace requires an explicit choice. |
 | Recover an interrupted model turn | Reconstruct the execution environment and compare it with the journal before continuing. | The recorded execution authority must match, including declared tool identities, schemas and replay policies. Old intent never grants a second dispatch. |
 
 The [session actor](../crates/ion-agent/src/actor/delegation.rs) supervises
@@ -99,6 +99,23 @@ stopped parent cancels its workers, preserves the original outcome and
 settles only after they join. Recovery retains committed reports and marks
 unresolved launches unknown even if the child's final answer is visible:
 that answer cannot prove shutdown. Recovery does not start another child.
+
+[Messaging](../crates/ion-agent/src/actor/mail.rs) is independent of
+supervision. Each root gets a private `AgentGroup` unless the host explicitly
+shares one. Active tools opt into discovery with `Tool::receives_messages`.
+Routes grant only delivery to a live run. Revoking the listening tool or
+settling the run closes that route, including queued deliveries. A new run
+doesn't inherit the previous address.
+
+Before delivery, the sender commits `MessageIntent` against its tool. Even
+an idempotent wrapper cannot replay it. The recipient commits `AgentMessage`
+before acknowledging acceptance. The next assistant's `input_rev` shows
+which inputs were included. A reply is a separate input matched to one open
+question and the two runs. A checkpoint carries open IDs across the physical
+turn boundary without duplicating bodies. Each turn allows 128 messages,
+reserving space for replies. A tool may wait for an answer; neither actor
+waits on the other. A quiet note doesn't schedule inference, and a message
+never creates work for an idle or passive session.
 
 Saved children share a `.ion-children/` directory beside the root journal. Inspection can read them, but root resume cannot take over a delegated journal. Child creation records the parent session and originating tool occurrence in the child journal. `ion inspect PARENT --children` reads those origins on demand. Even if the process dies before the parent records a result, the link survives without a second write or index. The listing is not a snapshot across journals or a record of subsequent resumes.
 

@@ -191,6 +191,10 @@ impl ToolCatalog {
         self.scoped_authority(model, [0; 32])
     }
 
+    pub(crate) fn receives_messages(&self) -> bool {
+        self.0.values().any(|entry| entry.tool.receives_messages())
+    }
+
     pub fn specs(&self) -> impl ExactSizeIterator<Item = &ToolSpec> {
         self.0.values().map(|e| &e.spec)
     }

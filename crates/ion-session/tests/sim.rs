@@ -8,6 +8,8 @@ mod delegation;
 mod hardening;
 #[path = "sim/host.rs"]
 mod host;
+#[path = "sim/mail.rs"]
+mod mail;
 #[path = "sim/mem.rs"]
 mod mem;
 #[path = "sim/operator.rs"]

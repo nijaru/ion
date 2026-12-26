@@ -121,6 +121,8 @@ pub(crate) fn apply_entry(
                 unstarted_calls: operator.into_iter().map(|call| (call.occ, call)).collect(),
                 delegations: Default::default(),
                 joining: None,
+                mail: Default::default(),
+                quiet_pending: false,
                 steer_pending: false,
                 compact: None,
                 unseen_unknown: false,
@@ -212,6 +214,46 @@ pub(crate) fn apply_entry(
                         active.start_attempt(seq);
                     }
                 }
+                Entry::OpenQuestions { questions, .. } => {
+                    if active.prompt != Some(crate::PromptOrigin::Continuation)
+                        || active.in_flight_attempt != Some(AttemptId(1))
+                        || active.mail.questions().len() != 0
+                    {
+                        return Err(transition("questions require a fresh continuation"));
+                    }
+                    for question in questions {
+                        if question.kind != crate::MailKind::Question {
+                            return Err(transition("invalid continued question"));
+                        }
+                        active.mail.record(question).map_err(transition)?;
+                    }
+                }
+                Entry::MessageIntent { occ, mail, .. } => {
+                    let root = active.children.get(occ).map_or(*occ, |c| c.root);
+                    if active.is_operator()
+                        || active.stopping
+                        || active
+                            .pending_intents
+                            .get(&root)
+                            .is_none_or(|p| p.generation != active.generation)
+                    {
+                        return Err(transition("message requires an active tool"));
+                    }
+                    active.mail.record(mail).map_err(transition)?;
+                    active.nested_roots.insert(root);
+                }
+                Entry::AgentMessage { mail, input, .. } => {
+                    if active.is_operator() || active.stopping || input.role != Role::User {
+                        return Err(transition("invalid agent message"));
+                    }
+                    active.mail.record(mail).map_err(transition)?;
+                    if mail.kind.wakes() {
+                        active.steer_pending = true;
+                    } else {
+                        active.quiet_pending = true;
+                    }
+                    active.defer_compaction();
+                }
                 Entry::Delegated {
                     occ, run, session, ..
                 } => {
@@ -270,13 +312,14 @@ pub(crate) fn apply_entry(
                     if active.parked() && active.steer_pending && active.next_attempt == *attempt {
                         active.start_attempt(seq);
                     } else if active.stopping
-                        || !active.steer_pending
+                        || !(active.steer_pending || active.quiet_pending)
                         || active.in_flight_attempt != Some(*attempt)
                     {
                         return Err(transition("no pending steering for this attempt"));
                     } else {
                         active.last_attempt_input_rev = seq;
                         active.steer_pending = false;
+                        active.quiet_pending = false;
                     }
                 }
                 Entry::AssistantCommitted {
@@ -414,6 +457,10 @@ pub(crate) fn apply_entry(
 }
 
 impl ActiveTurnSummary {
+    pub fn check_message(&self, mail: &crate::Mail) -> Result<(), &'static str> {
+        self.mail.check(mail)
+    }
+
     pub fn is_operator(&self) -> bool {
         self.prompt.is_none()
     }
@@ -443,6 +490,7 @@ impl ActiveTurnSummary {
         self.in_flight_attempt = Some(self.next_attempt);
         self.last_attempt_input_rev = seq;
         self.steer_pending = false;
+        self.quiet_pending = false;
         self.assistant_stop = None;
         self.model_aborted = false;
     }

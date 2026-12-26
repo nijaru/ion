@@ -102,6 +102,7 @@ fn texts(entry: &Entry, out: &mut String) {
     match entry {
         Entry::TurnStarted { input, .. }
         | Entry::SteerAdmitted { input, .. }
+        | Entry::AgentMessage { input, .. }
         | Entry::AgentReport { input, .. } => message(input, out),
         Entry::AssistantCommitted { msg, .. } => message(msg, out),
         Entry::OperatorStarted { call, .. } => out.push_str(&operator_label(call)),

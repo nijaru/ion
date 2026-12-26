@@ -72,6 +72,12 @@ impl SessionActor {
         };
         self.cancel = active.map(|_| self.root.child_token());
         let start = ended.is_none();
+        if active.is_some() && (start || self.task.is_none()) {
+            self.membership
+                .start(&self.id, self.profile.tools.receives_messages());
+        } else if active.is_none() {
+            self.membership.leave();
+        }
         if let Some(summary) = ended {
             let notice = crate::Notice::TurnSettled {
                 turn: summary.turn,

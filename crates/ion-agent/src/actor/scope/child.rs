@@ -388,6 +388,13 @@ impl Scope {
             cancel: signal.clone(),
             client: client.clone(),
         };
+        let address = self.address.as_ref().ok_or(RuntimeError::Closed)?;
+        let group = address.group.clone();
+        let origin = crate::actor::mail::Origin {
+            run: handle.id,
+            parent: address.run,
+            blocking: render.is_none(),
+        };
         let (permit, guard) = custody;
         let work = Box::pin(async move {
             let _permit = permit;
@@ -400,6 +407,8 @@ impl Scope {
                 children,
                 depth,
                 inheritance,
+                group,
+                Some(origin),
             )
             .await?;
             let journal = child.history_path().map(PathBuf::from);

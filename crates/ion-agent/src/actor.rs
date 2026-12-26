@@ -4,6 +4,8 @@ mod batch;
 mod compact;
 mod control;
 mod delegation;
+mod mail;
+pub use mail::{AgentGroup, MessageReceipt, Peer, ReplyWait};
 mod drive;
 pub use delegation::Delegation;
 pub(crate) use delegation::Roster;
@@ -70,6 +72,7 @@ pub(crate) struct SessionActor {
     store: Store,
     commands: commands::Commands,
     delegations: delegation::Delegations,
+    membership: mail::Membership,
     profile: Arc<RuntimeProfile>,
     catalog: CatalogHandle,
     children_dir: Option<PathBuf>,
@@ -96,14 +99,8 @@ impl SessionActor {
     pub(crate) async fn open(
         profile: Arc<RuntimeProfile>,
         path: Option<Disk>,
-    ) -> Result<Session, RuntimeError> {
-        Self::open_with_id(profile, path, None).await
-    }
-
-    pub(crate) async fn open_with_id(
-        profile: Arc<RuntimeProfile>,
-        path: Option<Disk>,
         session: Option<SessionId>,
+        group: AgentGroup,
     ) -> Result<Session, RuntimeError> {
         let children = Arc::new(Semaphore::new(scope::MAX_ACTIVE_CHILDREN));
         Self::open_scoped(
@@ -114,6 +111,8 @@ impl SessionActor {
             CancellationToken::new(),
             children,
             0,
+            None,
+            group,
             None,
         )
         .await
@@ -129,6 +128,8 @@ impl SessionActor {
         children: Arc<Semaphore>,
         depth: u8,
         inheritance: Option<scope::Inheritance>,
+        group: AgentGroup,
+        child: Option<mail::Origin>,
     ) -> Result<Session, RuntimeError> {
         profile.validate()?;
         let (notices, _) = broadcast::channel(256);
@@ -182,6 +183,7 @@ impl SessionActor {
         let follow_ups = Arc::default();
         let actor = Self {
             delegations: delegation::Delegations::new(),
+            membership: mail::Membership::new(group, child, tx.downgrade()),
             commands: Default::default(),
             follow_ups: Arc::clone(&follow_ups),
             catalog: catalog.clone(),
@@ -477,6 +479,8 @@ impl SessionActor {
     }
 
     fn install(&mut self, next: Activation) {
+        self.membership
+            .listen(&self.id, next.tools.receives_messages());
         Arc::make_mut(&mut self.profile).tools = next.tools;
         self.publish_tools(next.staged.as_ref());
     }

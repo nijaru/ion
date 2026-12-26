@@ -8,7 +8,7 @@ pub use presets::{
     tools_with_env,
 };
 use presets::{builtin, read_only_defaults};
-pub(crate) use presets::{read_only_names, stock_names};
+pub(crate) use presets::{child_defaults, read_only_names, stock_names};
 
 /// Launch-time authority for the stock coding harness, independent of the
 /// provider. Approvals, if configured, cannot grant more than this access.
@@ -90,7 +90,7 @@ impl ToolSelection<'_> {
 }
 
 fn restricted(tool: &str) -> bool {
-    matches!(tool, "subagent" | "web_search" | "web_fetch")
+    matches!(tool, "subagent" | "message" | "web_search" | "web_fetch")
 }
 
 pub fn select_tools(

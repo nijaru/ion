@@ -135,6 +135,21 @@ pub enum Entry {
         input: Message,
         wall_ms: WallMs,
     },
+    /// Continue conversations across a checkpoint without replaying bodies.
+    OpenQuestions {
+        turn: TurnId,
+        questions: Vec<crate::Mail>,
+    },
+    MessageIntent {
+        turn: TurnId,
+        occ: OccurrenceId,
+        mail: crate::Mail,
+    },
+    AgentMessage {
+        turn: TurnId,
+        mail: crate::Mail,
+        input: Message,
+    },
     /// A tool handed a run to its session. The originating tool can now finish.
     Delegated {
         turn: TurnId,
@@ -278,6 +293,9 @@ impl Entry {
             Self::TurnStarted { .. } => "turn_started",
             Self::OperatorStarted { .. } => "operator_started",
             Self::SteerAdmitted { .. } => "steer_admitted",
+            Self::OpenQuestions { .. } => "open_questions",
+            Self::MessageIntent { .. } => "message_intent",
+            Self::AgentMessage { .. } => "agent_message",
             Self::Delegated { .. } => "delegated",
             Self::AgentReport { .. } => "agent_report",
             Self::TurnJoining { .. } => "turn_joining",
@@ -336,6 +354,9 @@ impl Entry {
             Self::TurnStarted { turn, .. }
             | Self::OperatorStarted { turn, .. }
             | Self::SteerAdmitted { turn, .. }
+            | Self::OpenQuestions { turn, .. }
+            | Self::MessageIntent { turn, .. }
+            | Self::AgentMessage { turn, .. }
             | Self::Delegated { turn, .. }
             | Self::AgentReport { turn, .. }
             | Self::TurnJoining { turn, .. }
@@ -512,6 +533,8 @@ pub struct ActiveTurnSummary {
     pub unstarted_calls: BTreeMap<OccurrenceId, QueuedCall>,
     pub delegations: BTreeMap<String, SessionId>,
     pub(crate) joining: Option<TurnOutcome>,
+    pub(crate) mail: crate::mail::Exchange,
+    pub quiet_pending: bool,
     pub steer_pending: bool,
     pub(crate) compact: Option<Scheduled>,
     pub(crate) unseen_unknown: bool,

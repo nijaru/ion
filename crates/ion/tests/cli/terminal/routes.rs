@@ -620,6 +620,108 @@ async fn background_report_wakes_waiting_parent_without_submitting_the_draft() {
 }
 
 #[tokio::test]
+async fn agent_question_wakes_parent_and_reply_reaches_only_the_asking_run() {
+    async fn message(conn: &mut tokio::net::TcpStream, id: &str, args: Value) {
+        respond(
+            conn,
+            &[
+                json!({"choices":[{"index":0,"delta":{"tool_calls":[
+                    {"index":0,"id":id,"function":{"name":"message","arguments":args.to_string()}}
+                ]}}]}),
+                json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
+            ],
+        )
+        .await;
+    }
+    let cli = Cli::new();
+    let parent = listen().await;
+    let worker = listen().await;
+    save(
+        &cli,
+        vec![
+            route("parent", parent.local_addr().unwrap()),
+            route("worker", worker.local_addr().unwrap()),
+        ],
+    );
+    let mut tty = Pty::open(&mut cli.cmd([
+        "--no-session",
+        "--model",
+        "local/parent",
+        "--tools",
+        "+subagent,+message",
+    ]));
+    tty.ready().await;
+    tty.send("start review\r").await;
+    extensions::call(
+        &parent,
+        "subagent",
+        json!({
+            "prompt":"inspect","model":"local/worker","background":true
+        }),
+    )
+    .await;
+    let (mut child, initial) = request(&worker).await;
+    let tools = initial["tools"].as_array().unwrap();
+    assert!(tools.iter().any(|t| t["function"]["name"] == "message"));
+    assert!(!tools.iter().any(|t| t["function"]["name"] == "subagent"));
+    let (mut conn, launch) = request(&parent).await;
+    let receipt = launch["messages"].as_array().unwrap().last().unwrap();
+    let run =
+        serde_json::from_str::<Value>(receipt["content"].as_str().unwrap()).unwrap()["run"].clone();
+    say(&mut conn, "independent work done").await;
+    tty.until_visible("independent work done").await;
+    message(
+        &mut child,
+        "note",
+        json!({"action":"send","to":"parent","quiet":true,"message":"checked inputs"}),
+    )
+    .await;
+    let (mut child, accepted) = request(&worker).await;
+    assert!(accepted["messages"].to_string().contains("accepted"));
+    message(
+        &mut child,
+        "ask",
+        json!({"action":"ask","to":"parent","message":"which format?"}),
+    )
+    .await;
+    let (mut conn, question) = request(&parent).await;
+    let messages = question["messages"].to_string();
+    assert!(messages.contains("checked inputs") && messages.contains("which format?"));
+    let header = messages.split_once("Agent question ").unwrap().1;
+    let (id, from) = header.split_once(" from run ").unwrap();
+    assert!(from.starts_with(run.as_str().unwrap()));
+    let reply = json!({"action":"reply","to":run,"question":id,"message":"use TSV"});
+    message(&mut conn, "reply", reply.clone()).await;
+    let (mut child, answer) = request(&worker).await;
+    let messages = answer["messages"].to_string();
+    assert_eq!(messages.matches("use TSV").count(), 1);
+    assert!(messages.contains("answered") && messages.contains(&format!("reply to {id}")));
+    let (mut conn, _) = request(&parent).await;
+    message(&mut conn, "again", reply).await;
+    let (mut conn, duplicate) = request(&parent).await;
+    assert!(
+        duplicate["messages"]
+            .to_string()
+            .contains("not an open question")
+    );
+    say(&mut conn, "decision sent").await;
+    tty.until_visible("decision sent").await;
+    say(&mut child, "checked TSV").await;
+    let (mut conn, final_req) = request(&parent).await;
+    assert_eq!(
+        final_req["messages"]
+            .to_string()
+            .matches("checked TSV")
+            .count(),
+        1
+    );
+    say(&mut conn, "clarification integrated").await;
+    tty.until_idle("clarification integrated").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn filtered_efforts_apply_to_launch_picker_and_child_requests() {
     let cli = Cli::new();
     let sock = listen().await;

@@ -43,6 +43,7 @@ const STOCK: &[Builtin] = &[
 ];
 const SEARCH: &[Builtin] = &[GREP, FIND, LS];
 const EXTRA: &[Builtin] = &[
+    tool("message", |_| Arc::new(crate::MessageTool)),
     tool("compact", |_| Arc::new(CompactTool)),
     #[cfg(feature = "code-mode")]
     CODE,
@@ -64,6 +65,10 @@ pub(super) fn read_only_defaults() -> impl Iterator<Item = &'static str> {
 
 pub(crate) fn read_only_names() -> impl Iterator<Item = &'static str> {
     READ_ONLY.iter().map(|tool| tool.name)
+}
+
+pub(crate) fn child_defaults() -> impl Iterator<Item = &'static str> {
+    read_only_names().chain(["message"])
 }
 
 pub(crate) fn stock_names() -> impl Iterator<Item = &'static str> {

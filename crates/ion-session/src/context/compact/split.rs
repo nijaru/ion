@@ -32,7 +32,9 @@ pub(crate) fn split(
         .filter_map(|r| {
             matches!(
                 r.entry,
-                Entry::SteerAdmitted { .. } | Entry::AgentReport { .. }
+                Entry::SteerAdmitted { .. }
+                    | Entry::AgentMessage { .. }
+                    | Entry::AgentReport { .. }
             )
             .then_some(r.seq)
         })

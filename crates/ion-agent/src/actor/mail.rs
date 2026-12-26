@@ -1,0 +1,317 @@
+//! An address grants delivery to one live run, not a session client. Only
+//! tools wait for receipts: neither actor calls into another actor's loop.
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
+
+use ion_session::{CommitPlan, Entry, Event, Mail, MailKind, SessionId};
+use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use super::{Command, SessionActor};
+use crate::{Notice, Observer, RuntimeError, ToolContext, ToolError};
+
+/// A host-selected set of sessions which can discover and message each other.
+/// By default each root opens a private group shared only with its descendants.
+#[derive(Clone, Default)]
+pub struct AgentGroup(Arc<Mutex<BTreeMap<Uuid, Route>>>);
+
+impl AgentGroup {
+    fn routes(&self) -> std::sync::MutexGuard<'_, BTreeMap<Uuid, Route>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Peer {
+    pub run: Uuid,
+    pub session: SessionId,
+    pub parent: Option<Uuid>,
+}
+
+#[derive(Clone)]
+struct Route {
+    peer: Peer,
+    tx: mpsc::WeakSender<Command>,
+    closed: CancellationToken,
+    // A foreground caller cannot process new model input until this run exits.
+    blocking: bool,
+}
+
+pub(super) struct Origin {
+    pub run: Uuid,
+    pub parent: Uuid,
+    pub blocking: bool,
+}
+
+pub(super) struct Membership {
+    group: AgentGroup,
+    child: Option<Origin>,
+    run: Option<Uuid>,
+    tx: mpsc::WeakSender<Command>,
+}
+
+impl Membership {
+    pub fn new(group: AgentGroup, child: Option<Origin>, tx: mpsc::WeakSender<Command>) -> Self {
+        Self {
+            group,
+            child,
+            tx,
+            run: None,
+        }
+    }
+
+    pub fn start(&mut self, session: &SessionId, listen: bool) {
+        self.run = Some(self.child.as_ref().map_or_else(Uuid::now_v7, |c| c.run));
+        self.listen(session, listen);
+    }
+
+    pub fn listen(&self, session: &SessionId, enabled: bool) {
+        let Some(run) = self.run else { return };
+        if enabled {
+            self.group.routes().entry(run).or_insert_with(|| Route {
+                peer: Peer {
+                    run,
+                    session: session.clone(),
+                    parent: self.child.as_ref().map(|c| c.parent),
+                },
+                tx: self.tx.clone(),
+                closed: CancellationToken::new(),
+                blocking: self.child.as_ref().is_some_and(|c| c.blocking),
+            });
+        } else {
+            self.remove(run);
+        }
+    }
+
+    fn remove(&self, run: Uuid) {
+        let old = self.group.routes().remove(&run);
+        if let Some(route) = old {
+            route.closed.cancel();
+        }
+    }
+
+    pub fn leave(&mut self) {
+        if let Some(run) = self.run.take() {
+            self.remove(run);
+        }
+    }
+
+    pub fn handle(&self, notices: &broadcast::Sender<Notice>) -> Option<Address> {
+        Some(Address {
+            group: self.group.clone(),
+            run: self.run?,
+            notices: notices.downgrade(),
+        })
+    }
+}
+
+impl Drop for Membership {
+    fn drop(&mut self) {
+        self.leave();
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Address {
+    pub group: AgentGroup,
+    pub run: Uuid,
+    notices: broadcast::WeakSender<Notice>,
+}
+
+impl Address {
+    fn target(&self, id: Uuid, question: bool) -> Result<Route, ToolError> {
+        let routes = self.group.routes();
+        let mut here = routes.get(&self.run).ok_or_else(unavailable)?;
+        if id == self.run {
+            return Err(ToolError::InvalidArgs("cannot message yourself".into()));
+        }
+        while question && here.blocking {
+            let Some(parent) = here.peer.parent.and_then(|p| routes.get(&p)) else {
+                break;
+            };
+            if parent.peer.run == id {
+                return Err(ToolError::InvalidArgs("this agent is waiting for your foreground call to finish; send a note or return your findings".into()));
+            }
+            here = parent;
+        }
+        routes.get(&id).cloned().ok_or_else(unavailable)
+    }
+}
+
+fn unavailable() -> ToolError {
+    ToolError::InvalidArgs("not a live messaging peer".into())
+}
+
+/// Acceptance is not a read receipt. The response, if any, is a separate
+/// attributed input in the sender's journal, not text in a tool result.
+pub struct MessageReceipt {
+    pub id: String,
+    pending: Option<Observer>,
+    closed: CancellationToken,
+    cancel: CancellationToken,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ReplyWait {
+    Answered,
+    Interrupted,
+    PeerLeft,
+    Cancelled,
+}
+
+impl MessageReceipt {
+    /// Yield to actionable input, including a crossed question. Dropping the
+    /// wait does not revoke the question or discard a late reply.
+    pub async fn wait(mut self) -> ReplyWait {
+        let Some(mut observer) = self.pending.take() else {
+            return ReplyWait::Interrupted;
+        };
+        loop {
+            tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => return ReplyWait::Cancelled,
+                notice = observer.recv() => match notice {
+                    Some(Notice::Committed(rec)) => match rec.entry {
+                        Entry::AgentMessage { mail, .. } if mail.kind.wakes() => {
+                            return if matches!(mail.kind, MailKind::Reply { question } if question == self.id) {
+                                ReplyWait::Answered
+                            } else { ReplyWait::Interrupted };
+                        }
+                        Entry::SteerAdmitted { .. } | Entry::AgentReport { .. } => return ReplyWait::Interrupted,
+                        _ => {}
+                    },
+                    Some(Notice::Lagged { .. }) | None => return ReplyWait::Interrupted,
+                    _ => {}
+                },
+                () = self.closed.cancelled() => return ReplyWait::PeerLeft,
+            }
+        }
+    }
+}
+
+impl ToolContext {
+    pub fn peers(&self) -> Result<Vec<Peer>, ToolError> {
+        let scope = self.scope.as_ref().ok_or_else(unavailable)?;
+        let _guard = scope.tracker.register()?;
+        let addr = scope.address.as_ref().ok_or_else(unavailable)?;
+        let routes = addr.group.routes();
+        if !routes.contains_key(&addr.run) {
+            return Err(unavailable());
+        }
+        Ok(routes
+            .values()
+            .filter(|r| r.peer.run != addr.run)
+            .map(|r| r.peer.clone())
+            .collect())
+    }
+
+    pub fn parent_run(&self) -> Option<Uuid> {
+        let addr = self.scope.as_ref()?.address.as_ref()?;
+        addr.group.routes().get(&addr.run)?.peer.parent
+    }
+
+    pub async fn send_message(
+        &self,
+        to: Uuid,
+        kind: MailKind,
+        text: String,
+    ) -> Result<MessageReceipt, ToolError> {
+        if text.trim().is_empty() || text.len() > Mail::MAX_BYTES {
+            return Err(ToolError::InvalidArgs(
+                "provide a nonempty message of at most 8 KiB".into(),
+            ));
+        }
+        let scope = self.scope.as_ref().ok_or_else(unavailable)?.clone();
+        let guard = scope.tracker.register()?;
+        let addr = scope.address.as_ref().ok_or_else(unavailable)?;
+        let question = kind == MailKind::Question;
+        let target = addr.target(to, question)?;
+        let observer = Observer(addr.notices.upgrade().ok_or_else(unavailable)?.subscribe());
+        let mail = Mail {
+            id: Uuid::now_v7().to_string(),
+            from: addr.run.to_string(),
+            to: to.to_string(),
+            kind,
+        };
+        // A dropped SDK future must not detach delivery from the tool's effect
+        // lease or abandon a commit acknowledgment in the sender's store.
+        tokio::spawn(async move {
+            let _guard = guard;
+            let outgoing = mail.clone();
+            let cancel = scope.cancel.clone();
+            let result = scope
+                .port
+                .commit(move |s| {
+                    let head = s.journal().head()?;
+                    let active = head.active.as_ref().ok_or(ToolError::Cancelled)?;
+                    if active.stopping || cancel.is_cancelled() {
+                        return Err(ToolError::Cancelled.into());
+                    }
+                    let pending = active.steer_pending;
+                    active
+                        .check_message(&outgoing)
+                        .map_err(|reason| ToolError::InvalidArgs(reason.into()))?;
+                    let intent = Entry::MessageIntent {
+                        turn: scope.turn,
+                        occ: scope.occ,
+                        mail: outgoing,
+                    };
+                    s.commit(CommitPlan::new(&head, vec![intent]))?;
+                    Ok(pending)
+                })
+                .await;
+            let pending = scope.custody(result)?;
+            let (tx, rx) = oneshot::channel();
+            let id = mail.id.clone();
+            target
+                .tx
+                .upgrade()
+                .ok_or_else(unavailable)?
+                .try_send(Command::Message {
+                    mail,
+                    text,
+                    closed: target.closed.clone(),
+                    cancel: scope.cancel.clone(),
+                    tx,
+                })
+                .map_err(|_| {
+                    ToolError::Failed("peer closed or busy; message not admitted".into())
+                })?;
+            match rx.await {
+                Ok(Ok(())) => Ok(MessageReceipt {
+                    id,
+                    pending: (question && !pending).then_some(observer),
+                    closed: target.closed,
+                    cancel: scope.cancel,
+                }),
+                Ok(Err(RuntimeError::Machine(e))) => Err(ToolError::InvalidArgs(e.to_string())),
+                Ok(Err(RuntimeError::Tool(e))) => Err(e),
+                Ok(Err(err)) => Err(ToolError::Unknown(format!("message {id}: {err}"))),
+                Err(_) => Err(ToolError::Unknown(format!(
+                    "message {id}: acceptance unknown"
+                ))),
+            }
+        })
+        .await
+        .map_err(|err| ToolError::Cleanup(err.to_string()))?
+    }
+}
+
+impl SessionActor {
+    pub(super) async fn receive(&mut self, mail: Mail, text: String) -> Result<(), RuntimeError> {
+        let turn = self.owner.lifecycle.current().ok_or_else(unavailable)?;
+        if self.token()?.is_cancelled()
+            || self
+                .membership
+                .run
+                .is_none_or(|id| id.to_string() != mail.to)
+        {
+            return Err(unavailable().into());
+        }
+        self.advance(Event::AgentMessage { turn, mail, text }.into())
+            .await
+    }
+}

@@ -305,6 +305,129 @@ async fn delegation_ack_failure_fences_both_receipts() {
 }
 
 #[tokio::test]
+async fn lost_message_ack_fences_only_the_uncertain_journal() {
+    use crate::{MailKind, Tool, ToolContext, ToolError, ToolFuture};
+    struct Hold(tokio::sync::mpsc::UnboundedSender<ToolContext>);
+    impl Tool for Hold {
+        fn spec(&self) -> ion_ai::ToolSpec {
+            ion_ai::ToolSpec {
+                name: "hold".into(),
+                description: String::new(),
+                schema: serde_json::json!({"type":"object"}),
+            }
+        }
+        fn receives_messages(&self) -> bool {
+            true
+        }
+        fn execute(&self, _: serde_json::Value, ctx: ToolContext) -> ToolFuture<'_> {
+            Box::pin(async move {
+                let cancel = ctx.cancel.clone();
+                self.0.send(ctx).unwrap();
+                cancel.cancelled().await;
+                Err(ToolError::Cancelled)
+            })
+        }
+    }
+    for (fault, received) in [("message_intent", false), ("agent_message", true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("from.db");
+        let to = dir.path().join("to.db");
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let hold = Response {
+            parts: vec![ContentPart::ToolCall {
+                id: "test".into(),
+                name: "hold".into(),
+                args: serde_json::json!({}),
+                replay: None,
+            }],
+            stop: StopReason::ToolUse,
+            ..answer("")
+        };
+        let runtime = Runtime::builder(
+            ScriptedProvider::new([hold.clone(), hold, answer("resumed")]),
+            model(),
+        )
+        .tools(vec![Arc::new(Hold(tx))])
+        .build()
+        .unwrap()
+        .with_agent_group(crate::AgentGroup::default());
+        let a = runtime.open_new(&from).await.unwrap();
+        let b = runtime.open_new(&to).await.unwrap();
+        let Admission::Started(one) = submit(&a).await else {
+            panic!()
+        };
+        let sender = rx.recv().await.unwrap();
+        let Admission::Started(two) = submit(&b).await else {
+            panic!()
+        };
+        let _peer = rx.recv().await.unwrap();
+        let (broken, healthy, failed, path) = if received {
+            (b, a, two, to.clone())
+        } else {
+            (a, b, one, from.clone())
+        };
+        broken
+            .port
+            .commit(move |s| {
+                s.lose_ack = Some(fault);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let peer = sender.peers().unwrap()[0].run;
+        let result = sender
+            .send_message(peer, MailKind::Note { quiet: false }, "only once".into())
+            .await;
+        if received {
+            assert!(matches!(result, Err(ToolError::Unknown(_))));
+        } else {
+            assert!(result.is_err());
+        }
+        // The sender's tool may still be waiting; drive it to its join.
+        if !received {
+            sender.cancel.cancel();
+        }
+        for err in [
+            failed.wait().await.unwrap_err(),
+            broken.close().await.unwrap_err(),
+        ] {
+            assert!(
+                matches!(
+                    err,
+                    RuntimeError::Journal(ion_session::JournalError::CommitUncertain(_))
+                ),
+                "{err}"
+            );
+        }
+        healthy
+            .close_with(crate::CloseMode::StopAndJoin)
+            .await
+            .unwrap();
+        let reopened = runtime.open_existing(&path).await.unwrap();
+        let proof = reopened.recovery().await.unwrap().unwrap();
+        reopened
+            .resume(proof, tokio_util::sync::CancellationToken::new())
+            .await
+            .unwrap()
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        reopened.close().await.unwrap();
+        for (db, kind, n) in [
+            (from, "message_intent", 1),
+            (to, "agent_message", usize::from(received)),
+        ] {
+            let records = SqliteJournal::open_existing(&db)
+                .unwrap()
+                .all_records()
+                .unwrap();
+            assert_eq!(records.iter().filter(|r| r.entry.kind() == kind).count(), n);
+        }
+    }
+}
+
+#[tokio::test]
 async fn lost_settlement_ack_returns_saved_answer_without_repeating_effects() {
     struct Append(PathBuf);
     impl crate::Tool for Append {

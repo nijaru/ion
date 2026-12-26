@@ -270,6 +270,20 @@ impl SessionActor {
                     });
                 reply(tx, out)?;
             }
+            Command::Message {
+                mail,
+                text,
+                closed,
+                cancel,
+                tx,
+            } => {
+                let out = if closed.is_cancelled() || cancel.is_cancelled() {
+                    Err(crate::ToolError::Cancelled.into())
+                } else {
+                    self.receive(mail, text).await
+                };
+                reply(tx, out)?;
+            }
             Command::Reconfigure { change, tx } => reply(tx, self.reconfigure(change).await)?,
             Command::SetAutoCompact { enabled, tx } => {
                 Arc::make_mut(&mut self.profile).compaction.enabled = enabled;

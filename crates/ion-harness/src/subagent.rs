@@ -123,7 +123,7 @@ impl SubagentTool {
                 })?;
                 // A ceiling, not an explicit selection: on resume this also
                 // intersects the saved tools, never restoring write access implicitly.
-                let defaults: Vec<_> = crate::selection::read_only_names()
+                let defaults: Vec<_> = crate::selection::child_defaults()
                     .filter(|name| active.spec(name).is_some())
                     .map(str::to_owned)
                     .collect();
@@ -150,7 +150,7 @@ impl SubagentTool {
 
 impl Tool for SubagentTool {
     fn execution_identity(&self) -> String {
-        "ion-coding:subagent:v5".into()
+        "ion-coding:subagent:v6".into()
     }
 
     fn spec(&self) -> ToolSpec {
@@ -164,7 +164,7 @@ impl Tool for SubagentTool {
                 "background": {"type":"boolean","description":"Continue working while the child runs. Reports arrive automatically; do not poll."},
                 "prompt": {"type": "string", "description": "Self-contained task, constraints, relevant paths and evidence to return, or a follow-up. Up to 100 KiB."},
                 "label": {"type": "string", "description": "Optional short title for the terminal, one line up to 80 characters."},
-                "tools": {"type": "array", "items": {"type": "string"}, "description": "Omit for active read-only tools (on resume, only previously selected ones). An explicit list selects exactly those active parent tools. Request bash or editing tools explicitly each time. [] means reasoning only."},
+                "tools": {"type": "array", "items": {"type": "string"}, "description": "Omit for active read-only tools and message if enabled (on resume, only previously selected ones). An explicit list selects exactly those active parent tools. Request bash or editing tools explicitly each time. [] means reasoning only."},
                 "cwd": {"type": "string", "description": "Existing working directory, absolute or relative to yours."},
                 "model": {"type": "string", "description": "Omit to inherit. Only override with a known configured provider/model."},
                 "thinking": {"type": "string", "enum": ion_ai::Effort::levels().map(ion_ai::Effort::label).collect::<Vec<_>>(), "description": "Override effort for this call only. Otherwise inherit the parent's current level on the same route, or the other model's configured default. Repeat overrides on resume."},

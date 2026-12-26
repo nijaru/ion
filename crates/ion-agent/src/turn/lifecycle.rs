@@ -197,6 +197,14 @@ impl Lifecycle {
             .is_some_and(|run| run.phase == Phase::Active)
     }
 
+    /// Physical target for new input; waiters identify the run by its first turn.
+    pub fn current(&self) -> Option<TurnId> {
+        self.run
+            .as_ref()
+            .filter(|r| r.phase == Phase::Active)
+            .map(|r| r.last)
+    }
+
     pub fn unsettled(&self) -> Option<TurnId> {
         self.run
             .as_ref()

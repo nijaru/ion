@@ -251,6 +251,11 @@ fn compact(
                 .clone(),
             wall_ms,
         )?;
+        // SQLite can rebuild the current head from this turn alone.
+        let questions: Vec<_> = active.mail.questions().cloned().collect();
+        if !questions.is_empty() {
+            step.push(Entry::OpenQuestions { turn, questions });
+        }
         Some(turn)
     } else {
         None

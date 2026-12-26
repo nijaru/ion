@@ -502,6 +502,7 @@ changes modify it. Ion applies saved settings first, then CLI options.
 | Option | Effect |
 | --- | --- |
 | `--tools +subagent` | Enable delegation for this launch. |
+| `--tools +subagent,+message` | Let the parent and participating children exchange messages. |
 | `--full-access` | Run enabled tools with host permissions for one launch. |
 | `--workspace-write` | Limit native edits and writes to the session working directory. Sandbox shell commands, including commands that yield. Disable MCP and delegation. |
 | `--read-only` | Ignore saved defaults, start with `read,grep,find,ls`, omit MCP, and reject delegation and write or shell tools. `codemode` can call only the active read-only tools. |
@@ -513,7 +514,7 @@ web tool. Changes apply now and update `default_tools`. After editing the preset
 externally, use `/reload`.
 
 - A launch allowlist, `--read-only` or `--no-tools` locks all tool controls.
-- `--workspace-write` locks subagents and both web tools.
+- `--workspace-write` locks subagents, messaging and both web tools.
 - A signed change or exclusion locks the named tool. Naming `grep`, `find` or
   `ls` locks the whole search group. Partial selections appear as **custom**.
 
@@ -543,8 +544,8 @@ worktrees for concurrent edits; children share the filesystem.
 - Use `thinking` (for example, `"thinking":"low"`) to override effort for one
   call. Otherwise the same route inherits the parent's active effort and a
   different route uses its own default. Repeat overrides on resume.
-- A new child gets the active read-only tools by default. If none are active,
-  specify tools. An explicit list replaces the defaults; `[]` means reasoning
+- A new child gets active read-only tools and `message` if enabled. If none
+  are active, specify tools. An explicit list replaces the defaults; `[]` means reasoning
   only. Shell and write access always require explicit selection.
 - The parent receives the final answer, not the child's tool-round narration.
   An incomplete report includes a reason and may contain partial work. Check
@@ -554,8 +555,8 @@ worktrees for concurrent edits; children share the filesystem.
   before retrying. Use `ion inspect ID` for managed sessions.
 - Other saved reports include a `resume` ID for follow-ups from the same parent.
   Repeat a different model or directory. Without an explicit tool list,
-  resuming keeps only previously selected tools that are still active and
-  read-only. In-memory children cannot be resumed.
+  resuming keeps previously selected tools that are still active and in the
+  default child set. In-memory children cannot be resumed.
 
 If Ion exits before the parent receives a report, run
 `ion inspect PARENT --children` with the parent's ID or journal path. It lists
@@ -563,6 +564,23 @@ direct child IDs and journal paths by the tool call that created them. Match
 `seq` and `idx` to the parent intent, then run `ion inspect CHILD_PATH`.
 Add `--json` for scripts. A nonzero `skipped` count means some journals
 couldn't be verified. A listed journal doesn't prove the work finished.
+
+**Messaging.** Enable `message` with `--tools +subagent,+message`. A child
+with an explicit tool list must include `message` to participate. Use
+`{"action":"list"}` for live peers, not saved sessions. Address a run ID
+or use `"parent"` for the delegating agent. For example, a background child
+can ask `{"action":"ask","to":"parent","message":"Which format?"}`. The
+parent replies with `action: "reply"`, the child's run in `to`, the question
+ID in `question`, and a `message`. A foreground child can't ask the caller
+that's waiting on it. Siblings can talk without gaining control of each other.
+
+- `send` wakes a waiting parent. Add `"quiet":true` to leave a note for
+  the next request instead. An accepted message need not have been read.
+- `ask` waits up to 30 seconds by default. Set `wait_seconds` to 0 to keep
+  working or up to 120 to wait longer. Other actionable input interrupts
+  the wait. A late reply still reaches the same live run.
+- Messages are limited to 8 KiB each. They never start a session or turn.
+  The CLI connects only agents in this invocation.
 
 With MCP servers configured, `mcp_search` loads matching tools for the next
 model request. The model can then call them by name, directly or from

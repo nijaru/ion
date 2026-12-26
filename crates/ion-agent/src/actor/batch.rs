@@ -179,6 +179,7 @@ impl SessionActor {
             children: self.children.clone(),
             launches: self.delegations.tx.clone(),
             roster: self.delegations.roster(),
+            address: self.membership.handle(&self.notices),
             owner_cancel: owner_cancel.clone(),
             operator: active.is_operator(),
             session_depth: self.depth,

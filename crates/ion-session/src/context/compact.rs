@@ -478,7 +478,9 @@ fn observations(
                 )
             }
             Entry::AssistantCommitted { msg, .. } => note("Assistant", msg),
-            Entry::AgentReport { input, .. } => note("Agent", input),
+            Entry::AgentMessage { input, .. } | Entry::AgentReport { input, .. } => {
+                note("Agent", input)
+            }
             Entry::ToolResult {
                 tool,
                 status,

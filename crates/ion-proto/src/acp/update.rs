@@ -59,7 +59,7 @@ impl Updates {
                     }
                 }
             }
-            Entry::AgentReport { input, .. } => {
+            Entry::AgentMessage { input, .. } | Entry::AgentReport { input, .. } => {
                 text(tx, id, "agent_message_chunk", &input.text()).await?;
             }
             Entry::OperatorStarted { call, .. } => {

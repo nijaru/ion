@@ -5,6 +5,8 @@ pub mod context;
 pub mod ids;
 pub mod journal;
 pub mod machine;
+mod mail;
+pub use mail::{Mail, MailKind};
 #[cfg(feature = "sqlite")]
 pub mod sqlite;
 pub mod transcript;

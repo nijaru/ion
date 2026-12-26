@@ -29,7 +29,8 @@ pub use native::*;
 
 #[cfg(feature = "native")]
 mod native {
-    pub use crate::actor::{CommandIo, Delegation};
+    pub use crate::actor::{AgentGroup, CommandIo, Delegation, MessageReceipt, Peer, ReplyWait};
+    pub use ion_session::MailKind;
 
     pub use crate::actor::{Feed, Replay};
     pub use crate::clock::SystemClock;

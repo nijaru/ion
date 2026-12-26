@@ -546,6 +546,17 @@ impl Transcript {
                 }
                 None
             }
+            Entry::AgentMessage { mail, input, .. } => Some(ItemKind::Tool {
+                call_id: mail.id.clone(),
+                tool: "message".into(),
+                operator: false,
+                target: Some(format!("From {}", mail.from)),
+                status: ToolStatus::Ok,
+                preview: bounded_preview(&input.text()),
+                artifact: None,
+                images: Vec::new(),
+                children: Vec::new(),
+            }),
             Entry::AgentReport {
                 run,
                 session,
@@ -570,7 +581,9 @@ impl Transcript {
                     children: Vec::new(),
                 })
             }
-            Entry::Delegated { .. }
+            Entry::OpenQuestions { .. }
+            | Entry::MessageIntent { .. }
+            | Entry::Delegated { .. }
             | Entry::TurnJoining { .. }
             | Entry::ToolIntent { .. }
             | Entry::AuthorityUpdated { .. }

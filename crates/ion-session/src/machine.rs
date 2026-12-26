@@ -104,6 +104,11 @@ pub enum Event {
         err: WireError,
         wall_ms: WallMs,
     },
+    AgentMessage {
+        turn: TurnId,
+        mail: crate::Mail,
+        text: String,
+    },
     AgentReport {
         turn: TurnId,
         run: String,
@@ -412,6 +417,29 @@ impl TurnMachine {
                 };
                 step.push(Entry::ModelAborted { turn, attempt });
                 step.finish(active, outcome, wall_ms);
+            }
+            Event::AgentMessage {
+                turn: target,
+                mail,
+                text,
+            } => {
+                require_turn(head, target)?;
+                if active.is_operator() || active.stopping {
+                    return Err(invalid("not accepting messages"));
+                }
+                if text.trim().is_empty() || text.len() > crate::Mail::MAX_BYTES {
+                    return Err(invalid("invalid message length"));
+                }
+                active.mail.check(&mail).map_err(invalid)?;
+                let wake = mail.kind.wakes();
+                step.push(Entry::AgentMessage {
+                    turn,
+                    input: mail.input(text),
+                    mail,
+                });
+                if wake {
+                    step.wake(active);
+                }
             }
             Event::AgentReport {
                 turn: target,

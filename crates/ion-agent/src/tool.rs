@@ -275,6 +275,11 @@ pub trait Tool: Send + Sync {
         policy.permissions == crate::HostPermissions::Unsandboxed
     }
 
+    /// Opt this tool's active runs into discovery and attributed peer inputs.
+    fn receives_messages(&self) -> bool {
+        false
+    }
+
     /// Opt into the shared parallel group. Override `parallel_group` instead
     /// for operations that may overlap only with a specific family of tools.
     /// Concurrency safety is independent of replay safety.

@@ -7,7 +7,7 @@ use ion_harness::{
 
 #[test]
 fn builtins_have_stable_identities_and_scope_custom_settings() {
-    let tools: [(&dyn Tool, &str); 8] = [
+    let tools: [(&dyn Tool, &str); 9] = [
         (&ReadTool::default(), "read:v2"),
         (&WriteTool::default(), "write:v3"),
         (&EditTool::default(), "edit:v4"),
@@ -15,7 +15,8 @@ fn builtins_have_stable_identities_and_scope_custom_settings() {
         (&GrepTool::default(), "grep:v3"),
         (&LsTool::default(), "ls:v3"),
         (&BashTool::default(), "bash:v2"),
-        (&SubagentTool::default(), "subagent:v5"),
+        (&SubagentTool::default(), "subagent:v6"),
+        (&ion_harness::MessageTool, "message:v1"),
     ];
     for (tool, id) in tools {
         assert_eq!(tool.execution_identity(), format!("ion-coding:{id}"));

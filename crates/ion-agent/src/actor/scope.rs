@@ -136,6 +136,7 @@ pub(crate) struct Scope {
     pub(super) children: Arc<Semaphore>,
     pub(super) launches: tokio::sync::mpsc::UnboundedSender<super::delegation::Launch>,
     pub(super) roster: super::Roster,
+    pub(super) address: Option<super::mail::Address>,
     pub(super) owner_cancel: CancellationToken,
     pub(super) operator: bool,
     pub(super) session_depth: u8,
@@ -355,7 +356,7 @@ impl Scope {
         Ok(done.out)
     }
 
-    fn custody<T>(&self, result: Result<T, RuntimeError>) -> Result<T, ToolError> {
+    pub(super) fn custody<T>(&self, result: Result<T, RuntimeError>) -> Result<T, ToolError> {
         result.map_err(|err| {
             if matches!(
                 err,

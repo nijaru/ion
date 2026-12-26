@@ -29,6 +29,13 @@ pub(crate) enum Reconfigure {
 }
 
 pub(crate) enum Command {
+    Message {
+        mail: ion_session::Mail,
+        text: String,
+        closed: CancellationToken,
+        cancel: CancellationToken,
+        tx: Reply<()>,
+    },
     LookupSubmission {
         key: RequestKey,
         input: Message,
