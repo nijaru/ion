@@ -9,7 +9,7 @@ The [workspace map](../README.md#workspace) lists the crates. These boundaries e
 - The [turn machine](../crates/ion-session/src/machine.rs) decides which transitions are legal without doing I/O. The journal records those transitions in memory or in SQLite.
 - The [portable driver](../crates/ion-agent/src/turn/driver.rs) coordinates model attempts and tool calls. The [owner](../crates/ion-agent/src/turn/owner.rs) carries prepared work across a commit acknowledgement. The [native actor](../crates/ion-agent/src/actor.rs) holds the writer lease and supervises work independently of a caller waiting for a reply.
 - The [coding harness](../crates/ion-harness/src/harness.rs) binds workspace instructions, permissions, tools and their recovery source. Provider codecs translate requests and streaming responses; they do not decide whether to run tools.
-- The [CLI](../crates/ion/src) selects a workspace, model and session. The [interactive client](../crates/ion-ui/src) owns views, local editing and attachment-scoped reads. The [protocol adapters](../crates/ion-proto/src) can serve SDK sessions without linking the terminal or the coding harness. An embedded caller needs neither a terminal nor a database to run an in-memory session.
+- The [CLI](../crates/ion/src) selects a workspace, model and session. It shares [model matching and provider bindings](../crates/ion-harness/src/routes.rs) and [saved session targets](../crates/ion-harness/src/session_target.rs) with the interactive client. The [interactive client](../crates/ion-ui/src) owns views, local editing and attachment-scoped reads. The [protocol adapters](../crates/ion-proto/src) can serve SDK sessions without linking the terminal or the coding harness. An embedded caller needs neither a terminal nor a database to run an in-memory session.
 
 The shared driver runs in native and scripted WASI tests. A constrained host supplies its own execution environment. This does not make the native filesystem tools, process supervision or SQLite portable to Wasm.
 
@@ -21,6 +21,17 @@ holds the journal writer lease. The host gives [clients](../crates/ion-agent/src
 access to the same command queue, interrupt settlement and revision history.
 These are trusted in-process handles, not remote authorization or sandbox
 boundaries. Providers, tool installation and approval callbacks stay with the host.
+
+ACP freezes launch policy before accepting requests. Each new or loaded
+session resolves its own model, effort, summarizer and tool environment.
+A load checks the selected journal revision and binding again under the
+writer lease. A failed selection leaves other sessions on the connection intact.
+
+Only the session owner can request a [runtime reconfiguration](../crates/ion-agent/src/actor/reconfigure.rs).
+The actor publishes active tools from the installed profile. A model switch
+prepares the catalog, commits the selection, then installs the provider and
+tools. A later stage made during the commit survives for the next request.
+Credential refresh can repair a paused session without changing its model.
 
 A client leaving drops its own waits. On quit the CLI requests stop before
 the final redraw and joins after terminal restoration. An embedding host
@@ -70,6 +81,8 @@ Suppose Ion records an edit attempt, modifies a file and dies before recording t
 | Delegate with the built-in subagent | Start an independent conversation with active read-only tools or an explicit subset. The operator owns the step cap. | Children cannot delegate. A saved child can continue under the same parent. A report is not proof that effects succeeded. |
 | Resume a settled child | Resolve previous names against current tools under the caller's ceiling (read-only by default for built-in delegation). An explicit selection can change that subset. | The parent remains the permission ceiling. A different inherited model or workspace requires an explicit choice. |
 | Recover an interrupted model turn | Reconstruct the execution environment and compare it with the journal before continuing. | The recorded execution authority must match, including declared tool identities, schemas and replay policies. Old intent never grants a second dispatch. |
+
+Saved children share a `.ion-children/` directory beside the root journal. Inspection can read them, but root resume cannot take over a delegated journal. A persisted child cancelled by its parent retains its journal identity in the tool result. Command dispositions in `CloseReport` describe joined outcomes, not just whether someone requested a stop.
 
 A saved model binding identifies a connection. Two discoveries with the same provider and model name cannot disambiguate different endpoints, API formats, credential sources or Chat token fields. A reported context limit belongs to the connection; a user override takes precedence. Picker availability is advisory. The application resolves credentials again when building a client.
 

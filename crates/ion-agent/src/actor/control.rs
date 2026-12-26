@@ -4,7 +4,7 @@ use ion_session::{Event, MachineError};
 use tokio::sync::{mpsc, watch};
 
 use super::{CloseMode, Command, InterruptReport, SessionActor, StopReply, reply};
-use crate::{RuntimeError, ToolUpdate};
+use crate::RuntimeError;
 
 pub(super) struct Inbox {
     rx: mpsc::Receiver<Command>,
@@ -195,7 +195,7 @@ impl SessionActor {
         }
     }
 
-    async fn idle(&self) -> Result<(), RuntimeError> {
+    pub(super) async fn idle(&self) -> Result<(), RuntimeError> {
         if self.work.restoring() {
             return Err(RuntimeError::RecoveryInProgress);
         }
@@ -212,20 +212,6 @@ impl SessionActor {
             return Err(MachineError::TurnActive(a.turn).into());
         }
         Ok(())
-    }
-
-    fn update_tools(&mut self, tools: Option<ToolUpdate>) {
-        let Some(tools) = tools else { return };
-        let mut next = self.prepare_tools();
-        next.tools = match tools {
-            ToolUpdate::Replace(catalog, restorer) => {
-                Arc::make_mut(&mut self.profile).restorer = restorer;
-                catalog
-            }
-            ToolUpdate::Overlay(tools) => next.tools.overlay(tools),
-        }
-        .for_policy(&self.profile.policy);
-        self.install(next);
     }
 
     async fn snapshot<T: Send + 'static>(
@@ -278,128 +264,7 @@ impl SessionActor {
                     });
                 reply(tx, out)?;
             }
-            Command::SetModel {
-                provider,
-                model,
-                context_window,
-                effort,
-                tools,
-                tx,
-            } => {
-                let out = async {
-                    self.idle().await?;
-                    if model.provider.0.is_empty() || model.model.0.is_empty() {
-                        return Err(RuntimeError::InvalidConfig("invalid model route".into()));
-                    }
-                    if context_window == Some(0) {
-                        return Err(RuntimeError::InvalidConfig(
-                            "context window must be positive".into(),
-                        ));
-                    }
-                    crate::RuntimeProfile::validate_effort(provider.as_ref(), &model, effort)?;
-                    let entry = ion_session::Entry::ModelSelected {
-                        model: model.clone(),
-                    };
-                    self.store
-                        .commit(move |s| {
-                            let head = s.journal().head()?;
-                            s.commit(ion_session::CommitPlan::new(&head, vec![entry]))?;
-                            Ok(())
-                        })
-                        .await?;
-                    let p = Arc::make_mut(&mut self.profile);
-                    p.provider = provider;
-                    p.model = model;
-                    p.compaction.context_window = context_window;
-                    p.effort = effort;
-                    self.update_tools(tools);
-                    self.reset_request_cache(false);
-                    Ok(())
-                }
-                .await;
-                reply(tx, out)?;
-            }
-            Command::RefreshProviders {
-                active,
-                summary,
-                tx,
-            } => {
-                let out = async {
-                    if active
-                        .as_ref()
-                        .is_some_and(|(_, m)| *m != self.profile.model)
-                        || summary.as_ref().is_some_and(|(_, m)| {
-                            self.profile
-                                .compaction
-                                .summarizer
-                                .as_ref()
-                                .is_none_or(|(_, current)| current != m)
-                        })
-                    {
-                        return Err(RuntimeError::InvalidConfig(
-                            "model changed before provider reload".into(),
-                        ));
-                    }
-                    match self.idle().await {
-                        Ok(()) | Err(RuntimeError::PassiveTurn(_)) => {}
-                        Err(err) => return Err(err),
-                    }
-                    if let Some((provider, model)) = &active {
-                        crate::RuntimeProfile::validate_effort(
-                            provider.as_ref(),
-                            model,
-                            self.profile.effort,
-                        )?;
-                    }
-                    let reset = active.is_some();
-                    let profile = Arc::make_mut(&mut self.profile);
-                    if let Some((provider, _)) = active {
-                        profile.provider = provider;
-                    }
-                    if summary.is_some() {
-                        profile.compaction.summarizer = summary;
-                    }
-                    if reset {
-                        self.reset_request_cache(false);
-                    }
-                    Ok(())
-                }
-                .await;
-                reply(tx, out)?;
-            }
-            Command::ReloadProfile { profile, tx } => {
-                let out = async {
-                    self.require_idle_root("profile reload requires an idle root session")
-                        .await?;
-                    profile.validate()?;
-                    if profile.model != self.profile.model || profile.cwd != self.profile.cwd {
-                        return Err(RuntimeError::InvalidConfig(
-                            "reload must preserve the session's model and workspace".into(),
-                        ));
-                    }
-                    self.catalog
-                        .publish(self.catalog.staged().as_ref(), profile.tools.clone());
-                    self.profile = profile;
-                    self.reset_request_cache(true);
-                    Ok(())
-                };
-                reply(tx, out.await)?;
-            }
-            Command::SetToolsEnabled { tools, enabled, tx } => {
-                let out = async {
-                    self.require_idle_root("tool changes require an idle root session")
-                        .await?;
-                    let mut next = self.prepare_tools();
-                    next.tools = if enabled {
-                        next.tools.with_tools(tools, &self.profile.policy)?
-                    } else {
-                        next.tools.without_tools(tools)
-                    };
-                    self.install(next);
-                    Ok(())
-                };
-                reply(tx, out.await)?;
-            }
+            Command::Reconfigure { change, tx } => reply(tx, self.reconfigure(change).await)?,
             Command::SetAutoCompact { enabled, tx } => {
                 Arc::make_mut(&mut self.profile).compaction.enabled = enabled;
                 reply(tx, Ok(()))?;
@@ -586,22 +451,5 @@ impl SessionActor {
             }
         }
         Ok(())
-    }
-
-    async fn require_idle_root(&self, message: &str) -> Result<(), RuntimeError> {
-        self.idle().await?;
-        if self.depth != 0 || self.stop_hook.is_some() {
-            return Err(RuntimeError::InvalidConfig(message.into()));
-        }
-        Ok(())
-    }
-
-    fn reset_request_cache(&mut self, full: bool) {
-        if full {
-            self.owner.requests = Default::default();
-        } else {
-            self.owner.requests.reset_images();
-        }
-        self.hint = Default::default();
     }
 }

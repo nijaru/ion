@@ -5,6 +5,7 @@ mod compact;
 mod control;
 mod drive;
 mod progress;
+mod reconfigure;
 mod recovery;
 mod scope;
 mod settlement;
@@ -460,9 +461,14 @@ impl SessionActor {
     }
 
     fn install(&mut self, next: Activation) {
-        self.catalog
-            .publish(next.staged.as_ref(), next.tools.clone());
         Arc::make_mut(&mut self.profile).tools = next.tools;
+        self.publish_tools(next.staged.as_ref());
+    }
+
+    // Only the installed profile defines active tools. A newer staged catalog
+    // must survive publication of an earlier admission.
+    fn publish_tools(&self, staged: Option<&Arc<ToolCatalog>>) {
+        self.catalog.publish(staged, self.profile.tools.clone());
     }
 
     fn publish(&self, notice: Notice) {

@@ -39,7 +39,7 @@ async fn replay_stops_at_its_original_head_and_does_not_hold_the_writer() {
 }
 
 #[tokio::test]
-async fn agent_and_session_share_tool_history_and_can_exchange_a_journal() {
+async fn saved_and_memory_sessions_produce_equivalent_tool_history() {
     let script = Arc::new(ScriptedProvider::new(
         (0..2)
             .flat_map(|_| {

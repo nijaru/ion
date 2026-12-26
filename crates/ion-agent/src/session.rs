@@ -22,7 +22,11 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     ModelProvider, RuntimeBuilder, RuntimeError, RuntimeProfile, Tool, ToolCatalog,
-    actor::{Disk, SessionActor, command::Command, join_error},
+    actor::{
+        Disk, SessionActor,
+        command::{Command, Reconfigure},
+        join_error,
+    },
 };
 
 #[derive(Clone)]
@@ -165,6 +169,10 @@ impl Session {
         &self.catalog
     }
 
+    async fn reconfigure(&self, change: Reconfigure) -> Result<(), RuntimeError> {
+        self.ask(|tx| Command::Reconfigure { change, tx }).await
+    }
+
     /// Records an explicit idle selection before using the new model.
     pub async fn set_model(
         &self,
@@ -174,13 +182,12 @@ impl Session {
         effort: Option<Effort>,
         tools: Option<ToolUpdate>,
     ) -> Result<(), RuntimeError> {
-        self.ask(|tx| Command::SetModel {
+        self.reconfigure(Reconfigure::Model {
             provider,
             model,
             context_window,
             effort,
             tools,
-            tx,
         })
         .await
     }
@@ -192,18 +199,14 @@ impl Session {
         active: Option<(Arc<dyn ModelProvider>, ModelRef)>,
         summary: Option<(Arc<dyn ModelProvider>, ModelRef)>,
     ) -> Result<(), RuntimeError> {
-        self.ask(|tx| Command::RefreshProviders {
-            active,
-            summary,
-            tx,
-        })
-        .await
+        self.reconfigure(Reconfigure::Providers { active, summary })
+            .await
     }
 
     /// Replace a root session's idle runtime configuration without rebinding its model or cwd.
     pub async fn reload_profile(&self, profile: Arc<RuntimeProfile>) -> Result<(), RuntimeError> {
         let profile = Arc::new(Arc::unwrap_or_clone(profile).bind_tools());
-        self.ask(|tx| Command::ReloadProfile { profile, tx }).await
+        self.reconfigure(Reconfigure::Reload(profile)).await
     }
 
     /// Change a tool at an idle boundary without reloading workspace files or other registrations.
@@ -221,7 +224,7 @@ impl Session {
         tools: Vec<Arc<dyn Tool>>,
         enabled: bool,
     ) -> Result<(), RuntimeError> {
-        self.ask(|tx| Command::SetToolsEnabled { tools, enabled, tx })
+        self.reconfigure(Reconfigure::Tools { tools, enabled })
             .await
     }
 

@@ -9,6 +9,25 @@ pub(super) type ResultSlot<T = TurnSummary> = Option<Result<Arc<T>, RuntimeError
 pub(crate) type Settlement<T = TurnSummary> = watch::Receiver<ResultSlot<T>>;
 pub(crate) type StopReply = watch::Sender<ResultSlot<InterruptReport>>;
 
+pub(crate) enum Reconfigure {
+    Providers {
+        active: Option<(Arc<dyn crate::ModelProvider>, ModelRef)>,
+        summary: Option<(Arc<dyn crate::ModelProvider>, ModelRef)>,
+    },
+    Model {
+        provider: Arc<dyn crate::ModelProvider>,
+        model: ModelRef,
+        context_window: Option<u64>,
+        effort: Option<ion_ai::Effort>,
+        tools: Option<crate::ToolUpdate>,
+    },
+    Reload(Arc<RuntimeProfile>),
+    Tools {
+        tools: Vec<Arc<dyn crate::Tool>>,
+        enabled: bool,
+    },
+}
+
 pub(crate) enum Command {
     LookupSubmission {
         key: RequestKey,
@@ -63,26 +82,8 @@ pub(crate) enum Command {
     Settings {
         tx: Reply<crate::SessionSettings>,
     },
-    RefreshProviders {
-        active: Option<(Arc<dyn crate::ModelProvider>, ModelRef)>,
-        summary: Option<(Arc<dyn crate::ModelProvider>, ModelRef)>,
-        tx: Reply<()>,
-    },
-    SetModel {
-        provider: Arc<dyn crate::ModelProvider>,
-        model: ModelRef,
-        context_window: Option<u64>,
-        effort: Option<ion_ai::Effort>,
-        tools: Option<crate::ToolUpdate>,
-        tx: Reply<()>,
-    },
-    ReloadProfile {
-        profile: Arc<RuntimeProfile>,
-        tx: Reply<()>,
-    },
-    SetToolsEnabled {
-        tools: Vec<Arc<dyn crate::Tool>>,
-        enabled: bool,
+    Reconfigure {
+        change: Reconfigure,
         tx: Reply<()>,
     },
     SetAutoCompact {

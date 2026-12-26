@@ -132,6 +132,49 @@ async fn rejected_commands_leave_tools_staged_until_admission() {
 }
 
 #[tokio::test]
+async fn model_switch_publishes_the_same_tools_the_next_request_uses() {
+    use ion_agent::ToolUpdate;
+
+    let script = Arc::new(ScriptedProvider::new([say("ok"), say("ok")]));
+    let rt = Runtime::builder(script.clone(), model())
+        .tools(vec![unit("old")])
+        .build()
+        .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    let catalog = |name| ToolCatalog::new([unit(name)]).unwrap();
+    for (name, update, expected) in [
+        (
+            "overlay",
+            ToolUpdate::Overlay(catalog("added")),
+            vec!["added", "staged"],
+        ),
+        (
+            "replace",
+            ToolUpdate::Replace(catalog("only"), None),
+            vec!["only"],
+        ),
+    ] {
+        s.stage_tools(catalog("staged"));
+        let mut selected = model();
+        selected.model.0 = name.into();
+        s.set_model(script.clone(), selected.clone(), None, None, Some(update))
+            .await
+            .unwrap();
+        let active = s.catalog().iter_specs().collect::<Vec<_>>();
+        assert_eq!(
+            active.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+            expected
+        );
+        s.prompt("check").await.unwrap();
+        let requests = script.requests();
+        let req = requests.last().unwrap();
+        assert_eq!(req.model, selected);
+        assert_eq!(req.tools, active);
+    }
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn stage_tools_keeps_the_current_batch_frozen_and_commits_next_authority() {
     let discovered = ToolCatalog::new([unit("discovered")]).unwrap();
     let discover: Arc<dyn Tool> = Arc::new(fn_tool(

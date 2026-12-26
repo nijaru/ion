@@ -1,0 +1,137 @@
+use std::sync::Arc;
+
+use super::{Activation, SessionActor, command::Reconfigure};
+use crate::{RuntimeError, RuntimeProfile, ToolUpdate};
+
+impl SessionActor {
+    /// Owner-only configuration changes. Complete every fallible check and
+    /// required journal write before installing any part of the change.
+    pub(super) async fn reconfigure(&mut self, change: Reconfigure) -> Result<(), RuntimeError> {
+        match change {
+            Reconfigure::Model {
+                provider,
+                model,
+                context_window,
+                effort,
+                tools,
+            } => {
+                self.idle().await?;
+                if model.provider.0.is_empty() || model.model.0.is_empty() {
+                    return Err(RuntimeError::InvalidConfig("invalid model route".into()));
+                }
+                if context_window == Some(0) {
+                    return Err(RuntimeError::InvalidConfig(
+                        "context window must be positive".into(),
+                    ));
+                }
+                RuntimeProfile::validate_effort(provider.as_ref(), &model, effort)?;
+                let entry = ion_session::Entry::ModelSelected {
+                    model: model.clone(),
+                };
+                // Snapshot before the commit. Publishing the selection must not
+                // consume a new catalog staged while the writer was busy.
+                let tools = tools.map(|update| {
+                    let staged = self.catalog.staged();
+                    let (catalog, restorer) = match update {
+                        ToolUpdate::Replace(catalog, restorer) => (catalog, restorer),
+                        ToolUpdate::Overlay(additions) => {
+                            let base = staged.as_deref().unwrap_or(&self.profile.tools);
+                            (base.overlay(additions), self.profile.restorer.clone())
+                        }
+                    };
+                    let tools = catalog.for_policy(&self.profile.policy);
+                    (Activation { staged, tools }, restorer)
+                });
+                self.store
+                    .commit(move |s| {
+                        let head = s.journal().head()?;
+                        s.commit(ion_session::CommitPlan::new(&head, vec![entry]))?;
+                        Ok(())
+                    })
+                    .await?;
+                let profile = Arc::make_mut(&mut self.profile);
+                profile.provider = provider;
+                profile.model = model;
+                profile.compaction.context_window = context_window;
+                profile.effort = effort;
+                if let Some((next, restorer)) = tools {
+                    profile.restorer = restorer;
+                    self.install(next);
+                }
+                self.provider_changed();
+            }
+            Reconfigure::Providers { active, summary } => {
+                if active
+                    .as_ref()
+                    .is_some_and(|(_, m)| *m != self.profile.model)
+                    || summary.as_ref().is_some_and(|(_, m)| {
+                        self.profile
+                            .compaction
+                            .summarizer
+                            .as_ref()
+                            .is_none_or(|(_, current)| current != m)
+                    })
+                {
+                    return Err(RuntimeError::InvalidConfig(
+                        "model changed before provider reload".into(),
+                    ));
+                }
+                match self.idle().await {
+                    Ok(()) | Err(RuntimeError::PassiveTurn(_)) => {}
+                    Err(err) => return Err(err),
+                }
+                if let Some((provider, model)) = &active {
+                    RuntimeProfile::validate_effort(provider.as_ref(), model, self.profile.effort)?;
+                }
+                let profile = Arc::make_mut(&mut self.profile);
+                if summary.is_some() {
+                    profile.compaction.summarizer = summary;
+                }
+                if let Some((provider, _)) = active {
+                    profile.provider = provider;
+                    self.provider_changed();
+                }
+            }
+            Reconfigure::Reload(profile) => {
+                self.require_idle_root("profile reload requires an idle root session")
+                    .await?;
+                profile.validate()?;
+                if profile.model != self.profile.model || profile.cwd != self.profile.cwd {
+                    return Err(RuntimeError::InvalidConfig(
+                        "reload must preserve the session's model and workspace".into(),
+                    ));
+                }
+                let staged = self.catalog.staged();
+                self.profile = profile;
+                self.publish_tools(staged.as_ref());
+                self.owner.requests = Default::default();
+                self.hint = Default::default();
+            }
+            Reconfigure::Tools { tools, enabled } => {
+                self.require_idle_root("tool changes require an idle root session")
+                    .await?;
+                let mut next = self.prepare_tools();
+                next.tools = if enabled {
+                    next.tools.with_tools(tools, &self.profile.policy)?
+                } else {
+                    next.tools.without_tools(tools)
+                };
+                self.install(next);
+            }
+        }
+        Ok(())
+    }
+
+    async fn require_idle_root(&self, message: &str) -> Result<(), RuntimeError> {
+        self.idle().await?;
+        if self.depth != 0 || self.stop_hook.is_some() {
+            return Err(RuntimeError::InvalidConfig(message.into()));
+        }
+        Ok(())
+    }
+
+    fn provider_changed(&mut self) {
+        self.owner.requests.reset_images();
+        self.hint = Default::default();
+    }
+}
