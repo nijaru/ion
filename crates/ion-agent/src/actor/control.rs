@@ -152,12 +152,10 @@ impl SessionActor {
                     let stopped = self.stop().await;
                     match request {
                         super::settlement::Stop::Requested(tx) => reply(tx, stopped)?,
-                        super::settlement::Stop::Scheduled => {
-                            // A rejected stop is not settlement. Report it only after
-                            // the worker and cleanup have joined.
+                        super::settlement::Stop::Pending => {
                             super::check_commit(&stopped)?;
                             if let Some(task) = &mut self.task {
-                                task.scheduled_result(stopped);
+                                task.pending_result(stopped);
                             }
                         }
                     }
@@ -315,8 +313,7 @@ impl SessionActor {
                     p.compaction.context_window = context_window;
                     p.effort = effort;
                     self.update_tools(tools);
-                    self.owner.requests.reset_images();
-                    self.hint = Default::default();
+                    self.reset_request_cache(false);
                     Ok(())
                 }
                 .await;
@@ -354,14 +351,16 @@ impl SessionActor {
                             self.profile.effort,
                         )?;
                     }
+                    let reset = active.is_some();
                     let profile = Arc::make_mut(&mut self.profile);
                     if let Some((provider, _)) = active {
                         profile.provider = provider;
-                        self.owner.requests.reset_images();
-                        self.hint = Default::default();
                     }
                     if summary.is_some() {
                         profile.compaction.summarizer = summary;
+                    }
+                    if reset {
+                        self.reset_request_cache(false);
                     }
                     Ok(())
                 }
@@ -370,12 +369,8 @@ impl SessionActor {
             }
             Command::ReloadProfile { profile, tx } => {
                 let out = async {
-                    self.idle().await?;
-                    if self.depth != 0 || self.stop_hook.is_some() {
-                        return Err(RuntimeError::InvalidConfig(
-                            "profile reload requires an idle root session".into(),
-                        ));
-                    }
+                    self.require_idle_root("profile reload requires an idle root session")
+                        .await?;
                     profile.validate()?;
                     if profile.model != self.profile.model || profile.cwd != self.profile.cwd {
                         return Err(RuntimeError::InvalidConfig(
@@ -385,20 +380,15 @@ impl SessionActor {
                     self.catalog
                         .publish(self.catalog.staged().as_ref(), profile.tools.clone());
                     self.profile = profile;
-                    self.owner.requests = Default::default();
-                    self.hint = Default::default();
+                    self.reset_request_cache(true);
                     Ok(())
                 };
                 reply(tx, out.await)?;
             }
             Command::SetToolsEnabled { tools, enabled, tx } => {
                 let out = async {
-                    self.idle().await?;
-                    if self.depth != 0 || self.stop_hook.is_some() {
-                        return Err(RuntimeError::InvalidConfig(
-                            "tool changes require an idle root session".into(),
-                        ));
-                    }
+                    self.require_idle_root("tool changes require an idle root session")
+                        .await?;
                     let mut next = self.prepare_tools();
                     next.tools = if enabled {
                         next.tools.with_tools(tools, &self.profile.policy)?
@@ -498,7 +488,7 @@ impl SessionActor {
                     }
                 };
                 let out = self.admit(ev, next, guard).await;
-                tx.send(self, out, Ok)?;
+                reply(tx, out)?;
             }
             Command::Image { model, input, tx } => {
                 let out = async {
@@ -596,5 +586,22 @@ impl SessionActor {
             }
         }
         Ok(())
+    }
+
+    async fn require_idle_root(&self, message: &str) -> Result<(), RuntimeError> {
+        self.idle().await?;
+        if self.depth != 0 || self.stop_hook.is_some() {
+            return Err(RuntimeError::InvalidConfig(message.into()));
+        }
+        Ok(())
+    }
+
+    fn reset_request_cache(&mut self, full: bool) {
+        if full {
+            self.owner.requests = Default::default();
+        } else {
+            self.owner.requests.reset_images();
+        }
+        self.hint = Default::default();
     }
 }

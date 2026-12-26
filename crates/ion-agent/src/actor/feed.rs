@@ -1,6 +1,10 @@
-use super::{agent::closed, store::Port};
+use super::store::Port;
 use crate::{Notice, Observer, Record, RuntimeError, Seq, SessionClient};
 use tokio::sync::watch;
+
+fn closed(error: &watch::Receiver<Option<RuntimeError>>) -> RuntimeError {
+    error.borrow().clone().unwrap_or(RuntimeError::Closed)
+}
 
 /// Committed records through a fixed revision. Like Feed, this does not
 /// keep the session or its writer lease alive.

@@ -516,10 +516,10 @@ async fn task_retries_the_same_attempt_once_without_replaying_a_tool() {
         })
         .build()
         .unwrap();
-    let mut agent = Agent::memory(&rt).await.unwrap();
-    agent.prompt("settled").await.unwrap();
-    assert_eq!(agent.prompt("tool").await.unwrap().text, "recovered");
-    let rows = agent.page(Seq(0), 64).await.unwrap();
+    let s = rt.open_memory().await.unwrap();
+    s.prompt("settled").await.unwrap();
+    assert_eq!(s.prompt("tool").await.unwrap().text, "recovered");
+    let rows = s.page(Seq(0), 64).await.unwrap();
     assert_eq!(
         rows.iter()
             .filter(|row| matches!(row.entry, Entry::ToolResult { .. }))
@@ -540,7 +540,7 @@ async fn task_retries_the_same_attempt_once_without_replaying_a_tool() {
             .flat_map(|msg| &msg.parts)
             .any(|part| matches!(part,ContentPart::ToolResult {call_id,..} if call_id=="once"))
     );
-    agent.close().await.unwrap();
+    s.close().await.unwrap();
 }
 
 #[tokio::test]
@@ -1029,47 +1029,16 @@ async fn steering_during_compaction_stays_on_the_active_turn() {
 
 #[tokio::test]
 async fn interrupt_aborts_automatic_summarization_without_committing_a_cut() {
-    for task in [false, true] {
-        stop_summarizing(task).await;
-    }
-}
-
-async fn stop_summarizing(task: bool) {
     let (tx, rx) = oneshot::channel();
     let summary: EventStream = Box::pin(stream::once(async {
         tx.send(()).unwrap();
         std::future::pending().await
     }));
     let (rt, script) = summarizing(summary);
-    if task {
-        let mut agent = Agent::memory(&rt).await.unwrap();
-        agent.prompt("first task").await.unwrap();
-        agent.start(Input::text("next task")).unwrap();
-        tokio::time::timeout(Duration::from_secs(2), async {
-            rx.await.unwrap();
-            agent.stop();
-            let Outcome::Finished(end) = agent.join().await.unwrap() else {
-                panic!()
-            };
-            assert_eq!(end.outcome, TurnOutcome::Stopped);
-        })
-        .await
-        .unwrap();
-        assert_eq!(script.requests().len(), 1);
-        assert!(
-            !agent
-                .page(Seq(0), 64)
-                .await
-                .unwrap()
-                .iter()
-                .any(|r| matches!(r.entry, Entry::Compaction { .. }))
-        );
-        agent.close().await.unwrap();
-        return;
-    }
     let s = rt.open_memory().await.unwrap();
     s.prompt("first task").await.unwrap();
-    let turn = s.submit(input("next task")).await.unwrap().turn();
+    let run = s.submit(input("next task")).await.unwrap();
+    let turn = run.turn();
     tokio::time::timeout(Duration::from_secs(2), async {
         rx.await.unwrap();
         s.interrupt().await.unwrap();

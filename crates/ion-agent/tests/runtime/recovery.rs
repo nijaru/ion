@@ -59,7 +59,7 @@ fn interrupted(rt: &Runtime, path: &std::path::Path) -> SqliteJournal {
 
 #[tokio::test]
 async fn scheduled_recovery_can_stop_before_and_after_admission_without_polling_join() {
-    use ion_agent::{Agent, EventStream, Input, Outcome, TurnOutcome};
+    use ion_agent::{EventStream, TurnOutcome};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("paused.db");
     let entered = Arc::new(Notify::new());
@@ -72,30 +72,31 @@ async fn scheduled_recovery_can_stop_before_and_after_admission_without_polling_
         .build()
         .unwrap();
     drop(interrupted(&rt, &path));
-    let mut agent = Agent::existing(&rt, &path).await.unwrap();
-    let proof = agent.recovery().await.unwrap().unwrap();
-    agent.start(Input::Recover(proof.clone())).unwrap();
-    agent.stop();
+    let s = rt.open_existing(&path).await.unwrap();
+    let proof = s.recovery().await.unwrap().unwrap();
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
     assert!(matches!(
-        agent.join().await,
+        s.resume(proof.clone(), cancelled).await,
         Err(RuntimeError::RecoveryCancelled)
     ));
-    assert_eq!(agent.recovery().await.unwrap(), Some(proof.clone()));
+    assert_eq!(s.recovery().await.unwrap(), Some(proof.clone()));
 
-    agent.start(Input::Recover(proof)).unwrap();
+    let run = s
+        .resume(proof, CancellationToken::new())
+        .await
+        .unwrap()
+        .expect("expected a recovered run");
     timeout(Duration::from_secs(5), entered.notified())
         .await
         .unwrap();
-    agent.stop();
-    let Outcome::Finished(end) = timeout(Duration::from_secs(5), agent.join())
+    run.request_stop().await.unwrap();
+    let end = timeout(Duration::from_secs(5), run.wait())
         .await
         .unwrap()
-        .unwrap()
-    else {
-        panic!("expected a recovered run");
-    };
+        .unwrap();
     assert_eq!(end.outcome, TurnOutcome::Stopped);
-    agent.close().await.unwrap();
+    s.close().await.unwrap();
 }
 
 #[tokio::test]

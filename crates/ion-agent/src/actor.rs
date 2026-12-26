@@ -1,5 +1,3 @@
-mod agent;
-pub use agent::{Agent, Input, Outcome};
 mod feed;
 pub use feed::{Feed, Replay};
 mod batch;
@@ -80,7 +78,6 @@ pub(crate) struct SessionActor {
     owner: owner::Owner,
     task: Option<settlement::Task>,
     follow_ups: Arc<crate::session::FollowUps>,
-    active: watch::Sender<Option<TurnId>>,
     cancel: Option<CancellationToken>,
     work: drive::Work,
     interrupt: Option<StopReply>,
@@ -153,7 +150,6 @@ impl SessionActor {
 
         let (tx, rx) = mpsc::channel(COMMANDS);
         let (settled, _) = watch::channel(None);
-        let (active, target) = watch::channel(None);
         let port = store.port();
         let weak = notices.downgrade();
         // Only the owner holds shutdown. Clients can outlive it without
@@ -192,7 +188,6 @@ impl SessionActor {
             settled,
             owner: owner::Owner::recovered(output),
             task: None,
-            active,
             cancel: None,
             work: drive::Work::Idle,
             interrupt: None,
@@ -206,7 +201,6 @@ impl SessionActor {
             client: Arc::new(SessionClient {
                 follow_ups,
                 port,
-                active: target,
                 tx,
                 control,
                 interrupt: Default::default(),
@@ -432,11 +426,12 @@ impl SessionActor {
             self.track(change);
         }
         if installed.stop {
-            // Cancellation raced the commit. The same run-scoped signal as
-            // a scheduled SDK stop wins before the next driver dispatch.
-            let token = self.token()?;
-            token.cancel();
-            self.schedule_stop(token)?;
+            // Cancellation raced the commit; stop before the next driver dispatch.
+            self.token()?.cancel();
+            let task = self.task.as_mut().ok_or_else(|| {
+                ion_session::MachineError::InvalidEvent("missing admitted run".into())
+            })?;
+            task.stop_pending = true;
         }
         match installed.signal {
             Some(Signal::Cancel(turn)) => self.signal_stop(turn),

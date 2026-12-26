@@ -64,8 +64,7 @@ impl Tool for Boom {
 #[tokio::test]
 async fn task_commits_parallel_results_before_the_barrier_and_joins_on_stop() {
     use ion_agent::{
-        Agent, Entry, Hook, HookFuture, HookPipeline, Input, Notice, Outcome, Seq, ToolStatus,
-        TurnId, TurnOutcome,
+        Entry, Hook, HookFuture, HookPipeline, Notice, Seq, ToolStatus, TurnId, TurnOutcome,
     };
 
     struct Stop {
@@ -112,15 +111,15 @@ async fn task_commits_parallel_results_before_the_barrier_and_joins_on_stop() {
             .tools(tools)
             .build()
             .unwrap();
-        let mut agent = Agent::memory(&runtime).await.unwrap();
-        let mut feed = agent.follow(Seq(0));
-        agent.start(Input::text("batch")).unwrap();
+        let s = runtime.open_memory().await.unwrap();
+        let mut feed = s.follow(Seq(0));
+        let run = s.submit(crate::input("batch")).await.unwrap();
         tokio::time::timeout(Duration::from_secs(5), async {
             let mut pair = [rx.recv().await.unwrap(), rx.recv().await.unwrap()];
             pair.sort();
             assert_eq!(pair, ["left", "right"]);
             if stop {
-                agent.stop();
+                run.request_stop().await.unwrap();
             } else {
                 gates[1].add_permits(1);
             }
@@ -142,9 +141,7 @@ async fn task_commits_parallel_results_before_the_barrier_and_joins_on_stop() {
                     gates[i].add_permits(1);
                 }
             }
-            let Outcome::Finished(end) = agent.join().await.unwrap() else {
-                panic!()
-            };
+            let end = run.wait().await.unwrap();
             assert_eq!(
                 end.outcome,
                 if stop {
@@ -156,7 +153,7 @@ async fn task_commits_parallel_results_before_the_barrier_and_joins_on_stop() {
         })
         .await
         .unwrap();
-        let rows = agent.page(Seq(0), 64).await.unwrap();
+        let rows = s.page(Seq(0), 64).await.unwrap();
         let results: Vec<_> = rows
             .iter()
             .filter_map(|r| match &r.entry {
@@ -179,7 +176,7 @@ async fn task_commits_parallel_results_before_the_barrier_and_joins_on_stop() {
             ]
         );
         assert_eq!(script.requests().len(), if stop { 1 } else { 2 });
-        agent.close().await.unwrap();
+        s.close().await.unwrap();
     }
 }
 

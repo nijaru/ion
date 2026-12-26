@@ -209,12 +209,17 @@ async fn main() -> Result<(), RuntimeError> {
     tier2().await?;
     interrupt().await?;
     let rt = Runtime::builder(ScriptedProvider::new([reply("done")]), model()).build()?;
-    let mut agent = ion_agent::Agent::memory(&rt).await?;
-    let mut feed = agent.follow(ion_agent::Seq(0));
-    agent.start(ion_agent::Input::text("run"))?;
+    let session = rt.open_memory().await?;
+    let mut feed = session.follow(ion_agent::Seq(0));
+    let run = session
+        .submit(Message {
+            role: Role::User,
+            parts: vec![ContentPart::Text("run".into())],
+        })
+        .await?;
     let _event = feed.next().await?;
-    let _outcome = agent.join().await?;
-    agent.close().await?;
+    let _summary = run.wait().await?;
+    session.close().await?;
     Ok(())
 }
 "#;

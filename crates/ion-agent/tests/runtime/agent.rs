@@ -69,10 +69,10 @@ async fn agent_and_session_share_tool_history_and_can_exchange_a_journal() {
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("task.db");
-    let mut agent = Agent::saved(&rt, &path).await.unwrap();
-    let result = agent.prompt("echo seven").await.unwrap();
-    let rows = agent.page(Seq(0), 32).await.unwrap();
-    let mut replay = agent.follow(Seq(0));
+    let session = rt.open_or_create(&path).await.unwrap();
+    let result = session.prompt("echo seven").await.unwrap();
+    let rows = session.page(Seq(0), 32).await.unwrap();
+    let mut replay = session.follow(Seq(0));
     assert!(
         rows.iter()
             .any(|r| matches!(r.entry, Entry::ModelContext { change: None, .. }))
@@ -80,7 +80,6 @@ async fn agent_and_session_share_tool_history_and_can_exchange_a_journal() {
     for row in &rows {
         assert_eq!(replay.next().await.unwrap(), Notice::Committed(row.clone()));
     }
-    let session = agent.into_session().ok().unwrap();
     assert_eq!(session.history().unwrap().page(Seq(0), 32).unwrap(), rows);
     assert!(rt.open_existing(&path).await.is_err());
 
@@ -100,9 +99,9 @@ async fn agent_and_session_share_tool_history_and_can_exchange_a_journal() {
 
     assert_eq!(session.prompt("follow up").await.unwrap().turn, TurnId(2));
     session.close().await.unwrap();
-    let agent = Agent::existing(&rt, path).await.unwrap();
-    assert!(agent.revision().await.unwrap() > result.rev);
-    agent.close().await.unwrap();
+    let reopened = rt.open_existing(&path).await.unwrap();
+    assert!(reopened.status().await.unwrap().0 > result.rev);
+    reopened.close().await.unwrap();
 }
 
 #[tokio::test]
@@ -123,37 +122,29 @@ async fn steering_receipts_are_idempotent_and_late_delivery_cannot_change_the_ne
         Ok(done("second")),
     ]));
     let rt = Runtime::builder(script.clone(), model()).build().unwrap();
-    let mut agent = Agent::memory(&rt).await.unwrap();
-    let premature = agent.steer(TurnId(1), None, "not yet");
-    agent.start(Input::text("first")).unwrap();
+    let s = rt.open_memory().await.unwrap();
+    let run = s.submit(input("first")).await.unwrap();
     timeout(Duration::from_secs(3), ready)
         .await
         .unwrap()
         .unwrap();
-    let mut agent = *agent.into_session().err().unwrap();
-    let turn = agent.active_turn().unwrap();
-    assert!(matches!(
-        premature.await,
-        Err(RuntimeError::AdmissionCancelled)
-    ));
+    let turn = run.turn();
     let key = || Some(RequestKey("steer".into()));
-    let late = agent.steer(turn, None, "too late");
-    agent.steer(turn, key(), "update").await.unwrap();
-    agent.steer(turn, key(), "update").await.unwrap();
+    let late = s.steer(turn, None, input("too late"));
+    s.steer(turn, key(), input("update")).await.unwrap();
+    s.steer(turn, key(), input("update")).await.unwrap();
     assert!(matches!(
-        agent.steer(turn, key(), "different").await,
+        s.steer(turn, key(), input("different")).await,
         Err(RuntimeError::Machine(MachineError::KeyConflict(_)))
     ));
     release.send(()).unwrap();
-    let Outcome::Finished(end) = agent.join().await.unwrap() else {
-        panic!()
-    };
+    let end = run.wait().await.unwrap();
     assert_eq!(end.text, "initialupdated");
-    agent.start(Input::text("another")).unwrap();
+    let second = s.submit(input("another")).await.unwrap();
     assert!(late.await.is_err());
-    agent.join().await.unwrap();
-    agent.steer(turn, key(), "update").await.unwrap();
-    let rows = agent.page(Seq(0), 64).await.unwrap();
+    second.wait().await.unwrap();
+    s.steer(turn, key(), input("update")).await.unwrap();
+    let rows = s.page(Seq(0), 64).await.unwrap();
     assert_eq!(
         rows.iter()
             .filter(|row| matches!(row.entry, Entry::SteerAdmitted { .. }))
@@ -161,7 +152,7 @@ async fn steering_receipts_are_idempotent_and_late_delivery_cannot_change_the_ne
         1
     );
     assert_eq!(script.requests().len(), 3);
-    agent.close().await.unwrap();
+    s.close().await.unwrap();
 }
 
 #[tokio::test]
@@ -177,50 +168,50 @@ async fn attached_and_lagged_feeds_recover_the_paused_tail_after_replay() {
     });
     let script = ScriptedProvider::from_streams(prior.chain([Ok(paused)]));
     let rt = Runtime::builder(script, model()).build().unwrap();
-    let mut agent = Agent::memory(&rt).await.unwrap();
+    let s = rt.open_memory().await.unwrap();
     timeout(Duration::from_secs(5), async {
-        agent.prompt("first").await.unwrap();
-        let mut slow = agent.follow(Seq(0));
-        let first = agent.revision().await.unwrap();
+        s.prompt("first").await.unwrap();
+        let mut slow = s.follow(Seq(0));
+        let first = s.status().await.unwrap().0;
         while slow.revision() < first {
             slow.next().await.unwrap();
         }
         // Overflow the live subscription, then leave two different snapshots
         // at the same revision in the retained broadcast window.
         for _ in 1..72 {
-            agent.prompt("more").await.unwrap();
+            s.prompt("more").await.unwrap();
         }
-        let old = agent.revision().await.unwrap();
-        let mut witness = agent.follow(old);
-        agent.start(Input::text("last")).unwrap();
+        let old = s.status().await.unwrap().0;
+        let mut witness = s.follow(old);
+        let run = s.submit(input("last")).await.unwrap();
         for (delta, expected) in [("one", "one"), (" two", "one two")] {
             tx.send(StreamEvent::TextDelta(delta.into())).await.unwrap();
             while !matches!(witness.next().await.unwrap(), Notice::Live { tail, .. } if tail.text == expected) {}
         }
-        let rev = agent.revision().await.unwrap();
-        let mut feeds = [agent.follow(rev), agent.follow(old), slow];
+        let rev = s.status().await.unwrap().0;
+        let mut feeds = [s.follow(rev), s.follow(old), slow];
         for feed in &mut feeds {
             while feed.revision() < rev {
-                for row in agent.page(feed.revision(), 64).await.unwrap() {
+                for row in s.page(feed.revision(), 64).await.unwrap() {
                     assert_eq!(feed.next().await.unwrap(), Notice::Committed(row));
                 }
             }
             let note = feed.next().await.unwrap();
             assert!(matches!(&note, Notice::Live { rev: at, turn, tail }
-                if *at == rev && *turn == agent.active_turn() && tail.text == "one two"), "{note:?}");
+                if *at == rev && *turn == Some(run.turn()) && tail.text == "one two"), "{note:?}");
         }
         tx.send(StreamEvent::TextDelta(" three".into())).await.unwrap();
         for feed in &mut feeds {
             assert!(matches!(feed.next().await.unwrap(), Notice::Live { tail, .. } if tail.text == "one two three"));
         }
         tx.send(StreamEvent::Done(say("done"))).await.unwrap();
-        agent.join().await.unwrap();
-        for row in agent.page(rev, 32).await.unwrap() {
+        run.wait().await.unwrap();
+        for row in s.page(rev, 32).await.unwrap() {
             for feed in &mut feeds {
                 assert_eq!(feed.next().await.unwrap(), Notice::Committed(row.clone()));
             }
         }
-        agent.close().await.unwrap();
+        s.close().await.unwrap();
     }).await.unwrap();
 }
 
@@ -231,27 +222,27 @@ async fn lagged_feed_catches_up_once_without_retaining_writer_or_stopping_work()
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("lag.db");
-    let mut agent = Agent::saved(&rt, &path).await.unwrap();
-    let mut feed = agent.follow(Seq(0));
+    let s = rt.open_or_create(&path).await.unwrap();
+    let mut feed = s.follow(Seq(0));
     // Queue the empty catch-up read before admission so lag occurs in live mode.
-    let (first, answer) = tokio::join!(biased; feed.next(), agent.prompt("first"));
+    let (first, answer) = tokio::join!(biased; feed.next(), s.prompt("first"));
     assert!(matches!(first.unwrap(), Notice::Committed(_)));
     assert_eq!(answer.unwrap().text, "ok");
-    while feed.revision() < agent.revision().await.unwrap() {
+    while feed.revision() < s.status().await.unwrap().0 {
         feed.next().await.unwrap();
     }
     // The first settlement notice is still queued before the second admission.
-    assert_eq!(agent.prompt("second").await.unwrap().text, "ok");
-    while feed.revision() < agent.revision().await.unwrap() {
+    assert_eq!(s.prompt("second").await.unwrap().text, "ok");
+    while feed.revision() < s.status().await.unwrap().0 {
         assert!(matches!(
             feed.next().await.unwrap(),
             Notice::Committed(_) | Notice::Live { .. }
         ));
     }
     for _ in 2..72 {
-        assert_eq!(agent.prompt("more").await.unwrap().text, "ok");
+        assert_eq!(s.prompt("more").await.unwrap().text, "ok");
     }
-    let end = agent.revision().await.unwrap();
+    let end = s.status().await.unwrap().0;
     timeout(Duration::from_secs(5), async {
         while feed.revision() < end {
             let before = feed.revision();
@@ -262,36 +253,12 @@ async fn lagged_feed_catches_up_once_without_retaining_writer_or_stopping_work()
     })
     .await
     .unwrap();
-    agent.close().await.unwrap();
-    let other = Runtime::builder(ScriptedProvider::new([]), model())
-        .cwd(dir.path())
-        .build()
-        .unwrap();
-    assert!(matches!(
-        Agent::existing(&other, &path).await,
-        Err(RuntimeError::InvalidConfig(_))
-    ));
-    let agent = Agent::existing(&rt, path).await.unwrap();
-    assert_eq!(agent.revision().await.unwrap(), end);
-    assert!(agent.recovery().await.unwrap().is_none());
+    s.close().await.unwrap();
+    let reopened = rt.open_existing(&path).await.unwrap();
+    assert_eq!(reopened.status().await.unwrap().0, end);
+    assert!(reopened.recovery().await.unwrap().is_none());
     drop(feed);
-    agent.close().await.unwrap();
-}
-
-#[tokio::test]
-async fn stop_before_admission_does_not_dispatch_or_consume_a_turn() {
-    let script = Arc::new(ScriptedProvider::new([say("only response")]));
-    let rt = Runtime::builder(script.clone(), model()).build().unwrap();
-    let mut agent = Agent::memory(&rt).await.unwrap();
-    agent.start(Input::text("cancel")).unwrap();
-    agent.stop();
-    assert!(matches!(
-        agent.join().await,
-        Err(RuntimeError::AdmissionCancelled)
-    ));
-    assert!(script.requests().is_empty());
-    assert_eq!(agent.prompt("first").await.unwrap().turn, TurnId(1));
-    agent.close().await.unwrap();
+    reopened.close().await.unwrap();
 }
 
 #[tokio::test]
@@ -355,17 +322,15 @@ async fn stop_effect(drop_owner: bool) {
         .build()
         .unwrap();
     let path = dir.path().join("stop.db");
-    let mut agent = Agent::saved(&rt, &path).await.unwrap();
-    agent.start(Input::text("hold")).unwrap();
-    let agent = timeout(Duration::from_secs(5), async {
-        tokio::select! {
-            end = agent.join() => panic!("early completion: {end:?}"),
-            () = entered.notified() => {}
-        }
+    let s = rt.open_or_create(&path).await.unwrap();
+    let run = s.submit(input("hold")).await.unwrap();
+    let s = timeout(Duration::from_secs(5), async {
+        entered.notified().await;
         if drop_owner {
-            let mut feed = agent.follow(Seq(0));
-            let steering = agent.steer(agent.active_turn().unwrap(), None, "late");
-            drop(agent);
+            let mut feed = s.follow(Seq(0));
+            let client = s.client();
+            let steering = client.steer(run.turn(), None, input("late"));
+            drop(s);
             stopped.notified().await;
             assert!(matches!(
                 rt.open_existing(&path).await,
@@ -373,29 +338,26 @@ async fn stop_effect(drop_owner: bool) {
             ));
             release.notify_one();
             while feed.next().await.is_ok() {}
-            let reopened = Agent::existing(&rt, &path).await.unwrap();
+            let reopened = rt.open_existing(&path).await.unwrap();
             assert!(reopened.recovery().await.unwrap().is_none());
             assert!(matches!(steering.await, Err(RuntimeError::Closed)));
             return reopened;
         }
-        agent.stop();
+        run.request_stop().await.unwrap();
         stopped.notified().await;
-        assert!(agent.start(Input::text("too early")).is_err());
-        let rows = agent.page(Seq(0), 32).await.unwrap();
+        let rows = s.page(Seq(0), 32).await.unwrap();
         assert!(matches!(
             rows.last().unwrap().entry,
             Entry::TurnStopRequested { .. }
         ));
         release.notify_one();
-        let Outcome::Finished(end) = agent.join().await.unwrap() else {
-            panic!("missing settlement")
-        };
+        let end = run.wait().await.unwrap();
         assert_eq!(end.outcome, TurnOutcome::Stopped);
-        agent
+        s
     })
     .await
     .unwrap();
-    let rows = agent.page(Seq(0), 32).await.unwrap();
+    let rows = s.page(Seq(0), 32).await.unwrap();
     let results: Vec<_> = rows
         .iter()
         .filter_map(|r| match &r.entry {
@@ -404,16 +366,16 @@ async fn stop_effect(drop_owner: bool) {
         })
         .collect();
     assert_eq!(results, [&ToolStatus::Unknown, &ToolStatus::Skipped]);
-    agent.close().await.unwrap();
+    s.close().await.unwrap();
     let session = rt.open_existing(&path).await.unwrap();
     assert_eq!(
         session.compact(None).await.unwrap(),
         CompactOutcome::Compacted
     );
     session.close().await.unwrap();
-    let mut agent = Agent::existing(&rt, &path).await.unwrap();
-    assert_eq!(agent.prompt("next").await.unwrap().text, "next");
-    agent.close().await.unwrap();
+    let s = rt.open_existing(&path).await.unwrap();
+    assert_eq!(s.prompt("next").await.unwrap().text, "next");
+    s.close().await.unwrap();
     assert_eq!(std::fs::read(dir.path().join("receipts")).unwrap(), b"x");
     let requests = script.requests();
     assert_eq!(requests.len(), 2);
@@ -661,26 +623,22 @@ async fn one_join_follows_a_committed_continuation_without_a_synthetic_model_ste
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("continuation.db");
-    let mut agent = Agent::saved(&rt, &path).await.unwrap();
-    let keyed = || Input::Prompt {
-        key: Some(RequestKey("req".into())),
-        message: input("finish"),
+    let s = rt.open_or_create(&path).await.unwrap();
+    let key = RequestKey("req".into());
+    let Admission::Started(run) = s.submit_keyed(key.clone(), input("finish")).await.unwrap()
+    else {
+        panic!("expected fresh run")
     };
-    agent.start(keyed()).unwrap();
-    let Outcome::Finished(end) = agent.join().await.unwrap() else {
-        panic!("missing settlement")
-    };
+    let end = run.wait().await.unwrap();
     assert_eq!((end.turn, end.text.as_str()), (TurnId(2), "answer"));
-    agent.start(keyed()).unwrap();
-    // Cancellation cannot erase an existing receipt or stop a later run.
-    agent.stop();
-    let Outcome::Existing(receipt) = agent.join().await.unwrap() else {
+    let Admission::Existing { receipt, .. } = s.submit_keyed(key, input("finish")).await.unwrap()
+    else {
         panic!("missing receipt")
     };
     assert_eq!(receipt.turn, TurnId(1));
     assert_eq!(script.requests().len(), 3);
-    assert_eq!(agent.prompt("next").await.unwrap().text, "unrelated");
-    agent.close().await.unwrap();
+    assert_eq!(s.prompt("next").await.unwrap().text, "unrelated");
+    s.close().await.unwrap();
 
     let s = rt.open_existing(path).await.unwrap();
     assert_eq!(s.wait(receipt.turn).await.unwrap().turn, TurnId(1));

@@ -4,10 +4,9 @@ use crate::{RuntimeError, ToolError};
 use ion_session::{MachineError, TurnId};
 use std::sync::Arc;
 use tokio::sync::{mpsc, watch};
-use tokio_util::sync::CancellationToken;
 
 pub(super) struct Task {
-    scheduled: Option<CancellationToken>,
+    pub(super) stop_pending: bool,
     stop_error: Option<RuntimeError>,
     joined: watch::Sender<ResultSlot>,
     request: mpsc::Sender<super::Reply<bool>>,
@@ -15,30 +14,26 @@ pub(super) struct Task {
 }
 
 pub(super) enum Stop {
-    Scheduled,
+    Pending,
     Requested(super::Reply<bool>),
 }
 
 pub(super) async fn stop_request(task: &mut Option<Task>) -> Option<Stop> {
     let task = task.as_mut()?;
-    let rx = task.stop.as_mut()?;
-    let Some(signal) = &task.scheduled else {
-        return rx.recv().await.map(Stop::Requested);
-    };
-    tokio::select! {
-        () = signal.cancelled() => Some(Stop::Scheduled),
-        tx = rx.recv() => tx.map(Stop::Requested),
+    if task.stop_pending {
+        return Some(Stop::Pending);
     }
+    task.stop.as_mut()?.recv().await.map(Stop::Requested)
 }
 
 impl Task {
     pub(super) fn close_stops(&mut self) {
         self.stop = None;
-        self.scheduled = None;
+        self.stop_pending = false;
     }
 
-    pub(super) fn scheduled_result(&mut self, stopped: Result<bool, RuntimeError>) {
-        self.scheduled = None;
+    pub(super) fn pending_result(&mut self, stopped: Result<bool, RuntimeError>) {
+        self.stop_pending = false;
         self.stop_error = stopped.err();
     }
 
@@ -52,15 +47,6 @@ impl Task {
 }
 
 impl SessionActor {
-    pub(super) fn schedule_stop(&mut self, signal: CancellationToken) -> Result<(), RuntimeError> {
-        let task = self
-            .task
-            .as_mut()
-            .ok_or_else(|| MachineError::InvalidEvent("missing scheduled run".into()))?;
-        task.scheduled = Some(signal);
-        Ok(())
-    }
-
     pub(super) fn unsettled_turn(&self) -> Option<TurnId> {
         self.owner.lifecycle.unsettled()
     }
@@ -85,7 +71,6 @@ impl SessionActor {
             Change::End(summary) => (Some(summary), None),
         };
         self.cancel = active.map(|_| self.root.child_token());
-        self.active.send_replace(active);
         let start = ended.is_none();
         if let Some(summary) = ended {
             let notice = crate::Notice::TurnSettled {
@@ -108,7 +93,7 @@ impl SessionActor {
             self.cleanup_start = self.report.cleanup_errors.len();
             let (request, stop) = mpsc::channel(1);
             self.task = Some(Task {
-                scheduled: None,
+                stop_pending: false,
                 stop_error: None,
                 request,
                 stop: Some(stop),

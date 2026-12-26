@@ -9,38 +9,6 @@ pub(super) type ResultSlot<T = TurnSummary> = Option<Result<Arc<T>, RuntimeError
 pub(crate) type Settlement<T = TurnSummary> = watch::Receiver<ResultSlot<T>>;
 pub(crate) type StopReply = watch::Sender<ResultSlot<InterruptReport>>;
 
-// Direct session guards expire at admission. An SDK ticket instead hands
-// the same stop signal to the fresh run before publishing its receipt.
-pub(crate) enum AdmissionReply<T> {
-    Direct(Reply<T>),
-    Scheduled {
-        stop: CancellationToken,
-        tx: watch::Sender<ResultSlot<Admission>>,
-    },
-}
-
-impl<T> AdmissionReply<T> {
-    pub(super) fn send(
-        self,
-        actor: &mut super::SessionActor,
-        out: Result<T, RuntimeError>,
-        convert: impl FnOnce(T) -> Result<Admission, RuntimeError>,
-    ) -> Result<(), RuntimeError> {
-        match self {
-            Self::Direct(tx) => super::reply(tx, out),
-            Self::Scheduled { stop, tx } => {
-                let result = out.and_then(convert);
-                if matches!(result, Ok(Admission::Started(_))) {
-                    actor.schedule_stop(stop)?;
-                }
-                let status = super::check_commit(&result);
-                tx.send_replace(Some(result.map(Arc::new)));
-                status
-            }
-        }
-    }
-}
-
 pub(crate) enum Command {
     LookupSubmission {
         key: RequestKey,
@@ -52,7 +20,7 @@ pub(crate) enum Command {
         guard: Option<CancellationToken>,
         key: Option<RequestKey>,
         input: Message,
-        tx: AdmissionReply<Admission>,
+        tx: Reply<Admission>,
     },
     Image {
         model: ModelRef,
@@ -66,7 +34,7 @@ pub(crate) enum Command {
     Resume {
         target: ExecutionId,
         cancel: CancellationToken,
-        tx: AdmissionReply<Option<crate::Run>>,
+        tx: Reply<Option<crate::Run>>,
     },
     Wait {
         task: bool,

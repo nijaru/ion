@@ -1,31 +1,18 @@
 use std::sync::Arc;
 
-use ion_session::{Authority, ExecutionId, MachineError};
+use ion_session::{Authority, ExecutionId};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    SessionActor,
-    command::AdmissionReply,
+    Reply, SessionActor,
     drive::{Next, Work},
+    reply,
 };
 use crate::{RuntimeError, Tool, ToolError};
 
 pub(super) type Restored = Result<Vec<Arc<dyn Tool>>, ToolError>;
 
-type ResumeReply = AdmissionReply<Option<crate::Run>>;
-
-impl ResumeReply {
-    fn complete(
-        self,
-        actor: &mut SessionActor,
-        out: Result<Option<crate::Run>, RuntimeError>,
-    ) -> Result<(), RuntimeError> {
-        self.send(actor, out, |run| {
-            run.map(crate::Admission::Started)
-                .ok_or_else(|| MachineError::NoActiveTurn.into())
-        })
-    }
-}
+type ResumeReply = Reply<Option<crate::Run>>;
 
 pub(super) struct Recovery {
     cancel: CancellationToken,
@@ -60,22 +47,22 @@ impl SessionActor {
         tx: ResumeReply,
     ) -> Result<(), RuntimeError> {
         if cancel.is_cancelled() {
-            return tx.complete(self, Err(RuntimeError::RecoveryCancelled));
+            return reply(tx, Err(RuntimeError::RecoveryCancelled));
         }
         let head = match self.head().await {
             Ok(head) => head,
-            Err(err) => return tx.complete(self, Err(err)),
+            Err(err) => return reply(tx, Err(err)),
         };
         let plan = match self.recovery_plan(&head, target.clone(), &cancel) {
             Ok(Some(plan)) => plan,
-            Ok(None) => return tx.complete(self, Ok(None)),
-            Err(err) => return tx.complete(self, Err(err)),
+            Ok(None) => return reply(tx, Ok(None)),
+            Err(err) => return reply(tx, Err(err)),
         };
         if let Some(restorer) = self.profile.restorer.clone() {
             match plan.restore(&self.profile.model, || {
                 restorer.supports_policy(&self.profile.policy)
             }) {
-                Err(err) => return tx.complete(self, Err(err.into())),
+                Err(err) => return reply(tx, Err(err.into())),
                 Ok(Some(names)) => {
                     self.cleanup_start = self.report.cleanup_errors.len();
                     self.work = Work::Restore {
@@ -91,7 +78,7 @@ impl SessionActor {
             }
         }
         let out = self.resume(plan, Vec::new(), &cancel).await;
-        tx.complete(self, out)
+        reply(tx, out)
     }
 
     pub(super) async fn finish_recovery(
@@ -118,7 +105,7 @@ impl SessionActor {
                 .await
             }
         };
-        job.tx.complete(self, out)
+        reply(job.tx, out)
     }
 
     async fn resume(

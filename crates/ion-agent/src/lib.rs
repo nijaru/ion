@@ -31,7 +31,7 @@ pub use native::*;
 mod native {
     pub use crate::actor::CommandIo;
 
-    pub use crate::actor::{Agent, Feed, Input, Outcome, Replay};
+    pub use crate::actor::{Feed, Replay};
     pub use crate::clock::SystemClock;
     pub use crate::compact_tool::CompactTool;
     pub use crate::error::{HookError, RuntimeError, ToolError};

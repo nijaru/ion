@@ -21,7 +21,6 @@ use crate::{
 pub struct SessionClient {
     pub(crate) follow_ups: Arc<FollowUps>,
     pub(crate) port: crate::actor::Port,
-    pub(crate) active: watch::Receiver<Option<TurnId>>,
     pub(crate) tx: mpsc::Sender<Command>,
     pub(crate) control: mpsc::Sender<StopReply>,
     pub(crate) interrupt: std::sync::Mutex<Option<Settlement<InterruptReport>>>,
@@ -109,7 +108,7 @@ impl SessionClient {
             guard,
             key,
             input,
-            tx: crate::actor::command::AdmissionReply::Direct(tx),
+            tx,
         })
         .await
     }
@@ -178,7 +177,7 @@ impl SessionClient {
         self.ask(|tx| Command::Resume {
             target,
             cancel: cancel.child_token(),
-            tx: crate::actor::command::AdmissionReply::Direct(tx),
+            tx,
         })
         .await
     }
