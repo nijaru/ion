@@ -854,6 +854,80 @@ async fn queue_recall_and_branch_refresh_follow_the_turn() {
 }
 
 #[tokio::test]
+async fn terminal_shutdown_joins_the_running_command_and_skips_the_rest() {
+    use nix::{
+        errno::Errno,
+        sys::signal::{Signal, kill},
+        unistd::Pid,
+    };
+    for disconnect in [false, true] {
+        let sock = listen().await;
+        let cli = Cli::new();
+        let home = save(&cli, vec![route("local", sock.local_addr().unwrap())]);
+        let path = home.sessions().join("shutdown.db");
+        let mut tty = Pty::open(&mut cli.cmd(["--session", path.to_str().unwrap()]));
+        tty.ready().await;
+        tty.send("run checks\r").await;
+        let (mut conn, _) = request(&sock).await;
+        bash_batch(
+            &mut conn,
+            &[
+                "printf %s $$ > shell.pid; printf '%s%s\\n' SHELL_ READY; exec sleep 20",
+                "touch unexpected",
+            ],
+        )
+        .await;
+        tty.until_visible("SHELL_READY").await;
+        let shell = Pid::from_raw(
+            fs::read_to_string(cli.path().join("shell.pid"))
+                .unwrap()
+                .parse()
+                .unwrap(),
+        );
+        tty.send("later task\x1b\r").await;
+        tty.until_visible("Follow-up: later task").await;
+        if disconnect {
+            drop(tty.master);
+        } else {
+            kill(
+                Pid::from_raw(tty.child.id().unwrap().try_into().unwrap()),
+                Signal::SIGTERM,
+            )
+            .unwrap();
+        }
+        let status = timeout(WAIT, tty.child.wait()).await.unwrap().unwrap();
+        if disconnect {
+            assert!(status.success(), "{status}");
+        } else {
+            assert_eq!(status.code(), Some(143));
+            assert_eq!(tcgetattr(&tty.slave).unwrap().local_modes, tty.saved);
+        }
+        assert_eq!(kill(shell, None), Err(Errno::ESRCH));
+        assert!(!cli.path().join("unexpected").exists());
+        let h = SqliteHistory::open(&path).unwrap();
+        assert_eq!(
+            tool_statuses(&h),
+            [ToolStatus::Interrupted, ToolStatus::Skipped]
+        );
+        let records = h.page(Seq(0), 64).unwrap();
+        assert_eq!(
+            records
+                .iter()
+                .filter(|r| matches!(r.entry, Entry::TurnStarted { .. }))
+                .count(),
+            1
+        );
+        assert!(matches!(
+            records.last().unwrap().entry,
+            Entry::TurnEnded {
+                outcome: TurnOutcome::Stopped,
+                ..
+            }
+        ));
+    }
+}
+
+#[tokio::test]
 async fn copy_replays_the_committed_answer_after_stopping_a_tool_batch() {
     let sock = listen().await;
     let cli = Cli::new();
