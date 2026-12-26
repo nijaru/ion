@@ -141,7 +141,23 @@ pub fn tool_target(tool: &str, args: &Value, cwd: Option<&std::path::Path>) -> O
             });
         }
         "bash" => &["command"],
-        "read" | "edit" | "write" | "ls" => &["path"],
+        "read" | "edit" | "write" | "ls" => {
+            let mut paths = call_paths(tool, args).map(|path| path_target(path, cwd));
+            let mut names = paths.next()?;
+            let mut count = 1;
+            for path in paths {
+                count += 1;
+                names.push_str(", ");
+                names.push_str(&path);
+                names = bounded_target(&names);
+            }
+            // Put the scope first so it survives clipping even on narrow screens.
+            return Some(if count == 1 {
+                names
+            } else {
+                bounded_target(&format!("{count} files: {names}"))
+            });
+        }
         "subagent" => &["label", "prompt", "resume"],
         _ => &["path", "file_path", "command", "query", "url", "name"],
     };
@@ -155,15 +171,16 @@ pub fn tool_target(tool: &str, args: &Value, cwd: Option<&std::path::Path>) -> O
     if tool == "bash" {
         return Some(single_line_target(text));
     }
-    let mut line = text.lines().next()?;
-    if matches!(tool, "read" | "edit" | "write" | "ls")
-        && let Some(path) = cwd
-            .and_then(|dir| std::path::Path::new(line).strip_prefix(dir).ok())
-            .and_then(std::path::Path::to_str)
-    {
-        line = if path.is_empty() { "." } else { path };
-    }
-    Some(bounded_target(line))
+    Some(bounded_target(text.lines().next()?))
+}
+
+/// Display one path without using its shortened form for a later edit.
+pub fn path_target(path: &str, cwd: Option<&std::path::Path>) -> String {
+    let relative = cwd
+        .and_then(|dir| std::path::Path::new(path).strip_prefix(dir).ok())
+        .and_then(std::path::Path::to_str)
+        .unwrap_or(path);
+    single_line_target(if relative.is_empty() { "." } else { relative })
 }
 
 fn single_line_target(text: &str) -> String {

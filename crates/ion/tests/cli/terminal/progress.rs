@@ -1133,6 +1133,33 @@ async fn failed_edit_identifies_the_missing_parent_before_a_coordinated_retry() 
     assert!(second.contains("-old\n+new"), "{second}");
     say(&mut conn, "Updated both files").await;
     tty.until_idle("Updated both files").await;
+    let check_targets = |frame: &str| {
+        assert!(
+            frame.contains("Edit 2 files: main.txt, docs/usage.txt · error"),
+            "{frame}"
+        );
+        assert!(
+            frame.contains("Edit 2 files: main.txt, usage.txt"),
+            "{frame}"
+        );
+    };
+    check_targets(&tty.parser.screen().contents());
+    tty.send("/quit\r").await;
+    tty.done().await;
+
+    let mut tty = Pty::open(&mut cli.cmd(["--session", "edit.db"]));
+    tty.reply_cursor().await;
+    tty.until_idle("Updated both files").await;
+    check_targets(&tty.parser.screen().contents());
+    tty.send("\x1bc").await;
+    tty.until_visible("Recorded edits and writes").await;
+    let menu = tty.parser.screen().contents();
+    let row = menu
+        .lines()
+        .find(|line| line.contains("edit  main.txt"))
+        .unwrap();
+    assert_eq!(row.matches("usage.txt").count(), 1, "{menu}");
+    tty.send("\x1b[27u").await;
     tty.send("/quit\r").await;
     tty.done().await;
     let history = SqliteHistory::open(cli.path().join("edit.db")).unwrap();

@@ -20,24 +20,24 @@ impl TuiApp {
             .filter_map(|item| super::bash_result(item).map(|label| (item.id, label)))
             .peekable();
         let mut after = None;
+        let cwd = self.session.settings.as_ref().map(|s| s.cwd.as_path());
         let rows: Vec<_> = self
             .transcript
             .items()
             .iter()
             .rev()
             .filter_map(|item| {
-                let ItemKind::Tool { tool, target, .. } = &item.kind else {
+                let ItemKind::Tool { tool, .. } = &item.kind else {
                     return None;
                 };
-                let paths = self.transcript.change_paths(item.id)?;
-                let mut path = target.as_deref().unwrap_or("(unnamed)").to_owned();
-                for extra in &paths[1..] {
-                    path.push_str(", ");
-                    path.extend(extra.chars().take(160));
-                    if extra.chars().nth(160).is_some() {
-                        path.push('…');
-                    }
-                }
+                // Keep each file searchable, even when the transcript elides the middle.
+                let path = self
+                    .transcript
+                    .change_paths(item.id)?
+                    .iter()
+                    .map(|path| ion_session::transcript::path_target(path, cwd))
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 while commands.peek().is_some_and(|(id, _)| *id > item.id) {
                     after = commands.next();
                 }

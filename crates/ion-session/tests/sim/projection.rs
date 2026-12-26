@@ -31,6 +31,25 @@ fn search_targets_distinguish_patterns_and_explicit_roots() {
 }
 
 #[test]
+fn edit_targets_show_the_scope_before_paths_are_clipped() {
+    use ion_session::transcript::tool_target;
+    use serde_json::json;
+
+    let cwd = Some(std::path::Path::new("repo"));
+    let mut args = json!({"path":"repo/jobs.py", "additional_files":[]});
+    assert_eq!(tool_target("edit", &args, cwd).as_deref(), Some("jobs.py"));
+    args["additional_files"] = json!([{"path":"repo/report.py"}]);
+    assert_eq!(
+        tool_target("edit", &args, cwd).as_deref(),
+        Some("2 files: jobs.py, report.py")
+    );
+    args["path"] = json!("界".repeat(500));
+    let target = tool_target("edit", &args, cwd).unwrap();
+    assert!(target.starts_with("2 files: ") && target.ends_with("report.py"));
+    assert!(target.chars().count() <= 161);
+}
+
+#[test]
 fn multiline_bash_targets_show_the_command_after_setup_on_one_row() {
     use ion_session::transcript::tool_target;
 
