@@ -515,6 +515,35 @@ async fn discovered_literal_effort_suffix_is_the_same_request_on_cli_and_termina
 }
 
 #[tokio::test]
+async fn unsupported_saved_effort_can_be_removed_without_applying_it() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    let mut base = route("base", sock.local_addr().unwrap());
+    base.default_effort = Some(Effort::Max);
+    let home = save(&cli, vec![base]);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    tty.send("\x1b[Z").await;
+    tty.until_frame("saved max unavailable", |frame| {
+        frame.contains("saved max unavailable") && frame.contains("Backspace remove default")
+    })
+    .await;
+    tty.send("\x7f").await;
+    tty.until_frame("stale preference removed", |frame| {
+        frame.contains("Thinking") && !frame.contains("saved max unavailable")
+    })
+    .await;
+    assert_eq!(active(&home).default_effort, None);
+    tty.send("\x1b[27ucheck\r").await;
+    let (mut conn, req) = request(&sock).await;
+    assert!(req.get("reasoning_effort").is_none());
+    say(&mut conn, "checked").await;
+    tty.until("checked").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn thinking_preferences_are_independent_of_session_effort() {
     let sock = listen().await;
     let cli = Cli::new();

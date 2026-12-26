@@ -21,10 +21,15 @@ pub(super) use settings::Setting;
 
 pub(super) const SKILL: &str = "/skill:";
 
-pub(super) fn effort_label(level: Option<Effort>, saved: Option<Effort>) -> String {
-    if level.is_none() && saved.is_some() {
+pub(super) fn effort_label(level: Option<Effort>, meta: crate::ModelMeta) -> String {
+    if level.is_none()
+        && let Some(saved) = meta.default_effort
+    {
+        if meta.effective_default().is_none() {
+            return format!("default  (saved {} unavailable)", saved.label());
+        }
         "provider default".into()
-    } else if level.is_some() && level == saved {
+    } else if meta.marks_default(level) {
         format!("{}  default", effort(level))
     } else {
         effort(level).into()
@@ -181,7 +186,7 @@ pub(super) enum Choice {
     Pick(models::Pick),
     Thinking(Option<Effort>),
     Session(crate::SessionTarget),
-    Navigate(navigation::Target),
+    Navigate(std::sync::Arc<navigation::Target>),
     MoreSessions,
     Provider(crate::ProviderInfo),
     AddProvider,
@@ -368,7 +373,7 @@ impl TuiApp {
                     ));
                     return;
                 };
-                Action::Think(level.or(self.session.meta.default_effort))
+                Action::Think(level.or(self.session.meta.effective_default()))
             }
             Kind::Providers => Action::Providers(None),
             Kind::Login if args.is_empty() => Action::ShowLogin,
@@ -466,7 +471,7 @@ impl TuiApp {
             .thinking_choices()
             .map(|level| PickerRow {
                 id: Choice::Thinking(level),
-                label: effort_label(level, self.session.meta.default_effort),
+                label: effort_label(level, self.session.meta),
                 available: true,
             })
             .collect();
@@ -642,21 +647,19 @@ impl TuiApp {
                     return true;
                 }
                 Choice::Thinking(level) if matches!(key, SAVE | Key::Backspace) => {
-                    let saved = self.session.meta.default_effort;
+                    let saved = self.session.meta.marks_default(level);
                     match level {
-                        Some(_) if save && level != saved => {
+                        Some(_) if save && !saved => {
                             self.actions.push_back(Action::SaveThinking(level))
                         }
-                        Some(_) if !save && level == saved => {
-                            self.actions.push_back(Action::SaveThinking(None))
-                        }
+                        _ if !save && saved => self.actions.push_back(Action::SaveThinking(None)),
                         _ => {}
                     }
                     return true;
                 }
                 Choice::Thinking(level) => Action::Think(level),
                 Choice::Session(id) => Action::Switch(id),
-                Choice::Navigate(target) => target.select(),
+                Choice::Navigate(target) => std::sync::Arc::unwrap_or_clone(target).select(),
                 Choice::MoreSessions => {
                     menu.more_sessions();
                     return true;

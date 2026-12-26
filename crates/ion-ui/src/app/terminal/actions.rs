@@ -228,7 +228,7 @@ async fn change(
             host.save_model_effort(&settings.model, effort)?;
             app.session.meta.default_effort = effort;
             if let Some(menu) = &mut app.menu {
-                menu.refresh_effort(effort);
+                menu.refresh_effort(app.session.meta);
             }
         }
         Action::Tree(target) => {

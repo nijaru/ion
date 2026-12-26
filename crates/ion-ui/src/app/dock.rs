@@ -95,7 +95,7 @@ impl TuiApp {
         let w = content_width(w);
         let mut footer_rows = match &self.menu {
             _ if h <= 1 => Vec::new(),
-            Some(menu) => shortcuts::rows(menu, w, h, self.session.meta.default_effort),
+            Some(menu) => shortcuts::rows(menu, w, h, self.session.meta),
             None => self
                 .session
                 .lines(w, h, &self.usage, self.status_options, self.queued()),

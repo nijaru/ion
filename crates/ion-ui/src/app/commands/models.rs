@@ -163,7 +163,7 @@ impl TuiApp {
         let facts = menu.models.facts.get(&id);
         let default_effort = facts
             .and_then(|f| f.controls)
-            .and_then(|m| m.default_effort);
+            .and_then(|m| m.effective_default());
         let pick = Pick {
             id: id.clone(),
             effort,
@@ -184,7 +184,7 @@ impl TuiApp {
                     ..pick.clone()
                 })
             });
-            let default_label = match meta.default_effort {
+            let default_label = match default_effort {
                 Some(level) => format!("default ({})", super::effort(Some(level))),
                 None => "default".into(),
             };

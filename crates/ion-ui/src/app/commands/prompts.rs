@@ -23,7 +23,7 @@ pub(super) fn filter(rows: &[PickerRow<Choice>], query: &str) -> Vec<PickerRow<C
     rows.iter()
         .filter_map(|item| {
             // Keep branch identifiers and tip/revision labels searchable.
-            if matches!(item.id, Choice::Navigate(Target::Tree(_)))
+            if matches!(&item.id, Choice::Navigate(target) if matches!(target.as_ref(), Target::Tree(_)))
                 && item.label.to_lowercase().contains(&query)
             {
                 return Some(item.clone());
@@ -60,7 +60,8 @@ pub(super) fn filter(rows: &[PickerRow<Choice>], query: &str) -> Vec<PickerRow<C
                 Choice::Recall(entry) => Some(recall(entry, start)),
                 Choice::Navigate(target) => Some(PickerRow {
                     label: target.preview(start),
-                    ..item.clone()
+                    id: item.id.clone(),
+                    available: item.available,
                 }),
                 _ => None,
             }

@@ -7,7 +7,7 @@ use crate::{
 
 // Prefer one line. On phones, wrap whole actions rather than clipping the
 // action or hiding the way out. A short terminal needs the rows for choices.
-pub(super) fn rows(menu: &Menu, w: u16, h: u16, saved: Option<ion_ai::Effort>) -> Vec<Row> {
+pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<Row> {
     let hint = |key, verb: &str| match key {
         crate::Key::Left => format!("← {verb}"),
         crate::Key::Right => format!("→ {verb}"),
@@ -54,7 +54,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, saved: Option<ion_ai::Effort>) -
     let select: &str = &hint(ACCEPT, verb);
     let clear: &str = if filtered { &hint(CLEAR, "clear") } else { "" };
     let preference = match choice {
-        Some(Choice::Thinking(Some(e))) if Some(*e) == saved => "Backspace remove default",
+        Some(Choice::Thinking(level)) if meta.marks_default(*level) => "Backspace remove default",
         Some(Choice::Thinking(Some(_))) => "Ctrl+S save default",
         _ => "",
     };

@@ -71,7 +71,7 @@ impl TuiApp {
                 }
                 let label = id.preview(0);
                 Some(PickerRow {
-                    id: Choice::Navigate(id),
+                    id: Choice::Navigate(id.into()),
                     label,
                     available: true,
                 })
@@ -114,7 +114,7 @@ impl TuiApp {
         };
         match result {
             Ok(rows) => {
-                menu.all_rows = Choice::rows(rows, |t| Choice::Navigate(Target::Tree(t)));
+                menu.all_rows = Choice::rows(rows, |t| Choice::Navigate(Target::Tree(t).into()));
                 menu.loading = false;
                 menu.filter(None);
             }

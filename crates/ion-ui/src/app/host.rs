@@ -191,7 +191,7 @@ impl ModelSwitch {
                 client,
                 model,
                 meta.context_window,
-                effort.or(meta.default_effort),
+                effort.or(meta.effective_default()),
                 tools,
             )
             .await
@@ -218,6 +218,7 @@ pub struct ModelPricing {
 pub struct ModelMeta {
     pub context_window: Option<u64>,
     pub pricing: Option<ModelPricing>,
+    /// Saved preference, including values no longer offered by this model.
     pub default_effort: Option<Effort>,
     pub efforts: Option<&'static [Effort]>,
     pub requires_thinking: bool,
@@ -225,6 +226,15 @@ pub struct ModelMeta {
 }
 
 impl ModelMeta {
+    pub(super) fn effective_default(self) -> Option<Effort> {
+        self.default_effort
+            .filter(|saved| self.levels().any(|level| level == Some(*saved)))
+    }
+
+    pub(super) fn marks_default(self, level: Option<Effort>) -> bool {
+        self.default_effort.is_some() && self.effective_default() == level
+    }
+
     pub(super) fn thinking_choices(self) -> impl Iterator<Item = Option<Effort>> + Clone {
         std::iter::once(None).chain(self.levels())
     }

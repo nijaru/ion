@@ -81,7 +81,7 @@ impl Host<'_> {
                 window,
                 &cfg.compaction,
             ),
-            default_effort: route.and_then(Route::supported_default_effort),
+            default_effort: route.and_then(|r| r.default_effort),
             efforts: route.map(Route::supported_efforts),
             requires_thinking: route.is_some_and(|r| !r.supports_effort(Effort::Off)),
             fast: route.is_some_and(|r| r.fast && r.supports_priority()),

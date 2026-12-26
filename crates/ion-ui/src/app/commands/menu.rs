@@ -4,14 +4,14 @@ use unicode_segmentation::UnicodeSegmentation;
 use super::{Choice, Key, Menu, MenuKind, models};
 
 impl Menu {
-    pub(in crate::app) fn refresh_effort(&mut self, saved: Option<ion_ai::Effort>) {
+    pub(in crate::app) fn refresh_effort(&mut self, meta: crate::ModelMeta) {
         let Some(Choice::Thinking(current)) = self.picker.selected().map(|r| &r.id) else {
             return;
         };
         let selected = Choice::Thinking(*current);
         for row in &mut self.all_rows {
             if let Choice::Thinking(level) = row.id {
-                row.label = super::effort_label(level, saved);
+                row.label = super::effort_label(level, meta);
             }
         }
         self.picker.reset(self.all_rows.clone(), Some(&selected));
