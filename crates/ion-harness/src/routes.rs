@@ -78,9 +78,7 @@ impl<'a> ModelQuery<'a> {
         if matches.is_empty()
             && let Some((name, suffix)) = spec.rsplit_once(':')
             && !name.is_empty()
-            && let Some(level) = std::iter::once(Effort::Off)
-                .chain(Effort::ALL.iter().copied())
-                .find(|e| e.label().eq_ignore_ascii_case(suffix))
+            && let Some(level) = Effort::levels().find(|e| e.label().eq_ignore_ascii_case(suffix))
         {
             return Self {
                 provider,

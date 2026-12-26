@@ -6,6 +6,38 @@ use ion_harness::config::{
 };
 
 #[test]
+fn enabled_efforts_are_checked_per_saved_model() {
+    use ion_ai::Effort::{High, Low, Max, Medium};
+    let dir = tempfile::tempdir().unwrap();
+    let home = IonHome::new(dir.path().into());
+    let mut route = Route::new("local", "one", "http://localhost/v1");
+    route.default_effort = Some(High);
+    for levels in [vec![], vec![High, High], vec![Max, High], vec![Low]] {
+        route.enabled_efforts = Some(levels);
+        let err = home
+            .update_config::<_, ConfigError>(|cfg| {
+                cfg.select_route(route.clone());
+                Ok(())
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("enabled_efforts"), "{err}");
+    }
+    route.enabled_efforts = Some(vec![High, Low]);
+    home.update_config::<_, ConfigError>(|cfg| {
+        cfg.select_route(route.clone());
+        cfg.update_route(route.for_model("two", None));
+        Ok(())
+    })
+    .unwrap();
+    let cfg = home.load().unwrap();
+    assert_eq!(
+        cfg.active().unwrap().efforts().levels().collect::<Vec<_>>(),
+        [Low, High]
+    );
+    assert!(cfg.route("local", "two").unwrap().supports_effort(Medium));
+}
+
+#[test]
 fn settings_require_objects_even_when_positional_values_would_fit() {
     use serde_json::json;
     let dir = tempfile::tempdir().unwrap();

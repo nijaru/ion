@@ -132,7 +132,7 @@ pub struct HttpProvider {
     client: HttpClient,
     route: String,
     store_responses: bool,
-    efforts: Option<(String, Vec<crate::Effort>)>,
+    efforts: Option<(String, crate::EffortSet)>,
 }
 
 impl HttpProvider {
@@ -185,12 +185,8 @@ impl HttpProvider {
     }
 
     /// Bind the accepted levels (including Off, if supported) to this model.
-    pub fn with_efforts(
-        mut self,
-        model: String,
-        levels: impl IntoIterator<Item = crate::Effort>,
-    ) -> Self {
-        self.efforts = Some((model, levels.into_iter().collect()));
+    pub fn with_efforts(mut self, model: String, levels: crate::EffortSet) -> Self {
+        self.efforts = Some((model, levels));
         self
     }
 
@@ -210,7 +206,7 @@ impl ModelProvider for HttpProvider {
         if let Some((bound, levels)) = &self.efforts
             && bound == model
         {
-            return levels.contains(&level);
+            return levels.contains(level);
         }
         match self.client.route().1 {
             WireFormat::Anthropic if level == crate::Effort::Off => {

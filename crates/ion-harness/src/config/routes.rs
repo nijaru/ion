@@ -34,6 +34,8 @@ pub struct SavedModel {
     pub pricing: Option<Pricing>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_effort: Option<Effort>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled_efforts: Option<Vec<Effort>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fast: bool,
 }
@@ -83,6 +85,7 @@ impl Connection {
             reported_context_window: model.reported_context_window,
             pricing: model.pricing,
             default_effort: model.default_effort,
+            enabled_efforts: model.enabled_efforts.clone(),
             fast: model.fast,
             ..self.key().route(&model.id)
         }
@@ -161,6 +164,18 @@ impl Config {
                 )));
             }
             for m in &p.models {
+                if let Some(levels) = &m.enabled_efforts {
+                    let allowed = p.resolve(m).efforts();
+                    if levels.is_empty()
+                        || levels.len() != allowed.levels().count()
+                        || m.default_effort.is_some_and(|e| !allowed.contains(e))
+                    {
+                        return Err(invalid(format!(
+                            "{}/{}: enabled_efforts must contain distinct supported levels and include any default_effort",
+                            p.id, m.id
+                        )));
+                    }
+                }
                 if !models.insert((&p.id, &m.id)) {
                     return Err(invalid(format!(
                         "duplicate route {}/{} in providers",
@@ -204,6 +219,7 @@ impl Config {
             reported_context_window: route.reported_context_window,
             pricing: route.pricing,
             default_effort: route.default_effort,
+            enabled_efforts: route.enabled_efforts.clone(),
             fast: route.fast,
         };
         // Rebinding one model must not change the connection of its siblings.

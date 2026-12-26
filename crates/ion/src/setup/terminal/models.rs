@@ -47,6 +47,7 @@ impl Host<'_> {
                 let info = facts.entry(id.clone()).or_default();
                 if ion_harness::config::Provider::find(&route.provider).is_some()
                     || route.default_effort.is_some()
+                    || route.enabled_efforts.is_some()
                 {
                     info.controls = Some(self.meta(cfg, Some(&route)));
                 }

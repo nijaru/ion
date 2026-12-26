@@ -83,8 +83,7 @@ impl Host<'_> {
                 &cfg.compaction,
             ),
             default_effort: route.and_then(|r| r.default_effort),
-            efforts: route.map(Route::supported_efforts),
-            requires_thinking: route.is_some_and(|r| !r.supports_effort(Effort::Off)),
+            efforts: route.map(Route::efforts),
             fast: route.is_some_and(|r| r.fast && r.supports_priority()),
             pricing: route
                 .and_then(|r| r.effective_pricing())
@@ -211,6 +210,7 @@ impl Host<'_> {
                 // The picker displays the session's snapshot. Check it under
                 // the config lock before replacing another session's preference.
                 if route.connection() != accepted.connection()
+                    || route.enabled_efforts != accepted.enabled_efforts
                     || (route.default_effort != accepted.default_effort
                         && route.default_effort != effort)
                 {

@@ -550,14 +550,12 @@ fn provider_with_speed(
                 OAuthEndpoints::from_env()?,
                 ep,
             )?
+            .with_efforts(route.model.clone(), route.efforts())
             .with_priority(fast),
         ));
     }
-    let levels = std::iter::once(ion_ai::Effort::Off)
-        .chain(ion_ai::Effort::ALL.iter().copied())
-        .filter(|level| route.supports_effort(*level));
     Ok(Arc::new(
-        HttpProvider::new(ep)?.with_efforts(route.model.clone(), levels),
+        HttpProvider::new(ep)?.with_efforts(route.model.clone(), route.efforts()),
     ))
 }
 

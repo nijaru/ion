@@ -149,7 +149,11 @@ fn staged_selection_keeps_the_draft_and_commits_only_on_final_confirmation() {
         "b/model".into(),
         crate::ModelFacts {
             controls: Some(crate::ModelMeta {
-                efforts: Some(&[ion_ai::Effort::High]),
+                efforts: Some(
+                    [ion_ai::Effort::Off, ion_ai::Effort::High]
+                        .into_iter()
+                        .collect(),
+                ),
                 ..Default::default()
             }),
             priority: true,
@@ -478,7 +482,11 @@ fn returning_from_staged_picker_requires_repaint_before_confirming() {
         "b/model".into(),
         crate::ModelFacts {
             controls: Some(crate::ModelMeta {
-                efforts: Some(&[ion_ai::Effort::High]),
+                efforts: Some(
+                    [ion_ai::Effort::Off, ion_ai::Effort::High]
+                        .into_iter()
+                        .collect(),
+                ),
                 ..Default::default()
             }),
             priority: true,
@@ -577,7 +585,15 @@ fn staged_thinking_and_speed_show_route_default_effort_and_accurate_save_state()
         crate::ModelFacts {
             controls: Some(crate::ModelMeta {
                 default_effort: Some(ion_ai::Effort::High),
-                efforts: Some(&[ion_ai::Effort::Low, ion_ai::Effort::High]),
+                efforts: Some(
+                    [
+                        ion_ai::Effort::Off,
+                        ion_ai::Effort::Low,
+                        ion_ai::Effort::High,
+                    ]
+                    .into_iter()
+                    .collect(),
+                ),
                 ..Default::default()
             }),
             priority: true,

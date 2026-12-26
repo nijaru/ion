@@ -16,6 +16,7 @@ pub struct CodexProvider {
     client: HttpClient,
     account_id: String,
     identity: String,
+    efforts: Option<(String, ion_ai::EffortSet)>,
 }
 
 impl fmt::Debug for CodexProvider {
@@ -61,7 +62,13 @@ impl CodexProvider {
             client,
             account_id,
             identity,
+            efforts: None,
         })
+    }
+
+    pub fn with_efforts(mut self, model: String, levels: ion_ai::EffortSet) -> Self {
+        self.efforts = Some((model, levels));
+        self
     }
 
     /// Fast changes the cost of execution. Recovery must not cross this boundary.
@@ -83,6 +90,11 @@ impl CodexProvider {
 
 impl ModelProvider for CodexProvider {
     fn supports_effort(&self, model: &str, level: ion_ai::Effort) -> bool {
+        if let Some((bound, levels)) = &self.efforts
+            && bound == model
+        {
+            return levels.contains(level);
+        }
         crate::config::Provider::find(super::CODEX_PROVIDER_ID)
             .is_some_and(|provider| provider.route(model).supports_effort(level))
     }

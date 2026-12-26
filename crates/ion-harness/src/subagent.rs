@@ -26,6 +26,7 @@ struct Args {
     tools: Option<Vec<String>>,
     cwd: Option<PathBuf>,
     model: Option<String>,
+    thinking: Option<String>,
     resume: Option<String>,
 }
 
@@ -56,6 +57,12 @@ impl SubagentTool {
             ));
         }
         let mut child = ChildSession::new(a.prompt);
+        if let Some(label) = a.thinking {
+            let level = ion_ai::Effort::levels()
+                .find(|e| e.label() == label)
+                .ok_or_else(|| ToolError::InvalidArgs("invalid thinking level".into()))?;
+            child.effort = Some(level);
+        }
         child.cwd = a.cwd;
         child.resume = a.resume;
         match a.tools {
@@ -114,6 +121,7 @@ impl Tool for SubagentTool {
                 "tools": {"type": "array", "items": {"type": "string"}, "description": "Omit for active read-only tools (on resume, only previously selected ones). An explicit list selects exactly those active parent tools. Request bash or editing tools explicitly each time. [] means reasoning only."},
                 "cwd": {"type": "string", "description": "Existing working directory, absolute or relative to yours."},
                 "model": {"type": "string", "description": "Omit to inherit. Only override with a known configured provider/model."},
+                "thinking": {"type": "string", "enum": ion_ai::Effort::levels().map(ion_ai::Effort::label).collect::<Vec<_>>(), "description": "Override effort for this call only. Otherwise inherit the parent's current level on the same route, or the other model's configured default. Repeat overrides on resume."},
                 "resume": {"type": "string", "description": "Use the resume ID from a saved report for a follow-up. Repeat model and cwd if different from yours. Omit for a fresh child."}
             }),
             &["prompt"],

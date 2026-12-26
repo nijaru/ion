@@ -320,11 +320,18 @@ impl Scope {
             if route.model.provider.0.is_empty() || route.model.model.0.is_empty() {
                 return Err(RuntimeError::InvalidConfig("invalid child model".into()));
             }
+            // Naming the live route explicitly must not reset a session override.
+            if profile.model != route.model
+                || profile.provider.execution_identity() != route.provider.execution_identity()
+            {
+                profile.effort = route.effort;
+            }
             profile.provider = route.provider;
             profile.model = route.model;
-            profile.effort = route.effort;
             profile.compaction.context_window = route.context_window;
         }
+        profile.effort = spec.effort.or(profile.effort);
+        RuntimeProfile::validate_effort(profile.provider.as_ref(), &profile.model, profile.effort)?;
         let max = spec.max_steps.map(u64::from).unwrap_or(profile.max_steps);
         if max == 0 {
             return Err(RuntimeError::InvalidConfig(

@@ -574,6 +574,89 @@ async fn thinking_picker_does_not_overwrite_a_concurrent_preference() {
 }
 
 #[tokio::test]
+async fn filtered_efforts_apply_to_launch_picker_and_child_requests() {
+    let cli = Cli::new();
+    let sock = listen().await;
+    let mut base = route("base", sock.local_addr().unwrap());
+    base.enabled_efforts = Some(vec![Effort::Low, Effort::High]);
+    base.default_effort = Some(Effort::High);
+    let mut alt = base.for_model("other", None);
+    alt.enabled_efforts = Some(vec![Effort::Medium]);
+    let home = save(&cli, vec![base.clone(), alt]);
+    for args in [["--thinking", "medium"], ["--model", "local/base:off"]] {
+        let out = cli.run(&[args[0], args[1], "-p", "no request"]).await;
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("unsupported"));
+    }
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--tools", "+subagent"]));
+    tty.ready().await;
+    tty.send("/thinking medium\r").await;
+    tty.until_visible("Available: default, low, high").await;
+    tty.send("/thinking low\r").await;
+    tty.until_visible("Thinking level: low").await;
+    tty.send("\x1b[Z").await;
+    tty.until_visible("Ctrl+S save default").await;
+    tty.send("\x1b[B").await;
+    tty.until_visible("› high").await;
+    tty.send("\x1b[27u").await;
+    for (n, (args, expected)) in [
+        (
+            json!({"prompt":"a","model":"local/base"}),
+            Some(("base", "low")),
+        ),
+        (
+            json!({"prompt":"b","thinking":"high"}),
+            Some(("base", "high")),
+        ),
+        (
+            json!({"prompt":"c","model":"local/other","thinking":"medium"}),
+            Some(("other", "medium")),
+        ),
+        (
+            json!({"prompt":"d","model":"local/other","thinking":"low"}),
+            None,
+        ),
+        (json!({"prompt":"e","thinking":"medium"}), None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        tty.send("delegate\r").await;
+        let req = extensions::call(&sock, "subagent", args).await;
+        assert_eq!(req["reasoning_effort"], "low");
+        if let Some((model, level)) = expected {
+            let (mut conn, req) = request(&sock).await;
+            assert_eq!(req["model"], model);
+            assert_eq!(req["reasoning_effort"], level);
+            say(&mut conn, "child finished").await;
+        }
+        let (mut conn, req) = request(&sock).await;
+        assert_eq!(req["model"], "base");
+        assert_eq!(req["reasoning_effort"], "low");
+        let result = req["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .to_string();
+        assert!(
+            result.contains(if expected.is_some() {
+                "child finished"
+            } else {
+                "unsupported"
+            }),
+            "{result}"
+        );
+        let answer = format!("done {n}");
+        say(&mut conn, &answer).await;
+        tty.until(&answer).await;
+    }
+    tty.send("/quit\r").await;
+    tty.done().await;
+    assert_eq!(active(&home), base);
+}
+
+#[tokio::test]
 async fn thinking_preferences_are_independent_of_session_effort() {
     let sock = listen().await;
     let cli = Cli::new();

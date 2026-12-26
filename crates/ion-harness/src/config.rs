@@ -88,6 +88,8 @@ pub struct Route {
     pub pricing: Option<Pricing>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_effort: Option<ion_ai::Effort>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled_efforts: Option<Vec<ion_ai::Effort>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fast: bool,
 }
@@ -326,6 +328,7 @@ impl Route {
             reported_context_window: None,
             pricing: None,
             default_effort: None,
+            enabled_efforts: None,
             fast: false,
         }
     }

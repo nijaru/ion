@@ -282,6 +282,34 @@ pub(super) async fn login_device(cli: &Cli) {
 }
 
 #[tokio::test]
+async fn codex_rpc_cannot_bypass_model_effort_preferences() {
+    use ion_harness::config::{ConfigError, IonHome, Provider};
+    let cli = Cli::new();
+    let sock = listen().await;
+    login_browser(&cli, &sock, false).await;
+    let mut route = Provider::find("openai-codex")
+        .unwrap()
+        .route("gpt-6.3-astra");
+    route.default_effort = Some(ion_ai::Effort::Medium);
+    route.enabled_efforts = Some(vec![ion_ai::Effort::Medium, ion_ai::Effort::High]);
+    IonHome::new(cli.home())
+        .update_config::<_, ConfigError>(|cfg| {
+            cfg.select_route(route);
+            Ok(())
+        })
+        .unwrap();
+    let mut rpc = Pipe::spawn(&cli, &["rpc", "--no-session"]);
+    let set = |level| json!({"id":"set","cmd":"set_thinking","effort":level});
+    assert_eq!(rpc.request(set("low")).await["type"], "error");
+    assert_eq!(
+        rpc.request(json!({"id":"status","cmd":"status"})).await["effort"],
+        "medium"
+    );
+    assert_eq!(rpc.request(set("high")).await["type"], "thinking_set");
+    rpc.finish().await;
+}
+
+#[tokio::test]
 async fn login_refresh_device_relogin_offline_reports_and_logout() {
     let cli = Cli::new();
     let sock = listen().await;
@@ -300,7 +328,18 @@ async fn login_refresh_device_relogin_offline_reports_and_logout() {
     assert_eq!(doc["codex_auth"]["detail"]["account_id"], "cli-account");
 
     assert!(checked(cli.run(&["models"]).await).contains("(subscription, CodexResponses)  ready"));
-    let mut cmd = cli.cmd(["--no-session", "-p", "hello", "--no-tools"]);
+    // Select a catalog model that wasn't saved by "use" above. An API key
+    // must not change either the initial route or the 401 retry.
+    let mut cmd = cli.cmd([
+        "--no-session",
+        "-p",
+        "hello",
+        "--no-tools",
+        "--model",
+        "openai-codex/gpt-6.3-astra",
+        "--thinking",
+        "medium",
+    ]);
     cmd.env("ION_OAUTH_ISSUER", &issuer)
         .env("ION_CODEX_ENDPOINT", format!("{issuer}/backend-api/codex"))
         .env("OPENAI_API_KEY", API_KEY);
@@ -313,7 +352,8 @@ async fn login_refresh_device_relogin_offline_reports_and_logout() {
             assert_eq!(hdr["authorization"], format!("Bearer {tok}"));
             assert_eq!(hdr["chatgpt-account-id"], "cli-account");
             assert_eq!(hdr["originator"], "ion");
-            assert_eq!(decode(&req)["model"], MODEL);
+            assert_eq!(decode(&req)["model"], "gpt-6.3-astra");
+            assert_eq!(decode(&req)["reasoning"]["effort"], "medium");
             respond(conn, status, ty, &body).await;
             if tok == FIRST {
                 let (conn, _, body) = request(&sock, "/oauth/token").await;

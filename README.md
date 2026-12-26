@@ -343,9 +343,19 @@ in the editor. Sign in or switch models, then press `Enter` to send it.
 - **Thinking level:** The picker and `/thinking LEVEL` change only this session. `/thinking default` restores the configured level. In the thinking picker, `Ctrl+S` saves the highlighted level for the model and `Backspace` removes the highlighted default. Neither changes the current effort. If a saved level is no longer supported, Ion ignores it and shows it on the default row, where `Backspace` removes it. During a turn, changes apply to the next request, not one already in progress.
 
 `--thinking` (`--effort`) accepts `off`, `minimal`, `low`, `medium`, `high`, `xhigh`,
-or `max`, subject to model support. Ion offers `off` only on Gemini routes that accept
-a zero thinking budget and Responses routes that support `none`. Leaving the level
-unset uses the route default.
+or `max`, subject to model support. To narrow the choices for one model, edit its
+entry under `providers[].models` in `$ION_HOME/config.json`, then run `/reload`:
+
+```json
+{"id":"example","default_effort":"High","enabled_efforts":["Low","High","XHigh"]}
+```
+
+Use the config spellings `Off`, `Minimal`, `Low`, `Medium`, `High`, `XHigh`, `Max`.
+The list must be nonempty, contain distinct supported levels and include any
+saved default. Omit it to allow every supported level. The restriction applies
+to explicit choices in the picker, commands, RPC and delegated calls. It doesn't
+limit a provider's internal reasoning when you leave effort unset. If the current
+level prevents a reload, switch to a permitted level first.
 
 ### Selected models
 
@@ -502,6 +512,9 @@ They inherit the parent's step limit. They use the parent's model and workspace
 unless a configured model or existing directory is selected. Use separate
 worktrees for concurrent edits; children share the filesystem.
 
+- Use `thinking` (for example, `"thinking":"low"`) to override effort for one
+  call. Otherwise the same route inherits the parent's active effort and a
+  different route uses its own default. Repeat overrides on resume.
 - A new child gets the active read-only tools by default. If none are active,
   specify tools. An explicit list replaces the defaults; `[]` means reasoning
   only. Shell and write access always require explicit selection.

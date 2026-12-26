@@ -211,8 +211,7 @@ mod effort {
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Effort>, D::Error> {
         Option::<String>::deserialize(d)?
             .map(|label| {
-                std::iter::once(Effort::Off)
-                    .chain(Effort::ALL.iter().copied())
+                Effort::levels()
                     .find(|e| e.label() == label)
                     .ok_or_else(|| D::Error::custom("invalid thinking effort"))
             })

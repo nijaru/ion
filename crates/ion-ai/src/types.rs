@@ -155,6 +155,10 @@ impl Effort {
         Self::XHigh,
     ];
 
+    pub fn levels() -> impl Iterator<Item = Self> + Clone {
+        std::iter::once(Self::Off).chain(Self::ALL.iter().copied())
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Off => "off",
@@ -165,6 +169,26 @@ impl Effort {
             Self::XHigh => "xhigh",
             Self::Max => "max",
         }
+    }
+}
+
+/// The explicit reasoning choices for one model. An omitted effort is not Off.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EffortSet(u8);
+
+impl FromIterator<Effort> for EffortSet {
+    fn from_iter<T: IntoIterator<Item = Effort>>(values: T) -> Self {
+        Self(values.into_iter().fold(0, |bits, e| bits | (1 << e as u8)))
+    }
+}
+
+impl EffortSet {
+    pub fn contains(self, level: Effort) -> bool {
+        self.0 & (1 << level as u8) != 0
+    }
+
+    pub fn levels(self) -> impl Iterator<Item = Effort> + Clone {
+        Effort::levels().filter(move |&e| self.contains(e))
     }
 }
 

@@ -734,8 +734,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
             context_window: Some(128_000),
             pricing: None,
             default_effort: Some(Effort::Low),
-            efforts: Some(alt.supported_efforts()),
-            requires_thinking: false,
+            efforts: Some(alt.efforts()),
             fast: false,
         }
     );

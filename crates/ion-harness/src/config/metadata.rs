@@ -103,6 +103,7 @@ impl Route {
                 .any(|m| m.id == self.model && m.priority)
     }
 
+    /// Wire capabilities before applying user preferences, excluding Off.
     pub fn supported_efforts(&self) -> &'static [Effort] {
         let codex = self.wire == WireFormat::CodexResponses;
         if (codex
@@ -144,7 +145,21 @@ impl Route {
         }
     }
 
+    /// Explicit choices in the picker and at runtime, including Off if permitted.
+    pub fn efforts(&self) -> ion_ai::EffortSet {
+        Effort::levels()
+            .filter(|&level| self.supports_effort(level))
+            .collect()
+    }
+
     pub fn supports_effort(&self, level: Effort) -> bool {
+        if self
+            .enabled_efforts
+            .as_ref()
+            .is_some_and(|levels| !levels.contains(&level))
+        {
+            return false;
+        }
         if level == Effort::Off {
             return match self.wire {
                 WireFormat::Gemini => ion_ai::codec::gemini::supports_off(&self.model),

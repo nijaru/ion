@@ -335,8 +335,7 @@ fn mandatory_thinking_never_offers_off() {
     use ion_ai::Effort;
 
     let mut app = TuiApp::new(80, 24);
-    app.session.meta.efforts = Some(&[Effort::Low, Effort::High]);
-    app.session.meta.requires_thinking = true;
+    app.session.meta.efforts = Some([Effort::Low, Effort::High].into_iter().collect());
     feed(&mut app, b"/thinking off\r");
     assert_eq!(app.next_action(), None);
     assert!(
@@ -355,7 +354,17 @@ fn reasoning_picker_and_direct_input_share_route_efforts() {
     use ion_ai::Effort;
 
     let mut app = TuiApp::new(80, 24);
-    app.session.meta.efforts = Some(&[Effort::Low, Effort::Medium, Effort::High, Effort::XHigh]);
+    app.session.meta.efforts = Some(
+        [
+            Effort::Off,
+            Effort::Low,
+            Effort::Medium,
+            Effort::High,
+            Effort::XHigh,
+        ]
+        .into_iter()
+        .collect(),
+    );
     feed(&mut app, b"/thinking off\r");
     assert_eq!(app.next_action(), Some(Action::Think(Some(Effort::Off))));
     feed(&mut app, b"/thinking XHigh\r");

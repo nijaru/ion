@@ -195,8 +195,7 @@ pub struct ModelMeta {
     pub pricing: Option<ModelPricing>,
     /// Saved preference, including values no longer offered by this model.
     pub default_effort: Option<Effort>,
-    pub efforts: Option<&'static [Effort]>,
-    pub requires_thinking: bool,
+    pub efforts: Option<ion_ai::EffortSet>,
     pub fast: bool,
 }
 
@@ -215,11 +214,13 @@ impl ModelMeta {
     }
 
     pub(super) fn levels(self) -> impl Iterator<Item = Option<Effort>> + Clone {
-        let enabled = self.efforts.unwrap_or(Effort::STANDARD).iter().copied();
-        (!self.requires_thinking)
-            .then_some(Effort::Off)
-            .into_iter()
-            .chain(enabled)
+        self.efforts
+            .unwrap_or_else(|| {
+                std::iter::once(Effort::Off)
+                    .chain(Effort::STANDARD.iter().copied())
+                    .collect()
+            })
+            .levels()
             .map(Some)
     }
 }
