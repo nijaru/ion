@@ -66,15 +66,19 @@ pub(super) fn resume(
     if head.authority_hash != Some(auth.hash()) {
         return Err(MachineError::AuthorityMismatch);
     }
-    let mut step = Proposal::new(
-        head,
-        vec![Entry::TurnResumed {
-            turn,
-            authority: auth,
-            generation,
-            wall_ms,
-        }],
-    );
+    let mut step = Proposal::new(head, Vec::new());
+    // We cannot prove a dead host joined the child, even when the child's
+    // final assistant output is present. Never replay a launch to fill the gap.
+    for (run, session) in &active.delegations {
+        step.report(turn, run, session, ToolStatus::Unknown,
+            "Owner lost before settlement. Inspect effects and saved child history before retrying.");
+    }
+    step.push(Entry::TurnResumed {
+        turn,
+        authority: auth,
+        generation,
+        wall_ms,
+    });
     for occ in active.children.keys().rev() {
         step.push(Entry::ChildToolObserved {
             turn,
@@ -110,7 +114,9 @@ pub(super) fn resume(
             });
         }
     }
-    if active.stopping {
+    if let Some(outcome) = &active.joining {
+        step.end(turn, outcome.clone(), wall_ms);
+    } else if active.stopping {
         skip(&mut step, active);
         step.end(turn, TurnOutcome::Stopped, wall_ms);
     } else if active.is_operator() {
@@ -148,7 +154,7 @@ pub(super) fn stop(head: &JournalHead, active: &ActiveTurnSummary, wall_ms: Wall
     step.effect = Some(Effect::CancelActive { turn });
     skip(&mut step, active);
     if active.pending_intents.is_empty() && active.in_flight_attempt.is_none() {
-        step.end(turn, TurnOutcome::Stopped, wall_ms);
+        step.finish(active, TurnOutcome::Stopped, wall_ms);
     }
     step.build()
 }
@@ -165,11 +171,12 @@ pub(super) fn after_observation(
     let turn = active.turn;
     if active.stopping {
         skip(step, active);
-        step.end(turn, TurnOutcome::Stopped, wall_ms);
+        step.finish(active, TurnOutcome::Stopped, wall_ms);
     } else if active.is_operator() {
         step.end(turn, TurnOutcome::Completed, wall_ms);
     } else if active.unstarted_calls.is_empty() {
         if !active.steer_pending
+            && active.delegations.is_empty()
             && let Some(req) = request.or_else(|| active.after_batch())
         {
             compact(step, active, req, wall_ms)?;

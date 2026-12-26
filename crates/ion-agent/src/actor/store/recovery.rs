@@ -43,7 +43,7 @@ async fn lose_end_ack(rt: &Runtime, path: &std::path::Path) -> (Session, crate::
     session
         .port
         .commit(|s| {
-            s.lose_end_ack = true;
+            s.lose_ack = Some("turn_ended");
             Ok(())
         })
         .await
@@ -192,6 +192,116 @@ async fn lost_continuation_ack_keeps_the_original_wait_target() {
         }
     }
     assert_eq!(settlements, [(end.turn, end.outcome, end.rev, None)]);
+}
+
+#[tokio::test]
+async fn delegation_ack_failure_fences_both_receipts() {
+    for fault in [Some("delegated"), Some("agent_report"), None] {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let tool = crate::fn_tool(
+            ion_ai::ToolSpec {
+                name: "launch".into(),
+                description: "launch".into(),
+                schema: serde_json::json!({"type":"object"}),
+            },
+            move |_: serde_json::Value, ctx: crate::ToolContext| {
+                let tx = tx.clone();
+                async move {
+                    let launch = ctx
+                        .delegate(crate::ChildSession::new("child"), |_, _| {
+                            panic!("faulty formatter")
+                        })
+                        .await;
+                    tx.send(launch.clone()).ok();
+                    if let Ok(run) = launch {
+                        let _ = run.wait().await;
+                    }
+                    Ok(crate::ToolOutput::default())
+                }
+            },
+        );
+        let script = Arc::new(ScriptedProvider::new([
+            Response {
+                parts: vec![ContentPart::ToolCall {
+                    id: "l".into(),
+                    name: "launch".into(),
+                    args: serde_json::json!({}),
+                    replay: None,
+                }],
+                stop: StopReason::ToolUse,
+                ..answer("")
+            },
+            answer("child result"),
+            answer("parent continued"),
+        ]));
+        let rt = Runtime::builder(script, model())
+            .tools(vec![Arc::new(tool)])
+            .build()
+            .unwrap();
+        let path = dir.path().join("parent.db");
+        let session = rt.open_new(&path).await.unwrap();
+        session
+            .port
+            .commit(move |s| {
+                s.lose_ack = fault;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let Admission::Started(run) = submit(&session).await else {
+            panic!()
+        };
+        let received = match rx.recv().await.unwrap() {
+            Err(err) => err,
+            Ok(child) => child.wait().await.err().unwrap(),
+        };
+        if fault.is_some() {
+            for err in [
+                received,
+                run.wait().await.unwrap_err(),
+                session.close().await.unwrap_err(),
+            ] {
+                assert!(
+                    matches!(
+                        err,
+                        RuntimeError::Journal(ion_session::JournalError::CommitUncertain(_))
+                    ),
+                    "{err}"
+                );
+            }
+        } else {
+            assert!(matches!(
+                received,
+                RuntimeError::Tool(crate::ToolError::Unknown(_))
+            ));
+            run.wait().await.unwrap();
+            session.close().await.unwrap();
+        }
+        let reopened = rt.open_existing(&path).await.unwrap();
+        let records = reopened.page(Seq(0), 64).await.unwrap();
+        assert_eq!(
+            records
+                .iter()
+                .filter(|r| matches!(r.entry, Entry::Delegated { .. }))
+                .count(),
+            1
+        );
+        assert_eq!(
+            records
+                .iter()
+                .filter(|r| matches!(
+                    r.entry,
+                    Entry::AgentReport {
+                        status: ion_session::ToolStatus::Unknown,
+                        ..
+                    }
+                ))
+                .count(),
+            usize::from(fault != Some("delegated"))
+        );
+        reopened.close().await.unwrap();
+    }
 }
 
 #[tokio::test]

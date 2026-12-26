@@ -84,7 +84,7 @@ pub(super) fn apply(
                 {
                     return Err(transition("invalid compaction request"));
                 }
-                active.compact = Some(if active.steer_pending {
+                active.compact = Some(if active.steer_pending || !active.delegations.is_empty() {
                     Scheduled::AfterTurn(req.instructions.clone())
                 } else {
                     Scheduled::AfterBatch(req.clone())

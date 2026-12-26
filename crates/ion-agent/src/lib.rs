@@ -29,7 +29,7 @@ pub use native::*;
 
 #[cfg(feature = "native")]
 mod native {
-    pub use crate::actor::CommandIo;
+    pub use crate::actor::{CommandIo, Delegation};
 
     pub use crate::actor::{Feed, Replay};
     pub use crate::clock::SystemClock;

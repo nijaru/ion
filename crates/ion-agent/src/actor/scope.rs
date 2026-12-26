@@ -134,6 +134,10 @@ pub(crate) struct Scope {
     pub(super) children_dir: Option<PathBuf>,
     pub(super) session: SessionId,
     pub(super) children: Arc<Semaphore>,
+    pub(super) launches: tokio::sync::mpsc::UnboundedSender<super::delegation::Launch>,
+    pub(super) roster: super::Roster,
+    pub(super) owner_cancel: CancellationToken,
+    pub(super) operator: bool,
     pub(super) session_depth: u8,
     pub(super) tool_depth: u8,
     pub(super) turn: TurnId,
@@ -162,6 +166,11 @@ impl Scope {
 
     pub(crate) fn tracker(&self) -> &EffectTracker {
         &self.tracker
+    }
+
+    pub(crate) fn delegations(&self) -> Result<Vec<crate::Delegation>, ToolError> {
+        let _guard = self.tracker.register()?;
+        Ok(self.roster.list())
     }
 
     pub(crate) fn capture_limit(&self) -> usize {

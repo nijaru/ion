@@ -29,7 +29,13 @@ pub(crate) fn split(
     // not necessarily the first assistant committed after admission.
     let mut steers = prefix[start..]
         .iter()
-        .filter_map(|r| matches!(r.entry, Entry::SteerAdmitted { .. }).then_some(r.seq))
+        .filter_map(|r| {
+            matches!(
+                r.entry,
+                Entry::SteerAdmitted { .. } | Entry::AgentReport { .. }
+            )
+            .then_some(r.seq)
+        })
         .peekable();
     let mut spans = Vec::new();
     let mut calls = Vec::new();

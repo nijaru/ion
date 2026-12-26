@@ -522,8 +522,20 @@ tool controls where supported. On other routes, changing the tool list can
 invalidate the provider's prompt cache.
 
 **Delegation.** Enable `subagent` in `/settings` or with `--tools +subagent`.
-Each call waits for one child. Independent calls in the same batch can run
-in parallel. Children start with their own conversation and cannot delegate.
+Each call waits by default. Independent calls in the same batch can run
+in parallel. With `"background":true`, the parent gets a run ID and can keep
+working. Reports arrive automatically. If the parent finishes first, Ion
+waits without polling or spending another model step. A report or a user
+correction wakes it. This also works in print mode: the command doesn't exit
+while a child is still running.
+
+The model can use the same tool to list live runs (`{"action":"status"}`),
+correct a run (`{"action":"steer","run":"…","message":"…"}`) or request
+cancellation (`{"action":"stop","run":"…"}`). A run ID never starts new work.
+Stopping the parent cancels and joins its outstanding children. It doesn't
+undo edits.
+
+Children start with their own conversation and cannot delegate.
 They inherit the parent's step limit. They use the parent's model and workspace
 unless a configured model or existing directory is selected. Use separate
 worktrees for concurrent edits; children share the filesystem.
@@ -537,8 +549,8 @@ worktrees for concurrent edits; children share the filesystem.
 - The parent receives the final answer, not the child's tool-round narration.
   An incomplete report includes a reason and may contain partial work. Check
   effects before retrying. A clipped preview is distinct from an unfinished turn.
-- If settlement is uncertain, the report gives a `child_id` for inspection
-  instead of a `resume` handle. Check the journal and any external effects
+- If settlement is uncertain, use the reported session ID for inspection,
+  not as a resume instruction. Check the journal and any external effects
   before retrying. Use `ion inspect ID` for managed sessions.
 - Other saved reports include a `resume` ID for follow-ups from the same parent.
   Repeat a different model or directory. Without an explicit tool list,

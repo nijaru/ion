@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
+#[path = "subagent/background.rs"]
+mod background;
 #[path = "subagent/parallel.rs"]
 mod parallel;
 

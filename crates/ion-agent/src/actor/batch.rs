@@ -117,7 +117,7 @@ impl SessionActor {
                 &call,
                 active,
                 compact,
-                cancel.child_token(),
+                &cancel,
                 budget,
                 head.model_context.clone(),
             );
@@ -148,12 +148,13 @@ impl SessionActor {
         job: &Call,
         active: &ActiveTurnSummary,
         compact: bool,
-        cancel: CancellationToken,
+        owner_cancel: &CancellationToken,
         budget: usize,
         context: Option<Arc<ion_ai::ModelContext>>,
     ) -> ToolContext {
         let call = job.info();
-        let mut ctx = ToolContext::new(self.profile.cwd.clone(), cancel, budget);
+        let mut ctx =
+            ToolContext::new(self.profile.cwd.clone(), owner_cancel.child_token(), budget);
         ctx.policy = self.profile.policy.clone();
         if compact && call.tool == "compact" {
             ctx.compact = Some(Arc::default());
@@ -176,6 +177,10 @@ impl SessionActor {
             children_dir: self.children_dir.clone(),
             session: self.id.clone(),
             children: self.children.clone(),
+            launches: self.delegations.tx.clone(),
+            roster: self.delegations.roster(),
+            owner_cancel: owner_cancel.clone(),
+            operator: active.is_operator(),
             session_depth: self.depth,
             tool_depth: 0,
             turn: active.turn,

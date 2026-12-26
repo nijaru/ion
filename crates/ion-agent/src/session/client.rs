@@ -20,6 +20,7 @@ use crate::{
 /// interrupt settlement. No client owns the actor task or the writer lease.
 pub struct SessionClient {
     pub(crate) follow_ups: Arc<FollowUps>,
+    pub(crate) roster: crate::actor::Roster,
     pub(crate) port: crate::actor::Port,
     pub(crate) tx: mpsc::Sender<Command>,
     pub(crate) control: mpsc::Sender<StopReply>,
@@ -31,6 +32,11 @@ pub struct SessionClient {
 }
 
 impl SessionClient {
+    /// Snapshot the live runs owned directly by this session.
+    pub fn delegations(&self) -> Vec<crate::Delegation> {
+        self.roster.list()
+    }
+
     /// Run a user task, including an agent-requested continuation after compaction.
     /// The returned summary identifies the final physical turn, with that turn's usage.
     pub async fn prompt(&self, text: impl Into<String>) -> Result<TurnSummary, RuntimeError> {

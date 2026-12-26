@@ -197,7 +197,7 @@ fn preamble(active_tools: &[&str]) -> String {
         ),
         (
             "subagent",
-            "Issue independent calls in the same turn. Keep tightly coupled work local. Give each child the scope, constraints and evidence to return. Use separate worktrees for concurrent writers. Verify reports. Resume incomplete work with the returned resume ID or finish it yourself.",
+            "Issue independent calls in the same turn. Keep tightly coupled work local. Give each child the scope, constraints and evidence to return. Use separate worktrees for concurrent writers. Use background only when you have independent work. Reports arrive automatically; do not poll. Verify reports. Resume incomplete work with the returned resume ID or finish it yourself.",
         ),
         (
             "toolbox",

@@ -158,7 +158,7 @@ pub fn tool_target(tool: &str, args: &Value, cwd: Option<&std::path::Path>) -> O
                 bounded_target(&format!("{count} files: {names}"))
             });
         }
-        "subagent" => &["label", "prompt", "resume"],
+        "subagent" => &["action", "label", "prompt", "resume"],
         _ => &["path", "file_path", "command", "query", "url", "name"],
     };
     let text = keys
@@ -546,7 +546,33 @@ impl Transcript {
                 }
                 None
             }
-            Entry::ToolIntent { .. }
+            Entry::AgentReport {
+                run,
+                session,
+                status,
+                input,
+                ..
+            } => {
+                let view = input
+                    .parts
+                    .last()
+                    .and_then(|p| p.text())
+                    .unwrap_or_default();
+                Some(ItemKind::Tool {
+                    call_id: run.clone(),
+                    tool: "subagent".into(),
+                    operator: false,
+                    target: Some(format!("Report · {}", session.short())),
+                    status: *status,
+                    preview: tool_preview("subagent", view),
+                    artifact: None,
+                    images: Vec::new(),
+                    children: Vec::new(),
+                })
+            }
+            Entry::Delegated { .. }
+            | Entry::TurnJoining { .. }
+            | Entry::ToolIntent { .. }
             | Entry::AuthorityUpdated { .. }
             | Entry::SteeringApplied { .. }
             | Entry::ModelContext { .. }

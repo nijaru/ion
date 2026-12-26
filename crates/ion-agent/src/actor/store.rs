@@ -67,7 +67,7 @@ const DISK_CAPTURE: usize = 32 * 1024 * 1024;
 
 pub(super) struct Owner {
     #[cfg(test)]
-    lose_end_ack: bool,
+    lose_ack: Option<&'static str>,
     db: JournalStore,
     index: Index,
     publication: Publication,
@@ -119,7 +119,7 @@ impl Owner {
         Ok((
             Self {
                 #[cfg(test)]
-                lose_end_ack: false,
+                lose_ack: None,
                 db,
                 index,
                 publication: Publication {
@@ -171,14 +171,12 @@ impl Owner {
         if let CommitOutcome::Applied(records) = &mut out {
             // SQLite committed, but neither the projection nor observers have seen it.
             #[cfg(test)]
-            if self.lose_end_ack
-                && records
-                    .iter()
-                    .any(|r| matches!(r.entry, Entry::TurnEnded { .. }))
+            if let Some(kind) = self.lose_ack
+                && records.iter().any(|r| r.entry.kind() == kind)
             {
-                return Err(ion_session::JournalError::CommitUncertain(
-                    "lost end acknowledgement".into(),
-                )
+                return Err(ion_session::JournalError::CommitUncertain(format!(
+                    "lost {kind} acknowledgement"
+                ))
                 .into());
             }
             for rec in records {

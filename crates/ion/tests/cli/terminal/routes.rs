@@ -574,6 +574,52 @@ async fn thinking_picker_does_not_overwrite_a_concurrent_preference() {
 }
 
 #[tokio::test]
+async fn background_report_wakes_waiting_parent_without_submitting_the_draft() {
+    let cli = Cli::new();
+    let parent = listen().await;
+    let worker = listen().await;
+    save(
+        &cli,
+        vec![
+            route("parent", parent.local_addr().unwrap()),
+            route("worker", worker.local_addr().unwrap()),
+        ],
+    );
+    let mut tty = Pty::open(&mut cli.cmd([
+        "--no-session",
+        "--model",
+        "local/parent",
+        "--tools",
+        "+subagent",
+    ]));
+    tty.ready().await;
+    tty.send("start review\r").await;
+    extensions::call(
+        &parent,
+        "subagent",
+        json!({"prompt":"inspect","model":"local/worker","tools":[],"background":true}),
+    )
+    .await;
+    let (mut child, _) = request(&worker).await;
+    let (mut conn, req) = request(&parent).await;
+    assert!(req["messages"].to_string().contains("accepted"));
+    say(&mut conn, "other work finished").await;
+    tty.until_visible("other work finished").await;
+    tty.send("parked draft").await;
+    tty.until_visible("parked draft").await;
+    say(&mut child, "child-marker").await;
+    let (mut conn, req) = request(&parent).await;
+    let messages = req["messages"].to_string();
+    assert_eq!(messages.matches("child-marker").count(), 1);
+    assert!(!messages.contains("parked draft"));
+    say(&mut conn, "review integrated").await;
+    tty.until_idle("review integrated").await;
+    assert!(tty.parser.screen().contents().contains("parked draft"));
+    tty.send("\x15/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn filtered_efforts_apply_to_launch_picker_and_child_requests() {
     let cli = Cli::new();
     let sock = listen().await;

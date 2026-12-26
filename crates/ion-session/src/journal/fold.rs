@@ -8,7 +8,7 @@ use super::{
     ActiveTurnSummary, Entry, JournalError, JournalHead, QueuedCall, Record, ReplayPolicy,
     Scheduled, TurnOutcome, next_seq, transition,
 };
-use crate::{AttemptId, OccurrenceId, Seq, SessionId, TurnId};
+use crate::{AttemptId, OccurrenceId, Seq, SessionId, ToolStatus, TurnId};
 
 impl JournalHead {
     pub(crate) fn empty(session: SessionId) -> Self {
@@ -63,8 +63,14 @@ pub(crate) fn validate_cut(head: &JournalHead) -> Result<(), JournalError> {
                 "undeclared tool must be rejected in the assistant commit",
             ));
         }
-        if active.batch_empty() && active.in_flight_attempt.is_none() {
-            return Err(transition("turn must settle when no work remains"));
+        if active.batch_empty()
+            && active.in_flight_attempt.is_none()
+            && (active.delegations.is_empty()
+                || (active.joining.is_none() && (!active.parked() || active.steer_pending)))
+        {
+            return Err(transition(
+                "turn must settle, dispatch, or wait for delegated work",
+            ));
         }
     }
     Ok(())
@@ -113,6 +119,8 @@ pub(crate) fn apply_entry(
                 children: Default::default(),
                 nested_roots: Default::default(),
                 unstarted_calls: operator.into_iter().map(|call| (call.occ, call)).collect(),
+                delegations: Default::default(),
+                joining: None,
                 steer_pending: false,
                 compact: None,
                 unseen_unknown: false,
@@ -156,8 +164,22 @@ pub(crate) fn apply_entry(
                 return Err(transition("turn authority is missing"));
             }
             match entry {
-                Entry::TurnEnded { outcome, .. } => {
+                Entry::TurnJoining { outcome, .. } => {
                     if !active.batch_empty()
+                        || active.in_flight_attempt.is_some()
+                        || active.joining.is_some()
+                        || active.delegations.is_empty()
+                        || *outcome == TurnOutcome::Completed
+                        || !active.can_end(outcome)
+                    {
+                        return Err(transition("invalid turn join"));
+                    }
+                    active.joining = Some(outcome.clone());
+                    active.stopping = true;
+                }
+                Entry::TurnEnded { outcome, .. } => {
+                    if !active.delegations.is_empty()
+                        || !active.batch_empty()
                         || active.in_flight_attempt.is_some()
                         || !active.can_end(outcome)
                     {
@@ -173,6 +195,7 @@ pub(crate) fn apply_entry(
                 } => {
                     let hash = authority.hash();
                     if !authority.valid()
+                        || !active.delegations.is_empty()
                         || active.generation.checked_add(1) != Some(*generation)
                         || head.authority_hash.is_some_and(|old| old != hash)
                     {
@@ -189,24 +212,72 @@ pub(crate) fn apply_entry(
                         active.start_attempt(seq);
                     }
                 }
+                Entry::Delegated {
+                    occ, run, session, ..
+                } => {
+                    let root = active.children.get(occ).map_or(*occ, |c| c.root);
+                    if active.is_operator()
+                        || active.stopping
+                        || active
+                            .pending_intents
+                            .get(&root)
+                            .is_none_or(|p| p.generation != active.generation)
+                        || run.is_empty()
+                        || session.0.is_empty()
+                        || active
+                            .delegations
+                            .insert(run.clone(), session.clone())
+                            .is_some()
+                    {
+                        return Err(transition("delegation requires an active tool"));
+                    }
+                    // Even an idempotent wrapper cannot relaunch delegated work.
+                    active.nested_roots.insert(root);
+                    active.defer_compaction();
+                }
+                Entry::AgentReport {
+                    run,
+                    session,
+                    status,
+                    input,
+                    ..
+                } => {
+                    if active.delegations.remove(run).as_ref() != Some(session)
+                        || input.role != Role::User
+                        || !matches!(
+                            status,
+                            ToolStatus::Ok
+                                | ToolStatus::Error
+                                | ToolStatus::Interrupted
+                                | ToolStatus::Unknown
+                        )
+                    {
+                        return Err(transition("report requires an outstanding delegation"));
+                    }
+                    active.unseen_unknown |= *status == ToolStatus::Unknown;
+                    if !active.stopping {
+                        active.steer_pending = true;
+                    }
+                }
                 Entry::SteerAdmitted { input, .. } => {
                     if active.is_operator() || active.stopping || input.role != Role::User {
                         return Err(transition("invalid steering input"));
                     }
                     active.steer_pending = true;
-                    if let Some(Scheduled::AfterBatch(req)) = &mut active.compact {
-                        active.compact = Some(Scheduled::AfterTurn(req.instructions.take()));
-                    }
+                    active.defer_compaction();
                 }
                 Entry::SteeringApplied { attempt, .. } => {
-                    if active.stopping
+                    if active.parked() && active.steer_pending && active.next_attempt == *attempt {
+                        active.start_attempt(seq);
+                    } else if active.stopping
                         || !active.steer_pending
                         || active.in_flight_attempt != Some(*attempt)
                     {
                         return Err(transition("no pending steering for this attempt"));
+                    } else {
+                        active.last_attempt_input_rev = seq;
+                        active.steer_pending = false;
                     }
-                    active.last_attempt_input_rev = seq;
-                    active.steer_pending = false;
                 }
                 Entry::AssistantCommitted {
                     attempt,
@@ -376,7 +447,23 @@ impl ActiveTurnSummary {
         self.model_aborted = false;
     }
 
+    fn defer_compaction(&mut self) {
+        if let Some(Scheduled::AfterBatch(req)) = &mut self.compact {
+            self.compact = Some(Scheduled::AfterTurn(req.instructions.take()));
+        }
+    }
+
+    pub(crate) fn parked(&self) -> bool {
+        !self.stopping
+            && self.batch_empty()
+            && self.in_flight_attempt.is_none()
+            && self.assistant_stop == Some(StopReason::EndTurn)
+    }
+
     fn can_end(&self, outcome: &TurnOutcome) -> bool {
+        if let Some(expected) = &self.joining {
+            return outcome == expected;
+        }
         if self.is_operator() && !self.stopping {
             return *outcome == TurnOutcome::Completed;
         }

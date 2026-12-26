@@ -135,6 +135,25 @@ pub enum Entry {
         input: Message,
         wall_ms: WallMs,
     },
+    /// A tool handed a run to its session. The originating tool can now finish.
+    Delegated {
+        turn: TurnId,
+        occ: OccurrenceId,
+        run: String,
+        session: SessionId,
+    },
+    AgentReport {
+        turn: TurnId,
+        run: String,
+        session: SessionId,
+        status: ToolStatus,
+        input: Message,
+    },
+    /// A failed or interrupted turn must join outstanding work before settling.
+    TurnJoining {
+        turn: TurnId,
+        outcome: TurnOutcome,
+    },
     /// Guidance incorporated before the first provider dispatch.
     SteeringApplied {
         turn: TurnId,
@@ -259,6 +278,9 @@ impl Entry {
             Self::TurnStarted { .. } => "turn_started",
             Self::OperatorStarted { .. } => "operator_started",
             Self::SteerAdmitted { .. } => "steer_admitted",
+            Self::Delegated { .. } => "delegated",
+            Self::AgentReport { .. } => "agent_report",
+            Self::TurnJoining { .. } => "turn_joining",
             Self::SteeringApplied { .. } => "steering_applied",
             Self::AssistantCommitted { .. } => "assistant_committed",
             Self::ModelAborted { .. } => "model_aborted",
@@ -314,6 +336,9 @@ impl Entry {
             Self::TurnStarted { turn, .. }
             | Self::OperatorStarted { turn, .. }
             | Self::SteerAdmitted { turn, .. }
+            | Self::Delegated { turn, .. }
+            | Self::AgentReport { turn, .. }
+            | Self::TurnJoining { turn, .. }
             | Self::SteeringApplied { turn, .. }
             | Self::AssistantCommitted { turn, .. }
             | Self::ModelAborted { turn, .. }
@@ -485,6 +510,8 @@ pub struct ActiveTurnSummary {
     pub(crate) children: BTreeMap<OccurrenceId, ChildIntent>,
     pub(crate) nested_roots: std::collections::BTreeSet<OccurrenceId>,
     pub unstarted_calls: BTreeMap<OccurrenceId, QueuedCall>,
+    pub delegations: BTreeMap<String, SessionId>,
+    pub(crate) joining: Option<TurnOutcome>,
     pub steer_pending: bool,
     pub(crate) compact: Option<Scheduled>,
     pub(crate) unseen_unknown: bool,

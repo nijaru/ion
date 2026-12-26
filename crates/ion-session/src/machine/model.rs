@@ -97,7 +97,7 @@ pub(super) fn done(
         step.push(Entry::ModelAborted { turn, attempt });
     }
     if active.stopping {
-        step.end(turn, TurnOutcome::Stopped, wall_ms);
+        step.finish(active, TurnOutcome::Stopped, wall_ms);
         return Ok(step.build());
     }
 
@@ -150,6 +150,7 @@ pub(super) fn done(
         StopReason::EndTurn => TurnOutcome::Completed,
     };
     if outcome == TurnOutcome::Completed
+        && active.delegations.is_empty()
         && let Some(crate::journal::Scheduled::AfterTurn(instructions)) = &active.compact
     {
         step.effect = Some(Effect::Compact {
@@ -157,6 +158,6 @@ pub(super) fn done(
             continuation: None,
         });
     }
-    step.end(turn, outcome, wall_ms);
+    step.finish(active, outcome, wall_ms);
     Ok(step.build())
 }

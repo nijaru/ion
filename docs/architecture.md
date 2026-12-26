@@ -82,6 +82,24 @@ Suppose Ion records an edit attempt, modifies a file and dies before recording t
 | Resume a settled child | Resolve previous names against current tools under the caller's ceiling (read-only by default for built-in delegation). An explicit selection can change that subset. | The parent remains the permission ceiling. A different inherited model or workspace requires an explicit choice. |
 | Recover an interrupted model turn | Reconstruct the execution environment and compare it with the journal before continuing. | The recorded execution authority must match, including declared tool identities, schemas and replay policies. Old intent never grants a second dispatch. |
 
+The [session actor](../crates/ion-agent/src/actor/delegation.rs) supervises
+both foreground and background runs. A foreground call retains its effect
+guard through cleanup. A background launch transfers that obligation to the
+parent turn: commit `Delegated` against the originating tool before opening
+the child. A successful launch receipt means accepted, not started. A live
+`Delegation` targets one run and supports observation, steering, a stop
+request and repeatable waits. It grants no authority over a later resume.
+
+The driver can continue the parent's work during a delegation. A report is
+a separate journal observation, not a second result for the launching tool.
+It joins model context at the same safe boundaries as steering, with the
+sender and outcome identified. A parent that finishes first stays active
+without calling the model until input or a report arrives. A failed or
+stopped parent cancels its workers, preserves the original outcome and
+settles only after they join. Recovery retains committed reports and marks
+unresolved launches unknown even if the child's final answer is visible:
+that answer cannot prove shutdown. Recovery does not start another child.
+
 Saved children share a `.ion-children/` directory beside the root journal. Inspection can read them, but root resume cannot take over a delegated journal. Child creation records the parent session and originating tool occurrence in the child journal. `ion inspect PARENT --children` reads those origins on demand. Even if the process dies before the parent records a result, the link survives without a second write or index. The listing is not a snapshot across journals or a record of subsequent resumes.
 
 A persisted child cancelled by its parent retains its journal identity in the tool result. After a verified open, runtime failures carry the child ID, journal path, typed cause and any available close report. A lost commit acknowledgement or failed cleanup produces an unknown tool result with an inspection ID, not a resume suggestion. The worker records settlement failures even if the parent drops its wait. Command dispositions in `CloseReport` describe joined outcomes, not just whether someone requested a stop.

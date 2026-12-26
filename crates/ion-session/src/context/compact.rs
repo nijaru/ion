@@ -218,6 +218,22 @@ fn pins(records: &[Record], prev: Option<(Seq, &str, &[String])>) -> Vec<String>
         (ToolStatus::Skipped, "skipped"),
     ] {
         for rec in records {
+            if let Entry::AgentReport {
+                session,
+                status: actual,
+                ..
+            } = &rec.entry
+                && *actual == status
+            {
+                if pins.len() >= 4 {
+                    if !pins.iter().any(|s| s == MORE) {
+                        pins.push(MORE.into());
+                    }
+                    return pins;
+                }
+                pins.push(format!("Agent {}: {verdict}.", session.short()));
+                continue;
+            }
             let Entry::ToolResult {
                 occ,
                 tool,
@@ -462,6 +478,7 @@ fn observations(
                 )
             }
             Entry::AssistantCommitted { msg, .. } => note("Assistant", msg),
+            Entry::AgentReport { input, .. } => note("Agent", input),
             Entry::ToolResult {
                 tool,
                 status,

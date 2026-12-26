@@ -3,7 +3,10 @@ pub use feed::{Feed, Replay};
 mod batch;
 mod compact;
 mod control;
+mod delegation;
 mod drive;
+pub use delegation::Delegation;
+pub(crate) use delegation::Roster;
 mod progress;
 mod reconfigure;
 mod recovery;
@@ -66,6 +69,7 @@ struct Activation {
 pub(crate) struct SessionActor {
     store: Store,
     commands: commands::Commands,
+    delegations: delegation::Delegations,
     profile: Arc<RuntimeProfile>,
     catalog: CatalogHandle,
     children_dir: Option<PathBuf>,
@@ -177,6 +181,7 @@ impl SessionActor {
         });
         let follow_ups = Arc::default();
         let actor = Self {
+            delegations: delegation::Delegations::new(),
             commands: Default::default(),
             follow_ups: Arc::clone(&follow_ups),
             catalog: catalog.clone(),
@@ -200,10 +205,12 @@ impl SessionActor {
             report: CloseReport::default(),
             hint: crate::turn::Hint::default(),
         };
+        let roster = actor.delegations.roster();
         let task = tokio::spawn(actor.run(control::Inbox::new(rx, urgent, close)));
         Ok(Session {
             client: Arc::new(SessionClient {
                 follow_ups,
+                roster,
                 port,
                 tx,
                 control,
@@ -227,6 +234,9 @@ impl SessionActor {
             if let Some(cancel) = &self.cancel {
                 cancel.cancel();
             }
+            self.delegations
+                .shutdown(&err, &mut self.report.cleanup_errors)
+                .await;
             self.work.shutdown(&mut self.report.cleanup_errors).await;
             if let Some(job) = self.stop_hook.take() {
                 job.abort();
@@ -247,6 +257,11 @@ impl SessionActor {
         };
         // Join commands before releasing writer custody, even on failure.
         // Preserve simultaneous cleanup failures without discarding the primary error.
+        if result.is_ok() {
+            self.delegations
+                .shutdown(&RuntimeError::Closed, &mut self.report.cleanup_errors)
+                .await;
+        }
         self.commands.close(&mut self.report).await;
         let closed = self.store.close().await;
         match result {

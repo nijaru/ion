@@ -31,6 +31,14 @@ impl Drop for Db {
 }
 
 #[test]
+fn delegation_recovery_never_redispatches_a_child() {
+    for ack in [false, true] {
+        let db = Db::new();
+        delegation::cuts(db.create(), |j| db.reopen(j), ack);
+    }
+}
+
+#[test]
 fn resume_before_model() {
     let db = Db::new();
     crash_before_model(db.create(), |j| db.reopen(j));

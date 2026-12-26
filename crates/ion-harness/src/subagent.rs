@@ -22,12 +22,54 @@ pub struct SubagentTool {
 #[serde(deny_unknown_fields)]
 struct Args {
     prompt: String,
+    #[serde(default)]
+    background: bool,
     label: Option<String>,
     tools: Option<Vec<String>>,
     cwd: Option<PathBuf>,
     model: Option<String>,
     thinking: Option<String>,
     resume: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
+enum Control {
+    Status {},
+    Steer { run: String, message: String },
+    Stop { run: String },
+}
+
+impl Control {
+    async fn execute(self, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+        let active = ctx.delegations()?;
+        let target = |id: &str| {
+            active
+                .iter()
+                .find(|a| a.id().to_string() == id)
+                .ok_or_else(|| ToolError::InvalidArgs("not a live run of this session".into()))
+        };
+        let mut out = ToolOutput::default();
+        out.model_view = match self {
+            Self::Status {} => Value::Array(active.iter().map(|a| json!({
+                "run": a.id().to_string(), "session": a.session().0, "stopping": a.stopping(),
+            })).collect()),
+            Self::Stop { run } => {
+                let agent = target(&run)?;
+                agent.request_stop();
+                out.outcome = ToolOutcome::StopRequested(agent.id());
+                json!({"run":run, "stop_requested":true})
+            }
+            Self::Steer { run, message } => {
+                if message.trim().is_empty() || message.len() > 100 * 1024 {
+                    return Err(ToolError::InvalidArgs("provide a nonempty correction of at most 100 KiB".into()));
+                }
+                target(&run)?.steer(format!("Correction from supervising agent:\n{message}")).await.map_err(runtime_error)?;
+                json!({"run":run, "queued":true})
+            }
+        }.to_string();
+        Ok(out)
+    }
 }
 
 impl SubagentTool {
@@ -108,14 +150,18 @@ impl SubagentTool {
 
 impl Tool for SubagentTool {
     fn execution_identity(&self) -> String {
-        "ion-coding:subagent:v4".into()
+        "ion-coding:subagent:v5".into()
     }
 
     fn spec(&self) -> ToolSpec {
         spec(
             "subagent",
-            "Delegate one independent task and wait for its report. A new child has its own context, cannot delegate, and inherits your model and working directory. Collect yielded commands before returning. Verify the report.",
+            "Provide prompt to delegate one task. Wait by default; background returns a run ID and delivers the report automatically. A new child has its own context, cannot delegate, and inherits model and cwd. Or use action alone for status, with run for stop, or with run and message for steer. Controls never start work.",
             json!({
+                "action": {"type":"string","enum":["status","steer","stop"],"description":"Only for controlling live runs. Omit when delegating."},
+                "run": {"type":"string","description":"Live run ID, not a saved resume ID."},
+                "message": {"type":"string","description":"Correction for a running agent."},
+                "background": {"type":"boolean","description":"Continue working while the child runs. Reports arrive automatically; do not poll."},
                 "prompt": {"type": "string", "description": "Self-contained task, constraints, relevant paths and evidence to return, or a follow-up. Up to 100 KiB."},
                 "label": {"type": "string", "description": "Optional short title for the terminal, one line up to 80 characters."},
                 "tools": {"type": "array", "items": {"type": "string"}, "description": "Omit for active read-only tools (on resume, only previously selected ones). An explicit list selects exactly those active parent tools. Request bash or editing tools explicitly each time. [] means reasoning only."},
@@ -124,7 +170,7 @@ impl Tool for SubagentTool {
                 "thinking": {"type": "string", "enum": ion_ai::Effort::levels().map(ion_ai::Effort::label).collect::<Vec<_>>(), "description": "Override effort for this call only. Otherwise inherit the parent's current level on the same route, or the other model's configured default. Repeat overrides on resume."},
                 "resume": {"type": "string", "description": "Use the resume ID from a saved report for a follow-up. Repeat model and cwd if different from yours. Omit for a fresh child."}
             }),
-            &["prompt"],
+            &[],
         )
     }
 
@@ -134,26 +180,47 @@ impl Tool for SubagentTool {
 
     fn execute(&self, value: Value, ctx: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move {
-            let child = self.child(args(value)?, &ctx)?;
-            let out =
-                ctx.spawn_child(child).await.map_err(|err| match err {
-                    RuntimeError::SavedChild(failure) => child_error(&failure),
-                    RuntimeError::Tool(err) => err,
-                    RuntimeError::ChildCleanup { .. }
-                    | RuntimeError::Journal(
-                        JournalError::CommitUncertain(_) | JournalError::Fenced,
-                    ) => ToolError::Cleanup(err.to_string()),
-                    RuntimeError::InvalidConfig(msg) => ToolError::InvalidArgs(msg),
-                    err => ToolError::Failed(err.to_string()),
-                })?;
+            if value.get("action").is_some() {
+                let control: Control = args(value)?;
+                return control.execute(&ctx).await;
+            }
+            let a: Args = args(value)?;
+            let background = a.background;
+            let child = self.child(a, &ctx)?;
+            if background {
+                let run = ctx
+                    .delegate(child, output)
+                    .await
+                    .map_err(runtime_error)?
+                    .id();
+                return Ok(ToolOutput {
+                    model_view: json!({"run":run.to_string(), "outcome":"accepted"}).to_string(),
+                    outcome: ToolOutcome::Yielded(run),
+                    ..ToolOutput::default()
+                });
+            }
+            let out = ctx.spawn_child(child).await.map_err(runtime_error)?;
             let budget = match &out.completion {
                 ChildCompletion::Finished(s) if s.outcome == TurnOutcome::Completed => {
                     ctx.byte_budget
                 }
                 _ => ctx.byte_budget.max(512),
             };
-            Ok(output(out, budget))
+            Ok(output(&out, budget))
         })
+    }
+}
+
+fn runtime_error(err: RuntimeError) -> ToolError {
+    match err {
+        RuntimeError::SavedChild(failure) => child_error(&failure),
+        RuntimeError::Tool(err) => err,
+        RuntimeError::ChildCleanup { .. }
+        | RuntimeError::Journal(JournalError::CommitUncertain(_) | JournalError::Fenced) => {
+            ToolError::Cleanup(err.to_string())
+        }
+        RuntimeError::InvalidConfig(msg) => ToolError::InvalidArgs(msg),
+        err => ToolError::Failed(err.to_string()),
     }
 }
 
@@ -220,7 +287,7 @@ fn command_summary(commands: &[CommandSettlement]) -> Option<Value> {
     Some(Value::Object(map))
 }
 
-fn output(out: ChildOutcome, budget: usize) -> ToolOutput {
+fn output(out: &ChildOutcome, budget: usize) -> ToolOutput {
     let commands = command_summary(&out.close.commands);
     let (text, outcome, error, tool_outcome, max_tokens, meta) = match &out.completion {
         ChildCompletion::Finished(s) => {
@@ -327,7 +394,7 @@ fn output(out: ChildOutcome, budget: usize) -> ToolOutput {
             view["turn"] = json!(turn);
             view["usage"] = json!(usage);
         }
-        if let Some(path) = out.journal {
+        if let Some(path) = &out.journal {
             view["journal"] = json!(path.to_string_lossy());
         }
         let full = view.to_string();
@@ -409,18 +476,18 @@ fn partial_children_and_tight_failures_are_explicit() {
     if let ChildCompletion::Finished(s) = &mut failed.completion {
         s.text.clear();
     }
-    let out = output(failed, 16384);
+    let out = output(&failed, 16384);
     let view: Value = serde_json::from_str(&out.model_view).unwrap();
     assert_eq!(view["truncated"], true);
     assert!(out.truncated);
     assert_eq!(out.raw.unwrap(), err.as_bytes());
 
-    let out = output(child(TurnOutcome::MaxTokens), 16384);
+    let out = output(&child(TurnOutcome::MaxTokens), 16384);
     assert!(out.is_error());
     let view: Value = serde_json::from_str(&out.model_view).unwrap();
     assert_eq!(view["truncated"], true);
     assert_eq!(view["text"].as_str().unwrap().len(), 8192);
-    let out = output(child(TurnOutcome::Failed("bad\ninput".repeat(50))), 48);
+    let out = output(&child(TurnOutcome::Failed("bad\ninput".repeat(50))), 48);
     assert!(out.model_view.len() <= 48);
     let view: Value = serde_json::from_str(&out.model_view).unwrap();
     assert!(view["error"].as_str().unwrap().starts_with("bad"));
@@ -439,13 +506,13 @@ fn partial_children_and_tight_failures_are_explicit() {
         }),
     };
     for budget in [96, 128, 512] {
-        let out = output(persisted(TurnOutcome::Failed("step limit".into())), budget);
+        let out = output(&persisted(TurnOutcome::Failed("step limit".into())), budget);
         assert!(out.model_view.len() <= budget);
         let view: Value = serde_json::from_str(&out.model_view).unwrap();
         assert_eq!(view["resume"], "0194f2a0-0000-7000-8000-000000000001");
         assert!(view["error"].as_str().unwrap().contains("step limit"));
     }
-    let out = output(persisted(TurnOutcome::Completed), 100);
+    let out = output(&persisted(TurnOutcome::Completed), 100);
     assert!(out.model_view.len() <= 100);
     let view: Value = serde_json::from_str(&out.model_view).unwrap();
     assert_eq!(view["outcome"], "completed");
@@ -458,7 +525,7 @@ fn partial_children_and_tight_failures_are_explicit() {
         model_launched: true,
         disposition: CommandDisposition::InterruptedOnClose,
     });
-    let out = output(with_cmd, 256);
+    let out = output(&with_cmd, 256);
     let view: Value = serde_json::from_str(&out.model_view).unwrap();
     assert_eq!(view["outcome"], "completed");
     assert_eq!(view["commands"]["interrupted_on_close"], 1);
@@ -471,7 +538,7 @@ fn partial_children_and_tight_failures_are_explicit() {
         close: Default::default(),
         completion: ChildCompletion::Cancelled,
     };
-    let out = output(cancelled, 512);
+    let out = output(&cancelled, 512);
     assert_eq!(out.outcome, ToolOutcome::Interrupted);
     let view: Value = serde_json::from_str(&out.model_view).unwrap();
     assert_eq!(view["outcome"], "stopped");

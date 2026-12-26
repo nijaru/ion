@@ -27,6 +27,7 @@ pub fn index_record(rec: Cow<'_, Record>) -> Option<Record> {
         Entry::TurnStarted { .. }
         | Entry::OperatorStarted { .. }
         | Entry::SteerAdmitted { .. }
+        | Entry::AgentReport { .. }
         | Entry::TurnResumed { .. }
         | Entry::AuthorityUpdated { .. }
         | Entry::AssistantCommitted { .. }
@@ -445,7 +446,9 @@ fn project<'a>(
             Entry::TurnResumed { authority, .. } | Entry::AuthorityUpdated { authority, .. } => {
                 model = Some(authority.model());
             }
-            Entry::SteerAdmitted { input, .. } => steers.push((rec.seq, input)),
+            Entry::SteerAdmitted { input, .. } | Entry::AgentReport { input, .. } => {
+                steers.push((rec.seq, input))
+            }
             Entry::ModelContext { change, .. } => {
                 if let Some(ion_ai::ContextChange::Checkpoint(ctx)) = change.as_deref() {
                     source = Some(&ctx.source);

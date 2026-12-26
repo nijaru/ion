@@ -116,6 +116,43 @@ async fn child_inherits_profile_and_joins_on_parent_cancellation() {
 }
 
 #[tokio::test]
+async fn tool_cancellation_before_actor_admission_rejects_queued_delegation() {
+    let parent = fn_tool(spec("parent"), |_: Value, ctx: ToolContext| async move {
+        let mut launch = Box::pin(ctx.delegate(ChildSession::new("child"), |_, _| {
+            panic!("unaccepted launch ran")
+        }));
+        // On this single-thread runtime the actor cannot dequeue the request
+        // between polling its sender and cancelling just this tool.
+        assert!(futures_util::poll!(&mut launch).is_pending());
+        ctx.cancel.cancel();
+        assert!(matches!(
+            launch.await,
+            Err(RuntimeError::Tool(ToolError::Cancelled))
+        ));
+        Ok(ToolOutput::default())
+    });
+    let script = Arc::new(ScriptedProvider::new([
+        calls(vec![call("1", "parent", json!({}))]),
+        say("parent done"),
+    ]));
+    let rt = Runtime::builder(script.clone(), model())
+        .tools(vec![Arc::new(parent)])
+        .build()
+        .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    assert_eq!(s.prompt("delegate").await.unwrap().text, "parent done");
+    assert!(
+        s.page(ion_session::Seq(0), 64)
+            .await
+            .unwrap()
+            .iter()
+            .all(|r| !matches!(r.entry, ion_session::Entry::Delegated { .. }))
+    );
+    assert_eq!(script.requests().len(), 2);
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn child_cleanup_reaches_parent_settlement_once_even_when_handled() {
     let parent = fn_tool(spec("parent"), |_: Value, ctx: ToolContext| async move {
         let result = ctx.spawn_child(ChildSession::new("child")).await;

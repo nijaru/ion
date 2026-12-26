@@ -2,6 +2,8 @@
 
 #[path = "sim/compaction.rs"]
 mod compaction;
+#[path = "sim/delegation.rs"]
+mod delegation;
 #[path = "sim/hardening.rs"]
 mod hardening;
 #[path = "sim/host.rs"]

@@ -209,7 +209,35 @@ impl ToolContext {
         let scope = self.scope.as_ref().ok_or_else(|| {
             RuntimeError::InvalidConfig("child session requires a runtime tool context".into())
         })?;
-        scope.child(spec, self.progress.clone()).await
+        let run = scope
+            .launch_child(spec, self.progress.clone(), None)
+            .await?;
+        run.wait().await.map(Arc::unwrap_or_clone)
+    }
+
+    /// Transfer this run to the session. The report is committed before the
+    /// parent can see it; dropping the launch receipt does not cancel the run.
+    pub async fn delegate(
+        &self,
+        spec: ChildSession,
+        render: fn(&ChildOutcome, usize) -> ToolOutput,
+    ) -> Result<crate::Delegation, RuntimeError> {
+        self.scope
+            .as_ref()
+            .ok_or_else(|| {
+                RuntimeError::InvalidConfig("delegation requires a runtime tool context".into())
+            })?
+            .launch_child(spec, None, Some(render))
+            .await
+    }
+
+    pub fn delegations(&self) -> Result<Vec<crate::Delegation>, ToolError> {
+        self.scope
+            .as_ref()
+            .ok_or_else(|| {
+                ToolError::InvalidArgs("delegation requires a runtime tool context".into())
+            })?
+            .delegations()
     }
 
     pub async fn invoke_tool(

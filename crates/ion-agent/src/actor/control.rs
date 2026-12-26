@@ -173,6 +173,12 @@ impl SessionActor {
                         Err(err) => self.report.cleanup_errors.push(err.to_string()),
                     }
                 }
+                Some(result) = self.delegations.jobs.join_next(), if !self.delegations.jobs.is_empty() => {
+                    self.finish_delegation(result).await?;
+                }
+                Some(launch) = self.delegations.rx.recv() => {
+                    self.delegate(launch).await?;
+                }
                 out = &mut job, if !hook_running => return Ok(Wake::Step(out)),
                 () = std::future::ready(()), if !hook_running && self.owner.ready() => {
                     return Ok(Wake::Work(super::drive::Next::Ready));

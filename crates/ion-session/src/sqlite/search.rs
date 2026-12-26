@@ -100,9 +100,9 @@ fn contains(mut text: String, query: &str) -> bool {
 /// usage) is deliberately not searched.
 fn texts(entry: &Entry, out: &mut String) {
     match entry {
-        Entry::TurnStarted { input, .. } | Entry::SteerAdmitted { input, .. } => {
-            message(input, out)
-        }
+        Entry::TurnStarted { input, .. }
+        | Entry::SteerAdmitted { input, .. }
+        | Entry::AgentReport { input, .. } => message(input, out),
         Entry::AssistantCommitted { msg, .. } => message(msg, out),
         Entry::OperatorStarted { call, .. } => out.push_str(&operator_label(call)),
         Entry::ToolIntent { tool, args, .. } | Entry::ChildToolIntent { tool, args, .. } => {

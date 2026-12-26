@@ -8,11 +8,13 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{MAX_DEPTH, Scope};
+use crate::actor::delegation::{Delegation, Launch, Render};
 use crate::{
     ChildCompletion, ChildOutcome, ChildSession, CloseReport, Notice, Observer, RuntimeError,
     RuntimeProfile, SessionClient, ToolError, TurnOutcome,
     actor::{CloseMode, Disk, Progress, SessionActor, join_error},
 };
+use tokio::sync::oneshot;
 
 impl ChildSession {
     /// Dedicated directory under a root session's parent folder for delegated child journals.
@@ -43,7 +45,6 @@ fn finish_child(
     journal: Option<PathBuf>,
     result: Result<ChildCompletion, RuntimeError>,
     close: Result<CloseReport, RuntimeError>,
-    record: impl FnOnce(String),
 ) -> Result<ChildOutcome, RuntimeError> {
     let (source, close) = match (result, close) {
         (Ok(completion), Ok(close)) if close.cleanup_errors.is_empty() => {
@@ -68,7 +69,6 @@ fn finish_child(
         }
         (result, Err(err)) => (RuntimeError::with_cleanup(result.err(), err), None),
     };
-    // Settlement owns cleanup even if the waiter dropped the child future.
     // Never attach a caller-supplied resume ID before open_scoped verified it.
     if let Some(journal) = journal {
         let failure = crate::SavedChildError {
@@ -77,17 +77,7 @@ fn finish_child(
             source,
             close,
         };
-        if failure.uncertain() {
-            record(failure.to_string());
-        }
         return Err(RuntimeError::SavedChild(Box::new(failure)));
-    }
-    match close {
-        Some(report) if !report.cleanup_errors.is_empty() => {
-            record(report.cleanup_errors.join("; "))
-        }
-        None => record(source.to_string()),
-        _ => {}
     }
     Err(source)
 }
@@ -180,7 +170,6 @@ fn child_cleanup_keeps_both_typed_errors() {
             commands: Vec::new(),
             cleanup_errors: vec!["join failed".into()],
         }),
-        |msg| assert!(msg.contains("saved") && msg.contains("join failed")),
     )
     .unwrap_err();
     let RuntimeError::SavedChild(failure) = err else {
@@ -208,7 +197,6 @@ fn child_cleanup_keeps_both_typed_errors() {
         Some("saved.db".into()),
         Err(ToolError::Cancelled.into()),
         Err(uncertain()),
-        |msg| assert!(msg.contains("lost ack")),
     )
     .unwrap_err();
     let RuntimeError::SavedChild(failure) = err else {
@@ -268,11 +256,17 @@ fn forward_progress(mut observer: Observer, progress: Progress) -> tokio::task::
 }
 
 impl Scope {
-    pub(crate) async fn child(
+    pub(crate) async fn launch_child(
         &self,
         spec: ChildSession,
         progress: Option<Progress>,
-    ) -> Result<ChildOutcome, RuntimeError> {
+        render: Option<Render>,
+    ) -> Result<Delegation, RuntimeError> {
+        if render.is_some() && self.operator {
+            return Err(RuntimeError::InvalidConfig(
+                "background work requires a model turn".into(),
+            ));
+        }
         if self.session_depth >= MAX_DEPTH {
             return Err(RuntimeError::InvalidConfig(
                 "child session depth limit reached".into(),
@@ -378,11 +372,25 @@ impl Scope {
         if self.cancel.is_cancelled() {
             return Err(ToolError::Cancelled.into());
         }
-        let cancel = self.cancel.child_token();
+        let cancel = if render.is_some() {
+            self.owner_cancel.child_token()
+        } else {
+            self.cancel.child_token()
+        };
         let depth = self.session_depth + 1;
         let signal = cancel.clone();
-        let task = tokio::spawn(async move {
-            let (_permit, guard) = custody;
+        let client = Arc::new(std::sync::OnceLock::new());
+        let (joined, receipt) = tokio::sync::watch::channel(None);
+        let handle = Delegation {
+            joined: receipt,
+            id: Uuid::now_v7(),
+            session: session.clone(),
+            cancel: signal.clone(),
+            client: client.clone(),
+        };
+        let (permit, guard) = custody;
+        let work = Box::pin(async move {
+            let _permit = permit;
             let child = SessionActor::open_scoped(
                 Arc::new(profile),
                 path,
@@ -403,6 +411,7 @@ impl Scope {
                     if !create {
                         recover_child(&child, signal.clone()).await?;
                     }
+                    let _ = client.set(child.client());
                     child.prompt(spec.prompt).await
                 } => result,
             };
@@ -417,8 +426,22 @@ impl Scope {
                 }
                 Err(err) => Err(err),
             };
-            finish_child(id, journal, result, close, |err| guard.record_cleanup(err))
+            finish_child(id, journal, result, close)
         });
-        task.await.map_err(join_error)?
+        let (accepted, rx) = oneshot::channel();
+        self.launches
+            .send(Launch {
+                turn: self.turn,
+                occ: self.occ,
+                admission: self.cancel.clone(),
+                handle,
+                guard,
+                work,
+                render,
+                accepted,
+                joined,
+            })
+            .map_err(|_| ToolError::Cancelled)?;
+        rx.await.map_err(|_| RuntimeError::Closed)?
     }
 }

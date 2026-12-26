@@ -59,6 +59,9 @@ impl Updates {
                     }
                 }
             }
+            Entry::AgentReport { input, .. } => {
+                text(tx, id, "agent_message_chunk", &input.text()).await?;
+            }
             Entry::OperatorStarted { call, .. } => {
                 let occ = OccurrenceId {
                     seq: rec.seq,
