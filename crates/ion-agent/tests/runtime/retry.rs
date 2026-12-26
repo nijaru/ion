@@ -161,6 +161,8 @@ async fn dropped_stream_retries_without_committing_or_repeating_live_text() {
         };
         assert_eq!(snapshot.text, "discarded");
         assert_eq!(snapshot, s.status_detail().await.unwrap().live);
+        // A transport retry is still the original request, not a new step.
+        s.set_effort(Some(Effort::High)).await.unwrap();
         tx.send(()).unwrap();
         assert!(matches!(
             observer.recv().await,
@@ -196,6 +198,8 @@ async fn dropped_stream_retries_without_committing_or_repeating_live_text() {
     assert_eq!(*s.status_detail().await.unwrap().live, LiveTail::default());
     let req = script.requests();
     assert_eq!(req.len(), 2);
+    assert!(req.iter().all(|req| req.effort.is_none()));
+    assert_eq!(s.settings().await.unwrap().effort, Some(Effort::High));
     assert!(
         req.iter()
             .all(|req| req.session_id.as_ref() == Some(&s.id().0))
@@ -368,9 +372,13 @@ async fn retry_limits_and_permanent_errors_are_respected() {
             .build()
             .unwrap();
         let s = rt.open_memory().await.unwrap();
+        let expected = match err {
+            WireError::RateLimit { .. } => "rate limited (retry after 61s): too long".into(),
+            _ => err.to_string(),
+        };
         assert_eq!(
             s.prompt("prompt").await.unwrap().outcome,
-            TurnOutcome::Failed(err.to_string())
+            TurnOutcome::Failed(expected)
         );
         assert_eq!(script.requests().len(), n);
         s.close().await.unwrap();

@@ -428,7 +428,7 @@ pub enum WireError {
     Auth(String),
     #[error("authentication failed: {0}")]
     Unauthorized(String),
-    #[error("rate limited: {msg}")]
+    #[error("rate limited{}: {msg}", retry_hint(*.retry_after_ms))]
     RateLimit {
         retry_after_ms: Option<u64>,
         msg: String,
@@ -451,6 +451,13 @@ pub enum WireError {
     ConnectionRefused(String),
     #[error("transport error: {0}")]
     Transport(String),
+}
+
+fn retry_hint(ms: Option<u64>) -> String {
+    match ms {
+        None | Some(0) => String::new(),
+        Some(ms) => format!(" (retry after {}s)", ms.div_ceil(1000)),
+    }
 }
 
 impl WireError {
