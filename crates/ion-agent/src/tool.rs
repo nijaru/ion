@@ -197,6 +197,8 @@ impl ToolContext {
         blocking(self.scope.as_ref(), run).await
     }
 
+    /// A persisted child that fails after opening returns [`RuntimeError::SavedChild`].
+    /// Refusals before the child is bound never expose an unverified journal.
     pub async fn spawn_child(&self, spec: ChildSession) -> Result<ChildOutcome, RuntimeError> {
         let scope = self.scope.as_ref().ok_or_else(|| {
             RuntimeError::InvalidConfig("child session requires a runtime tool context".into())

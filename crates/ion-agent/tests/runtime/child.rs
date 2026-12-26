@@ -96,7 +96,9 @@ async fn child_inherits_profile_and_joins_on_parent_cancellation() {
     assert!(SqliteJournal::open_existing(&child).is_err());
     exit.add_permits(1);
     let report = stop.await.unwrap();
-    assert_eq!(report.cleanup_errors, ["child worker failed to join"]);
+    assert_eq!(report.cleanup_errors.len(), 1);
+    assert!(report.cleanup_errors[0].contains("child worker failed to join"));
+    assert!(report.cleanup_errors[0].contains(child.file_stem().unwrap().to_str().unwrap()));
     assert_eq!(s.wait(turn).await.unwrap().outcome, TurnOutcome::Stopped);
     let head = SqliteJournal::open_existing(&child)
         .unwrap()
@@ -279,7 +281,15 @@ async fn resume_child(stop: StopReason) {
                     ..ChildSession::new("follow up")
                 })
                 .await
-                .map_err(|err| ToolError::Failed(err.to_string()))?;
+                .map_err(|err| {
+                    let RuntimeError::SavedChild(failure) = err else {
+                        panic!("{err}")
+                    };
+                    assert_eq!(failure.child_id, id);
+                    assert_eq!(failure.journal.file_stem().unwrap(), id);
+                    assert!(!failure.uncertain());
+                    ToolError::Failed(failure.to_string())
+                })?;
             Ok(ToolOutput {
                 model_view: out.summary().unwrap().text.clone(),
                 ..ToolOutput::default()

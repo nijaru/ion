@@ -34,7 +34,7 @@ mod native {
     pub use crate::actor::{Feed, Replay};
     pub use crate::clock::SystemClock;
     pub use crate::compact_tool::CompactTool;
-    pub use crate::error::{HookError, RuntimeError, ToolError};
+    pub use crate::error::{HookError, RuntimeError, SavedChildError, ToolError};
     pub use crate::hook::{Approval, Hook, HookDecision, HookFuture, HookPipeline, PostToolCall};
     pub use crate::observer::{Notice, Observer};
     pub use crate::policy::{HostPermissions, Policy};

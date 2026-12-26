@@ -27,6 +27,8 @@ pub enum RuntimeError {
     RecoveryInProgress,
     #[error("session is compacting")]
     Compacting,
+    #[error(transparent)]
+    SavedChild(Box<SavedChildError>),
     #[error("{primary}; child cleanup also failed: {cleanup}")]
     ChildCleanup {
         #[source]
@@ -39,6 +41,48 @@ pub enum RuntimeError {
     InvalidConfig(String),
     #[error(transparent)]
     Io(Arc<io::Error>),
+}
+
+impl RuntimeError {
+    pub(crate) fn with_cleanup(primary: Option<Self>, cleanup: Self) -> Self {
+        match primary {
+            None => cleanup,
+            Some(primary) => Self::ChildCleanup {
+                primary: Box::new(primary),
+                cleanup: Box::new(cleanup),
+            },
+        }
+    }
+}
+
+/// A failure after a delegated journal was opened and its origin verified.
+/// The ID is always valid for inspection, not necessarily for retry.
+#[derive(Debug, Clone, thiserror::Error)]
+#[error("child {child_id}: {source}")]
+pub struct SavedChildError {
+    pub child_id: String,
+    pub journal: std::path::PathBuf,
+    #[source]
+    pub source: RuntimeError,
+    /// Absent when close itself failed. Never synthesize a clean report.
+    pub close: Option<crate::CloseReport>,
+}
+
+impl SavedChildError {
+    /// True when the caller cannot rely on settlement, even if a report exists.
+    pub fn uncertain(&self) -> bool {
+        self.close
+            .as_ref()
+            .is_none_or(|report| !report.cleanup_errors.is_empty())
+            || matches!(
+                self.source,
+                RuntimeError::ChildCleanup { .. }
+                    | RuntimeError::Tool(ToolError::Cleanup(_) | ToolError::Unknown(_))
+                    | RuntimeError::Journal(
+                        JournalError::CommitUncertain(_) | JournalError::Fenced
+                    )
+            )
+    }
 }
 
 impl From<io::Error> for RuntimeError {

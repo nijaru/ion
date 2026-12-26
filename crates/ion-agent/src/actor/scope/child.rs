@@ -38,49 +38,58 @@ fn ensure_child_dir(dir: &Path, create: bool) -> io::Result<()> {
     }
 }
 
-fn finish_child<T>(
-    result: Result<T, RuntimeError>,
+fn finish_child(
+    child_id: String,
+    journal: Option<PathBuf>,
+    result: Result<ChildCompletion, RuntimeError>,
     close: Result<CloseReport, RuntimeError>,
     record: impl FnOnce(String),
-) -> Result<(T, CloseReport), RuntimeError> {
-    let cleanup = match close {
-        Ok(report) if report.cleanup_errors.is_empty() => {
-            return result.map(|value| (value, report));
+) -> Result<ChildOutcome, RuntimeError> {
+    let (source, close) = match (result, close) {
+        (Ok(completion), Ok(close)) if close.cleanup_errors.is_empty() => {
+            return Ok(ChildOutcome {
+                child_id,
+                journal,
+                completion,
+                close,
+            });
         }
-        Ok(report) => {
-            let message = report.cleanup_errors.join("; ");
-            record(message.clone());
-            // A task join already reports the same cleanup failures that
-            // close collects for the entire child session.
-            if matches!(&result, Err(RuntimeError::Tool(ToolError::Cleanup(err))) if *err == message)
-            {
-                return result.map(|value| (value, report));
-            }
-            ToolError::Cleanup(message).into()
+        (Err(err), Ok(close)) if close.cleanup_errors.is_empty() => (err, Some(close)),
+        (result, Ok(close)) => {
+            let message = close.cleanup_errors.join("; ");
+            // Task join can already report the same cleanup as close.
+            let primary = result.err().filter(|err| {
+                !matches!(err, RuntimeError::Tool(ToolError::Cleanup(msg)) if *msg == message)
+            });
+            (
+                RuntimeError::with_cleanup(primary, ToolError::Cleanup(message).into()),
+                Some(close),
+            )
         }
-        Err(err) => {
-            record(err.to_string());
-            err
-        }
+        (result, Err(err)) => (RuntimeError::with_cleanup(result.err(), err), None),
     };
-    finish(
-        result.map(|value| (value, CloseReport::default())),
-        Err(cleanup),
-    )
-}
-
-pub(in crate::actor) fn finish<T>(
-    result: Result<T, RuntimeError>,
-    cleanup: Result<(), RuntimeError>,
-) -> Result<T, RuntimeError> {
-    match (result, cleanup) {
-        (result, Ok(())) => result,
-        (Ok(_), Err(err)) => Err(err),
-        (Err(primary), Err(cleanup)) => Err(RuntimeError::ChildCleanup {
-            primary: Box::new(primary),
-            cleanup: Box::new(cleanup),
-        }),
+    // Settlement owns cleanup even if the waiter dropped the child future.
+    // Never attach a caller-supplied resume ID before open_scoped verified it.
+    if let Some(journal) = journal {
+        let failure = crate::SavedChildError {
+            child_id,
+            journal,
+            source,
+            close,
+        };
+        if failure.uncertain() {
+            record(failure.to_string());
+        }
+        return Err(RuntimeError::SavedChild(Box::new(failure)));
     }
+    match close {
+        Some(report) if !report.cleanup_errors.is_empty() => {
+            record(report.cleanup_errors.join("; "))
+        }
+        None => record(source.to_string()),
+        _ => {}
+    }
+    Err(source)
 }
 
 pub(in crate::actor) struct Inheritance {
@@ -163,15 +172,23 @@ async fn recover_child(
 fn child_cleanup_keeps_both_typed_errors() {
     use ion_session::JournalError;
     let uncertain = || RuntimeError::Journal(JournalError::CommitUncertain("lost ack".into()));
-    let err = finish_child::<()>(
+    let err = finish_child(
+        "saved".into(),
+        Some("saved.db".into()),
         Err(uncertain()),
         Ok(CloseReport {
             commands: Vec::new(),
             cleanup_errors: vec!["join failed".into()],
         }),
-        |msg| assert_eq!(msg, "join failed"),
+        |msg| assert!(msg.contains("saved") && msg.contains("join failed")),
     )
     .unwrap_err();
+    let RuntimeError::SavedChild(failure) = err else {
+        panic!()
+    };
+    assert!(failure.uncertain());
+    assert_eq!(failure.close.unwrap().cleanup_errors, ["join failed"]);
+    let err = failure.source;
     assert!(err.to_string().contains("lost ack"));
     assert!(err.to_string().contains("join failed"));
     let RuntimeError::ChildCleanup { primary, cleanup } = err else {
@@ -186,10 +203,20 @@ fn child_cleanup_keeps_both_typed_errors() {
         RuntimeError::Tool(ToolError::Cleanup(_))
     ));
 
-    let err = finish_child::<()>(Err(ToolError::Cancelled.into()), Err(uncertain()), |msg| {
-        assert!(msg.contains("lost ack"))
-    })
+    let err = finish_child(
+        "saved".into(),
+        Some("saved.db".into()),
+        Err(ToolError::Cancelled.into()),
+        Err(uncertain()),
+        |msg| assert!(msg.contains("lost ack")),
+    )
     .unwrap_err();
+    let RuntimeError::SavedChild(failure) = err else {
+        panic!()
+    };
+    assert!(failure.uncertain());
+    assert!(failure.close.is_none());
+    let err = failure.source;
     let RuntimeError::ChildCleanup { primary, cleanup } = err else {
         panic!()
     };
@@ -376,9 +403,6 @@ impl Scope {
                 forward.abort();
             }
             let close = child.close_with(CloseMode::StopAndJoin).await;
-            // A cancelled caller may already have dropped the child future.
-            // Record shutdown failures while the parent still owns this lease.
-            // Once a persisted child journal opened, preserve its ID even on cancellation.
             let result = match result {
                 Ok(summary) => Ok(ChildCompletion::Finished(summary)),
                 Err(RuntimeError::Tool(ToolError::Cancelled)) if journal.is_some() => {
@@ -386,13 +410,7 @@ impl Scope {
                 }
                 Err(err) => Err(err),
             };
-            let (completion, close) = finish_child(result, close, |err| guard.record_cleanup(err))?;
-            Ok(ChildOutcome {
-                child_id: id,
-                completion,
-                journal,
-                close,
-            })
+            finish_child(id, journal, result, close, |err| guard.record_cleanup(err))
         });
         task.await.map_err(join_error)?
     }

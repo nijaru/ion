@@ -1,5 +1,5 @@
 mod child;
-pub(super) use child::{Inheritance, finish as finish_child};
+pub(super) use child::Inheritance;
 
 use std::{
     path::PathBuf,

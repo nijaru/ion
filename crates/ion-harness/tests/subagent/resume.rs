@@ -334,6 +334,71 @@ async fn resuming_read_only_child_without_tools_preserves_narrowed_selection() {
 }
 
 #[tokio::test]
+async fn uncertain_child_report_identifies_the_journal_without_inviting_a_retry() {
+    use ion_agent::{ChildSession, RuntimeError};
+    use ion_session::SqliteHistory;
+
+    let dir = tempdir().unwrap();
+    let p = Arc::new(ScriptedProvider::new([
+        delegate(json!({"prompt": "check", "tools": ["worker"]})),
+        calls(vec![call("b", "worker", json!({}))]),
+        say("child done"),
+        say("parent done"),
+    ]));
+    let worker = probe("worker", |_, _| async {
+        Err(ToolError::Cleanup("worker failed to join".into()))
+    });
+    let db = dir.path().join("parent.db");
+    let s = rt(p.clone())
+        .cwd(dir.path())
+        .tools(vec![Arc::new(SubagentTool::new()), worker])
+        .build()
+        .unwrap()
+        .open_or_create(&db)
+        .await
+        .unwrap();
+    let err = s.prompt("delegate").await.unwrap_err();
+    assert!(matches!(err, RuntimeError::Tool(ToolError::Cleanup(_))));
+    let [(status, body)] = results(&s).await.try_into().unwrap();
+    assert_eq!(status, ToolStatus::Unknown);
+    let report: Value = serde_json::from_str(&body).unwrap_or_else(|_| panic!("{body}"));
+    assert_eq!(report["outcome"], "unknown");
+    assert!(report.get("resume").is_none());
+    assert!(
+        report["error"]
+            .as_str()
+            .unwrap()
+            .contains("worker failed to join")
+    );
+    let id = report["child_id"].as_str().unwrap();
+    let requests = p.requests();
+    let [seen] = text_parts(requests.last().unwrap(), Role::Tool)
+        .try_into()
+        .unwrap();
+    assert!(seen.contains("verify before retrying"));
+    assert!(seen.ends_with(&body));
+    let child = SqliteHistory::open(
+        dir.path()
+            .join(ChildSession::CHILDREN_DIR)
+            .join(format!("{id}.db")),
+    )
+    .unwrap();
+    let saved = child.reopen_state().unwrap();
+    assert_eq!(saved.head.session.0, id);
+    assert_eq!(&saved.delegation.unwrap().parent, s.id());
+    let close = s.close().await.unwrap();
+    assert_eq!(close.cleanup_errors.len(), 1);
+    assert!(close.cleanup_errors[0].contains(id));
+    assert!(close.cleanup_errors[0].contains("worker failed to join"));
+    let parent = SqliteHistory::open(db).unwrap();
+    let rows = parent.page(Seq(0), 64).unwrap();
+    assert!(rows.iter().any(|row| matches!(
+        &row.entry,
+        Entry::ToolResult { model_view, status: ToolStatus::Unknown, .. } if model_view == &body
+    )));
+}
+
+#[tokio::test]
 async fn completed_child_discloses_yielded_commands_interrupted_on_close() {
     let dir = tempdir().unwrap();
     let db = dir.path().join("parent.db");

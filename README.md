@@ -491,7 +491,10 @@ worktrees for concurrent edits; children share the filesystem.
 - The parent receives the final answer, not the child's tool-round narration.
   An incomplete report includes a reason and may contain partial work. Check
   effects before retrying. A clipped preview is distinct from an unfinished turn.
-- Saved reports include a `resume` ID for follow-ups from the same parent.
+- If settlement is uncertain, the report gives a `child_id` for inspection
+  instead of a `resume` handle. Check the journal and any external effects
+  before retrying. Use `ion inspect ID` for managed sessions.
+- Other saved reports include a `resume` ID for follow-ups from the same parent.
   Repeat a different model or directory. Without an explicit tool list,
   resuming keeps only previously selected tools that are still active and
   read-only. In-memory children cannot be resumed.

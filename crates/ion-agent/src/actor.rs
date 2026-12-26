@@ -145,7 +145,10 @@ impl SessionActor {
                 .await
                 .and_then(|saved| inheritance.restore(Arc::make_mut(&mut profile), saved));
             if let Err(err) = restored {
-                return scope::finish_child(Err(err), store.close().await);
+                return Err(match store.close().await {
+                    Ok(()) => err,
+                    Err(cleanup) => RuntimeError::with_cleanup(Some(err), cleanup),
+                });
             }
         }
 
@@ -260,12 +263,10 @@ impl SessionActor {
                 if self.report.cleanup_errors.is_empty() {
                     Err(primary)
                 } else {
-                    Err(RuntimeError::ChildCleanup {
-                        primary: Box::new(primary),
-                        cleanup: Box::new(
-                            crate::ToolError::Cleanup(self.report.cleanup_errors.join("; ")).into(),
-                        ),
-                    })
+                    Err(RuntimeError::with_cleanup(
+                        Some(primary),
+                        crate::ToolError::Cleanup(self.report.cleanup_errors.join("; ")).into(),
+                    ))
                 }
             }
         }

@@ -129,6 +129,7 @@ impl Tool for SubagentTool {
             let child = self.child(args(value)?, &ctx)?;
             let out =
                 ctx.spawn_child(child).await.map_err(|err| match err {
+                    RuntimeError::SavedChild(failure) => child_error(&failure),
                     RuntimeError::Tool(err) => err,
                     RuntimeError::ChildCleanup { .. }
                     | RuntimeError::Journal(
@@ -145,6 +146,36 @@ impl Tool for SubagentTool {
             };
             Ok(output(out, budget))
         })
+    }
+}
+
+fn child_error(failure: &ion_agent::SavedChildError) -> ToolError {
+    let unknown = failure.uncertain();
+    let mut view = if unknown {
+        json!({"outcome": "unknown", "child_id": failure.child_id, "error": ""})
+    } else {
+        json!({"outcome": "incomplete", "resume": failure.child_id, "error": ""})
+    };
+    if let Some(commands) = failure
+        .close
+        .as_ref()
+        .and_then(|r| command_summary(&r.commands))
+    {
+        view["commands"] = commands;
+    }
+    // Room reserves 512 bytes even when siblings exhausted the batch. Keep
+    // the diagnostic valid JSON and the ID intact for detached inspection.
+    let error = failure.source.to_string();
+    view["truncated"] = json!(false);
+    let room = 512usize.saturating_sub(view.to_string().len());
+    let n = preview_len(&error, room);
+    view["error"] = json!(&error[..n]);
+    view["truncated"] = json!(n < error.len());
+    if unknown {
+        // The child worker already recorded cleanup under the parent lease.
+        ToolError::Unknown(view.to_string())
+    } else {
+        ToolError::Failed(view.to_string())
     }
 }
 
@@ -313,6 +344,41 @@ fn output(out: ChildOutcome, budget: usize) -> ToolOutput {
         outcome: tool_outcome,
         ..ToolOutput::default()
     }
+}
+
+#[test]
+fn child_errors_keep_identity_and_uncertainty_inside_the_diagnostic_budget() {
+    let mut failure = ion_agent::SavedChildError {
+        child_id: "0194f2a0-0000-7000-8000-000000000002".into(),
+        journal: "child.db".into(),
+        source: ToolError::Failed("recovery incomplete".into()).into(),
+        close: Some(ion_agent::CloseReport {
+            commands: vec![CommandSettlement {
+                id: uuid::Uuid::nil(),
+                model_launched: true,
+                disposition: CommandDisposition::Unknown,
+            }],
+            cleanup_errors: vec![],
+        }),
+    };
+    let ToolError::Failed(body) = child_error(&failure) else {
+        panic!()
+    };
+    let view: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(view["resume"], failure.child_id);
+    assert_eq!(view["truncated"], false);
+
+    // A clean close cannot resolve a lost acknowledgement.
+    failure.source = JournalError::CommitUncertain("lost ack\n🦀\"".repeat(200)).into();
+    let ToolError::Unknown(body) = child_error(&failure) else {
+        panic!()
+    };
+    assert!(body.len() <= 512);
+    let view: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(view["child_id"], failure.child_id);
+    assert_eq!(view["commands"]["unknown"], 1);
+    assert_eq!(view["truncated"], true);
+    assert!(view.get("resume").is_none());
 }
 
 #[test]
