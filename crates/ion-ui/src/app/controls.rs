@@ -8,7 +8,7 @@ use ion_agent::Notice;
 
 use super::{
     Action, Mode, TuiApp, TuiError,
-    commands::{SKILL, Setting},
+    commands::{Preference, SKILL, Setting},
     history::shortcuts::Shortcut,
 };
 use crate::{FrameScheduler, Key, TermEvent};
@@ -316,7 +316,7 @@ impl TuiApp {
             Surface::Draft => true,
         };
         if key == THINKING && toggle_thinking {
-            self.change_setting(Setting::ShowThinking, None);
+            self.change_setting(Setting::Ui(Preference::ShowThinking), None);
             return true;
         }
         match surface {
@@ -432,7 +432,7 @@ impl TuiApp {
             Some(Back | Cancel | Close) => self.set_mode(self.previous),
             Some(Fullscreen) => self.set_mode(Mode::Fullscreen),
             Some(Thinking) if self.search.is_none() => {
-                self.change_setting(Setting::ShowThinking, None)
+                self.change_setting(Setting::Ui(Preference::ShowThinking), None)
             }
             Some(Output) => self.open_log(),
             Some(Copy) => self.copy_item(),

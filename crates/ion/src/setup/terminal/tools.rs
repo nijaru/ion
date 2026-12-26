@@ -20,7 +20,7 @@ impl Host<'_> {
     }
 
     pub(super) async fn refresh_subagent(&self, session: &Session) {
-        if !session.catalog().iter_specs().any(|s| s.name == "subagent") {
+        if session.catalog().active().spec("subagent").is_none() {
             return;
         }
         let subagent = self.accepted_setup().subagent();
@@ -175,7 +175,7 @@ impl Host<'_> {
     ) -> Result<(Option<ToolUpdate>, Resources), RuntimeError> {
         let next = self.scope.borrow_mut().switch_model(cfg, route);
         let mut setup = self.setup.clone();
-        let subagents = session.catalog().iter_specs().any(|s| s.name == "subagent");
+        let subagents = session.catalog().active().spec("subagent").is_some();
         setup.cfg = next.cfg.clone();
         if next.env == self.scope.borrow().current().env {
             let update = if subagents {

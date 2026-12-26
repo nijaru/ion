@@ -165,12 +165,8 @@ pub struct TuiApp {
     default_fullscreen: bool,
     compaction_hints: bool,
     hints_override: Option<bool>,
-    subagents: bool,
-    code_exec: bool,
-    web_search: bool,
-    web_fetch: bool,
-    // None means an explicit subset of the group is active.
-    file_search: Option<bool>,
+    catalog: ion_agent::CatalogHandle,
+    editable_tools: Vec<ToolSetting>,
     pending_row: Option<inline::PendingRow>,
     live_rows: LiveRows,
     observed: Cursor,
@@ -193,11 +189,6 @@ pub struct TuiApp {
     workspace_notice: Option<String>,
     startup_notice: Option<String>,
     auto_compact_locked: bool,
-    subagents_locked: bool,
-    code_exec_locked: bool,
-    web_search_locked: bool,
-    web_fetch_locked: bool,
-    file_search_locked: bool,
     session: session::Snapshot,
     usage: usage::SessionUsage,
     menu: Option<commands::Menu>,
@@ -245,11 +236,8 @@ impl TuiApp {
             default_fullscreen: false,
             compaction_hints: false,
             hints_override: None,
-            subagents: false,
-            code_exec: false,
-            web_search: false,
-            web_fetch: false,
-            file_search: Some(false),
+            catalog: Default::default(),
+            editable_tools: Vec::new(),
             pending_row: None,
             live_rows: LiveRows::default(),
             observed: Cursor::default(),
@@ -272,11 +260,6 @@ impl TuiApp {
             workspace_notice: None,
             startup_notice: None,
             auto_compact_locked: false,
-            subagents_locked: true,
-            code_exec_locked: true,
-            web_search_locked: true,
-            web_fetch_locked: true,
-            file_search_locked: true,
             session: session::Snapshot::default(),
             usage: usage::SessionUsage::default(),
             menu: None,
@@ -294,30 +277,6 @@ impl TuiApp {
         app
     }
 
-    fn sync_tools(&mut self, session: &ion_agent::Session) {
-        // Read one catalog snapshot so every toggle describes the same loadout.
-        let mut search = 0;
-        self.subagents = false;
-        self.code_exec = false;
-        self.web_search = false;
-        self.web_fetch = false;
-        for spec in session.catalog().iter_specs() {
-            match spec.name.as_str() {
-                "subagent" => self.subagents = true,
-                "codemode" => self.code_exec = true,
-                "web_search" => self.web_search = true,
-                "web_fetch" => self.web_fetch = true,
-                name if ion_harness::FILE_SEARCH.contains(&name) => search += 1,
-                _ => {}
-            }
-        }
-        self.file_search = match search {
-            0 => Some(false),
-            n if n == ion_harness::FILE_SEARCH.len() => Some(true),
-            _ => None,
-        };
-    }
-
     fn ui_prefs(&self) -> UiPrefs {
         UiPrefs {
             group_tools: self.tool_display.grouped,
@@ -331,11 +290,6 @@ impl TuiApp {
             default_fullscreen: self.default_fullscreen,
             compaction_hints: self.compaction_hints,
             hints_override: self.hints_override,
-            subagents: self.subagents,
-            code_exec: self.code_exec,
-            web_search: self.web_search,
-            web_fetch: self.web_fetch,
-            file_search: self.file_search.unwrap_or(false),
         }
     }
 
@@ -356,10 +310,6 @@ impl TuiApp {
         self.default_fullscreen = prefs.default_fullscreen;
         self.compaction_hints = prefs.compaction_hints;
         self.hints_override = prefs.hints_override;
-        self.subagents = prefs.subagents;
-        self.code_exec = prefs.code_exec;
-        self.web_search = prefs.web_search;
-        self.web_fetch = prefs.web_fetch;
         self.scheduler.immediate();
     }
 

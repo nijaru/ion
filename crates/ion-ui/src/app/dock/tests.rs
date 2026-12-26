@@ -67,7 +67,7 @@ fn compact_pickers_keep_the_escape_hint_and_both_ends_of_long_routes() {
 #[test]
 fn picker_hints_tighten_before_losing_actions() {
     let mut app = TuiApp::new(50, 24);
-    app.code_exec_locked = false;
+    app.editable_tools.push(crate::ToolSetting::CodeExec);
     app.composer.insert("/settings");
     app.submit_command();
     let layout = app.dock_layout();
@@ -154,7 +154,7 @@ fn phone_picker_shortcuts_wrap_without_cutting_off_actions() {
             available: true,
         }];
         if kind == MenuKind::Settings {
-            app.code_exec_locked = false;
+            app.editable_tools.push(crate::ToolSetting::CodeExec);
             app.composer.insert("/settings");
             app.submit_command();
         } else {
@@ -480,7 +480,7 @@ fn settings_toggle_in_place_with_keys_and_escape_clears_the_filter_first() {
 #[test]
 fn settings_scroll_between_filter_and_help_and_keep_options_aligned() {
     let mut app = TuiApp::new(80, 24);
-    app.code_exec_locked = false;
+    app.editable_tools.push(crate::ToolSetting::CodeExec);
     app.set_mode(Mode::Fullscreen);
     app.composer.insert("/settings");
     app.submit_command();
@@ -531,7 +531,6 @@ fn settings_scroll_between_filter_and_help_and_keep_options_aligned() {
     app.resize(32, 24);
     app.auto_compact_locked = true;
     app.hints_override = Some(true);
-    app.subagents_locked = true;
     app.composer.insert("/settings");
     app.submit_command();
     app.key(Key::Down);

@@ -57,7 +57,11 @@ async fn enabling_a_group_cannot_relax_an_active_tools_replay_policy() {
         matches!(result, Err(RuntimeError::InvalidConfig(msg)) if msg.contains("conflicting tool write"))
     );
     assert_eq!(
-        s.catalog().iter_specs().map(|t| t.name).collect::<Vec<_>>(),
+        s.catalog()
+            .active()
+            .specs()
+            .map(|t| t.name.clone())
+            .collect::<Vec<_>>(),
         ["write"]
     );
     s.set_tool_enabled(write(ReplayPolicy::Unsafe), true)
@@ -89,7 +93,11 @@ async fn rejected_tool_group_never_installs_a_prefix() {
             .is_err()
     );
     assert_eq!(
-        s.catalog().iter_specs().map(|t| t.name).collect::<Vec<_>>(),
+        s.catalog()
+            .active()
+            .specs()
+            .map(|t| t.name.clone())
+            .collect::<Vec<_>>(),
         ["existing"]
     );
     s.close().await.unwrap();
@@ -104,7 +112,13 @@ async fn rejected_commands_leave_tools_staged_until_admission() {
         .unwrap();
     let s = rt.open_memory().await.unwrap();
     s.stage_tools(ToolCatalog::new([unit("new")]).unwrap());
-    let active = || s.catalog().iter_specs().map(|t| t.name).collect::<Vec<_>>();
+    let active = || {
+        s.catalog()
+            .active()
+            .specs()
+            .map(|t| t.name.clone())
+            .collect::<Vec<_>>()
+    };
     let mut invalid = input("bad role");
     invalid.role = ion_ai::Role::Assistant;
     assert!(s.submit(invalid).await.is_err());
@@ -160,7 +174,7 @@ async fn model_switch_publishes_the_same_tools_the_next_request_uses() {
         s.set_model(script.clone(), selected.clone(), None, None, Some(update))
             .await
             .unwrap();
-        let active = s.catalog().iter_specs().collect::<Vec<_>>();
+        let active = s.catalog().active().specs().cloned().collect::<Vec<_>>();
         assert_eq!(
             active.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
             expected
@@ -421,7 +435,7 @@ async fn catalog_writes_end_with_each_tool_call() {
     ));
     outer.extend(vec![unit("during")]).unwrap();
     assert!(outer.registered_names("").unwrap().contains("during"));
-    assert!(!outer.iter_specs().any(|t| t.name == "during"));
+    assert!(outer.active().spec("during").is_none());
     go.notify_one();
     s.wait_task(turn).await.unwrap();
     assert!(matches!(
@@ -440,11 +454,16 @@ async fn catalog_writes_end_with_each_tool_call() {
         outer.registered_names(""),
         Err(ToolError::Cancelled)
     ));
-    assert!(!outer.iter_specs().any(|t| t.name == "during"));
-    assert!(s.catalog().iter_specs().any(|t| t.name == "during"));
+    assert!(outer.active().spec("during").is_none());
+    assert!(s.catalog().active().spec("during").is_some());
     s.catalog().extend(vec![unit("owner")]).unwrap();
     s.prompt("next").await.unwrap();
-    let names = s.catalog().iter_specs().map(|t| t.name).collect::<Vec<_>>();
+    let names = s
+        .catalog()
+        .active()
+        .specs()
+        .map(|t| t.name.clone())
+        .collect::<Vec<_>>();
     assert_eq!(names, ["during", "inner", "outer", "owner"]);
     s.close().await.unwrap();
 }
@@ -866,7 +885,7 @@ async fn passive_turn_restores_the_deferred_catalog_before_recovery() {
         s.resume(proof(), Default::default()).await,
         Err(RuntimeError::Machine(MachineError::AuthorityMismatch))
     ));
-    assert!(s.catalog().iter_specs().any(|t| t.name == "discover"));
+    assert!(s.catalog().active().spec("discover").is_some());
     s.stage_tools(ToolCatalog::new([discover, deferred]).unwrap());
     let stale = ExecutionId {
         session_id: s.id().clone(),
@@ -877,7 +896,7 @@ async fn passive_turn_restores_the_deferred_catalog_before_recovery() {
         s.resume(stale, Default::default()).await,
         Err(RuntimeError::Machine(MachineError::StaleGeneration))
     ));
-    assert!(!s.catalog().iter_specs().any(|t| t.name == name));
+    assert!(s.catalog().active().spec(name).is_none());
     assert_eq!(
         s.resume(proof(), Default::default())
             .await

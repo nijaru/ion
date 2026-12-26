@@ -121,7 +121,7 @@ async fn reload(
             .is_none_or(|s| s.model != settings.model)
     {
         let meta = host.model_meta(&settings.model);
-        super::actions::rebind_model(app, session, settings, meta);
+        super::actions::rebind_model(app, settings, meta);
     } else {
         // Preserve the live tier and metrics when only another provider changed.
         app.session.settings = Some(settings);

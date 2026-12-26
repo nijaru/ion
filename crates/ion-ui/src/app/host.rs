@@ -275,11 +275,6 @@ pub struct UiPrefs {
     pub default_fullscreen: bool,
     pub compaction_hints: bool,
     pub hints_override: Option<bool>,
-    pub subagents: bool,
-    pub code_exec: bool,
-    pub web_search: bool,
-    pub web_fetch: bool,
-    pub file_search: bool,
 }
 
 impl Default for UiPrefs {
@@ -305,11 +300,6 @@ impl UiPrefs {
             default_fullscreen: ui.fullscreen,
             compaction_hints: compaction.hints,
             hints_override: None,
-            subagents: false,
-            code_exec: false,
-            web_search: false,
-            web_fetch: false,
-            file_search: false,
         }
     }
 }

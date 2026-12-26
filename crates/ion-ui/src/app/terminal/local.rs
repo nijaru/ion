@@ -56,12 +56,7 @@ pub(super) async fn drive<W: Write>(
     }
     app.update_complete();
     app.auto_compact_locked = host.auto_compact_locked();
-    app.subagents_locked = host.tool_locked(crate::ToolSetting::Subagents);
-    app.code_exec_locked = host.tool_locked(crate::ToolSetting::CodeExec);
-    app.web_search_locked = host.tool_locked(crate::ToolSetting::WebSearch);
-    app.web_fetch_locked = host.tool_locked(crate::ToolSetting::WebFetch);
-    app.file_search_locked = host.tool_locked(crate::ToolSetting::FileSearch);
-    app.sync_tools(session);
+    app.attach_tools(session, host);
     if let Some(s) = &app.session.settings {
         app.auto_compact = s.auto_compact;
         // Recovering an operator only records the lost outcome; it needs no model.

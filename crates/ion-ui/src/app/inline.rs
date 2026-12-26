@@ -407,7 +407,8 @@ mod tests {
         }
         assert_eq!(app.next_item, names.len() + 1);
         for grouped in [false, true] {
-            app.change_setting(super::super::commands::Setting::GroupTools, Some(grouped));
+            use super::super::commands::{Preference, Setting};
+            app.change_setting(Setting::Ui(Preference::GroupTools), Some(grouped));
             app.scheduler.immediate();
             app.render(now, &mut out).unwrap();
             assert_eq!(

@@ -86,8 +86,9 @@ async fn model_changes_keep_the_idle_loadout_until_resource_reload() {
     let names = || {
         session
             .catalog()
-            .iter_specs()
-            .map(|s| s.name)
+            .active()
+            .specs()
+            .map(|s| s.name.clone())
             .collect::<Vec<_>>()
     };
     assert_eq!(names(), ["grep", "read"]);
@@ -186,8 +187,9 @@ async fn reload_without_credentials_preserves_the_unavailable_binding() {
         assert_eq!(
             session
                 .catalog()
-                .iter_specs()
-                .map(|s| s.name)
+                .active()
+                .specs()
+                .map(|s| s.name.clone())
                 .collect::<Vec<_>>(),
             ["grep"]
         );
@@ -303,7 +305,7 @@ for line in sys.stdin:
     assert!(err.contains("turn is already active"), "{err}");
     assert!(!staged());
     assert!(Arc::ptr_eq(&scope.borrow().current().mcp().unwrap(), &old));
-    assert!(session.catalog().iter_specs().any(|s| s.name == "write"));
+    assert!(session.catalog().active().spec("write").is_some());
     kill(live, None).unwrap();
     session.interrupt().await.unwrap();
     session.wait(turn).await.unwrap();
@@ -325,8 +327,8 @@ for line in sys.stdin:
     assert_eq!(kill(live, None), Err(Errno::ESRCH));
     let new = scope.borrow().current().mcp().unwrap();
     assert!(!Arc::ptr_eq(&new, &old));
-    assert!(session.catalog().iter_specs().any(|s| s.name == "grep"));
-    assert!(!session.catalog().iter_specs().any(|s| s.name == "write"));
+    assert!(session.catalog().active().spec("grep").is_some());
+    assert!(session.catalog().active().spec("write").is_none());
     new.restore(names(), Default::default()).await.unwrap();
     session.close().await.unwrap();
     new.close().await.unwrap();
@@ -367,12 +369,7 @@ async fn new_session_rotates_the_environment_without_reloading_mcp() {
     let next = host.open(&current, None).await.unwrap();
     let active = scope.borrow().current().mcp().unwrap();
     assert!(!Arc::ptr_eq(&active, &old));
-    assert!(
-        next.session
-            .catalog()
-            .iter_specs()
-            .any(|s| s.name == "mcp_search")
-    );
+    assert!(next.session.catalog().active().spec("mcp_search").is_some());
     current.close().await.unwrap();
     next.retire.unwrap().await.unwrap();
     next.session.close().await.unwrap();

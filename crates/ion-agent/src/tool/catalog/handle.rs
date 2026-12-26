@@ -1,6 +1,5 @@
 use super::{Registered, ToolCatalog};
 use crate::{RuntimeError, Tool, ToolError, actor::EffectTracker};
-use ion_ai::ToolSpec;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
@@ -81,13 +80,13 @@ impl CatalogHandle {
         drop(retired);
     }
 
-    /// Returns the tools callable in this attempt, excluding staged changes.
-    pub fn iter_specs(&self) -> impl ExactSizeIterator<Item = ToolSpec> {
-        let active = match &self.scope {
+    /// Snapshot the published catalog, or the frozen attempt for a tool.
+    /// Staged changes become visible only after activation.
+    pub fn active(&self) -> ToolCatalog {
+        match &self.scope {
             Some((tools, _)) => tools.clone(),
             None => self.lock().active.clone(),
-        };
-        active.specs().cloned().collect::<Vec<_>>().into_iter()
+        }
     }
 
     /// Names already registered for the next attempt, including staged changes.
@@ -262,7 +261,7 @@ use serde_json::Value;
 #[test]
 fn refresh_keeps_concurrent_replacements_and_retires_unchanged_entries() {
     let tool = |name: &str, description: &str| -> Arc<dyn Tool> {
-        let spec = ToolSpec {
+        let spec = ion_ai::ToolSpec {
             name: name.into(),
             description: description.into(),
             schema: serde_json::json!({"type":"object"}),

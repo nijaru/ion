@@ -17,7 +17,7 @@ mod scoped;
 mod sessions;
 pub(in crate::app) use sessions::PAGE as SESSION_PAGE;
 mod settings;
-pub(super) use settings::Setting;
+pub(super) use settings::{Preference, Setting};
 
 pub(super) const SKILL: &str = "/skill:";
 

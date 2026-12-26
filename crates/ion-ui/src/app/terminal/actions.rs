@@ -196,7 +196,6 @@ async fn change(
             prefs.auto_compact = settings.auto_compact;
             app.apply_ui_prefs(prefs);
             app.model_scope = None;
-            app.sync_tools(session);
             apply_model(app, settings, reload.meta);
             app.session.refresh = true;
             app.invalidate_resources();
@@ -209,9 +208,7 @@ async fn change(
             app.status = Some("Reloaded configuration and resources".into());
         }
         Action::SetTool(tool, enabled) => {
-            let result = host.set_tool(session, tool, enabled).await;
-            app.sync_tools(session);
-            result?;
+            host.set_tool(session, tool, enabled).await?;
             let state = if enabled { "enabled" } else { "disabled" };
             app.status = Some(format!("{} {state}", tool.label()));
         }
@@ -363,12 +360,10 @@ fn apply_model(app: &mut TuiApp, settings: ion_agent::SessionSettings, meta: cra
 
 pub(super) fn rebind_model(
     app: &mut TuiApp,
-    session: &Session,
     settings: ion_agent::SessionSettings,
     meta: crate::ModelMeta,
 ) {
     apply_model(app, settings, meta);
-    app.sync_tools(session);
     app.usage.reset_request();
 }
 
@@ -383,7 +378,7 @@ pub(super) async fn select_model(
     let save = options.save;
     let fast = selected.meta.fast;
     let settings = session.settings().await.map_err(notice)?;
-    rebind_model(app, session, settings, selected.meta);
+    rebind_model(app, settings, selected.meta);
     selected.check_saved(id, save != crate::ModelSave::Temporary)?;
     let label = match save {
         crate::ModelSave::Pin => "Default model",

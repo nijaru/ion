@@ -147,7 +147,7 @@ fn startup_preferences_are_independent_of_live_layout_and_auto_compaction() {
 #[test]
 fn settings_filter_accepts_spaces_without_changing_the_selected_tool() {
     let mut app = TuiApp::new(80, 24);
-    app.web_search_locked = false;
+    app.editable_tools.push(crate::ToolSetting::WebSearch);
     feed(&mut app, b"/settings\rweb search\t");
     let menu = app.menu.as_ref().unwrap();
     assert_eq!(menu.query, "web search");

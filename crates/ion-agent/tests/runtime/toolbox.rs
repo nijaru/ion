@@ -240,7 +240,11 @@ async fn direct_tools_and_prompt_follow_policy_across_catalog_changes() {
         assert_eq!(req.system, ["allowed"]);
     }
     assert_eq!(
-        s.catalog().iter_specs().map(|t| t.name).collect::<Vec<_>>(),
+        s.catalog()
+            .active()
+            .specs()
+            .map(|t| t.name.clone())
+            .collect::<Vec<_>>(),
         ["allowed"]
     );
     assert!(s.set_tool_enabled(blocked, true).await.is_err());

@@ -24,7 +24,7 @@ fn capture(app: &mut TuiApp, frames: &mut String, name: &str) {
     }
 }
 
-fn workflow(w: u16, h: u16) -> String {
+fn workflow(w: u16, h: u16, session: &ion_agent::Session) -> String {
     let mut app = TuiApp::new(w, h);
     app.set_mode(Mode::Fullscreen);
     app.session.dir = "cart (main)".into();
@@ -43,10 +43,9 @@ fn workflow(w: u16, h: u16) -> String {
         compaction_model: None,
         compaction_available: true,
     });
-    app.code_exec_locked = false;
-    app.subagents_locked = false;
-    app.file_search = Some(true);
-    app.file_search_locked = false;
+    use crate::ToolSetting::{CodeExec, FileSearch, Subagents};
+    app.catalog = session.catalog().clone();
+    app.editable_tools = vec![CodeExec, Subagents, FileSearch];
     app.composer.remember("/settings".into()).unwrap();
     let turn = TurnId(1);
     let mut frames = String::new();
@@ -168,14 +167,31 @@ fn workflow(w: u16, h: u16) -> String {
     frames
 }
 
-#[test]
-fn coding_workflow_frames() {
+async fn search_session() -> ion_agent::Session {
+    ion_agent::Runtime::builder(
+        ion_agent::ScriptedProvider::new([]),
+        ModelRef {
+            provider: ProviderId("local".into()),
+            model: ModelId("test".into()),
+        },
+    )
+    .tools(ion_harness::file_search_tools())
+    .build()
+    .unwrap()
+    .open_memory()
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn coding_workflow_frames() {
+    let session = search_session().await;
     for (w, h, expected) in [
         (48, 17, include_str!("frames/48x17.txt")),
         (100, 30, include_str!("frames/100x30.txt")),
         (120, 36, include_str!("frames/120x36.txt")),
     ] {
-        let actual = workflow(w, h);
+        let actual = workflow(w, h, &session);
         if actual != expected {
             let line = actual
                 .lines()
@@ -186,4 +202,31 @@ fn coding_workflow_frames() {
             panic!("{w}×{h} changed at line {line}. Rendered frames:\n{actual}");
         }
     }
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn tool_toggles_follow_publication_not_staging_or_display_preferences() {
+    let session = search_session().await;
+    // The host can change the live session without a corresponding UI action.
+    // Neither restoring display preferences nor staging tools should change a toggle.
+    let mut app = TuiApp::new(80, 24);
+    app.catalog = session.catalog().clone();
+    app.editable_tools.push(crate::ToolSetting::FileSearch);
+    let prefs = app.ui_prefs();
+    let file_search = super::super::commands::Setting::Tool(crate::ToolSetting::FileSearch);
+    session.stage_tools(ion_agent::ToolCatalog::default());
+    app.change_setting(file_search, Some(true));
+    assert_eq!(app.next_action(), None);
+    session
+        .set_tools_enabled(ion_harness::file_search_tools(), false)
+        .await
+        .unwrap();
+    app.apply_ui_prefs(prefs);
+    app.change_setting(file_search, None);
+    assert_eq!(
+        app.next_action(),
+        Some(crate::Action::SetTool(crate::ToolSetting::FileSearch, true))
+    );
+    session.close().await.unwrap();
 }

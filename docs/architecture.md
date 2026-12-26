@@ -28,7 +28,7 @@ A load checks the selected journal revision and binding again under the
 writer lease. A failed selection leaves other sessions on the connection intact.
 
 Only the session owner can request a [runtime reconfiguration](../crates/ion-agent/src/actor/reconfigure.rs).
-The actor publishes active tools from the installed profile. A model switch
+The actor publishes active tools from the installed profile. The settings menu reads one `CatalogHandle::active()` snapshot per frame; tool availability is not a display preference. Tool calls see their own frozen catalog. A model switch
 prepares the catalog, commits the selection, then installs the provider and
 tools. A later stage made during the commit survives for the next request.
 Credential refresh can repair a paused session without changing its model.

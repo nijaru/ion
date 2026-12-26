@@ -300,25 +300,21 @@ impl TuiApp {
                 }
                 let empty = menu.empty_text();
                 if menu.kind == MenuKind::Settings {
+                    // One published snapshot for the whole frame, including grouped tools.
+                    let catalog = self.catalog.active();
                     let selected = menu.picker.selected().map(|row| &row.id);
                     let rows: Vec<_> = menu
                         .picker
                         .visible()
                         .iter()
                         .filter_map(|row| {
-                            let value = match row.id {
-                                Choice::Setting(super::commands::Setting::FileSearch)
-                                    if self.file_search.is_none() =>
-                                {
-                                    SettingValue::Custom {
-                                        locked: !row.available,
-                                    }
-                                }
-                                Choice::Setting(setting) => SettingValue::Toggle {
-                                    on: setting.enabled(prefs),
-                                    locked: !row.available,
-                                },
-                                _ => return None,
+                            let Choice::Setting(setting) = row.id else {
+                                return None;
+                            };
+                            let locked = !row.available;
+                            let value = match setting.enabled(prefs, &catalog) {
+                                Some(on) => SettingValue::Toggle { on, locked },
+                                None => SettingValue::Custom { locked },
                             };
                             Some(SettingsRow {
                                 label: &row.label,
