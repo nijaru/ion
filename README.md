@@ -101,9 +101,9 @@ Ion doesn't rewrite existing scrollback or rows it can't locate after a resize.
 Menus such as `/settings` and prompt history (`Ctrl+R`) use a temporary screen
 so they don't push shell output out of view. Draft completions stay inline.
 
-During a sharp resize, some terminals move the visible draft into scrollback
-before Ion can repaint it. `ion --fullscreen` keeps drafts on the alternate
-screen. **Fullscreen default** in `/settings` applies when you return to the
+During a sharp resize, some terminals move drafts or tool previews into
+scrollback before Ion can repaint them. A stale preview doesn't mean the tool
+ran twice. `ion --fullscreen` keeps these rows on the alternate screen. **Fullscreen default** in `/settings` applies when you return to the
 conversation and saves the default. Use `--inline` for one launch or `F10` to
 switch layouts without saving.
 
