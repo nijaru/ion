@@ -299,6 +299,7 @@ async fn http_provider_uses_only_the_runtime_retry_budget() {
         api_key: None,
         headers: vec![],
         chat_token_field: None,
+        chat_reasoning: None,
     };
     let count = Arc::new(AtomicUsize::new(0));
     let server = tokio::spawn({

@@ -16,6 +16,7 @@ fn endpoint(server: &Server) -> Endpoint {
         api_key: None,
         headers: vec![],
         chat_token_field: None,
+        chat_reasoning: None,
     }
 }
 

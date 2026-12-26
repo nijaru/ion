@@ -567,6 +567,7 @@ mod tests {
                 api_key: None,
                 headers: vec![],
                 chat_token_field: None,
+                chat_reasoning: None,
             })
             .unwrap(),
         );

@@ -376,6 +376,7 @@ mod tests {
                 api_key: None,
                 headers: vec![],
                 chat_token_field: None,
+                chat_reasoning: None,
             })
             .unwrap();
             assert_eq!(
@@ -419,6 +420,25 @@ mod tests {
     }
 
     #[test]
+    fn changing_chat_reasoning_format_partitions_execution_and_replay() {
+        let provider = |chat_reasoning| {
+            HttpProvider::new(Endpoint {
+                wire: WireFormat::ChatCompletions,
+                base_url: "https://example.test/v1".parse().unwrap(),
+                api_key: None,
+                headers: vec![],
+                chat_token_field: None,
+                chat_reasoning,
+            })
+            .unwrap()
+        };
+        let standard = provider(None);
+        let gateway = provider(Some(crate::codec::chat::Reasoning::DeepSeek));
+        assert_ne!(standard.execution_identity(), gateway.execution_identity());
+        assert_ne!(standard.replay_scope(), gateway.replay_scope());
+    }
+
+    #[test]
     fn declared_routing_headers_bind_execution_authority() {
         let provider = |org: &str, key: &str, declare: bool| {
             let endpoint = Endpoint {
@@ -426,6 +446,7 @@ mod tests {
                 base_url: "https://example.test/v1?region=us".parse().unwrap(),
                 api_key: Some(key.into()),
                 headers: vec![("x-org".into(), org.into())],
+                chat_reasoning: None,
                 chat_token_field: None,
             };
             let mut client = HttpClient::new(endpoint).unwrap();

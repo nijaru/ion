@@ -13,6 +13,7 @@ pub struct Endpoint {
     pub api_key: Option<String>,
     pub headers: Vec<(String, String)>,
     pub chat_token_field: Option<String>,
+    pub chat_reasoning: Option<chat::Reasoning>,
 }
 
 impl HttpClient {
@@ -163,6 +164,11 @@ impl Endpoint {
                     .any(|header| name.eq_ignore_ascii_case(header))
             });
         validate_url(&self.base_url, authenticated)?;
+        if self.chat_reasoning.is_some() && self.wire != WireFormat::ChatCompletions {
+            return Err(WireError::InvalidRequest(
+                "chat_reasoning requires chat wire format".into(),
+            ));
+        }
         if self.wire == WireFormat::ChatCompletions
             && let Some(field) = &self.chat_token_field
         {

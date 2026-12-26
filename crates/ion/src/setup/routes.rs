@@ -74,6 +74,7 @@ pub fn set_route(home: &IonHome, args: RouteArgs, context_window: Option<u64>) -
             let wire = wire.into();
             if route.wire != wire {
                 route.chat_token_field = None;
+                route.chat_reasoning = None;
             }
             route.wire = wire;
         }

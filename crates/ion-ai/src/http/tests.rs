@@ -26,6 +26,7 @@ fn endpoint(url: &str, wire: WireFormat) -> Endpoint {
         api_key: Some("secret".into()),
         headers: Vec::new(),
         chat_token_field: None,
+        chat_reasoning: None,
     }
 }
 

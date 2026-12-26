@@ -168,11 +168,14 @@ fn deepseek_and_openrouter_routes_carry_curated_wire_and_metadata() {
     assert_eq!(flash.effective_pricing().unwrap().input, 0.30);
     assert_eq!(flash.effective_pricing().unwrap().output, 1.20);
     assert_eq!(flash.effective_pricing().unwrap().cache_read, 0.006);
-    assert_eq!(flash.supported_efforts(), [Effort::Low, Effort::High]);
+    assert_eq!(
+        flash.supported_efforts(),
+        [Effort::Low, Effort::High, Effort::Max]
+    );
     assert!(flash.supports_effort(Effort::Off));
     let pro = deepseek.route("deepseek-v4-pro");
     assert_eq!(pro.effective_pricing().unwrap().input, 1.32);
-    assert_eq!(pro.supported_efforts(), [Effort::High]);
+    assert_eq!(pro.supported_efforts(), [Effort::High, Effort::Max]);
     assert!(pro.supports_effort(Effort::Off));
 
     let openrouter = Provider::find("openrouter").unwrap();

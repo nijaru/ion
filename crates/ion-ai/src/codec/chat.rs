@@ -19,7 +19,40 @@ pub(crate) fn validate_token_field(token_field: &str) -> Result<(), WireError> {
     Ok(())
 }
 
+/// Reasoning controls and replay fields can vary between models on one gateway.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Reasoning {
+    OpenAi,
+    DeepSeek,
+    Xiaomi,
+    OpenRouter,
+}
+
+impl Reasoning {
+    pub fn for_provider(provider: &str) -> Self {
+        match provider {
+            "deepseek" => Self::DeepSeek,
+            "xiaomi" => Self::Xiaomi,
+            "openrouter" => Self::OpenRouter,
+            _ => Self::OpenAi,
+        }
+    }
+}
+
 pub fn encode_request(req: &Request, token_field: &str) -> Result<Value, WireError> {
+    encode(
+        req,
+        token_field,
+        Reasoning::for_provider(&req.model.provider.0),
+    )
+}
+
+pub(crate) fn encode(
+    req: &Request,
+    token_field: &str,
+    format: Reasoning,
+) -> Result<Value, WireError> {
     validate_token_field(token_field)?;
     let mut msgs: Vec<_> = req
         .system
@@ -92,10 +125,10 @@ pub fn encode_request(req: &Request, token_field: &str) -> Result<Value, WireErr
             }
             if msg.role == Role::Assistant
                 && (!reasoning.is_empty()
-                    || matches!(req.model.provider.0.as_str(), "deepseek" | "xiaomi"))
+                    || matches!(format, Reasoning::DeepSeek | Reasoning::Xiaomi))
             {
                 // DeepSeek-compatible APIs require the field even after a tool-only reply.
-                let field = if req.model.provider.0 == "openrouter" {
+                let field = if format == Reasoning::OpenRouter {
                     "reasoning"
                 } else {
                     "reasoning_content"
@@ -113,21 +146,24 @@ pub fn encode_request(req: &Request, token_field: &str) -> Result<Value, WireErr
     });
     out[token_field] = json!(req.max_output);
     let level = req.effort.filter(|e| *e != Effort::Off);
-    match req.model.provider.0.as_str() {
-        "deepseek" | "xiaomi" => {
-            out["thinking"] = json!({"type": if level.is_some() { "enabled" } else { "disabled" }});
-            if req.model.provider.0 == "deepseek"
+    match format {
+        Reasoning::DeepSeek | Reasoning::Xiaomi => {
+            if req.effort.is_some() || format == Reasoning::Xiaomi {
+                out["thinking"] =
+                    json!({"type": if level.is_some() { "enabled" } else { "disabled" }});
+            }
+            if format == Reasoning::DeepSeek
                 && let Some(e) = level
             {
                 out["reasoning_effort"] = json!(effort(e));
             }
         }
-        "openrouter" => {
+        Reasoning::OpenRouter => {
             if req.effort.is_some() {
                 out["reasoning"] = json!({"effort": level.map_or("none", effort)});
             }
         }
-        _ => {
+        Reasoning::OpenAi => {
             if let Some(e) = level {
                 out["reasoning_effort"] = json!(effort(e));
             }

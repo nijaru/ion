@@ -68,6 +68,7 @@ pub struct HttpClient {
     retry: HttpRetryConfig,
     headers: HeaderMap,
     chat_token_field: Option<String>,
+    chat_reasoning: Option<chat::Reasoning>,
     scope_headers: Vec<HeaderName>,
     codex_priority: bool,
     quota: Option<crate::QuotaSource>,
@@ -86,6 +87,7 @@ impl HttpClient {
             wire,
             base_url,
             chat_token_field,
+            chat_reasoning,
             ..
         } = endpoint;
         let client = build_client(|mut b| {
@@ -115,6 +117,7 @@ impl HttpClient {
             retry: HttpRetryConfig::default(),
             headers,
             chat_token_field,
+            chat_reasoning,
             scope_headers: headers::default_scope_headers(),
             codex_priority: false,
             quota: None,
@@ -163,11 +166,13 @@ impl HttpClient {
             }
             WireFormat::Anthropic => anthropic::encode_request(req)?,
             WireFormat::Gemini => gemini::encode_request(req)?,
-            WireFormat::ChatCompletions => chat::encode_request(
+            WireFormat::ChatCompletions => chat::encode(
                 req,
                 self.chat_token_field
                     .as_deref()
                     .unwrap_or("max_completion_tokens"),
+                self.chat_reasoning
+                    .unwrap_or_else(|| chat::Reasoning::for_provider(&req.model.provider.0)),
             )?,
         };
         let client = self.clone();

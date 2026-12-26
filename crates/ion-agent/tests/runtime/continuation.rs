@@ -501,6 +501,7 @@ async fn responses_exchange(store: bool, hooks: HookPipeline) -> Vec<Value> {
         api_key: None,
         headers: vec![],
         chat_token_field: None,
+        chat_reasoning: None,
     };
     let seen = Arc::new(Mutex::new(Vec::new()));
     let server = tokio::spawn({

@@ -34,6 +34,62 @@ async fn finish(sock: &TcpListener) -> Value {
 }
 
 #[tokio::test]
+async fn gateway_reasoning_format_is_per_model_including_tool_followups() {
+    let cli = Cli::new();
+    let sock = listen().await;
+    fs::create_dir_all(cli.home()).unwrap();
+    let config = json!({"providers":[{
+        "id":"gateway","endpoint":format!("http://{}/v1",sock.local_addr().unwrap()),
+        "wire":"chat","chat_token_field":"max_tokens",
+        "models":[
+            {"id":"vendor/flash","chat_reasoning":"deepseek","default_effort":"Max","enabled_efforts":["Off","Low","High","Max"]},
+            {"id":"plain","default_effort":"Low"}
+        ]
+    }]});
+    fs::write(cli.home().join("config.json"), config.to_string()).unwrap();
+    fs::write(cli.path().join("data"), "fixture").unwrap();
+    for (id, effort) in [
+        ("gateway/vendor/flash", "max"),
+        ("gateway/vendor/flash:off", "off"),
+        ("gateway/plain", "low"),
+    ] {
+        let server = async {
+            let initial = call(&sock, "read", json!({"path":"data"})).await;
+            let follow = finish(&sock).await;
+            for req in [&initial, &follow] {
+                assert!(req["max_tokens"].is_number());
+                if effort == "low" {
+                    assert!(req.get("thinking").is_none());
+                    assert_eq!(req["reasoning_effort"], "low");
+                } else {
+                    assert_eq!(req["model"], "vendor/flash");
+                    if effort == "off" {
+                        assert_eq!(req["thinking"]["type"], "disabled");
+                        assert!(req.get("reasoning_effort").is_none());
+                    } else {
+                        assert_eq!(req["thinking"]["type"], "enabled");
+                        assert_eq!(req["reasoning_effort"], "max");
+                    }
+                }
+            }
+            let assistant = follow["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["role"] == "assistant")
+                .unwrap();
+            assert_eq!(
+                assistant.get("reasoning_content").is_some(),
+                effort != "low"
+            );
+        };
+        let args = ["--model", id, "--no-session", "-p", "test"];
+        let (out, ()) = tokio::join!(cli.run(&args), server);
+        success(out);
+    }
+}
+
+#[tokio::test]
 async fn continue_never_promotes_a_delegated_journal_to_a_parent_session() {
     let sock = listen().await;
     let cli = Cli::new();

@@ -54,13 +54,19 @@ impl HttpClient {
     pub fn routing_identity(&self) -> Option<[u8; 32]> {
         use sha2::{Digest, Sha256};
 
-        if self.scope_headers.len() == 1 && !self.headers.contains_key(&self.scope_headers[0]) {
+        if self.chat_reasoning.is_none()
+            && self.scope_headers.len() == 1
+            && !self.headers.contains_key(&self.scope_headers[0])
+        {
             return None;
         }
         let mut names: Vec<_> = self.scope_headers.iter().collect();
         names.sort_unstable_by_key(|name| name.as_str());
         let mut hash = Sha256::new();
         hash.update(b"ion routing headers v1\0");
+        if let Some(format) = self.chat_reasoning {
+            serde_json::to_writer(&mut hash, &format).ok()?;
+        }
         for name in names {
             hash.update((name.as_str().len() as u64).to_be_bytes());
             hash.update(name.as_str());
@@ -90,6 +96,12 @@ impl HttpClient {
                 .map(|value| value.to_str().ok())
                 .collect::<Option<Vec<_>>>()?;
             declared.push((name.as_str(), values));
+        }
+        // A synthetic partition key, not a header sent over the wire.
+        let format;
+        if let Some(reasoning) = self.chat_reasoning {
+            format = serde_json::to_string(&reasoning).ok()?;
+            declared.push((":chat-reasoning", vec![format.as_str()]));
         }
         declared.sort_unstable_by_key(|(name, _)| *name);
         // Preserve the original account-only partition, but don't collapse

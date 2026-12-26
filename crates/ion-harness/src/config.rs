@@ -79,6 +79,8 @@ pub struct Route {
     pub endpoint: String,
     pub api_key_env: Option<String>,
     pub chat_token_field: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chat_reasoning: Option<ion_ai::codec::chat::Reasoning>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
     /// Last runtime limit on selection, not an explicit user override.
@@ -324,6 +326,7 @@ impl Route {
             endpoint: endpoint.into(),
             api_key_env: None,
             chat_token_field: None,
+            chat_reasoning: None,
             context_window: None,
             reported_context_window: None,
             pricing: None,
@@ -436,6 +439,7 @@ impl Route {
             api_key: None,
             headers: vec![],
             chat_token_field: self.chat_token_field.clone(),
+            chat_reasoning: self.chat_reasoning,
         };
         ep.validate_model(&self.model)?;
         ep.validate()?;

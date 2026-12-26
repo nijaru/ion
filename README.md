@@ -303,6 +303,14 @@ provider ID. Each provider/model pair must be unique. To move just one model,
 use `ion use` with `--endpoint`; editing the connection affects all its models.
 Keep keys out of this file: `api_key_env` names an environment variable.
 
+For a custom Chat gateway, set `chat_reasoning` on each model that needs a
+different request format. For example, `{"id":"vendor/flash","chat_reasoning":"deepseek","default_effort":"High"}`
+sends `thinking.type`, `reasoning_effort` and the assistant's
+`reasoning_content` on tool follow-ups. Other formats are `openai` (default),
+`openrouter` and `xiaomi`. Use the format your gateway accepts, not the name
+of the model's original vendor. Set `chat_token_field` on the connection if
+the gateway requires `max_tokens` instead of `max_completion_tokens`.
+
 New connections default to Chat Completions. For another API, pass
 `--wire responses`, `--wire anthropic` or `--wire gemini`. For a keyless
 local server, omit `--api-key-env`. Otherwise pass a variable name such as

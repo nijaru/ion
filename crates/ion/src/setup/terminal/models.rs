@@ -48,6 +48,7 @@ impl Host<'_> {
                 if ion_harness::config::Provider::find(&route.provider).is_some()
                     || route.default_effort.is_some()
                     || route.enabled_efforts.is_some()
+                    || route.chat_reasoning.is_some()
                 {
                     info.controls = Some(self.meta(cfg, Some(&route)));
                 }

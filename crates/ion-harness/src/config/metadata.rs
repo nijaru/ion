@@ -179,14 +179,20 @@ impl Route {
     }
 
     fn chat_completions_efforts(&self) -> Option<&'static [Effort]> {
-        // The Xiaomi wire uses a binary thinking switch even behind a proxy.
-        if self.provider == "xiaomi" {
-            return Some(&[Effort::High]);
+        use ion_ai::codec::chat::Reasoning;
+        match self
+            .chat_reasoning
+            .unwrap_or_else(|| Reasoning::for_provider(&self.provider))
+        {
+            Reasoning::Xiaomi => return Some(&[Effort::High]),
+            Reasoning::DeepSeek if self.model == "deepseek-v4-pro" => {
+                return Some(&[Effort::High, Effort::Max]);
+            }
+            Reasoning::DeepSeek => return Some(&[Effort::Low, Effort::High, Effort::Max]),
+            _ => {}
         }
         let (provider, model) = self.cloud_model()?;
         match (provider, model) {
-            ("deepseek", "deepseek-flash") => Some(&[Effort::Low, Effort::High]),
-            ("deepseek", "deepseek-v4-pro") => Some(&[Effort::High]),
             ("openrouter", "moonshotai/kimi-k2.7-code") => {
                 Some(&[Effort::Minimal, Effort::Low, Effort::Medium, Effort::High])
             }

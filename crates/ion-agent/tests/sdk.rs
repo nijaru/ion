@@ -24,6 +24,7 @@ fn sdk_reexports_commit_uncertain_and_from_client() {
         api_key: None,
         headers: Vec::new(),
         chat_token_field: None,
+        chat_reasoning: None,
     };
     let client = HttpClient::with_timeouts(
         ep.clone(),

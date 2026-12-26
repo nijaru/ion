@@ -27,6 +27,8 @@ pub struct Connection {
 pub struct SavedModel {
     pub id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub chat_reasoning: Option<ion_ai::codec::chat::Reasoning>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reported_context_window: Option<u64>,
@@ -81,6 +83,7 @@ impl Connection {
 
     pub(super) fn resolve(&self, model: &SavedModel) -> Route {
         Route {
+            chat_reasoning: model.chat_reasoning,
             context_window: model.context_window,
             reported_context_window: model.reported_context_window,
             pricing: model.pricing,
@@ -164,6 +167,14 @@ impl Config {
                 )));
             }
             for m in &p.models {
+                if m.chat_reasoning.is_some()
+                    && (p.wire != WireFormat::ChatCompletions || Provider::find(&p.id).is_some())
+                {
+                    return Err(invalid(format!(
+                        "{}/{}: chat_reasoning requires a custom chat connection",
+                        p.id, m.id
+                    )));
+                }
                 if let Some(levels) = &m.enabled_efforts {
                     let allowed = p.resolve(m).efforts();
                     if levels.is_empty()
@@ -215,6 +226,7 @@ impl Config {
     pub fn update_route(&mut self, route: Route) {
         let model = SavedModel {
             id: route.model.clone(),
+            chat_reasoning: route.chat_reasoning,
             context_window: route.context_window,
             reported_context_window: route.reported_context_window,
             pricing: route.pricing,

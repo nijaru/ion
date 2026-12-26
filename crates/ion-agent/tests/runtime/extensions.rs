@@ -769,6 +769,7 @@ async fn changing_cwd_http_route_or_tool_implementation_refuses_pending_recovery
             api_key: Some("secret".into()),
             headers: vec![],
             chat_token_field: None,
+            chat_reasoning: None,
         })
         .unwrap();
         Runtime::builder(provider, model())
