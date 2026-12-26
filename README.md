@@ -24,7 +24,7 @@ alone do not provide OS isolation.
 ion "Find the tests for this module"
 ion --workspace-write "Fix the failing tests in this directory"
 ion -p "Explain this module" "Suggest a focused regression test"
-git diff | ion -p --read-only "Review this diff"
+git diff | ion -p --read-only "Review these unstaged changes"
 ion -p --tools +grep,-bash --thinking high --compaction-hints "Trace the request path"
 ```
 
@@ -163,6 +163,21 @@ unrestricted. Code Mode calls the same tools under the same policy.
 This mode does not isolate the whole application. Native file reads and searches
 can access files outside the workspace. Ion still contacts model providers and
 writes its own journals and logs. Use a separate environment for untrusted code.
+
+### Review pending changes
+
+`git diff` alone misses staged changes. To review the net changes to tracked
+files, compare with `HEAD` from the repository root. Check for untracked
+files separately and name the ones Ion should read:
+
+```sh
+git ls-files --others --exclude-standard
+git diff HEAD -- | ion -p --read-only "Review this diff and read new.py too"
+```
+
+Replace `new.py` with the relevant paths. Use `git diff --cached` instead
+for a staged-only review. `/changes` shows edits recorded in the session,
+not the current Git diff.
 
 ### Shell commands
 
@@ -605,6 +620,16 @@ and cleanup to finish, so it may exit later.
   `--auth METHOD_ID` authenticates and `--session-id ID` loads a session if supported.
   `--permission` defaults to `cancel`; alternatives are `reject`, `allow-once`, and `allow-always`.
   `--json` emits `initialized`, `session`, `update`, and `done` events as JSONL.
+
+To trace tool calls in a saved `ion -p --json` stream, pair committed
+intents and results by `occ` within the session, not by arrival order.
+An intent alone doesn't prove the tool ran.
+
+```sh
+jq -c 'select(.event == "committed") | .record.entry
+  | select(.kind == "tool_intent" or .kind == "tool_result")
+  | {kind, occ, tool, status}' run.jsonl
+```
 
 The [Rust SDK example](crates/ion-agent/examples/embedded.rs) runs on Tokio with a
 scripted provider. Its `print_answer` checks the turn outcome before printing.
