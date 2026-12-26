@@ -40,14 +40,14 @@ mod native {
     pub use crate::policy::{HostPermissions, Policy};
     pub use crate::profile::{CompactionPolicy, RuntimeBuilder, RuntimeProfile};
     pub use crate::session::{
-        Admission, CloseMode, CloseReport, CompactOutcome, Compaction, FollowUp, InterruptReport,
-        ReceiptStatus, RestoreTools, RestoredTools, Run, Runtime, Session, SessionClient,
-        SessionSettings, SessionStatus, ToolUpdate, TurnSummary,
+        Admission, CloseMode, CloseReport, CommandDisposition, CommandSettlement, CompactOutcome,
+        Compaction, FollowUp, InterruptReport, ReceiptStatus, RestoreTools, RestoredTools, Run,
+        Runtime, Session, SessionClient, SessionSettings, SessionStatus, ToolUpdate, TurnSummary,
     };
     pub use crate::tool::{
-        CatalogHandle, ChildOutcome, ChildSession, ResolvedModel, Tool, ToolCapture, ToolCatalog,
-        ToolContext, ToolFuture, ToolOutcome, ToolOutput, TypedTool, capture_limit, fn_tool,
-        spawn_blocking,
+        CatalogHandle, ChildCompletion, ChildOutcome, ChildSession, ResolvedModel, Tool,
+        ToolCapture, ToolCatalog, ToolContext, ToolFuture, ToolOutcome, ToolOutput, TypedTool,
+        capture_limit, fn_tool, spawn_blocking,
     };
     pub use ion_ai::http::{Endpoint, HttpClient, HttpTimeouts, WireFormat};
     pub use ion_ai::{

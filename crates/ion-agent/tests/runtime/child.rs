@@ -281,7 +281,7 @@ async fn resume_child(stop: StopReason) {
                 .await
                 .map_err(|err| ToolError::Failed(err.to_string()))?;
             Ok(ToolOutput {
-                model_view: out.summary.text,
+                model_view: out.summary().unwrap().text.clone(),
                 ..ToolOutput::default()
             })
         },
@@ -517,7 +517,7 @@ async fn child_progress_surfaces_in_parent_live_output() {
                 .await
                 .unwrap();
             Ok(ToolOutput {
-                model_view: out.summary.text,
+                model_view: out.summary().unwrap().text.clone(),
                 ..ToolOutput::default()
             })
         },

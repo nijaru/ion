@@ -133,6 +133,46 @@ impl Command {
             _ => None,
         }
     }
+
+    async fn join_settlement(
+        &self,
+        already_stopped: bool,
+    ) -> Option<(crate::CommandDisposition, Option<String>)> {
+        use crate::CommandDisposition;
+        let task = self.task.lock().await.take()?;
+        let out = match task.await {
+            Ok(Ok(out)) => {
+                let disposition = match out.outcome {
+                    ToolOutcome::Success => CommandDisposition::Exited,
+                    ToolOutcome::Failure => CommandDisposition::Failed,
+                    ToolOutcome::Interrupted => {
+                        if already_stopped {
+                            CommandDisposition::PreviouslyStopped
+                        } else {
+                            CommandDisposition::InterruptedOnClose
+                        }
+                    }
+                    ToolOutcome::Yielded(_) | ToolOutcome::StopRequested(_) => {
+                        CommandDisposition::Unknown
+                    }
+                };
+                (disposition, None)
+            }
+            Ok(Err(ToolError::Cleanup(e))) => (CommandDisposition::Unknown, Some(e)),
+            Ok(Err(ToolError::Unknown(_))) => (CommandDisposition::Unknown, None),
+            Ok(Err(ToolError::Cancelled)) => {
+                let disposition = if already_stopped {
+                    CommandDisposition::PreviouslyStopped
+                } else {
+                    CommandDisposition::InterruptedOnClose
+                };
+                (disposition, None)
+            }
+            Ok(Err(_)) => (CommandDisposition::Failed, None),
+            Err(e) => (CommandDisposition::Unknown, Some(e.to_string())),
+        };
+        Some(out)
+    }
 }
 
 // Until the caller receives a command ID there is no later collector.
@@ -234,18 +274,29 @@ impl Commands {
         ])
     }
 
-    pub(super) async fn close(&self, errors: &mut Vec<String>) {
+    pub(super) async fn close(&self, report: &mut crate::CloseReport) {
         let commands = {
             let mut table = self.lock();
             table.closed = true;
             std::mem::take(&mut table.entries)
         };
-        for cmd in commands.values() {
+        let mut tracked = Vec::with_capacity(commands.len());
+        for (id, cmd) in commands {
+            let already_stopped = cmd.stop.is_cancelled();
             cmd.stop.cancel();
+            tracked.push((id, cmd, already_stopped));
         }
-        for cmd in commands.into_values() {
-            if let Some(err) = cmd.join().await {
-                errors.push(err);
+        tracked.sort_unstable_by_key(|(id, _, _)| *id);
+        for (id, cmd, already_stopped) in tracked {
+            if let Some((disposition, err)) = cmd.join_settlement(already_stopped).await {
+                if let Some(err) = err {
+                    report.cleanup_errors.push(err);
+                }
+                report.commands.push(crate::CommandSettlement {
+                    id,
+                    model_launched: cmd.model_launch.is_some(),
+                    disposition,
+                });
             }
         }
     }

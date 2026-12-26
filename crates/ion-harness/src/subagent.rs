@@ -1,8 +1,9 @@
 use std::{path::PathBuf, sync::Arc};
 
 use ion_agent::{
-    ChildOutcome, ChildSession, ResolvedModel, RuntimeError, Tool, ToolContext, ToolError,
-    ToolFuture, ToolOutput, ToolSpec, TurnOutcome,
+    ChildCompletion, ChildOutcome, ChildSession, CommandDisposition, CommandSettlement,
+    ResolvedModel, RuntimeError, Tool, ToolContext, ToolError, ToolFuture, ToolOutcome, ToolOutput,
+    ToolSpec, TurnOutcome,
 };
 use ion_session::JournalError;
 use serde::Deserialize;
@@ -106,7 +107,7 @@ impl Tool for SubagentTool {
     fn spec(&self) -> ToolSpec {
         spec(
             "subagent",
-            "Delegate one independent task and wait for its report. A new child has its own context, cannot delegate, and inherits your model and working directory. Verify the report.",
+            "Delegate one independent task and wait for its report. A new child has its own context, cannot delegate, and inherits your model and working directory. Collect yielded commands before returning. Verify the report.",
             json!({
                 "prompt": {"type": "string", "description": "Self-contained task, constraints, relevant paths and evidence to return, or a follow-up. Up to 100 KiB."},
                 "label": {"type": "string", "description": "Optional short title for the terminal, one line up to 80 characters."},
@@ -136,41 +137,101 @@ impl Tool for SubagentTool {
                     RuntimeError::InvalidConfig(msg) => ToolError::InvalidArgs(msg),
                     err => ToolError::Failed(err.to_string()),
                 })?;
-            let budget = if out.summary.outcome == TurnOutcome::Completed {
-                ctx.byte_budget
-            } else {
-                ctx.byte_budget.max(512)
+            let budget = match &out.completion {
+                ChildCompletion::Finished(s) if s.outcome == TurnOutcome::Completed => {
+                    ctx.byte_budget
+                }
+                _ => ctx.byte_budget.max(512),
             };
             Ok(output(out, budget))
         })
     }
 }
 
+fn command_summary(commands: &[CommandSettlement]) -> Option<Value> {
+    let (mut interrupted, mut exited, mut failed, mut stopped, mut unknown) = (0usize, 0, 0, 0, 0);
+    for cmd in commands.iter().filter(|c| c.model_launched) {
+        match cmd.disposition {
+            CommandDisposition::InterruptedOnClose => interrupted += 1,
+            CommandDisposition::Exited => exited += 1,
+            CommandDisposition::Failed => failed += 1,
+            CommandDisposition::PreviouslyStopped => stopped += 1,
+            CommandDisposition::Unknown => unknown += 1,
+        }
+    }
+    if interrupted + exited + failed + stopped + unknown == 0 {
+        return None;
+    }
+    let mut map = serde_json::Map::new();
+    if interrupted > 0 {
+        map.insert("interrupted_on_close".into(), json!(interrupted));
+    }
+    if exited > 0 {
+        map.insert("uncollected_exited".into(), json!(exited));
+    }
+    if failed > 0 {
+        map.insert("uncollected_failed".into(), json!(failed));
+    }
+    if stopped > 0 {
+        map.insert("previously_stopped".into(), json!(stopped));
+    }
+    if unknown > 0 {
+        map.insert("unknown".into(), json!(unknown));
+    }
+    Some(Value::Object(map))
+}
+
 fn output(out: ChildOutcome, budget: usize) -> ToolOutput {
-    let s = out.summary;
-    // Tool-round narration is useful partial evidence, never a final answer.
-    let text = match s.outcome {
-        TurnOutcome::Completed | TurnOutcome::MaxTokens => s.final_text().unwrap_or_default(),
-        _ => &s.text,
-    };
-    // A completed turn without a report is not evidence the task succeeded.
-    // Launch failures are tool errors; a settled child can instead
-    // return partial evidence and, when persisted, a continuation handle.
-    let (outcome, error) = match &s.outcome {
-        TurnOutcome::Completed if !text.trim().is_empty() => ("completed", None),
-        TurnOutcome::Completed => ("incomplete", Some("child returned no report")),
-        TurnOutcome::Stopped => ("stopped", Some("child stopped")),
-        TurnOutcome::Failed(err) => ("incomplete", Some(err.as_str())),
-        TurnOutcome::MaxTokens => ("incomplete", Some("child reached its output limit")),
+    let commands = command_summary(&out.close.commands);
+    let (text, outcome, error, tool_outcome, max_tokens, meta) = match &out.completion {
+        ChildCompletion::Finished(s) => {
+            // Tool-round narration is useful partial evidence, never a final answer.
+            let text = match s.outcome {
+                TurnOutcome::Completed | TurnOutcome::MaxTokens => {
+                    s.final_text().unwrap_or_default()
+                }
+                _ => &s.text,
+            };
+            // A completed turn without a report is not evidence the task succeeded.
+            // Launch failures are tool errors; a settled child can instead
+            // return partial evidence and, when persisted, a continuation handle.
+            let (outcome, error) = match &s.outcome {
+                TurnOutcome::Completed if !text.trim().is_empty() => ("completed", None),
+                TurnOutcome::Completed => ("incomplete", Some("child returned no report")),
+                TurnOutcome::Stopped => ("stopped", Some("child stopped")),
+                TurnOutcome::Failed(err) => ("incomplete", Some(err.as_str())),
+                TurnOutcome::MaxTokens => ("incomplete", Some("child reached its output limit")),
+            };
+            (
+                text,
+                outcome,
+                error,
+                ToolOutcome::from_error(error.is_some()),
+                matches!(s.outcome, TurnOutcome::MaxTokens),
+                Some((s.turn.0, s.usage)),
+            )
+        }
+        ChildCompletion::Cancelled => (
+            "",
+            "stopped",
+            Some("child stopped"),
+            ToolOutcome::Interrupted,
+            false,
+            None,
+        ),
     };
     let mut view = json!({"outcome": outcome, "truncated": false, "text": ""});
     if out.journal.is_some() {
         view["resume"] = json!(out.child_id);
     }
+    // Reserve command-termination disclosure ahead of partial narration.
+    if let Some(commands) = &commands {
+        view["commands"] = commands.clone();
+    }
     if let Some(err) = error {
         view["error"] = json!("");
         // Keep the failure actionable and retain the continuation handle over partial narration.
-        for key in ["text", "truncated", "outcome", "resume"] {
+        for key in ["text", "truncated", "outcome", "commands", "resume"] {
             if view.to_string().len() + err.len().min(32) <= budget {
                 break;
             }
@@ -182,6 +243,14 @@ fn output(out: ChildOutcome, budget: usize) -> ToolOutput {
         view["error"] = json!(&err[..preview_len(err, room.min(512))]);
     } else if view.to_string().len() > budget {
         let mut minimal = json!({"outcome": outcome, "truncated": false});
+        if let Some(commands) = &commands {
+            minimal["commands"] = commands.clone();
+            if minimal.to_string().len() > budget
+                && let Some(fields) = minimal.as_object_mut()
+            {
+                fields.remove("commands");
+            }
+        }
         if out.journal.is_some() {
             minimal["resume"] = json!(out.child_id);
             if minimal.to_string().len() > budget
@@ -201,8 +270,7 @@ fn output(out: ChildOutcome, budget: usize) -> ToolOutput {
     } else {
         0
     };
-    let truncated =
-        diagnostic.is_some() || n < text.len() || matches!(s.outcome, TurnOutcome::MaxTokens);
+    let truncated = diagnostic.is_some() || n < text.len() || max_tokens;
     if view.get("truncated").is_some() {
         view["truncated"] = json!(truncated);
     }
@@ -216,8 +284,10 @@ fn output(out: ChildOutcome, budget: usize) -> ToolOutput {
             String::new()
         };
     } else if view.get("text").is_some() {
-        view["turn"] = json!(s.turn.0);
-        view["usage"] = json!(s.usage);
+        if let Some((turn, usage)) = meta {
+            view["turn"] = json!(turn);
+            view["usage"] = json!(usage);
+        }
         if let Some(path) = out.journal {
             view["journal"] = json!(path.to_string_lossy());
         }
@@ -240,7 +310,7 @@ fn output(out: ChildOutcome, budget: usize) -> ToolOutput {
         model_view,
         truncated: truncated || omitted,
         raw,
-        outcome: ion_agent::ToolOutcome::from_error(error.is_some()),
+        outcome: tool_outcome,
         ..ToolOutput::default()
     }
 }
@@ -250,18 +320,21 @@ fn partial_children_and_tight_failures_are_explicit() {
     let child = |outcome| ChildOutcome {
         child_id: "child".into(),
         journal: None,
-        summary: ion_agent::TurnSummary {
+        close: Default::default(),
+        completion: ChildCompletion::Finished(ion_agent::TurnSummary {
             turn: ion_agent::TurnId(1),
             rev: ion_agent::Seq(1),
             outcome,
             text: "x".repeat(9000),
             answer_start: Some(0),
             usage: Default::default(),
-        },
+        }),
     };
     let err = "é".repeat(300);
     let mut failed = child(TurnOutcome::Failed(err.clone()));
-    failed.summary.text.clear();
+    if let ChildCompletion::Finished(s) = &mut failed.completion {
+        s.text.clear();
+    }
     let out = output(failed, 16384);
     let view: Value = serde_json::from_str(&out.model_view).unwrap();
     assert_eq!(view["truncated"], true);
@@ -281,14 +354,15 @@ fn partial_children_and_tight_failures_are_explicit() {
     let persisted = |outcome| ChildOutcome {
         child_id: "0194f2a0-0000-7000-8000-000000000001".into(),
         journal: Some(PathBuf::from("/tmp/child.db")),
-        summary: ion_agent::TurnSummary {
+        close: Default::default(),
+        completion: ChildCompletion::Finished(ion_agent::TurnSummary {
             turn: ion_agent::TurnId(1),
             rev: ion_agent::Seq(1),
             outcome,
             text: "é".repeat(500),
             answer_start: Some(0),
             usage: Default::default(),
-        },
+        }),
     };
     for budget in [96, 128, 512] {
         let out = output(persisted(TurnOutcome::Failed("step limit".into())), budget);
@@ -302,6 +376,32 @@ fn partial_children_and_tight_failures_are_explicit() {
     let view: Value = serde_json::from_str(&out.model_view).unwrap();
     assert_eq!(view["outcome"], "completed");
     assert_eq!(view["resume"], "0194f2a0-0000-7000-8000-000000000001");
+
+    // Terminated yielded commands are disclosed ahead of narration.
+    let mut with_cmd = persisted(TurnOutcome::Completed);
+    with_cmd.close.commands.push(CommandSettlement {
+        id: uuid::Uuid::nil(),
+        model_launched: true,
+        disposition: CommandDisposition::InterruptedOnClose,
+    });
+    let out = output(with_cmd, 256);
+    let view: Value = serde_json::from_str(&out.model_view).unwrap();
+    assert_eq!(view["outcome"], "completed");
+    assert_eq!(view["commands"]["interrupted_on_close"], 1);
+    assert_eq!(view["resume"], "0194f2a0-0000-7000-8000-000000000001");
+
+    // Cancelled persisted child keeps its resume handle and Interrupted outcome.
+    let cancelled = ChildOutcome {
+        child_id: "0194f2a0-0000-7000-8000-000000000002".into(),
+        journal: Some(PathBuf::from("/tmp/cancelled.db")),
+        close: Default::default(),
+        completion: ChildCompletion::Cancelled,
+    };
+    let out = output(cancelled, 512);
+    assert_eq!(out.outcome, ToolOutcome::Interrupted);
+    let view: Value = serde_json::from_str(&out.model_view).unwrap();
+    assert_eq!(view["outcome"], "stopped");
+    assert_eq!(view["resume"], "0194f2a0-0000-7000-8000-000000000002");
 }
 
 fn preview_len(text: &str, budget: usize) -> usize {

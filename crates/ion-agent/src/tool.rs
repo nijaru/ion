@@ -133,10 +133,26 @@ impl fmt::Debug for ChildSession {
 }
 
 #[derive(Debug, Clone)]
+pub enum ChildCompletion {
+    Finished(TurnSummary),
+    Cancelled,
+}
+
+#[derive(Debug, Clone)]
 pub struct ChildOutcome {
     pub child_id: String,
-    pub summary: TurnSummary,
+    pub completion: ChildCompletion,
     pub journal: Option<PathBuf>,
+    pub close: crate::CloseReport,
+}
+
+impl ChildOutcome {
+    pub fn summary(&self) -> Option<&TurnSummary> {
+        match &self.completion {
+            ChildCompletion::Finished(summary) => Some(summary),
+            ChildCompletion::Cancelled => None,
+        }
+    }
 }
 
 impl ToolContext {

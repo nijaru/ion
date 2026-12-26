@@ -512,14 +512,22 @@ async fn nested_child_fanout_shares_the_root_capacity() {
             let excess = cx.spawn_child(extra).await;
             release.add_permits(15);
             for job in jobs {
-                assert_eq!(job.await.unwrap().unwrap().summary.text, "released");
+                assert_eq!(
+                    job.await.unwrap().unwrap().summary().unwrap().text,
+                    "released"
+                );
             }
             assert!(
                 matches!(excess, Err(RuntimeError::InvalidConfig(msg)) if msg.contains("active child session limit"))
             );
             release.add_permits(1);
             assert_eq!(
-                cx.spawn_child(child()).await.unwrap().summary.text,
+                cx.spawn_child(child())
+                    .await
+                    .unwrap()
+                    .summary()
+                    .unwrap()
+                    .text,
                 "released"
             );
             Ok(ToolOutput {
@@ -531,7 +539,7 @@ async fn nested_child_fanout_shares_the_root_capacity() {
     let parent = fn_tool(spec("parent"), |_: Value, cx: ToolContext| async move {
         let child = cx.spawn_child(ChildSession::new("child")).await.unwrap();
         Ok(ToolOutput {
-            model_view: child.summary.text,
+            model_view: child.summary().unwrap().text.clone(),
             ..ToolOutput::default()
         })
     });

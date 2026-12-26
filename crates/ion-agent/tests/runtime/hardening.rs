@@ -484,7 +484,7 @@ async fn child_cwd_and_step_limits_follow_the_parent() {
             child.model = Some(ion_agent::ResolvedModel::new(provider.clone(), model()));
             child.max_steps = max_steps;
             let out = ctx.spawn_child(child).await.unwrap();
-            assert!(matches!(out.summary.outcome,
+            assert!(matches!(&out.summary().unwrap().outcome,
                 TurnOutcome::Failed(reason) if reason.contains("turn step limit reached")));
             assert_eq!(provider.requests().len(), 1);
         }

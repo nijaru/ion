@@ -249,7 +249,7 @@ impl SessionActor {
         };
         // Join commands before releasing writer custody, even on failure.
         // Preserve simultaneous cleanup failures without discarding the primary error.
-        self.commands.close(&mut self.report.cleanup_errors).await;
+        self.commands.close(&mut self.report).await;
         let closed = self.store.close().await;
         match result {
             Ok(()) => {

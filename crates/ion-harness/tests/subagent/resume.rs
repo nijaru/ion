@@ -332,3 +332,38 @@ async fn resuming_read_only_child_without_tools_preserves_narrowed_selection() {
     assert_eq!(resumed_tools, ["read"]);
     s.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn completed_child_discloses_yielded_commands_interrupted_on_close() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("parent.db");
+    let p = Arc::new(ScriptedProvider::new([
+        delegate(json!({"prompt": "start background check", "tools": ["bash"]})),
+        calls(vec![call(
+            "b",
+            "bash",
+            json!({"command": "sleep 30", "yield_ms": 50}),
+        )]),
+        say("started background server"),
+        say("parent done"),
+    ]));
+    let mut all = tools();
+    all.push(Arc::new(SubagentTool::new()));
+    let s = rt(p)
+        .cwd(dir.path())
+        .tools(all)
+        .build()
+        .unwrap()
+        .open_or_create(&db)
+        .await
+        .unwrap();
+    s.prompt("delegate").await.unwrap();
+    let [(status, body)] = results(&s).await.try_into().unwrap();
+    assert_eq!(status, ToolStatus::Ok);
+    let report: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(report["outcome"], "completed");
+    assert_eq!(report["text"], "started background server");
+    assert_eq!(report["commands"]["interrupted_on_close"], 1);
+    assert!(report["resume"].is_string());
+    s.close().await.unwrap();
+}

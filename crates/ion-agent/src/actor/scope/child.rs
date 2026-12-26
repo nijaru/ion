@@ -9,8 +9,8 @@ use uuid::Uuid;
 
 use super::{MAX_DEPTH, Scope};
 use crate::{
-    ChildOutcome, ChildSession, Notice, Observer, RuntimeError, RuntimeProfile, SessionClient,
-    ToolError, TurnOutcome,
+    ChildCompletion, ChildOutcome, ChildSession, CloseReport, Notice, Observer, RuntimeError,
+    RuntimeProfile, SessionClient, ToolError, TurnOutcome,
     actor::{CloseMode, Disk, Progress, SessionActor, join_error},
 };
 
@@ -40,11 +40,13 @@ fn ensure_child_dir(dir: &Path, create: bool) -> io::Result<()> {
 
 fn finish_child<T>(
     result: Result<T, RuntimeError>,
-    close: Result<crate::CloseReport, RuntimeError>,
+    close: Result<CloseReport, RuntimeError>,
     record: impl FnOnce(String),
-) -> Result<T, RuntimeError> {
+) -> Result<(T, CloseReport), RuntimeError> {
     let cleanup = match close {
-        Ok(report) if report.cleanup_errors.is_empty() => return result,
+        Ok(report) if report.cleanup_errors.is_empty() => {
+            return result.map(|value| (value, report));
+        }
         Ok(report) => {
             let message = report.cleanup_errors.join("; ");
             record(message.clone());
@@ -52,7 +54,7 @@ fn finish_child<T>(
             // close collects for the entire child session.
             if matches!(&result, Err(RuntimeError::Tool(ToolError::Cleanup(err))) if *err == message)
             {
-                return result;
+                return result.map(|value| (value, report));
             }
             ToolError::Cleanup(message).into()
         }
@@ -61,7 +63,10 @@ fn finish_child<T>(
             err
         }
     };
-    finish(result, Err(cleanup))
+    finish(
+        result.map(|value| (value, CloseReport::default())),
+        Err(cleanup),
+    )
 }
 
 pub(in crate::actor) fn finish<T>(
@@ -160,7 +165,8 @@ fn child_cleanup_keeps_both_typed_errors() {
     let uncertain = || RuntimeError::Journal(JournalError::CommitUncertain("lost ack".into()));
     let err = finish_child::<()>(
         Err(uncertain()),
-        Ok(crate::CloseReport {
+        Ok(CloseReport {
+            commands: Vec::new(),
             cleanup_errors: vec!["join failed".into()],
         }),
         |msg| assert_eq!(msg, "join failed"),
@@ -372,11 +378,20 @@ impl Scope {
             let close = child.close_with(CloseMode::StopAndJoin).await;
             // A cancelled caller may already have dropped the child future.
             // Record shutdown failures while the parent still owns this lease.
-            let summary = finish_child(result, close, |err| guard.record_cleanup(err))?;
+            // Once a persisted child journal opened, preserve its ID even on cancellation.
+            let result = match result {
+                Ok(summary) => Ok(ChildCompletion::Finished(summary)),
+                Err(RuntimeError::Tool(ToolError::Cancelled)) if journal.is_some() => {
+                    Ok(ChildCompletion::Cancelled)
+                }
+                Err(err) => Err(err),
+            };
+            let (completion, close) = finish_child(result, close, |err| guard.record_cleanup(err))?;
             Ok(ChildOutcome {
                 child_id: id,
-                summary,
+                completion,
                 journal,
+                close,
             })
         });
         task.await.map_err(join_error)?

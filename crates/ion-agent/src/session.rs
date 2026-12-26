@@ -7,8 +7,8 @@ mod run;
 pub use run::Run;
 mod status;
 pub use status::{
-    Admission, CloseMode, CloseReport, CompactOutcome, InterruptReport, ReceiptStatus,
-    SessionSettings, SessionStatus, TurnSummary,
+    Admission, CloseMode, CloseReport, CommandDisposition, CommandSettlement, CompactOutcome,
+    InterruptReport, ReceiptStatus, SessionSettings, SessionStatus, TurnSummary,
 };
 use std::{path::Path, sync::Arc};
 

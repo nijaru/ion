@@ -139,8 +139,25 @@ pub enum CloseMode {
     StopAndJoin,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandDisposition {
+    Exited,
+    Failed,
+    InterruptedOnClose,
+    PreviouslyStopped,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandSettlement {
+    pub id: uuid::Uuid,
+    pub model_launched: bool,
+    pub disposition: CommandDisposition,
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct CloseReport {
+    pub commands: Vec<CommandSettlement>,
     pub cleanup_errors: Vec<String>,
 }
 
