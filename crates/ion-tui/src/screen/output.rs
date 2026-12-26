@@ -13,7 +13,9 @@ pub const CLIPBOARD_LIMIT: usize = 64 * 1024;
 const BEGIN: &[u8] = b"\x1b[?2026h";
 const END: &[u8] = b"\x1b[?2026l";
 const ROW_BYTES: usize = 16 * 1024;
-const ROWS: u16 = 8;
+// Short history rows should fill a useful fraction of the byte budget before
+// the next input tick. Still bound work for blank or nearly empty rows.
+const ROWS: u16 = 128;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WriteStatus {

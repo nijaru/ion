@@ -220,7 +220,7 @@ fn a_resize_can_cancel_the_untouched_park_without_switching_buffers() {
 }
 
 #[test]
-fn output_burst_yields_after_eight_rows_and_repaints_the_draft() {
+fn short_rows_replay_in_bounded_bursts_and_repaint_the_draft() {
     let mut app = TuiApp::new(40, 10);
     let writer = Rc::new(RefCell::new(Out::default()));
     app.admitted(TurnId(1));
@@ -229,8 +229,8 @@ fn output_burst_yields_after_eight_rows_and_repaints_the_draft() {
     let mut events = VecDeque::new();
     app.pump(&mut events, now, &mut out).unwrap();
     let start = writer.borrow().buf.len();
-    let text = (0..24)
-        .map(|i| format!("publish:{i:02}"))
+    let text = (0..256)
+        .map(|i| format!("publish:{i:03}"))
         .collect::<Vec<_>>()
         .join("\n");
     add(&mut app, &text);
@@ -244,7 +244,7 @@ fn output_burst_yields_after_eight_rows_and_repaints_the_draft() {
     {
         let writer = writer.borrow();
         let burst = std::str::from_utf8(&writer.buf[start..]).unwrap();
-        assert_eq!(burst.matches('\n').count(), 8);
+        assert_eq!(burst.matches('\n').count(), 128);
         assert!(burst.starts_with("\x1b[?2026h"));
         assert_eq!(burst.matches("\x1b[?2026h").count(), 1);
         assert!(burst.ends_with("\x1b[?2026l"));
@@ -257,8 +257,8 @@ fn output_burst_yields_after_eight_rows_and_repaints_the_draft() {
     }
     let writer = writer.borrow();
     let s = std::str::from_utf8(&writer.buf[start..]).unwrap();
-    assert_eq!(s.matches("publish:").count(), 24);
-    assert_eq!(s.matches('\n').count(), 25);
+    assert_eq!(s.matches("publish:").count(), 256);
+    assert_eq!(s.matches('\n').count(), 257);
 }
 
 #[test]
