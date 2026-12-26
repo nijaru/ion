@@ -235,14 +235,7 @@ impl TuiHost for Host<'_> {
     }
 
     fn tool_locked(&self, tool: ion_ui::ToolSetting) -> bool {
-        let t = &self.cli.tuning;
-        let selection = ion_harness::ToolSelection {
-            access: self.setup.opts.access,
-            tools: t.tools.as_deref(),
-            exclude_tools: t.exclude_tools.as_deref(),
-            no_tools: t.no_tools,
-            ..Default::default()
-        };
+        let selection = self.setup.opts.tool_selection(None);
         tool.names().iter().any(|name| selection.locks(name))
     }
 

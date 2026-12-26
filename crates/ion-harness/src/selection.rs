@@ -69,6 +69,11 @@ pub struct ToolSelection<'a> {
 }
 
 impl ToolSelection<'_> {
+    /// External integrations (MCP, reserved delegation) require full access with tools enabled.
+    pub fn allows_external(&self) -> bool {
+        self.access == Access::FullAccess && !self.no_tools
+    }
+
     /// An explicit allowlist or a launch flag targeting this tool wins over saved edits.
     pub fn locks(&self, tool: &str) -> bool {
         self.access == Access::ReadOnly

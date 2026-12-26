@@ -26,12 +26,11 @@ impl CodingHarness {
         mcp: Option<Arc<McpManager>>,
     ) -> Result<Self, RuntimeError> {
         let permissions = selection.access.sandbox()?;
-        let restricted = selection.access != crate::Access::FullAccess || selection.no_tools;
-        let reserved =
-            (!restricted && selection.tools.is_none() && selection.exclude_tools.is_none())
-                .then(|| subagent.spec());
+        let external = selection.allows_external();
+        let reserved = (external && selection.tools.is_none() && selection.exclude_tools.is_none())
+            .then(|| subagent.spec());
         let mut tools = select_tools(env, selection, vec![Arc::new(subagent)])?;
-        let mcp = mcp.filter(|_| !restricted);
+        let mcp = mcp.filter(|_| external);
         if let Some(manager) = &mcp {
             tools.push(manager.search_tool());
         }

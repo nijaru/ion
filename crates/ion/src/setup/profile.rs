@@ -58,8 +58,20 @@ impl Options {
         }
     }
 
+    pub(super) fn tool_selection<'a>(&'a self, defaults: Option<&'a str>) -> ToolSelection<'a> {
+        let t = &self.tuning;
+        ToolSelection {
+            defaults,
+            tools: t.tools.as_deref(),
+            exclude_tools: t.exclude_tools.as_deref(),
+            no_tools: t.no_tools,
+            access: self.access,
+            compact: !t.no_compaction,
+        }
+    }
+
     pub(super) fn external_tools(&self) -> bool {
-        self.access == ion_harness::Access::FullAccess && !self.tuning.no_tools
+        self.tool_selection(None).allows_external()
     }
 
     pub(super) fn worktree_enabled(&self, saved: &ion_harness::config::WorktreeSettings) -> bool {
@@ -146,18 +158,10 @@ impl Setup {
         &self,
         mcp: Option<&Arc<McpManager>>,
     ) -> Result<CodingHarness, RuntimeError> {
-        let opts = &self.opts;
-        let t = &opts.tuning;
         let defaults = self.cfg.default_tools.join(",");
         CodingHarness::prepare(
-            ToolSelection {
-                defaults: (!self.cfg.default_tools.is_empty()).then_some(defaults.as_str()),
-                tools: t.tools.as_deref(),
-                exclude_tools: t.exclude_tools.as_deref(),
-                no_tools: t.no_tools,
-                access: opts.access,
-                compact: !t.no_compaction,
-            },
+            self.opts
+                .tool_selection((!self.cfg.default_tools.is_empty()).then_some(defaults.as_str())),
             self.env.clone(),
             SubagentTool::with_resolver(self.resolver(false)),
             mcp.cloned(),
