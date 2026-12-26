@@ -1760,6 +1760,67 @@ async fn fork_from_a_steer_restores_only_its_draft_at_the_previous_settled_turn(
 }
 
 #[tokio::test]
+async fn stopping_a_build_restores_only_unsent_work_above_the_current_draft() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    save(&cli, vec![route("local", sock.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd(["--session", "build.db"]));
+    tty.ready().await;
+    tty.send("run build\r").await;
+    let (mut conn, _) = request(&sock).await;
+    bash_batch(
+        &mut conn,
+        &["printf '%s%s\\n' BUILD_ STARTED; exec sleep 20"],
+    )
+    .await;
+    tty.until_visible("BUILD_STARTED").await;
+    tty.send("only the library\rskip docs\rreview changes\x1b[13;3ukeep draft")
+        .await;
+    tty.until_frame("two accepted corrections, one unsent task", |frame| {
+        frame.contains("edit 1 unsent")
+            && frame.contains("Follow-up: review changes")
+            && frame.contains("keep draft")
+    })
+    .await;
+    let history = SqliteHistory::open(cli.path().join("build.db")).unwrap();
+    assert_eq!(
+        history
+            .page(Seq(0), 64)
+            .unwrap()
+            .iter()
+            .filter(|r| matches!(r.entry, Entry::SteerAdmitted { .. }))
+            .count(),
+        2
+    );
+    tty.send("\x1b[27u").await;
+    tty.until_visible("queued prompt restored").await;
+    settled(&history).await;
+    assert_eq!(tool_statuses(&history), [ToolStatus::Interrupted]);
+    tty.send(" edited\r").await;
+    let (mut conn, req) = request(&sock).await;
+    let users: Vec<_> = req["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "user")
+        .map(|m| m["content"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        users,
+        [
+            "run build",
+            "only the library",
+            "skip docs",
+            "review changes\n\nkeep draft edited"
+        ]
+    );
+    say(&mut conn, "reviewed").await;
+    tty.until_idle("reviewed").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn running_command_keeps_its_place_until_the_queued_steer_is_delivered() {
     let sock = listen().await;
     let cli = Cli::new();

@@ -1373,6 +1373,66 @@ fn journal_inputs(path: &Path) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn switching_projects_rebinds_same_named_skills_in_both_directions() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("test", sock.local_addr().unwrap())]);
+    let dir = home.sessions();
+    fs::create_dir_all(&dir).unwrap();
+    for name in ["alpha", "beta"] {
+        let cwd = cli.path().join(name);
+        let skill = cwd.join(".agents/skills/check");
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(cwd.join("AGENTS.md"), format!("instructions-{name}")).unwrap();
+        fs::write(
+            skill.join("SKILL.md"),
+            format!("---\nname: check\ndescription: procedure-{name}\n---\nbody-{name}\n"),
+        )
+        .unwrap();
+        seeded(
+            &cwd,
+            &dir,
+            name,
+            name,
+            &format!("ready-{name}"),
+            SystemClock::default(),
+        )
+        .await;
+    }
+
+    let mut tty = Pty::open(&mut cli.cmd(["--session", dir.join("alpha.db").to_str().unwrap()]));
+    tty.ready().await;
+    tty.until_visible("ready-alpha").await;
+    for (from, to) in [("alpha", "beta"), ("beta", "alpha")] {
+        tty.send("/resume\r").await;
+        tty.until_visible("Tab scope").await;
+        tty.send("\t").await;
+        tty.until_visible("Sessions · all (1/2)").await;
+        tty.send(&format!("{to}.db")).await;
+        tty.until_visible("Sessions · all (1/1)").await;
+        tty.send("\r").await;
+        tty.until_visible(&format!("ready-{to}")).await;
+        tty.send("/skill:check verify\r").await;
+        let (mut conn, req) = request(&sock).await;
+        let messages = req["messages"].to_string();
+        for key in ["instructions", "procedure", "body"] {
+            assert!(
+                messages.contains(&format!("{key}-{to}")),
+                "missing {key}-{to}"
+            );
+            assert!(
+                !messages.contains(&format!("{key}-{from}")),
+                "stale {key}-{from}"
+            );
+        }
+        say(&mut conn, "checks done").await;
+        tty.until_idle("checks done").await;
+    }
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn resume_keeps_unsent_input_with_its_journal() {
     let sock = listen().await;
     let cli = Cli::new();
