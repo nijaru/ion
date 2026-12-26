@@ -633,8 +633,26 @@ and cleanup to finish, so it may exit later.
 - `ion acp connect --prompt "Describe the project" -- PROGRAM [ARGS...]` prompts another ACP agent.
   Repeat `--image PATH` to attach PNG, JPEG, GIF, or WebP images to the first prompt (2 MiB total).
   `--auth METHOD_ID` authenticates and `--session-id ID` loads a session if supported.
+  `--list-options` opens or loads a peer session and prints its ID and config options
+  as JSON **without prompting**. Repeat `--set ID=VALUE` with advertised select
+  IDs, in order. Set the model first: its reply can change the thinking options.
+  Ion stops before prompting if the peer doesn't offer or confirm a choice.
+  Earlier selections may already have changed the peer session.
   `--permission` defaults to `cancel`; alternatives are `reject`, `allow-once`, and `allow-always`.
+  The policy answers each permission request. It cannot restrict actions the peer
+  already allows. Launch only trusted agents: they inherit the process environment.
   `--json` emits `initialized`, `session`, `update`, and `done` events as JSONL.
+
+For example, use the official Antigravity CLI as a separate agent, not a
+model provider. Sign in with the CLI first. Replace the values below with
+IDs returned by your peer; `thought_level` depends on the selected model.
+
+```sh
+ion acp connect --list-options -- agy acp
+ion acp connect --set model=MODEL_ID --list-options -- agy acp
+ion acp connect --set model=MODEL_ID --set thought_level=LEVEL_ID \\
+  --prompt "Review the current diff" -- agy acp
+```
 
 To trace tool calls in a saved `ion -p --json` stream, pair committed
 intents and results by `occ` within the session, not by arrival order.

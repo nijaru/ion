@@ -2,7 +2,7 @@ mod output;
 use crate::{Result, args::AcpConnectArgs, headless, setup::workspace, shutdown};
 use ion_agent::CancellationToken;
 use ion_proto::{
-    acp::client::{AcpClient, AgentInfo, ClientConfig, PromptBlock},
+    acp::client::{AcpClient, AgentInfo, ClientConfig, PeerSession, PromptBlock},
     stdio,
 };
 use output::{Event, OUTPUT_TIMEOUT, Updates};
@@ -32,10 +32,14 @@ fn images(paths: &[PathBuf]) -> io::Result<Vec<PromptBlock>> {
 pub async fn run(mut args: AcpConnectArgs, cwd: Option<PathBuf>, json: bool) -> Result<u8> {
     let stop = shutdown(args.timeout)?;
     tokio::pin!(stop);
-    let prompts = tokio::select! {
-        biased;
-        reason = &mut stop => return reason.exit(MODE, Ok(())),
-        res = headless::prompts(std::mem::take(&mut args.prompt), !args.image.is_empty()) => res?,
+    let prompts = if args.list_options {
+        Vec::new()
+    } else {
+        tokio::select! {
+            biased;
+            reason = &mut stop => return reason.exit(MODE, Ok(())),
+            res = headless::prompts(std::mem::take(&mut args.prompt), !args.image.is_empty()) => res?,
+        }
     };
     let mut prompts: Vec<_> = prompts
         .into_iter()
@@ -119,8 +123,10 @@ async fn exchange(
     let start = async {
         let agent = client.initialize().await?;
         if !agent.prompt_image
-            && prompts[0]
-                .iter()
+            && prompts
+                .first()
+                .into_iter()
+                .flatten()
                 .any(|b| matches!(b, PromptBlock::Image { .. }))
         {
             return Err(io::Error::other("ACP peer does not advertise image prompts").into());
@@ -136,7 +142,7 @@ async fn exchange(
         if let Some(method) = args.auth {
             client.authenticate(&method).await?;
         }
-        if let Some(id) = args.session_id {
+        let mut session = if let Some(id) = args.session_id {
             if !load {
                 return Err(io::Error::other("ACP peer does not advertise loadSession").into());
             }
@@ -146,24 +152,29 @@ async fn exchange(
                         updates.push(&id, update);
                     }
                 })
-                .await?;
-            Ok(id)
+                .await?
         } else {
-            Ok(client.new_session(cwd).await?)
-        }
+            client.new_session(cwd).await?
+        };
+        client.configure(&mut session, &args.set).await?;
+        Ok(session)
     };
-    let id: Option<Result<String>> = tokio::select! {
+    let session: Option<Result<PeerSession>> = tokio::select! {
         biased;
         () = cancel.cancelled() => None,
         res = start => Some(res),
     };
     updates.check()?;
-    let Some(id) = id else { return Ok(()) };
-    let id = id?;
-    if json {
+    let Some(session) = session else {
+        return Ok(());
+    };
+    let session = session?;
+    let id = session.id;
+    if json || args.list_options {
         updates
             .send(Event::Session {
                 session_id: id.clone(),
+                config_options: args.list_options.then_some(session.config_options),
             })
             .await?;
     }

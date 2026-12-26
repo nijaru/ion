@@ -87,7 +87,7 @@ async fn self_interop_streams_tools_settles_cancel_replays_and_checks_capacity()
         assert_eq!(info.version.as_deref(), Some(env!("CARGO_PKG_VERSION")));
         assert!(info.load_session && info.prompt_image);
         assert!(info.auth_methods.is_empty());
-        let id = client.new_session(&dir.0).await.unwrap();
+        let id = client.new_session(&dir.0).await.unwrap().id;
         let mut seen = Vec::new();
         let out = client.prompt(&id, text("do work"), CancellationToken::new(), |update| {
             if matches!(&update, SessionUpdate::ToolCall {..}) {

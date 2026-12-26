@@ -1,5 +1,7 @@
 //! ACP v1 client over NDJSON, with optional custody of a spawned agent.
 
+mod options;
+pub use options::PeerSession;
 mod peer;
 mod transport;
 mod wire;
@@ -171,14 +173,14 @@ impl AcpClient {
         Ok(())
     }
 
-    pub async fn new_session(&self, cwd: &Path) -> Result<String, ProtoError> {
+    pub async fn new_session(&self, cwd: &Path) -> Result<PeerSession, ProtoError> {
         let res = self
             .control(
                 "session/new",
                 json!({"cwd":wire::path(cwd)?,"mcpServers":[]}),
             )
             .await?;
-        wire::required(&res, "sessionId")
+        PeerSession::open(wire::required(&res, "sessionId")?, res)
     }
 
     /// Delivers this session's replay in wire order before returning.
@@ -187,10 +189,10 @@ impl AcpClient {
         session_id: &str,
         cwd: &Path,
         on_update: impl FnMut(SessionUpdate),
-    ) -> Result<(), ProtoError> {
+    ) -> Result<PeerSession, ProtoError> {
         let method = "session/load";
         let params = json!({"sessionId": session_id, "cwd":wire::path(cwd)?, "mcpServers": []});
-        timeout(self.cfg.request_timeout, async {
+        let res = timeout(self.cfg.request_timeout, async {
             self.call(method, &params, Some((session_id, false)))
                 .await?
                 .wait(on_update)
@@ -198,7 +200,7 @@ impl AcpClient {
         })
         .await
         .map_err(|_| ProtoError::Timeout(method))??;
-        Ok(())
+        PeerSession::open(session_id.to_owned(), res)
     }
 
     /// Waits for the peer to settle the turn. Use `cancel` instead of dropping

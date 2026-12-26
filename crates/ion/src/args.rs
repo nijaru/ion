@@ -419,6 +419,12 @@ pub struct AcpConnectArgs {
     /// Attach a PNG, JPEG, GIF or WebP to the first prompt. Repeat for multiple images (2 MiB total).
     #[arg(long, value_name = "PATH")]
     pub image: Vec<PathBuf>,
+    /// Show the peer session's config options as JSON without sending a prompt.
+    #[arg(long, conflicts_with_all = ["prompt", "image"])]
+    pub list_options: bool,
+    /// Select a peer session option. Repeat in order (model before thinking).
+    #[arg(long, value_name = "ID=VALUE", value_parser = peer_option)]
+    pub set: Vec<(String, String)>,
     /// Resume this session on the peer.
     #[arg(long, value_name = "ID")]
     pub session_id: Option<String>,
@@ -489,6 +495,15 @@ pub struct RouteArgs {
     /// Override the output token limit field for Chat APIs.
     #[arg(long, value_name = "FIELD")]
     pub chat_token_field: Option<String>,
+}
+
+fn peer_option(s: &str) -> Result<(String, String), &'static str> {
+    s.split_once('=')
+        .filter(|(key, value)| {
+            !key.is_empty() && !value.is_empty() && !s.contains(char::is_control)
+        })
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .ok_or("expected ID=VALUE")
 }
 
 fn cache_retention(s: &str) -> Result<ion_ai::CacheRetention, serde_json::Error> {

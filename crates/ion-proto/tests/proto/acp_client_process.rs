@@ -61,6 +61,7 @@ async fn close_reaps_uncooperative_child() {
         .new_session(std::path::Path::new("/"))
         .await
         .unwrap()
+        .id
         .parse()
         .unwrap();
     timeout(DEADLINE, client.close()).await.unwrap().unwrap();
@@ -80,7 +81,11 @@ async fn close_terminates_child_process_group() {
     "#,
     ))
     .unwrap();
-    let id = client.new_session(std::path::Path::new("/")).await.unwrap();
+    let id = client
+        .new_session(std::path::Path::new("/"))
+        .await
+        .unwrap()
+        .id;
     let (leader, worker) = id.split_once(':').unwrap();
     let pid = |s: &str| Pid::from_raw(s.parse().unwrap());
     timeout(DEADLINE, client.close()).await.unwrap().unwrap();

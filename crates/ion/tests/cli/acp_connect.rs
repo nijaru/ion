@@ -65,6 +65,93 @@ async fn next(rx: &mut BufReader<ChildStdout>) -> Value {
 }
 
 #[tokio::test]
+async fn peer_selects_model_before_dependent_thinking_level() {
+    let cli = Cli::new();
+    // The second model adds a select option that wasn't present at session/new.
+    let peer = r#"
+        test "$*" = "acp --stdio" || exit 91
+        : > requests
+        reply() {
+            IFS= read -r request || exit 0
+            printf '%s\n' "$request" >> requests
+            printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$1" "$2"
+        }
+        reply 0 '{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}'
+        reply 1 '{"sessionId":"s","configOptions":[{"id":"model","type":"select","currentValue":"one","options":[{"group":"g","options":[{"value":"one"},{"value":"two"}]}]}]}'
+        reply 2 '{"configOptions":[{"id":"model","type":"select","currentValue":"two"},{"id":"thought_level","type":"select","currentValue":"low","options":[{"value":"low"},{"value":"high"}]}]}'
+        reply 3 '{"configOptions":[{"id":"model","type":"select","currentValue":"two"},{"id":"thought_level","type":"select","currentValue":"high"}]}'
+        reply 4 '{"stopReason":"end_turn"}'
+        IFS= read -r unexpected && exit 92
+        exit 0
+    "#;
+    let command = |flags: &[&str]| {
+        let mut cmd = cli.cmd(["acp", "connect"]);
+        cmd.args(flags)
+            .args(["--", "/bin/sh", "-c", peer, "agent", "acp", "--stdio"]);
+        cmd
+    };
+    let requests = || {
+        fs::read_to_string(cli.path().join("requests"))
+            .unwrap()
+            .lines()
+            .map(decode)
+            .collect::<Vec<_>>()
+    };
+    let output = success(run(&mut command(&["--list-options", "--set", "model=two"])).await);
+    assert_eq!(decode(&output)["config_options"][1]["id"], "thought_level");
+    assert_eq!(requests().len(), 3);
+    for session in [&[][..], &["--session-id", "s"]] {
+        let mut flags = vec![
+            "--set",
+            "model=two",
+            "--set",
+            "thought_level=high",
+            "--prompt",
+            "work",
+            "--json",
+        ];
+        flags.extend(session);
+        let output = success(run(&mut command(&flags)).await);
+        assert_eq!(
+            decode(output.lines().last().unwrap())["stop_reason"],
+            "end_turn"
+        );
+        let calls = requests();
+        assert_eq!(
+            calls[1]["method"],
+            if session.is_empty() {
+                "session/new"
+            } else {
+                "session/load"
+            }
+        );
+        for (req, key, value) in [
+            (&calls[2], "model", "two"),
+            (&calls[3], "thought_level", "high"),
+        ] {
+            assert_eq!(req["method"], "session/set_config_option");
+            assert_eq!(
+                req["params"],
+                json!({"sessionId":"s","configId":key,"value":value})
+            );
+        }
+        assert_eq!(calls[4]["method"], "session/prompt");
+    }
+    let out = run(&mut command(&[
+        "--set",
+        "model=two",
+        "--set",
+        "thought_level=max",
+        "--prompt",
+        "not sent",
+    ]))
+    .await;
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("does not offer"));
+    assert_eq!(requests().len(), 3);
+}
+
+#[tokio::test]
 async fn attaches_images_only_to_the_first_prompt() {
     let sock = listen().await;
     let cli = Cli::new();
