@@ -287,6 +287,69 @@ async fn route_reload_scrubs_new_credentials_from_bash() {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn partial_group_signal_reports_an_unknown_shell_outcome() {
+    let cli = Cli::new();
+    save(&cli, vec![route("shell", "127.0.0.1:1")]);
+    // Seatbelt permits signalling the shell but not its child. Darwin still
+    // returns success for the group signal. Bound the survivor even on panic.
+    let mut cmd = Command::new("/usr/bin/sandbox-exec");
+    cmd.args([
+        "-p",
+        "(version 1)(allow default)(deny signal (target others))(allow signal (target children))",
+        env!("CARGO_BIN_EXE_ion"),
+        "--session",
+        "partial.db",
+    ])
+    .env_clear()
+    .env("HOME", cli.user_home())
+    .env("ION_HOME", cli.home())
+    .env("PATH", "/bin:/usr/bin")
+    .current_dir(cli.path())
+    .stderr(Stdio::piped())
+    .kill_on_drop(true);
+    let mut tty = Pty::open(&mut cmd);
+    tty.ready().await;
+    fs::write(
+        cli.path().join("worker.sh"),
+        "echo STILL_HERE
+         for i in {1..100}; do
+             if test -e release; then touch finished; exit; fi
+             sleep 0.1
+         done",
+    )
+    .unwrap();
+    tty.send("!!/bin/bash worker.sh; wait\r").await;
+    tty.until_visible("STILL_HERE").await;
+    tty.send("\x1b[27u").await;
+    tty.until_visible("Turn stopped").await;
+    fs::write(cli.path().join("release"), "").unwrap();
+    let frame = tty.parser.screen().contents();
+    assert!(
+        frame.contains("outcome unknown") && frame.contains("may still be running"),
+        "{frame}"
+    );
+    let history = SqliteHistory::open(cli.path().join("partial.db")).unwrap();
+    assert!(history.page(Seq(0), 16).unwrap().iter().any(|r| matches!(
+        r.entry,
+        Entry::ToolResult {
+            status: ion_session::ToolStatus::Unknown,
+            ..
+        }
+    )));
+    tty.send("/quit\r").await;
+    let status = timeout(WAIT, tty.child.wait()).await.unwrap().unwrap();
+    assert_eq!(status.code(), Some(1));
+    timeout(WAIT, async {
+        while !cli.path().join("finished").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn shell_works_without_a_model_and_stop_joins_before_settling() {
     let cli = Cli::new();

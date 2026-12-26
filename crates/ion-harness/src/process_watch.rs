@@ -8,10 +8,10 @@ impl Group {
         use nix::sys::signal::{Signal, killpg};
         if let Some(pid) = self.0 {
             match killpg(pid, Signal::SIGKILL) {
-                Ok(()) | Err(Errno::ESRCH) => {}
+                Ok(()) if cfg!(target_vendor = "apple") => {}
+                Ok(()) | Err(Errno::ESRCH) => self.0 = None,
                 Err(err) => return Err(err),
             }
-            self.0 = None;
         }
         Ok(())
     }
@@ -19,22 +19,25 @@ impl Group {
     pub(crate) async fn reaped(&mut self, kill: Result<(), Errno>) -> Result<(), Errno> {
         // Never signal this numeric group again once the leader's PID can be reused.
         let pid = self.0.take();
-        // Darwin can deny SIGKILL to a zombie-only group. Its last member
-        // may outlive wait briefly. Probe without signalling; only ESRCH
-        // proves disappearance, not the passage of time.
+        // On Darwin, killpg can succeed for the shell while Seatbelt denies
+        // signalling its children. It can also return EPERM for a zombie-only
+        // group. In either case allow time to drain and require ESRCH.
         if cfg!(target_vendor = "apple")
-            && kill == Err(Errno::EPERM)
+            && matches!(kill, Ok(()) | Err(Errno::EPERM))
             && let Some(pid) = pid
         {
-            // Large build groups can take longer than a scheduler tick to drain.
+            let mut remaining = Errno::EBUSY;
             for delay in [0, 1, 2, 4, 8, 16, 32, 64, 128, 256, 512] {
                 if delay != 0 {
                     tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
                 }
-                if nix::sys::signal::killpg(pid, None) == Err(Errno::ESRCH) {
-                    return Ok(());
-                }
+                remaining = match nix::sys::signal::killpg(pid, None) {
+                    Err(Errno::ESRCH) => return Ok(()),
+                    Err(err) => err,
+                    Ok(()) => Errno::EBUSY,
+                };
             }
+            return Err(kill.err().unwrap_or(remaining));
         }
         kill
     }

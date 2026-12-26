@@ -192,8 +192,10 @@ a command ID and the latest output. The model can use
 that ID across turns to poll, wait, write to stdin, close stdin or request a
 stop. `Yielded` and `StopRequested` describe what happened at the time of
 the call, not how the command exited. Collect the final result to see the
-exit status. Interrupting a launch stops and joins the command; interrupting
-a later wait leaves it running. The original `timeout_secs` still applies.
+exit status. Interrupting a launch requests cancellation and waits for cleanup;
+interrupting a later wait leaves the command running. The original `timeout_secs`
+still applies. If Ion reports an unknown outcome, check for surviving processes
+and partial changes before retrying.
 
 Each open session allows eight active commands and retains up to sixteen handles
 in total. Finished commands awaiting collection use a handle but not an active

@@ -193,7 +193,7 @@ async fn drive(
                     {
                         cleanup.push("process group exit unconfirmed after reap".into());
                     }
-                    if kill.is_ok() {
+                    if reason.is_none() {
                         kill = group.kill();
                     }
                     if kill.is_err() || !exit.exited() {
@@ -206,7 +206,9 @@ async fn drive(
                         group.0 = None;
                     }
                     if let Err(err) = kill {
-                        cleanup.push(format!("could not kill shell process group: {err}"));
+                        cleanup.push(format!(
+                            "command may still be running; could not confirm exit of process group {pid}: {err}"
+                        ));
                     }
                     reaped = Some(waited);
                     drain = Some(Drain::new());
@@ -408,7 +410,7 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[tokio::test(start_paused = true)]
-    async fn persistent_group_denial_stays_unknown() {
+    async fn surviving_group_is_unconfirmed_even_if_the_signal_succeeded() {
         use nix::errno::Errno;
 
         let mut child = tokio::process::Command::new("/bin/sleep")
@@ -417,10 +419,15 @@ mod tests {
             .kill_on_drop(true)
             .spawn()
             .unwrap();
-        let mut group = Group(Some(Pid::from_raw(child.id().unwrap() as i32)));
-        let denial = Err(Errno::EPERM);
-        assert_eq!(group.reaped(denial).await, denial);
-        assert!(group.0.is_none());
+        // A group signal can reach the leader but miss another member. Stand
+        // in for that survivor, which a post-reap probe must never signal.
+        let pid = Pid::from_raw(child.id().unwrap() as i32);
+        for signal in [Err(Errno::EPERM), Ok(())] {
+            let mut group = Group(Some(pid));
+            assert!(group.reaped(signal).await.is_err());
+            assert!(group.0.is_none());
+            assert!(child.try_wait().unwrap().is_none());
+        }
         child.kill().await.unwrap();
     }
 

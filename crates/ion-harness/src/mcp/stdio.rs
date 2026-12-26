@@ -26,6 +26,7 @@ use crate::ChildEnv;
 use crate::process_watch::Group;
 
 pub(super) struct Stdio {
+    // Drop the group guard before the child handle can reap the leader.
     #[cfg(unix)]
     group: Group,
     /// Set when the fallback watcher reaped the leader via `try_wait`: the
@@ -279,9 +280,13 @@ impl Stdio {
         let kill = if reaped {
             self.group.reaped(kill).await
         } else {
+            if waited.is_ok() {
+                // A failed wait cannot guarantee that we still own this PGID.
+                self.group.0 = None;
+            }
             kill
         }
-        .map_err(|err| Fault::Transport(format!("could not kill MCP process group: {err}")));
+        .map_err(|err| Fault::Transport(format!("MCP process group cleanup unconfirmed: {err}")));
         self.drain.abort();
         let _ = (&mut self.drain).await;
         #[cfg(unix)]
@@ -314,8 +319,6 @@ fn close_fold(kill: Result<(), Fault>, reaped: bool, unconfirmed: bool) -> Resul
 
 impl Drop for Stdio {
     fn drop(&mut self) {
-        #[cfg(unix)]
-        let _ = self.group.kill();
         self.drain.abort();
     }
 }
