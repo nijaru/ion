@@ -354,6 +354,9 @@ fn effort_markers_require_a_supported_model_and_valid_history() {
         assert_eq!(body["output_config"]["effort"], "low");
         assert_eq!(body["messages"][4]["output_config"]["effort"], "high");
     }
+    req.effort = Some(Effort::Max);
+    let body = encode_request(&req).unwrap();
+    assert_eq!(body["messages"][4]["output_config"]["effort"], "max");
     req.settings_history.as_mut().unwrap().efforts[0].0 = 2;
     assert!(encode_request(&req).is_err());
 }
@@ -384,6 +387,16 @@ fn budget_thinking_leaves_room_for_the_answer() {
 }
 
 #[test]
+fn mandatory_thinking_cannot_be_disabled_by_a_dated_or_prefixed_route() {
+    let mut req = fixture::request("anthropic");
+    req.model.model.0 = "anthropic/claude-opus-5-6-20261201".into();
+    req.effort = Some(Effort::Off);
+    assert!(encode_request(&req).is_err());
+    req.effort = None;
+    assert!(encode_request(&req).unwrap().get("thinking").is_none());
+}
+
+#[test]
 fn encodes_output_effort_when_requested() {
     let mut req = fixture::request("anthropic");
     req.model.model.0 = "claude-opus-4-7".into();
@@ -392,6 +405,7 @@ fn encodes_output_effort_when_requested() {
         (Effort::Medium, "medium"),
         (Effort::High, "high"),
         (Effort::XHigh, "xhigh"),
+        (Effort::Max, "max"),
     ] {
         req.effort = Some(level);
         let out = encode_request(&req).unwrap();

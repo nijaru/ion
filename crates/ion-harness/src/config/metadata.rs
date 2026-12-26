@@ -153,17 +153,7 @@ impl Route {
                     ion_ai::codec::responses::supports_off(&self.model)
                 }
                 WireFormat::ChatCompletions => self.chat_completions_off_supported(),
-                WireFormat::Anthropic => !matches!(
-                    self.cloud_model(),
-                    Some((
-                        "anthropic",
-                        "claude-fable-5-2"
-                            | "claude-opus-5-5"
-                            | "claude-sonnet-5-5"
-                            | "claude-opus-5-6"
-                            | "claude-sonnet-5-6"
-                    ))
-                ),
+                WireFormat::Anthropic => ion_ai::codec::anthropic::supports_off(&self.model),
             };
         }
         self.supported_efforts().contains(&level)
@@ -174,12 +164,13 @@ impl Route {
     }
 
     fn chat_completions_efforts(&self) -> Option<&'static [Effort]> {
+        // The Xiaomi wire uses a binary thinking switch even behind a proxy.
+        if self.provider == "xiaomi" {
+            return Some(&[Effort::High]);
+        }
         let (provider, model) = self.cloud_model()?;
         match (provider, model) {
             ("deepseek", "deepseek-flash") => Some(&[Effort::Low, Effort::High]),
-            ("xiaomi", "mimo-v2.6-pro" | "mimo-v2.6-pro-ultraspeed" | "mimo-v2.6-flash") => {
-                Some(&[Effort::High])
-            }
             ("deepseek", "deepseek-v4-pro") => Some(&[Effort::High]),
             ("openrouter", "moonshotai/kimi-k2.7-code") => {
                 Some(&[Effort::Minimal, Effort::Low, Effort::Medium, Effort::High])
@@ -430,6 +421,18 @@ fn catalog_rates_and_efforts_are_route_specific() {
 
 #[cfg(test)]
 #[test]
+fn xiaomi_thinking_is_binary_even_through_a_proxy() {
+    let mut route = Provider::find("xiaomi").unwrap().route("mimo-v2.6-pro");
+    route.endpoint = "https://proxy.invalid/v1".into();
+    route.default_effort = Some(Effort::Low);
+    assert_eq!(route.supported_efforts(), &[Effort::High]);
+    assert!(route.supports_effort(Effort::Off));
+    assert!(!route.supports_effort(Effort::Low));
+    assert_eq!(route.supported_default_effort(), None);
+}
+
+#[cfg(test)]
+#[test]
 fn reasoning_levels_match_the_route_not_the_global_picker() {
     for (provider, model) in [("openai", "gpt-5.5"), (CODEX_PROVIDER_ID, "gpt-6.2-sol")] {
         let mut route = Provider::find(provider).unwrap().route(model);
@@ -457,11 +460,21 @@ fn reasoning_levels_match_the_route_not_the_global_picker() {
     );
     assert_eq!(
         anthropic.route("claude-opus-4-8").supported_efforts(),
-        &Effort::STANDARD[1..]
+        &Effort::ALL[1..]
     );
-    for model in ["claude-opus-5-6", "claude-sonnet-5-6"] {
+    for model in ["claude-opus-4-6", "claude-sonnet-4-6"] {
         let route = anthropic.route(model);
-        assert_eq!(route.supported_efforts(), &Effort::STANDARD[1..]);
+        assert!(route.supports_effort(Effort::Max));
+        assert!(!route.supports_effort(Effort::XHigh));
+    }
+    for model in [
+        "claude-opus-5-6",
+        "claude-sonnet-5-6",
+        "claude-fable-5",
+        "claude-fable-5-1",
+    ] {
+        let route = anthropic.route(model);
+        assert_eq!(route.supported_efforts(), &Effort::ALL[1..]);
         assert!(!route.supports_effort(Effort::Off));
     }
     let openai = Provider::find("openai").unwrap();

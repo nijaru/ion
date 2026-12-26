@@ -113,6 +113,11 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
         .and_then(|h| h.efforts.first())
         .map_or(req.effort, |(_, e)| *e);
     if initial_effort == Some(Effort::Off) {
+        if !supports_off(&req.model.model.0) {
+            return Err(WireError::InvalidRequest(
+                "This model requires thinking".into(),
+            ));
+        }
         out["thinking"] = json!({"type":"disabled"});
     } else if let Some(level) = initial_effort {
         let model = &req.model.model.0;
@@ -350,8 +355,44 @@ fn boundary(
     Ok(())
 }
 
+fn model_name(model: &str) -> &str {
+    strip_date(model.rsplit('/').next().unwrap_or(model))
+}
+
+pub fn supports_off(model: &str) -> bool {
+    !matches!(
+        model_name(model),
+        "claude-fable-5"
+            | "claude-fable-5-1"
+            | "claude-fable-5-2"
+            | "claude-opus-5-5"
+            | "claude-opus-5-6"
+            | "claude-sonnet-5-5"
+            | "claude-sonnet-5-6"
+    )
+}
+
 pub fn supported_efforts(model: &str) -> &'static [Effort] {
-    if adaptive_effort(model, Effort::Low).is_some() {
+    let name = model_name(model);
+    if matches!(name, "claude-opus-4-6" | "claude-sonnet-4-6") {
+        &[Effort::Low, Effort::Medium, Effort::High, Effort::Max]
+    } else if matches!(
+        name,
+        "claude-opus-4-7"
+            | "claude-opus-4-8"
+            | "claude-opus-5"
+            | "claude-opus-5-5"
+            | "claude-opus-5-6"
+            | "claude-sonnet-5"
+            | "claude-sonnet-5-5"
+            | "claude-sonnet-5-6"
+            | "claude-haiku-5-5"
+            | "claude-fable-5"
+            | "claude-fable-5-1"
+            | "claude-fable-5-2"
+    ) {
+        &Effort::ALL[1..]
+    } else if adaptive_effort(model, Effort::Low).is_some() {
         &Effort::STANDARD[1..]
     } else if thinking_budget(model, Effort::Low).is_some() {
         // High and XHigh map to the same fixed budget. Offer it only once.
