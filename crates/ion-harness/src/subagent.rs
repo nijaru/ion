@@ -136,7 +136,12 @@ impl Tool for SubagentTool {
                     RuntimeError::InvalidConfig(msg) => ToolError::InvalidArgs(msg),
                     err => ToolError::Failed(err.to_string()),
                 })?;
-            Ok(output(out, ctx.byte_budget))
+            let budget = if out.summary.outcome == TurnOutcome::Completed {
+                ctx.byte_budget
+            } else {
+                ctx.byte_budget.max(512)
+            };
+            Ok(output(out, budget))
         })
     }
 }
@@ -164,8 +169,8 @@ fn output(out: ChildOutcome, budget: usize) -> ToolOutput {
     }
     if let Some(err) = error {
         view["error"] = json!("");
-        // Keep the failure actionable even if the full envelope cannot fit.
-        for key in ["resume", "text", "truncated", "outcome"] {
+        // Keep the failure actionable and retain the continuation handle over partial narration.
+        for key in ["text", "truncated", "outcome", "resume"] {
             if view.to_string().len() + err.len().min(32) <= budget {
                 break;
             }
@@ -176,7 +181,16 @@ fn output(out: ChildOutcome, budget: usize) -> ToolOutput {
         let room = budget.saturating_sub(view.to_string().len());
         view["error"] = json!(&err[..preview_len(err, room.min(512))]);
     } else if view.to_string().len() > budget {
-        view = json!({"outcome": outcome, "truncated": false});
+        let mut minimal = json!({"outcome": outcome, "truncated": false});
+        if out.journal.is_some() {
+            minimal["resume"] = json!(out.child_id);
+            if minimal.to_string().len() > budget
+                && let Some(fields) = minimal.as_object_mut()
+            {
+                fields.remove("resume");
+            }
+        }
+        view = minimal;
     }
     let diagnostic = error.filter(|err| view["error"] != *err);
     let room = budget.saturating_sub(view.to_string().len());
@@ -263,6 +277,31 @@ fn partial_children_and_tight_failures_are_explicit() {
     assert!(out.model_view.len() <= 48);
     let view: Value = serde_json::from_str(&out.model_view).unwrap();
     assert!(view["error"].as_str().unwrap().starts_with("bad"));
+
+    let persisted = |outcome| ChildOutcome {
+        child_id: "0194f2a0-0000-7000-8000-000000000001".into(),
+        journal: Some(PathBuf::from("/tmp/child.db")),
+        summary: ion_agent::TurnSummary {
+            turn: ion_agent::TurnId(1),
+            rev: ion_agent::Seq(1),
+            outcome,
+            text: "é".repeat(500),
+            answer_start: Some(0),
+            usage: Default::default(),
+        },
+    };
+    for budget in [96, 128, 512] {
+        let out = output(persisted(TurnOutcome::Failed("step limit".into())), budget);
+        assert!(out.model_view.len() <= budget);
+        let view: Value = serde_json::from_str(&out.model_view).unwrap();
+        assert_eq!(view["resume"], "0194f2a0-0000-7000-8000-000000000001");
+        assert!(view["error"].as_str().unwrap().contains("step limit"));
+    }
+    let out = output(persisted(TurnOutcome::Completed), 100);
+    assert!(out.model_view.len() <= 100);
+    let view: Value = serde_json::from_str(&out.model_view).unwrap();
+    assert_eq!(view["outcome"], "completed");
+    assert_eq!(view["resume"], "0194f2a0-0000-7000-8000-000000000001");
 }
 
 fn preview_len(text: &str, budget: usize) -> usize {

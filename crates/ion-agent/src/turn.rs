@@ -13,6 +13,8 @@ mod retry;
 mod tests;
 
 use batch::Batch;
+#[cfg(feature = "native")]
+pub(crate) use batch::MAX_PARALLEL;
 pub use batch::{Admission, Call, CallInfo, Completion, Group, Observation, Room};
 pub use context::{ContextPolicy, Projection, attempt_context, native_summary};
 pub use envelope::{Envelope, Timeline};

@@ -16,7 +16,7 @@ pub(crate) struct Progress {
 
 impl Progress {
     pub(super) fn new(tx: &watch::Sender<LiveTail>, slot: usize) -> Option<Self> {
-        (slot < 8).then(|| Self {
+        (slot < crate::turn::MAX_PARALLEL).then(|| Self {
             tx: tx.clone(),
             slot,
         })

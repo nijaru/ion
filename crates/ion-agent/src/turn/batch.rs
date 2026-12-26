@@ -4,7 +4,7 @@ use ion_session::{
 use std::{collections::VecDeque, sync::Arc};
 
 // Bound worker fan-out even when a provider emits a long run of tool calls.
-const MAX_PARALLEL: usize = 16;
+pub(crate) const MAX_PARALLEL: usize = 16;
 
 pub(super) struct Batch {
     calls: VecDeque<(DispatchedCall, Option<&'static str>)>,
