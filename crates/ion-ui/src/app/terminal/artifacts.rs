@@ -83,7 +83,12 @@ async fn read(session: &SessionClient, req: Request) -> (Request, Option<Preview
 async fn capture(session: &SessionClient, req: &Request) -> Option<Preview> {
     let a = &req.artifact;
     let clipped = a.bytes > LIMIT as u64;
-    let tail_len = if clipped && req.bash { TAIL } else { 0 };
+    // An incomplete artifact stopped mid-command; view::tool uses the committed preview tail.
+    let tail_len = if clipped && req.bash && a.complete {
+        TAIL
+    } else {
+        0
+    };
     let head = LIMIT - tail_len;
     let (_, buf) = window(session, a, 0, head as u64).await.ok()?;
     let text = preview_head(&buf, head);

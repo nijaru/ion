@@ -68,16 +68,21 @@ impl Room {
                 *view = "Tool failed without a diagnostic.".into();
             }
         }
-        let end = view.floor_char_boundary(limit.min(view.len()));
-        // The omission notice may be longer than the content it replaces.
-        let truncated = end < view.len();
-        if end == 0 && truncated {
-            // A successful command with omitted output isn't a silent command.
-            *view = "[Tool output omitted: context budget exhausted.]".into();
-        } else {
-            view.truncate(end);
+        const OMITTED: &str = "[Tool output omitted: context budget exhausted.]";
+        const TRUNCATED: &str = "\n[Tool output truncated.]";
+        if view.len() <= limit {
+            return (n, false);
         }
-        (n, truncated)
+        let prefix = view.floor_char_boundary(limit.saturating_sub(TRUNCATED.len()));
+        if prefix == 0 {
+            // A successful command with omitted output isn't a silent command.
+            // The omission notice may be longer than the content it replaces.
+            *view = OMITTED.into();
+        } else {
+            view.truncate(prefix);
+            view.push_str(TRUNCATED);
+        }
+        (n, true)
     }
 
     pub(super) fn observe(

@@ -922,6 +922,18 @@ fn tool_room_uses_the_same_window_as_preflight() {
 }
 
 #[test]
+fn partial_tool_output_discloses_clipping_within_the_utf8_budget() {
+    let mut view = "λ".repeat(80);
+    let mut status = ToolStatus::Ok;
+    let (_, clipped) = Room::new(65).admit(&mut status, &mut view, &mut vec![]);
+    assert!(clipped);
+    assert!(view.starts_with('λ'));
+    assert!(view.ends_with("[Tool output truncated.]"));
+    assert!(view.len() <= 65);
+    assert_eq!(status, ToolStatus::Ok);
+}
+
+#[test]
 fn exhausted_tool_room_distinguishes_omitted_output_from_silence() {
     for (bytes, text) in [(0, "result"), (1, "λ"), (0, "")] {
         let mut view = text.to_owned();
@@ -1042,7 +1054,12 @@ fn parallel_views_are_bounded_before_commit_even_when_last_call_finishes_first()
             assert_eq!(status, ToolStatus::Ok);
             assert_eq!(images.len(), 1);
             let remaining = VIEW_LIMIT / 2 - "image/png".len() - 4;
-            assert_eq!(text, "é".repeat(remaining / 2));
+            let notice = "\n[Tool output truncated.]";
+            assert_eq!(
+                text,
+                format!("{}{notice}", "é".repeat((remaining - notice.len()) / 2))
+            );
+            assert!(text.len() <= remaining);
         }
     }
 }
