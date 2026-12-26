@@ -544,6 +544,36 @@ async fn unsupported_saved_effort_can_be_removed_without_applying_it() {
 }
 
 #[tokio::test]
+async fn thinking_picker_does_not_overwrite_a_concurrent_preference() {
+    let cli = Cli::new();
+    let mut base = route("base", "127.0.0.1:1");
+    base.default_effort = Some(Effort::High);
+    let home = save(&cli, vec![base.clone()]);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    tty.send("\x1b[Z").await;
+    tty.until_visible("Backspace remove default").await;
+    home.update_config::<_, ConfigError>(|cfg| {
+        base.default_effort = Some(Effort::Low);
+        cfg.update_route(base);
+        Ok(())
+    })
+    .unwrap();
+    tty.send("\x7f").await;
+    tty.until_visible("Model settings changed; /reload").await;
+    assert_eq!(active(&home).default_effort, Some(Effort::Low));
+    tty.send("\x1b[27u/reload\r").await;
+    tty.until_visible("Reloaded configuration").await;
+    tty.send("\x1b[Z").await;
+    tty.until_visible("low  default").await;
+    tty.send("\x13").await;
+    tty.until_visible("Backspace remove default").await;
+    assert_eq!(active(&home).default_effort, Some(Effort::High));
+    tty.send("\x1b[27u/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn thinking_preferences_are_independent_of_session_effort() {
     let sock = listen().await;
     let cli = Cli::new();

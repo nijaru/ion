@@ -32,7 +32,7 @@ impl Space {
             || menu.detail.is_some()
             || menu.staged().is_some()
             || menu.warning.is_some()
-            || (menu.kind == MenuKind::Scoped && has_status))
+            || has_status)
             && room > 0;
         let detail_room = crate::display::content_width(w).saturating_sub(2);
         let description_rows: u16 = if !describe {

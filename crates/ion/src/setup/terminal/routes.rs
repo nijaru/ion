@@ -189,13 +189,28 @@ impl Host<'_> {
         model: &ModelRef,
         effort: Option<Effort>,
     ) -> std::result::Result<(), String> {
+        let (provider, id) = (&model.provider.0, &model.model.0);
+        let accepted = self
+            .scope
+            .borrow()
+            .current()
+            .route(provider, id, false)
+            .ok_or_else(|| format!("Unknown route {}", route_id(model)))?;
         let saved = self
             .setup
             .home
             .update_config(|cfg| -> Result<Route> {
                 let mut route = self
-                    .route_in(cfg, &model.provider.0, &model.model.0)
+                    .route_in(cfg, provider, id)
                     .ok_or_else(|| input(format!("unknown route {}", route_id(model))))?;
+                // The picker displays the session's snapshot. Check it under
+                // the config lock before replacing another session's preference.
+                if route.connection() != accepted.connection()
+                    || (route.default_effort != accepted.default_effort
+                        && route.default_effort != effort)
+                {
+                    return Err(input("Model settings changed; /reload before saving").into());
+                }
                 check_effort(Some(&route), effort)?;
                 route.default_effort = effort;
                 cfg.update_route(route.clone());
