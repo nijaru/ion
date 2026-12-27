@@ -84,7 +84,7 @@ pub(super) struct Command {
 
 impl Command {
     pub const ALL: &[Self] = &[
-        Self::new(Kind::Model, "/model", "Find and switch model routes", true),
+        Self::new(Kind::Model, "/model", "Choose a model (Ctrl+L)", true),
         Self::new(
             Kind::Thinking,
             "/thinking",
@@ -122,7 +122,7 @@ impl Command {
         Self::new(
             Kind::Agents,
             "/agents",
-            "Steer or stop a live delegated run",
+            "Check, correct or stop a worker in this session",
             false,
         ),
         Self::new(
@@ -166,7 +166,7 @@ impl Command {
         Self::new(
             Kind::SessionInfo,
             "/session",
-            "Show session identity, model, usage, and recovery state",
+            "Show session details, model and usage",
             false,
         ),
         Self::new(
@@ -303,6 +303,27 @@ pub(super) struct Menu {
 }
 
 impl Choice {
+    // Long commands and worker prompts may differ only beyond the visible
+    // prefix. Disambiguate lookalikes without asking people to type IDs.
+    fn distinguish(rows: &mut [PickerRow<Self>]) {
+        if rows.len() < 2 {
+            return;
+        }
+        let mut groups = std::collections::HashMap::new();
+        for row in rows {
+            let prefix = crate::display::clip(&row.label, 24);
+            groups.entry(prefix).or_insert_with(Vec::new).push(row);
+        }
+        for group in groups.into_values().filter(|g| g.len() > 1) {
+            for row in group {
+                if let Self::Task(id) | Self::Agent(id) | Self::Job(id) = row.id {
+                    row.label
+                        .insert_str(0, &format!("{:06x} · ", id.as_u128() & 0xffffff));
+                }
+            }
+        }
+    }
+
     pub(super) fn rows<T>(rows: Vec<PickerRow<T>>, id: fn(T) -> Self) -> Vec<PickerRow<Self>> {
         rows.into_iter()
             .map(|row| PickerRow {

@@ -243,7 +243,7 @@ fn slash_workflow_uses_live_pickers_and_quits_during_a_turn() {
     pty.send("\x03");
     pty.wait_for("Ctrl-C again to exit");
     pty.send("/m");
-    pty.wait_for("Find and switch model routes");
+    pty.wait_for("Choose a model (Ctrl+L)");
     pty.send("\t\r");
     pty.wait_for("switch-model");
     pty.wait_for("unavailable");
@@ -251,8 +251,7 @@ fn slash_workflow_uses_live_pickers_and_quits_during_a_turn() {
     pty.send("\r");
     pty.wait_for("workflow/switch-model");
     pty.send("\x10");
-    // The shadow diff can reuse the second character of "Model: …".
-    pty.wait_for("other model route available");
+    pty.wait_visible("No other model available");
     pty.send("\x0c");
     pty.wait_for("switch-model");
     pty.wait_for("\x1b[?2026l");

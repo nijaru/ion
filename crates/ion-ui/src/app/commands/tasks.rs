@@ -2,7 +2,6 @@ use super::{Choice, MenuKind, PickerRow, TuiApp, prompts::preview};
 use crate::{Task, display::clip};
 use futures_util::{FutureExt, stream::FuturesUnordered};
 use ion_session::{ItemKind, TurnOutcome};
-use std::collections::HashMap;
 
 impl TuiApp {
     pub(in crate::app) fn task_label(&self) -> String {
@@ -49,18 +48,9 @@ impl TuiApp {
                 available: task.session.terminal_error().is_none(),
             })
             .collect();
-        // Use a stable suffix only when the visible labels collide. A task's
-        // position in the switcher changes every time another view opens.
-        let mut counts = HashMap::new();
-        for row in &rows {
-            *counts.entry(row.label.clone()).or_insert(0) += 1;
-        }
+        Choice::distinguish(&mut rows);
         let updates = FuturesUnordered::new();
         for (row, task) in rows.iter_mut().zip(parked.iter().rev()) {
-            if counts[&row.label] > 1 {
-                row.label
-                    .insert_str(0, &format!("{:06x} · ", task.id.as_u128() & 0xffffff));
-            }
             if !row.available {
                 row.label.push_str(" · unavailable");
                 continue;

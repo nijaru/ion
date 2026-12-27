@@ -4,17 +4,14 @@ use uuid::Uuid;
 
 use super::{Choice, Menu, MenuKind, PickerRow, TuiApp, prompts::preview};
 
-fn state(job: &ManagedCommand) -> &'static str {
-    match job.state {
+fn summary(job: &ManagedCommand, text: &str) -> String {
+    let state = match job.state {
         CommandState::Running => "running",
         CommandState::Collecting => "in use",
         CommandState::Stopping => "stopping",
         CommandState::Finished => "awaiting collection",
-    }
-}
-
-fn summary(job: &ManagedCommand) -> String {
-    format!("{:08x}  {} · ", job.id.as_u128() as u32, state(job))
+    };
+    preview(format!("{state} · "), text, 0)
 }
 
 fn jobs(session: &SessionClient, idle: bool) -> Vec<PickerRow<Choice>> {
@@ -25,14 +22,16 @@ fn jobs(session: &SessionClient, idle: bool) -> Vec<PickerRow<Choice>> {
         CommandState::Finished => !idle,
         CommandState::Running | CommandState::Collecting => false,
     });
-    commands
+    let mut rows: Vec<_> = commands
         .into_iter()
         .map(|job| PickerRow {
             id: Choice::Job(job.id),
-            label: preview(summary(&job), job.label.as_deref().unwrap_or("via tool"), 0),
+            label: summary(&job, job.label.as_deref().unwrap_or("via tool")),
             available: true,
         })
-        .collect()
+        .collect();
+    Choice::distinguish(&mut rows);
+    rows
 }
 
 fn controls(job: &ManagedCommand, idle: bool) -> Vec<PickerRow<Choice>> {
@@ -100,8 +99,17 @@ impl TuiApp {
             None => (vec![], Some("Already collected · Esc to return".into())),
             Some(job) => {
                 let tail = job.tail.trim_end();
+                let tail = if tail.is_empty() {
+                    job.label.as_deref().unwrap_or("No output yet")
+                } else {
+                    tail
+                };
                 let start = tail.char_indices().rev().nth(42).map_or(0, |(i, _)| i);
-                let detail = preview(summary(&job), &tail[start..], 0);
+                let detail = format!(
+                    "{} · {:06x}",
+                    summary(&job, &tail[start..]),
+                    id.as_u128() & 0xffffff
+                );
                 (controls(&job, idle), Some(detail))
             }
         };

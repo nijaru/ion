@@ -46,8 +46,7 @@ async fn temporary_custom_launch_survives_reload_but_not_connection_replacement(
     assert!(home.load().unwrap().route("local", "sibling").is_none());
     save(&cli, vec![route("base", "127.0.0.1:2")]);
     tty.send("/reload\r").await;
-    tty.until_visible("Current model route is unavailable")
-        .await;
+    tty.until_visible("Current model is unavailable").await;
     tty.send("\x04").await;
     tty.done().await;
 }
@@ -1112,7 +1111,7 @@ async fn qualified_cycle_scope_does_not_limit_the_full_picker() {
     let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--models", "local/test"]));
     tty.ready().await;
     tty.send("\x10").await;
-    tty.until("No other model route available").await;
+    tty.until_visible("No other model available").await;
     tty.send("/model peer/local/test\r").await;
     tty.check_model("peer/local/test").await;
     tty.send("\x10").await;
@@ -1142,7 +1141,7 @@ async fn missing_qualified_model_does_not_silently_select_a_proxy() {
     let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--models", "LOCAL/test,openai/test"]));
     tty.ready().await;
     tty.send("\x10").await;
-    tty.until("No other model route available").await;
+    tty.until_visible("No other model available").await;
     for id in ["local/test", "openai/test", "local/local"] {
         tty.send(&format!("/model {id}\r")).await;
         tty.until_visible("No matches").await;
@@ -1514,7 +1513,7 @@ async fn check_connection_conflict(same_server: bool) {
     tty.until_visible("conflict: ion use PROVIDER MODEL --endpoint URL")
         .await;
     tty.send("\x13\x1b[27u\x10").await;
-    tty.until("No other model route available").await;
+    tty.until_visible("No other model available").await;
     assert_eq!(active(&home), first);
     assert!(home.load().unwrap().route("local", "shared").is_none());
     tty.send("/quit\r").await;

@@ -654,17 +654,24 @@ async fn jobs_stop_one_reader_and_send_a_line_only_to_the_other() {
                 .to_owned(),
         );
     }
+    // The command list snapshots history at open. The next model request
+    // can arrive before the terminal has painted either launch receipt.
+    tty.until_frame("both launches recorded", |s| {
+        s.matches("· yielded").count() == 2
+    })
+    .await;
     // A targeted stop is usable even while the model is thinking.
     tty.send("/commands\r").await;
     tty.until_frame("live commands before recorded launches", |frame| {
         frame.contains("Commands (1/4)")
             && frame.contains("Enter manage")
+            && frame.contains("running · echo waiting-alpha")
             && frame.contains("yielded")
     })
     .await;
     tty.send("beta\r").await;
     tty.until_frame("live job controls", |frame| {
-        frame.contains(&ids[1][ids[1].len() - 8..])
+        frame.contains(&ids[1][ids[1].len() - 6..])
             && frame.contains("Request stop")
             && !frame.contains("› Request stop")
             && frame.contains("waiting-beta")
@@ -692,7 +699,7 @@ async fn jobs_stop_one_reader_and_send_a_line_only_to_the_other() {
     .await;
     tty.send("\r").await;
     tty.until_frame("live job controls", |frame| {
-        frame.contains(&ids[0][ids[0].len() - 8..])
+        frame.contains(&ids[0][ids[0].len() - 6..])
             && frame.contains("Send a line of input")
             && frame.contains("waiting-alpha")
     })
@@ -921,8 +928,10 @@ async fn prompt_search_recalls_for_editing_then_returns_to_the_draft() {
     tty.until_visible("Cleared draft").await;
     tty.send("\x12parser").await;
     tty.until_visible("Prompt history").await;
-    tty.send("\r again\x1b[B\x12").await;
-    tty.until_visible("Prompt history").await;
+    tty.send("\r again\x1b[B").await;
+    tty.until_visible("check parser again").await;
+    tty.send("\x12").await;
+    tty.until_visible("Enter recall").await;
     tty.send("\r").await;
     tty.until_visible("Send or undo the edited recall").await;
     tty.send("\r").await;

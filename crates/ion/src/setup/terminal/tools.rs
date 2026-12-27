@@ -101,7 +101,7 @@ impl Host<'_> {
                 Err(err) => return Err(err.to_string()),
             },
             None if settings.model_available => {
-                return Err("Current model route is unavailable; choose /model".into());
+                return Err("Current model is unavailable; choose /model".into());
             }
             None => super::unavailable_route(None).0,
         };

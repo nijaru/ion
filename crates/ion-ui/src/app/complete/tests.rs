@@ -35,7 +35,7 @@ fn slash_filters_paints_completes_and_executes() {
     let frame = out.shadow().unwrap();
     let row = &frame.cells()[22 * 80..23 * 80];
     let text: String = row.iter().map(|c| c.ch).collect();
-    assert!(text.starts_with(" › /model    Find and switch model routes"));
+    assert!(text.starts_with(" › /model    Choose a model (Ctrl+L)"));
     assert_eq!(row[3].style, crate::view::style::SELECT);
     assert!(row[13].style.dim);
 

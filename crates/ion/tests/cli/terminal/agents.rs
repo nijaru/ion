@@ -41,7 +41,9 @@ async fn manage(tty: &mut Pty, label: &str, run: &str) {
     tty.until_visible("Active agents").await;
     tty.send(label).await;
     tty.until_frame("one matching agent", |s| {
-        s.contains("Active agents (1/1)") && s.contains(&run[run.len() - 6..])
+        s.contains("Active agents (1/1)")
+            && s.contains(&format!("› {label} · background"))
+            && !s.contains(&format!("{} · {label}", &run[run.len() - 6..]))
     })
     .await;
     tty.send("\r").await;
@@ -216,11 +218,7 @@ async fn supervise_three_workers_then_interrupt_and_reopen_without_repeating_eff
 
     manage(&mut tty, "Build table", &second).await;
     tty.send("\r").await;
-    tty.until_visible(&format!(
-        "Steer agent · {} · Build table",
-        &second[second.len() - 6..]
-    ))
-    .await;
+    tty.until_visible("Steer agent · Build table").await;
     tty.send("Include only pear\r").await;
     tty.until_visible("Agent accepted correction").await;
     tty.send("\x12Include only pear").await;

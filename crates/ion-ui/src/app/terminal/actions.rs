@@ -52,7 +52,7 @@ fn cycle(app: &TuiApp, host: &impl TuiHost, backward: bool) -> Result<String, St
         .map(|s| format!("{}/{}", s.model.provider.0, s.model.model.0));
     let i = rows.iter().position(|r| Some(&r.id) == active.as_ref());
     if n == 0 || (n == 1 && i.is_some()) {
-        return Err("No other model route available".into());
+        return Err("No other model available".into());
     }
     let i = match (i, backward) {
         (Some(i), true) => (i + n - 1) % n,

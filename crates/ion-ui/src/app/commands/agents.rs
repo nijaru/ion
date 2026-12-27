@@ -3,11 +3,10 @@ use ion_agent::SessionClient;
 use super::{Choice, MenuKind, PickerRow, TuiApp};
 
 fn agents(session: &SessionClient) -> Vec<PickerRow<Choice>> {
-    session
+    let mut rows: Vec<_> = session
         .delegations()
         .into_iter()
         .map(|agent| {
-            let run = agent.id().to_string();
             let state = if agent.stopping() {
                 "stopping"
             } else if agent.background() {
@@ -18,17 +17,14 @@ fn agents(session: &SessionClient) -> Vec<PickerRow<Choice>> {
             let label = super::prompts::preview(String::new(), agent.label().unwrap_or("Agent"), 0);
             let model = agent.model();
             PickerRow {
-                label: format!(
-                    "{} · {label} · {state} · {}/{}",
-                    &run[run.len() - 6..],
-                    model.provider.0,
-                    model.model.0
-                ),
+                label: format!("{label} · {state} · {}/{}", model.provider.0, model.model.0),
                 id: Choice::Agent(agent.id()),
                 available: !agent.stopping(),
             }
         })
-        .collect()
+        .collect();
+    Choice::distinguish(&mut rows);
+    rows
 }
 
 impl TuiApp {
