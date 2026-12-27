@@ -137,6 +137,7 @@ fn native_summary_request_and_replay_are_scoped_and_preserve_evidence() {
     .unwrap();
     let mut req = request("anthropic");
     req.model.model.0 = "claude-opus-5-5".into();
+    req.max_output = 8192;
     assert!(native.supports_native_compaction(&req.model.model.0));
     assert!(!native.supports_native_compaction("claude-opus-5-5-proxy"));
     assert!(!client.supports_native_compaction(&req.model.model.0));
@@ -147,6 +148,7 @@ fn native_summary_request_and_replay_are_scoped_and_preserve_evidence() {
     let body: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(body["compaction"]["type"], "summarize");
     assert_eq!(body["stream"], false);
+    assert_eq!(body["max_tokens"], 8192);
     assert_eq!(
         body["messages"],
         anthropic::encode_request(&req).unwrap()["messages"]

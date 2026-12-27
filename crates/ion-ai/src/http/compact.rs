@@ -52,7 +52,7 @@ impl HttpClient {
             WireFormat::Anthropic => {
                 let mut body = anthropic::encode_request(&req)?;
                 body["stream"] = json!(false);
-                body["max_tokens"] = json!(req.max_output.min(4096));
+                body["max_tokens"] = json!(req.max_output);
                 body["compaction"] = json!({"type":"summarize"});
                 body
             }
