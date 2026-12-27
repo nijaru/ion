@@ -155,6 +155,55 @@ async fn two_workspaces() {
 }
 
 #[tokio::test]
+async fn fullscreen_task_returns_to_the_same_prompt_line_after_a_late_answer() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    save(&cli, vec![route("test", sock.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--fullscreen"]));
+    tty.ready().await;
+    // Each line fits at the original width but wraps after the resize.
+    let prompt = (0..90)
+        .map(|i| format!("line-{i:02} {}\n", "word ".repeat(13)))
+        .collect::<String>();
+    tty.send(&format!("\x1b[200~{prompt}\x1b[201~\r")).await;
+    let (mut first, _) = request(&sock).await;
+    tty.until_visible("line-89").await;
+    tty.send("\x1b[5~").await;
+    tty.until_frame("inside the first prompt", |s| {
+        s.contains("line-") && !s.contains("line-89") && !s.contains("line-00")
+    })
+    .await;
+    let screen = tty.parser.screen().contents();
+    let line = screen
+        .split_whitespace()
+        .find(|s| s.starts_with("line-"))
+        .unwrap();
+    // Same item ID in another journal: this task must still follow its tail.
+    let other = prompt.replace("line-", "other-");
+    tty.send(&format!("/new\r\x1b[200~{other}\x1b[201~\r"))
+        .await;
+    let (mut second, _) = request(&sock).await;
+    say(&mut second, "second answer").await;
+    tty.until_idle("second answer").await;
+    assert!(!tty.parser.screen().contents().contains(line));
+    let mut size = rustix::termios::tcgetwinsize(&tty.slave).unwrap();
+    size.ws_col = 60;
+    rustix::termios::tcsetwinsize(&tty.slave, size).unwrap();
+    tty.parser.screen_mut().set_size(size.ws_row, size.ws_col);
+    say(&mut first, "late answer").await;
+    switch(&mut tty, "").await;
+    tty.until_frame("restored prompt line", |s| {
+        !s.contains("Open tasks")
+            && s.split_whitespace().find(|w| w.starts_with("line-")) == Some(line)
+    })
+    .await;
+    tty.send("\x1b[1;5F").await;
+    tty.until_idle("late answer").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn new_and_tasks_switch_memory_owners_without_sending_the_draft() {
     timeout(WAIT * 2, memory_tasks()).await.unwrap();
 }

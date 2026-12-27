@@ -1,5 +1,6 @@
 use crate::{
-    Action, FrameScheduler, Key, Task, Tasks, TermEvent, TuiApp, TuiError, TuiHost, app::Parked,
+    Action, Anchor, FrameScheduler, Key, Mode, Task, Tasks, TermEvent, TuiApp, TuiError, TuiHost,
+    app::Parked,
 };
 use ion_agent::{CloseMode, Session};
 use std::{collections::VecDeque, io};
@@ -26,13 +27,31 @@ pub(super) enum Next<H> {
     Parked(usize),
 }
 
+impl TuiApp {
+    fn park_task(&mut self) -> Parked {
+        let mut composer = std::mem::take(&mut self.composer);
+        composer.park_history();
+        // Only committed items have stable identities across replay. A live
+        // row could point into a different turn by the time we come back.
+        let anchor = self
+            .viewport
+            .anchor()
+            .filter(|a| self.mode == Mode::Fullscreen && matches!(a, Anchor::Item { .. }));
+        Parked {
+            composer,
+            prompt: self.task_prompt(),
+            anchor,
+        }
+    }
+}
+
 impl<H: TuiHost> Tasks<H> {
     pub(super) async fn attach(
         &mut self,
         next: Next<H>,
         app: &mut TuiApp,
         startup: bool,
-    ) -> Result<(), TuiError> {
+    ) -> Result<Option<Anchor>, TuiError> {
         let task = match next {
             Next::Open(task) => task,
             Next::Parked(index) => self.parked.remove(index),
@@ -50,16 +69,36 @@ impl<H: TuiHost> Tasks<H> {
             self.parked.push(previous);
             // A receipt, fold, undo stack or recalled command must never
             // migrate to a backup sharing a journal ID, or to another cwd.
-            let mut composer = std::mem::take(&mut app.composer);
-            composer.park_history();
-            let prompt = app.task_prompt();
-            app.parked.insert(id, Parked { composer, prompt });
+            let parked = app.park_task();
+            app.parked.insert(id, parked);
             if let Some(view) = app.parked.remove(&self.current.id) {
                 app.composer = view.composer;
+                if app.mode == Mode::Fullscreen {
+                    return Ok(view.anchor);
+                }
             }
         }
-        Ok(())
+        Ok(None)
     }
+}
+
+#[test]
+fn parking_ignores_provisional_rows_and_native_scrollback() {
+    let mut app = TuiApp::new(80, 24);
+    app.set_mode(Mode::Fullscreen);
+    app.viewport.scroll_items(&[], 50, 20, -10);
+    assert!(matches!(
+        app.viewport.anchor(),
+        Some(Anchor::LiveTail { .. })
+    ));
+    assert_eq!(app.park_task().anchor, None);
+
+    app.viewport.focus_item(ion_session::ItemId {
+        seq: ion_session::Seq(1),
+        sub: 0,
+    });
+    app.set_mode(Mode::Inline);
+    assert_eq!(app.park_task().anchor, None);
 }
 
 // Recheck a parked owner before giving up the current attachment. A closed

@@ -195,7 +195,7 @@ impl Viewport {
         self.set_anchor(None);
     }
 
-    fn set_anchor(&mut self, anchor: Option<Anchor>) {
+    pub(crate) fn set_anchor(&mut self, anchor: Option<Anchor>) {
         self.position = Position {
             anchor,
             live_origin: None,

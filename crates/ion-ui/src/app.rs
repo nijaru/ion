@@ -153,6 +153,7 @@ struct Cursor {
 
 struct Parked {
     composer: Composer,
+    anchor: Option<crate::Anchor>,
     prompt: String,
 }
 

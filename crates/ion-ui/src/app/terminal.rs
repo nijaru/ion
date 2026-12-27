@@ -219,7 +219,7 @@ pub async fn run_terminal_with_host(
                 status.push_str(" in previous session");
             }
         }
-        tasks.attach(target, &mut app, startup).await?;
+        let anchor = tasks.attach(target, &mut app, startup).await?;
         startup = false;
         if let Some(store) = store {
             store.finish().await;
@@ -250,6 +250,9 @@ pub async fn run_terminal_with_host(
         }
         let mut next = TuiApp::new(app.terminal_size.0, app.terminal_size.1);
         next.set_mode(app.mode);
+        // Resolve against each replay prefix, not a saved layout. Navigation
+        // during loading can replace the anchor before its item arrives.
+        next.viewport.set_anchor(anchor);
         next.inline_start = app.inline_start.next_session();
         next.apply_ui_prefs(app.ui_prefs());
         // The terminal may have resized while this draft was parked.
