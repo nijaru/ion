@@ -15,8 +15,6 @@ use serde::Serialize;
 
 use crate::{Result, args::RouteArgs, setup};
 
-#[cfg(unix)]
-pub mod attach;
 mod children;
 
 #[derive(Serialize)]

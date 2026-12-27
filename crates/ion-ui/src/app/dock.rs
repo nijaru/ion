@@ -108,16 +108,12 @@ impl TuiApp {
             footer_rows.insert(0, Row::plain(clip(&image.label(w), w), BOLD));
         }
 
-        if self.menu.is_none() && h >= 7 {
-            let badge = match (self.sharing, self.inbox.badge()) {
-                (true, Some(badge)) => Some(format!("Sharing · {badge}")),
-                (true, None) => Some("Sharing · /share off to stop".into()),
-                (false, badge) => badge,
-            };
-            if let Some(badge) = badge {
-                footer_rows.truncate(usize::from(h - 6));
-                footer_rows.insert(0, Row::plain(clip(&badge, w), BOLD));
-            }
+        if self.menu.is_none()
+            && h >= 7
+            && let Some(badge) = self.inbox.badge()
+        {
+            footer_rows.truncate(usize::from(h - 6));
+            footer_rows.insert(0, Row::plain(clip(&badge, w), BOLD));
         }
         let space = plan::Space {
             width: w,

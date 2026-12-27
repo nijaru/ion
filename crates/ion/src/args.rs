@@ -97,7 +97,7 @@ fn scope_options(cmd: clap::Command) -> clap::Command {
             let shared = match id {
                 "json" => matches!(
                     name,
-                    "use" | "config" | "access" | "models" | "inspect" | "acp" | "attach"
+                    "use" | "config" | "access" | "models" | "inspect" | "acp"
                 ),
                 "context_window" => matches!(name, "use" | "rpc" | "acp"),
                 "print" | "prompts" | "timeout" | "fullscreen" | "inline" | "review_bash"
@@ -254,7 +254,7 @@ impl Cli {
                 ))
         {
             return Err(conflict(
-                "--json applies to print mode, ACP connect, inspect, attach, access, models, use, and config",
+                "--json applies to print mode, ACP connect, inspect, models, use, and config",
             ));
         }
         if matches!(self.cmd, Some(Command::Acp(AcpArgs { cmd: None }))) {
@@ -385,9 +385,6 @@ pub enum Command {
     Rpc,
     /// Serve ACP v1 over stdio, or connect to an ACP agent.
     Acp(AcpArgs),
-    /// Watch a live task shared with /share on (read only, same OS user).
-    #[cfg(unix)]
-    Attach { id: uuid::Uuid },
     /// Read a saved session by journal path or ID.
     Inspect {
         #[arg(value_name = "PATH_OR_ID")]

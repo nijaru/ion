@@ -62,7 +62,6 @@ pub(super) async fn drive<W: Write, H: TuiHost>(
     };
     let mut changes = host.inbox().map(ion_agent::DecisionInbox::subscribe);
     app.refresh_inbox(host.inbox());
-    app.sharing = host.sharing();
     app.refresh_workspace_notice(host, session).await;
     // Detached read-only snapshot for full-content transcript Find; never
     // takes the writer lease, so it cannot block close or handoff.

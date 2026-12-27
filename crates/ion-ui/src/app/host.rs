@@ -311,14 +311,6 @@ pub trait TuiHost: Sized {
         Ok(())
     }
 
-    fn sharing(&self) -> bool {
-        false
-    }
-
-    async fn share(&self, _session: &Session, _enable: Option<bool>) -> Result<String, String> {
-        Err("Sharing unavailable on this host".into())
-    }
-
     /// One inbox across all tasks belonging to the same trusted host.
     fn inbox(&self) -> Option<&ion_agent::DecisionInbox> {
         None

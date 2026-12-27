@@ -15,8 +15,6 @@ use super::*;
 
 #[path = "terminal/agents.rs"]
 mod agents;
-#[path = "terminal/attach.rs"]
-mod attach;
 #[path = "terminal/auth.rs"]
 mod auth;
 #[path = "terminal/compaction.rs"]
