@@ -23,6 +23,8 @@ mod extensions;
 mod hardening;
 #[path = "runtime/hooks.rs"]
 mod hooks;
+#[path = "runtime/human.rs"]
+mod human;
 #[path = "runtime/images.rs"]
 mod images;
 #[path = "runtime/inline.rs"]

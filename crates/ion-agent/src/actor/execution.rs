@@ -17,6 +17,7 @@ pub(super) struct ToolDone {
 
 pub(super) async fn authorize(
     p: &RuntimeProfile,
+    session: &ion_session::SessionId,
     mut call: PreToolCall,
     cancel: &CancellationToken,
     mode: ToolArgs,
@@ -38,7 +39,7 @@ pub(super) async fn authorize(
     tokio::select! {
     biased;
     () = cancel.cancelled() => Err(ToolError::Cancelled),
-    out = p.hooks.check_tool(call, &p.tools, p.approval.as_deref(), mode) => out.map_err(|err| match err {
+    out = p.hooks.check_tool(call, p, session, cancel, mode) => out.map_err(|err| match err {
             crate::RuntimeError::Tool(err) => err,
             err => ToolError::Failed(err.to_string()),
         })
@@ -130,7 +131,11 @@ async fn tool(
             } else {
                 ToolArgs::Replay
             };
-            authorize(p, check, &ctx.cancel, mode).await?
+            let scope = ctx
+                .scope
+                .as_ref()
+                .ok_or_else(|| ToolError::Denied("Missing execution owner".into()))?;
+            authorize(p, &scope.session, check, &ctx.cancel, mode).await?
         };
         if ctx.cancel.is_cancelled() {
             return Err(ToolError::Cancelled);

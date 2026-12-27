@@ -184,7 +184,7 @@ impl Hook for Gate {
 struct Refuse;
 
 impl Approval for Refuse {
-    fn approve<'a>(&'a self, _: &'a PreToolCall, _: &'a str) -> HookFuture<'a, bool> {
+    fn approve<'a>(&'a self, _: ion_agent::ApprovalRequest<'a>) -> HookFuture<'a, bool> {
         Box::pin(async { Ok(false) })
     }
 }

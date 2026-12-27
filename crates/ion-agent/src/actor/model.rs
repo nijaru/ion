@@ -20,6 +20,7 @@ use super::execution::authorize;
 
 pub(super) async fn attempt(
     p: &RuntimeProfile,
+    session: &ion_session::SessionId,
     delivery: Delivery,
     port: &Port,
     cancel: &CancellationToken,
@@ -47,7 +48,7 @@ pub(super) async fn attempt(
             cancel.is_cancelled(),
             |name| p.tools.toolbox().is_some() && p.tools.spec(name).is_some(),
             |call| async move {
-                authorize(p, call, cancel, ToolArgs::Fresh)
+                authorize(p, session, call, cancel, ToolArgs::Fresh)
                     .await
                     .map_err(|err| match err {
                         ToolError::Cancelled => Refusal::Cancelled,

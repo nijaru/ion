@@ -384,7 +384,8 @@ impl Hook for Authorize {
 struct Approve;
 
 impl Approval for Approve {
-    fn approve<'a>(&'a self, call: &'a PreToolCall, why: &'a str) -> HookFuture<'a, bool> {
+    fn approve<'a>(&'a self, request: ion_agent::ApprovalRequest<'a>) -> HookFuture<'a, bool> {
+        let (call, why) = (request.call, request.reason);
         Box::pin(async move { Ok(call.args == json!({"n":7}) && why == "confirm inner") })
     }
 }

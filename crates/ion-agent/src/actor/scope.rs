@@ -252,6 +252,7 @@ impl Scope {
         );
         let args = execution::authorize(
             &self.profile,
+            &self.session,
             call,
             &ctx.cancel,
             crate::hook::ToolArgs::Fresh,

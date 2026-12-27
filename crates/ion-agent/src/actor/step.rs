@@ -180,8 +180,11 @@ impl Host for Native<'_> {
         let p = self.actor.profile.clone();
         let port = self.actor.store.port();
         let cancel = self.actor.token()?;
+        let session = self.actor.id.clone();
         let worker =
-            tokio::spawn(async move { model::attempt(&p, delivery, &port, &cancel).await });
+            tokio::spawn(
+                async move { model::attempt(&p, &session, delivery, &port, &cancel).await },
+            );
         Ok(self
             .actor
             .join_step(self.inbox, worker)

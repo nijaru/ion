@@ -1,3 +1,5 @@
+mod human;
+pub use human::{Decision, DecisionInbox, Human, HumanRequest, RequestKind};
 mod feed;
 pub use feed::{Feed, Replay};
 mod batch;

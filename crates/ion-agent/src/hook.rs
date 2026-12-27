@@ -9,7 +9,7 @@ use ion_ai::Request;
 use ion_session::{OccurrenceId, ToolStatus, TurnId};
 use serde_json::Value;
 
-use crate::{HookError, RuntimeError, ToolCatalog, ToolError};
+use crate::{HookError, RuntimeError, ToolError};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HookDecision {
@@ -31,8 +31,17 @@ pub struct PostToolCall {
 
 pub type HookFuture<'a, T = ()> = Pin<Box<dyn Future<Output = Result<T, HookError>> + Send + 'a>>;
 
+/// A single normalized action in its actual execution environment.
+pub struct ApprovalRequest<'a> {
+    pub call: &'a PreToolCall,
+    pub reason: &'a str,
+    pub session: &'a ion_session::SessionId,
+    pub cwd: &'a std::path::Path,
+    pub cancel: &'a crate::CancellationToken,
+}
+
 pub trait Approval: Send + Sync {
-    fn approve<'a>(&'a self, call: &'a PreToolCall, reason: &'a str) -> HookFuture<'a, bool>;
+    fn approve<'a>(&'a self, request: ApprovalRequest<'a>) -> HookFuture<'a, bool>;
 
     fn execution_identity(&self) -> &str {
         std::any::type_name::<Self>()
@@ -52,6 +61,7 @@ pub trait Hook: Send + Sync {
         Box::pin(ready(Ok(())))
     }
 
+    /// Evaluate policy without effects. Rechecked after waiting for approvals.
     fn pre_tool<'a>(&'a self, _call: &'a PreToolCall) -> HookFuture<'a, HookDecision> {
         Box::pin(ready(Ok(HookDecision::Allow)))
     }
@@ -110,10 +120,12 @@ impl HookPipeline {
     pub(crate) async fn check_tool(
         &self,
         mut call: PreToolCall,
-        tools: &ToolCatalog,
-        approval: Option<&dyn Approval>,
+        profile: &crate::RuntimeProfile,
+        session: &ion_session::SessionId,
+        cancel: &crate::CancellationToken,
         mode: ToolArgs,
     ) -> Result<Value, RuntimeError> {
+        let tools = &profile.tools;
         tools.validate(&call.tool, &call.args)?;
         if mode != ToolArgs::Replay {
             for hook in self.0.iter() {
@@ -131,18 +143,44 @@ impl HookPipeline {
                 }
             }
         }
-        for hook in self.0.iter() {
+        let mut reviews = Vec::new();
+        for (index, hook) in self.0.iter().enumerate() {
             match invoke("pre-tool hook", || hook.pre_tool(&call)).await? {
                 HookDecision::Allow => {}
                 HookDecision::Deny(reason) => return Err(ToolError::Denied(reason).into()),
-                HookDecision::RequireApproval { reason } => {
-                    if let Some(approval) = approval
-                        && invoke("approval", || approval.approve(&call, &reason)).await?
-                    {
-                        continue;
+                HookDecision::RequireApproval { reason } => reviews.push((index, reason)),
+            }
+        }
+        for (_, reason) in &reviews {
+            let request = ApprovalRequest {
+                call: &call,
+                reason,
+                session,
+                cwd: profile.cwd(),
+                cancel,
+            };
+            if let Some(approval) = &profile.approval
+                && invoke("approval", || approval.approve(request)).await?
+            {
+                continue;
+            }
+            return Err(ToolError::Denied(reason.clone()).into());
+        }
+        if !reviews.is_empty() {
+            // The action and profile are frozen, but a hook's authority can
+            // change while another reviewer is deciding. Never transfer a grant.
+            for (index, hook) in self.0.iter().enumerate() {
+                match invoke("pre-tool hook", || hook.pre_tool(&call)).await? {
+                    HookDecision::Allow => {}
+                    HookDecision::RequireApproval { reason }
+                        if reviews.iter().any(|(i, r)| *i == index && *r == reason) => {}
+                    HookDecision::Deny(reason) | HookDecision::RequireApproval { reason } => {
+                        return Err(ToolError::Denied(reason).into());
                     }
-                    return Err(ToolError::Denied(reason).into());
                 }
+            }
+            if cancel.is_cancelled() {
+                return Err(ToolError::Cancelled.into());
             }
         }
         Ok(call.args)

@@ -30,8 +30,8 @@ pub use native::*;
 #[cfg(feature = "native")]
 mod native {
     pub use crate::actor::{
-        AgentGroup, CommandIo, CommandState, Delegation, ManagedCommand, MessageReceipt, Peer,
-        ReplyWait,
+        AgentGroup, CommandIo, CommandState, Decision, DecisionInbox, Delegation, Human,
+        HumanRequest, ManagedCommand, MessageReceipt, Peer, ReplyWait, RequestKind,
     };
     pub use ion_session::MailKind;
 
@@ -39,7 +39,9 @@ mod native {
     pub use crate::clock::SystemClock;
     pub use crate::compact_tool::CompactTool;
     pub use crate::error::{HookError, RuntimeError, SavedChildError, ToolError};
-    pub use crate::hook::{Approval, Hook, HookDecision, HookFuture, HookPipeline, PostToolCall};
+    pub use crate::hook::{
+        Approval, ApprovalRequest, Hook, HookDecision, HookFuture, HookPipeline, PostToolCall,
+    };
     pub use crate::observer::{Notice, Observer};
     pub use crate::policy::{HostPermissions, Policy};
     pub use crate::profile::{CompactionPolicy, RuntimeBuilder, RuntimeProfile};
