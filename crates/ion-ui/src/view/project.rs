@@ -12,7 +12,7 @@ use super::{
     markdown::{self, cut::MarkdownCut},
     prompt,
     row::{Row, Rows},
-    style::{BRAND, DIM, PROMPT, THINK, WARN},
+    style::{BRAND, DIM, THINK, WARN},
     tool::{self, Detail},
 };
 
@@ -45,8 +45,14 @@ impl Projector {
 pub(crate) struct Compact {
     rows: VecDeque<Row>,
     w: u16,
-    prompt: Option<prompt::Cursor>,
-    shrinks: Vec<u16>,
+    // Source positions before and after the staged prompt row. Only an
+    // acknowledged row moves the publication boundary.
+    prompt: Option<PendingPrompt>,
+}
+
+struct PendingPrompt {
+    start: prompt::Cursor,
+    end: prompt::Cursor,
 }
 
 impl Compact {
@@ -64,8 +70,10 @@ impl Compact {
         let mut pending = Self {
             rows: VecDeque::new(),
             w,
-            prompt: Some(cursor),
-            shrinks: Vec::new(),
+            prompt: Some(PendingPrompt {
+                start: cursor.clone(),
+                end: cursor,
+            }),
         };
         pending.fill(item);
         if lead_blank && !pending.done() {
@@ -79,42 +87,29 @@ impl Compact {
             rows: rows.rows.into(),
             w,
             prompt: None,
-            shrinks: Vec::new(),
         }
     }
 
-    pub(crate) fn resize(&mut self, w: u16) {
-        if w < self.w {
-            // Preserve each earlier wrap boundary, including for source rows
-            // not yet staged. Growth never joins already published lines.
-            if self.prompt.is_some() {
-                self.shrinks.push(w);
-            }
-            self.rewrap(w);
-            self.w = w;
+    pub(crate) fn resize(&mut self, item: &Item, w: u16) {
+        if w == self.w || self.done() {
+            return;
         }
-    }
-
-    fn rewrap(&mut self, w: u16) {
-        let empty = Row::default();
-        let mut rows = Rows::default();
-        for row in self.rows.drain(..) {
-            if self.prompt.is_some() && row.prefix != 0 {
-                prompt(&mut rows, &row.content(), w, 0);
-            } else {
-                rows.wrap(&row.spans, |_, _| 0, (&empty, &empty), w, false);
-            }
+        self.w = w;
+        if let Some(prompt) = &mut self.prompt {
+            // The optional leading blank precedes the staged line.
+            self.rows.pop_back();
+            prompt.start.resize(w);
+            self.fill(item);
+        } else {
+            self.rows = super::row::reflow(self.rows.drain(..), w);
         }
-        self.rows = rows.rows.into();
     }
 
     fn fill(&mut self, item: &Item) {
-        if self.rows.is_empty()
-            && let Some(line) = self.prompt.as_mut().and_then(|p| p.next(item))
-        {
-            self.rows.push_back(line.render());
-            for i in 0..self.shrinks.len() {
-                self.rewrap(self.shrinks[i]);
+        if let Some(prompt) = &mut self.prompt {
+            prompt.end.clone_from(&prompt.start);
+            if let Some(line) = prompt.end.next(item) {
+                self.rows.push_back(line.render());
             }
         }
     }
@@ -135,7 +130,12 @@ impl Compact {
 
     pub(crate) fn advance(&mut self, item: &Item) {
         self.rows.pop_front();
-        self.fill(item);
+        if self.rows.is_empty()
+            && let Some(prompt) = &mut self.prompt
+        {
+            prompt.start.clone_from(&prompt.end);
+            self.fill(item);
+        }
     }
 
     pub(crate) fn done(&self) -> bool {
@@ -182,17 +182,6 @@ pub(super) fn part_text(part: &ContentPart) -> Option<Cow<'_, str>> {
         ContentPart::Image(img) => tool::image(&ImageInfo::from(img)).into(),
         ContentPart::ToolCall { .. } | ContentPart::ToolResult { .. } => return None,
     })
-}
-
-fn prompt(out: &mut Rows, text: &str, w: u16, at: usize) {
-    let rail = Row::plain("┃ ", PROMPT);
-    out.wrap(
-        &[crate::Span::new(text, PROMPT)],
-        |_, off| at + off,
-        (&rail, &rail),
-        w,
-        true,
-    );
 }
 
 pub(super) fn reasoning(out: &mut Rows, text: &str, w: u16, at: usize) {

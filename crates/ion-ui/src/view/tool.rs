@@ -207,9 +207,10 @@ fn render_bounded(
     }
     if let Some(summary) = summary {
         if detail.expanded() {
-            output_line(&mut out, tool, &summary, DIM, &rail, w, 1);
+            output_line(&mut out, true, &summary, DIM, &rail, w, 1);
         }
     } else if detail.expanded() {
+        let prose = prose_output(tool, *status);
         let mut hunk = false;
         let header_rows = out.rows.len();
         let mut at = 1;
@@ -219,7 +220,7 @@ fn render_bounded(
             && !text.contains(err)
             && !tail.is_some_and(|s| s.contains(err))
         {
-            out.literal(err, ERR, &rail, &rail, w, at);
+            output_line(&mut out, true, err, ERR, &rail, w, at);
             at += err.len() + 1;
         }
         let text = if error
@@ -245,7 +246,7 @@ fn render_bounded(
             } else {
                 Style::default()
             };
-            output_line(&mut out, tool, line, style, &rail, w, at);
+            output_line(&mut out, prose, line, style, &rail, w, at);
             at += line.len() + 1;
         }
         if let Some(tail) = tail {
@@ -256,12 +257,12 @@ fn render_bounded(
             at += tail.len() + 1;
         }
         for img in images {
-            out.push(Row::plain(image(img), DIM), at);
+            metadata(&mut out, &image(img), w, at);
             at += 1;
         }
         if let Some(a) = artifact {
             if captured.is_some_and(|p| p.clipped) {
-                out.push(Row::plain("[Preview limited to 64 KiB]", DIM), at);
+                metadata(&mut out, "[Preview limited to 64 KiB]", w, at);
             } else if captured.is_none() {
                 let id: String = a.id.0.chars().take(12).collect();
                 let label = if a.complete {
@@ -269,7 +270,7 @@ fn render_bounded(
                 } else {
                     "partial output captured"
                 };
-                out.push(Row::plain(format!("[{label}: artifact {id}]"), DIM), at);
+                metadata(&mut out, &format!("[{label}: artifact {id}]"), w, at);
             }
         }
     } else if matches!(status, ToolStatus::Error | ToolStatus::Unknown) {
@@ -296,7 +297,21 @@ fn render_bounded(
         } else {
             text
         };
-        line_row(&mut out, text, status_style(*status), &rail, w);
+        // Keep compact diagnostics bounded even for a single enormous
+        // stderr line, but show a wrap rather than silently losing the cause.
+        let inner = w.saturating_sub(width(&rail.text(), w) as u16).max(1);
+        let limit = cap.saturating_sub(out.rows.len()).min(3);
+        if limit > 0 {
+            let mut lines = super::flow(text, inner);
+            let end = lines.nth(limit - 1).map_or(text.len(), |r| r.end);
+            let clipped = lines.next().is_some();
+            let style = status_style(*status);
+            output_line(&mut out, true, &text[..end], style, &rail, w, 1);
+            if clipped && let Some(last) = out.rows.last_mut() {
+                last.push("…", style);
+                *last = last.clipped(w);
+            }
+        }
     } else if diff && (tool == "edit" || !changes.is_empty()) {
         // A one-line preview should show an actual change, not just its coordinates.
         let preview = match changes.as_slice() {
@@ -327,12 +342,7 @@ fn render_bounded(
         && (captured.is_some() || preview != "[output omitted]")
     {
         let tail_text = tail.unwrap_or(text);
-        let lines: Vec<_> = tail_text
-            .lines()
-            .rev()
-            .filter(|s| !s.trim().is_empty())
-            .take(3)
-            .collect();
+        let lines = tail_text.lines().filter(|s| !s.trim().is_empty());
         // A single long line can span both slices. Only count terminated
         // lines in the head when the middle of the capture is missing.
         let total = tail_text.lines().count()
@@ -341,10 +351,7 @@ fn render_bounded(
             } else {
                 0
             };
-        let mut shortened = false;
-        for line in lines.into_iter().rev() {
-            shortened |= line_row(&mut out, line, Style::default(), &rail, w);
-        }
+        let shortened = output_tail(&mut out, lines, Style::default(), &rail, w);
         if total > 3 && !partial {
             let bound = if clipped { "≥" } else { "" };
             line_row(
@@ -447,10 +454,11 @@ fn nested(
                 Style::default()
             };
             if let Some(summary) = web_summary(detail, &call.tool, call.status, &call.preview) {
-                line_row(out, &summary, DIM, &rail, w);
+                output_line(out, true, &summary, DIM, &rail, w, 0);
             } else {
+                let prose = prose_output(&call.tool, call.status);
                 for line in call.preview.lines() {
-                    output_line(out, &call.tool, line, style, &rail, w, 0);
+                    output_line(out, prose, line, style, &rail, w, 0);
                 }
             }
         }
@@ -471,16 +479,31 @@ fn web_summary(detail: Detail, tool: &str, status: ToolStatus, preview: &str) ->
     ion_harness::WebTool::summary(tool, preview)
 }
 
+// Attachment labels have one synthetic source position, even when wrapped.
+fn metadata(out: &mut Rows, text: &str, w: u16, at: usize) {
+    let empty = Row::default();
+    out.wrap(
+        &[crate::Span::new(text, DIM)],
+        |_, _| at,
+        (&empty, &empty),
+        w,
+        true,
+    );
+}
+
+fn prose_output(tool: &str, status: ToolStatus) -> bool {
+    status == ToolStatus::Error || matches!(tool, "subagent" | "web_search" | "web_fetch")
+}
+
 fn output_line(
     out: &mut Rows,
-    tool: &str,
+    prose: bool,
     line: &str,
     style: Style,
     rail: &Row,
     w: u16,
     at: usize,
 ) {
-    let prose = matches!(tool, "subagent" | "web_search" | "web_fetch");
     out.wrap(
         &[crate::Span::new(line, style)],
         |_, off| at + off,
@@ -488,6 +511,43 @@ fn output_line(
         w,
         prose,
     );
+}
+
+// Bound the tail by visual rows, not source lines. Scan even a long
+// unbroken line without building a Row for every screenful of output.
+pub(super) fn output_tail<'a>(
+    out: &mut Rows,
+    lines: impl DoubleEndedIterator<Item = &'a str>,
+    style: Style,
+    rail: &Row,
+    w: u16,
+) -> bool {
+    const LIMIT: usize = 3;
+    let inner = w.saturating_sub(width(&rail.text(), w) as u16).max(1);
+    let mut tail = Vec::with_capacity(LIMIT);
+    let mut starts = std::collections::VecDeque::with_capacity(LIMIT);
+    let mut remaining = LIMIT;
+    let mut shortened = false;
+    for line in lines.rev().take(LIMIT) {
+        if remaining == 0 {
+            shortened = true;
+            break;
+        }
+        starts.clear();
+        for r in spans(line, inner) {
+            if starts.len() == remaining {
+                starts.pop_front();
+                shortened = true;
+            }
+            starts.push_back(r.start);
+        }
+        tail.push(&line[starts[0]..]);
+        remaining -= starts.len();
+    }
+    for line in tail.into_iter().rev() {
+        out.literal(line, style, rail, rail, w, out.rows.len());
+    }
+    shortened
 }
 
 fn diagnostic(text: &str) -> Option<&str> {

@@ -13,8 +13,7 @@ pub(super) struct Cursor {
     base: usize,
     start: usize,
     previous: Option<Range<usize>>,
-    inner: u16,
-    rail: bool,
+    width: u16,
 }
 
 pub(super) struct Line<'a> {
@@ -36,6 +35,7 @@ impl Line<'_> {
         } else {
             Row::default()
         };
+        row.prose = true;
         if let Some(last) = self.previous {
             row.join(&self.text, last, self.range.clone());
         }
@@ -56,9 +56,12 @@ impl Cursor {
             base: 1,
             start: 0,
             previous: None,
-            inner: if w > 2 { w - 2 } else { w.max(1) },
-            rail: w > 2,
+            width: w,
         }
+    }
+
+    pub fn resize(&mut self, w: u16) {
+        self.width = w;
     }
 
     pub fn next<'a>(&mut self, item: &'a Item) -> Option<Line<'a>> {
@@ -73,7 +76,13 @@ impl Cursor {
             _ => return None,
         };
         let mut next = Some(self.start);
-        let range = flow_row(&text, self.inner, &mut next)?;
+        let rail = self.width > 2;
+        let inner = if rail {
+            self.width - 2
+        } else {
+            self.width.max(1)
+        };
+        let range = flow_row(&text, inner, &mut next)?;
         let source = self.base + self.start;
         let previous = self.previous.take();
         if let Some(start) = next {
@@ -88,8 +97,8 @@ impl Cursor {
             text,
             range,
             previous,
-            inner: self.inner,
-            rail: self.rail,
+            inner,
+            rail,
             source,
         })
     }

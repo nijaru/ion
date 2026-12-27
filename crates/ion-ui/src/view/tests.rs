@@ -305,12 +305,25 @@ fn partial_bash_capture_does_not_replace_the_observed_tail_with_a_prefix() {
 }
 
 #[test]
-fn compact_bash_discloses_a_clipped_line_only_when_it_does_not_fit() {
+fn compact_bash_wraps_the_tail_and_discloses_only_omitted_rows() {
     let output = format!("{}suffix", "日".repeat(17));
     let bash = kind("bash", ToolStatus::Ok, &output);
     let compact = tool::render(&bash, 24, Detail::Inline(true), None).rows;
+    assert_eq!(compact.len(), 3);
+    assert_eq!(
+        compact[1..].iter().map(Row::content).collect::<String>(),
+        output
+    );
+
+    let long = kind(
+        "bash",
+        ToolStatus::Ok,
+        &format!("{}{output}", "x".repeat(80)),
+    );
+    let compact = tool::render(&long, 24, Detail::Inline(true), None).rows;
+    assert_eq!(compact.len(), 5);
+    assert!(compact[3].text().ends_with("suffix"));
     line(&compact, "  │ … Ctrl+O for details");
-    assert!(!compact[1].text().contains("suffix"));
 
     let detail = tool::render(&bash, 24, Detail::Expanded, None).rows;
     assert!(detail.last().unwrap().text().ends_with("suffix"));
@@ -452,7 +465,7 @@ fn prompt_seeks_preserve_literal_wrap_selection_and_source_offsets() {
 }
 
 #[test]
-fn unstaged_prompt_lines_keep_prior_wrap_boundaries_across_shrinks() {
+fn pending_prompt_reflows_only_unpublished_text_on_each_resize() {
     let item = item(
         1,
         ItemKind::Operator("published\nabcdefghijklmnopq\n界界界\n".into()),
@@ -461,18 +474,80 @@ fn unstaged_prompt_lines_keep_prior_wrap_boundaries_across_shrinks() {
     assert_eq!(pending.row().unwrap().content(), "published");
     pending.advance(&item);
     for width in [8, 20, 6] {
-        pending.resize(width);
+        pending.resize(&item, width);
     }
+    assert_eq!(pending.row().unwrap().text(), "┃ abcd");
+    pending.advance(&item);
+    pending.resize(&item, 15);
     let mut got = Vec::new();
     while let Some(row) = pending.row() {
-        got.push(row.content());
+        got.push(row.text());
         pending.advance(&item);
     }
-    // Original ten-column lines split at six, then at four. Growth never joins them.
+    assert_eq!(got, ["┃ efghijklmnopq", "┃ 界界界", "┃ "]);
+}
+
+#[test]
+fn pending_reply_reflows_styled_words_and_code_without_old_line_breaks() {
+    let reply = item(1, assistant(vec![ContentPart::Text(
+        "already sent\n\n> **one two three four five six seven**\n\n```\nabc def ghi jkl mno\n```".into(),
+    )]));
+    let mut pending = super::Compact::new(&reply, 48, false, Detail::Inline(false), None);
+    assert_eq!(pending.row().unwrap().text(), "already sent");
+    pending.advance(&reply);
+    pending.resize(&reply, 12);
+    pending.advance(&reply);
+    assert_eq!(pending.row().unwrap().text(), "│ one two");
+    pending.advance(&reply);
+    pending.resize(&reply, 19);
+    let row = pending.row().unwrap();
+    assert_eq!(row.text(), "│ three four five");
+    assert!(row.spans.last().unwrap().style.bold);
+    pending.advance(&reply);
+    assert_eq!(pending.row().unwrap().text(), "│ six seven");
+    pending.advance(&reply);
+    pending.advance(&reply);
+    assert_eq!(pending.row().unwrap().text(), "│ abc def ghi jkl m");
+    pending.advance(&reply);
+    assert_eq!(pending.row().unwrap().text(), "│ no");
+    pending.advance(&reply);
+    assert!(pending.done());
+}
+
+#[test]
+fn prompt_tab_after_a_full_row_is_not_consumed_as_zero_cells() {
+    let prompt = item(1, ItemKind::Operator("12345678\ttail".into()));
     assert_eq!(
-        got,
-        ["abcd", "ef", "ghij", "klmn", "op", "q", "界界", "界", ""]
+        super::Projector::compact(&prompt, 10),
+        ["┃ 12345678", "┃     tail"]
     );
+}
+
+#[test]
+fn unicode_word_breaks_work_in_prompts_and_streamed_and_committed_replies() {
+    let text = "alpha\u{2003}bravo";
+    let items = [
+        item(1, ItemKind::Operator(text.into())),
+        item(2, assistant(vec![ContentPart::Text(text.into())])),
+    ];
+    let mut view = super::Viewport::default();
+    let mut live = super::LiveRows::default();
+    let tail = ion_session::LiveTail {
+        text: text.into(),
+        ..Default::default()
+    };
+    for w in [48, 10, 32, 9] {
+        view.set_geometry(w, false, false, ToolDisplay::default());
+        live.update(&tail, w, false, true);
+        let rows = view.snapshot(&items, live.slices(), 20);
+        assert_eq!(
+            rows.iter()
+                .filter(|r| r.content().contains("bravo"))
+                .count(),
+            3,
+            "{w}: {rows:?}"
+        );
+    }
 }
 
 #[test]
@@ -494,7 +569,7 @@ fn user_turn_spacing_and_prompt_preserve_literal_markdown() {
     let row = line(&layout.rows, "┃ **literal**");
     assert_eq!(row.spans[0].style, PROMPT);
     let mut pending = super::Compact::new(&prompt, 80, true, Detail::Inline(true), None);
-    pending.resize(8);
+    pending.resize(&prompt, 8);
     assert!(pending.row().unwrap().spans.is_empty());
     pending.advance(&prompt);
     let mut text = String::new();
@@ -963,15 +1038,23 @@ fn long_tool_targets_leave_room_for_plain_text_status() {
     )
     .rows;
     assert_eq!(narrow[0].text(), "3 1? 1! 1–");
-    for (rows, labels, indent) in [
-        (&rows, ["outcome unknown", "skipped", "error"], "  "),
-        (&narrow, ["unknown", "skip", "error"], ""),
+    for (rows, labels, indent, skipped) in [
+        (&rows, ["outcome unknown", "skipped", "error"], "  ", 3),
+        (&narrow, ["unknown", "skip", "error"], "", 4),
     ] {
-        for (i, label) in [1, 3, 4].into_iter().zip(labels) {
+        for (i, label) in [1, skipped, skipped + 1].into_iter().zip(labels) {
             assert!(rows[i].text().ends_with(label), "{:?}", rows[i].text());
         }
         assert!(rows[2].text().starts_with(&format!("│ {indent}failed")));
-        assert!(rows[5].text().starts_with(&format!("  {indent}failed")));
+        assert!(
+            rows[skipped + 2]
+                .text()
+                .starts_with(&format!("  {indent}failed"))
+        );
+        if indent.is_empty() {
+            assert_eq!(rows[3].text(), "│ once");
+            assert_eq!(rows[skipped + 3].text(), "  once");
+        }
     }
 }
 

@@ -872,6 +872,21 @@ fn phone_previews_and_status_wrap_at_word_boundaries() {
 }
 
 #[test]
+fn phone_queue_preview_counts_graphemes_not_scalars() {
+    let mut app = TuiApp::new(22, 24);
+    app.activate(TurnId(1));
+    let word = "e\u{301}".repeat(10);
+    app.queue_prompt(format!("{word} tail"), false);
+    for w in [22, 48, 22] {
+        app.resize(w, 24);
+        let rows = app.status_rows(4, true);
+        let text = rows.iter().map(Row::text).collect::<String>();
+        assert!(text.starts_with(&format!("Steering: {word}")), "{text}");
+        assert!(text.ends_with("tail"), "{text}");
+    }
+}
+
+#[test]
 fn narrow_activity_keeps_the_queue_count_in_the_footer() {
     let mut app = TuiApp::new(40, 8);
     app.activate(TurnId(1));

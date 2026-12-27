@@ -203,7 +203,10 @@ impl TuiApp {
                     }
                 }
                 if let Some(p) = &mut self.publication {
-                    p.rows.resize(content_width(self.size.0));
+                    p.rows.resize(
+                        &self.transcript.items()[self.next_item],
+                        content_width(self.size.0),
+                    );
                 }
             }
             let blank = Row::default();

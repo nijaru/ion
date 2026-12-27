@@ -572,6 +572,26 @@ fn wraps_words_but_keeps_every_byte_and_hard_indent() {
 }
 
 #[test]
+fn full_lines_before_a_hard_break_do_not_insert_phantom_rows() {
+    let mut c = Composer::default();
+    c.insert("one two  \n12345678 \r\nnext");
+    for w in [20, 8, 9, 8] {
+        c.set_wrap_width(w);
+        let rows = c.layout();
+        assert_eq!(
+            rows.ranges
+                .iter()
+                .map(|r| &rows.text[r.clone()])
+                .collect::<Vec<_>>(),
+            ["one two  ", "12345678 ", "next"],
+        );
+        assert_eq!((rows.row, rows.col), (2, 4));
+    }
+    c.key(Key::Up);
+    assert_eq!(c.caret(), "one two  \n1234".len());
+}
+
+#[test]
 fn navigates_visible_rows_and_restores_the_preferred_display_column() {
     let mut c = Composer::default();
     c.set_wrap_width(8);

@@ -1,10 +1,10 @@
-use std::{mem::size_of, ops::Range};
+use std::{collections::VecDeque, mem::size_of, ops::Range};
 
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
     Span, Style,
-    display::{glyph, printable_ascii, spans, width},
+    display::{glyph, printable_ascii, spans, width, wrap_cells, wrap_space},
     screen::Continuation,
 };
 
@@ -12,6 +12,7 @@ use crate::{
 pub(crate) struct Row {
     pub spans: Vec<Span>,
     pub(super) prefix: usize,
+    pub(super) prose: bool,
     // Only multi-line table rows need separate reading order per column.
     pub(super) cells: Box<[CellRun]>,
     pub wrap: Wrap,
@@ -57,6 +58,7 @@ impl Row {
         }
     }
 
+    #[cfg(test)]
     pub fn content(&self) -> String {
         let text = self.text();
         text[self.prefix..].to_owned()
@@ -206,6 +208,7 @@ impl Rows {
             } else {
                 next.clone()
             };
+            row.prose = prose;
             row.prefix = row.spans.iter().map(|s| s.text.len()).sum();
             if inner != w && (j != 0 || prefix == next) {
                 row.continuation.indent = indent as u16;
@@ -244,25 +247,81 @@ impl Rows {
     }
 }
 
+// Only the unpublished suffix is available here. Undo soft wraps within
+// that suffix, preserving styled runs and hard breaks (including blank rows).
+pub(super) fn reflow(rows: impl Iterator<Item = Row>, w: u16) -> VecDeque<Row> {
+    let mut rows = rows.peekable();
+    let mut out = Rows::default();
+    while let Some(first) = rows.next() {
+        let mut body = Row::default();
+        let prefix = split_prefix(&first, &mut body);
+        let mut next = None;
+        while let Some(row) = rows.next_if(|r| r.wrap != Wrap::Break) {
+            // The gap also counts trailing spaces already in the rendered row.
+            let gap = row.continuation.gap.unwrap_or(0);
+            if first.prose && gap != 0 {
+                let trailing = body
+                    .spans
+                    .iter()
+                    .rev()
+                    .flat_map(|s| s.text.bytes().rev())
+                    .take(gap)
+                    .take_while(|&b| b == b' ')
+                    .count();
+                let style = body.spans.last().map_or_default(|s| s.style);
+                body.push(&" ".repeat(gap.saturating_sub(trailing)), style);
+            }
+            let rail = split_prefix(&row, &mut body);
+            next.get_or_insert(rail);
+        }
+        // A single-row list item has no continuation to sample. Hang
+        // new rows under its text rather than repeating the bullet.
+        let next = next.unwrap_or_else(|| {
+            if first.prefix != 0 && first.continuation.indent == 0 {
+                Row::plain(" ".repeat(width(&prefix.text(), w)), Default::default())
+            } else {
+                prefix.clone()
+            }
+        });
+        out.wrap(&body.spans, |_, _| 0, (&prefix, &next), w, first.prose);
+    }
+    out.rows.into()
+}
+
+fn split_prefix(row: &Row, body: &mut Row) -> Row {
+    let mut prefix = Row::default();
+    let mut left = row.prefix;
+    for span in &row.spans {
+        let n = left.min(span.text.len());
+        prefix.push(&span.text[..n], span.style);
+        body.push(&span.text[n..], span.style);
+        left -= n;
+    }
+    prefix
+}
+
 pub(crate) fn flow(s: &str, w: u16) -> impl Iterator<Item = Range<usize>> {
     let mut start = Some(0);
     std::iter::from_fn(move || flow_row(s, w, &mut start))
 }
 
 pub(super) fn flow_row(s: &str, w: u16, start: &mut Option<usize>) -> Option<Range<usize>> {
+    let w = w.max(1);
     let at = start.take()?;
     let s = &s[at..];
     let mut col = 0;
     let mut space = None;
+    let mut word = false;
     for (i, g) in s.grapheme_indices(true) {
         if matches!(g, "\n" | "\r\n") {
             *start = Some(at + i + g.len());
             return Some(at..at + i);
         }
-        if g == " " && i != 0 && !s[..i].ends_with(' ') {
+        let sep = wrap_space(g);
+        if sep && word && !s[..i].ends_with(' ') {
             space = Some(i);
         }
-        let (_, n) = glyph(g, w, col);
+        let n = wrap_cells(g, w, col);
         if col + n > usize::from(w) {
             let end = space.unwrap_or(i);
             let rest = space.map_or(&s[end..], |_| s[end..].trim_start_matches(' '));
@@ -276,6 +335,12 @@ pub(super) fn flow_row(s: &str, w: u16, start: &mut Option<usize>) -> Option<Ran
             }
             return Some(at..at + end);
         }
+        // Only ASCII spaces can be elided and restored as selection
+        // padding. Keep tabs and Unicode separators in the source range.
+        if sep && word && g != " " {
+            space = Some(i + g.len());
+        }
+        word |= !sep;
         col += n;
     }
     Some(at..at + s.len())

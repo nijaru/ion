@@ -518,6 +518,42 @@ fn phone_resize_preserves_draft_context_and_effort() {
 }
 
 #[test]
+fn phone_reflows_a_submitted_prompt_and_keeps_draft_lines_adjacent() {
+    let mut pty = Pty::open("phone");
+    pty.wait_visible("fixture · high");
+    pty.send("\x1b[21~");
+    pty.wait_for("\x1b[?1049h");
+    pty.send("GATE abcdefgh\u{2003}bravo\r");
+    pty.wait_visible("HEAD-LIVE");
+    pty.send("\x1b[200~12345678901234567890 \nnext\x1b[201~");
+    pty.wait_visible("next");
+    for cols in [22, 80, 22] {
+        pty.resize(cols, 32);
+        let prompt = if cols == 22 {
+            "┃ bravo"
+        } else {
+            "┃ GATE abcdefgh\u{2003}bravo"
+        };
+        pty.wait_visible(prompt);
+        let screen = pty.parser.screen();
+        let frame = screen.contents();
+        assert!(frame.contains("HEAD-LIVE"), "{frame}");
+        let (y, x) = screen.cursor_position();
+        let lines = screen.rows(0, cols).collect::<Vec<_>>();
+        assert_eq!(
+            lines[y as usize - 1].trim(),
+            "12345678901234567890",
+            "{frame}"
+        );
+        assert_eq!(lines[y as usize].trim(), "next", "{frame}");
+        assert_eq!(x, 5);
+    }
+    pty.signal("-TERM");
+    pty.wait_for("ION_FIXTURE_OK");
+    pty.finish();
+}
+
+#[test]
 fn native_pty_preserves_draft_across_disclosure_and_resize_and_restores_on_sigterm() {
     let mut pty = Pty::open("editor");
     pty.wait_for("ion\x1b[0m");

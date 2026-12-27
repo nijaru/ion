@@ -3,6 +3,8 @@ mod shortcuts;
 
 use std::ops::Range;
 
+use unicode_segmentation::UnicodeSegmentation;
+
 use super::{
     Surface, TuiApp,
     commands::{Choice, MenuKind},
@@ -507,16 +509,16 @@ impl TuiApp {
         let lines = if queued == 1 { slots.min(2) } else { 1 };
         for (prefix, text) in self.previews().take(n) {
             let w = w.saturating_sub(prefix.len() as u16);
+            // Bound the preview without cutting a combining sequence or
+            // treating every scalar of a joined emoji as a separate cell.
             let preview: String = text
-                .chars()
+                .graphemes(true)
                 .take(usize::from(w) * lines + 1)
-                .filter(|&c| c != '\r')
-                .map(|c| {
-                    if c.is_control() && !(c == '\n' && lines > 1) {
-                        ' '
-                    } else {
-                        c
-                    }
+                .map(|g| match g {
+                    "\r" => "",
+                    "\n" | "\r\n" if lines > 1 => "\n",
+                    _ if g.chars().any(char::is_control) => " ",
+                    _ => crate::display::glyph(g, w, 0).0,
                 })
                 .collect();
             for (i, part) in flow(&preview, w).take(lines).enumerate() {

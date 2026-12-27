@@ -350,21 +350,12 @@ impl LiveRows {
                     self.tool_search.push(label);
                 }
                 if n == 1 {
-                    let mut recent: Vec<_> = tool
-                        .output
-                        .trim_end_matches('\n')
-                        .lines()
-                        .rev()
-                        .take(3)
-                        .collect();
-                    recent.reverse();
-                    for line in recent {
-                        let mut row = super::tool::output_rail(w, branch, false);
-                        row.push(line, DIM);
-                        let row = row.clipped(w);
-                        self.tool_rows.push(row.clone());
-                        self.tool_search.push(row);
-                    }
+                    let rail = super::tool::output_rail(w, branch, false);
+                    let mut recent = Rows::default();
+                    let lines = tool.output.trim_end_matches('\n').lines();
+                    super::tool::output_tail(&mut recent, lines, DIM, &rail, w);
+                    self.tool_search.extend_from_slice(&recent.rows);
+                    self.tool_rows.extend(recent.rows);
                 }
             }
             if n > LIMIT {

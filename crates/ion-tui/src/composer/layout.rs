@@ -1,5 +1,5 @@
 use super::{Composer, Edit};
-use crate::display::{glyph, width};
+use crate::display::{glyph, width, wrap_cells, wrap_space};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -195,7 +195,7 @@ fn wrap_lines(
         } else {
             line
         };
-        wrap_line(visible, start, w, projection, rows);
+        wrap_line(visible, start, w, projection, rows, end < text.len());
         start = end + 1;
     }
 }
@@ -206,6 +206,7 @@ fn wrap_line(
     w: u16,
     projection: &super::paste::Projection,
     rows: &mut Vec<Range<usize>>,
+    hard_break: bool,
 ) {
     let mut start = 0;
     loop {
@@ -216,18 +217,18 @@ fn wrap_line(
         let mut end = text.len();
         for (i, g) in text[start..].grapheme_indices(true) {
             let i = start + i;
-            let sep = g
-                .chars()
-                .all(|c| c.is_whitespace() && !matches!(c, '\u{a0}' | '\u{202f}'));
+            let sep = wrap_space(g);
             if word && space && !sep {
                 split = Some(i);
             }
-            let x = if col == usize::from(w) { 0 } else { col };
-            col += glyph(g, w, x).1;
+            col += wrap_cells(g, w, col);
             if col > usize::from(w) {
-                end = if g == " " && !space {
+                end = if g == " " && word {
                     // A separating space may hang off the row, but remains editable text.
                     i + 1
+                } else if sep {
+                    // An overflowing separator doesn't push the previous word down.
+                    i
                 } else {
                     split.unwrap_or(i)
                 };
@@ -246,9 +247,9 @@ fn wrap_line(
             }
         }
         rows.push(base + start..base + end);
-        // After a final hanging space the caret belongs on the next row,
-        // just as it will when the next word arrives.
-        if end == text.len() && col <= usize::from(w) {
+        // Only a hanging space at the end of the draft needs another
+        // caret row. A hard break already starts the next line.
+        if end == text.len() && (hard_break || col <= usize::from(w)) {
             break;
         }
         start = end;

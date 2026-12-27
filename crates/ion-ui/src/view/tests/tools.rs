@@ -75,6 +75,82 @@ fn web_results_stay_concise_in_the_conversation() {
 }
 
 #[test]
+fn narrow_tool_metadata_and_diagnostics_wrap_instead_of_losing_the_end() {
+    use ion_session::{ItemKind, transcript::ImageInfo};
+    let mut failure = kind(
+        "bash",
+        ToolStatus::Error,
+        "could not open the requested workspace",
+    );
+    let ItemKind::Tool {
+        images, artifact, ..
+    } = &mut failure
+    else {
+        unreachable!()
+    };
+    images.push(ImageInfo {
+        media_type: "image/png".into(),
+        bytes: 4096,
+    });
+    *artifact = Some(ion_session::ArtifactRef {
+        id: ion_session::ArtifactId("0123456789abcdef".into()),
+        bytes: 100,
+        sha256: [0; 32],
+        complete: true,
+    });
+    for detail in [
+        tool::Detail::History,
+        tool::Detail::Expanded,
+        tool::Detail::Inline(false),
+    ] {
+        let rows = tool::render(&failure, 22, detail, None).rows;
+        assert!(
+            rows.iter()
+                .all(|r| crate::display::width(&r.text(), 22) <= 22),
+            "{rows:?}"
+        );
+        assert!(
+            rows.iter().any(|r| r.content().ends_with("workspace")),
+            "{rows:?}"
+        );
+        if detail.expanded() {
+            let text = rows.iter().map(Row::content).collect::<String>();
+            assert!(
+                text.contains("KiB]") && text.contains("0123456789ab]"),
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn running_tool_shows_the_last_three_visual_rows_across_resize() {
+    use ion_session::{ActiveTool, LiveTail};
+    let mut tool = ActiveTool::new("bash: build");
+    tool.output = "old\nprevious\n0123456789abcdef0123456789abcdefdone".into();
+    let live = LiveTail {
+        active_tools: vec![tool],
+        ..Default::default()
+    };
+    let mut rows = super::super::LiveRows::default();
+    for w in [64, 20, 64, 20] {
+        rows.update(&live, w, false, true);
+        let output = &rows.slices()[5][1..];
+        assert_eq!(output.len(), 3);
+        assert!(
+            output.last().unwrap().text().ends_with("done"),
+            "{output:?}"
+        );
+        if w == 20 {
+            assert_eq!(
+                output.iter().map(Row::text).collect::<Vec<_>>(),
+                ["  │ 0123456789abcdef", "  │ 0123456789abcdef", "  │ done"]
+            );
+        }
+    }
+}
+
+#[test]
 fn web_failures_remain_actionable_at_both_densities() {
     for detail in [
         tool::Detail::Expanded,

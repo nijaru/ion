@@ -27,6 +27,18 @@ pub fn glyph(g: &str, w: u16, col: usize) -> (&str, usize) {
     }
 }
 
+/// A tab at the right edge must occupy cells on the next row instead
+/// of being consumed as zero-width padding on this one.
+pub fn wrap_cells(g: &str, w: u16, col: usize) -> usize {
+    glyph(g, w, if col == usize::from(w) { 0 } else { col }).1
+}
+
+/// Spaces that allow a word break in both drafts and transcript prose.
+pub fn wrap_space(g: &str) -> bool {
+    g.chars()
+        .all(|c| c.is_whitespace() && !matches!(c, '\u{a0}' | '\u{2007}' | '\u{202f}'))
+}
+
 pub fn printable_ascii(s: &str) -> bool {
     s.is_ascii() && s.bytes().all(|b| (b' '..=b'~').contains(&b))
 }
@@ -56,7 +68,7 @@ pub fn spans(s: &str, w: u16) -> impl Iterator<Item = Range<usize>> {
                 col = 0;
                 return Some(i);
             }
-            let n = glyph(g, w, if col == usize::from(w) { 0 } else { col }).1;
+            let n = wrap_cells(g, w, col);
             if col != 0 && col + n > usize::from(w) {
                 col = n;
                 return Some(i);
