@@ -81,6 +81,13 @@ async fn two_waiters() {
         s.contains("amber") && s.contains("First color?")
     })
     .await;
+    // Never send the old draft or a truncated prefix on a pasted reply + Enter.
+    tty.send(&format!("\x1b[200~{}\x1b[201~\r", "🟠".repeat(1023)))
+        .await;
+    tty.until_frame("oversized reply rejected as a unit", |s| {
+        s.contains("Reply exceeds 4096 bytes") && s.contains("amber") && !s.contains('🟠')
+    })
+    .await;
     tty.send(" gold\r").await;
     let (mut follow, req) = request(&sock).await;
     let messages = req["messages"].to_string();
