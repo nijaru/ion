@@ -89,7 +89,7 @@ pub(super) fn resume(
             artifact: None,
         });
     }
-    let mut calls = Vec::new();
+    let mut retries = Vec::new();
     for p in active.pending_intents.values() {
         if active.stopping
             || p.replay == ReplayPolicy::Unsafe
@@ -109,41 +109,21 @@ pub(super) fn resume(
                 tool: p.tool.clone(),
                 args: p.args.clone(),
             };
-            calls.push(DispatchedCall {
+            retries.push(DispatchedCall {
                 retry: true,
                 ..dispatch(&mut step, turn, generation, call, p.replay)
             });
         }
     }
-    if let Some(outcome) = &active.joining {
-        step.end(turn, outcome.clone(), wall_ms);
-    } else if active.stopping {
-        skip(&mut step, active);
-        step.end(turn, TurnOutcome::Stopped, wall_ms);
-    } else if active.is_operator() {
-        step.end(turn, TurnOutcome::Completed, wall_ms);
-    } else {
-        calls.extend(dispatch_queued(&mut step, active, generation)?);
-        if calls.is_empty()
-            && let Some(req) = active.after_batch()
-        {
-            compact(&mut step, active, req, wall_ms)?;
-        } else if calls.is_empty() {
-            let attempt = match active.in_flight_attempt {
-                Some(attempt) => next(attempt)?,
-                None => active.next_attempt,
-            };
-            step.model(turn, attempt);
-        } else {
-            calls.sort_unstable_by_key(|call| call.occ);
-            step.effect = Some(Effect::RunTools {
-                turn,
-                calls,
-                operator: false,
-            });
-        }
-    }
-    Ok(step.build())
+    batch_exit(
+        step,
+        active,
+        Batch::Recovered {
+            generation,
+            retries,
+        },
+        wall_ms,
+    )
 }
 
 pub(super) fn stop(head: &JournalHead, active: &ActiveTurnSummary, wall_ms: WallMs) -> Step {
@@ -161,38 +141,79 @@ pub(super) fn stop(head: &JournalHead, active: &ActiveTurnSummary, wall_ms: Wall
 }
 
 pub(super) fn after_observation(
-    step: &mut Proposal,
+    step: Proposal,
     active: &ActiveTurnSummary,
     request: Option<&crate::CompactRequest>,
     wall_ms: WallMs,
-) -> Result<(), MachineError> {
-    if active.pending_intents.len() != 1 {
-        return Ok(());
-    }
+) -> Result<Step, MachineError> {
+    batch_exit(step, active, Batch::Observed(request), wall_ms)
+}
+
+// The head predates this proposal. A live result covers one intent; recovery
+// has already resolved every old intent and reported all lost delegations.
+enum Batch<'a> {
+    Observed(Option<&'a crate::CompactRequest>),
+    Recovered {
+        generation: u64,
+        retries: Vec<DispatchedCall>,
+    },
+}
+
+fn batch_exit(
+    mut step: Proposal,
+    active: &ActiveTurnSummary,
+    batch: Batch<'_>,
+    wall_ms: WallMs,
+) -> Result<Step, MachineError> {
     let turn = active.turn;
-    if active.stopping {
-        skip(step, active);
-        step.finish(active, TurnOutcome::Stopped, wall_ms);
+    if matches!(batch, Batch::Observed(_)) && active.pending_intents.len() != 1 {
+        return Ok(step.build());
+    }
+    if let Some(outcome) = &active.joining {
+        step.end(turn, outcome.clone(), wall_ms);
+    } else if active.stopping {
+        skip(&mut step, active);
+        match batch {
+            Batch::Observed(_) => step.finish(active, TurnOutcome::Stopped, wall_ms),
+            Batch::Recovered { .. } => step.end(turn, TurnOutcome::Stopped, wall_ms),
+        }
     } else if active.is_operator() {
         step.end(turn, TurnOutcome::Completed, wall_ms);
-    } else if active.unstarted_calls.is_empty() {
-        if !active.steer_pending
+    } else {
+        let (generation, mut calls, request) = match batch {
+            Batch::Observed(request) => (active.generation, Vec::new(), request),
+            Batch::Recovered {
+                generation,
+                retries,
+            } => (generation, retries, None),
+        };
+        for call in active.unstarted_calls.values() {
+            let replay = active
+                .policy(&call.tool)
+                .ok_or_else(|| invalid("undeclared queued tool"))?;
+            calls.push(dispatch(&mut step, turn, generation, call.clone(), replay));
+        }
+        if !calls.is_empty() {
+            calls.sort_unstable_by_key(|call| call.occ);
+            step.effect = Some(Effect::RunTools {
+                turn,
+                calls,
+                operator: false,
+            });
+        } else if !active.steer_pending
             && active.delegations.is_empty()
             && let Some(req) = request.or_else(|| active.after_batch())
         {
-            compact(step, active, req, wall_ms)?;
+            compact(&mut step, active, req, wall_ms)?;
         } else {
-            step.model(turn, active.next_attempt);
+            let attempt = match active.in_flight_attempt {
+                Some(attempt) => next(attempt)?,
+                None => active.next_attempt,
+            };
+            step.model(turn, attempt);
         }
-    } else {
-        let calls = dispatch_queued(step, active, active.generation)?;
-        step.effect = Some(Effect::RunTools {
-            turn,
-            calls,
-            operator: false,
-        });
     }
-    Ok(())
+    Ok(step.build())
 }
 
 fn compact(
@@ -266,24 +287,6 @@ fn compact(
         continuation,
     });
     Ok(())
-}
-
-fn dispatch_queued(
-    step: &mut Proposal,
-    active: &ActiveTurnSummary,
-    generation: u64,
-) -> Result<Vec<DispatchedCall>, MachineError> {
-    active
-        .unstarted_calls
-        .values()
-        .cloned()
-        .map(|call| {
-            let replay = active
-                .policy(&call.tool)
-                .ok_or_else(|| invalid("undeclared queued tool"))?;
-            Ok(dispatch(step, active.turn, generation, call, replay))
-        })
-        .collect()
 }
 
 pub(super) fn dispatch(

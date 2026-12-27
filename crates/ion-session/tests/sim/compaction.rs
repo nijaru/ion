@@ -20,7 +20,7 @@ fn checkpoint(
     prompt: &str,
     continue_after_compaction: bool,
     sibling: bool,
-) -> (Authority, AppliedStep) {
+) -> (Authority, AppliedStep, Option<DispatchedCall>) {
     let mut tools = auth("model").tools().to_vec();
     tools.push(ToolFingerprint {
         name: "compact".into(),
@@ -62,12 +62,58 @@ fn checkpoint(
     if let Event::ToolObserved { compact, .. } = &mut observed {
         *compact = Some(request);
     }
-    (authority, run(j, observed))
+    (authority, run(j, observed), calls(&step).get(1).cloned())
+}
+
+#[test]
+fn live_and_recovered_batch_exits_agree_at_the_same_checkpoint() {
+    let mut cut = MemJournal::new(sid());
+    let (authority, _, sibling) = checkpoint(&mut cut, "finish work", true, true);
+    let target = ExecutionId::current(&cut.head().unwrap()).unwrap();
+    let wall_ms = WallMs(120);
+    let steer = Event::Steer {
+        turn: target.turn,
+        key: None,
+        input: msg("instead"),
+        wall_ms,
+    };
+    let stop = Event::StopRequested {
+        target: target.clone(),
+        wall_ms,
+    };
+    for control in [None, Some(steer), Some(stop)] {
+        let mut live = cut.reopen();
+        if let Some(event) = control {
+            run(&mut live, event);
+        }
+        let mut recovered = live.reopen();
+        // Report the same uncertainty that recovery must infer for an unsafe call.
+        let mut last = observe(sibling.as_ref().unwrap(), "outcome unknown", None);
+        if let Event::ToolObserved { status, .. } = &mut last {
+            *status = ToolStatus::Unknown;
+        }
+        let observed = run(&mut live, last);
+        let resumed = run(
+            &mut recovered,
+            Event::Resume {
+                target: target.clone(),
+                authority: authority.clone(),
+                wall_ms,
+            },
+        );
+        assert_eq!(observed.effect, resumed.effect);
+        assert_eq!(observed.settled, resumed.settled);
+        for journal in [live, recovered] {
+            let records = journal.all_records().unwrap();
+            assert_eq!(fold_head(sid(), &records).unwrap(), journal.head().unwrap());
+        }
+    }
 }
 
 fn recover_sibling(continue_after_compaction: bool) {
     let mut j = MemJournal::new(sid());
-    let (authority, observed) = checkpoint(&mut j, "finish work", continue_after_compaction, true);
+    let (authority, observed, _) =
+        checkpoint(&mut j, "finish work", continue_after_compaction, true);
     assert!(observed.effect.is_none());
     let mut j = j.reopen();
     let mut recover = resume("model");
@@ -706,7 +752,7 @@ fn the_newest_of_two_competing_constraints_survives_a_small_budget() {
 #[test]
 fn generated_continuation_yields_to_a_user_instruction_under_a_small_budget() {
     let mut j = MemJournal::new(sid());
-    let (_, step) = checkpoint(&mut j, "Keep the legacy delimiter.", true, false);
+    let (_, step, _) = checkpoint(&mut j, "Keep the legacy delimiter.", true, false);
     assert!(matches!(
         step.effect,
         Some(Effect::Compact {

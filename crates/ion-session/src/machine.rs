@@ -535,7 +535,7 @@ impl TurnMachine {
                     compact: compact.clone(),
                     scratch,
                 });
-                tools::after_observation(&mut step, active, compact.as_ref(), wall_ms)?;
+                return tools::after_observation(step, active, compact.as_ref(), wall_ms);
             }
             Event::Submit { .. } | Event::Steer { .. } | Event::Operator { .. } => {
                 return Err(invalid("unexpected admission"));
