@@ -140,6 +140,12 @@ impl Terminal {
                 self.view.x = (x.parse::<usize>().unwrap() - 1).min(self.w - 1);
                 self.view.y = (y.parse::<usize>().unwrap() - 1).min(self.h - 1);
             }
+            b'L' => {
+                for _ in 0..args.parse::<usize>().unwrap_or(1) {
+                    self.view.rows.pop();
+                    self.view.rows.insert(self.view.y, vec![' '; self.w]);
+                }
+            }
             b'K' if args.is_empty() => self.view.rows[self.view.y][self.view.x..].fill(' '),
             b'A' => self.view.y = self.view.y.saturating_sub(args.parse().unwrap_or(1)),
             b'J' if args == "2" && self.primary.is_some() => {

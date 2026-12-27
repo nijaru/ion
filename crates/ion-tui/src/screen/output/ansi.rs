@@ -33,7 +33,7 @@ pub(super) fn interrupted_column(buf: &[u8], entered: usize, w: u16) -> u16 {
         let Some(run) = seq.strip_prefix('[') else {
             break;
         };
-        let Some(end) = run.find(['H', 'J', 'm']) else {
+        let Some(end) = run.find(['H', 'J', 'K', 'L', 'm']) else {
             break;
         };
         if run.as_bytes()[end] == b'H' {

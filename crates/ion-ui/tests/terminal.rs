@@ -589,7 +589,7 @@ fn compaction_accepts_input_holds_the_queue_and_can_be_stopped() {
     pty.send("COMPACT\r");
     pty.wait_for("Compacting context");
     pty.send("after compact\x1b[13;3u");
-    pty.wait_for("1 queued");
+    pty.wait_visible("1 queued");
     pty.send("\x1b");
     pty.wait_for("prompt restored");
     // The footer can wrap to two rows depending on the workspace path.
@@ -611,7 +611,7 @@ fn resume_mismatch_keeps_terminal_open_and_preserves_the_draft() {
     pty.send("\x0aand this");
     let out = pty.wait_for("\x1b[22;10H\x1b[?25h");
     assert!(out.contains("and"));
-    assert!(out.contains("keep"));
+    assert!(pty.parser.screen().contents().contains("keep this"));
     pty.signal("-TERM");
     pty.wait_for("ION_FIXTURE_OK");
     pty.finish();

@@ -190,6 +190,40 @@ impl<W: Write> ShadowDiff<W> {
         offset.min(h.saturating_sub(1))
     }
 
+    // Streaming growth isn't terminal reflow. Scroll only what won't fit,
+    // then insert blank lines at the first changed row. IL alone would drop
+    // the bottom of the composer; scrolling first preserves native history.
+    pub(super) fn grow_dock(
+        &self,
+        buf: &mut Vec<u8>,
+        rows: u16,
+        frame: &super::Frame,
+    ) -> io::Result<Option<(Dock, std::ops::Range<u16>)>> {
+        let (Some(dock), Some(old)) = (&self.dock, &self.shadow) else {
+            return Ok(None);
+        };
+        let (w, h) = frame.size();
+        let rows = rows.min(h);
+        if rows <= dock.rows || self.dock_moved(dock) || dock.parked || self.publishing {
+            return Ok(None);
+        }
+        let next = self.place_dock(buf, rows, dock.top)?;
+        let growth = rows - dock.rows;
+        let top = h - rows;
+        let w = usize::from(w);
+        let prefix = frame.cells[usize::from(top) * w..]
+            .chunks_exact(w)
+            .zip(old.cells[usize::from(h - dock.rows) * w..].chunks_exact(w))
+            .take_while(|(a, b)| a == b)
+            .count() as u16;
+        if prefix < dock.rows {
+            position(buf, 0, next.top + prefix)?;
+            write!(buf, "\x1b[{growth}L")?;
+        }
+        let start = top + prefix;
+        Ok(Some((next, start..start + growth)))
+    }
+
     pub(super) fn prepare_dock(
         &self,
         buf: &mut Vec<u8>,
@@ -262,14 +296,39 @@ impl<W: Write> ShadowDiff<W> {
         let w = geometry(w, h).0;
         let mut buf = self.update();
         let resized = self.resized_inline();
-        let mut dock = self.prepare_dock(&mut buf, n, None)?;
+        // When a live preview becomes history, consume its rows from the top.
+        // The bottom-aligned suffix stays where it was, including the draft.
+        let consume = self
+            .dock
+            .as_ref()
+            .filter(|d| n < d.rows && !self.dock_moved(d) && !d.lines.is_empty());
+        let mut dock = if let Some(old) = consume {
+            let mut next = old.clone();
+            next.rows -= 1;
+            next.lines.remove(0);
+            next
+        } else {
+            self.prepare_dock(&mut buf, n, None)?
+        };
         let top = dock.top;
         buf.extend_from_slice(b"\x1b[?25l\x1b[?7l\x1b[0m");
         let mut anchor = None;
-        if !self.publishing && !resized {
+        if consume.is_some() || !dock.lines.is_empty() || (!self.publishing && !resized) {
             position(&mut buf, 0, top)?;
             anchor = Some(buf.len());
-            buf.extend_from_slice(b"\x1b[J");
+            if consume.is_some() {
+                buf.extend_from_slice(b"\x1b[K");
+            } else if !dock.lines.is_empty() {
+                // IL opens a row for the result. At the physical bottom it
+                // drops only the final row, which the next paint must restore.
+                buf.extend_from_slice(b"\x1b[1L");
+                if top + dock.rows == h {
+                    dock.lines
+                        .truncate(usize::from(dock.rows.saturating_sub(1)));
+                }
+            } else {
+                buf.extend_from_slice(b"\x1b[J");
+            }
         }
         let pad = pad.min(w);
         let mut at = Some(pad);
@@ -295,7 +354,6 @@ impl<W: Write> ShadowDiff<W> {
         if style != reset {
             buf.extend_from_slice(b"\x1b[0m");
         }
-        dock.lines.clear();
         dock.x = 0;
         let row = if top < h.saturating_sub(dock.rows) {
             dock.cursor = top;
@@ -303,7 +361,7 @@ impl<W: Write> ShadowDiff<W> {
             // A relative advance stays below the row even if slack disappears during resize.
             let ind = buf.len();
             buf.extend_from_slice(b"\x1bD");
-            RowWrite::Slack { ind, anchor }
+            RowWrite::Slack { ind, anchor, width }
         } else {
             dock.cursor = h - 1;
             position(&mut buf, 0, dock.cursor)?;

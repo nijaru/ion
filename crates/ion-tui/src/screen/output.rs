@@ -66,6 +66,8 @@ impl InlineMark {
 #[derive(Clone, Copy)]
 struct DockRow {
     width: u16,
+    // Width after placement, before painting (for interrupted resizes).
+    prior_width: u16,
     // End of the first cursor move into this row, or zero for unchanged rows.
     entered: usize,
 }
@@ -121,6 +123,7 @@ enum RowWrite {
         width: u16,
     },
     Slack {
+        width: u16,
         ind: usize,
         anchor: usize,
     },
@@ -184,12 +187,8 @@ impl Pending {
                 );
                 // A height shrink scrolls according to the last occupied row.
                 // Unwritten rows still contain the old dock, not the new frame.
-                for (i, line) in next.lines.iter_mut().enumerate().skip(row + 1) {
-                    line.width = if stable {
-                        previous.lines.get(i).map_or(0, |old| old.width)
-                    } else {
-                        0 // A placement change clears the old dock before painting.
-                    };
+                for line in &mut next.lines[row + 1..] {
+                    line.width = line.prior_width;
                 }
             } else {
                 // Until the first completed move, a stable dock still has its
@@ -281,7 +280,7 @@ impl<W: Write> ShadowDiff<W> {
     }
 
     pub fn shadow(&self) -> Option<&Frame> {
-        self.shadow.as_ref()
+        self.shadow.as_ref().filter(|_| !self.publishing)
     }
 
     /// Builds a blank frame using retired storage, never the shadow or a pending write.
@@ -361,9 +360,12 @@ impl<W: Write> ShadowDiff<W> {
             });
         }
         let advance = match p.row {
-            Some(RowWrite::Scroll { lf: at, anchor, .. } | RowWrite::Slack { ind: at, anchor })
-                if p.min_height.is_some() && p.off < at =>
-            {
+            Some(
+                RowWrite::Scroll { lf: at, anchor, .. }
+                | RowWrite::Slack {
+                    ind: at, anchor, ..
+                },
+            ) if p.min_height.is_some() && p.off < at => {
                 // Before the first completed cursor move the old dock is still
                 // the anchor. Until the final advance, text is on its top row.
                 if p.off < anchor {
@@ -475,7 +477,6 @@ impl<W: Write> ShadowDiff<W> {
             if p.osc {
                 return Ok(WriteStatus::Drained);
             }
-            let was_publishing = self.publishing;
             self.publishing = p.row.is_some();
             p.check_geometry(&self.out, self.probe);
             if p.min_height.is_some() || matches!(p.surface, Some(Surface::Screen)) {
@@ -485,11 +486,8 @@ impl<W: Write> ShadowDiff<W> {
                 let old = self.shadow.take();
                 p.frame.or(old)
             } else if p.row.is_some() {
-                // The first row erased the dock. Later rows in this update
-                // advance scrollback without changing the blank shadow.
-                if !was_publishing && let Some(frame) = &mut self.shadow {
-                    frame.clear();
-                }
+                // The retained dock lines still correspond to the same
+                // bottom-aligned frame indices. Paint ignores displaced rows.
                 None
             } else {
                 std::mem::replace(&mut self.shadow, p.frame)
@@ -521,13 +519,20 @@ impl<W: Write> ShadowDiff<W> {
                     dock.top += 1;
                     dock.cursor = dock.top;
                 }
-                // A blocked LF leaves the painted row inside the dock. If it
+                // A blocked advance leaves the painted row inside the dock. If it
                 // reflowed above the bottom cursor, erase every fragment before retrying.
                 if !p.advanced
-                    && let RowWrite::Scroll { width, .. } = row
+                    && let RowWrite::Scroll { width, .. } | RowWrite::Slack { width, .. } = row
                     && let Some(dock) = &mut p.dock
                 {
-                    dock.lines.push(DockRow { width, entered: 0 });
+                    dock.lines.insert(
+                        0,
+                        DockRow {
+                            width,
+                            prior_width: 0,
+                            entered: 0,
+                        },
+                    );
                 }
                 self.rows_left -= u16::from(p.advanced);
                 self.row = Some(match (p.min_height, p.advanced) {
@@ -559,8 +564,16 @@ impl<W: Write> ShadowDiff<W> {
         }
         let (w, h) = frame.size();
         let mut buf = self.update();
+        let mut inserted = 0..0;
         let mut dock = match self.surface {
-            Surface::Inline(n) => Some(self.prepare_dock(&mut buf, n, None)?),
+            Surface::Inline(n) => {
+                if let Some((dock, gap)) = self.grow_dock(&mut buf, n, &frame)? {
+                    inserted = gap;
+                    Some(dock)
+                } else {
+                    Some(self.prepare_dock(&mut buf, n, None)?)
+                }
+            }
             _ => None,
         };
         let (top, physical) = dock
@@ -569,13 +582,31 @@ impl<W: Write> ShadowDiff<W> {
         if let Some(dock) = &mut dock {
             dock.lines.clear();
         }
-        let old = self.shadow.as_ref().filter(|_| !resized);
-        let previous = self.dock.as_ref().filter(|_| old.is_some());
+        let old = self
+            .shadow
+            .as_ref()
+            .filter(|_| !resized || !inserted.is_empty());
+        let previous = self
+            .dock
+            .as_ref()
+            .filter(|_| dock.is_some() && old.is_some());
         buf.extend_from_slice(b"\x1b[?25l\x1b[?7l");
         let reset = self.reset_style();
         let mut style = reset;
         for y in top..h {
             let row = usize::from(y) * usize::from(w);
+            // Frames are bottom-aligned. Rows above the insertion were higher
+            // numbered in the old frame; the suffix keeps its frame indices.
+            let old_y = if y < inserted.start {
+                y + (inserted.end - inserted.start)
+            } else {
+                y
+            };
+            let old_row = usize::from(old_y) * usize::from(w);
+            let prior = previous
+                .filter(|_| !inserted.contains(&y))
+                .and_then(|d| d.lines.get(usize::from(old_y - (h - d.rows))));
+            let old = old.filter(|_| dock.is_none() || prior.is_some());
             // Printed spaces can wrap on resize. Erase the blank suffix instead
             // so the terminal reflows exactly the width tracked by the dock.
             let painted = if dock.is_some() {
@@ -609,8 +640,9 @@ impl<W: Write> ShadowDiff<W> {
                 let n = u16::from(cell.width);
                 let end = i + usize::from(n);
                 if old.is_none_or(|old| {
-                    old.cells[i..end] != frame.cells[i..end]
-                        || old.extra.get(&i) != frame.extra.get(&i)
+                    let j = old_row + usize::from(x);
+                    old.cells[j..j + usize::from(n)] != frame.cells[i..end]
+                        || old.extra.get(&j) != frame.extra.get(&i)
                 }) {
                     if at != Some(x) {
                         move_to(&mut buf, x)?;
@@ -630,7 +662,6 @@ impl<W: Write> ShadowDiff<W> {
                 x += n;
             }
             if let Some(dock) = &mut dock {
-                let prior = previous.and_then(|d| d.lines.get(dock.lines.len()));
                 if painted < w && prior.is_none_or(|line| line.width > painted) {
                     if at != Some(painted) {
                         move_to(&mut buf, painted)?;
@@ -643,6 +674,7 @@ impl<W: Write> ShadowDiff<W> {
                 }
                 dock.lines.push(DockRow {
                     width: painted,
+                    prior_width: prior.map_or(0, |r| r.width),
                     entered,
                 });
             }

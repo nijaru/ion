@@ -249,7 +249,8 @@ fn short_rows_replay_in_bounded_bursts_and_repaint_the_draft() {
         assert_eq!(burst.matches("\x1b[?2026h").count(), 1);
         assert!(burst.ends_with("\x1b[?2026l"));
         assert_eq!(burst.matches("\x1b[?2026l").count(), 1);
-        assert_eq!(burst.matches("\x1b[J").count(), 1);
+        assert!(!burst.contains("\x1b[J"));
+        assert!(!burst.contains("Working"));
         assert!(burst.rfind('x').unwrap() > burst.rfind('\n').unwrap());
     }
     for _ in 0..3 {

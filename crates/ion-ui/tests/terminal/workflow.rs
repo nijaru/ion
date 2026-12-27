@@ -237,7 +237,7 @@ fn slash_workflow_uses_live_pickers_and_quits_during_a_turn() {
     pty.send("\x1b[27u/compact keep the seed\r");
     pty.wait_for("Compacting context");
     pty.send("after compact\x1b[13;3u");
-    pty.wait_for("1 queued");
+    pty.wait_visible("1 queued");
     pty.send("\x1b");
     pty.wait_for("prompt restored");
     pty.send("\x03");

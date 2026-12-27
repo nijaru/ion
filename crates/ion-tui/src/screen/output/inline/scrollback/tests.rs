@@ -632,3 +632,89 @@ fn slack_row_retries_when_shrink_interrupts_publication() {
         );
     }
 }
+
+#[test]
+fn streaming_growth_inserts_only_the_new_line_above_the_composer() {
+    let mut term = Terminal::new(32, 8);
+    term.feed(b"shell1\r\nshell2\r\nshell3\r\n");
+    let mut out = start(&term, Some((0, 3)));
+    for n in 4..=7 {
+        out.enter_inline(n).unwrap();
+        let mut frame = Frame::new(32, 8);
+        for i in 0..n - 3 {
+            frame.put_str(0, 8 - n + i, &format!("reply {i}"), Style::default());
+        }
+        frame.put_str(0, 5, "--- Working ---", Style::default());
+        frame.put_str(0, 6, "draft", Style::default());
+        frame.put_str(0, 7, "footer", Style::default());
+        frame.set_cursor(Some((5, 6)));
+        out.paint(frame).unwrap();
+        if n > 4 {
+            let bytes = std::str::from_utf8(&out.out).unwrap();
+            assert!(!bytes.contains("\x1b[J"), "{bytes:?}");
+            assert_eq!(bytes.matches("reply").count(), 1);
+            for unchanged in ["Working", "draft", "footer"] {
+                assert!(!bytes.contains(unchanged), "{bytes:?}");
+            }
+        }
+        term.drain(&mut out);
+    }
+    term.expect(
+        &["shell1", "shell2"],
+        &[
+            "shell3",
+            "reply 0",
+            "reply 1",
+            "reply 2",
+            "reply 3",
+            "--- Working ---",
+            "draft",
+            "footer",
+        ],
+    );
+    assert_eq!(term.cursor(), (5, 6));
+}
+
+#[test]
+fn committing_preview_and_extra_history_preserves_the_draft_and_rules() {
+    for h in [6, 12] {
+        let mut term = Terminal::new(32, h);
+        term.feed(b"shell\r\n");
+        let mut out = start(&term, Some((0, 1)));
+        let frame = |preview| {
+            let mut f = Frame::new(32, h);
+            if preview {
+                f.put_str(0, h - 4, "partial reply", Style::default());
+            }
+            f.put_str(0, h - 3, "--- Working ---", Style::default());
+            f.put_str(0, h - 2, "draft", Style::default());
+            f.put_str(0, h - 1, "footer", Style::default());
+            f.set_cursor(Some((5, h - 2)));
+            f
+        };
+        out.paint(frame(true)).unwrap();
+        term.drain(&mut out);
+        out.enter_inline(3).unwrap();
+        publish(&mut out, &["final", "second", "third"]);
+        out.paint(frame(false)).unwrap();
+        let bytes = std::str::from_utf8(&out.out).unwrap();
+        assert!(
+            !bytes.contains("\x1b[J") && !bytes.contains("Working") && !bytes.contains("draft"),
+            "{bytes:?}"
+        );
+        term.drain(&mut out);
+        assert_eq!(
+            content(&term),
+            [
+                "shell",
+                "final",
+                "second",
+                "third",
+                "--- Working ---",
+                "draft",
+                "footer"
+            ]
+        );
+        assert_eq!(line(&term.view.rows[term.view.y]), "draft");
+    }
+}

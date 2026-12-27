@@ -77,18 +77,19 @@ async fn compaction_auth_is_guarded_disabled_reloaded_and_fresh_in_new_sessions(
     })
     .await;
     tty.send("\x03/logout summary-local\r").await;
-    tty.until("Compaction model summary-local/summarizer unavailable")
+    tty.until_visible("Compaction model summary-local/summarizer unavailable")
         .await;
     assert!(store.api_key("summary-local").unwrap().is_none());
     tty.send("/compact\r").await;
-    tty.until("Compaction model unavailable; run /login").await;
+    tty.until_visible("Compaction model unavailable; run /login")
+        .await;
     tty.send("/new\r").await;
-    tty.until("Compaction model summary-local/summarizer unavailable; run /login")
+    tty.until_visible("Compaction model summary-local/summarizer unavailable; run /login")
         .await;
 
     // The old summarizer is closed. Changing credentials no longer needs a restart.
     login_key(&mut tty, "summary-local").await;
-    tty.until("Compaction model summary-local/summarizer reloaded")
+    tty.until_visible("Compaction model summary-local/summarizer reloaded")
         .await;
     for new in [false, true] {
         if new {
