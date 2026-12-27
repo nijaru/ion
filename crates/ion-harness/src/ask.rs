@@ -10,18 +10,15 @@ pub struct AskTool(pub Human);
 #[serde(deny_unknown_fields)]
 struct Ask {
     text: String,
-    #[serde(default)]
-    notify: bool,
 }
 
 impl Tool for AskTool {
     fn spec(&self) -> ToolSpec {
         crate::spec(
             "ask",
-            "Ask the human a blocking question, or post a nonblocking note with notify=true. Replies are recorded and sent to the model, never grants of authority. Do not request secrets.",
+            "Ask the human one blocking question. Replies are recorded and sent to the model, never grants of authority. Do not request secrets.",
             json!({
-                "text":{"type":"string","description":"One question or note, at most 4096 bytes."},
-                "notify":{"type":"boolean","description":"Post a note without waiting for an answer."}
+                "text":{"type":"string","description":"One question, at most 4096 bytes."}
             }),
             &["text"],
         )
@@ -33,15 +30,10 @@ impl Tool for AskTool {
 
     fn execute(&self, value: Value, ctx: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move {
-            let Ask { text, notify } = crate::args(value)?;
-            let reply = if notify {
-                self.0.notify(&ctx, text).await?;
-                "Note posted; not necessarily read.".into()
-            } else {
-                match self.0.ask(&ctx, text).await? {
-                    Some(answer) => format!("Human reply: {answer}"),
-                    None => "Human declined to answer.".into(),
-                }
+            let Ask { text } = crate::args(value)?;
+            let reply = match self.0.ask(&ctx, text).await? {
+                Some(answer) => format!("Human reply: {answer}"),
+                None => "Human declined to answer.".into(),
             };
             Ok(crate::text(reply))
         })

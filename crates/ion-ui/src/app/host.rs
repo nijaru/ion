@@ -311,7 +311,7 @@ pub trait TuiHost: Sized {
         Ok(())
     }
 
-    /// One inbox across all tasks belonging to the same trusted host.
+    /// Questions and one-shot approvals for the interactive session.
     fn inbox(&self) -> Option<&ion_agent::DecisionInbox> {
         None
     }

@@ -42,7 +42,6 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
         Some(Choice::MoreSessions) => "load more",
         Some(Choice::Navigate(target)) => target.enter_label(),
         Some(Choice::Recall(_)) => "recall",
-        Some(Choice::Request(_)) => "open",
         Some(Choice::Command(_) | Choice::Change(_)) => "inspect",
         Some(Choice::Job(_)) => "manage",
         Some(Choice::SendLine(_)) => "compose",
@@ -85,9 +84,8 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
         _ if saving => &[select, exit],
         MenuKind::ControlInput => &[select, exit],
         MenuKind::Question(_) | MenuKind::Review(_) => {
-            &["↑↓ choose", "Enter confirm", scroll, exit]
+            &["↑↓ choose", "Enter confirm", scroll, "Esc park"]
         }
-        MenuKind::Note(_) => &["Enter dismiss", scroll, exit],
         MenuKind::Settings if selected.is_none() => &[exit],
         MenuKind::Settings if selected.is_some_and(|r| !r.available) => {
             &["↑↓ move", "Locked", exit]

@@ -6,13 +6,27 @@ use serde_json::json;
 
 use super::*;
 
-fn request(kind: RequestKind) -> Arc<HumanRequest> {
-    Arc::new(HumanRequest {
-        id: Uuid::now_v7(),
-        session: SessionId("task".into()),
-        cwd: "/workspace/with spaces/\u{202e}end".into(),
-        turn: TurnId(1),
-        kind,
+fn prompt(kind: RequestKind) -> Prompt {
+    Prompt {
+        host: DecisionInbox::default(),
+        draft: String::new(),
+        request: Arc::new(HumanRequest {
+            id: Uuid::now_v7(),
+            session: SessionId("task".into()),
+            cwd: "/workspace/with spaces/\u{202e}end".into(),
+            turn: TurnId(1),
+            kind,
+        }),
+    }
+}
+
+fn question() -> Prompt {
+    prompt(RequestKind::Question {
+        at: OccurrenceId {
+            seq: Seq(1),
+            idx: 0,
+        },
+        text: "Choose".into(),
     })
 }
 
@@ -20,7 +34,7 @@ fn request(kind: RequestKind) -> Arc<HumanRequest> {
 fn narrow_review_preserves_each_argument_and_distinguishes_literal_escapes() {
     let spaces = " ".repeat(500);
     let command = format!("printf \\u{{202e}}\u{202e}\n\x1b{spaces}tail");
-    let request = request(RequestKind::Approval {
+    let request = prompt(RequestKind::Approval {
         reason: "Review Bash invocation".into(),
         call: PreToolCall {
             origin: ion_agent::ToolOrigin::Proposed,
@@ -36,8 +50,8 @@ fn narrow_review_preserves_each_argument_and_distinguishes_literal_escapes() {
     });
     let mut app = TuiApp::new(24, 8);
     app.set_mode(crate::Mode::Fullscreen);
-    app.inbox.pending.push(request.clone());
-    app.show_request(request.id);
+    app.set_prompt(Some(request));
+    app.key(RESPOND);
     let mut shown = String::new();
     loop {
         let layout = app.dock_layout();
@@ -74,21 +88,45 @@ fn narrow_review_preserves_each_argument_and_distinguishes_literal_escapes() {
 }
 
 #[test]
+fn arrival_does_not_redirect_menu_input_or_queued_draft_keys() {
+    use crate::TermEvent;
+
+    let mut app = TuiApp::new(80, 24);
+    app.key(RESPOND);
+    assert!(app.menu.is_none());
+    app.search_prompts();
+    app.key(Key::Char('h'));
+    app.set_prompt(Some(question()));
+    app.key(RESPOND);
+    app.key(Key::Char('i'));
+    let menu = app.menu.as_ref().unwrap();
+    assert_eq!(menu.kind, MenuKind::Prompts);
+    assert_eq!(menu.query, "hi");
+    app.key(BACK);
+    app.refresh_inbox(None);
+
+    let mut burst = "typing"
+        .chars()
+        .map(|c| TermEvent::Key(Key::Char(c)))
+        .collect();
+    app.set_prompt(Some(question()));
+    app.input(&mut burst).unwrap();
+    assert_eq!(app.composer.text(), "typing");
+    assert!(app.menu.is_none());
+    app.key(RESPOND);
+    assert!(app.menu.as_ref().unwrap().query.is_empty());
+}
+
+#[test]
 fn cancelled_reply_keeps_focus_until_escape() {
-    let question = request(RequestKind::Question {
-        at: OccurrenceId {
-            seq: Seq(1),
-            idx: 0,
-        },
-        text: "Choose".into(),
-    });
     let mut app = TuiApp::new(60, 16);
     app.composer.insert("ordinary draft");
-    app.inbox.pending.push(question.clone());
-    app.show_inbox();
-    app.show_request(question.id);
+    app.set_prompt(Some(question()));
+    app.key(RESPOND);
     app.key(Key::Char('a'));
-    app.refresh_inbox(None);
+    let replacement = question();
+    let id = replacement.id();
+    app.set_prompt(Some(replacement));
     app.key(Key::Char('b'));
     app.step(crate::TermEvent::Paste("buffered".into()), None)
         .unwrap();
@@ -97,7 +135,10 @@ fn cancelled_reply_keeps_focus_until_escape() {
     assert_eq!(menu.query, "a");
     assert!(menu.warning.as_deref().unwrap().contains("Request closed"));
     app.key(Key::Escape);
-    assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::Inbox);
-    assert!(app.inbox.drafts.is_empty());
+    assert!(app.menu.is_none());
     assert_eq!(app.composer.text(), "ordinary draft");
+    app.key(RESPOND);
+    let menu = app.menu.as_ref().unwrap();
+    assert_eq!(menu.kind, MenuKind::Question(id));
+    assert!(menu.query.is_empty());
 }

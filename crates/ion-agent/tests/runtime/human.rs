@@ -55,12 +55,13 @@ async fn interrupted_question_cannot_answer_a_replacement_with_the_same_provider
     .unwrap();
     let run = session.submit(input("one")).await.unwrap();
     let first = pending(&inbox).await;
+    assert!(inbox.has_pending());
     assert_eq!(&first.session, session.id());
     assert!(matches!(first.kind, RequestKind::Question { .. }));
     assert!(inbox.respond(first.id, Decision::AllowOnce).is_err());
     assert!(run.request_stop().await.unwrap());
     assert_eq!(run.wait().await.unwrap().outcome, TurnOutcome::Stopped);
-    assert!(inbox.pending().is_empty());
+    assert!(!inbox.has_pending());
     let run = session.submit(input("two")).await.unwrap();
     let second = pending(&inbox).await;
     assert_ne!(first.id, second.id);
@@ -116,10 +117,6 @@ async fn delegated_tools_cannot_contact_the_human_but_still_require_approval() {
     let contact = fn_tool(spec("contact"), move |_: Value, ctx: ToolContext| {
         let human = human.clone();
         async move {
-            assert!(matches!(
-                human.notify(&ctx, "Update".into()).await,
-                Err(ion_agent::ToolError::Denied(_))
-            ));
             assert!(matches!(
                 human.ask(&ctx, "Choose".into()).await,
                 Err(ion_agent::ToolError::Denied(_))
@@ -198,6 +195,8 @@ async fn nested_approval_rechecks_authority_and_lost_host_fails_closed() {
         if revoke {
             revoked.store(true, Ordering::SeqCst);
             inbox.respond(request.id, Decision::AllowOnce).unwrap();
+            assert!(!inbox.has_pending());
+            assert!(inbox.respond(request.id, Decision::AllowOnce).is_err());
         } else {
             drop(inbox);
         }
@@ -214,7 +213,7 @@ async fn nested_approval_rechecks_authority_and_lost_host_fails_closed() {
         let why = if revoke {
             "authority revoked"
         } else {
-            "inbox closed"
+            "host closed"
         };
         assert!(records.iter().any(
             |r| matches!(&r.entry, Entry::ToolResult{model_view, ..} if model_view.contains(why))

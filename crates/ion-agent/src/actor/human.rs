@@ -1,4 +1,4 @@
-//! The host owns the inbox. Tools only get a weak posting capability.
+//! The host answers requests. Tools only get a weak posting capability.
 //! Each waiting future owns exactly one live registration, not a reusable grant.
 use std::{
     path::{Path, PathBuf},
@@ -15,7 +15,6 @@ use crate::{
 };
 
 const CAP: usize = 64;
-const NOTES: usize = 32;
 const TEXT: usize = 4096;
 
 #[derive(Debug)]
@@ -30,7 +29,6 @@ pub struct HumanRequest {
 #[derive(Debug)]
 pub enum RequestKind {
     Question { at: OccurrenceId, text: String },
-    Note { at: OccurrenceId, text: String },
     Approval { call: PreToolCall, reason: String },
 }
 
@@ -38,14 +36,14 @@ pub enum RequestKind {
 pub enum Decision {
     Answer(String),
     Decline,
-    Dismiss,
     AllowOnce,
     Deny,
 }
 
 struct Entry {
     request: Arc<HumanRequest>,
-    wait: Option<(CancellationToken, oneshot::Sender<Decision>)>,
+    cancel: CancellationToken,
+    tx: oneshot::Sender<Decision>,
 }
 
 #[derive(Default)]
@@ -78,6 +76,11 @@ impl DecisionInbox {
         self.0.changed.subscribe()
     }
 
+    pub fn has_pending(&self) -> bool {
+        !self.0.lock().is_empty()
+    }
+
+    /// Live requests in registration order. A response must still match its ID.
     pub fn pending(&self) -> Vec<Arc<HumanRequest>> {
         self.0.lock().iter().map(|e| e.request.clone()).collect()
     }
@@ -92,8 +95,7 @@ impl DecisionInbox {
             .position(|e| e.request.id == id)
             .ok_or(stale)?;
         match (&entries[index].request.kind, &decision) {
-            (RequestKind::Note { .. }, Decision::Dismiss)
-            | (RequestKind::Question { .. }, Decision::Decline)
+            (RequestKind::Question { .. }, Decision::Decline)
             | (RequestKind::Approval { .. }, Decision::AllowOnce | Decision::Deny) => {}
             (RequestKind::Question { .. }, Decision::Answer(text)) if valid(text) => {}
             _ => return Err("Invalid decision for this request"),
@@ -101,13 +103,10 @@ impl DecisionInbox {
         let entry = entries.remove(index);
         drop(entries);
         self.0.changed.send_replace(());
-        if let Some((cancel, tx)) = entry.wait {
-            if cancel.is_cancelled() {
-                return Err(stale);
-            }
-            tx.send(decision).map_err(|_| stale)?;
+        if entry.cancel.is_cancelled() {
+            return Err(stale);
         }
-        Ok(())
+        entry.tx.send(decision).map_err(|_| stale)
     }
 }
 
@@ -141,29 +140,21 @@ impl Human {
         turn: TurnId,
         cancel: &CancellationToken,
         kind: RequestKind,
-    ) -> Result<Option<Decision>, ToolError> {
+    ) -> Result<Decision, ToolError> {
         let id = Uuid::now_v7();
-        let note = matches!(kind, RequestKind::Note { .. });
         let rx = {
             let state = self
                 .0
                 .upgrade()
-                .ok_or_else(|| ToolError::Denied("No human inbox".into()))?;
+                .ok_or_else(|| ToolError::Denied("No decision host".into()))?;
             let mut entries = state.lock();
             if cancel.is_cancelled() {
                 return Err(ToolError::Cancelled);
             }
-            if entries.len() >= CAP
-                || (note && entries.iter().filter(|e| e.wait.is_none()).count() >= NOTES)
-            {
-                return Err(ToolError::Failed("Human inbox full".into()));
+            if entries.len() >= CAP {
+                return Err(ToolError::Failed("Too many pending decisions".into()));
             }
-            let (wait, rx) = if note {
-                (None, None)
-            } else {
-                let (tx, rx) = oneshot::channel();
-                (Some((cancel.clone(), tx)), Some(rx))
-            };
+            let (tx, rx) = oneshot::channel();
             entries.push(Entry {
                 request: Arc::new(HumanRequest {
                     id,
@@ -172,28 +163,24 @@ impl Human {
                     turn,
                     kind,
                 }),
-                wait,
+                cancel: cancel.clone(),
+                tx,
             });
             drop(entries);
             state.changed.send_replace(());
             rx
         };
-        let Some(rx) = rx else { return Ok(None) };
-        // Do not retain the inbox across this wait. Closing the host drops tx.
+        // Do not retain the host across this wait. Closing the host drops tx.
         let _registration = Registration { state: &self.0, id };
         tokio::select! {
             biased;
             () = cancel.cancelled() => Err(ToolError::Cancelled),
-            result = rx => result.map(Some).map_err(|_| ToolError::Denied("Human inbox closed".into())),
+            result = rx => result.map_err(|_| ToolError::Denied("Decision host closed".into())),
         }
     }
 
-    async fn send(
-        &self,
-        ctx: &ToolContext,
-        text: String,
-        note: bool,
-    ) -> Result<Option<Decision>, ToolError> {
+    /// None means the operator explicitly declined to answer.
+    pub async fn ask(&self, ctx: &ToolContext, text: String) -> Result<Option<String>, ToolError> {
         let scope = ctx
             .scope
             .as_ref()
@@ -211,32 +198,24 @@ impl Human {
                 "Expected nonempty text up to 4096 bytes".into(),
             ));
         }
-        let at = scope.occ;
-        let kind = if note {
-            RequestKind::Note { at, text }
-        } else {
-            RequestKind::Question { at, text }
+        let kind = RequestKind::Question {
+            at: scope.occ,
+            text,
         };
-        self.post(
-            &scope.session,
-            scope.profile.cwd(),
-            scope.turn,
-            &scope.cancel,
-            kind,
-        )
-        .await
-    }
-
-    /// None means the operator explicitly declined to answer.
-    pub async fn ask(&self, ctx: &ToolContext, text: String) -> Result<Option<String>, ToolError> {
-        match self.send(ctx, text, false).await? {
-            Some(Decision::Answer(text)) => Ok(Some(text)),
-            _ => Ok(None),
+        match self
+            .post(
+                &scope.session,
+                scope.profile.cwd(),
+                scope.turn,
+                &scope.cancel,
+                kind,
+            )
+            .await?
+        {
+            Decision::Answer(text) => Ok(Some(text)),
+            Decision::Decline => Ok(None),
+            _ => Err(ToolError::Denied("Expected an answer or decline".into())),
         }
-    }
-
-    pub async fn notify(&self, ctx: &ToolContext, text: String) -> Result<(), ToolError> {
-        self.send(ctx, text, true).await.map(|_| ())
     }
 }
 
@@ -268,7 +247,7 @@ impl Approval for Human {
                 .post(session, cwd, call.turn, cancel, kind)
                 .await
                 .map_err(|err| HookError(err.to_string()))?;
-            Ok(matches!(reply, Some(Decision::AllowOnce)) && !cancel.is_cancelled())
+            Ok(matches!(reply, Decision::AllowOnce) && !cancel.is_cancelled())
         })
     }
 }

@@ -436,7 +436,7 @@ fn help_shows_draft_aliases_and_contextual_actions() {
         "/resume: Ctrl+S · Sort",
         "/model: Ctrl+S · Pin or unpin",
         "/resume · Browse saved sessions",
-        "/inbox · Review pending requests (Alt+R)",
+        "Alt+R · Answer a pending question or review an action",
     ] {
         assert!(rows.iter().any(|row| row.label.contains(hint)), "{hint}");
     }

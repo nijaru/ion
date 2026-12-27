@@ -170,7 +170,7 @@ fn preamble(active_tools: &[&str]) -> String {
     for (name, advice) in [
         (
             "ask",
-            "Ask the human only when blocked on a decision. Use notify for an important update that needs no reply. Neither replaces action approval.",
+            "Ask the human only when blocked on a decision. A reply is not action approval.",
         ),
         (
             "bash",

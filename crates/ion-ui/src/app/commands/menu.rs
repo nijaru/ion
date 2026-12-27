@@ -24,8 +24,6 @@ impl Menu {
                 | MenuKind::Speed
                 | MenuKind::Manage
                 | MenuKind::Discard
-                | MenuKind::Inbox
-                | MenuKind::Note(_)
                 | MenuKind::Review(_)
                 | MenuKind::Job(_)
         )
@@ -81,10 +79,8 @@ impl Menu {
             MenuKind::Commands if self.job_count() != 0 => "Commands",
             MenuKind::Commands => "Command history",
             MenuKind::Discard => "Discard memory-only conversation?",
-            MenuKind::Inbox => "Inbox · all tasks",
             MenuKind::Question(_) => return "Question".into(),
             MenuKind::Review(_) => return "Review".into(),
-            MenuKind::Note(_) => return "FYI".into(),
             MenuKind::Job(_) => "Command controls",
             MenuKind::ControlInput => return "Send input".into(),
             MenuKind::Changes => "Recorded edits and writes",
@@ -159,8 +155,6 @@ impl Menu {
             "No named sessions · Ctrl+N to show all"
         } else if matches!(self.kind, MenuKind::Job(_)) {
             "Command unavailable"
-        } else if self.kind == MenuKind::Inbox {
-            "No pending requests"
         } else if self.kind == MenuKind::Commands && self.all_rows.is_empty() {
             "No shell commands recorded"
         } else if self.kind == MenuKind::Prompts && self.all_rows.is_empty() {

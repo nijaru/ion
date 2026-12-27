@@ -12,6 +12,7 @@ pub(super) fn rows() -> Vec<PickerRow<Choice>> {
         help(CANCEL, "Clear draft; press twice to quit all sessions"),
         help(EXIT, "Delete ahead or exit if idle and empty"),
         help(PROMPTS, "Search input history without sending"),
+        help(RESPOND, "Answer a pending question or review an action"),
         help(EDIT, "Edit draft externally"),
         format!(
             "{} · Attach or remove a local image; {} sends with text",

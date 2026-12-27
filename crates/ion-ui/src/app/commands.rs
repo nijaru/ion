@@ -5,8 +5,8 @@ use super::{Action, TuiApp};
 use crate::{Key, Picker, PickerRow};
 
 mod changes;
+pub(super) mod decision;
 mod executions;
-pub(super) mod inbox;
 mod jobs;
 pub(super) use executions::bash_result;
 mod hotkeys;
@@ -52,7 +52,6 @@ enum Kind {
     Login,
     Logout,
     Resume,
-    Inbox,
     Changes,
     Commands,
     Fork,
@@ -109,12 +108,6 @@ impl Command {
             true,
         ),
         Self::new(Kind::Logout, "/logout", "Remove stored credentials", true),
-        Self::new(
-            Kind::Inbox,
-            "/inbox",
-            "Review pending requests (Alt+R)",
-            false,
-        ),
         Self::new(
             Kind::Fork,
             "/fork",
@@ -201,10 +194,8 @@ pub(super) enum Choice {
     Session(crate::SessionTarget),
     Stay,
     Discard(Option<crate::SessionTarget>),
-    Request(uuid::Uuid),
     Reply,
     Decline,
-    Dismiss,
     Deny,
     Allow,
     Navigate(std::sync::Arc<navigation::Target>),
@@ -241,8 +232,6 @@ pub(super) enum MenuKind {
     Logout,
     Sessions,
     Discard,
-    Inbox,
-    Note(uuid::Uuid),
     Question(uuid::Uuid),
     Review(uuid::Uuid),
     Fork,
@@ -278,7 +267,7 @@ pub(super) struct Menu {
     pub show_path: bool,
     pub warning: Option<String>,
     pub detail: Option<String>,
-    pub request: inbox::RequestView,
+    pub request: decision::RequestView,
 }
 
 impl Choice {
@@ -358,10 +347,6 @@ impl TuiApp {
             _ => self.remember_input(command, false),
         }
         let action = match cmd.kind {
-            Kind::Inbox => {
-                self.show_inbox();
-                return;
-            }
             Kind::Commands => {
                 self.review_commands();
                 return;
@@ -593,10 +578,7 @@ impl TuiApp {
             .filter(|menu| {
                 matches!(
                     (menu.kind, kind),
-                    (
-                        MenuKind::Inbox,
-                        MenuKind::Question(_) | MenuKind::Review(_) | MenuKind::Note(_)
-                    ) | (MenuKind::Commands, MenuKind::Job(_))
+                    (MenuKind::Commands, MenuKind::Job(_))
                         | (MenuKind::Job(_), MenuKind::ControlInput)
                         | (MenuKind::Model, MenuKind::Scoped)
                         | (MenuKind::Model, MenuKind::Providers)
@@ -769,15 +751,7 @@ impl TuiApp {
                     return true;
                 }
                 Choice::Discard(target) => target.map_or(Action::New, Action::Switch),
-                Choice::Request(id) => {
-                    self.show_request(id);
-                    return true;
-                }
-                Choice::Reply
-                | Choice::Decline
-                | Choice::Dismiss
-                | Choice::Deny
-                | Choice::Allow => return true,
+                Choice::Reply | Choice::Decline | Choice::Deny | Choice::Allow => return true,
                 Choice::Navigate(target) => std::sync::Arc::unwrap_or_clone(target).select(),
                 Choice::MoreSessions => {
                     menu.more_sessions();

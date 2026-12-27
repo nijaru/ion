@@ -199,7 +199,7 @@ impl Setup {
             .compaction(opts.compaction.clone());
         if opts.review_bash {
             let inbox = opts.inbox.as_ref().ok_or_else(|| {
-                RuntimeError::InvalidConfig("--review-bash requires a human inbox".into())
+                RuntimeError::InvalidConfig("--review-bash requires an interactive terminal".into())
             })?;
             builder = builder
                 .hooks(ion_agent::HookPipeline::new(vec![Arc::new(

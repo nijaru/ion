@@ -110,11 +110,12 @@ impl TuiApp {
         }
 
         if self.menu.is_none()
-            && h >= 7
-            && let Some(badge) = self.inbox.badge()
+            && self.attachment.is_none()
+            && h >= 6
+            && let Some(prompt) = &self.inbox
         {
             footer_rows.truncate(usize::from(h - 6));
-            footer_rows.insert(0, Row::plain(clip(&badge, w), BOLD));
+            footer_rows.insert(0, Row::plain(clip(&prompt.preview(), w), BOLD));
         }
         let space = plan::Space {
             width: w,
@@ -602,7 +603,7 @@ fn paint_filter(frame: &mut Frame, y: u16, menu: &super::commands::Menu) {
             frame.put_str(x, y, "Reply: ", DIM);
             x += 7;
         }
-        reply = super::commands::inbox::prose(&menu.query);
+        reply = super::commands::decision::prose(&menu.query);
         &reply
     } else {
         &menu.query

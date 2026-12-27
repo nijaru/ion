@@ -1,4 +1,4 @@
-use std::{collections::HashMap, ops::Range, sync::Arc};
+use std::{ops::Range, sync::Arc};
 
 use ion_agent::{Decision, DecisionInbox, HumanRequest, RequestKind};
 use uuid::Uuid;
@@ -14,67 +14,46 @@ use crate::{
 #[cfg(test)]
 mod tests;
 
-#[derive(Default)]
-pub(in crate::app) struct Inbox {
-    host: Option<DecisionInbox>,
-    pending: Vec<Arc<HumanRequest>>,
-    drafts: HashMap<Uuid, String>,
+// Display one request at a time, in registration order. Arrival can only
+// change the hint beside the draft; focus changes require an explicit key.
+pub(in crate::app) struct Prompt {
+    host: DecisionInbox,
+    request: Arc<HumanRequest>,
+    draft: String,
 }
 
-impl Inbox {
-    pub(in crate::app) fn blocking(&self) -> Option<&RequestKind> {
-        self.pending
-            .iter()
-            .map(|r| &r.kind)
-            .find(|kind| !matches!(kind, RequestKind::Note { .. }))
+impl Prompt {
+    pub(in crate::app) fn kind(&self) -> &RequestKind {
+        &self.request.kind
     }
 
-    pub(in crate::app) fn find(&self, id: Uuid) -> Option<&HumanRequest> {
-        self.pending.iter().find(|r| r.id == id).map(AsRef::as_ref)
+    pub(in crate::app) fn id(&self) -> Uuid {
+        self.request.id
     }
 
-    pub(in crate::app) fn badge(&self) -> Option<String> {
-        if self.pending.is_empty() {
-            return None;
-        }
-        let notes = self
-            .pending
-            .iter()
-            .filter(|r| matches!(r.kind, RequestKind::Note { .. }))
-            .count();
-        let counts = match (self.pending.len() - notes, notes) {
-            (0, n) => format!("{n} FYI"),
-            (n, 0) => format!("{n} waiting"),
-            (n, m) => format!("{n} waiting · {m} FYI"),
-        };
-        Some(format!("Alt+R · {counts}"))
-    }
-
-    fn rows(&self) -> Vec<PickerRow<Choice>> {
-        let multiple = self
-            .pending
-            .windows(2)
-            .any(|pair| pair[0].session != pair[1].session);
-        self.pending
-            .iter()
-            .map(|r| {
-                let (kind, text) = match &r.kind {
-                    RequestKind::Approval { call, .. } => ("Review", call.tool.as_str()),
-                    RequestKind::Note { text, .. } => ("FYI", text.as_str()),
-                    RequestKind::Question { text, .. } => ("Question", text.as_str()),
-                };
-                let draft = if self.drafts.contains_key(&r.id) {
-                    " · draft"
+    pub(in crate::app) fn preview(&self) -> String {
+        let key = label(RESPOND);
+        match &self.request.kind {
+            RequestKind::Question { text, .. } => {
+                let action = if self.draft.is_empty() {
+                    "reply"
                 } else {
-                    ""
+                    "resume reply"
                 };
-                let mut label = preview(format!("{kind}{draft} · "), &prose(text), 0);
-                if multiple {
-                    label.push_str(&format!(" · {}", r.session.short()));
+                preview(format!("{key} {action} · "), &prose(text), 0)
+            }
+            RequestKind::Approval { call, .. } => {
+                let tool = prose(&call.tool);
+                match call.args.get("command").and_then(|value| value.as_str()) {
+                    Some(command) => preview(
+                        format!("{key} review · {tool} "),
+                        &format!("{command:?}"),
+                        0,
+                    ),
+                    None => format!("{key} review · {tool}"),
                 }
-                row(Choice::Request(r.id), label)
-            })
-            .collect()
+            }
+        }
     }
 }
 
@@ -89,7 +68,7 @@ fn row(id: Choice, label: impl Into<String>) -> PickerRow<Choice> {
 impl MenuKind {
     pub(in crate::app) fn request(self) -> Option<Uuid> {
         match self {
-            Self::Question(id) | Self::Review(id) | Self::Note(id) => Some(id),
+            Self::Question(id) | Self::Review(id) => Some(id),
             _ => None,
         }
     }
@@ -139,7 +118,7 @@ impl RequestView {
             view.lines.push(rest.to_owned());
         };
         match &request.kind {
-            RequestKind::Question { text, .. } | RequestKind::Note { text, .. } => {
+            RequestKind::Question { text, .. } => {
                 field(format!("Workspace: {:?}", request.cwd));
                 let text = prose(text);
                 view.lines
@@ -200,36 +179,38 @@ impl RequestView {
 
 impl TuiApp {
     pub(in crate::app) fn refresh_inbox(&mut self, host: Option<&DecisionInbox>) {
-        self.inbox.host = host.cloned();
-        self.inbox.pending = host.map(DecisionInbox::pending).unwrap_or_default();
-        self.inbox
-            .drafts
-            .retain(|id, _| self.inbox.pending.iter().any(|r| r.id == *id));
-        if let Some(menu) = &mut self.menu {
-            if menu.kind == MenuKind::Inbox {
-                menu.all_rows = self.inbox.rows();
-                menu.picker.replace(menu.all_rows.clone());
-            } else if let Some(id) = menu.kind.request()
-                && self.inbox.find(id).is_none()
-            {
-                // Keep the cancelled editor in place. Never route a buffered
-                // reply into a different request or the underlying composer.
-                menu.warning = Some("Request closed · Esc to return".into());
-                menu.picker.clear_selection();
-            }
+        self.set_prompt(host.and_then(|host| {
+            Some(Prompt {
+                host: host.clone(),
+                request: host.pending().into_iter().next()?,
+                draft: String::new(),
+            })
+        }));
+    }
+
+    fn set_prompt(&mut self, next: Option<Prompt>) {
+        if self.inbox.as_ref().map(Prompt::id) == next.as_ref().map(Prompt::id) {
+            return;
+        }
+        self.inbox = next;
+        if let Some(menu) = &mut self.menu
+            && menu.kind.request().is_some()
+        {
+            // Keep the cancelled editor in place. Never route a buffered
+            // reply into a different request or the underlying composer.
+            menu.warning = Some("Request closed · Esc to return".into());
+            menu.picker.clear_selection();
         }
         self.scheduler.immediate();
     }
 
-    pub(in crate::app) fn show_inbox(&mut self) {
-        self.open_menu(MenuKind::Inbox, self.inbox.rows(), None);
-    }
-
-    pub(super) fn show_request(&mut self, id: Uuid) {
-        let Some(request) = self.inbox.find(id) else {
+    pub(in crate::app) fn show_request(&mut self) {
+        let Some(prompt) = &mut self.inbox else {
             return;
         };
-        let (kind, rows) = match request.kind {
+        let id = prompt.id();
+        let draft = std::mem::take(&mut prompt.draft);
+        let (kind, rows) = match prompt.request.kind {
             RequestKind::Question { .. } => (
                 MenuKind::Question(id),
                 vec![
@@ -237,7 +218,6 @@ impl TuiApp {
                     row(Choice::Decline, "Decline"),
                 ],
             ),
-            RequestKind::Note { .. } => (MenuKind::Note(id), vec![row(Choice::Dismiss, "Dismiss")]),
             RequestKind::Approval { .. } => (
                 MenuKind::Review(id),
                 vec![row(Choice::Deny, "Deny"), row(Choice::Allow, "Allow once")],
@@ -246,16 +226,16 @@ impl TuiApp {
         self.open_menu(kind, rows, None);
         self.reflow_request();
         if let Some(menu) = &mut self.menu {
-            menu.query = self.inbox.drafts.remove(&id).unwrap_or_default();
+            menu.query = draft;
         }
     }
 
     pub(in crate::app) fn reflow_request(&mut self) {
         if let Some(menu) = &mut self.menu
             && let Some(id) = menu.kind.request()
-            && let Some(request) = self.inbox.find(id)
+            && let Some(prompt) = self.inbox.as_ref().filter(|p| p.id() == id)
         {
-            menu.request = RequestView::new(request, self.size.0);
+            menu.request = RequestView::new(&prompt.request, self.size.0);
             if matches!(menu.kind, MenuKind::Review(_)) {
                 menu.picker.clear_selection();
                 menu.warning = (self.size.0 < 24 || self.size.1 < 6)
@@ -281,23 +261,17 @@ impl TuiApp {
         let Some(id) = menu.kind.request() else {
             return false;
         };
+        let prompt = self.inbox.as_mut().filter(|p| p.id() == id);
         if matches!(key, BACK | CANCEL) {
-            if self.inbox.find(id).is_some() && !menu.query.is_empty() {
-                self.inbox
-                    .drafts
-                    .insert(id, std::mem::take(&mut menu.query));
+            if let Some(prompt) = prompt {
+                prompt.draft = std::mem::take(&mut menu.query);
             }
-            let mut parent = menu.parent.take().map(|m| *m);
-            if let Some(parent) = &mut parent {
-                parent.all_rows = self.inbox.rows();
-                parent.picker.replace(parent.all_rows.clone());
-            }
-            self.menu = parent;
+            self.menu = None;
             return true;
         }
-        if self.inbox.find(id).is_none() {
+        let Some(prompt) = prompt else {
             return true;
-        }
+        };
         let page = menu.request.page as isize;
         let review = matches!(menu.kind, MenuKind::Review(_));
         if review && key != ACCEPT {
@@ -329,18 +303,15 @@ impl TuiApp {
                 Decision::Answer(menu.query.clone())
             }
             Choice::Decline => Decision::Decline,
-            Choice::Dismiss => Decision::Dismiss,
             Choice::Deny => Decision::Deny,
             Choice::Allow if self.size.0 >= 24 && self.size.1 >= 6 && menu.request.at_end() => {
                 Decision::AllowOnce
             }
             _ => return true,
         };
-        let Some(host) = self.inbox.host.clone() else {
-            return true;
-        };
-        match host.respond(id, decision) {
+        match prompt.host.respond(id, decision) {
             Ok(()) => {
+                let host = prompt.host.clone();
                 self.menu = None;
                 self.refresh_inbox(Some(&host));
             }

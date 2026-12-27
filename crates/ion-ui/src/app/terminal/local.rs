@@ -391,7 +391,11 @@ async fn interact<W: Write, H: TuiHost>(
             || waits.compact.is_some()
             || app.pending.in_flight()
             || (app.busy() && !app.passive);
-        reporter.sync(out, working, app.inbox.blocking())?;
+        reporter.sync(
+            out,
+            working,
+            app.inbox.as_ref().map(|request| request.kind()),
+        )?;
         match app.render_with_cursor(now, out, || tty.recover_cursor()) {
             Ok(_) => {}
             Err(TuiError::Io(err)) if tty::disconnected(&err) => return Ok(None),
