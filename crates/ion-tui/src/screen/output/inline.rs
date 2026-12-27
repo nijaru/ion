@@ -5,7 +5,7 @@ use crate::Style;
 
 use super::{
     super::{Span, geometry, glyphs, padded_width},
-    Dock, END, ROW_BYTES, RowWrite, ShadowDiff, Surface, WriteStatus, attributes, position,
+    Dock, Phase, ROW_BYTES, RowWrite, ShadowDiff, Surface, WriteStatus, attributes, position,
 };
 
 /// A change of height within a fixed viewport. Frame rows are bottom
@@ -130,7 +130,6 @@ impl<W: Write> ShadowDiff<W> {
         position(&mut buf, 0, next.top)?;
         buf.extend_from_slice(b"\x1b[J");
         let end = buf.len();
-        buf.extend_from_slice(END);
         next.parked = true;
         self.queue(buf, None, None, Some(next), Vec::new(), None);
         if let Some(p) = &mut self.pending {
@@ -223,7 +222,11 @@ impl<W: Write> ShadowDiff<W> {
         };
         let (w, h) = frame.size();
         let rows = rows.min(h);
-        if rows == dock.rows || self.dock_moved(dock) || dock.parked || self.publishing {
+        if rows == dock.rows
+            || self.dock_moved(dock)
+            || dock.parked
+            || self.phase == Phase::Publishing
+        {
             return Ok(None);
         }
         let next = self.place_dock(buf, rows, dock.top)?;
@@ -340,7 +343,12 @@ impl<W: Write> ShadowDiff<W> {
         let top = dock.top;
         buf.extend_from_slice(b"\x1b[?25l\x1b[?7l\x1b[0m");
         let mut anchor = None;
-        if consume.is_some() || !dock.lines.is_empty() || (!self.publishing && !resized) {
+        // A transition may have reserved a fresh dock without erasing it.
+        // Only a preceding publication guarantees that empty lines are clear.
+        if consume.is_some()
+            || !dock.lines.is_empty()
+            || (self.phase != Phase::Publishing && !resized)
+        {
             position(&mut buf, 0, top)?;
             anchor = Some(buf.len());
             if consume.is_some() {
@@ -415,6 +423,44 @@ mod scrollback;
 mod tests {
     use super::*;
     use crate::{Color, Frame};
+
+    #[test]
+    fn resize_and_history_present_only_after_publication_and_paint() {
+        let mut out = ShadowDiff::new(Vec::new());
+        for (w, text) in [
+            (24, "draft"),
+            (18, "resized"),
+            (18, "history"),
+            (18, "back"),
+        ] {
+            out.set_geometry((w, 8));
+            if text == "history" {
+                out.enter_alt(|| None).unwrap();
+            } else {
+                out.enter_inline(3).unwrap();
+                out.clear_resized_dock(|| None).unwrap();
+                out.commit_row(&[Span::new("result", Style::default())], 0)
+                    .unwrap()
+                    .unwrap();
+            }
+            assert!(out.shadow().is_none());
+            let mut frame = Frame::new(w, 8);
+            frame.put_str(0, 5, text, Style::default());
+            out.paint(frame).unwrap();
+            let bytes = std::mem::take(&mut out.out);
+            let body = bytes
+                .strip_prefix(super::super::BEGIN)
+                .unwrap()
+                .strip_suffix(super::super::END)
+                .unwrap();
+            let body = std::str::from_utf8(body).unwrap();
+            assert!(!body.contains("\x1b[?2026"), "{body:?}");
+            assert!(body.contains(text), "{body:?}");
+            if text != "history" {
+                assert!(body.contains("result"));
+            }
+        }
+    }
 
     #[test]
     fn changing_dock_height_paints_inside_one_synchronized_update() {

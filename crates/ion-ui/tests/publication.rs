@@ -226,6 +226,9 @@ fn fullscreen_return_publishes_queued_items_once_after_coalesced_resize() {
     app.pump(&mut events, now, &mut out).unwrap();
     let writer = writer.borrow();
     let buf = std::str::from_utf8(&writer.buf[at..]).unwrap();
+    assert_eq!(buf.matches("\x1b[?2026h").count(), 1);
+    assert_eq!(buf.matches("\x1b[?2026l").count(), 1);
+    assert!(buf.ends_with("\x1b[?2026l"));
     let (_, primary) = buf.split_once("\x1b[?1049l").unwrap();
     let erase = primary
         .find("\x1b[J")
@@ -259,6 +262,8 @@ fn a_resize_can_cancel_the_untouched_park_without_switching_buffers() {
         app.pump(&mut events, now, &mut out).unwrap();
         let writer = writer.borrow();
         let bytes = std::str::from_utf8(&writer.buf[at..]).unwrap();
+        assert_eq!(bytes.matches("\x1b[?2026h").count(), 1);
+        assert_eq!(bytes.matches("\x1b[?2026l").count(), 1);
         assert_eq!(bytes.matches("\x1b[?1049h").count(), usize::from(!reverse));
         if !reverse {
             assert!(

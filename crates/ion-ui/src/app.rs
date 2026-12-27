@@ -519,6 +519,8 @@ impl TuiApp {
             self.update_search();
         }
         let mut layout = self.dock_layout();
+        // A drained transition is not a presented frame. Resume any blocked
+        // step next tick and acknowledge only the paint that closes the update.
         let surface = if self.inline() {
             let rows = self.size.1 - layout.live.start;
             match out.enter_inline(rows)? {
@@ -528,11 +530,15 @@ impl TuiApp {
         } else {
             out.enter_alt(cursor)?
         };
-        if surface == WriteStatus::Drained && self.inline() && self.refresh_inline(out) {
+        if surface == WriteStatus::Accepted {
+            self.scheduler.immediate();
+            return Ok(None);
+        }
+        if self.inline() && self.refresh_inline(out) {
             layout = self.dock_layout();
             out.enter_inline(self.size.1 - layout.live.start)?;
         }
-        if surface != WriteStatus::Drained || !self.publish(out, layout.preview.hold)? {
+        if !self.publish(out, layout.preview.hold)? {
             self.scheduler.immediate();
             return Ok(None);
         }

@@ -228,7 +228,8 @@ fn narrow_inspection_preserves_draft_and_evidence() {
     return_and_disclose(&mut pty);
 
     pty.send("\x1bc");
-    pty.wait_visible("Recorded edits and writes");
+    let enter = pty.wait_visible("Recorded edits and writes");
+    assert_one_presentation(&enter, "\x1b[J", "Recorded edits");
     pty.send("\r");
     pty.wait_visible("History · Esc back");
     inspect_sizes(&mut pty, |frame| {
@@ -271,7 +272,8 @@ fn inspect_sizes(pty: &mut Pty, check: impl Fn(&str)) {
 
 fn return_and_disclose(pty: &mut Pty) {
     pty.send("\x1b[27u");
-    pty.wait_visible("LAST-end");
+    let leave = pty.wait_visible("LAST-end");
+    assert_one_presentation(&leave, "\x1b[?1049l", "LAST-end");
     check_primary(pty);
     pty.send("\x0f");
     pty.wait_visible("Tool output expanded");
@@ -340,7 +342,15 @@ fn scrollback(pty: &mut Pty) -> Vec<String> {
 
 fn check_resize(out: &str, marker: &str) {
     untouched(out);
-    assert!(out.contains("\x1b[J") && out.contains(marker), "{out:?}");
+    assert_one_presentation(out, "\x1b[J", marker);
+}
+
+fn assert_one_presentation(out: &str, transition: &str, marker: &str) {
+    let (_, after) = out
+        .split_once(transition)
+        .unwrap_or_else(|| panic!("{out:?}"));
+    let (body, _) = after.split_once(END_SYNC).unwrap();
+    assert!(body.contains(marker), "{out:?}");
 }
 
 const SEED: &str = "WRAPHEAD";

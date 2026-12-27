@@ -161,6 +161,13 @@ fn note_resize(min_height: &mut Option<u16>, h: u16) {
     *min_height = Some(min_height.unwrap_or(h).min(h));
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Presented,
+    Preparing,
+    Publishing,
+}
+
 struct Pending {
     #[cfg(feature = "frame-observer")]
     epoch: u64,
@@ -181,7 +188,13 @@ struct Pending {
 type Probe<W> = fn(&W) -> Option<(u16, u16)>;
 
 impl Pending {
-    fn abandon_paint(&mut self) {
+    // Surface changes and publication can drain separately under backpressure.
+    // Only the replacement paint (or explicit teardown) presents their bytes.
+    fn presents(&self) -> bool {
+        self.frame.is_some() || self.surface == Some(Surface::Screen)
+    }
+
+    fn abandon_paint(&mut self, sync_open: bool) {
         // Absolute positions can now point into reflowed shell history. Finish
         // only a split UTF-8 scalar, cancel any open CSI and restore paint modes.
         let mut end = self.off;
@@ -190,11 +203,15 @@ impl Pending {
         }
         self.buf.truncate(end);
         self.buf.extend_from_slice(b"\x18\x1b[0m\x1b[?7h");
+        // CAN also cancels a split BEGIN. Otherwise leave sync open for retry.
+        if !sync_open && self.off < BEGIN.len() {
+            self.buf.extend_from_slice(BEGIN);
+        }
     }
 
-    fn abandon_frame(&mut self, previous: Option<&Dock>) {
+    fn abandon_frame(&mut self, previous: Option<&Dock>, sync_open: bool) {
         self.frame = None;
-        self.abandon_paint();
+        self.abandon_paint(sync_open);
         if let (Some(previous), Some(next)) = (previous, &mut self.dock)
             && self.off < next.cursor_at
         {
@@ -226,7 +243,6 @@ impl Pending {
                 next.position_lost |= !stable && !BEGIN.starts_with(&self.buf[..self.off]);
             }
         }
-        self.buf.extend_from_slice(END);
     }
 
     fn check_geometry<W>(&mut self, out: &W, probe: Option<Probe<W>>) {
@@ -260,7 +276,7 @@ pub struct ShadowDiff<W> {
     dock: Option<Dock>,
     inline_origin: Option<(u16, u16)>,
     row: Option<RowStatus>,
-    publishing: bool,
+    phase: Phase,
     row_bytes: usize,
     rows_left: u16,
     probe: Option<Probe<W>>,
@@ -297,7 +313,7 @@ impl<W: Write> ShadowDiff<W> {
             geometry: (0, 0),
             min_height: None,
             row: None,
-            publishing: false,
+            phase: Phase::Presented,
             row_bytes: ROW_BYTES,
             rows_left: ROWS,
             probe: None,
@@ -317,7 +333,9 @@ impl<W: Write> ShadowDiff<W> {
     }
 
     pub fn shadow(&self) -> Option<&Frame> {
-        self.shadow.as_ref().filter(|_| !self.publishing)
+        self.shadow
+            .as_ref()
+            .filter(|_| self.phase == Phase::Presented)
     }
 
     /// Builds a blank frame using retired storage, never the shadow or a pending write.
@@ -363,7 +381,8 @@ impl<W: Write> ShadowDiff<W> {
         self.row_bytes = ROW_BYTES;
         // Backpressure may split a synchronized repaint across ticks. Keep
         // any unspent replacement allowance until the dock is painted.
-        if self.publishing || self.pending.as_ref().is_some_and(|p| p.row.is_some()) {
+        if self.phase == Phase::Publishing || self.pending.as_ref().is_some_and(|p| p.row.is_some())
+        {
             self.rows_left = self.rows_left.max(ROWS);
         } else {
             self.rows_left = ROWS;
@@ -395,10 +414,13 @@ impl<W: Write> ShadowDiff<W> {
             return Ok(WriteStatus::Drained);
         }
         if p.min_height.is_some() && p.frame.is_some() && p.off < p.buf.len() {
-            p.abandon_frame(match self.surface {
-                Surface::Inline(_) => self.dock.as_ref(),
-                _ => None,
-            });
+            p.abandon_frame(
+                match self.surface {
+                    Surface::Inline(_) => self.dock.as_ref(),
+                    _ => None,
+                },
+                self.phase != Phase::Presented,
+            );
         }
         let advance = match p.row {
             Some(
@@ -417,14 +439,14 @@ impl<W: Write> ShadowDiff<W> {
                     // cursor. Include those fragments when erasing for retry.
                     dock.x = ansi::interrupted_column(&p.buf[..p.off], anchor, dock.size.0);
                 }
-                p.abandon_paint();
+                p.abandon_paint(self.phase != Phase::Presented);
                 p.row = Some(RowWrite::Cancelled);
                 None
             }
             Some(RowWrite::Slack { ind, .. }) if p.min_height.is_some() && p.off == ind + 1 => {
                 // Only ESC was written. Completing IND after reflow could land
                 // inside the result, so cancel it at the preceding CR instead.
-                p.abandon_paint();
+                p.abandon_paint(self.phase != Phase::Presented);
                 p.row = Some(RowWrite::Cancelled);
                 None
             }
@@ -447,6 +469,9 @@ impl<W: Write> ShadowDiff<W> {
                     p.dock = self.dock.clone();
                     if let Some(dock) = &mut p.dock {
                         dock.position_lost = true;
+                    }
+                    if p.off == p.buf.len() {
+                        break;
                     }
                 }
             }
@@ -518,12 +543,17 @@ impl<W: Write> ShadowDiff<W> {
             if p.osc {
                 return Ok(WriteStatus::Drained);
             }
-            self.publishing = p.row.is_some();
+            self.phase = if p.presents() {
+                Phase::Presented
+            } else if p.row.is_some() {
+                Phase::Publishing
+            } else {
+                Phase::Preparing
+            };
             p.check_geometry(&self.out, self.probe);
-            // A row write leaves synchronization open. Only a flushed END
-            // advances the sequence, including clears and abandoned paints.
+            // Sequence numbers correspond exactly to flushed ENDs.
             #[cfg(feature = "frame-observer")]
-            if p.row.is_none()
+            if p.presents()
                 && let Some(report) = OBSERVER.get()
             {
                 self.sequence += 1;
@@ -621,7 +651,7 @@ impl<W: Write> ShadowDiff<W> {
             self.set_geometry(frame.size());
         }
         let resized = self.resized_inline();
-        if !resized && !self.publishing && self.shadow.as_ref() == Some(&frame) {
+        if !resized && self.shadow() == Some(&frame) {
             if self.reuse_frames {
                 self.retired = Some(frame);
             }
@@ -797,7 +827,7 @@ impl<W: Write> ShadowDiff<W> {
 
     fn update(&mut self) -> Vec<u8> {
         let mut buf = std::mem::take(&mut self.scratch);
-        if !self.publishing {
+        if self.phase == Phase::Presented {
             buf.extend_from_slice(BEGIN);
         }
         buf
@@ -822,16 +852,13 @@ impl<W: Write> ShadowDiff<W> {
 
     fn start(
         &mut self,
-        mut buf: Vec<u8>,
+        buf: Vec<u8>,
         frame: Option<Frame>,
         surface: Option<Surface>,
         dock: Option<Dock>,
         marks: Vec<(usize, u8)>,
         row: Option<RowWrite>,
     ) -> io::Result<WriteStatus> {
-        if row.is_none() {
-            buf.extend_from_slice(END);
-        }
         self.queue(buf, frame, surface, dock, marks, row);
         self.drain()
     }
@@ -845,7 +872,7 @@ impl<W: Write> ShadowDiff<W> {
         marks: Vec<(usize, u8)>,
         row: Option<RowWrite>,
     ) {
-        self.pending = Some(Pending {
+        let mut pending = Pending {
             #[cfg(feature = "frame-observer")]
             epoch: self.epoch,
             buf,
@@ -860,6 +887,10 @@ impl<W: Write> ShadowDiff<W> {
             park: None,
             advanced: false,
             osc: false,
-        });
+        };
+        if pending.presents() {
+            pending.buf.extend_from_slice(END);
+        }
+        self.pending = Some(pending);
     }
 }

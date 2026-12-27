@@ -3,6 +3,7 @@ use std::io::{self, Write};
 use super::{Modes, ShadowDiff, Surface, WriteStatus, ansi::mode};
 
 impl<W: Write> ShadowDiff<W> {
+    /// Park and switch buffers inside the next paint's synchronized update.
     pub fn enter_alt(
         &mut self,
         cursor: impl FnOnce() -> Option<(u16, u16)>,
@@ -43,7 +44,8 @@ impl<W: Write> ShadowDiff<W> {
         self.start(buf, None, Some(surface), dock, marks, None)
     }
 
-    /// `None` restores the primary screen without allocating a new inline dock.
+    /// `Some` continues the update through the replacement inline paint.
+    /// `None` restores the primary screen for teardown, without another paint.
     pub fn leave_alt(&mut self, inline_rows: Option<u16>) -> io::Result<WriteStatus> {
         self.require_idle()?;
         let Surface::Alt { inline } = self.surface else {
