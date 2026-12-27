@@ -6,7 +6,6 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) struct Analysis<'a> {
     pub(super) results: BTreeMap<OccurrenceId, &'a Entry>,
     pub(super) splits: BTreeMap<Seq, Option<String>>,
-    pub(super) pending: Option<TurnId>,
     boundary: Seq,
     settled: BTreeSet<TurnId>,
     cuts: BTreeMap<TurnId, (Seq, Seq, bool)>,
@@ -103,7 +102,6 @@ impl<'a> Analysis<'a> {
         Self {
             results,
             splits,
-            pending: pending.map(|(turn, _)| turn),
             boundary,
             settled,
             cuts,
@@ -119,9 +117,7 @@ impl<'a> Analysis<'a> {
             .get(turn)
             .is_some_and(|(keep, signed, _)| seq < *keep && seq >= *signed)
         {
-            Prune::Active {
-                pending: self.pending == Some(*turn),
-            }
+            Prune::Active
         } else if seq < self.boundary
             && self.settled.contains(turn)
             && self.recent.is_none_or(|first| *turn < first)

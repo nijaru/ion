@@ -96,7 +96,7 @@ pub fn index_record(rec: Cow<'_, Record>) -> Option<Record> {
 enum Prune {
     None,
     Settled,
-    Active { pending: bool },
+    Active,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -175,7 +175,11 @@ pub fn project_pruned(
     envelope: usize,
 ) -> Option<(Entry, ProjectedContext)> {
     let (entry, view) = pruned_view(records, attempt, target, cfg, latest_compaction(records))?;
-    Some((entry, finish_projection(view, cfg, envelope)))
+    // A later cut may only clip results already shortened by a committed cut.
+    // Retry only if it improves on what the model would see now.
+    let bytes = size(&view.messages).saturating_add(envelope);
+    let current = estimate_with_recent(records, target, cfg.keep_recent_turns, envelope);
+    (bytes < current).then(|| (entry, finish_sized(view, cfg, bytes)))
 }
 
 fn pruned_view<'a>(
@@ -226,17 +230,15 @@ fn pruned_view<'a>(
         checkpoint,
         Some((active, keep_from)),
     );
-    req.pruned.then(|| {
-        (
-            Entry::ContextPruned {
-                turn: active,
-                attempt,
-                keep_from,
-                summarize: true,
-            },
-            req,
-        )
-    })
+    Some((
+        Entry::ContextPruned {
+            turn: active,
+            attempt,
+            keep_from,
+            summarize: true,
+        },
+        req,
+    ))
 }
 
 fn finish_projection(
@@ -341,7 +343,6 @@ struct Projection<'a> {
     pinned: &'a [String],
     microcompacted: usize,
     usage: Option<(Seq, usize, u64)>,
-    pruned: bool,
 }
 
 fn latest_compaction(records: &[Record]) -> Option<&Record> {
@@ -488,7 +489,6 @@ fn project<'a>(
                         });
                     }
                     out.microcompacted += tool_calls(rec.seq, msg).count();
-                    out.pruned |= analysis.pending == Some(*turn);
                     continue;
                 }
                 let view = MessageView::for_target(msg, target);
@@ -551,7 +551,7 @@ impl<'a> Projection<'a> {
                 let mut note = artifact
                     .as_ref()
                     .map_or_else(|| "[Tool output omitted]".into(), stub);
-                if matches!(prune, Prune::Active { .. }) {
+                if matches!(prune, Prune::Active) {
                     let text = compact::excerpt(model_view);
                     if !text.is_empty() {
                         note.push('\n');
@@ -562,7 +562,6 @@ impl<'a> Projection<'a> {
                 if size(&stub) < size(&part) {
                     part = stub;
                     self.microcompacted += 1;
-                    self.pruned |= matches!(prune, Prune::Active { pending: true });
                 }
             }
             self.messages.push(MessageView {

@@ -813,6 +813,33 @@ fn overflow_pruning_preserves_an_unknown_outcome_even_if_the_detail_is_omitted()
 }
 
 #[test]
+fn successive_pruning_must_shrink_the_already_pruned_request() {
+    let mut j = MemJournal::new(sid());
+    let target = route("provider");
+    let cfg = config(2000);
+    let mut attempt = model(&run(&mut j, submit("start")));
+    let large = "x".repeat(8000);
+    for output in [large.as_str(), "ok"] {
+        let step = run(&mut j, batch(attempt, 1));
+        attempt = model(&run(&mut j, observe(&calls(&step)[0], output, None)));
+    }
+    let records = j.all_records().unwrap();
+    let (entry, first) = project_pruned(&records, attempt, &target, &cfg, 0).unwrap();
+    assert!(first.estimated_bytes < project_messages(&records, &target, &cfg).estimated_bytes);
+    j.commit(CommitPlan::new(&j.head().unwrap(), vec![entry]))
+        .unwrap();
+    let mut j = j.reopen();
+    attempt = model(&run(&mut j, resume("model")));
+    let step = run(&mut j, batch(attempt, 1));
+    attempt = model(&run(&mut j, observe(&calls(&step)[0], "latest", None)));
+    let records = j.all_records().unwrap();
+    let current = project_messages(&records, &target, &cfg);
+    assert!(current.messages.starts_with(&first.messages));
+    // Only "ok" became eligible, and replacing it with a stub would cost more.
+    assert!(project_pruned(&records, attempt, &target, &cfg, 0).is_none());
+}
+
+#[test]
 fn overflow_pruning_does_not_change_a_signed_prefix() {
     let mut j = MemJournal::new(sid());
     let first = model(&run(&mut j, submit("start")));
