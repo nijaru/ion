@@ -70,6 +70,7 @@ impl ToolDone {
             scratch: out.scratch,
             status: self.status,
             model_view: out.model_view,
+            evidence: out.evidence,
             artifact,
             images: out.images,
         })

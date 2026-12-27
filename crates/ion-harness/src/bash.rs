@@ -48,32 +48,6 @@ fn diagnostic_rank(line: &str, best: usize) -> usize {
 }
 
 impl BashTool {
-    /// Extract the exit status and most useful output line from a failed preview.
-    pub fn failure_detail(preview: &str) -> Option<(&str, &str)> {
-        let (header, output) = preview.split_once('\n')?;
-        let exit = header
-            .trim()
-            .strip_prefix("Command failed (exit status: ")?
-            .strip_suffix(").")?;
-        let mut best = 0;
-        let mut selected = None;
-        for line in output
-            .lines()
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && *s != "[output omitted]")
-        {
-            let rank = diagnostic_rank(line, best);
-            if best == 0 || rank > best {
-                selected = Some(line);
-                best = rank;
-                if best == RULES.len() {
-                    break;
-                }
-            }
-        }
-        Some((exit, selected?))
-    }
-
     pub fn new(cwd: PathBuf) -> Self {
         Self::with_scrub_env(cwd, Vec::new())
     }

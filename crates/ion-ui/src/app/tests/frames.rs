@@ -106,6 +106,7 @@ fn workflow(w: u16, h: u16, session: &ion_agent::Session) -> String {
     commit(&mut app, 2, assistant(1, parts, StopReason::ToolUse));
     let occ = |idx| OccurrenceId { seq: Seq(2), idx };
     let result = |idx: u16, text: &str| Entry::ToolResult {
+        evidence: Default::default(),
         turn,
         occ: occ(idx),
         call_id: idx.to_string(),

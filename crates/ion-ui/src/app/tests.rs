@@ -65,6 +65,11 @@ fn review_uses_the_successful_occurrence_and_full_path_not_the_display_target() 
         app.transcript.apply(&Record {
             seq: Seq(i as u64 + 2),
             entry: Entry::ToolResult {
+                evidence: if tool == "write" && status == ToolStatus::Ok {
+                    ion_session::ToolEvidence::publication(vec![path.clone()])
+                } else {
+                    Default::default()
+                },
                 turn,
                 occ: OccurrenceId {
                     seq: Seq(1),

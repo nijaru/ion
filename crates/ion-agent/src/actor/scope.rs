@@ -328,6 +328,9 @@ impl Scope {
         let complete = done.status != ToolStatus::Unknown && !done.out.raw_truncated;
         let status = done.status;
         let model_view = done.out.model_view.clone();
+        // The child observation owns these facts. Returning the same output
+        // from a wrapper must not attribute a second publication to its parent.
+        let evidence = std::mem::take(&mut done.out.evidence);
         let result = self
             .port
             .commit(move |s| {
@@ -340,6 +343,7 @@ impl Scope {
                         occ,
                         status,
                         model_view,
+                        evidence,
                         artifact,
                     }],
                 ))?;

@@ -608,6 +608,7 @@ fn nested_code_mode_calls_stay_bounded_keep_failures_and_expand_in_history() {
         records.push(Record {
             seq: Seq(seq),
             entry: Entry::ChildToolObserved {
+                evidence: Default::default(),
                 turn: TurnId(1),
                 occ,
                 status,
@@ -640,6 +641,7 @@ fn nested_code_mode_calls_stay_bounded_keep_failures_and_expand_in_history() {
     records.push(Record {
         seq: Seq(seq),
         entry: Entry::ToolResult {
+            evidence: Default::default(),
             turn: TurnId(1),
             occ: parent,
             call_id: "root".into(),

@@ -427,6 +427,13 @@ fn compaction_plan_merges_file_lists_and_summarizes_only_the_new_prefix() {
     let mut next = None;
     for call in calls(&step) {
         let mut result = observe(call, "ok", None);
+        if let Event::ToolObserved { evidence, .. } = &mut result {
+            *evidence = match call.call_id.as_str() {
+                "5" => ToolEvidence::publication(vec!["created".into()]),
+                "6" => ToolEvidence::publication(vec!["main".into(), "related".into()]),
+                _ => ToolEvidence::default(),
+            };
+        }
         if matches!(call.call_id.as_str(), "0" | "4")
             && let Event::ToolObserved {
                 status, model_view, ..

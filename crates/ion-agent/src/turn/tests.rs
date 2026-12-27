@@ -830,6 +830,7 @@ impl Host for Activation<'_> {
                     4
                 };
                 self.completed.push(call.complete(Observation {
+                    evidence: Default::default(),
                     status: ToolStatus::Ok,
                     model_view: "é".repeat(VIEW_LIMIT),
                     images: vec![ion_ai::ImageData {
@@ -870,6 +871,7 @@ impl Host for Activation<'_> {
             _ => panic!(),
         };
         self.completed.push(job.complete(Observation {
+            evidence: Default::default(),
             status: ToolStatus::Ok,
             model_view,
             images: vec![],
@@ -966,6 +968,7 @@ fn rejected_attachments_cannot_schedule_a_continuation() {
         admission: Admission::Approved,
     };
     let result = Observation {
+        evidence: Default::default(),
         status: ToolStatus::Ok,
         model_view: "scheduled".into(),
         images: vec![ion_ai::ImageData {

@@ -109,6 +109,9 @@ impl Tool for EditTool {
             }
             let mut paths = Vec::with_capacity(files.len());
             for a in &files {
+                if a.path.len() > ion_session::ToolEvidence::MAX_PATH {
+                    return Err(ToolError::InvalidArgs("path exceeds 4096 bytes".into()));
+                }
                 let label = format!("{:?}", a.path);
                 let failed = |err| preflight_error(err, &label, files.len() > 1);
                 for edit in &a.edits {
@@ -126,7 +129,7 @@ impl Tool for EditTool {
     }
 }
 
-const MAX_FILES: usize = 16;
+const MAX_FILES: usize = ion_session::ToolEvidence::MAX_FILES;
 
 fn normalize(val: &mut Value) {
     fn fields(edit: &mut Value) {
@@ -184,7 +187,10 @@ fn edit(
         ..Diff::default()
     };
     let mut staged = Vec::new();
+    let mut paths = Vec::new();
+    let mut cuts = Vec::new();
     for (i, (target, file)) in targets.iter().zip(files).enumerate() {
+        paths.push(file.path.clone());
         let prepare = || {
             // Reserve each remaining file a share; a small edit leaves more for later files.
             let room = (budget - diff.feedback.len()) / (targets.len() - i);
@@ -192,6 +198,7 @@ fn edit(
             Ok((target.stage(bytes.as_bytes(), &ctx.cancel)?, digest))
         };
         staged.push(prepare().map_err(|err| preflight_error(err, &labels[i], targets.len() > 1))?);
+        cuts.push((diff.bytes.len(), diff.truncated));
     }
     // Recheck the entire set after staging, then again immediately before
     // each rename. External editors do not participate in our queue.
@@ -202,36 +209,37 @@ fn edit(
                 .map_err(|err| preflight_error(err, &labels[i], true))?;
         }
     }
-    publish(staged, labels, &ctx.cancel)?;
-    Ok(ToolOutput {
-        raw: Some(diff.bytes),
-        raw_truncated: diff.truncated,
-        ..text(diff.feedback)
-    })
+    diff.observed(paths, &cuts, publish(staged, labels, &ctx.cancel))
 }
 
 fn publish(
     staged: Vec<(file::Staged<'_>, String)>,
     labels: &[String],
     cancel: &ion_agent::CancellationToken,
-) -> Result<(), ToolError> {
+) -> Result<(), (usize, ToolError)> {
     for (i, (stage, digest)) in staged.into_iter().enumerate() {
         if let Err(err) = stage.publish(Some(&digest), cancel) {
             if let ToolError::Cleanup(msg) = err {
-                return Err(ToolError::Cleanup(format!(
-                    "Published {}; directory sync failed: {msg}",
-                    labels[..=i].join(", ")
-                )));
+                return Err((
+                    i + 1,
+                    ToolError::Cleanup(format!(
+                        "Published {}; directory sync failed: {msg}",
+                        labels[..=i].join(", ")
+                    )),
+                ));
             }
             if i == 0 {
-                return Err(err);
+                return Err((0, err));
             }
             // Never roll back over a subsequent external edit.
-            return Err(ToolError::Failed(format!(
-                "Published {}. Stopped before {}: {err}. Re-read before retrying.",
-                labels[..i].join(", "),
-                labels[i]
-            )));
+            return Err((
+                i,
+                ToolError::Failed(format!(
+                    "Published {}. Stopped before {}: {err}. Re-read before retrying.",
+                    labels[..i].join(", "),
+                    labels[i]
+                )),
+            ));
         }
     }
     Ok(())
@@ -321,8 +329,23 @@ fn concurrent_change_after_staging_preserves_the_external_edit_and_reports_the_p
         })
         .collect();
     std::fs::write(&paths[1], "external").unwrap();
-    let err = publish(staged, &["a".into(), "b".into(), "c".into()], &cancel).unwrap_err();
-    assert!(err.to_string().contains("Published a. Stopped before b"));
+    let names = ["a".into(), "b".into(), "c".into()];
+    let result = publish(staged, &names, &cancel);
+    let diff = Diff {
+        bytes: b"a\nb\nc\n".to_vec(),
+        ..Default::default()
+    };
+    let out = diff
+        .observed(
+            names.to_vec(),
+            &[(2, false), (4, false), (6, false)],
+            result,
+        )
+        .unwrap();
+    assert!(out.is_error());
+    assert_eq!(out.evidence.published(), ["a"]);
+    assert_eq!(out.raw.as_deref(), Some(b"a\n".as_slice()));
+    assert!(out.model_view.contains("Published a. Stopped before b"));
     assert_eq!(
         paths.map(|path| std::fs::read_to_string(path).unwrap()),
         ["new", "external", "old"]
@@ -338,6 +361,40 @@ struct Diff {
 }
 
 impl Diff {
+    fn observed(
+        mut self,
+        mut paths: Vec<String>,
+        cuts: &[(usize, bool)],
+        result: Result<(), (usize, ToolError)>,
+    ) -> Result<ToolOutput, ToolError> {
+        let mut outcome = ion_agent::ToolOutcome::Success;
+        if let Err((count, err)) = result {
+            if count == 0 {
+                return Err(err);
+            }
+            paths.truncate(count);
+            if matches!(err, ToolError::Cleanup(_)) {
+                return Err(ToolError::Observed {
+                    source: Box::new(err),
+                    evidence: ion_session::ToolEvidence::publication(paths),
+                });
+            }
+            // Never retain the proposed diff for files we didn't publish.
+            let (end, clipped) = cuts[count - 1];
+            self.bytes.truncate(end);
+            self.truncated = clipped;
+            self.feedback = err.to_string();
+            outcome = ion_agent::ToolOutcome::Failure;
+        }
+        Ok(ToolOutput {
+            outcome,
+            evidence: ion_session::ToolEvidence::publication(paths),
+            raw: Some(self.bytes),
+            raw_truncated: self.truncated,
+            ..text(self.feedback)
+        })
+    }
+
     // The artifact keeps context for the operator. The model gets only changed
     // lines and locations, from the same comparison, never a post-write reread.
     fn preview(&mut self, path: &str, changes: &dyn std::fmt::Display, room: usize) {

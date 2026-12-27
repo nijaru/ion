@@ -115,6 +115,7 @@ impl Room {
             tool: call.tool,
             compact: result.compact,
             scratch: result.scratch,
+            evidence: result.evidence,
             status: result.status,
             model_view: result.model_view,
             artifact: result.artifact,
@@ -133,6 +134,7 @@ fn image_bytes(images: &[ion_ai::ImageData]) -> usize {
 }
 
 pub struct Observation {
+    pub evidence: ion_session::ToolEvidence,
     pub status: ToolStatus,
     pub model_view: String,
     pub images: Vec<ion_ai::ImageData>,
@@ -224,6 +226,7 @@ impl CallInfo {
             })
         };
         Observation {
+            evidence: Default::default(),
             status,
             model_view,
             images: vec![],

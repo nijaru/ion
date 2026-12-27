@@ -57,6 +57,7 @@ impl TuiApp {
                 operator,
                 target,
                 preview,
+                evidence,
                 status,
                 ..
             } = &item.kind
@@ -72,7 +73,10 @@ impl TuiApp {
             append_inline(&mut label, command.unwrap_or("bash"), 180);
             if !preview.is_empty() {
                 let detail = if *status == ToolStatus::Error
-                    && let Some((_, cause)) = ion_harness::BashTool::failure_detail(preview)
+                    && let Some(ion_session::CommandReceipt {
+                        diagnostic: cause, ..
+                    }) = evidence.receipt()
+                    && !cause.is_empty()
                 {
                     cause
                 } else {
@@ -80,6 +84,10 @@ impl TuiApp {
                 };
                 label.push_str("  ·  ");
                 append_inline(&mut label, detail, 100);
+            }
+            if let Some(id) = evidence.receipt().and_then(|r| r.id.as_deref()) {
+                label.push_str(" · ");
+                label.push_str(id);
             }
             rows.push(PickerRow {
                 id: Choice::Command(item.id),

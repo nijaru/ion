@@ -91,6 +91,7 @@ fn render_bounded(
         tool,
         status,
         preview,
+        evidence,
         operator,
         artifact,
         target,
@@ -283,9 +284,14 @@ fn render_bounded(
         let summary;
         let text = if error
             && tool == "bash"
-            && let Some((exit, cause)) = ion_harness::BashTool::failure_detail(preview)
+            && let Some(ion_session::CommandReceipt {
+                exit_code: Some(exit),
+                diagnostic: cause,
+                ..
+            }) = evidence.receipt()
+            && !cause.is_empty()
         {
-            summary = format!("exit {exit} · {cause}");
+            summary = format!("exit {exit} · {}", cause.lines().next().unwrap_or_default());
             &summary
         } else {
             text
@@ -1002,6 +1008,7 @@ mod tests {
                 sub: 0,
             },
             kind: ItemKind::Tool {
+                evidence: Default::default(),
                 call_id: "c1".into(),
                 tool: "edit".into(),
                 target: Some("src/lib.rs".into()),

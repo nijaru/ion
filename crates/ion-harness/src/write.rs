@@ -57,16 +57,32 @@ impl Tool for WriteTool {
         Box::pin(async move {
             let a: Args = args(val)?;
             file::check_text_arg(&a.content)?;
+            if a.path.len() > ion_session::ToolEvidence::MAX_PATH {
+                return Err(ion_agent::ToolError::InvalidArgs(
+                    "path exceeds 4096 bytes".into(),
+                ));
+            }
             let path = paths::resolve(&self.root, &ctx.cwd, &a.path)?;
             let create_dirs = a.base_digest.is_none();
             file::mutate(path, create_dirs, ctx, move |f, ctx| {
                 let base = a.base_digest.as_deref();
-                f.publish(a.content.as_bytes(), base, &ctx.cancel)?;
-                Ok(text(format!(
-                    "Wrote {} bytes to {:?}.",
-                    a.content.len(),
-                    a.path
-                )))
+                let result = f.publish(a.content.as_bytes(), base, &ctx.cancel);
+                let feedback = format!("Wrote {} bytes to {:?}.", a.content.len(), a.path);
+                let evidence = ion_session::ToolEvidence::publication(vec![a.path]);
+                match result {
+                    Ok(()) => Ok(ion_agent::ToolOutput {
+                        evidence,
+                        ..text(feedback)
+                    }),
+                    // Directory sync is after the atomic rename.
+                    Err(err @ ion_agent::ToolError::Cleanup(_)) => {
+                        Err(ion_agent::ToolError::Observed {
+                            source: Box::new(err),
+                            evidence,
+                        })
+                    }
+                    Err(err) => Err(err),
+                }
             })
             .await
         })

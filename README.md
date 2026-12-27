@@ -415,8 +415,9 @@ An explicit `/model provider/model` still selects a route outside the scope.
 | `ion --session ID`, `ion inspect ID` | Reopen or inspect a saved session by ID. |
 | `/session` | Show identity, recovery state, model, and usage. |
 | `/name <name>`, `/name --clear` | Name a saved session or remove its name. |
+| `/jobs` | Inspect live commands, request a stop, send input or collect a result in the current session. |
 | `/commands` | Inspect recorded shell commands, newest first. Open the saved log when available, otherwise jump to the result in History. |
-| `/changes` | List successful direct `edit` and `write` calls, newest first. These are session records, not a working-tree diff. In History, press `r` to revise the top visible change. |
+| `/changes` | List published paths, including nested calls and partial batches, newest first. These are session records, not a working-tree diff. In History, press `r` to revise the top visible change. |
 | `/agents` | Inspect, steer or request a stop for a live worker of this session. |
 | `/fork`, `/tree`, `/clone` | Branch from an earlier user message, navigate branches, or duplicate the current session. |
 | `/compact` | Summarize older context without removing it from History. |
@@ -429,6 +430,11 @@ to create a path that resembles an ID. Duplicate IDs require a journal path.
 A saved session has one writer. If another writer holds it, `ion -c` reports
 “Session already open” instead of waiting, attaching or branching. Retry after
 the writer closes. Use `ion inspect` for a read-only snapshot.
+
+On Unix, discovery caches validated journal headers, not prompts or names.
+The catalog is disposable. Ion checks changed files and nonempty WALs through
+SQLite and rechecks the selected session before use. If the latest known
+session is incompatible, `-c` reports it instead of opening an older one.
 
 The picker shows the 50 most recent sessions first. Choose **Load more sessions…** or search all sessions by name, first prompt preview, ID, or journal path.
 `Tab` switches between this folder and all folders. `Ctrl+N` filters to named sessions.

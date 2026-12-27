@@ -316,6 +316,65 @@ assert result["ok"] and result["command_id"] is None
 }
 
 #[tokio::test]
+async fn failed_wrapper_keeps_exact_child_publication_and_diff_on_reopen() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("value");
+    std::fs::write(&path, "old\n").unwrap();
+    let db = dir.path().join("work.db");
+    let code = r#"
+call_tool("edit", {"path":"value", "edits":[{"old_text":"old","new_text":"new"}]})
+1 / 0
+"#;
+    let rt = Runtime::builder(provider(json!({"code":code})), model())
+        .cwd(dir.path())
+        .tools(vec![
+            Arc::new(ion_harness::EditTool::default()),
+            Arc::new(CodeExecTool::new(
+                CodeLimits::default().allow_untracked_memory(),
+            )),
+        ])
+        .build()
+        .unwrap();
+    let s = rt.open_or_create(&db).await.unwrap();
+    s.prompt("run").await.unwrap();
+    s.close().await.unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "new\n");
+    std::fs::write(&path, "external\n").unwrap();
+    let history = SqliteHistory::open(&db).unwrap();
+    let records = history.page(Seq(0), 64).unwrap();
+    assert_eq!(result(&records).0, ToolStatus::Error);
+    let mut transcript = ion_session::Transcript::new();
+    for rec in &records {
+        assert!(transcript.apply(rec));
+    }
+    let changes: Vec<_> = transcript
+        .items()
+        .iter()
+        .filter(|i| transcript.change_paths(i.id).is_some())
+        .collect();
+    let [item] = changes.as_slice() else {
+        panic!("expected one published edit")
+    };
+    assert_eq!(transcript.change_paths(item.id).unwrap(), ["value"]);
+    let ion_session::ItemKind::Tool {
+        artifact: Some(diff),
+        ..
+    } = &item.kind
+    else {
+        panic!("missing child artifact")
+    };
+    let raw = String::from_utf8(history.artifact_slice(&diff.id, 0, 4096).unwrap()).unwrap();
+    assert!(raw.contains("-old") && raw.contains("+new") && !raw.contains("external"));
+    let cfg = ion_session::ContextConfig {
+        keep_recent_turns: 0,
+        max_input_bytes: 32768,
+        reply_reserve_bytes: 512,
+    };
+    let plan = ion_session::prepare_compaction_prefix(&records, &cfg, None).unwrap();
+    assert_eq!(plan.files.modified, ["value"]);
+}
+
+#[tokio::test]
 async fn failed_script_keeps_nested_commands_discoverable_without_exposing_computed_text() {
     let code = r#"
 for i in range(8):

@@ -276,7 +276,7 @@ async fn drive(
             format!("Command failed ({status}).\n"),
         ),
     };
-    let (model_view, capture, truncated) = capture
+    let (model_view, capture, truncated, diagnostic) = capture
         // A managed command may finish without anyone collecting it. Keep
         // the capture for the journal, not a permanent unclaimed temp path.
         .finish(
@@ -289,6 +289,11 @@ async fn drive(
     Ok(ToolOutput {
         model_view,
         capture: Some(capture),
+        evidence: ion_session::ToolEvidence::command(ion_session::CommandReceipt {
+            id: None,
+            exit_code: status.code(),
+            diagnostic,
+        }),
         truncated,
         outcome,
         ..ToolOutput::default()

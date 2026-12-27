@@ -28,6 +28,7 @@ pub enum ItemKind {
     Assistant(Message),
     Tool {
         call_id: String,
+        evidence: crate::ToolEvidence,
         tool: String,
         operator: bool,
         target: Option<String>,
@@ -309,9 +310,6 @@ pub struct Transcript {
     rev: Seq,
     steers: Vec<(Seq, Message)>,
     outstanding: usize,
-    // Full arguments, not the shortened display target. Only observed successes
-    // belong here; a proposed call is not evidence of a filesystem change.
-    changes: BTreeMap<ItemId, Vec<String>>,
     operator_sources: BTreeMap<ItemId, Seq>,
     pending_children: BTreeMap<OccurrenceId, Vec<ChildTool>>,
 }
@@ -338,13 +336,20 @@ impl Transcript {
         }
     }
 
-    /// Original paths supplied to a successful direct edit or write, by result item.
+    /// Paths actually published, even for a partial batch or a failed wrapper.
     pub fn change_paths(&self, result: ItemId) -> Option<&[String]> {
-        self.changes.get(&result).map(Vec::as_slice)
+        let i = self
+            .items
+            .binary_search_by_key(&result, |item| item.id)
+            .ok()?;
+        match &self.items[i].kind {
+            ItemKind::Tool { evidence, .. } if !evidence.published().is_empty() => {
+                Some(evidence.published())
+            }
+            _ => None,
+        }
     }
 
-    // Only root results produce transcript rows. Child intents arrive in
-    // sequence order even when parallel branches finish out of order.
     fn pending_child(&mut self, occ: OccurrenceId) -> Option<(OccurrenceId, &mut ChildTool)> {
         self.pending_children.iter_mut().find_map(|(&root, calls)| {
             let i = calls.binary_search_by_key(&occ, |call| call.occ).ok()?;
@@ -440,6 +445,7 @@ impl Transcript {
             }
             Entry::ToolResult {
                 call_id,
+                evidence,
                 tool,
                 status,
                 model_view,
@@ -464,20 +470,7 @@ impl Transcript {
                 let target = match source {
                     Some(ItemKind::Assistant(msg)) => crate::journal::tool_calls(occ.seq, msg)
                         .nth(usize::from(occ.idx))
-                        .and_then(|(_, id, name, args)| {
-                            if *status == ToolStatus::Ok
-                                && name == tool
-                                && id == call_id
-                                && matches!(name, "edit" | "write")
-                            {
-                                let paths: Vec<_> =
-                                    call_paths(name, args).map(str::to_owned).collect();
-                                if !paths.is_empty() {
-                                    self.changes.insert(primary, paths);
-                                }
-                            }
-                            tool_target(tool, args, cwd)
-                        }),
+                        .and_then(|(_, _, _, args)| tool_target(tool, args, cwd)),
                     _ => None,
                 };
                 let operator = matches!(source, Some(ItemKind::Operator(_)));
@@ -487,6 +480,7 @@ impl Transcript {
                 let children = self.pending_children.remove(occ).unwrap_or_default();
                 Some(ItemKind::Tool {
                     call_id: call_id.clone(),
+                    evidence: evidence.clone(),
                     tool: tool.clone(),
                     operator,
                     target,
@@ -555,13 +549,28 @@ impl Transcript {
                 occ,
                 status,
                 model_view,
+                evidence,
+                artifact,
                 ..
             } => {
-                if let Some((_, call)) = self.pending_child(*occ) {
+                self.pending_child(*occ).and_then(|(_, call)| {
                     call.status = *status;
                     call.preview = bounded_preview(model_view);
-                }
-                None
+                    // A child publication owns a separate artifact and result
+                    // revision. A wrapper can fail, omit it, or never return.
+                    (!evidence.published().is_empty()).then(|| ItemKind::Tool {
+                        call_id: format!("child:{}", occ.seq.0),
+                        evidence: evidence.clone(),
+                        tool: call.tool.clone(),
+                        operator: false,
+                        target: call.target.clone(),
+                        status: *status,
+                        preview: call.preview.clone(),
+                        artifact: artifact.clone(),
+                        images: vec![],
+                        children: vec![],
+                    })
+                })
             }
             Entry::AgentMessage { mail, input, .. } => Some(ItemKind::Peer {
                 mail: mail.clone(),
@@ -586,6 +595,7 @@ impl Transcript {
                     .unwrap_or_default();
                 Some(ItemKind::Tool {
                     call_id: run.clone(),
+                    evidence: Default::default(),
                     tool: "subagent".into(),
                     operator: false,
                     target: Some(format!(

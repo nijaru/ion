@@ -158,6 +158,7 @@ mod tests {
 
     fn result_entry(seq: u64, view: &str) -> Entry {
         Entry::ToolResult {
+            evidence: Default::default(),
             turn: TurnId(1),
             occ: crate::OccurrenceId {
                 seq: Seq(seq.saturating_sub(1)),

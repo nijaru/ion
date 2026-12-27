@@ -67,8 +67,17 @@ pub fn index_record(rec: Cow<'_, Record>) -> Option<Record> {
             }
         }
         Entry::ChildToolObserved {
-            turn, occ, status, ..
+            turn,
+            occ,
+            status,
+            evidence,
+            ..
         } => Entry::ChildToolObserved {
+            evidence: if evidence.published().is_empty() {
+                Default::default()
+            } else {
+                evidence.clone()
+            },
             turn: *turn,
             occ: *occ,
             status: *status,

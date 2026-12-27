@@ -17,6 +17,7 @@ fn tool(app: &mut TuiApp, seq: u64, name: &str, output: String) {
     app.notice(Notice::Committed(Record {
         seq: Seq(seq),
         entry: Entry::ToolResult {
+            evidence: Default::default(),
             turn: TurnId(1),
             occ: OccurrenceId {
                 seq: Seq(0),
@@ -665,6 +666,7 @@ fn capture(app: &mut TuiApp, bytes: u64) -> ion_session::ArtifactId {
     app.notice(Notice::Committed(Record {
         seq: Seq(1),
         entry: Entry::ToolResult {
+            evidence: Default::default(),
             turn: TurnId(1),
             occ: OccurrenceId {
                 seq: Seq(0),

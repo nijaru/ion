@@ -159,6 +159,23 @@ visible. Deleting a key does not erase older journal records.
 
 A journal revision can produce more than one displayed item. For example, a queued correction appears after the last tool result in a batch. The two share a revision, but only the result owns the file paths or command evidence. History actions use the full item identity.
 
+## Execution evidence and interactive cost
+
+An observation carries model text, optional captured output and bounded
+`ToolEvidence`. Only a publication receipt adds paths to the changes list.
+A failed batch can publish a prefix, and a script can fail after its child
+published an edit. The child's result owns its diff. A process receipt can
+carry a command ID, exit code and diagnostic independently of the model's
+output budget. Only the open session's command table accepts controls.
+Stopping does not consume the result or prove that the process exited.
+
+On Unix, discovery reconciles directory entries with a disposable header
+catalog. Nonempty WALs bypass it. The selected journal must still match
+the expected identity and revision. The terminal indexes committed prompts
+by source offset and stages inline rows individually. A new width still
+requires a scan. Transport attempts share the same frozen request, so late
+steering waits for the next model step.
+
 ## Design direction
 
 These are planned changes, not available commands. The test case is a
@@ -173,13 +190,6 @@ and returning to the original draft to inspect the result.
 - **Human input.** Tie a pending decision to the work that requested it.
   Changing views must not lose a question or apply an answer to another
   action. A reply is not an approval. Recheck authority before execution.
-- **Tool evidence.** Preserve observed effects, including partial edits and
-  outstanding commands, independently of the text shown to a model. Use the
-  live owner for control and committed evidence for review after reopening.
-- **Cost.** Use a rebuildable index for session discovery, then validate the
-  selected journal before admission. Bound layout work for long transcript
-  items. Share frozen input across retries without carrying late corrections
-  into an already dispatched request.
 
 ## Not implemented
 

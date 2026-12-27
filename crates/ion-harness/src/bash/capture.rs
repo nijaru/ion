@@ -56,7 +56,7 @@ impl Capture {
         is_error: bool,
         label: &str,
         allow_spill: bool,
-    ) -> Result<(String, ToolCapture, bool), ToolError> {
+    ) -> Result<(String, ToolCapture, bool, String), ToolError> {
         self.file.flush().await?;
         self.preview.end();
         let complete = complete && self.seen <= self.limit;
@@ -90,6 +90,11 @@ impl Capture {
                 complete,
             },
             spill || !complete,
+            if is_error {
+                self.preview.diagnostic()
+            } else {
+                String::new()
+            },
         ))
     }
 }

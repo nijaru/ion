@@ -60,11 +60,22 @@ pub(super) fn apply(
             call_id,
             tool,
             status,
+            evidence,
             artifact,
             images,
             compact,
             ..
         } => {
+            if !evidence.valid()
+                || (!evidence.is_empty()
+                    && (*status == ToolStatus::Skipped
+                        || active
+                            .pending_intents
+                            .get(occ)
+                            .is_none_or(|p| p.generation != active.generation)))
+            {
+                return Err(transition("invalid tool evidence"));
+            }
             if active.children.values().any(|child| child.root == *occ) {
                 return Err(transition("tool still owns pending child calls"));
             }
@@ -164,7 +175,12 @@ pub(super) fn apply(
                 },
             );
         }
-        Entry::ChildToolObserved { occ, status, .. } => {
+        Entry::ChildToolObserved {
+            occ,
+            status,
+            evidence,
+            ..
+        } => {
             if active.children.values().any(|child| child.parent == *occ) {
                 return Err(transition("child tool still owns pending calls"));
             }
@@ -172,6 +188,12 @@ pub(super) fn apply(
                 .children
                 .remove(occ)
                 .ok_or_else(|| transition("child observation requires a pending intent"))?;
+            if !evidence.valid()
+                || (!evidence.is_empty()
+                    && (*status == ToolStatus::Skipped || child.generation != active.generation))
+            {
+                return Err(transition("invalid child evidence"));
+            }
             if child.generation != active.generation {
                 if *status != ToolStatus::Unknown {
                     return Err(transition(

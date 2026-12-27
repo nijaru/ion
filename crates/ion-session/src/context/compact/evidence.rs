@@ -74,6 +74,7 @@ pub(super) struct Observation<'a> {
     pub tool: &'a str,
     pub args: &'a serde_json::Value,
     pub status: ToolStatus,
+    pub evidence: &'a crate::ToolEvidence,
     view: Option<&'a str>,
 }
 
@@ -93,11 +94,12 @@ pub(super) fn observed(records: &[Record]) -> impl Iterator<Item = Observation<'
         Some(&records[i].entry)
     };
     records.iter().rev().filter_map(move |rec| {
-        let (tool, args, status, view) = match &rec.entry {
+        let (tool, args, status, evidence, view) = match &rec.entry {
             Entry::ToolResult {
                 occ,
                 tool,
                 status,
+                evidence,
                 model_view,
                 ..
             } => {
@@ -110,9 +112,14 @@ pub(super) fn observed(records: &[Record]) -> impl Iterator<Item = Observation<'
                 if name != tool {
                     return None;
                 }
-                (tool, args, status, Some(model_view.as_str()))
+                (tool, args, status, evidence, Some(model_view.as_str()))
             }
-            Entry::ChildToolObserved { occ, status, .. } => {
+            Entry::ChildToolObserved {
+                occ,
+                status,
+                evidence,
+                ..
+            } => {
                 let Entry::ChildToolIntent {
                     parent, tool, args, ..
                 } = source(*occ)?
@@ -122,7 +129,7 @@ pub(super) fn observed(records: &[Record]) -> impl Iterator<Item = Observation<'
                 if assistant(*parent, source(*parent)?)?.0 != "codemode" {
                     return None;
                 }
-                (tool, args, status, None)
+                (tool, args, status, evidence, None)
             }
             _ => return None,
         };
@@ -131,6 +138,7 @@ pub(super) fn observed(records: &[Record]) -> impl Iterator<Item = Observation<'
             tool,
             args,
             status: *status,
+            evidence,
             view,
         })
     })
@@ -165,7 +173,7 @@ pub(super) fn recent(records: &[Record], previous: Option<&Record>) -> Vec<Execu
             tool: call.tool.to_owned(),
             status: call.status,
             target,
-            excerpt: execution_excerpt(call.tool, call.status, call.view.unwrap_or_default()),
+            excerpt: execution_excerpt(&call),
         })
     });
     let mut notes: Vec<_> = new.chain(prior.iter().rev().cloned()).take(6).collect();
@@ -174,27 +182,26 @@ pub(super) fn recent(records: &[Record], previous: Option<&Record>) -> Vec<Execu
     notes
 }
 
-fn execution_excerpt(tool: &str, status: ToolStatus, view: &str) -> String {
-    let text = view.trim();
-    // A spill path and read hint can consume the entire excerpt before the
-    // promoted diagnostic. Keep the exit status, then budget the output itself.
-    if tool == "bash"
-        && status == ToolStatus::Error
-        && text.len() > EXCERPT_BYTES
-        && let Some((header, rest)) = text.split_once('\n')
-        && header.starts_with("Command failed (")
-        && header.len() < EXCERPT_BYTES / 2
-        && let Some((location, rest)) = rest.split_once('\n')
-        && location.starts_with("[Full output: ")
-        && location.ends_with(']')
-        && let Some((hint, output)) = rest.split_once('\n')
-        && hint.starts_with("[read offset=")
-        && hint.ends_with(']')
+fn execution_excerpt(call: &Observation<'_>) -> String {
+    let Some(view) = call.view else {
+        return String::new();
+    };
+    // Prefer the process driver's diagnostic to spill locations and hints.
+    if let Some(crate::CommandReceipt {
+        exit_code: Some(code),
+        diagnostic,
+        ..
+    }) = call.evidence.receipt()
+        && call.status == ToolStatus::Error
+        && !diagnostic.is_empty()
     {
-        let body = preview(output.trim_start(), EXCERPT_BYTES - header.len() - 1);
-        return format!("{header}\n{body}");
+        return preview(
+            &format!("Command failed (exit status: {code}).\n{diagnostic}"),
+            EXCERPT_BYTES,
+        )
+        .into_owned();
     }
-    preview(text, EXCERPT_BYTES).into_owned()
+    preview(view.trim(), EXCERPT_BYTES).into_owned()
 }
 
 fn edit_targets(args: &serde_json::Value) -> String {

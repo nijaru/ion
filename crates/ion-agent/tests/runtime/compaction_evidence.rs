@@ -227,8 +227,12 @@ async fn script_evidence_matches_the_full_journal_without_revealing_private_call
             Ok(ToolOutput::default())
         },
     );
-    let edit = fn_tool(spec("edit"), |_: Value, _| async {
+    let edit = fn_tool(spec("edit"), |args: Value, _| async move {
         Ok(ToolOutput {
+            evidence: ion_session::ToolEvidence::publication(vec![
+                args["path"].as_str().unwrap().into(),
+                "extra".into(),
+            ]),
             model_view: RAW.into(),
             ..Default::default()
         })
@@ -309,6 +313,7 @@ async fn evidence_at_two_cuts_is_historical_scoped_and_read_only() {
     let edit = fn_tool(spec("edit"), |_: Value, ctx: ToolContext| async move {
         fs::write(ctx.cwd.join("source"), "two")?;
         Ok(ToolOutput {
+            evidence: ion_session::ToolEvidence::publication(vec!["source".into()]),
             model_view: EDIT.into(),
             ..Default::default()
         })

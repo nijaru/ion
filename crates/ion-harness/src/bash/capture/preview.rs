@@ -117,6 +117,45 @@ impl Preview {
         self.last.push(row, self.cap);
     }
 
+    pub(super) fn diagnostic(&self) -> String {
+        let Some(row) = self
+            .focus
+            .rows
+            .first()
+            .or(self.first_err.as_ref())
+            .or_else(|| {
+                self.last
+                    .rows
+                    .iter()
+                    .rev()
+                    .find(|r| !r.text.trim().is_empty())
+            })
+        else {
+            return String::new();
+        };
+        let mut text = String::new();
+        // Keep the selected cause first for a compact terminal line, then
+        // its source location and final output for a checkpoint.
+        for line in [Some(row), self.focus.frame.as_ref(), self.last.rows.back()]
+            .into_iter()
+            .flatten()
+        {
+            if line.n == row.n && !text.is_empty() {
+                continue;
+            }
+            let remaining = ion_session::ToolEvidence::MAX_DIAGNOSTIC - text.len();
+            let s = line.text.trim();
+            if remaining < 2 || s.is_empty() {
+                continue;
+            }
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&s[..s.floor_char_boundary(remaining - 1)]);
+        }
+        text
+    }
+
     pub(super) fn tail(&self) -> String {
         const ROWS: usize = 4;
         const BYTES: usize = 512;
@@ -454,6 +493,30 @@ impl Rows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn structured_failure_keeps_the_best_cause_before_the_tail() {
+        for (output, cause) in [
+            ("checking inputs\nfile missing", "file missing"),
+            (
+                "FAIL tests\nerror[E0308]: mismatch\nerror: build failed",
+                "error[E0308]: mismatch",
+            ),
+            (
+                "Traceback (most recent call last):\nValueError: invalid\ncleaning up",
+                "ValueError: invalid",
+            ),
+            (
+                "FAIL first\nFAIL second\npricing: checked subtotal 1800 USD",
+                "FAIL first",
+            ),
+        ] {
+            let mut preview = Preview::new(2048);
+            preview.push(output.as_bytes(), false);
+            preview.end();
+            assert_eq!(preview.diagnostic().lines().next(), Some(cause));
+        }
+    }
 
     #[test]
     fn strips_escapes_split_across_reads_without_consuming_the_other_stream() {

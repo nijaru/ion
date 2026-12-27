@@ -122,10 +122,11 @@ impl Updates {
                 occ,
                 status,
                 model_view,
+                evidence,
                 images,
                 ..
             } => {
-                let body = bounded_tool_result(id, *occ, *status, model_view, images);
+                let body = bounded_tool_result(id, *occ, *status, model_view, evidence, images);
                 update(tx, id, body).await?;
             }
             _ => {}
@@ -157,6 +158,7 @@ fn bounded_tool_result(
     occ: OccurrenceId,
     status: ToolStatus,
     model_view: &str,
+    evidence: &ion_session::ToolEvidence,
     images: &[ion_ai::ImageData],
 ) -> Value {
     let mut text = status.result_text(model_view.into());
@@ -174,12 +176,16 @@ fn bounded_tool_result(
             imgs.iter()
                 .map(|img| json!({"type": "content", "content": image(img)})),
         );
-        json!({
+        let mut body = json!({
             "sessionUpdate": "tool_call_update",
             "toolCallId": tool_id,
             "status": status,
             "content": content
-        })
+        });
+        if !evidence.is_empty() {
+            body["rawOutput"] = json!({"evidence": evidence});
+        }
+        body
     };
     let full = make(&text, images);
     if fits(id, &full) {
@@ -291,6 +297,7 @@ mod tests {
                 &Record {
                     seq: Seq(1),
                     entry: Entry::ToolResult {
+                        evidence: Default::default(),
                         turn: TurnId(1),
                         occ: OccurrenceId {
                             seq: Seq(1),

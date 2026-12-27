@@ -862,7 +862,11 @@ fn deferred_steer_does_not_inherit_the_write_it_follows() {
             wall_ms: WallMs(121),
         },
     );
-    run(&mut j, observe(&calls(&step)[0], "written", None));
+    let mut result = observe(&calls(&step)[0], "written", None);
+    if let Event::ToolObserved { evidence, .. } = &mut result {
+        *evidence = ToolEvidence::publication(vec!["changed.rs".into()]);
+    }
+    run(&mut j, result);
     let mut transcript = Transcript::new();
     for record in j.all_records().unwrap() {
         assert!(transcript.apply(&record));

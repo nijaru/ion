@@ -584,11 +584,16 @@ impl Commands {
                 };
                 let tail = cmd.tail.lock().unwrap_or_else(|e| e.into_inner());
                 let model_view = format!("{state}: command_id={id}\nLatest output:\n{tail}");
-                return Ok(ToolOutput { model_view, outcome, ..Default::default() });
+                let evidence = ion_session::ToolEvidence::command(ion_session::CommandReceipt {
+                    id: Some(id.to_string()), ..Default::default()
+                });
+                return Ok(ToolOutput { model_view, outcome, evidence, ..Default::default() });
             }
         };
         slot.take();
         self.lock().entries.remove(&id);
-        result.map_err(|e| ToolError::Cleanup(e.to_string()))?
+        let mut out = result.map_err(|e| ToolError::Cleanup(e.to_string()))??;
+        out.evidence.identify_command(id.to_string());
+        Ok(out)
     }
 }

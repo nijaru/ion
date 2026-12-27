@@ -375,6 +375,7 @@ mod tests {
         app.notice(Notice::Committed(Record {
             seq: Seq(seq + 1),
             entry: Entry::ToolResult {
+                evidence: Default::default(),
                 turn: TurnId(turn),
                 occ: OccurrenceId {
                     seq: Seq(1),

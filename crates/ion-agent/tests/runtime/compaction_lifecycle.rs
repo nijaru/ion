@@ -78,7 +78,11 @@ async fn recorded_paths_survive_reopen_and_fallback_without_trusting_summary_lis
     let db = dir.path().join("paths.db");
     let path = "src/odd\nname.rs";
     let task = Arc::new(ScriptedProvider::new([
-        calls(vec![call("edit", "edit", json!({"path":path}))]),
+        calls(vec![call(
+            "edit",
+            "edit",
+            json!({"path":path,"additional_files":[{"path":"unpublished.rs"}]}),
+        )]),
         say("done"),
         say("reviewed"),
         say("continued"),
@@ -86,8 +90,13 @@ async fn recorded_paths_survive_reopen_and_fallback_without_trusting_summary_lis
     let summaries = Arc::new(ScriptedProvider::new([say(
         "## Modified Files\n- invented.rs",
     )]));
-    let edit = fn_tool(spec("edit"), |_: Value, _| async {
-        Ok(ToolOutput::default())
+    let edit = fn_tool(spec("edit"), move |_: Value, _| async move {
+        Ok(ToolOutput {
+            evidence: ion_session::ToolEvidence::publication(vec![path.into()]),
+            outcome: ion_agent::ToolOutcome::Failure,
+            model_view: "Stopped before second publication".into(),
+            ..Default::default()
+        })
     });
     let rt = Runtime::builder(task.clone(), model())
         .tools(vec![Arc::new(edit)])

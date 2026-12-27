@@ -11,7 +11,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::{
-    ArtifactRef, AttemptId, OccurrenceId, RequestKey, Seq, SessionId, TurnId, WallMs,
+    ArtifactRef, AttemptId, OccurrenceId, RequestKey, Seq, SessionId, ToolEvidence, TurnId, WallMs,
     machine::Authority,
 };
 
@@ -203,6 +203,8 @@ pub enum Entry {
         tool: String,
         status: ToolStatus,
         model_view: String,
+        #[serde(default, skip_serializing_if = "ToolEvidence::is_empty")]
+        evidence: ToolEvidence,
         artifact: Option<ArtifactRef>,
         images: Vec<ImageData>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -223,6 +225,8 @@ pub enum Entry {
         occ: OccurrenceId,
         status: ToolStatus,
         model_view: String,
+        #[serde(default, skip_serializing_if = "ToolEvidence::is_empty")]
+        evidence: ToolEvidence,
         artifact: Option<ArtifactRef>,
     },
     AuthorityUpdated {

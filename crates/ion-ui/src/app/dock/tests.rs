@@ -890,6 +890,7 @@ fn grouped_results_leave_room_for_the_next_tool_preview() {
             &Record {
                 seq,
                 entry: Entry::ToolResult {
+                    evidence: Default::default(),
                     turn,
                     occ: OccurrenceId {
                         seq: Seq(1),
@@ -1232,6 +1233,7 @@ fn streaming_reply_keeps_its_separator_when_committed() {
         app.notice(Notice::Committed(Record {
             seq: Seq(1),
             entry: Entry::ToolResult {
+                evidence: Default::default(),
                 turn,
                 occ: OccurrenceId {
                     seq: Seq(0),

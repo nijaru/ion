@@ -84,6 +84,7 @@ pub(super) fn resume(
             turn,
             occ: *occ,
             status: ToolStatus::Unknown,
+            evidence: Default::default(),
             model_view: "Child tool outcome unknown after interruption.".into(),
             artifact: None,
         });
@@ -341,6 +342,7 @@ fn result(turn: TurnId, occ: OccurrenceId, call_id: &str, tool: &str, status: To
         call_id: call_id.into(),
         tool: tool.into(),
         status,
+        evidence: Default::default(),
         model_view: msg.into(),
         artifact: None,
         images: Vec::new(),

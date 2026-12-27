@@ -93,6 +93,13 @@ impl From<io::Error> for RuntimeError {
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum ToolError {
+    /// A failed call may already have published effects. Preserve them
+    /// without weakening the underlying error's settlement requirements.
+    #[error("{source}")]
+    Observed {
+        source: Box<ToolError>,
+        evidence: ion_session::ToolEvidence,
+    },
     #[error("{0}")]
     Failed(String),
     #[error("{0}")]

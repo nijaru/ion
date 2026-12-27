@@ -173,6 +173,11 @@ fn cleanup(err: ToolError) -> Vec<String> {
 }
 
 fn failed(err: ToolError) -> ToolDone {
+    if let ToolError::Observed { source, evidence } = err {
+        let mut done = failed(*source);
+        done.out.evidence = evidence;
+        return done;
+    }
     ToolDone {
         status: failure_status(&err),
         out: ToolOutput {

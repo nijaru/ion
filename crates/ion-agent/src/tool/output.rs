@@ -37,6 +37,7 @@ impl ToolOutcome {
 #[derive(Debug, Default)]
 pub struct ToolOutput {
     pub model_view: String,
+    pub evidence: ion_session::ToolEvidence,
     /// The model view was clipped, independently of raw artifact completeness.
     pub truncated: bool,
     pub raw: Option<Vec<u8>>,

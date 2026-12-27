@@ -206,6 +206,7 @@ fn lists_hang_at_word_boundaries_and_graphemes_survive_style_boundaries() {
 
 fn kind(name: &str, status: ToolStatus, text: &str) -> ItemKind {
     ItemKind::Tool {
+        evidence: Default::default(),
         call_id: "call".into(),
         tool: name.into(),
         operator: false,

@@ -4,11 +4,11 @@ use crate::{CheckpointFiles, Entry, Record, ToolStatus, transcript::call_paths};
 
 use super::size;
 
-const MODIFIED: &str = "\n\nRecorded edits and writes (recent successful calls):";
+const MODIFIED: &str = "\n\nRecorded edits and writes (published paths):";
 const READ: &str = "\n\nRecorded reads and searches (recent successful calls):";
 
-// Only successful, paired calls count. A path quoted by the model, a private
-// operator command or a rejected edit is not evidence of a file change.
+// Successful reads use their requested scope. Modification requires a
+// publication receipt, and a failed batch can have a published prefix.
 pub(super) fn collect(
     records: &[Record],
     prior: Option<&Record>,
@@ -24,14 +24,18 @@ pub(super) fn collect(
         (false, READ, &mut files.read),
     ] {
         let mut seen = BTreeSet::new();
-        let current = super::evidence::observed(records)
-            .filter(|call| call.status == ToolStatus::Ok)
-            .filter(|call| match call.tool {
-                "write" | "edit" => modified,
-                "read" | "grep" | "find" | "ls" => !modified,
-                _ => false,
-            })
-            .flat_map(|call| call_paths(call.tool, call.args));
+        let current = super::evidence::observed(records).flat_map(|call| {
+            let writes = call
+                .evidence
+                .published()
+                .iter()
+                .filter(move |_| modified)
+                .map(String::as_str);
+            let read = !modified
+                && call.status == ToolStatus::Ok
+                && matches!(call.tool, "read" | "grep" | "find" | "ls");
+            writes.chain(call_paths(call.tool, call.args).filter(move |_| read))
+        });
         let older = prior
             .into_iter()
             .flat_map(|p| if modified { &p.modified } else { &p.read });

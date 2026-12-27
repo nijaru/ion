@@ -27,7 +27,7 @@ impl TuiApp {
             .iter()
             .rev()
             .filter_map(|item| {
-                let ItemKind::Tool { tool, .. } = &item.kind else {
+                let ItemKind::Tool { tool, status, .. } = &item.kind else {
                     return None;
                 };
                 // Keep each file searchable, even when the transcript elides the middle.
@@ -42,6 +42,9 @@ impl TuiApp {
                     after = commands.next();
                 }
                 let mut label = format!("#{:<4} {tool}  {}", item.id.seq.0, path.escape_debug());
+                if *status != ion_session::ToolStatus::Ok {
+                    label.push_str(&format!(" · published before {status:?}"));
+                }
                 match (commands.peek(), &after) {
                     (Some((_, prev)), Some((_, next))) => {
                         label.push_str(&format!("  ·  bash results: {prev} before · {next} after"));
@@ -62,7 +65,7 @@ impl TuiApp {
             })
             .collect();
         if rows.is_empty() {
-            self.status = Some("No successful direct edits or writes recorded".into());
+            self.status = Some("No published edits or writes recorded".into());
             return;
         }
         self.open_menu(MenuKind::Changes, rows, None);

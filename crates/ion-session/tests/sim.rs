@@ -186,6 +186,7 @@ fn batch(attempt: AttemptId, n: usize) -> Event {
 
 fn observe(call: &DispatchedCall, view: &str, artifact: Option<ArtifactRef>) -> Event {
     Event::ToolObserved {
+        evidence: Default::default(),
         generation: call.generation,
         occ: call.occ,
         call_id: call.call_id.clone(),

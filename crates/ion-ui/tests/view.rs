@@ -156,6 +156,7 @@ fn compact_tool_projection_leads_with_diagnostic_and_preserves_status() {
                 sub: 0,
             },
             kind: ItemKind::Tool {
+                evidence: Default::default(),
                 call_id: "one".into(),
                 tool: "bash".into(),
                 operator: false,
@@ -186,36 +187,21 @@ fn compact_tool_projection_leads_with_diagnostic_and_preserves_status() {
         Projector::compact(&tool(ToolStatus::Ok, "routine\nstdout"), 80),
         ["• Bash", "  │ routine", "  │ stdout"]
     );
+    let mut failed = tool(
+        ToolStatus::Error,
+        "Command failed (exit status: 999).\nwrong label",
+    );
+    if let ItemKind::Tool { evidence, .. } = &mut failed.kind {
+        *evidence = ion_session::ToolEvidence::command(ion_session::CommandReceipt {
+            exit_code: Some(7),
+            diagnostic: "file missing\nchecking inputs".into(),
+            ..Default::default()
+        });
+    }
     assert_eq!(
-        Projector::compact(
-            &tool(
-                ToolStatus::Error,
-                "Command failed (exit status: 7).\nchecking inputs\nfile missing\n"
-            ),
-            80
-        ),
+        Projector::compact(&failed, 80),
         ["× Bash · error", "  │ exit 7 · file missing"]
     );
-    for (output, cause) in [
-        (
-            "FAIL tests\nerror[E0308]: mismatch\nerror: build failed",
-            "error[E0308]: mismatch",
-        ),
-        (
-            "Traceback (most recent call last):\nValueError: invalid\ncleaning up",
-            "ValueError: invalid",
-        ),
-        (
-            "FAIL first\nFAIL second\npricing: checked subtotal 1800 USD",
-            "FAIL first",
-        ),
-    ] {
-        let preview = format!("Command failed (exit status: 1).\n{output}\n");
-        assert_eq!(
-            Projector::compact(&tool(ToolStatus::Error, &preview), 80)[1],
-            format!("  │ exit 1 · {cause}")
-        );
-    }
     assert_eq!(
         Projector::compact(&tool(ToolStatus::Ok, "[output omitted]"), 80),
         ["• Bash · partial output"]
@@ -383,6 +369,7 @@ fn tool_projection_keeps_targets_and_image_metadata_from_committed_records() {
         log.apply(&Record {
             seq: Seq(2 + i as u64),
             entry: Entry::ToolResult {
+                evidence: Default::default(),
                 turn: TurnId(1),
                 occ: OccurrenceId {
                     seq: Seq(1),

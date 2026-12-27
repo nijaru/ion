@@ -164,6 +164,7 @@ fn operator_output_is_user_context_only_when_included() {
         let done = run(
             &mut j,
             Event::ToolObserved {
+                evidence: Default::default(),
                 generation: call.generation,
                 occ: call.occ,
                 call_id: call.call_id,

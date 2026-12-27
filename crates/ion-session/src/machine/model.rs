@@ -118,6 +118,7 @@ pub(super) fn done(
                     call_id: call.call_id,
                     tool: call.tool,
                     status: ToolStatus::Error,
+                    evidence: Default::default(),
                     model_view: reason,
                     artifact: None,
                     images: Vec::new(),
