@@ -12,7 +12,6 @@ use super::{
 use crate::{
     Frame, Style,
     display::{clip, clip_left, content_width, margin, width},
-    list::{SettingValue, SettingsRow, paint_settings},
     view::{
         LiveWindow, Row, flow,
         style::{BOLD, BORDER, BRAND, DIM, WARN},
@@ -22,6 +21,7 @@ use crate::{
 pub(super) struct DockLayout {
     pub live: Range<u16>,
     pub(super) preview: LiveWindow,
+    image: Option<u16>,
     footer: Range<u16>,
     footer_rows: Vec<Row>,
     dock: Option<BottomDock>,
@@ -93,7 +93,7 @@ impl BottomDock {
 }
 
 impl TuiApp {
-    fn measure_dock(&mut self) -> (BottomDock, Vec<Row>) {
+    fn measure_dock(&mut self) -> (BottomDock, Vec<Row>, Option<u16>) {
         let (w, h) = self.size;
         let w = content_width(w);
         let mut footer_rows = match &self.menu {
@@ -103,13 +103,10 @@ impl TuiApp {
                 .session
                 .lines(w, h, &self.usage, self.status_options, self.queue_counts()),
         };
-        if h > 1
-            && self.menu.is_none()
-            && let Some(image) = &self.attachment
-        {
+        let image = (h > 1 && self.menu.is_none() && self.attachment.is_some()).then(|| {
             footer_rows.truncate(usize::from(h.saturating_sub(5)));
-            footer_rows.insert(0, Row::plain(clip(&image.label(w), w), BOLD));
-        }
+            h - footer_rows.len() as u16 - 1
+        });
 
         if self.menu.is_none()
             && self.attachment.is_none()
@@ -122,7 +119,7 @@ impl TuiApp {
         let space = plan::Space {
             width: w,
             height: h,
-            end: h - footer_rows.len() as u16,
+            end: image.unwrap_or(h - footer_rows.len() as u16),
             reserve: u16::from(self.inline()),
         };
         let dock = match &self.menu {
@@ -133,7 +130,7 @@ impl TuiApp {
                 self.live_rows.tool_height() != 0,
             ),
         };
-        (dock, footer_rows)
+        (dock, footer_rows, image)
     }
 
     pub(super) fn draft_page(&mut self) -> (usize, usize) {
@@ -153,6 +150,7 @@ impl TuiApp {
             return DockLayout {
                 live: self.viewer_header_rows()..h,
                 preview: LiveWindow::default(),
+                image: None,
                 footer: h..h,
                 footer_rows: Vec::new(),
                 dock: None,
@@ -160,7 +158,7 @@ impl TuiApp {
                 status_top: h,
             };
         }
-        let (dock, footer_rows) = self.measure_dock();
+        let (dock, footer_rows, image) = self.measure_dock();
         let footer = h - footer_rows.len() as u16..h;
         let mut y = dock.remaining;
         let keep = dock.keep;
@@ -218,6 +216,7 @@ impl TuiApp {
         DockLayout {
             live,
             preview,
+            image,
             footer,
             footer_rows,
             dock: Some(dock),
@@ -272,15 +271,8 @@ impl TuiApp {
                     paint_rule(frame, y, rule, literal);
                 }
                 self.complete.paint(frame, popup.clone());
-                match &mut self.attachment {
-                    // The path has its own caret in the footer.
-                    Some(super::attachment::Attachment::Path(_)) => frame.set_cursor(None),
-                    Some(super::attachment::Attachment::Ready { review, .. })
-                        if !layout.footer.is_empty() && w >= super::attachment::REVIEW_WIDTH =>
-                    {
-                        review.stage(frame, ())
-                    }
-                    _ => {}
+                if let (Some(image), Some(y)) = (&mut self.attachment, layout.image) {
+                    image.paint(frame, y);
                 }
             }
             Body::Picker {
@@ -313,34 +305,7 @@ impl TuiApp {
                 }
                 let empty = menu.empty_text();
                 if menu.kind == MenuKind::Settings {
-                    // One published snapshot for the whole frame, including grouped tools.
-                    let catalog = self.catalog.active();
-                    let selected = menu.picker.selected().map(|row| &row.id);
-                    let rows: Vec<_> = menu
-                        .picker
-                        .visible()
-                        .iter()
-                        .filter_map(|row| {
-                            let Choice::Setting(setting) = row.id else {
-                                return None;
-                            };
-                            let locked = !row.available;
-                            let value = match setting.enabled(prefs, &catalog) {
-                                Some(on) => SettingValue::Toggle { on, locked },
-                                None => SettingValue::Custom { locked },
-                            };
-                            Some(SettingsRow {
-                                label: &row.label,
-                                value,
-                                selected: selected == Some(&row.id),
-                            })
-                        })
-                        .collect();
-                    // Scrolling a locked row out of view must not shift every value.
-                    let columns = menu.all_rows.iter().fold((0, false), |(n, locked), row| {
-                        (n.max(width(&row.label, w) as u16), locked || !row.available)
-                    });
-                    paint_settings(frame, list.clone(), pad, &rows, columns, Some(empty));
+                    menu.paint_settings(frame, list.clone(), prefs, &self.catalog.active());
                 } else if menu.kind == MenuKind::Providers {
                     menu.paint_providers(frame, list.clone());
                 } else if matches!(menu.kind, MenuKind::Model | MenuKind::Scoped) {

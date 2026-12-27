@@ -1,6 +1,8 @@
 use ion_agent::{Session, ToolCatalog};
 
-use super::{Choice, MenuKind};
+use super::{Choice, Menu, MenuKind};
+use crate::display::{margin, width};
+use crate::list::{SettingValue, SettingsRow, paint_settings};
 use crate::{Action, PickerRow, ToolSetting, TuiApp, TuiHost, UiPrefs};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -175,6 +177,52 @@ impl Preference {
             Fullscreen => &mut prefs.default_fullscreen,
             Hints => &mut prefs.compaction_hints,
         }
+    }
+}
+
+impl Menu {
+    pub(in crate::app) fn paint_settings(
+        &mut self,
+        frame: &mut crate::Frame,
+        list: std::ops::Range<u16>,
+        prefs: UiPrefs,
+        catalog: &ToolCatalog,
+    ) {
+        let w = frame.size().0;
+        let pad = margin(w);
+        let empty = self.empty_text();
+        // Scrolling a locked row out of view must not shift every value.
+        let columns = self.all_rows.iter().fold((0, false), |(n, locked), row| {
+            (n.max(width(&row.label, w) as u16), locked || !row.available)
+        });
+        self.picker.paint_with(
+            frame,
+            pad,
+            list,
+            Some(empty),
+            |frame, area, visible, selected| {
+                let rows: Vec<_> = visible
+                    .iter()
+                    .enumerate()
+                    .map(|(i, row)| {
+                        let Choice::Setting(setting) = row.id else {
+                            unreachable!("settings row")
+                        };
+                        let locked = !row.available;
+                        let value = match setting.enabled(prefs, catalog) {
+                            Some(on) => SettingValue::Toggle { on, locked },
+                            None => SettingValue::Custom { locked },
+                        };
+                        SettingsRow {
+                            label: &row.label,
+                            value,
+                            selected: selected == Some(i),
+                        }
+                    })
+                    .collect();
+                paint_settings(frame, area, pad, &rows, columns, Some(empty));
+            },
+        );
     }
 }
 

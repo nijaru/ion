@@ -64,6 +64,10 @@ fn slash_filters_paints_completes_and_executes() {
     feed(&mut app, b"\x1b");
 
     feed(&mut app, b"/co\r");
+    assert_eq!(app.next_action(), None);
+    assert_eq!(app.composer.text(), "/compact ");
+    paint(&mut app, &mut out);
+    feed(&mut app, b"\r");
     assert_eq!(app.next_action(), Some(Action::Compact(None)));
     app.manual_compact = crate::app::turns::ManualCompact::Idle;
     feed(&mut app, b"//model");
@@ -134,6 +138,9 @@ fn partial_popup_scrolls_selection_without_filling_inline_dock() {
     app.render(Instant::now(), &mut out).unwrap();
     assert!(row(out.shadow().unwrap(), 4).starts_with(" › /thinking"));
     feed(&mut app, b"\x1b[B\r");
+    assert!(app.menu.is_none());
+    assert_eq!(app.composer.text().trim(), "/settings");
+    feed(&mut app, b"\r");
     assert!(app.menu.is_some());
 }
 
@@ -506,6 +513,53 @@ impl io::Write for Output<'_> {
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+#[test]
+fn unseen_slash_prefixes_complete_but_only_exact_commands_run() {
+    for (prefix, full) in [
+        ("/q", "/quit"),
+        ("/co", "/compact"),
+        ("/clear-h", "/clear-history"),
+    ] {
+        let mut app = TuiApp::new(80, 24);
+        let blocked = Cell::new(true);
+        let mut out = ShadowDiff::new(Output(&blocked));
+        paint(&mut app, &mut out);
+        feed(&mut app, format!("{prefix}\r").as_bytes());
+        assert_eq!(app.next_action(), None);
+        assert_eq!(app.composer.text().trim(), full);
+    }
+    let mut app = TuiApp::new(80, 24);
+    feed(&mut app, b"/quit\r");
+    assert_eq!(app.next_action(), Some(Action::Exit));
+}
+
+#[test]
+fn settings_require_the_current_row_to_reach_the_writer() {
+    for key in [Key::Enter, Key::Left, Key::Right, Key::Char(' ')] {
+        let mut app = TuiApp::new(80, 24);
+        app.tool_display.grouped = key != Key::Right;
+        let before = app.tool_display.grouped;
+        let blocked = Cell::new(false);
+        let mut out = ShadowDiff::new(Output(&blocked));
+        feed(&mut app, b"/settings\r");
+        paint(&mut app, &mut out);
+        for _ in 0..5 {
+            app.step(TermEvent::Key(Key::Down), None).unwrap();
+        }
+        blocked.set(true);
+        paint(&mut app, &mut out);
+        assert!(out.has_pending_output());
+        app.step(TermEvent::Key(key), None).unwrap();
+        assert_eq!(app.tool_display.grouped, before);
+        assert_eq!(app.next_action(), None);
+        blocked.set(false);
+        paint(&mut app, &mut out);
+        app.step(TermEvent::Key(key), None).unwrap();
+        assert_eq!(app.tool_display.grouped, !before);
+        assert!(matches!(app.next_action(), Some(Action::SaveUiPrefs(_))));
     }
 }
 

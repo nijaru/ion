@@ -335,9 +335,11 @@ impl Menu {
 
     // A secondary confirmation needs the same painted row as Enter.
     pub(in crate::app) fn confirms(&self, key: Key) -> bool {
-        (matches!(key, EFFORT | Key::Backspace)
-            && self.kind == MenuKind::Thinking
-            && self.staged().is_none())
+        (self.kind == MenuKind::Settings
+            && (matches!(key, OFF | ON) || (self.query.is_empty() && key == Key::Char(' '))))
+            || (matches!(key, EFFORT | Key::Backspace)
+                && self.kind == MenuKind::Thinking
+                && self.staged().is_none())
             || matches!(
                 (self.kind, key),
                 (_, ACCEPT)
@@ -354,11 +356,8 @@ impl Menu {
         }
         // Never interpret the space in a filter like "web search" as
         // permission to change a tool. Enter toggles with or without a filter.
-        if self.kind == MenuKind::Settings
-            && (matches!(key, ACCEPT | OFF | ON)
-                || (self.query.is_empty() && key == Key::Char(' ')))
-        {
-            return Some(self.picker.selected()?.id.clone());
+        if self.kind == MenuKind::Settings && self.confirms(key) {
+            return Some(self.picker.painted_selection()?.id.clone());
         }
         if self.kind == MenuKind::Thinking && self.staged().is_none() {
             if key == EFFORT && !self.models.navigated {

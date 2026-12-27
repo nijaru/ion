@@ -1,9 +1,10 @@
 use super::{Action, TuiApp};
 use crate::app::keys::*;
 use crate::{
-    Key,
-    display::{clip_left, clip_middle},
+    Frame, Key,
+    display::{clip, clip_left, clip_middle, content_width, margin},
     screen::Presentation,
+    view::style::BOLD,
 };
 use ion_agent::{Run, RuntimeError, SessionClient};
 use ion_ai::{ImageData, ModelRef};
@@ -18,13 +19,13 @@ pub(super) enum Attachment {
     },
 }
 
-pub(super) const REVIEW_WIDTH: u16 = 32;
-
 impl Attachment {
-    pub(super) fn label(&self, w: u16) -> String {
+    pub(super) fn paint(&mut self, frame: &mut Frame, y: u16) {
+        let w = content_width(frame.size().0);
         let room = |fixed: &str| w.saturating_sub(crate::display::width(fixed, w) as u16);
-        match self {
+        let text = match self {
             Self::Path(path) => {
+                frame.set_cursor(None);
                 let mut tail = format!("▏ · {} attach · {} cancel", label(ACCEPT), label(BACK));
                 if room(&tail) < 20 {
                     tail = format!("▏ · {}", label(BACK));
@@ -37,8 +38,12 @@ impl Attachment {
                 let left = room(&tail).saturating_sub(prefix.len() as u16);
                 format!("{prefix}{}{tail}", clip_left(path, left))
             }
-            Self::Ready { .. } if w < REVIEW_WIDTH => format!("{} remove · widen", label(IMAGE)),
-            Self::Ready { path, image, .. } => {
+            Self::Ready {
+                path,
+                image,
+                review,
+                ..
+            } => {
                 // Leave enough of the reviewed name visible even on a phone.
                 let mut tail = format!(" · {} send · {} remove", label(SEND_IMAGE), label(IMAGE));
                 if room(&tail) < 9 {
@@ -46,13 +51,22 @@ impl Attachment {
                 }
                 let detail = format!(" · {}{tail}", image.media_type);
                 let name = room(&detail).saturating_sub("Attached: ".len() as u16);
-                if name >= 9 {
-                    format!("Attached: {}{detail}", clip_middle(path, name))
+                let (prefix, space, suffix) = if name >= 9 {
+                    ("Attached: ", name, detail)
                 } else {
-                    format!("{}{tail}", clip_middle(path, room(&tail)))
+                    ("", room(&tail), tail)
+                };
+                let identity = clip_middle(path, space);
+                if space >= 9 && identity.chars().any(|c| !c.is_whitespace() && c != '…') {
+                    review.stage(frame, ());
+                    format!("{prefix}{identity}{suffix}")
+                } else {
+                    review.invalidate();
+                    format!("{} remove · widen", label(IMAGE))
                 }
             }
-        }
+        };
+        frame.put_str(margin(frame.size().0), y, &clip(&text, w), BOLD);
     }
 }
 

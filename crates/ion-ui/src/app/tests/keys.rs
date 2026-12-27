@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use ion_session::TurnId;
 
 use crate::{Action, Decoder, Intent, Key, TermEvent, TuiApp};
@@ -14,7 +16,7 @@ fn feed(app: &mut TuiApp, bytes: &[u8]) {
 #[test]
 fn slash_commands_move_to_the_front_of_recall_without_duplicates() {
     let mut app = TuiApp::new(80, 24);
-    feed(&mut app, b"/settings\r\x03/help\r\x03/sett\r\x03");
+    feed(&mut app, b"/settings\r\x03/help\r\x03/sett\t\r\x03");
     assert_eq!(
         app.composer
             .history()
@@ -133,7 +135,12 @@ fn search_cancel_and_preview_escape_do_not_steal_completion_or_submit() {
 fn startup_preferences_are_independent_of_live_layout_and_auto_compaction() {
     let mut app = TuiApp::new(80, 20);
     let mode = app.mode();
-    feed(&mut app, b"/settings\rfullscreen\r\x15hints\r");
+    let mut out = crate::ShadowDiff::new(Vec::new());
+    feed(&mut app, b"/settings\rfullscreen");
+    app.render(Instant::now(), &mut out).unwrap();
+    feed(&mut app, b"\r\x15hints");
+    app.render(Instant::now(), &mut out).unwrap();
+    feed(&mut app, b"\r");
     let prefs = app.ui_prefs();
     assert!(prefs.default_fullscreen && prefs.compaction_hints && prefs.auto_compact);
     assert_eq!(app.mode(), mode);
@@ -155,6 +162,8 @@ fn settings_filter_accepts_spaces_without_changing_the_selected_tool() {
     assert_eq!(menu.query, "web search");
     assert_eq!(menu.picker.selected().unwrap().label, "Web search");
     assert_eq!(app.next_action(), None);
+    app.render(Instant::now(), &mut crate::ShadowDiff::new(Vec::new()))
+        .unwrap();
     feed(&mut app, b"\r");
     assert!(matches!(app.next_action(), Some(Action::SetTool(_, _))));
     assert_eq!(app.menu.as_ref().unwrap().query, "web search");
@@ -581,16 +590,26 @@ fn image_keys_own_the_draft_until_removal_and_require_visible_review() {
     });
     let mut out = crate::ShadowDiff::new(Vec::new());
     app.render(std::time::Instant::now(), &mut out).unwrap();
-    let image = app.attachment.as_ref().unwrap();
-    assert!(!image.label(24).contains("Alt+S"));
-    assert!(image.label(32).contains("photo.png · Alt+S · Alt+I remove"));
     feed(&mut app, b"\r\x1bs\x0c\x0e");
     assert_eq!(app.next_action(), None);
     assert!(app.menu.is_none());
-    app.step(TermEvent::Resize(32, 12), None).unwrap();
-    app.render(std::time::Instant::now(), &mut out).unwrap();
-    feed(&mut app, b"\x1bs");
-    assert_eq!(app.next_action(), Some(Action::SendImage));
+    for w in (22..=42).rev() {
+        app.step(TermEvent::Resize(w, 12), None).unwrap();
+        feed(&mut app, b"\x1bs");
+        assert_eq!(app.next_action(), None);
+        app.render(std::time::Instant::now(), &mut out).unwrap();
+        let frame = out.shadow().unwrap();
+        let screen: String = frame.cells().iter().map(|cell| cell.ch).collect();
+        let reviewed = screen.contains("photo.png · Alt+S");
+        assert_eq!(reviewed, w >= 34, "{w}: {screen}");
+        assert_eq!(screen.contains("widen"), !reviewed, "{w}: {screen}");
+        feed(&mut app, b"\x1bs");
+        assert_eq!(
+            app.actions.pop_front(),
+            reviewed.then_some(Action::SendImage),
+            "width {w}"
+        );
+    }
     feed(&mut app, b"\x1bi");
     assert!(app.attachment.is_none());
     assert_eq!(app.composer.text(), "draft");

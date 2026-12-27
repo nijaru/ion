@@ -324,7 +324,7 @@ impl TuiApp {
         self.run_command(cmd, args.to_owned());
     }
 
-    pub(super) fn run_command(&mut self, cmd: &Command, args: String) {
+    fn run_command(&mut self, cmd: &Command, args: String) {
         if matches!(
             cmd.kind,
             Kind::Fork | Kind::Copy | Kind::Changes | Kind::Commands

@@ -115,9 +115,7 @@ impl TuiApp {
                 ) || (key == EXIT && !self.composer.text().is_empty())
             }
             Surface::Picker => self.menu.as_ref().is_some_and(|m| {
-                m.filterable()
-                    && matches!(key, Char(_) | Backspace | Ctrl('w'))
-                    && !(m.kind == MenuKind::Settings && key == Char(' ') && m.query.is_empty())
+                m.filterable() && matches!(key, Char(_) | Backspace | Ctrl('w')) && !m.confirms(key)
             }),
             Surface::Viewer => self.search.is_some() && matches!(key, Char(_) | Backspace),
             Surface::Log => {

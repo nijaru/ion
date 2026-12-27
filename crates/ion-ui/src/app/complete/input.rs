@@ -2,12 +2,6 @@ use super::{Choice, Command, Complete, Key, SKILL, Token};
 use crate::Composer;
 use crate::app::keys::{BACK, COMPLETE, QUEUE, SEND};
 
-pub(super) enum Response {
-    Pass,
-    Handled,
-    Run(&'static Command),
-}
-
 fn replace_command(editor: &mut Composer, skip: usize, value: &str) {
     let end = editor.text().len();
     let start = end - editor.text().trim_start().len();
@@ -26,14 +20,22 @@ impl Complete {
 
     // Completion edits the draft, never the session. Only the application
     // can dispatch a command or interpret a key the popup declined.
-    pub(super) fn key(&mut self, editor: &mut Composer, key: Key, visible: usize) -> Response {
+    pub(super) fn key(&mut self, editor: &mut Composer, key: Key, visible: usize) -> bool {
         if visible == 0 {
-            return Response::Pass;
+            return false;
+        }
+        // Only the command actually in the editor may execute. Enter on a
+        // prefix edits the draft, even when there's only one suggestion.
+        if key == SEND
+            && let Some(Token::Slash(name)) = &self.token
+            && Command::ALL.iter().any(|cmd| cmd.name == name)
+        {
+            return false;
         }
         let visible = self.visible(visible);
         match key {
             BACK => self.dismiss(editor),
-            _ if self.choices.is_empty() => return Response::Pass,
+            _ if self.choices.is_empty() => return false,
             _ if let Some(i) =
                 ion_tui::list::navigate(key, Some(self.selected), self.choices.len(), visible) =>
             {
@@ -50,10 +52,10 @@ impl Complete {
             COMPLETE | SEND | QUEUE => match self.choices[self.selected] {
                 Choice::Argument(i) => {
                     if key == SEND && !self.args.moved {
-                        return Response::Pass;
+                        return false;
                     }
                     let Some(Token::Argument(command, _)) = self.token else {
-                        return Response::Pass;
+                        return false;
                     };
                     let mut text = self.args.matches[i].clone();
                     if key == COMPLETE {
@@ -64,24 +66,20 @@ impl Complete {
                 }
                 Choice::Command(cmd) if cmd.name == SKILL => replace_command(editor, 0, SKILL),
                 Choice::Command(cmd) => {
-                    if key == SEND {
-                        return Response::Run(cmd);
+                    let text = if key == COMPLETE || cmd.args {
+                        format!("{} ", cmd.name)
                     } else {
-                        let text = if key == COMPLETE || cmd.args {
-                            format!("{} ", cmd.name)
-                        } else {
-                            cmd.name.into()
-                        };
-                        replace_command(editor, 0, &text);
-                        if !cmd.args {
-                            self.dismiss(editor);
-                        }
+                        cmd.name.into()
+                    };
+                    replace_command(editor, 0, &text);
+                    if !cmd.args {
+                        self.dismiss(editor);
                     }
                 }
                 Choice::Skill(i) => {
                     if key != COMPLETE {
                         // Only the typed name may submit. Tab accepts a suggestion.
-                        return Response::Pass;
+                        return false;
                     }
                     if let Some(skill) = self.skills().get(i) {
                         replace_command(editor, 0, &format!("{SKILL}{} ", skill.name));
@@ -124,8 +122,8 @@ impl Complete {
                     }
                 }
             },
-            _ => return Response::Pass,
+            _ => return false,
         }
-        Response::Handled
+        true
     }
 }

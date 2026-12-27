@@ -119,7 +119,7 @@ async fn startup_settings_preserve_other_edits_and_rollback_failed_saves() {
     })
     .unwrap();
     tty.send("/settings\rfullscreen").await;
-    tty.until("Fullscreen").await;
+    tty.until_visible("› Fullscreen default").await;
     let path = home.path().join("config.json");
     let saved = fs::read(&path).unwrap();
     fs::write(&path, "{").unwrap();
@@ -150,7 +150,8 @@ async fn compaction_hint_flags_lock_the_effective_value() {
         let mut tty = Pty::open(&mut cli.cmd(["--no-session", flag]));
         tty.ready().await;
         tty.send("/settings\rhints").await;
-        tty.until("locked").await;
+        tty.until_visible("› Compaction hints").await;
+        assert!(tty.parser.screen().contents().contains("locked"));
         tty.send("\r\x03/quit\r").await;
         tty.done().await;
         assert_eq!(home.load().unwrap().compaction.hints, !on);

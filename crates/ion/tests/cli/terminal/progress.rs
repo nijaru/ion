@@ -422,7 +422,7 @@ async fn batch_boundaries_survive_the_next_request_and_fullscreen_reopen() {
     check(tty.parser.screen().contents());
     for grouped in [false, true] {
         tty.send("/settings\rgroup").await;
-        tty.until_visible("Group tool calls").await;
+        tty.until_visible("› Group tool calls").await;
         tty.send("\r\x03").await;
         tty.until_frame("redraw the two completed batches", |frame| {
             !frame.contains("Group tool calls")
@@ -472,7 +472,7 @@ async fn regrouping_visible_tools_keeps_the_whole_batch_and_answer_in_frame() {
     tty.until_idle("batch complete").await;
     for prefix in ["•", "├"] {
         tty.send("/settings\rgroup").await;
-        tty.until_visible("Group tool calls").await;
+        tty.until_visible("› Group tool calls").await;
         tty.send("\r").await;
         // Inspect the first synchronized frame with the new presentation,
         // not just the eventual result after more publication ticks.

@@ -516,14 +516,7 @@ impl TuiApp {
             return false;
         }
         let (_, visible) = self.draft_page();
-        match self.complete.key(&mut self.composer, key, visible) {
-            input::Response::Pass => false,
-            input::Response::Handled => true,
-            input::Response::Run(cmd) => {
-                self.run_command(cmd, String::new());
-                true
-            }
-        }
+        self.complete.key(&mut self.composer, key, visible)
     }
 }
 
