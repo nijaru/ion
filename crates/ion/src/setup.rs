@@ -169,7 +169,12 @@ impl LaunchPolicy {
         } = self;
         // Delegated sessions reuse this callback after the TUI owns stderr.
         opts.warn_instructions &= mode != startup::Mode::Terminal;
-        opts.inbox = (mode == startup::Mode::Terminal).then(ion_agent::DecisionInbox::default);
+        if mode == startup::Mode::Terminal {
+            opts.inbox = Some(ion_agent::DecisionInbox::default());
+            // Interactive coding turns often span many small inspection and
+            // verification calls. Keep unattended runs on the SDK budget.
+            opts.tuning.max_steps.get_or_insert(256);
+        }
         let binding = saved.and_then(|s| s.model.as_ref());
         let startup::Selection {
             route,

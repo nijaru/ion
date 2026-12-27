@@ -6,6 +6,34 @@ use super::{
 };
 
 #[tokio::test]
+async fn step_limit_is_visible_and_another_prompt_can_continue() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    save(&cli, vec![route("local", sock.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd(["--max-steps", "1"]));
+    tty.ready().await;
+    tty.send("first\r").await;
+    let (mut first, _) = request(&sock).await;
+    bash_batch(&mut first, &["echo observed"]).await;
+    tty.until_frame("turn budget exhausted", |frame| {
+        frame.contains("Ion turn step limit reached (1)")
+            && frame.contains("Send another message to continue")
+            && !frame.contains("invalid request")
+    })
+    .await;
+    tty.send("continue\r").await;
+    let (mut next, req) = request(&sock).await;
+    assert_eq!(
+        req["messages"].as_array().unwrap().last().unwrap()["content"],
+        "continue"
+    );
+    say(&mut next, "continued").await;
+    tty.until_idle("continued").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn program_status_tracks_the_task_not_individual_tool_rounds() {
     async fn expect(tty: &mut Pty, body: &str) {
         tty.until("\x1b]7501;").await;

@@ -17,6 +17,18 @@ use crate::setup::{Open, Target, model_ref};
 use crate::setup::{profile::Options, reopen::Saved};
 use ion_ui::ModelPricing;
 
+#[test]
+fn interactive_step_budget_respects_an_explicit_limit() {
+    use super::super::startup::Mode;
+    let dir = tempfile::tempdir().unwrap();
+    let home = IonHome::new(dir.path().join("ion"));
+    for (args, expected) in [(vec!["ion"], 256), (vec!["ion", "--max-steps", "3"], 3)] {
+        let cli = Cli::try_parse_from(args).unwrap();
+        let (setup, _) = Setup::load(home.clone(), &cli, Mode::Terminal, None).unwrap();
+        assert_eq!(setup.opts.tuning.max_steps, Some(expected));
+    }
+}
+
 #[tokio::test]
 async fn tree_does_not_restore_a_prompt_before_an_intervening_model_change() {
     let dir = tempfile::tempdir().unwrap();

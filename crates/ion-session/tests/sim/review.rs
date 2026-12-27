@@ -127,7 +127,7 @@ fn model_completions_cannot_cross_turns_with_the_same_attempt() {
         Event::ModelFailed {
             turn: TurnId(1),
             attempt,
-            err: ion_ai::WireError::Transport("late".into()),
+            err: "transport error: late".into(),
             wall_ms: WallMs(151),
         },
     ] {
@@ -145,7 +145,7 @@ fn model_completions_cannot_cross_turns_with_the_same_attempt() {
             Event::ModelFailed {
                 turn: TurnId(2),
                 attempt: AttemptId(2),
-                err: ion_ai::WireError::Transport("late".into()),
+                err: "transport error: late".into(),
                 wall_ms: WallMs(151),
             }
         ),

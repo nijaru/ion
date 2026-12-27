@@ -119,7 +119,16 @@ pub async fn run<H: Host>(mut host: H) -> Result<(), H::Error> {
                     id,
                     config: host.attempt_config(turn)?,
                 };
-                let out = infer(&mut host, &attempt, instructions).await?;
+                let limit = attempt.config.max_steps;
+                let out = if id.0 > limit && !host.cancelled() {
+                    Err(format!(
+                        "Ion turn step limit reached ({limit}). Send another message to continue."
+                    ))
+                } else {
+                    infer(&mut host, &attempt, instructions)
+                        .await?
+                        .map_err(|err| err.to_string())
+                };
                 host.advance(Update::model(&attempt, host.now(), out))
                     .await?;
             }
@@ -212,11 +221,6 @@ async fn infer<H: Host>(
         return Ok(cancelled());
     }
     let config = &attempt.config;
-    if attempt.id.0 > config.max_steps {
-        return Ok(Err(WireError::InvalidRequest(
-            "turn step limit reached".into(),
-        )));
-    }
     host.activate(attempt).await?;
     let mut projection = prepare(host, attempt, instructions).await?;
     let mut frozen = false;

@@ -707,7 +707,9 @@ and pending inline configuration changes use portable compaction.
 
 ## Automation and Rust SDK
 
-`--max-steps` limits model steps per turn. `--max-output` sets the output token
+`--max-steps` limits model steps per turn (256 in the terminal, 64 in print
+mode and the Rust SDK). If a turn reaches the limit, send another message to
+continue in the same session. `--max-output` sets the output token
 budget per request. Responses and Codex require at least 16 tokens. For Claude models
 with a fixed thinking budget, Ion raises the limit if needed to leave 1,024 tokens
 for the answer after thinking.

@@ -2,7 +2,7 @@ mod authority;
 mod model;
 mod tools;
 
-use ion_ai::{ImageData, Message, Response, Role, WireError};
+use ion_ai::{ImageData, Message, Response, Role};
 use serde_json::Value;
 
 pub use authority::{Authority, ToolFingerprint};
@@ -101,7 +101,7 @@ pub enum Event {
     ModelFailed {
         turn: TurnId,
         attempt: AttemptId,
-        err: WireError,
+        err: String,
         wall_ms: WallMs,
     },
     AgentMessage {
@@ -414,7 +414,7 @@ impl TurnMachine {
                 let outcome = if active.stopping {
                     TurnOutcome::Stopped
                 } else {
-                    TurnOutcome::Failed(err.to_string())
+                    TurnOutcome::Failed(err)
                 };
                 step.push(Entry::ModelAborted { turn, attempt });
                 step.finish(active, outcome, wall_ms);

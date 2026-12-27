@@ -346,7 +346,7 @@ fn accepted_steering_precedes_the_turn_outcome() {
                 Event::ModelFailed {
                     turn: TurnId(1),
                     attempt,
-                    err: ion_ai::WireError::Transport("offline".into()),
+                    err: "transport error: offline".into(),
                     wall_ms: WallMs(102),
                 },
             );
