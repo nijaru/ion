@@ -1,6 +1,8 @@
 use ion_agent::{CommandState, ManagedCommand, SessionClient};
+#[cfg(test)]
+use uuid::Uuid;
 
-use super::{Choice, MenuKind, PickerRow, TuiApp, prompts::preview};
+use super::{Choice, Menu, MenuKind, PickerRow, TuiApp, prompts::preview};
 
 fn state(job: &ManagedCommand) -> &'static str {
     match job.state {
@@ -11,9 +13,15 @@ fn state(job: &ManagedCommand) -> &'static str {
     }
 }
 
-fn jobs(session: &SessionClient) -> Vec<PickerRow<Choice>> {
-    session
-        .commands()
+fn jobs(session: &SessionClient, idle: bool) -> Vec<PickerRow<Choice>> {
+    let mut commands = session.commands();
+    // Keep pending stops and results that can't yet be collected behind usable controls.
+    commands.sort_by_key(|job| match job.state {
+        CommandState::Stopping => true,
+        CommandState::Finished => !idle,
+        CommandState::Running | CommandState::Collecting => false,
+    });
+    commands
         .into_iter()
         .map(|job| {
             let id = job.id.to_string();
@@ -27,20 +35,20 @@ fn jobs(session: &SessionClient) -> Vec<PickerRow<Choice>> {
         .collect()
 }
 
-fn controls(job: &ManagedCommand) -> Vec<PickerRow<Choice>> {
+fn controls(job: &ManagedCommand, idle: bool) -> Vec<PickerRow<Choice>> {
     let id = job.id;
     let mut rows = Vec::new();
     let mut add = |id, label: &str| {
         rows.push(PickerRow {
+            available: idle || matches!(id, Choice::StopJob(_)),
             id,
             label: label.into(),
-            available: true,
         })
     };
     if job.state == CommandState::Finished {
         add(Choice::Collect(id), "Collect result locally");
     }
-    if job.state == CommandState::Running {
+    if idle && job.state == CommandState::Running {
         add(Choice::SendLine(id), "Send a line of input");
         add(Choice::CloseInput(id), "Close stdin");
     }
@@ -50,41 +58,85 @@ fn controls(job: &ManagedCommand) -> Vec<PickerRow<Choice>> {
     rows
 }
 
-impl TuiApp {
-    pub(in crate::app) fn show_jobs(&mut self, session: &SessionClient) {
-        self.open_menu(MenuKind::Jobs, jobs(session), None);
+impl Menu {
+    pub(super) fn job_count(&self) -> usize {
+        self.all_rows
+            .partition_point(|row| matches!(row.id, Choice::Job(_)))
     }
 
-    pub(in crate::app) fn refresh_jobs(&mut self, session: &SessionClient) {
+    fn refresh_jobs(&mut self, rows: Vec<PickerRow<Choice>>, opening: bool) -> bool {
+        // Only the live prefix changes. A receipt is never a control token.
+        let n = self.job_count();
+        if self.all_rows[..n] == rows {
+            return false;
+        }
+        self.all_rows.splice(..n, rows);
+        if opening {
+            self.filter(None);
+        } else {
+            // A collected selection must not fall through to the next command.
+            self.picker.replace(self.matching_rows());
+        }
+        true
+    }
+}
+
+impl TuiApp {
+    pub(in crate::app) fn refresh_commands(
+        &mut self,
+        session: &SessionClient,
+        opening: bool,
+        joined: bool,
+    ) {
+        let idle = joined && !self.busy() && !self.passive;
         let Some(menu) = &mut self.menu else { return };
-        let (rows, detail) = match menu.kind {
-            MenuKind::Jobs => (jobs(session), None),
-            MenuKind::Job(id) => {
-                // The selected job may be collected while the menu is open.
-                // Never substitute the neighbor at its old row index.
-                let job = session.commands().into_iter().find(|j| j.id == id);
-                match job {
-                    None => (vec![], Some("Already collected · Esc to return".into())),
-                    Some(job) => {
-                        let tail = job.tail.trim_end();
-                        let start = tail.char_indices().rev().nth(42).map_or(0, |(i, _)| i);
-                        let detail =
-                            preview(format!("{id} · {}  ", state(&job)), &tail[start..], 0);
-                        (controls(&job), Some(detail))
-                    }
-                }
+        let MenuKind::Job(id) = menu.kind else {
+            if menu.kind == MenuKind::Commands && menu.refresh_jobs(jobs(session, idle), opening) {
+                self.scheduler.immediate();
             }
-            _ => return,
+            return;
+        };
+        let (rows, detail) = match session.commands().into_iter().find(|job| job.id == id) {
+            None => (vec![], Some("Already collected · Esc to return".into())),
+            Some(job) => {
+                let tail = job.tail.trim_end();
+                let start = tail.char_indices().rev().nth(42).map_or(0, |(i, _)| i);
+                let detail = preview(format!("{id} · {}  ", state(&job)), &tail[start..], 0);
+                (controls(&job, idle), Some(detail))
+            }
         };
         if menu.detail != detail {
             menu.detail = detail;
             self.scheduler.immediate();
         }
         if menu.all_rows != rows {
-            let selected = menu.picker.selected().map(|row| row.id.clone());
             menu.all_rows = rows;
-            menu.filter(selected);
+            menu.picker.replace(menu.all_rows.clone());
             self.scheduler.immediate();
         }
     }
+}
+
+#[test]
+fn collected_command_loses_focus_even_if_another_matches_the_filter() {
+    let command = |id| PickerRow {
+        id: Choice::Job(Uuid::from_u128(id)),
+        label: "reader".into(),
+        available: true,
+    };
+    let selected = |menu: &Menu| menu.picker.selected().map(|row| row.id.clone());
+    let mut app = TuiApp::new(80, 24);
+    app.review_commands();
+    let menu = app.menu.as_mut().unwrap();
+    menu.refresh_jobs(vec![command(1), command(2)], true);
+    menu.paste("reader");
+    menu.key(crate::Key::Down);
+    assert_eq!(selected(menu), Some(command(2).id));
+    menu.refresh_jobs(vec![command(2)], false);
+    assert_eq!(selected(menu), Some(command(2).id));
+    menu.refresh_jobs(vec![command(3)], false);
+    assert_eq!(menu.picker.len(), 1);
+    assert_eq!(selected(menu), None);
+    menu.key(crate::Key::Down);
+    assert_eq!(selected(menu), Some(command(3).id));
 }

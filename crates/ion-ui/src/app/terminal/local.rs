@@ -150,10 +150,13 @@ pub(super) async fn drive<W: Write, H: TuiHost>(
         }
         app.poll_input_history();
         let before = app.ui_prefs();
+        let opening = app.menu.is_none();
         let confirming = !review_typeahead && app.pump_input(events, out)?;
         if !confirming {
             app.refresh_agents(session);
-            app.refresh_jobs(session);
+        }
+        if opening || !confirming {
+            app.refresh_commands(session, opening, task.is_none());
         }
         if picking && app.menu.is_none() && !matches!(app.actions.front(), Some(Action::Switch(_)))
         {
@@ -247,11 +250,10 @@ pub(super) async fn drive<W: Write, H: TuiHost>(
             // Host actions may await while newer keystrokes accumulate.
             drained = false;
             match action {
-                Action::Jobs => app.show_jobs(session),
                 Action::StopJob(id) => {
                     app.status = Some(
                         if session.request_command_stop(id) {
-                            "Command stop requested · /jobs to collect"
+                            "Command stop requested · /commands to collect"
                         } else {
                             "Command is no longer running"
                         }

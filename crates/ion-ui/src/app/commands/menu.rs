@@ -78,8 +78,8 @@ impl Menu {
             MenuKind::Sessions => "Sessions · folder",
             MenuKind::Fork => "Fork session",
             MenuKind::Tree => "Session tree",
+            MenuKind::Commands if self.job_count() != 0 => "Commands",
             MenuKind::Commands => "Command history",
-            MenuKind::Jobs => "Managed commands",
             MenuKind::Tasks => "Open tasks",
             MenuKind::Inbox => "Inbox · all tasks",
             MenuKind::Question(_) => "Human question",
@@ -163,8 +163,8 @@ impl Menu {
             "Command unavailable"
         } else if self.kind == MenuKind::Inbox {
             "No pending requests"
-        } else if self.kind == MenuKind::Jobs && self.all_rows.is_empty() {
-            "No managed commands"
+        } else if self.kind == MenuKind::Commands && self.all_rows.is_empty() {
+            "No shell commands recorded"
         } else if self.kind == MenuKind::Agent {
             "Agent unavailable"
         } else if self.kind == MenuKind::Agents && self.all_rows.is_empty() {
@@ -176,6 +176,15 @@ impl Menu {
         } else {
             "No matches"
         }
+    }
+
+    pub(super) fn matching_rows(&self) -> Vec<super::PickerRow<Choice>> {
+        let query = self.query.to_lowercase();
+        self.all_rows
+            .iter()
+            .filter(|row| query.is_empty() || row.label.to_lowercase().contains(&query))
+            .cloned()
+            .collect()
     }
 
     pub(in crate::app) fn filter(&mut self, preferred: Option<Choice>) {
@@ -208,14 +217,9 @@ impl Menu {
                 .cloned()
                 .collect()
         } else {
-            let query = self.query.to_lowercase();
-            let mut matches: Vec<_> = self
-                .all_rows
-                .iter()
-                .filter(|row| query.is_empty() || row.label.to_lowercase().contains(&query))
-                .cloned()
-                .collect();
+            let mut matches = self.matching_rows();
             if matches.is_empty() && self.kind == MenuKind::Settings {
+                let query = self.query.to_lowercase();
                 matches.extend(
                     self.all_rows
                         .iter()
@@ -283,7 +287,6 @@ impl Menu {
             | MenuKind::Fork
             | MenuKind::Changes
             | MenuKind::Commands
-            | MenuKind::Jobs
             | MenuKind::Agents => None,
             MenuKind::ModelProvider
             | MenuKind::Providers

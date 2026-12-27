@@ -48,6 +48,7 @@ impl TuiApp {
         if !self.history_ready() {
             return;
         }
+        self.status = None;
         let mut rows = Vec::new();
         for item in self.transcript.items() {
             let Some(result) = bash_result(item) else {
@@ -94,10 +95,6 @@ impl TuiApp {
                 label,
                 available: true,
             });
-        }
-        if rows.is_empty() {
-            self.status = Some("No shell commands recorded".into());
-            return;
         }
         rows.reverse();
         self.open_menu(MenuKind::Commands, rows, None);

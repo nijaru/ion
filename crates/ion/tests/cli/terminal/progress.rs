@@ -655,29 +655,39 @@ async fn jobs_stop_one_reader_and_send_a_line_only_to_the_other() {
         );
     }
     // A targeted stop is usable even while the model is thinking.
-    tty.send("/jobs\r").await;
-    tty.until_visible("Managed commands (1/2)").await;
+    tty.send("/commands\r").await;
+    tty.until_frame("live commands before recorded launches", |frame| {
+        frame.contains("Commands (1/4)")
+            && frame.contains("Enter manage")
+            && frame.contains("yielded")
+    })
+    .await;
     tty.send("beta\r").await;
     tty.until_frame("live job controls", |frame| {
         frame.contains(&ids[1])
-            && frame.contains("Send a line of input")
+            && frame.contains("Request stop")
+            && !frame.contains("Send a line of input")
+            && !frame.contains("Close stdin")
             && frame.contains("waiting-beta")
     })
     .await;
-    tty.send("\x1b[B\x1b[B\r").await;
+    tty.send("\r").await;
     tty.until_visible("Command stop requested").await;
     say(&mut conn, "Both launched").await;
     tty.until_idle("Both launched").await;
-    tty.send("/jobs\r").await;
+    tty.send("\x1be").await;
     tty.until_visible("awaiting collection").await;
     tty.send("beta\r").await;
     tty.until_visible("Collect result locally").await;
     tty.send("\r").await;
     let history = SqliteHistory::open(cli.path().join("jobs.db")).unwrap();
     super::shell::ended(&history, 2).await;
-    // Recall /jobs over a draft; sending stdin must leave that draft intact.
-    tty.send("verify\x12/jobs\r\r").await;
-    tty.until_visible("Managed commands (1/1)").await;
+    // Alt+E over a draft; sending stdin must leave that draft intact.
+    tty.send("verify\x1be").await;
+    tty.until_frame("remaining reader selected", |frame| {
+        frame.contains("Enter manage") && !frame.contains("awaiting collection")
+    })
+    .await;
     tty.send("\r").await;
     tty.until_frame("live job controls", |frame| {
         frame.contains(&ids[0])
@@ -715,8 +725,14 @@ async fn jobs_stop_one_reader_and_send_a_line_only_to_the_other() {
     tty.done().await;
     let mut tty = Pty::open(&mut cli.cmd(args));
     tty.ready().await;
-    tty.send("/jobs\r").await;
-    tty.until_visible("No managed commands").await;
+    tty.send("/commands\r").await;
+    tty.until_frame("only receipts after reopen", |frame| {
+        frame.contains("Command history")
+            && frame.contains("yielded")
+            && frame.contains("Enter inspect")
+            && !frame.contains("Enter manage")
+    })
+    .await;
     tty.send("\x1b[27u/quit\r").await;
     tty.done().await;
 }

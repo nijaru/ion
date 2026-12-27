@@ -59,7 +59,6 @@ enum Kind {
     Changes,
     Commands,
     Agents,
-    Jobs,
     Fork,
     Tree,
     Clone,
@@ -127,12 +126,6 @@ impl Command {
             false,
         ),
         Self::new(
-            Kind::Jobs,
-            "/jobs",
-            "Inspect, stop or collect managed commands",
-            false,
-        ),
-        Self::new(
             Kind::Inbox,
             "/inbox",
             "Review pending requests (Alt+R)",
@@ -167,7 +160,7 @@ impl Command {
         Self::new(
             Kind::Commands,
             "/commands",
-            "Inspect shell commands and output (Alt+E)",
+            "Manage shell commands and inspect output (Alt+E)",
             false,
         ),
         Self::new(
@@ -274,7 +267,6 @@ pub(super) enum MenuKind {
     Prompts,
     Changes,
     Commands,
-    Jobs,
     Job(uuid::Uuid),
     Agents,
     Agent,
@@ -367,7 +359,6 @@ impl TuiApp {
                 self.show_inbox();
                 return;
             }
-            Kind::Jobs => Action::Jobs,
             Kind::Agents => Action::Agents,
             Kind::Commands => {
                 self.review_commands();
@@ -571,7 +562,7 @@ impl TuiApp {
                     (
                         MenuKind::Inbox,
                         MenuKind::Question(_) | MenuKind::Review(_) | MenuKind::Note(_)
-                    ) | (MenuKind::Jobs, MenuKind::Job(_))
+                    ) | (MenuKind::Commands, MenuKind::Job(_))
                         | (MenuKind::Agents, MenuKind::Agent)
                         | (MenuKind::Agent | MenuKind::Job(_), MenuKind::ControlInput)
                         | (MenuKind::Model, MenuKind::Scoped)
