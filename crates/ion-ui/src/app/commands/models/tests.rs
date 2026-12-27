@@ -299,7 +299,7 @@ fn discovery_prefers_active_over_default_unless_the_user_moved() {
 }
 
 #[test]
-fn model_picker_defaults_to_the_configured_scope_and_ctrl_a_switches_to_all() {
+fn model_picker_defaults_to_the_configured_scope_and_tab_switches_to_all() {
     let mut app = TuiApp::new(80, 24);
     app.composer.insert("draft");
     app.start_models("");
@@ -319,10 +319,10 @@ fn model_picker_defaults_to_the_configured_scope_and_ctrl_a_switches_to_all() {
             Choice::Model("local/c".into())
         ]
     );
-    app.key(Key::Tab);
+    app.key(Key::Ctrl('p'));
     assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::ModelProvider);
     app.key(Key::Escape);
-    app.key(Key::Ctrl('a'));
+    app.key(Key::Tab);
     let menu = app.menu.as_ref().unwrap();
     assert_eq!(menu.title(), "Model (1/4) · All");
     assert_eq!(
@@ -340,7 +340,7 @@ fn model_picker_defaults_to_the_configured_scope_and_ctrl_a_switches_to_all() {
     );
     assert_eq!(app.composer.text(), "draft");
     app.menu.as_mut().unwrap().paste("c");
-    app.key(Key::Ctrl('a'));
+    app.key(Key::Tab);
     assert!(app.menu.as_ref().unwrap().title().ends_with(" · Selected"));
     assert_eq!(app.menu.as_ref().unwrap().query, "c");
     assert_eq!(app.composer.text(), "draft");

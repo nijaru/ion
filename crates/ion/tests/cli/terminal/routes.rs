@@ -203,6 +203,108 @@ async fn reload_picks_up_external_changes_after_saving_the_model_list() {
 }
 
 #[tokio::test]
+async fn model_favorites_save_immediately_and_last_removal_restores_all() {
+    let cli = Cli::new();
+    let home = save(
+        &cli,
+        vec![route("alpha", "127.0.0.1:1"), route("beta", "127.0.0.1:1")],
+    );
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    tty.send("\x0cbeta").await;
+    tty.until_frame("filtered favorite", |frame| {
+        frame.contains("Ctrl+F favorite")
+            && frame.contains("Model (1/1)")
+            && model_row(frame, "beta", "local")
+    })
+    .await;
+    tty.send("\x06").await;
+    tty.until_visible("Ctrl+F unfavorite").await;
+    assert_eq!(home.load().unwrap().enabled_models, ["local/beta"]);
+    tty.send("\x15alpha").await;
+    tty.until_frame("second favorite", |frame| {
+        frame.contains("Ctrl+F favorite")
+            && frame.contains("1/1) · All")
+            && model_row(frame, "alpha", "local")
+    })
+    .await;
+    tty.send("\x06").await;
+    tty.until_visible("saved to config.json").await;
+    assert_eq!(
+        home.load().unwrap().enabled_models,
+        ["local/beta", "local/alpha"]
+    );
+    tty.send("\x1b[27u\x0c").await;
+    tty.until_visible("· Selected").await;
+    tty.send("alpha\x06").await;
+    tty.until_visible("No matches in selection").await;
+    assert_eq!(home.load().unwrap().enabled_models, ["local/beta"]);
+    tty.send("\x15\t").await;
+    tty.until_frame("all models with membership", |frame| {
+        frame.contains("· All")
+            && frame
+                .lines()
+                .any(|line| line.contains('♥') && line.contains("beta"))
+            && model_row(frame, "alpha", "local")
+    })
+    .await;
+    tty.send("\t").await;
+    tty.until_visible("· Selected").await;
+    tty.send("\x06").await;
+    tty.until_frame("all restored", |frame| {
+        frame.contains("Ctrl+F favorite")
+            && model_row(frame, "alpha", "local")
+            && model_row(frame, "beta", "local")
+    })
+    .await;
+    assert!(home.load().unwrap().enabled_models.is_empty());
+    tty.send("\x1b[27u/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
+async fn model_favorites_leave_overrides_and_patterns_to_the_editor() {
+    for (args, saved, edit) in [
+        (
+            vec!["--no-session", "--models", "local/alpha"],
+            vec![],
+            false,
+        ),
+        (vec!["--no-session"], vec!["local/*".to_owned()], false),
+        (vec!["--no-session"], vec![], true),
+    ] {
+        let cli = Cli::new();
+        let home = save(
+            &cli,
+            vec![route("alpha", "127.0.0.1:1"), route("beta", "127.0.0.1:1")],
+        );
+        home.update_config::<_, ConfigError>(|cfg| {
+            cfg.enabled_models = saved.clone();
+            Ok(())
+        })
+        .unwrap();
+        let mut tty = Pty::open(&mut cli.cmd(args));
+        tty.ready().await;
+        if edit {
+            tty.send("/selected-models\r").await;
+            tty.until_visible("2 enabled").await;
+            tty.send("beta\r").await;
+            tty.until_visible("1 enabled").await;
+            tty.send("\x1b[27u").await;
+        }
+        tty.send("\x0c").await;
+        tty.until_visible("· Selected").await;
+        tty.send("\x06").await;
+        tty.until_visible("Use Ctrl+E").await;
+        assert_eq!(home.load().unwrap().enabled_models, saved);
+        tty.send("\x05").await;
+        tty.until_visible("Selected models").await;
+        tty.send("\x1b[27u\x1b[27u/quit\r").await;
+        tty.done().await;
+    }
+}
+
+#[tokio::test]
 async fn scoped_models_edit_cli_order_without_restricting_the_picker() {
     let cli = Cli::new();
     let home = save(
@@ -223,7 +325,7 @@ async fn scoped_models_edit_cli_order_without_restricting_the_picker() {
     tty.check_model("local/b").await;
     tty.send("\x0c").await;
     tty.until_visible("· Selected").await;
-    tty.send("\x01local/d").await;
+    tty.send("\tlocal/d").await;
     tty.until_visible("1/1) · All").await;
     tty.send("\r").await;
     tty.until("Model: local/d").await;
@@ -305,7 +407,7 @@ async fn removing_the_last_selected_model_of_a_provider_returns_to_remaining_mod
     tty.ready().await;
     tty.send("\x0c").await;
     tty.until_model_row("test", "lab").await;
-    tty.send("\t").await;
+    tty.send("\x10").await;
     tty.until_visible("All providers").await;
     tty.send("lab").await;
     tty.until_visible("Filter by provider (1/1)").await;

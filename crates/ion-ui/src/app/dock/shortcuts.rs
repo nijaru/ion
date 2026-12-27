@@ -25,11 +25,28 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
     } else {
         &hint(BACK, "close")
     };
-    let scope: &str = &hint(SCOPE, "provider");
-    let provider_filter: &str = match (menu.scoped_rows.is_some(), menu.show_all_models) {
-        (false, _) => "",
-        (true, true) => &hint(ALL, "selected"),
-        (true, false) => &hint(ALL, "all"),
+    let (scope, provider_filter): (&str, &str) = if menu.scoped_rows.is_some() {
+        (
+            &hint(
+                SCOPE,
+                if menu.show_all_models {
+                    "selected"
+                } else {
+                    "all"
+                },
+            ),
+            &hint(PROVIDER, "provider"),
+        )
+    } else {
+        (&hint(SCOPE, "provider"), "")
+    };
+    let favorite: &str = match selected.map(|r| &r.id) {
+        Some(Choice::Model(id)) => match menu.favorite_list(id) {
+            Some(list) if list.contains(id) => &hint(FAVORITE, "unfavorite"),
+            Some(_) => &hint(FAVORITE, "favorite"),
+            None => "",
+        },
+        _ => "",
     };
     let conflict =
         matches!(selected.map(|r| &r.id), Some(Choice::Model(id)) if menu.models.conflict(id));
@@ -101,6 +118,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
             Some(true) => &[
                 scope,
                 provider_filter,
+                favorite,
                 select,
                 &hint(SAVE, pin),
                 &hint(EDIT_LIST, "edit list"),
@@ -115,6 +133,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
             Some(false) if w >= 48 => &[
                 scope,
                 provider_filter,
+                favorite,
                 "Unavailable: check /login or /providers",
                 &hint(EDIT_LIST, "edit list"),
                 &hint(PROVIDERS, "providers"),
@@ -123,6 +142,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
             Some(false) => &[
                 scope,
                 provider_filter,
+                favorite,
                 "Unavailable",
                 &hint(EDIT_LIST, "edit list"),
                 &hint(PROVIDERS, "providers"),
@@ -196,6 +216,8 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
         MenuKind::Model if conflict => &["Conflict: ion use", exit],
         MenuKind::Model if choice.is_some() => &[
             scope,
+            provider_filter,
+            favorite,
             &label(ACCEPT),
             &hint(SAVE, pin),
             &hint(EDIT_LIST, "edit list"),
@@ -221,6 +243,9 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
         _ if saving => &[select, esc],
         _ if level => &[select, preference, esc],
         MenuKind::Model if conflict => &["ion use", esc],
+        MenuKind::Model if choice.is_some() && !favorite.is_empty() && h >= 10 => {
+            &[scope, favorite, &label(ACCEPT), &label(SAVE), esc]
+        }
         MenuKind::Model | MenuKind::Thinking | MenuKind::Speed if choice.is_some() => {
             &[select, &hint(SAVE, pin.trim_end_matches(" default")), esc]
         }
@@ -256,7 +281,14 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
         (compact, 1),
         (actions, lines),
         (compact, lines),
-        (minimal, 1),
+        (
+            minimal,
+            if menu.kind == MenuKind::Model {
+                lines
+            } else {
+                1
+            },
+        ),
         (tiny, 1),
     ] {
         // Tighten spacing before dropping actions or wrapping the footer.

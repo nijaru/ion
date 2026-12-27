@@ -341,6 +341,7 @@ impl Menu {
             || matches!(
                 (self.kind, key),
                 (_, ACCEPT)
+                    | (MenuKind::Model, FAVORITE)
                     | (MenuKind::Model | MenuKind::Thinking | MenuKind::Speed, SAVE)
                     | (MenuKind::Changes, REVISE)
             )

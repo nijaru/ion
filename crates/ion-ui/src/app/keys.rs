@@ -24,6 +24,7 @@ pub(super) const BACK: Key = Key::Escape;
 pub(super) const CANCEL: Key = Key::Ctrl('c');
 pub(super) const EXIT: Key = Key::Ctrl('d');
 pub(super) const SAVE: Key = Key::Ctrl('s');
+pub(super) const FAVORITE: Key = Key::Ctrl('f');
 pub(super) const EDIT_LIST: Key = Key::Ctrl('e');
 pub(super) const COMPLETE: Key = Key::Tab;
 pub(super) const SCOPE: Key = COMPLETE;

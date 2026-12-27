@@ -42,7 +42,18 @@ impl TuiApp {
         }
     }
 
-    pub(in crate::app) fn scope_saved(&mut self, models: Vec<String>) {
+    pub(in crate::app) fn scope_saved(&mut self, host: &impl TuiHost, models: Vec<String>) {
+        self.model_scope = Some(models.clone());
+        if let Some(menu) = self.menu.as_mut().filter(|m| m.kind == MenuKind::Model) {
+            // Keep browsing after the first favorite, and don't interrupt discovery.
+            menu.show_all_models |= menu.scoped_rows.is_none();
+            menu.models.navigated = true;
+            menu.restore_models = !menu.loading;
+            let token = menu.token;
+            self.load_models(token, host, None);
+            return;
+        }
+
         if let Some(draft) = self.menu.as_mut().and_then(|m| m.scope.as_mut()) {
             draft.groups.retain(|g| models.contains(&g.pattern));
             draft.before = models;
@@ -230,6 +241,32 @@ fn model(choice: &Choice) -> Option<&str> {
 }
 
 impl Menu {
+    pub(in crate::app) fn favorite_list(&self, id: &str) -> Option<&Vec<String>> {
+        self.favorites.as_ref().filter(|_| !id.contains('*'))
+    }
+
+    pub(super) fn favorite(&mut self) -> Option<Action> {
+        let row = self.picker.painted_selection()?;
+        let id = model(&row.id)?;
+        let Some(before) = self.favorite_list(id) else {
+            self.warning = Some(format!(
+                "Use {} to edit overrides or patterns",
+                label(EDIT_LIST)
+            ));
+            return None;
+        };
+        let mut models = before.clone();
+        if before.iter().any(|m| m == id) {
+            models.retain(|m| m != id);
+        } else {
+            models.push(id.to_owned());
+        }
+        Some(Action::SaveModels {
+            before: before.clone(),
+            models,
+        })
+    }
+
     pub(super) fn refresh_scope(&mut self, host: &impl TuiHost, result: Result<(), String>) {
         self.loading = false;
         let Some(draft) = &mut self.scope else { return };

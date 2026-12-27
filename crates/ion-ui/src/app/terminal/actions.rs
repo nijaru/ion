@@ -115,7 +115,7 @@ async fn change(
         Action::SaveModels { before, models } => {
             host.save_models(&before, &models)
                 .map_err(|err| format!("Could not save model selection: {err}"))?;
-            app.scope_saved(models);
+            app.scope_saved(host, models);
             app.status = Some(if host.cli_models().is_empty() {
                 "Selection saved to config.json".into()
             } else {

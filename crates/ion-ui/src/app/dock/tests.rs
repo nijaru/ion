@@ -1468,8 +1468,12 @@ fn narrow_model_and_staged_pickers_keep_default_persistence_and_primary_shortcut
             hints.contains("Enter") && hints.contains("Ctrl+S") && hints.contains("Esc"),
             "{w}x{h}: {hints}"
         );
+        assert!(hints.contains("Ctrl+F unfavorite"), "{w}x{h}: {hints}");
         if w >= 48 && h >= 17 {
-            assert!(hints.contains("Tab provider"), "{w}x{h}: {hints}");
+            assert!(
+                hints.contains("Tab all") && hints.contains("Ctrl+P provider"),
+                "{w}x{h}: {hints}"
+            );
         }
 
         // Thinking advances to Speed; only the final confirmation persists the choice.

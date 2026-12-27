@@ -43,11 +43,12 @@ pub(super) fn rows() -> Vec<PickerRow<Choice>> {
     ];
     let menus = [
         format!("/model: {} · Pin or unpin the default model", label(SAVE)),
+        format!("/model: {} · Toggle favorite", label(FAVORITE)),
         format!("/model: {} · Edit the model list", label(EDIT_LIST)),
         format!(
             "/model: {} · Choose provider; {} · Selected/all",
-            label(SCOPE),
-            label(ALL)
+            label(PROVIDER),
+            label(SCOPE)
         ),
         format!(
             "/selected-models: {} / {} · Reorder; {} · Save",

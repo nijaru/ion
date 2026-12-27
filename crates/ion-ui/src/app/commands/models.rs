@@ -333,14 +333,20 @@ impl TuiApp {
             let patterns = self.cycling(host, &saved);
             let scoped =
                 (!patterns.is_empty()).then(|| host.cycle_order(catalog.rows.clone(), patterns));
-            Ok((catalog, scoped))
+            let editable = host.cli_models().is_empty()
+                && patterns == saved
+                && saved.iter().all(|id| id.contains('/') && !id.contains('*'))
+                && scoped
+                    .as_ref()
+                    .is_none_or(|rows| rows.iter().map(|r| &r.id).eq(&saved));
+            Ok((catalog, scoped, editable.then_some(saved)))
         });
         let Some(menu) = self.menu.as_mut() else {
             return;
         };
         self.scheduler.immediate();
         let restore = std::mem::take(&mut menu.restore_models);
-        let (snapshot, scoped) = match rows {
+        let (snapshot, scoped, favorites) = match rows {
             Ok(rows) => rows,
             Err(err) => {
                 self.menu = None;
@@ -359,6 +365,7 @@ impl TuiApp {
             sort_models(&mut rows, menu.active.as_ref(), default.as_ref(), &facts);
             Choice::rows(rows, Choice::Model)
         });
+        menu.favorites = favorites;
         menu.default_model = default;
         menu.models.facts = facts;
         if rows != menu.all_rows || scoped != menu.scoped_rows || menu.browse_len != browse_len {

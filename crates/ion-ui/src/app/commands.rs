@@ -260,6 +260,8 @@ pub(super) struct Menu {
     named_only: bool,
     sessions: sessions::Window,
     scope: Option<scoped::Draft>,
+    // Only literal, saved lists are safe to edit directly. Keep the displayed snapshot for CAS.
+    favorites: Option<Vec<String>>,
     pub scoped_rows: Option<Vec<PickerRow<Choice>>>,
     pub(super) show_all_models: bool,
     restore_models: bool,
@@ -604,6 +606,7 @@ impl TuiApp {
             named_only: false,
             sessions: sessions::Window::default(),
             scope: None,
+            favorites: None,
             scoped_rows: None,
             show_all_models: false,
             restore_models: false,
@@ -654,6 +657,10 @@ impl TuiApp {
             if let Some(action) = menu.scope_key(key, &mut self.model_scope) {
                 self.actions.push_back(action);
             }
+        } else if key == FAVORITE && menu.kind == MenuKind::Model {
+            if let Some(action) = menu.favorite() {
+                self.actions.push_back(action);
+            }
         } else if key == EDIT_LIST && menu.kind == MenuKind::Model {
             self.actions.push_back(Action::ScopedModels);
         } else if key == PROVIDERS && menu.kind == MenuKind::Model {
@@ -686,10 +693,10 @@ impl TuiApp {
             menu.query_changed();
         } else if key == PATH && menu.kind == MenuKind::Sessions {
             menu.show_path = !menu.show_path;
+        } else if menu.kind == MenuKind::Model && key == SCOPE && menu.scoped_rows.is_some() {
+            menu.toggle_model_scope();
         } else if menu.kind == MenuKind::Model && matches!(key, PROVIDER | SCOPE | Key::ShiftTab) {
             self.choose_model_provider();
-        } else if key == ALL && menu.kind == MenuKind::Model {
-            menu.toggle_model_scope();
         } else if key == SCOPE && menu.kind == MenuKind::Sessions {
             self.menu_token += 1;
             menu.token = self.menu_token;
