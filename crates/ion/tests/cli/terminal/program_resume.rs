@@ -178,6 +178,30 @@ async fn editor_cannot_claim_the_terminal_and_unverifiable_switch_retires_the_re
 }
 
 #[tokio::test]
+async fn switch_retires_registration_before_buffered_editor_handoff() {
+    let cli = Cli::new();
+    save(&cli, vec![route("test", "127.0.0.1:1")]);
+    let editor = cli.path().join("editor");
+    fs::write(&editor, "#!/bin/sh\necho editor-started\n").unwrap();
+    fs::set_permissions(&editor, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut tty = Pty::open(
+        cli.cmd(["--read-only"])
+            .env("VISUAL", editor)
+            .env("OSC7577_TOKEN", TOKEN),
+    );
+    tty.reply_cursor().await;
+    let cwd = cli.path().canonicalize().unwrap();
+    let first = command(&mut tty, &cwd).await;
+    tty.send("/new\r\x07").await;
+    let handoff = tty.take_until("editor-started").await;
+    assert!(String::from_utf8_lossy(&handoff).contains(":clear=1:mac="));
+    tty.reply_cursor().await;
+    assert_ne!(command(&mut tty, &cwd).await[2], first[2]);
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn skips_ephemeral_external_and_unsafe_launches() {
     let cli = Cli::new();
     save(&cli, vec![route("test", "127.0.0.1:1")]);

@@ -74,6 +74,17 @@ async fn interact<W: Write, H: TuiHost>(
     signal: &mut Shutdown,
     events: &mut VecDeque<crate::TermEvent>,
 ) -> Result<Option<(Task<H>, Action)>, TuiError> {
+    // Buffered input can hand the terminal to an editor before the first
+    // render. Retire the previous attachment before processing any of it.
+    if let Some(resume) = &mut app.program_resume {
+        flush_terminal(async {
+            drain(out).await?;
+            resume.set(None);
+            resume.flush(out)?;
+            drain(out).await
+        })
+        .await?;
+    }
     let mut reporter = status::Reporter::new();
     reporter.report(out, ProgramStatus::Idle)?;
     let View {
@@ -93,11 +104,10 @@ async fn interact<W: Write, H: TuiHost>(
         .and_then(crate::app::history::Reader::start);
     let (mut observer, status) = session.observe_with_status().await?;
     app.session = Snapshot::read(session, host).await?;
-    // Verifying uniqueness may read the whole archive. Retire the old
-    // command now, but don't block input or first paint on the new one.
+    // Verifying uniqueness may read the whole archive. Don't block input
+    // or first paint on it.
     // This future belongs to this attachment and drops on switch or exit.
-    let mut registration = app.program_resume.as_mut().and_then(|resume| {
-        resume.set(None);
+    let mut registration = app.program_resume.as_ref().and_then(|_| {
         let cwd = app.session.settings.as_ref()?.cwd.clone();
         Some(Box::pin(
             async move { host.program_resume(session, &cwd).await },
@@ -585,6 +595,10 @@ async fn clear_dock<W: Write>(
         out.clear_inline()?;
         drain(out).await
     };
+    flush_terminal(flush).await
+}
+
+async fn flush_terminal(flush: impl Future<Output = io::Result<()>>) -> Result<(), TuiError> {
     match tokio::time::timeout(Duration::from_millis(100), flush).await {
         Ok(Ok(())) => Ok(()),
         Ok(Err(err)) if tty::disconnected(&err) => Ok(()),
