@@ -69,6 +69,7 @@ pub(super) fn rows() -> Vec<PickerRow<Choice>> {
         "!command · Run a shell command without a model request".into(),
         "!!command · Run without adding to model context".into(),
         help(DEQUEUE, "Recall queued drafts"),
+        help(TASKS, "Switch open tasks without stopping work"),
         "Shift+Enter / Ctrl+J / backslash then Enter · New line".into(),
         help(COMPLETE, "Accept completion"),
         format!(

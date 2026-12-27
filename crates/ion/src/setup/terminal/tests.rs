@@ -71,7 +71,6 @@ async fn model_changes_keep_the_idle_loadout_until_resource_reload() {
     .unwrap();
     let cli = Cli::try_parse_from(["ion", "--tools", "+grep"]).unwrap();
     let (setup, _) = Setup::load(home, &cli, super::super::startup::Mode::Terminal, None).unwrap();
-    let scope = RefCell::new(setup.tool_scope());
     let (session, skills) = setup
         .open(
             Open {
@@ -82,7 +81,7 @@ async fn model_changes_keep_the_idle_loadout_until_resource_reload() {
         )
         .await
         .unwrap();
-    let host = Host::new(&setup, &scope, &cli, skills);
+    let host = Host::new(&setup, setup.tool_scope(), &cli, skills);
     let names = || {
         session
             .catalog()
@@ -154,7 +153,6 @@ async fn reload_without_credentials_preserves_the_unavailable_binding() {
         let cli = Cli::try_parse_from(["ion", "--no-session"]).unwrap();
         let (setup, _) =
             Setup::load(home, &cli, super::super::startup::Mode::Terminal, None).unwrap();
-        let scope = RefCell::new(setup.tool_scope());
         let (session, skills) = setup
             .open(
                 Open {
@@ -165,7 +163,7 @@ async fn reload_without_credentials_preserves_the_unavailable_binding() {
             )
             .await
             .unwrap();
-        let host = Host::new(&setup, &scope, &cli, skills);
+        let host = Host::new(&setup, setup.tool_scope(), &cli, skills);
         let before = session.settings().await.unwrap();
         assert!(!before.model_available);
         setup
@@ -238,8 +236,8 @@ for line in sys.stdin:
     };
     let cli = Cli::try_parse_from(["ion", "--no-session"]).unwrap();
     let (setup, _) = Setup::load(home, &cli, super::super::startup::Mode::Terminal, None).unwrap();
-    let scope = RefCell::new(setup.tool_scope());
-    let old = scope.borrow().current().mcp().unwrap();
+    let scope = setup.tool_scope();
+    let old = scope.current().mcp().unwrap();
     let (session, skills) = setup
         .open(
             Open {
@@ -250,7 +248,7 @@ for line in sys.stdin:
         )
         .await
         .unwrap();
-    let host = Host::new(&setup, &scope, &cli, skills);
+    let host = Host::new(&setup, scope, &cli, skills);
     let skills = setup.home.path().join("skills");
     fs::create_dir_all(&skills).unwrap();
     fs::write(
@@ -304,7 +302,10 @@ for line in sys.stdin:
         .unwrap();
     assert!(err.contains("turn is already active"), "{err}");
     assert!(!staged());
-    assert!(Arc::ptr_eq(&scope.borrow().current().mcp().unwrap(), &old));
+    assert!(Arc::ptr_eq(
+        &host.scope.borrow().current().mcp().unwrap(),
+        &old
+    ));
     assert!(session.catalog().active().spec("write").is_some());
     kill(live, None).unwrap();
     session.interrupt().await.unwrap();
@@ -325,7 +326,7 @@ for line in sys.stdin:
     );
     assert!(staged());
     assert_eq!(kill(live, None), Err(Errno::ESRCH));
-    let new = scope.borrow().current().mcp().unwrap();
+    let new = host.scope.borrow().current().mcp().unwrap();
     assert!(!Arc::ptr_eq(&new, &old));
     assert!(session.catalog().active().spec("grep").is_some());
     assert!(session.catalog().active().spec("write").is_none());
@@ -343,8 +344,8 @@ async fn new_session_rotates_the_environment_without_reloading_mcp() {
     fs::write(&path, r#"{"servers":{"demo":{"command":"fixture"}}}"#).unwrap();
     let cli = Cli::try_parse_from(["ion", "--no-session"]).unwrap();
     let (setup, _) = Setup::load(home, &cli, super::super::startup::Mode::Terminal, None).unwrap();
-    let scope = RefCell::new(setup.tool_scope());
-    let old = scope.borrow().current().mcp().unwrap();
+    let scope = setup.tool_scope();
+    let old = scope.current().mcp().unwrap();
     let (current, skills) = setup
         .open(
             Open {
@@ -355,7 +356,14 @@ async fn new_session_rotates_the_environment_without_reloading_mcp() {
         )
         .await
         .unwrap();
-    let host = Host::new(&setup, &scope, &cli, skills);
+    let host = Host::new(&setup, scope, &cli, skills);
+    let same = host.open(&current, None).await.unwrap();
+    assert!(!Arc::ptr_eq(
+        &same.host.scope.borrow().current().mcp().unwrap(),
+        &old
+    ));
+    same.session.close().await.unwrap();
+    same.host.close_resources().await.unwrap();
     fs::write(path, "{").unwrap();
     setup
         .home
@@ -367,13 +375,26 @@ async fn new_session_rotates_the_environment_without_reloading_mcp() {
         })
         .unwrap();
     let next = host.open(&current, None).await.unwrap();
-    let active = scope.borrow().current().mcp().unwrap();
+    let active = next.host.scope.borrow().current().mcp().unwrap();
+    assert!(Arc::ptr_eq(
+        &host.scope.borrow().current().mcp().unwrap(),
+        &old
+    ));
+    assert!(
+        !next
+            .host
+            .scope
+            .borrow()
+            .current()
+            .env
+            .permits("ION_TEST_NEW_KEY".as_ref())
+    );
     assert!(!Arc::ptr_eq(&active, &old));
     assert!(next.session.catalog().active().spec("mcp_search").is_some());
     current.close().await.unwrap();
-    next.retire.unwrap().await.unwrap();
+    host.close_resources().await.unwrap();
     next.session.close().await.unwrap();
-    active.close().await.unwrap();
+    next.host.close_resources().await.unwrap();
 }
 
 #[test]
@@ -434,8 +455,7 @@ async fn resume_rejects_a_same_revision_copy_from_another_workspace() {
     let cli =
         Cli::try_parse_from(["ion", "--no-tools", "--no-instructions", "--no-skills"]).unwrap();
     let (setup, _) = Setup::load(home, &cli, super::super::startup::Mode::Terminal, None).unwrap();
-    let scope = RefCell::new(setup.tool_scope());
-    let host = Host::new(&setup, &scope, &cli, Default::default());
+    let host = Host::new(&setup, setup.tool_scope(), &cli, Default::default());
     let id = SessionId("copied".into());
     let [a, b] = ["a", "b"].map(|name| {
         let cwd = dir.path().join(name);
@@ -636,8 +656,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         .opts
         .prepare(&setup.cfg.compaction, route.context_window, resolver)
         .unwrap();
-    let scope = RefCell::new(setup.tool_scope());
-    let host = Host::new(&setup, &scope, &cli, Default::default());
+    let host = Host::new(&setup, setup.tool_scope(), &cli, Default::default());
     assert!(host.read_only());
     assert_eq!(
         host.ui_prefs(),
@@ -821,7 +840,9 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     fs::remove_file(listed).unwrap();
     fs::rename(&displaced, listed).unwrap();
     assert!(err.contains("changed since listing"), "{err}");
-    let reopened = host.open(&current, Some(&row.id)).await.unwrap().session;
+    let task = host.open(&current, Some(&row.id)).await.unwrap();
+    let reopened = task.session;
+    let host = task.host;
     assert_eq!(reopened.id(), &id);
     let cwd = other.canonicalize().unwrap();
     let settings = reopened.settings().await.unwrap();

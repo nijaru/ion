@@ -15,9 +15,9 @@ use ion_tui::{
 pub use app::{
     Action, CredentialChange, ForkTarget, Intent, Mode, ModelCatalog, ModelFacts, ModelMeta,
     ModelOptions, ModelPricing, ModelSave, ModelSwitch, ProviderAccess, ProviderInfo, Reload,
-    SessionRows, SessionSwitch, SkillCommand, StatusOptions, TerminalStart, ToolSetting,
-    TreeSource, TreeTarget, TuiApp, TuiError, TuiHost, UiPrefs, run_terminal,
-    run_terminal_with_host, run_terminal_with_mode,
+    SessionRows, SkillCommand, StatusOptions, Task, Tasks, TerminalStart, ToolSetting, TreeSource,
+    TreeTarget, TuiApp, TuiError, TuiHost, UiPrefs, run_terminal, run_terminal_with_host,
+    run_terminal_with_mode,
 };
 #[cfg(windows)]
 pub use app::{ConsoleInput, ConsoleOutput};

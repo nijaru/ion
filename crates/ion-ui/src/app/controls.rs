@@ -347,6 +347,7 @@ impl TuiApp {
             CHANGES => self.review_changes(),
             COMMANDS => self.review_commands(),
             PROMPTS => self.search_prompts(),
+            TASKS => self.actions.push_back(Action::Tasks),
             MODELS => self.start_models(""),
             NEXT_MODEL | PREV_MODEL | ALT_PREV_MODEL => {
                 self.actions.push_back(Action::CycleModel {
@@ -380,7 +381,11 @@ impl TuiApp {
             }
             EXIT if self.composer.text().is_empty() => {
                 if !self.busy() {
-                    self.actions.push_front(Action::Exit);
+                    self.actions.push_front(if self.parked.is_empty() {
+                        Action::Exit
+                    } else {
+                        Action::ExitIfIdle
+                    });
                 }
             }
             key if Shortcut::Find.matches(key) => self.open_find(),

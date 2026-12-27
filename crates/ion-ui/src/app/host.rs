@@ -72,24 +72,8 @@ pub struct TreeTarget {
 
 pub use ion_session::sqlite::HistoryBinding as TreeSource;
 
-type Retirement = std::pin::Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
-
-/// A successful open transfers the new session and any resources that
-/// must outlive the previous session's workers.
-#[must_use]
-pub struct SessionSwitch {
-    pub session: Session,
-    pub retire: Option<Retirement>,
-}
-
-impl From<Session> for SessionSwitch {
-    fn from(session: Session) -> Self {
-        Self {
-            session,
-            retire: None,
-        }
-    }
-}
+pub(super) mod tasks;
+pub use tasks::{Task, Tasks};
 
 pub struct Reload {
     pub meta: ModelMeta,
@@ -321,7 +305,12 @@ pub enum CredentialChange {
 }
 
 #[allow(async_fn_in_trait)]
-pub trait TuiHost {
+pub trait TuiHost: Sized {
+    /// Called after joining this host's session, even if joining failed.
+    async fn close_resources(self) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Explicit quit, before the final redraw. Embedded views detach by default.
     /// A host that owns execution can request shutdown here and join on return.
     fn on_quit(&self, _session: &Session) {}
@@ -525,17 +514,13 @@ pub trait TuiHost {
         &self,
         _current: &Session,
         _target: Option<&SessionTarget>,
-    ) -> Result<SessionSwitch, String> {
+    ) -> Result<Task<Self>, String> {
         Err("Session switching is unavailable".into())
     }
 
     /// Create a forked session containing the settled prefix before the
     /// target user message, and open it.
-    async fn fork(
-        &self,
-        _current: &Session,
-        _target: &ForkTarget,
-    ) -> Result<SessionSwitch, String> {
+    async fn fork(&self, _current: &Session, _target: &ForkTarget) -> Result<Task<Self>, String> {
         Err("Forking is unavailable".into())
     }
 
@@ -549,16 +534,12 @@ pub trait TuiHost {
 
     /// Open the branch ending at the target point, forking it first if no
     /// existing journal ends there.
-    async fn tree(
-        &self,
-        _current: &Session,
-        _target: &TreeTarget,
-    ) -> Result<SessionSwitch, String> {
+    async fn tree(&self, _current: &Session, _target: &TreeTarget) -> Result<Task<Self>, String> {
         Err("Session tree is unavailable".into())
     }
 
     /// Duplicate the current session at its current (settled) head.
-    async fn clone_session(&self, _current: &Session) -> Result<SessionSwitch, String> {
+    async fn clone_session(&self, _current: &Session) -> Result<Task<Self>, String> {
         Err("Cloning is unavailable".into())
     }
 }

@@ -12,8 +12,8 @@ use ion_harness::routes::unavailable_route;
 use ion_harness::{auth::CODEX_PROVIDER_ID, config::ConfigError};
 use ion_tui::PickerRow;
 use ion_ui::{
-    ForkTarget, ModelCatalog, ModelMeta, ModelSwitch, SessionRows, SessionSwitch, SkillCommand,
-    TreeSource, TreeTarget, TuiHost, UiPrefs,
+    ForkTarget, ModelCatalog, ModelMeta, ModelSwitch, SessionRows, SkillCommand, Task, TreeSource,
+    TreeTarget, TuiHost, UiPrefs,
 };
 
 use crate::{
@@ -35,7 +35,7 @@ use ion_harness::prompt::WorkspaceResources;
 
 pub struct Host<'a> {
     setup: &'a Setup,
-    scope: &'a RefCell<ToolScope>,
+    scope: RefCell<ToolScope>,
     cli: &'a Cli,
     tuning: RefCell<Tuning>,
     workspace: RefCell<WorkspaceResources>,
@@ -54,7 +54,7 @@ impl<'a> Host<'a> {
 
     pub fn new(
         setup: &'a Setup,
-        scope: &'a RefCell<ToolScope>,
+        scope: ToolScope,
         cli: &'a Cli,
         workspace: WorkspaceResources,
     ) -> Self {
@@ -62,7 +62,7 @@ impl<'a> Host<'a> {
         let prefs = prefs(cfg);
         Self {
             setup,
-            scope,
+            scope: RefCell::new(scope),
             cli,
             tuning: RefCell::new(setup.opts.tuning.clone()),
             workspace: RefCell::new(workspace),
@@ -73,6 +73,13 @@ impl<'a> Host<'a> {
 }
 
 impl TuiHost for Host<'_> {
+    async fn close_resources(self) -> Result<(), String> {
+        if let Some(mcp) = self.scope.into_inner().current().mcp() {
+            mcp.close().await.map_err(|err| err.to_string())?;
+        }
+        Ok(())
+    }
+
     fn on_quit(&self, session: &Session) {
         session.request_close(ion_agent::CloseMode::StopAndJoin);
     }
@@ -388,7 +395,7 @@ impl TuiHost for Host<'_> {
         &self,
         current: &Session,
         id: Option<&SessionTarget>,
-    ) -> std::result::Result<SessionSwitch, String> {
+    ) -> std::result::Result<Task<Self>, String> {
         self.open_at(current, id)
             .await
             .map_err(|err| err.to_string())
@@ -398,7 +405,7 @@ impl TuiHost for Host<'_> {
         &self,
         current: &Session,
         target: &ForkTarget,
-    ) -> std::result::Result<SessionSwitch, String> {
+    ) -> std::result::Result<Task<Self>, String> {
         self.branch(current, Some(target.seq)).await
     }
 
@@ -417,7 +424,7 @@ impl TuiHost for Host<'_> {
         &self,
         current: &Session,
         target: &TreeTarget,
-    ) -> std::result::Result<SessionSwitch, String> {
+    ) -> std::result::Result<Task<Self>, String> {
         let dir = self.setup.home.sessions();
         let point = target.clone();
         let row = tokio::task::spawn_blocking(move || tree::target(&dir, point))
@@ -429,7 +436,7 @@ impl TuiHost for Host<'_> {
             .map_err(|err| err.to_string())
     }
 
-    async fn clone_session(&self, current: &Session) -> std::result::Result<SessionSwitch, String> {
+    async fn clone_session(&self, current: &Session) -> std::result::Result<Task<Self>, String> {
         self.branch(current, None).await
     }
 }

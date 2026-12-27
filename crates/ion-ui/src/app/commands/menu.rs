@@ -69,6 +69,7 @@ impl Menu {
             MenuKind::Tree => "Session tree",
             MenuKind::Commands => "Command history",
             MenuKind::Jobs => "Managed commands",
+            MenuKind::Tasks => "Open tasks",
             MenuKind::Job(_) => "Command controls",
             MenuKind::Agents => "Active agents",
             MenuKind::Agent => "Agent controls",

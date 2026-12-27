@@ -22,9 +22,8 @@ struct Host<'a> {
     scopes: RefCell<Vec<Option<PathBuf>>>,
 }
 
-impl TuiHost for Host<'_> {
+impl TuiHost for &Host<'_> {
     fn on_quit(&self, session: &ion_agent::Session) {
-        assert_eq!(session.id(), &self.saved_id);
         session.request_close(CloseMode::StopAndJoin);
     }
 
@@ -93,7 +92,7 @@ impl TuiHost for Host<'_> {
         &self,
         _: &Session,
         id: Option<&SessionTarget>,
-    ) -> Result<ion_ui::SessionSwitch, String> {
+    ) -> Result<ion_ui::Task<Self>, String> {
         self.opens.borrow_mut().push(id.map(|t| t.id.0.clone()));
         let rt = runtime(
             self.provider.clone(),
@@ -107,7 +106,9 @@ impl TuiHost for Host<'_> {
             None => rt.open_memory().await,
             _ => return Err("unexpected session".into()),
         };
-        session.map(Into::into).map_err(|err| err.to_string())
+        session
+            .map(|session| ion_ui::Task::new(session, *self))
+            .map_err(|err| err.to_string())
     }
 }
 
@@ -145,7 +146,7 @@ pub(super) async fn fixture(dir: &Path) {
     }
     let saved = dir.canonicalize().unwrap().join("saved.db");
     let rt = runtime(provider.clone(), "initial", dir);
-    let mut session = rt.open_memory().await.unwrap();
+    let session = rt.open_memory().await.unwrap();
     session.prompt("SEED_INITIAL").await.unwrap();
     let s = rt.open_or_create(&saved).await.unwrap();
     s.prompt("SEED_SAVED").await.unwrap();
@@ -163,9 +164,14 @@ pub(super) async fn fixture(dir: &Path) {
         saves: RefCell::default(),
         scopes: RefCell::default(),
     };
-    run_terminal_with_host(&mut session, Mode::Inline, &host, TerminalStart::default())
+    let mut tasks = ion_ui::Tasks::new(session, &host);
+    run_terminal_with_host(&mut tasks, Mode::Inline, TerminalStart::default())
         .await
         .unwrap();
+    assert_eq!(tasks.current().session.id(), &saved_id);
+    let history = tasks.current().session.history().unwrap();
+    // Draining cannot downgrade the stop requested by the host on quit.
+    tasks.close(CloseMode::Drain).await.unwrap();
     assert_eq!(host.opens.into_inner(), [None, Some(saved_id.0)]);
     let prefs = UiPrefs {
         group_tools: false,
@@ -191,9 +197,6 @@ pub(super) async fn fixture(dir: &Path) {
         host.scans.into_inner(),
         [dir.join("initial"), dir.join("fresh"), dir.join("saved")]
     );
-    let history = session.history().unwrap();
-    // Draining cannot downgrade the stop requested by the host on quit.
-    session.close().await.unwrap();
     assert!(history.unfinished_turn().unwrap().is_none());
     let journal = history.page(ion_session::Seq(0), 64).unwrap();
     assert!(journal.iter().any(|r| matches!(

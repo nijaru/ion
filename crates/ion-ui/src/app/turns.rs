@@ -22,8 +22,19 @@ pub(super) enum Stop {
 
 impl Action {
     fn holds_draft(&self) -> bool {
-        matches!(self, Self::SendImage)
-            || matches!(self, Self::Interact { input: Some(s), .. } if !s.is_empty())
+        // Once navigation has been requested, buffered edits belong after
+        // the switch, even if it must wait for an admission or interrupt.
+        matches!(
+            self,
+            Self::SendImage
+                | Self::New
+                | Self::Switch(_)
+                | Self::Tasks
+                | Self::Attach(_)
+                | Self::Tree(_)
+                | Self::Fork(_)
+                | Self::CloneSession
+        ) || matches!(self, Self::Interact { input: Some(s), .. } if !s.is_empty())
     }
 
     pub(super) fn admits(&self) -> bool {
@@ -176,7 +187,15 @@ impl TuiApp {
             action
         } else if let Some(action) = self.actions.pop_front() {
             action
-        } else if allow_start && self.ready_follow_up() && self.sessions_scope().is_none() {
+        } else if allow_start
+            && self.ready_follow_up()
+            && !self.menu.as_ref().is_some_and(|menu| {
+                matches!(
+                    menu.kind,
+                    super::commands::MenuKind::Sessions | super::commands::MenuKind::Tasks
+                )
+            })
+        {
             // Settlement can race session discovery or selection. Let the
             // switch park unsent work, or resume it if the picker is dismissed.
             self.pending

@@ -12,7 +12,6 @@ pub(crate) use reopen::resolve_inspect_arg;
 pub use terminal::Host;
 
 use std::{
-    cell::RefCell,
     env, io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
@@ -276,24 +275,25 @@ impl Setup {
         self.cfg.ui.fullscreen
     }
 
-    fn tool_scope(&self) -> ToolScope {
+    pub fn tool_scope(&self) -> ToolScope {
         ToolScope::new(self.cfg.clone(), self.env.clone(), self.mcp_cfg.clone())
     }
 
-    pub async fn close_with(
+    pub async fn single(
         &self,
-        run: impl AsyncFnOnce(&RefCell<ToolScope>) -> Result<u8>,
+        open: Open,
+        run: impl AsyncFnOnce(Session) -> Result<u8>,
     ) -> Result<u8> {
-        let scope = RefCell::new(self.tool_scope());
-        let out = run(&scope).await;
-        // Retire execution resources before relinquishing the worktree handle.
-        let mcp_err = match scope.into_inner().current().mcp() {
+        let mcp = self.mcp();
+        let out = match self.open(open, mcp.as_ref()).await {
+            Ok((session, _)) => run(session).await,
+            Err(err) => Err(err),
+        };
+        let mcp_err = match mcp {
             Some(mcp) => mcp.close().await.err(),
             None => None,
         };
-        for path in self.leave_worktrees() {
-            crate::diagnostic(format_args!("worktree kept: {}", path.display()));
-        }
+        self.report_worktrees();
         match (out, mcp_err) {
             (Ok(0), Some(err)) => Err(err.into()),
             (Ok(code), Some(err)) => {
@@ -303,6 +303,21 @@ impl Setup {
             (Err(run), Some(err)) => Err(io::Error::other(format!("{run}\n{err}")).into()),
             (out, None) => out,
         }
+    }
+
+    pub async fn open_scoped(
+        &self,
+        open: Open,
+        scope: &ToolScope,
+    ) -> Result<(Session, WorkspaceResources)> {
+        let mcp = scope.current().mcp();
+        let result = self.open(open, mcp.as_ref()).await;
+        if result.is_err()
+            && let Some(mcp) = mcp
+        {
+            return crate::with_cleanup(result, mcp.close().await.map_err(Into::into));
+        }
+        result
     }
 
     pub async fn open(
@@ -474,6 +489,12 @@ impl Setup {
             .unwrap_or_else(PoisonError::into_inner)
             .push(wt.path().to_owned());
         Ok(wt)
+    }
+
+    pub fn report_worktrees(&self) {
+        for path in self.leave_worktrees() {
+            crate::diagnostic(format_args!("worktree kept: {}", path.display()));
+        }
     }
 
     fn leave_worktrees(&self) -> Vec<PathBuf> {

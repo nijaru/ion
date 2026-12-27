@@ -65,15 +65,10 @@ pub(super) async fn fixture() {
     )
     .build()
     .unwrap();
-    let mut session = rt.open_memory().await.unwrap();
-    run_terminal_with_host(
-        &mut session,
-        Mode::Fullscreen,
-        &host,
-        TerminalStart::default(),
-    )
-    .await
-    .unwrap();
+    let mut tasks = ion_ui::Tasks::new(rt.open_memory().await.unwrap(), host);
+    run_terminal_with_host(&mut tasks, Mode::Fullscreen, TerminalStart::default())
+        .await
+        .unwrap();
     let reqs = provider.requests();
     assert_eq!(reqs.len(), 2);
     assert_eq!(
@@ -84,7 +79,7 @@ pub(super) async fn fixture() {
         reqs[0].messages.last().unwrap().parts,
         [ContentPart::Text("new draft".into())]
     );
-    session.close().await.unwrap();
+    tasks.close(ion_agent::CloseMode::Drain).await.unwrap();
     println!("ION_FIXTURE_OK");
 }
 

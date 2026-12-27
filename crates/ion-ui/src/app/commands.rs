@@ -19,6 +19,7 @@ mod scoped;
 mod sessions;
 pub(in crate::app) use sessions::PAGE as SESSION_PAGE;
 mod settings;
+mod tasks;
 pub(super) use settings::{Preference, Setting};
 
 pub(super) const SKILL: &str = "/skill:";
@@ -52,6 +53,7 @@ enum Kind {
     Login,
     Logout,
     Resume,
+    Tasks,
     Changes,
     Commands,
     Agents,
@@ -115,6 +117,7 @@ impl Command {
             "Inspect, stop or collect managed commands",
             true,
         ),
+        Self::new(Kind::Tasks, "/tasks", "Switch open tasks (Ctrl+N)", false),
         Self::new(Kind::Resume, "/resume", "Browse saved sessions", false),
         Self::new(
             Kind::Fork,
@@ -202,6 +205,9 @@ pub(super) enum Choice {
     Pick(models::Pick),
     Thinking(Option<Effort>),
     Session(crate::SessionTarget),
+    Task(uuid::Uuid),
+    CurrentTask,
+    NewTask,
     Navigate(std::sync::Arc<navigation::Target>),
     MoreSessions,
     Provider(crate::ProviderInfo),
@@ -238,6 +244,7 @@ pub(super) enum MenuKind {
     Login,
     Logout,
     Sessions,
+    Tasks,
     Fork,
     Tree,
     Prompts,
@@ -427,6 +434,7 @@ impl TuiApp {
             Kind::Logout if args.is_empty() => Action::ShowLogout,
             Kind::Logout => Action::Logout(args),
             Kind::New => Action::New,
+            Kind::Tasks => Action::Tasks,
             Kind::Recover => {
                 if self.passive {
                     self.queue_recovery();
@@ -704,6 +712,12 @@ impl TuiApp {
                 }
                 Choice::Thinking(level) => Action::Think(level),
                 Choice::Session(id) => Action::Switch(id),
+                Choice::Task(id) => Action::Attach(id),
+                Choice::CurrentTask => {
+                    self.menu = None;
+                    return true;
+                }
+                Choice::NewTask => Action::New,
                 Choice::Navigate(target) => std::sync::Arc::unwrap_or_clone(target).select(),
                 Choice::MoreSessions => {
                     menu.more_sessions();

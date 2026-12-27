@@ -1,4 +1,3 @@
-use super::super::switch_session;
 use super::*;
 use crate::{Intent, app::turns::Stop};
 use commands::completed;
@@ -31,7 +30,7 @@ async fn replacing_a_read_drops_only_the_superseded_request() {
 }
 
 #[tokio::test]
-async fn switch_releases_old_writer_before_retirement_and_keeps_the_new_session() {
+async fn switch_keeps_both_writers_until_join_and_reports_every_retirement_error() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("old.db");
     let rt = Runtime::builder(
@@ -43,25 +42,68 @@ async fn switch_releases_old_writer_before_retirement_and_keeps_the_new_session(
     )
     .build()
     .unwrap();
-    let mut current = rt.open_new(&path).await.unwrap();
-    let next = rt.open_memory().await.unwrap();
-    let id = next.id().clone();
-    let switch = SessionSwitch {
-        session: next,
-        retire: Some(Box::pin(async move {
-            rt.open_existing(path).await.unwrap().close().await.unwrap();
-            Err("fixture cleanup".into())
-        })),
-    };
-    let mut status = Some("Cloned session".to_owned());
-    switch_session(&mut current, switch, &mut status)
+    struct Host(std::path::PathBuf);
+    impl TuiHost for Host {
+        async fn close_resources(self) -> Result<(), String> {
+            // Resources must outlive the actor's custody.
+            ion_session::SqliteJournal::open_existing(&self.0).unwrap();
+            Err(format!("fixture cleanup {}", self.0.display()))
+        }
+    }
+    let other = dir.path().join("other.db");
+    let mut tasks = crate::Tasks::new(rt.open_new(&path).await.unwrap(), Host(path.clone()));
+    let next = Task::new(rt.open_new(&other).await.unwrap(), Host(other.clone()));
+    let mut app = TuiApp::new(80, 24);
+    tasks
+        .attach(switch::Next::Open(next), &mut app, false)
         .await
         .unwrap();
-    assert_eq!(current.id(), &id);
-    current.status().await.unwrap();
-    let status = status.unwrap();
-    assert!(status.contains("Cloned session") && status.contains("fixture cleanup"));
-    current.close().await.unwrap();
+    for file in [&path, &other] {
+        assert!(matches!(
+            ion_session::SqliteJournal::open_existing(file),
+            Err(ion_session::JournalError::LeaseHeld)
+        ));
+    }
+    let err = tasks
+        .close(ion_agent::CloseMode::StopAndJoin)
+        .await
+        .unwrap_err();
+    assert_eq!(err.to_string().matches("fixture cleanup").count(), 2);
+}
+
+#[tokio::test]
+async fn a_failed_run_still_reports_its_receipt_when_shutdown_happens_in_another_task() {
+    let rt = Runtime::builder(
+        ScriptedProvider::new([]),
+        ModelRef {
+            provider: ProviderId("test".into()),
+            model: ModelId("test".into()),
+        },
+    )
+    .build()
+    .unwrap();
+    let mut tasks = crate::Tasks::new(rt.open_memory().await.unwrap(), ());
+    let run = tasks
+        .current
+        .session
+        .submit(Message {
+            role: Role::User,
+            parts: vec![ContentPart::Text("fail".into())],
+        })
+        .await
+        .unwrap();
+    tasks.current.waits.run = Some(run);
+    let next = Task::new(rt.open_memory().await.unwrap(), ());
+    let mut app = TuiApp::new(80, 24);
+    tasks
+        .attach(switch::Next::Open(next), &mut app, false)
+        .await
+        .unwrap();
+    let err = tasks.close(ion_agent::CloseMode::Drain).await.unwrap_err();
+    assert!(
+        err.to_string().contains("scripted provider exhausted"),
+        "{err}"
+    );
 }
 
 #[tokio::test]
@@ -112,21 +154,18 @@ async fn model_action_refreshes_limits_and_prices_without_resetting_totals() {
         input: 42,
         ..Default::default()
     };
-    assert!(
-        host_action(
-            &s,
-            &Host,
-            &mut app,
-            Action::Model {
-                id: "priced".into(),
-                fast: Some(false),
-                effort: None,
-                save: crate::ModelSave::Remember
-            }
-        )
-        .await
-        .is_none()
-    );
+    host_action(
+        &s,
+        &Host,
+        &mut app,
+        Action::Model {
+            id: "priced".into(),
+            fast: Some(false),
+            effort: None,
+            save: crate::ModelSave::Remember,
+        },
+    )
+    .await;
     assert_eq!(app.status.as_deref(), Some("Model: priced"));
     assert!(app.usage.ttft.is_none() && app.usage.tps.is_none());
     assert_eq!(s.settings().await.unwrap().context_window, Some(262_144));

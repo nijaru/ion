@@ -75,9 +75,7 @@ async fn run(mut cli: Cli, headless: bool) -> Result<u8> {
         Some(Command::Rpc) => {
             let Launch { setup, open, .. } = Launch::prepare(cli, false).await?;
             setup
-                .close_with(async |scope| {
-                    let mcp = scope.borrow().current().mcp();
-                    let (session, _) = setup.open(open, mcp.as_ref()).await?;
+                .single(open, async |session| {
                     ion_proto::rpc::serve_stdio(session).await?;
                     Ok(0)
                 })
@@ -153,13 +151,11 @@ async fn run_session(mut cli: Cli, headless: bool) -> Result<u8> {
         reason = &mut stop => return reason.exit("print mode", Ok(())),
         res = Launch::prepare(cli, !headless) => res?,
     };
-    setup
-        .close_with(async |scope| {
-            let stdout = headless.then(stdio::stdout).transpose()?;
-            let initial = scope.borrow().current().mcp();
-            let (mut session, workspace) = setup.open(open, initial.as_ref()).await?;
-            if let Some(out) = stdout {
-                return headless::run_to(
+    if headless {
+        let out = stdio::stdout()?;
+        return setup
+            .single(open, async |session| {
+                headless::run_to(
                     session,
                     prompts,
                     cli.json,
@@ -168,51 +164,56 @@ async fn run_session(mut cli: Cli, headless: bool) -> Result<u8> {
                     out,
                     stop.as_mut(),
                 )
-                .await;
-            }
-            let host = setup::Host::new(&setup, scope, &cli, workspace);
-            let mode = if cli.fullscreen || (!cli.inline && setup.fullscreen()) {
-                ion_ui::Mode::Fullscreen
-            } else {
-                ion_ui::Mode::Inline
-            };
-            let start = ion_ui::TerminalStart {
-                prompt: prompts.pop(),
-                notice,
-                hold_prompt,
-                pick_session: cli.resume,
-                pick_login: setup.needs_login() && !hold_prompt && !cli.resume,
-            };
-            // Only the terminal owns signals once it can hand the tty to a cooked-mode child.
-            let out = match ready_stop(stop.as_mut()).await {
-                Some(reason) => Err(reason),
-                None => {
-                    match ion_ui::run_terminal_with_host(&mut session, mode, &host, start).await {
-                        Err(ion_ui::TuiError::Signal(code)) => Err(Stop::Signal(code)),
-                        res => Ok(res),
-                    }
-                }
-            };
-            let binding = session.history_binding();
-            let closed = session
-                .close_with(CloseMode::StopAndJoin)
                 .await
-                .map_err(Into::into)
-                .and_then(cleanup);
-            if matches!(out, Ok(Ok(())))
-                && closed.is_ok()
-                && let Some(binding) = binding
-                && let Some(command) = setup.resume_command(binding).await
-            {
-                use std::io::Write;
-                let _ = writeln!(io::stdout(), "Resume this session:\n{command}");
-            }
-            match out {
-                Ok(res) => with_cleanup(res.map(|()| 0).map_err(Into::into), closed),
-                Err(reason) => reason.exit("terminal mode", closed),
-            }
-        })
-        .await
+            })
+            .await;
+    }
+    let result = async {
+        let scope = setup.tool_scope();
+        let (session, workspace) = setup.open_scoped(open, &scope).await?;
+        let host = setup::Host::new(&setup, scope, &cli, workspace);
+        let mut tasks = ion_ui::Tasks::new(session, host);
+        let mode = if cli.fullscreen || (!cli.inline && setup.fullscreen()) {
+            ion_ui::Mode::Fullscreen
+        } else {
+            ion_ui::Mode::Inline
+        };
+        let start = ion_ui::TerminalStart {
+            prompt: prompts.pop(),
+            notice,
+            hold_prompt,
+            pick_session: cli.resume,
+            pick_login: setup.needs_login() && !hold_prompt && !cli.resume,
+        };
+        // Only the terminal owns signals once it can hand the tty to a cooked-mode child.
+        let out = match ready_stop(stop.as_mut()).await {
+            Some(reason) => Err(reason),
+            None => match ion_ui::run_terminal_with_host(&mut tasks, mode, start).await {
+                Err(ion_ui::TuiError::Signal(code)) => Err(Stop::Signal(code)),
+                res => Ok(res),
+            },
+        };
+        let binding = tasks.current().session.history_binding();
+        let closed = tasks
+            .close(CloseMode::StopAndJoin)
+            .await
+            .map_err(Into::into);
+        if matches!(out, Ok(Ok(())))
+            && closed.is_ok()
+            && let Some(binding) = binding
+            && let Some(command) = setup.resume_command(binding).await
+        {
+            use std::io::Write;
+            let _ = writeln!(io::stdout(), "Resume this session:\n{command}");
+        }
+        match out {
+            Ok(res) => with_cleanup(res.map(|()| 0).map_err(Into::into), closed),
+            Err(reason) => reason.exit("terminal mode", closed),
+        }
+    }
+    .await;
+    setup.report_worktrees();
+    result
 }
 
 async fn ready_stop(stop: impl Future<Output = Stop>) -> Option<Stop> {

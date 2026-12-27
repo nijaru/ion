@@ -47,6 +47,20 @@ impl ToolScope {
         }
     }
 
+    /// Inherit accepted definitions and credential exclusions, never live
+    /// connections or a process launched for a different session.
+    pub fn for_session(&mut self, mut cfg: Config, route: Option<&Route>) -> Self {
+        if let Some(route) = route {
+            cfg.update_route(route.clone());
+        }
+        self.observe(&cfg, None);
+        Self::new(
+            Arc::new(cfg),
+            self.seen.clone(),
+            self.current.definitions.clone(),
+        )
+    }
+
     pub fn current(&self) -> &Resources {
         &self.current
     }

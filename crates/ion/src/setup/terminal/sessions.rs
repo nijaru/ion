@@ -14,7 +14,7 @@ use ion_harness::config::Route;
 use ion_harness::routes::{UNCONFIGURED_PROVIDER, unavailable_route};
 use ion_session::{Seq, SqliteHistory};
 use ion_tui::PickerRow;
-use ion_ui::{SessionRows, SessionSwitch};
+use ion_ui::{SessionRows, Task};
 use std::{io, path::PathBuf, time::SystemTime};
 
 impl Listed {
@@ -66,7 +66,7 @@ impl Host<'_> {
         &self,
         current: &Session,
         before: Option<Seq>,
-    ) -> std::result::Result<SessionSwitch, String> {
+    ) -> std::result::Result<Task<Self>, String> {
         let binding = current.history_binding().ok_or_else(|| {
             let action = if before.is_some() {
                 "Forking"
@@ -102,7 +102,7 @@ impl Host<'_> {
         &self,
         current: &Session,
         id: Option<&SessionTarget>,
-    ) -> Result<SessionSwitch> {
+    ) -> Result<Task<Self>> {
         let target = if let Some(target) = id.cloned() {
             let dir = self.setup.home.sessions();
             tokio::task::spawn_blocking(move || Target::listed(&dir, target)).await??
@@ -118,7 +118,7 @@ impl Host<'_> {
         &self,
         current: &Session,
         target: Target,
-    ) -> Result<SessionSwitch> {
+    ) -> Result<Task<Self>> {
         let settings = current.settings().await?;
         let mut setup = self.setup.clone();
         setup.opts.tuning = self.tuning.borrow().clone();
@@ -176,22 +176,17 @@ impl Host<'_> {
         {
             remember_binding(&setup.home, route)?;
         }
-        let resources = self.scope.borrow_mut().prepare(cfg, route.as_ref(), None);
-        setup.env = resources.env.clone();
-        setup.cfg = resources.cfg.clone();
+        let scope = self.scope.borrow_mut().for_session(cfg, route.as_ref());
+        setup.env = scope.current().env.clone();
+        setup.cfg = scope.current().cfg.clone();
         setup
             .opts
             .prepare_compaction(&setup.cfg.compaction, window, setup.resolver(true))?;
-        let mcp = resources.mcp();
-        let (next, workspace) = setup.open(Open { cwd, target }, mcp.as_ref()).await?;
-        self.workspace.replace(workspace);
-        let mut switch = SessionSwitch::from(next);
-        if let Some(prev) = self.scope.borrow_mut().finish(resources, true) {
-            switch.retire = Some(Box::pin(async move {
-                prev.close().await.map_err(|err| err.to_string())
-            }));
-        }
-        Ok(switch)
+        let (session, workspace) = setup.open_scoped(Open { cwd, target }, &scope).await?;
+        let host = Self::new(self.setup, scope, self.cli, workspace);
+        host.tuning.replace(setup.opts.tuning);
+        host.prefs.set(self.prefs.get());
+        Ok(Task::new(session, host))
     }
 
     pub(super) async fn session_rows(

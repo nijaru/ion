@@ -1,6 +1,6 @@
 use ion_agent::{CompactOutcome, RuntimeError, Session, SessionClient};
 
-use crate::{Action, SessionSwitch, TuiApp, TuiHost, UiPrefs, app::host::notice};
+use crate::{Action, TuiApp, TuiHost, UiPrefs, app::host::notice};
 
 pub(super) async fn save_prefs(
     session: &SessionClient,
@@ -63,48 +63,16 @@ fn cycle(app: &TuiApp, host: &impl TuiHost, backward: bool) -> Result<String, St
     Ok(rows[i].id.clone())
 }
 
-// Only swap editors once the host has accepted the switch. Keep folds,
-// undo and the draft behind a recalled command together. Workspace recall
-// is reloaded separately, and a backup may have the same session ID.
-fn switch_draft(app: &mut TuiApp, current: &SessionClient, next: &SessionClient) {
-    app.status = None;
-    app.save_switch_draft();
-    if let Some(path) = current.history_path() {
-        let mut editor = std::mem::take(&mut app.composer);
-        if editor.has_draft() {
-            editor.clear_history();
-            app.drafts
-                .insert((current.id().clone(), path.to_owned()), editor);
-        }
-        if let Some(status) = &mut app.status {
-            status.push_str(" in previous session");
-        }
-    }
-    if let Some(path) = next.history_path()
-        && let Some(draft) = app.drafts.remove(&(next.id().clone(), path.to_owned()))
-    {
-        app.composer = draft;
-    }
-}
-
 pub(super) async fn host_action(
     session: &Session,
     host: &impl TuiHost,
     app: &mut TuiApp,
     action: Action,
-) -> Option<SessionSwitch> {
+) {
     app.scheduler.immediate();
     app.status = None;
-    let switching = matches!(action, Action::Switch(_) | Action::New);
-    match change(session, host, app, action).await {
-        Ok(next) => next,
-        Err(mut err) => {
-            if switching {
-                err.push_str(app.restore_queue_suffix());
-            }
-            app.status = Some(err);
-            None
-        }
+    if let Err(err) = change(session, host, app, action).await {
+        app.status = Some(err);
     }
 }
 
@@ -113,7 +81,7 @@ async fn change(
     host: &impl TuiHost,
     app: &mut TuiApp,
     action: Action,
-) -> Result<Option<SessionSwitch>, String> {
+) -> Result<(), String> {
     let action = match action {
         Action::FindModel(query) => {
             let mut catalog = app.model_routes(host)?;
@@ -131,7 +99,7 @@ async fn change(
                 }
             } else {
                 app.start_models(&query);
-                return Ok(None);
+                return Ok(());
             }
         }
         Action::CycleModel { backward } => Action::Model {
@@ -229,69 +197,9 @@ async fn change(
                 menu.refresh_effort(app.session.meta);
             }
         }
-        Action::Tree(target) => {
-            let next = host.tree(session, &target).await?;
-            switch_draft(app, session, &next.session);
-            if !target.text.is_empty() {
-                app.restore_prompt(&target.text);
-            }
-            app.status = Some(
-                if !target.text.is_empty() {
-                    "Navigated session tree — edit the restored prompt and submit"
-                } else if next.session.id() == &target.session {
-                    "Navigated to the branch tip"
-                } else {
-                    "Navigated to an earlier revision"
-                }
-                .into(),
-            );
-            return Ok(Some(next));
-        }
-        Action::CloneSession => {
-            let next = host.clone_session(session).await?;
-            switch_draft(app, session, &next.session);
-            app.status = Some("Cloned session".into());
-            return Ok(Some(next));
-        }
-        Action::Fork(target) => {
-            let next = host.fork(session, &target).await?;
-            switch_draft(app, session, &next.session);
-            app.restore_prompt(&target.text);
-            app.status = Some("Forked session — edit the restored prompt and submit".into());
-            return Ok(Some(next));
-        }
-        Action::New | Action::Switch(_) => {
-            let id = match &action {
-                Action::Switch(target) if target.is_current(session) => {
-                    return Ok(None);
-                }
-                Action::Switch(target) => Some(target),
-                _ => None,
-            };
-            // An in-memory session cannot be revisited. Carry its input
-            // unless that would overwrite a parked editor.
-            if let Some(target) = id
-                && session.history_path().is_none()
-                && (app.composer.has_draft() || app.pending.len() != 0 || app.pending.starting())
-                && app
-                    .drafts
-                    .contains_key(&(target.id.clone(), target.path.clone()))
-            {
-                return Err(
-                    "Session has a draft — finish the current input before resuming".into(),
-                );
-            }
-            let next = host.open(session, id).await?;
-            if id.is_some() {
-                switch_draft(app, session, &next.session);
-            } else {
-                app.save_switch_draft();
-            }
-            return Ok(Some(next));
-        }
         _ => {}
     }
-    Ok(None)
+    Ok(())
 }
 
 async fn session_info(

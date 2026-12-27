@@ -41,8 +41,8 @@ mod usage;
 use controls::Surface;
 pub use host::{
     CredentialChange, ForkTarget, ModelCatalog, ModelFacts, ModelMeta, ModelOptions, ModelPricing,
-    ModelSave, ModelSwitch, ProviderAccess, ProviderInfo, Reload, SessionRows, SessionSwitch,
-    SkillCommand, StatusOptions, ToolSetting, TreeSource, TreeTarget, TuiHost, UiPrefs,
+    ModelSave, ModelSwitch, ProviderAccess, ProviderInfo, Reload, SessionRows, SkillCommand,
+    StatusOptions, Task, Tasks, ToolSetting, TreeSource, TreeTarget, TuiHost, UiPrefs,
 };
 #[cfg(windows)]
 pub use terminal::{ConsoleInput, ConsoleOutput};
@@ -127,10 +127,13 @@ pub enum Action {
     SessionName(String),
     Reload,
     New,
+    Tasks,
+    Attach(uuid::Uuid),
     Switch(ion_harness::SessionTarget),
     Fork(ForkTarget),
     Tree(TreeTarget),
     CloneSession,
+    ExitIfIdle,
     Exit,
 }
 
@@ -147,11 +150,16 @@ struct Cursor {
     rev: Seq,
 }
 
+struct Parked {
+    composer: Composer,
+    prompt: String,
+}
+
 pub struct TuiApp {
     transcript: Transcript,
     composer: Composer,
     attachment: Option<attachment::Attachment>,
-    drafts: HashMap<(ion_session::SessionId, std::path::PathBuf), Composer>,
+    parked: HashMap<uuid::Uuid, Parked>,
     recall: Option<recall::Store>,
     recall_through: Option<Seq>,
     draft_window: crate::list::Window,
@@ -222,7 +230,7 @@ impl TuiApp {
             transcript: Transcript::new(),
             composer: Composer::default(),
             attachment: None,
-            drafts: HashMap::new(),
+            parked: HashMap::new(),
             recall: None,
             recall_through: None,
             draft_window: crate::list::Window::default(),

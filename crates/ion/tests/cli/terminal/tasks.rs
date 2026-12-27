@@ -1,0 +1,197 @@
+use super::*;
+use ion_session::{Entry, JournalError, Seq, TurnOutcome};
+
+async fn switch(tty: &mut Pty, draft: &str) {
+    tty.send(&format!("{draft}\x0e")).await;
+    tty.until_frame("task picker", |s| {
+        s.contains("Open tasks") && s.contains("+ New task")
+    })
+    .await;
+    tty.send("\r").await;
+}
+
+async fn resume_beta(tty: &mut Pty) {
+    tty.send("/resume\r").await;
+    tty.until_visible("Tab scope").await;
+    tty.send("\t").await;
+    tty.until_visible("Sessions · all (1/2)").await;
+    tty.send("beta.db").await;
+    tty.until_visible("Sessions · all (1/1)").await;
+    tty.send("\r").await;
+}
+
+async fn write_late(
+    sock: &TcpListener,
+    conn: &mut tokio::net::TcpStream,
+    name: &str,
+) -> tokio::net::TcpStream {
+    let args = json!({"path":"result.txt", "content":name});
+    respond(conn, &[
+        json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":name,"function":{"name":"write","arguments":args.to_string()}}]}}]}),
+        json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
+    ]).await;
+    let (next, req) = request(sock).await;
+    assert_eq!(
+        req["messages"].as_array().unwrap().last().unwrap()["tool_call_id"],
+        name
+    );
+    next
+}
+
+#[tokio::test]
+async fn two_live_workspaces_keep_drafts_and_custody_through_late_writes_and_quit() {
+    timeout(WAIT * 2, two_workspaces()).await.unwrap();
+}
+
+async fn two_workspaces() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("test", sock.local_addr().unwrap())]);
+    let dir = home.sessions();
+    fs::create_dir_all(&dir).unwrap();
+    for name in ["alpha", "beta"] {
+        let cwd = cli.path().join(name);
+        fs::create_dir(&cwd).unwrap();
+        seeded(
+            &cwd,
+            &dir,
+            name,
+            name,
+            &format!("ready-{name}"),
+            SystemClock::default(),
+        )
+        .await;
+    }
+    let a = dir.join("alpha.db");
+    let b = dir.join("beta.db");
+    let mut tty = Pty::open(&mut cli.cmd(["--fullscreen", "--session", a.to_str().unwrap()]));
+    tty.ready().await;
+    tty.until_visible("ready-alpha").await;
+    tty.send("build alpha\r").await;
+    let (mut alpha, _) = request(&sock).await;
+    resume_beta(&mut tty).await;
+    tty.until_visible("ready-beta").await;
+    tty.send("build beta\r").await;
+    let (mut beta, req) = request(&sock).await;
+    assert!(!req["messages"].to_string().contains("alpha"));
+    switch(&mut tty, "beta draft").await;
+    tty.until_frame("return to running alpha", |s| {
+        s.contains("build alpha") && !s.contains("beta draft") && !s.contains("Open tasks")
+    })
+    .await;
+    for db in [&a, &b] {
+        assert!(matches!(
+            SqliteJournal::open_existing(db),
+            Err(JournalError::LeaseHeld)
+        ));
+        assert!(
+            SqliteHistory::open(db)
+                .unwrap()
+                .unfinished_turn()
+                .unwrap()
+                .is_some()
+        );
+    }
+    let _beta_follow_up = write_late(&sock, &mut beta, "beta").await;
+    assert_eq!(
+        fs::read(cli.path().join("beta/result.txt")).unwrap(),
+        b"beta"
+    );
+    assert!(!cli.path().join("alpha/result.txt").exists());
+    switch(&mut tty, "alpha draft").await;
+    tty.until_frame("beta task and draft", |s| {
+        s.contains("beta draft") && s.contains("result.txt") && !s.contains("alpha draft")
+    })
+    .await;
+    let mut next = write_late(&sock, &mut alpha, "alpha").await;
+    assert_eq!(
+        fs::read(cli.path().join("alpha/result.txt")).unwrap(),
+        b"alpha"
+    );
+    say(&mut next, "alpha finished while away").await;
+    settled(&SqliteHistory::open(&a).unwrap()).await;
+    switch(&mut tty, "").await;
+    tty.until_frame("settled alpha and original draft", |s| {
+        s.contains("alpha draft")
+            && s.contains("alpha finished while away")
+            && !s.contains("beta draft")
+    })
+    .await;
+    tty.send(" edited\r").await;
+    let (_alpha_again, req) = request(&sock).await;
+    assert_eq!(
+        req["messages"].as_array().unwrap().last().unwrap()["content"],
+        "alpha draft edited"
+    );
+    // A warm /resume must not reopen the writer or re-resolve its profile.
+    fs::write(home.path().join("config.json"), "{").unwrap();
+    resume_beta(&mut tty).await;
+    tty.until_frame("same live beta", |s| {
+        s.contains("beta draft") && s.contains("result.txt")
+    })
+    .await;
+    // Both HTTP requests are still pending. Quit must stop and join both
+    // actors, not just release the foreground terminal or drop the sockets.
+    tty.send("\x15/quit\r").await;
+    tty.done().await;
+    assert_eq!(
+        journal_inputs(&a),
+        ["alpha", "build alpha", "alpha draft edited"]
+    );
+    assert_eq!(journal_inputs(&b), ["beta", "build beta"]);
+    for db in [a, b] {
+        let history = SqliteHistory::open(&db).unwrap();
+        assert!(history.unfinished_turn().unwrap().is_none());
+        let records = history.page(Seq(0), 64).unwrap();
+        assert!(matches!(
+            records.last().unwrap().entry,
+            Entry::TurnEnded {
+                outcome: TurnOutcome::Stopped,
+                ..
+            }
+        ));
+        drop(SqliteJournal::open_existing(db).unwrap());
+    }
+}
+
+#[tokio::test]
+async fn new_and_tasks_switch_memory_owners_without_sending_the_draft() {
+    timeout(WAIT * 2, memory_tasks()).await.unwrap();
+}
+
+async fn memory_tasks() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    save(&cli, vec![route("test", sock.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--fullscreen"]));
+    tty.ready().await;
+    tty.send("first request\r").await;
+    let (mut first, _) = request(&sock).await;
+    tty.send("/new\rsecond request\r").await;
+    let (mut second, req) = request(&sock).await;
+    assert_eq!(conversation(&req), [("user", "second request")]);
+    tty.send("/tasks\r").await;
+    tty.until_frame("both tasks running", |s| {
+        s.contains("Open tasks") && s.matches("running").count() == 2
+    })
+    .await;
+    tty.send("\r").await;
+    tty.until_frame("first task selected", |s| {
+        s.contains("first request") && !s.contains("Open tasks")
+    })
+    .await;
+    say(&mut second, "second complete").await;
+    switch(&mut tty, "still editing").await;
+    tty.until_idle("second complete").await;
+    assert!(!tty.parser.screen().contents().contains("still editing"));
+    tty.send("\x04").await;
+    tty.until_visible("Other tasks open").await;
+    say(&mut first, "first complete").await;
+    switch(&mut tty, "").await;
+    tty.until_frame("restored first memory draft", |s| {
+        s.contains("still editing") && s.contains("first complete")
+    })
+    .await;
+    tty.send("\x15/quit\r").await;
+    tty.done().await;
+}

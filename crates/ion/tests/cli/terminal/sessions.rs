@@ -803,7 +803,25 @@ async fn reopen_recovers_with_the_saved_route_and_workspace() {
         tty.until("/recover").await;
         if flag == "/resume" {
             tty.until("Moved 1 queued prompt to draft").await;
-            tty.send("\x15").await;
+            let before = SqliteHistory::open(&path).unwrap().header().unwrap().rev;
+            tty.send("\x0e").await;
+            tty.until_frame("paused and running tasks", |s| {
+                s.contains("Open tasks") && s.contains("paused") && s.contains("running")
+            })
+            .await;
+            tty.send("\r").await;
+            tty.until_visible("queued for review").await;
+            tty.send("\x0e").await;
+            tty.until_visible("Open tasks").await;
+            tty.send("\r").await;
+            tty.until_frame("still paused", |s| {
+                s.contains("/recover") && !s.contains("Open tasks")
+            })
+            .await;
+            assert_eq!(
+                SqliteHistory::open(&path).unwrap().header().unwrap().rev,
+                before
+            );
         }
         tty.send("/recover\r").await;
         let (mut conn, req) = request(&sock).await;
@@ -1372,6 +1390,9 @@ fn journal_inputs(path: &Path) -> Vec<String> {
         .collect()
 }
 
+#[path = "tasks.rs"]
+mod tasks;
+
 #[tokio::test]
 async fn switching_projects_rebinds_same_named_skills_in_both_directions() {
     let sock = listen().await;
@@ -1522,14 +1543,27 @@ async fn resume_keeps_unsent_input_with_its_journal() {
 
     // A refused switch is not a dismissal: don't silently start the queue
     // in the session the user tried to leave.
-    let writer = SqliteJournal::open_existing(&a).unwrap();
+    assert!(matches!(
+        SqliteJournal::open_existing(&a),
+        Err(ion_session::JournalError::LeaseHeld)
+    ));
+    let locked = seeded(
+        cli.path(),
+        &dir,
+        "locked",
+        "held",
+        "elsewhere",
+        SystemClock::default(),
+    )
+    .await;
+    let writer = SqliteJournal::open_existing(locked).unwrap();
     tty.send("last check\r").await;
     let (mut conn, _) = request(&sock).await;
     tty.send("hold for review\x1b[13;3u/resume\r").await;
     tty.until_visible("Sessions · folder (1/").await;
     say(&mut conn, "check finished").await;
     tty.until_visible("check finished").await;
-    select_session(&mut tty, "alpha.db").await;
+    select_session(&mut tty, "locked.db").await;
     tty.until_visible("Session already open").await;
     drop(writer);
     tty.send(" edited\r").await;

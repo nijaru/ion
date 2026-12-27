@@ -8,13 +8,14 @@ use std::{
 
 use ion_agent::{CancellationToken, Notice, RuntimeError, Session};
 
+use super::switch;
 use super::tty::{self, Shutdown, Terminal};
 use super::{
     actions::{compact_status, host_action, save_prefs},
     artifacts, auth, editor, replay,
 };
 use crate::app::{session::Snapshot, skill, turns::ManualCompact};
-use crate::{Action, SessionSwitch, ShadowDiff, TuiApp, TuiError, TuiHost};
+use crate::{Action, ShadowDiff, Task, TuiApp, TuiError, TuiHost, app::host::tasks::Waits};
 
 mod commands;
 use commands::execute;
@@ -32,15 +33,33 @@ impl TuiApp {
     }
 }
 
-pub(super) async fn drive<W: Write>(
-    session: &Session,
-    host: &impl TuiHost,
+pub(super) struct View<'a, H> {
+    pub session: &'a Session,
+    pub host: &'a H,
+    pub parked: &'a [Task<H>],
+    pub waits: &'a mut Waits,
+}
+
+pub(super) async fn drive<W: Write, H: TuiHost>(
+    view: View<'_, H>,
     app: &mut TuiApp,
     tty: &mut Terminal,
     out: &mut ShadowDiff<W>,
     signal: &mut Shutdown,
     events: &mut VecDeque<crate::TermEvent>,
-) -> Result<Option<SessionSwitch>, TuiError> {
+) -> Result<Option<(switch::Next<H>, Action)>, TuiError> {
+    let View {
+        session,
+        host,
+        parked,
+        waits,
+    } = view;
+    let quit = || {
+        host.on_quit(session);
+        for task in parked {
+            task.host.on_quit(&task.session);
+        }
+    };
     app.refresh_workspace_notice(host, session).await;
     // Detached read-only snapshot for full-content transcript Find; never
     // takes the writer lease, so it cannot block close or handoff.
@@ -86,19 +105,28 @@ pub(super) async fn drive<W: Write>(
         app.usage
             .set_price(s.model.clone(), app.session.meta.pricing);
     }
-    // Attaching to an existing session has no admission receipt. New work
-    // supplies its own completion, including diagnostics after a later run.
+    // A physical turn can settle before its task joins. Keep the original
+    // run receipt through detach, even if the new snapshot already looks idle.
     use futures_util::FutureExt;
-    let mut task = status
-        .running_turn()
-        .map(|turn| session.wait_task(turn).boxed());
+    let mut task = match &waits.run {
+        Some(run) => Some(run.wait().boxed()),
+        None => status
+            .running_turn()
+            .map(|turn| session.wait_task(turn).boxed()),
+    };
+    if waits.compact.is_some() {
+        app.manual_compact = if waits.cancelling {
+            ManualCompact::Cancelling
+        } else {
+            ManualCompact::InFlight
+        };
+    }
     let mut replay = Some(Box::pin(replay::read(
         session,
         replay::Snapshot::new(app, status),
         app.transcript.rev(),
     )));
     let mut command: Option<(CancellationToken, _)> = None;
-    let mut compact: Option<ion_agent::Compaction> = None;
     let mut readers = artifacts::Jobs::default();
     let mut discovery = discovery::Jobs::default();
     let mut skills = skill::Jobs::default();
@@ -136,12 +164,33 @@ pub(super) async fn drive<W: Write>(
             }
         }
         if app.manual_compact == ManualCompact::Cancelling
-            && let Some(job) = &compact
+            && let Some(job) = &waits.compact
         {
+            waits.cancelling = true;
             job.cancel();
         }
         if let Some(msg) = app.startup_notice.take() {
             app.status = Some(msg);
+        }
+        // Ctrl+D is an idle exit. Only /quit or double Ctrl+C explicitly
+        // authorize abandoning a parked draft or stopping background work.
+        if app.actions.front() == Some(&Action::ExitIfIdle) {
+            app.actions.pop_front();
+            if app.parked.values().any(|v| v.composer.has_draft())
+                || parked.iter().any(|task| {
+                    task.waits
+                        .run
+                        .as_ref()
+                        .is_some_and(|run| run.wait().now_or_never().is_none())
+                        || task.waits.compact.is_some()
+                        || !task.session.commands().is_empty()
+                })
+            {
+                app.status = Some("Other tasks open · Ctrl+N to switch · /quit to stop all".into());
+                app.scheduler.immediate();
+            } else {
+                app.actions.push_front(Action::Exit);
+            }
         }
         let exiting = app.actions.front() == Some(&Action::Exit);
         let save = app
@@ -154,14 +203,14 @@ pub(super) async fn drive<W: Write>(
         {
             let msg = format!("Could not save settings: {err}");
             if exiting {
-                host.on_quit(session);
+                quit();
                 clear_dock(app, out, false).await?;
                 return Err(io::Error::other(msg).into());
             }
             app.status = Some(msg);
         }
         if exiting {
-            host.on_quit(session);
+            quit();
             // Release the mutable tail before removing the composer. This is a
             // final presentation only: don't persist a visibility change.
             if app.inline() && app.next_item < app.transcript.items().len() {
@@ -233,7 +282,7 @@ pub(super) async fn drive<W: Write>(
                     match session.start_compact(instructions).await {
                         Ok(job) => {
                             app.status = None;
-                            compact = Some(job);
+                            waits.compact = Some(job);
                         }
                         Err(err) => finish_compaction(app, Err(err)),
                     }
@@ -275,9 +324,22 @@ pub(super) async fn drive<W: Write>(
                 Action::Logout(id) => {
                     auth::logout(session, host, app, &id).await?;
                 }
-                action => {
-                    if let Some(next) = host_action(session, host, app, action).await {
-                        return Ok(Some(next));
+                Action::Tasks => app.show_tasks(session, parked).await,
+                Action::New
+                | Action::Attach(_)
+                | Action::Switch(_)
+                | Action::Tree(_)
+                | Action::Fork(_)
+                | Action::CloneSession => {
+                    app.scheduler.immediate();
+                    app.status = None;
+                    match switch::select(session, host, parked, &action).await {
+                        Ok(Some(next)) => return Ok(Some((next, action))),
+                        Ok(None) => {}
+                        Err(mut err) => {
+                            err.push_str(app.restore_queue_suffix());
+                            app.status = Some(err);
+                        }
                     }
                     if picking {
                         let warning = app.status.take();
@@ -287,6 +349,7 @@ pub(super) async fn drive<W: Write>(
                         }
                     }
                 }
+                action => host_action(session, host, app, action).await,
             }
             app.update_complete();
         }
@@ -367,15 +430,18 @@ pub(super) async fn drive<W: Write>(
                 command = None;
                 if let Some(run) = commands::resolve(session, app, action, res).await? {
                     task = Some(run.wait().boxed());
+                    waits.run = Some(run);
                 }
                 app.update_complete();
             }
             end = optional(task.as_mut()), if app.active.is_none() && command.is_none() => {
                 task = None;
+                waits.run = None;
                 commands::joined(app, end)?;
             }
-            out = optional(compact.as_mut().map(|job| job.wait())) => {
-                compact = None;
+            out = optional(waits.compact.as_mut().map(|job| job.wait())) => {
+                waits.compact = None;
+                waits.cancelling = false;
                 finish_compaction(app, out);
             }
             loaded = skills.wait() => {
