@@ -139,8 +139,7 @@ impl SubagentTool {
                 })?;
                 // A ceiling, not an explicit selection: on resume this also
                 // intersects the saved tools, never restoring write access implicitly.
-                let defaults: Vec<_> = crate::selection::child_defaults()
-                    .filter(|name| active.spec(name).is_some())
+                let defaults: Vec<_> = crate::selection::child_defaults(|name| active.has(name))
                     .map(str::to_owned)
                     .collect();
                 if defaults.is_empty() && child.resume.is_none() {

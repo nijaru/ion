@@ -1,4 +1,4 @@
-use ion_agent::{Tool, ToolCatalog, ToolContext, ToolError, ToolFuture, ToolOutput, capture_limit};
+use ion_agent::{Tool, ToolContext, ToolError, ToolFuture, ToolOutput, ToolSurface, capture_limit};
 use ion_ai::ToolSpec;
 use ion_session::ReplayPolicy;
 use serde::Deserialize;
@@ -45,9 +45,7 @@ impl CodeExecTool {
                     .map(|out| tool_result(out, max_result_bytes))
                     .map_err(|err| match err {
                         ToolError::InvalidArgs(_)
-                            if ctx
-                                .active_tools()
-                                .is_some_and(|tools| tools.spec(&name).is_none()) =>
+                            if ctx.active_tools().is_some_and(|tools| !tools.has(&name)) =>
                         {
                             unavailable()
                         }
@@ -90,8 +88,7 @@ impl CodeExecTool {
     fn describe_tool(&self, ctx: &ToolContext, name: &str) -> Result<Value, CodeError> {
         let spec = ctx
             .active_tools()
-            .filter(|catalog| callable(catalog, name))
-            .and_then(|catalog| catalog.spec(name))
+            .and_then(|tools| tools.nested_spec(NAME, name))
             .ok_or_else(unavailable)?;
         let out = json!({
             "name": spec.name,
@@ -123,16 +120,11 @@ fn matches(text: &str, query: &str) -> bool {
             .any(|part| part.eq_ignore_ascii_case(query.as_bytes()))
 }
 
-fn callable(tools: &ToolCatalog, name: &str) -> bool {
-    name != NAME && !tools.direct_only(name)
-}
-
-fn list(tools: &ToolCatalog, query: Option<&str>, cap: usize) -> Value {
+fn list(tools: ToolSurface<'_>, query: Option<&str>, cap: usize) -> Value {
     let mut out = Vec::new();
     let mut room = cap.saturating_sub(2);
-    for spec in tools.specs().filter(|spec| {
-        callable(tools, &spec.name)
-            && query.is_none_or(|q| matches(&spec.name, q) || matches(&spec.description, q))
+    for spec in tools.nested(NAME).filter(|spec| {
+        query.is_none_or(|q| matches(&spec.name, q) || matches(&spec.description, q))
     }) {
         let name = &spec.name;
         let desc = &spec.description;

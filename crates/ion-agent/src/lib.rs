@@ -54,8 +54,8 @@ mod native {
     };
     pub use crate::tool::{
         CatalogHandle, ChildCompletion, ChildOutcome, ChildSession, ResolvedModel, Tool,
-        ToolCapture, ToolCatalog, ToolContext, ToolFuture, ToolOutcome, ToolOutput, TypedTool,
-        capture_limit, fn_tool, spawn_blocking,
+        ToolCapture, ToolCatalog, ToolContext, ToolFuture, ToolOutcome, ToolOutput, ToolSurface,
+        TypedTool, capture_limit, fn_tool, spawn_blocking,
     };
     pub use ion_ai::http::{Endpoint, HttpClient, HttpTimeouts, WireFormat};
     pub use ion_ai::{

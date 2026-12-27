@@ -392,7 +392,7 @@ async fn parent_joins_workspace_loading_after_child_waiter_is_dropped() {
                     .recv_timeout(Duration::from_secs(5))
                     .unwrap();
             }
-            Ok(|_: &ToolCatalog| String::new())
+            Ok(|_: ion_agent::ToolSurface<'_>| String::new())
         })
         .unwrap();
     let s = Runtime::new(profile).open_memory().await.unwrap();
@@ -447,7 +447,7 @@ async fn rejected_child_workspace_never_loads_resources() {
     .unwrap()
     .with_workspace_prompt(move |cwd| {
         log.lock().unwrap().push(cwd.to_owned());
-        Ok(|_: &ToolCatalog| String::new())
+        Ok(|_: ion_agent::ToolSurface<'_>| String::new())
     })
     .unwrap();
     let s = Runtime::new(profile).open_memory().await.unwrap();

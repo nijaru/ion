@@ -177,11 +177,6 @@ impl ToolCatalog {
         self.0.values().map(|e| &e.spec)
     }
 
-    /// Compaction controls the enclosing turn and cannot be nested.
-    pub fn direct_only(&self, name: &str) -> bool {
-        name == "compact"
-    }
-
     pub fn spec(&self, name: &str) -> Option<&ToolSpec> {
         self.0.get(name).map(|e| &e.spec)
     }

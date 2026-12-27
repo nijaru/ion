@@ -1,9 +1,9 @@
 //! Rebind only the affected accepted routes after credentials change.
 //! Never adopt a new endpoint from an unrelated on-disk configuration edit.
 use super::{Host, models};
-use crate::setup::reopen::route_id;
+use crate::setup::{reopen::route_id, routes::ModelBinding};
 use ion_agent::{RuntimeError, Session};
-use ion_harness::config::{Route, default_model};
+use ion_harness::config::{Credentials, default_model};
 use ion_harness::routes::{UNCONFIGURED_PROVIDER, unavailable_route};
 use ion_ui::{CredentialChange, ModelOptions};
 
@@ -20,16 +20,6 @@ impl Host<'_> {
             .map(models::route_key)
     }
 
-    fn override_env(&self, route: &Route) -> Result<Option<String>, String> {
-        Ok(self
-            .setup
-            .home
-            .route_credential(route)
-            .map_err(|err| err.to_string())?
-            .filter(|c| c.present)
-            .map(|c| c.env))
-    }
-
     pub(super) async fn rebind(
         &self,
         session: &Session,
@@ -39,6 +29,11 @@ impl Host<'_> {
     ) -> Result<String, RuntimeError> {
         let s = session.settings().await?;
         let logout = change == CredentialChange::Logout;
+        let credentials = if logout {
+            Credentials::EnvironmentOnly
+        } else {
+            Credentials::Current
+        };
         let unconfigured = s.model.provider.0 == UNCONFIGURED_PROVIDER;
         let refresh_active = s.model.provider.0 == provider;
         let mut active = None;
@@ -57,28 +52,23 @@ impl Host<'_> {
                 "Active model"
             };
             let binding = self
-                .route(&id, summary)
+                .accepted_route(&model, summary)
                 .ok_or_else(|| format!("unknown route {id}"))
                 .and_then(|route| {
-                    let env = self.override_env(&route);
-                    // Don't construct a replacement from stored credentials on logout.
-                    if logout && env.as_ref().map_err(Clone::clone)?.is_none() {
-                        return Err("credentials removed".into());
-                    }
-                    self.client(&route).map(|client| (client, env))
+                    ModelBinding::resolve(&self.setup.home, &route, None, credentials)
+                        .map_err(|err| err.to_string())
                 });
             let route = match binding {
-                Ok((route, env)) => {
-                    msg = match env {
-                        Ok(Some(env)) if logout && summary => {
+                Ok(binding) => {
+                    msg = match binding.env {
+                        Some(env) if logout && summary => {
                             format!("{label} still using {env} · {msg}")
                         }
-                        Ok(Some(env)) if logout => format!("Still using {env} · {msg}"),
-                        Ok(Some(env)) => format!("{msg} · {env} overrides the saved key"),
-                        Ok(None) => format!("{msg} · {label} {id} reloaded"),
-                        Err(err) => format!("{msg} · Could not check credential source: {err}"),
+                        Some(env) if logout => format!("Still using {env} · {msg}"),
+                        Some(env) => format!("{msg} · {env} overrides the saved key"),
+                        None => format!("{msg} · {label} {id} reloaded"),
                     };
-                    route
+                    binding.client
                 }
                 Err(err) => {
                     msg = match (summary, refresh_active, logout) {
@@ -116,19 +106,13 @@ impl Host<'_> {
                     },
                 )
                 .await
-                .and_then(|selected| selected.check(&id));
+                .and_then(|(selected, env)| selected.check(&id).map(|()| env));
             match switched {
                 Err(err) => msg = format!("{msg} · {err}"),
-                Ok(()) => {
+                Ok(env) => {
                     msg = format!("{msg} · selected {id}");
-                    if let Some(route) = self.route(&id, false) {
-                        match self.override_env(&route) {
-                            Ok(Some(env)) => msg = format!("{msg} · {env} overrides the saved key"),
-                            Err(err) => {
-                                msg = format!("{msg} · Could not check credential source: {err}")
-                            }
-                            Ok(None) => {}
-                        }
+                    if let Some(env) = env {
+                        msg = format!("{msg} · {env} overrides the saved key");
                     }
                 }
             }

@@ -162,7 +162,7 @@ impl Scope {
     }
 
     pub(crate) async fn invoke(&self, name: String, args: Value) -> Result<ToolOutput, ToolError> {
-        if self.profile.tools.direct_only(&name) {
+        if self.profile.surface().direct_only(&name) {
             return Err(ToolError::InvalidArgs(format!(
                 "{name} must be called directly by the model"
             )));

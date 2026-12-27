@@ -153,19 +153,25 @@ async fn direct_tools_and_prompt_follow_policy_across_catalog_changes() {
     let catalog = ToolCatalog::new([allowed, blocked.clone()]).unwrap();
     let profile = Runtime::builder(provider.clone(), model())
         .catalog(catalog.clone())
+        .reserve_tool(spec("reserved"))
         .policy(policy)
         .build_profile()
         .unwrap()
         .with_workspace_prompt(|_| {
-            Ok(|tools: &ToolCatalog| {
+            Ok(|tools: ion_agent::ToolSurface<'_>| {
+                assert!(tools.nested("allowed").next().is_none());
+                assert!(tools.nested("parent").eq(tools.direct()));
+                assert!(tools.nested_spec("parent", "blocked").is_none());
+                assert!(tools.nested_spec("parent", "reserved").is_none());
                 tools
-                    .specs()
+                    .direct()
                     .map(|s| s.name.as_str())
                     .collect::<Vec<_>>()
                     .join(",")
             })
         })
         .unwrap();
+    assert!(profile.system().eq(["allowed"]));
     let rt = Runtime::new(profile);
     let s = rt.open_memory().await.unwrap();
     s.prompt("initial").await.unwrap();

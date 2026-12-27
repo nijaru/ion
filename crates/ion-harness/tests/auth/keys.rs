@@ -110,8 +110,12 @@ async fn saved_keys_resolve_offline_without_exposing_secrets() {
     route.api_key_env = Some(ENV.into());
     let c = cfg.route_credential(&route).unwrap().unwrap();
     assert!(c.saved && c.present && c.ready());
-    let ep = cfg.resolve_endpoint(&route).unwrap();
-    assert_eq!(ep.api_key.as_deref(), Some(ENV_KEY));
+    use ion_harness::config::Credentials;
+    for policy in [Credentials::Current, Credentials::EnvironmentOnly] {
+        let (ep, source) = cfg.bind_endpoint(&route, policy).unwrap();
+        assert_eq!(source, Some(ENV));
+        assert_eq!(ep.api_key.as_deref(), Some(ENV_KEY));
+    }
     route.provider = "custom".into();
     route.api_key_env = None;
     route.endpoint = "http://127.0.0.1:1/v1".into();
@@ -124,6 +128,11 @@ async fn saved_keys_resolve_offline_without_exposing_secrets() {
     assert_eq!(
         cfg.resolve_endpoint(&route).unwrap().api_key.as_deref(),
         Some(KEY)
+    );
+    // Even if another session just saved a key, logout cannot adopt it.
+    assert!(
+        cfg.bind_endpoint(&route, Credentials::EnvironmentOnly)
+            .is_err()
     );
     let saved = cfg.route_credential(&route).unwrap().unwrap();
     assert!(saved.saved);

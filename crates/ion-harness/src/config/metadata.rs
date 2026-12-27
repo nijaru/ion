@@ -174,6 +174,10 @@ impl Route {
         self.supported_efforts().contains(&level)
     }
 
+    pub fn default_fast(&self) -> bool {
+        self.fast && self.supports_priority()
+    }
+
     pub fn supported_default_effort(&self) -> Option<Effort> {
         self.default_effort.filter(|&e| self.supports_effort(e))
     }

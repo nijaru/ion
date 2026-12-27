@@ -6,8 +6,9 @@ use ion_harness::{
 };
 
 use super::{
-    build_provider, model_ref, qualified_route,
+    model_ref, qualified_route,
     reopen::{Binding, route_id},
+    routes::bind,
     select,
 };
 use crate::Result;
@@ -43,10 +44,10 @@ pub(super) fn resolve(
     };
     // Keep the selected route's policy even if building its client fails.
     let (route, effort, err) = match route {
-        Ok((route, effort)) => match build_provider(home, &route) {
-            Ok(client) => {
+        Ok((route, effort)) => match bind(home, &route) {
+            Ok(provider) => {
                 return Ok(Selection {
-                    provider: (client, model_ref(&route)),
+                    provider,
                     route: Some(route),
                     effort,
                     notice: None,
@@ -121,13 +122,13 @@ pub(super) fn resolve(
         Some(p.route(model))
     });
     for route in cfg.routes().chain(defaults) {
-        if let Ok(client) = build_provider(home, &route) {
+        if let Ok(provider) = bind(home, &route) {
             let notice = format!(
                 "Using {}/{} (use /model to switch)",
                 route.provider, route.model
             );
             return Ok(Selection {
-                provider: (client, model_ref(&route)),
+                provider,
                 route: Some(route),
                 effort: None,
                 notice: Some(notice),

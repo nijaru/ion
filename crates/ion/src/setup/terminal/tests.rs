@@ -733,7 +733,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
             .collect::<Vec<_>>(),
         [("desktop/local-model", true), ("desktop/alt-model", true)]
     );
-    let selected = host.route("desktop/alt-model", false).unwrap();
+    let selected = host.accepted_route(&model_ref(&alt), false).unwrap();
     let mut stale = selected.clone();
     stale.endpoint = "http://127.0.0.1:1111/v1".into();
     assert!(

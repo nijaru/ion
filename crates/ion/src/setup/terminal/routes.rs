@@ -2,24 +2,22 @@ use super::Host;
 use crate::{
     Result,
     setup::{
-        build_provider, input, profile,
+        input, profile,
         reopen::route_id,
-        routes::{check_effort, custom_model, model_ref},
+        routes::{ModelBinding, check_effort, custom_model},
     },
 };
 use ion_agent::Session;
 use ion_ai::{Effort, ModelRef};
-use ion_harness::config::{Config, Route};
-use ion_harness::routes::ModelRoute;
+use ion_harness::config::{Config, Credentials, Route};
 use ion_ui::{ModelMeta, ModelPricing, ModelSave, ModelSwitch};
 
 impl Host<'_> {
-    pub(super) fn route(&self, id: &str, summary: bool) -> Option<Route> {
-        let (provider, model) = id.split_once('/')?;
+    pub(super) fn accepted_route(&self, model: &ModelRef, summary: bool) -> Option<Route> {
         self.scope
             .borrow()
             .current()
-            .route(provider, model, summary)
+            .route(&model.provider.0, &model.model.0, summary)
     }
 
     // A memory-only launch has no disk binding. Keep it only while the
@@ -58,11 +56,6 @@ impl Host<'_> {
         found.cloned()
     }
 
-    pub(super) fn client(&self, route: &Route) -> std::result::Result<ModelRoute, String> {
-        let client = build_provider(&self.setup.home, route).map_err(|err| err.to_string())?;
-        Ok((client, model_ref(route)))
-    }
-
     fn configured(&self, id: &str) -> Result<(Config, Route)> {
         let cfg = self.setup.home.load()?;
         let route = id
@@ -84,7 +77,7 @@ impl Host<'_> {
             ),
             default_effort: route.and_then(|r| r.default_effort),
             efforts: route.map(Route::efforts),
-            fast: route.is_some_and(|r| r.fast && r.supports_priority()),
+            fast: route.is_some_and(Route::default_fast),
             pricing: route
                 .and_then(|r| r.effective_pricing())
                 .map(|p| ModelPricing {
@@ -144,24 +137,20 @@ impl Host<'_> {
         session: &Session,
         id: &str,
         options: ion_ui::ModelOptions,
-    ) -> std::result::Result<ModelSwitch, String> {
+    ) -> std::result::Result<(ModelSwitch, Option<String>), String> {
         let ion_ui::ModelOptions { effort, save, fast } = options;
         let (cfg, route) = self.configured(id).map_err(|e| e.to_string())?;
-        let fast = fast.unwrap_or_else(|| route.fast && route.supports_priority());
-        let client = (
-            super::super::provider_with_speed(&self.setup.home, &route, fast)
-                .map_err(|e| e.to_string())?,
-            model_ref(&route),
-        );
+        let binding = ModelBinding::resolve(&self.setup.home, &route, fast, Credentials::Current)
+            .map_err(|e| e.to_string())?;
         let mut meta = self.meta(&cfg, Some(&route));
-        meta.fast = fast;
+        meta.fast = binding.fast;
         // A discovered endpoint must be resolvable on resume without rediscovery.
         let persist = save != ModelSave::Temporary
             || self.binding(&cfg, &route.provider, &route.model).as_ref() != Some(&route);
         let (tools, next) = self
             .prepare_tools(session, cfg, &route)
             .map_err(|e| e.to_string())?;
-        let selected = ModelSwitch::apply(session, client, meta, effort, tools).await;
+        let selected = ModelSwitch::apply(session, binding.client, meta, effort, tools).await;
         let retired = self
             .retire(next, selected.is_ok())
             .await
@@ -197,7 +186,7 @@ impl Host<'_> {
                 .warnings
                 .push(format!("could not retire old tools: {err}"));
         }
-        Ok(selected)
+        Ok((selected, binding.env))
     }
 
     pub(super) async fn save_effort(
@@ -208,10 +197,7 @@ impl Host<'_> {
     ) -> std::result::Result<(), String> {
         let (provider, id) = (&model.provider.0, &model.model.0);
         let accepted = self
-            .scope
-            .borrow()
-            .current()
-            .route(provider, id, false)
+            .accepted_route(model, false)
             .ok_or_else(|| format!("Unknown route {}", route_id(model)))?;
         let saved = self
             .setup

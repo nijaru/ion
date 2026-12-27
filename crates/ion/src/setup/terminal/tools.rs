@@ -86,8 +86,8 @@ impl Host<'_> {
         crate::setup::check_effort(route.as_ref(), settings.effort)
             .map_err(|err| format!("{err}; choose /thinking first"))?;
         setup.client = match route.as_ref() {
-            Some(route) => match super::build_provider(&setup.home, route) {
-                Ok(client) => client,
+            Some(route) => match crate::setup::routes::bind(&setup.home, route) {
+                Ok((client, _)) => client,
                 Err(err)
                     if !settings.model_available
                         && (matches!(

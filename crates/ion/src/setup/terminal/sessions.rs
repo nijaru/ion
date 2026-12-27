@@ -149,8 +149,7 @@ impl Host<'_> {
             && temp.provider == settings.model.provider.0
             && temp.model == settings.model.model.0
         {
-            (client, model) = self
-                .client(&temp)
+            (client, model) = crate::setup::routes::bind(&setup.home, &temp)
                 .unwrap_or_else(|_| unavailable_route(Some(settings.model.clone())));
             route = Some(temp);
         }

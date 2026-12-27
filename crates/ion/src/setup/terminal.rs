@@ -21,7 +21,7 @@ use crate::{
     auth,
 };
 
-use super::{Setup, ToolScope, build_provider, discover};
+use super::{Setup, ToolScope, discover};
 
 mod credentials;
 mod models;
@@ -376,7 +376,9 @@ impl TuiHost for Host<'_> {
         id: &str,
         options: ion_ui::ModelOptions,
     ) -> std::result::Result<ModelSwitch, String> {
-        self.switch_route(session, id, options).await
+        self.switch_route(session, id, options)
+            .await
+            .map(|(selected, _)| selected)
     }
     async fn save_model_effort(
         &self,

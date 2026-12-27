@@ -396,7 +396,7 @@ async fn catalog_writes_end_with_each_tool_call() {
     let inner = {
         let tx = tx.clone();
         fn_tool(spec("inner"), move |_: Value, ctx: ToolContext| {
-            tx.send(ctx.catalog().unwrap().clone()).unwrap();
+            tx.send(ctx).unwrap();
             async { Ok(ToolOutput::default()) }
         })
     };
@@ -407,7 +407,7 @@ async fn catalog_writes_end_with_each_tool_call() {
         let resume = resume.clone();
         async move {
             ctx.invoke_tool("inner", json!({})).await?;
-            tx.send(ctx.catalog().unwrap().clone()).unwrap();
+            tx.send(ctx).unwrap();
             resume.notified().await;
             Ok(ToolOutput::default())
         }
@@ -425,17 +425,25 @@ async fn catalog_writes_end_with_each_tool_call() {
     .unwrap();
     let s = rt.open_memory().await.unwrap();
     let turn = s.submit(input("run")).await.unwrap().turn();
-    let (inner, outer) = tokio::time::timeout(Duration::from_secs(5), async {
+    let (inner_ctx, outer_ctx) = tokio::time::timeout(Duration::from_secs(5), async {
         (rx.recv().await.unwrap(), rx.recv().await.unwrap())
     })
     .await
     .unwrap();
+    let inner = inner_ctx.catalog().unwrap();
+    let outer = outer_ctx.catalog().unwrap();
     assert!(matches!(
         inner.extend(vec![unit("late")]),
         Err(RuntimeError::Tool(ToolError::Cancelled))
     ));
     outer.extend(vec![unit("during")]).unwrap();
+    // Discovery can skip a staged registration, but neither call path
+    // gains authority until the next attempt.
     assert!(outer.registered_names("").unwrap().contains("during"));
+    let surface = outer_ctx.active_tools().unwrap();
+    assert!(!surface.has("during"));
+    assert!(surface.nested_spec("outer", "during").is_none());
+    assert!(surface.nested("outer").eq([&spec("inner")]));
     assert!(outer.active().spec("during").is_none());
     go.notify_one();
     s.wait_task(turn).await.unwrap();

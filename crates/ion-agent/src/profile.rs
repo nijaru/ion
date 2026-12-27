@@ -6,7 +6,9 @@ use std::{
 use ion_ai::{CacheRetention, Effort, ModelContext, ModelRef, ReplaySource};
 use ion_session::{Authority, Clock, ContextConfig};
 
-use crate::{HookPipeline, ModelProvider, Policy, RuntimeError, SystemClock, Tool, ToolCatalog};
+use crate::{
+    HookPipeline, ModelProvider, Policy, RuntimeError, SystemClock, Tool, ToolCatalog, ToolSurface,
+};
 
 #[derive(Clone)]
 pub struct CompactionPolicy {
@@ -43,7 +45,7 @@ impl Default for CompactionPolicy {
 
 use crate::RetryPolicy;
 
-type Render = dyn Fn(&ToolCatalog) -> String + Send + Sync;
+type Render = dyn Fn(ToolSurface<'_>) -> String + Send + Sync;
 type PromptLoader = dyn Fn(&Path) -> Result<Arc<Render>, RuntimeError> + Send + Sync;
 
 #[derive(Clone)]
@@ -126,7 +128,7 @@ impl RuntimeProfile {
         load: impl Fn(&Path) -> Result<F, RuntimeError> + Send + Sync + 'static,
     ) -> Result<Self, RuntimeError>
     where
-        F: Fn(&ToolCatalog) -> String + Send + Sync + 'static,
+        F: Fn(ToolSurface<'_>) -> String + Send + Sync + 'static,
     {
         self.with_workspace_resources(move |cwd| Ok((load(cwd)?, ())))
             .map(|(profile, ())| profile)
@@ -139,7 +141,7 @@ impl RuntimeProfile {
         load: impl Fn(&Path) -> Result<(F, T), RuntimeError> + Send + Sync + 'static,
     ) -> Result<(Self, T), RuntimeError>
     where
-        F: Fn(&ToolCatalog) -> String + Send + Sync + 'static,
+        F: Fn(ToolSurface<'_>) -> String + Send + Sync + 'static,
     {
         let (render, resources) = load(&self.cwd)?;
         self.workspace_prompt = Some(WorkspacePrompt {
@@ -149,12 +151,23 @@ impl RuntimeProfile {
         Ok((self, resources))
     }
 
+    /// Preview a profile before activation, including its policy filter.
     pub fn system(&self) -> impl Iterator<Item = String> {
-        self.system.iter().cloned().chain(
-            self.workspace_prompt
-                .iter()
-                .map(|prompt| (prompt.render)(&self.tools)),
-        )
+        let tools = self.tools.clone().for_policy(&self.policy);
+        self.render(ToolSurface::new(&tools, &self.reserved))
+    }
+
+    /// Runtime profiles already hold the policy-bound, frozen attempt.
+    pub(crate) fn surface(&self) -> ToolSurface<'_> {
+        ToolSurface::new(&self.tools, &self.reserved)
+    }
+
+    fn render<'a>(&'a self, surface: ToolSurface<'_>) -> impl Iterator<Item = String> + use<'a> {
+        let workspace = self
+            .workspace_prompt
+            .as_ref()
+            .map(|prompt| (prompt.render)(surface));
+        self.system.iter().cloned().chain(workspace)
     }
 
     pub fn authority(&self) -> Authority {
@@ -267,45 +280,12 @@ impl RuntimeProfile {
         }
     }
 
-    fn native_mask(&self, source: &ReplaySource) -> Option<ion_ai::WireFormat> {
-        use ion_ai::WireFormat::*;
-        let api = source.api?;
-        if (api != Anthropic && self.reserved.is_empty())
-            || source.scope.is_none()
-            || !self.provider.supports_tool_mask(&self.model.model.0)
-        {
-            return None;
-        }
-        match api {
-            Responses | Anthropic => Some(api),
-            Gemini => self
-                .tools
-                .specs()
-                .chain(self.reserved.values())
-                .all(ion_ai::codec::gemini::maskable)
-                .then_some(api),
-            _ => None,
-        }
-    }
-
     pub(crate) fn model_context(&self) -> ModelContext {
-        let mut system = self.system().collect();
+        let surface = self.surface();
+        let mut system = self.render(surface).collect();
         self.identify(&self.model, &mut system);
         let source = self.replay_source();
-        let mut tools: Vec<_> = self.tools.specs().cloned().collect();
-        let mut disabled = Vec::new();
-        let mask = self.native_mask(&source);
-        if mask.is_some() {
-            for spec in self.reserved.values() {
-                if self.tools.spec(&spec.name).is_none() {
-                    tools.push(spec.clone());
-                    disabled.push(spec.name.clone());
-                }
-            }
-            if !disabled.is_empty() {
-                tools.sort_unstable_by(|a, b| a.name.cmp(&b.name));
-            }
-        }
+        let (tools, disabled, mask) = surface.declarations(&source, self.provider.as_ref());
         let inline_settings = matches!(
             source.api,
             Some(ion_ai::WireFormat::Responses | ion_ai::WireFormat::Anthropic)

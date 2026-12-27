@@ -67,8 +67,10 @@ pub(crate) fn read_only_names() -> impl Iterator<Item = &'static str> {
     READ_ONLY.iter().map(|tool| tool.name)
 }
 
-pub(crate) fn child_defaults() -> impl Iterator<Item = &'static str> {
-    read_only_names().chain(["message"])
+pub(crate) fn child_defaults(has: impl Fn(&str) -> bool) -> impl Iterator<Item = &'static str> {
+    read_only_names()
+        .chain(["message"])
+        .filter(move |name| has(name))
 }
 
 pub(crate) fn stock_names() -> impl Iterator<Item = &'static str> {

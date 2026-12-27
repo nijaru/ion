@@ -3,6 +3,8 @@ pub use output::{ToolOutcome, ToolOutput};
 mod catalog;
 
 pub use catalog::{CatalogHandle, ToolCatalog};
+mod surface;
+pub use surface::ToolSurface;
 
 use std::{
     any::TypeId, fmt, fs::File, future::Future, marker::PhantomData, path::PathBuf, pin::Pin,
@@ -194,8 +196,8 @@ impl ToolContext {
         self.scope.as_ref().map(crate::actor::Scope::catalog)
     }
 
-    pub fn active_tools(&self) -> Option<&ToolCatalog> {
-        self.scope.as_ref().map(|scope| &scope.profile().tools)
+    pub fn active_tools(&self) -> Option<ToolSurface<'_>> {
+        self.scope.as_ref().map(|scope| scope.profile().surface())
     }
 
     pub async fn spawn_blocking<T: Send + 'static>(

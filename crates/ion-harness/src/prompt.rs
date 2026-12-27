@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use ion_agent::ToolCatalog;
+use ion_agent::ToolSurface;
 
 use crate::{
     instructions::{self, Instruction},
@@ -46,7 +46,10 @@ impl WorkspacePrompt {
     pub fn load(
         &self,
         cwd: &Path,
-    ) -> io::Result<(impl Fn(&ToolCatalog) -> String + use<>, WorkspaceResources)> {
+    ) -> io::Result<(
+        impl Fn(ToolSurface<'_>) -> String + use<>,
+        WorkspaceResources,
+    )> {
         let docs = if self.no_instructions {
             instructions::Discovery::default()
         } else {
@@ -62,10 +65,7 @@ impl WorkspacePrompt {
             skills: &skills.skills,
         });
         Ok((
-            move |tools: &ToolCatalog| {
-                let names: Vec<_> = tools.specs().map(|tool| tool.name.as_str()).collect();
-                render(&names)
-            },
+            move |tools: ToolSurface<'_>| render(&|name| tools.has(name)),
             WorkspaceResources {
                 skills: skills.skills,
                 warnings: docs.warnings.into_iter().chain(skills.warnings).collect(),
@@ -98,10 +98,10 @@ impl<'a> SystemPromptOptions<'a> {
 }
 
 pub fn build_system_prompt(opts: SystemPromptOptions<'_>) -> String {
-    prepare(opts)(opts.active_tools)
+    prepare(opts)(&|name| opts.active_tools.contains(&name))
 }
 
-fn prepare(opts: SystemPromptOptions<'_>) -> impl Fn(&[&str]) -> String + use<> {
+fn prepare(opts: SystemPromptOptions<'_>) -> impl Fn(&dyn Fn(&str) -> bool) -> String + use<> {
     let custom = opts.custom_prompt.map(str::to_owned);
     let mut context = Vec::new();
     if let Some(addendum) = opts.append_prompt.filter(|s| !s.is_empty()) {
@@ -133,16 +133,14 @@ fn prepare(opts: SystemPromptOptions<'_>) -> impl Fn(&[&str]) -> String + use<> 
         &format!("{cwd}\n<os>{}</os>", std::env::consts::OS),
     );
 
-    move |active_tools: &[&str]| {
-        let mut text = custom.clone().unwrap_or_else(|| preamble(active_tools));
+    move |has| {
+        let mut text = custom.clone().unwrap_or_else(|| preamble(has));
         for part in &context {
             text.push_str("\n\n");
             text.push_str(part);
         }
         if !skills.is_empty()
-            && let Some(reader) = ["read", "bash"]
-                .into_iter()
-                .find(|t| active_tools.contains(t))
+            && let Some(reader) = ["read", "bash"].into_iter().find(|t| has(t))
         {
             let _ = write!(
                 text,
@@ -157,12 +155,11 @@ fn prepare(opts: SystemPromptOptions<'_>) -> impl Fn(&[&str]) -> String + use<> 
     }
 }
 
-fn preamble(active_tools: &[&str]) -> String {
+fn preamble(has: &dyn Fn(&str) -> bool) -> String {
     let mut text = String::from(
         "You are an expert coding assistant inside Ion. Check assumptions against the workspace. Keep questions, reviews and planning read-only unless the user requests changes. Preserve unrelated work.\n\n\
          If a tool stops or its outcome is unknown, check what took effect before retrying. Verify changes before reporting success. State what you checked and what remains uncertain. Lead with the result and cite relevant paths.",
     );
-    let has = |name| active_tools.contains(&name);
     // The provider supplies tool descriptions. Keep only rules that depend on the loadout.
     if has("read") && has("edit") {
         text.push_str("\nRead a file before editing it. Check the resulting diff.");
@@ -179,9 +176,7 @@ fn preamble(active_tools: &[&str]) -> String {
     }
     if has("subagent") {
         text.push_str("\nDelegate independent tasks. Use separate worktrees for concurrent writers. Verify reports before relying on them.");
-        let defaults = crate::selection::child_defaults()
-            .filter(|name| has(name))
-            .collect::<Vec<_>>();
+        let defaults = crate::selection::child_defaults(has).collect::<Vec<_>>();
         if defaults.is_empty() {
             text.push_str(
                 " No read-only tools are active. Specify tools or [] for reasoning only.",

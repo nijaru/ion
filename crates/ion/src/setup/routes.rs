@@ -1,8 +1,64 @@
 use super::input;
 use crate::{Result, args::RouteArgs};
-use ion_ai::{Effort, ModelId, ModelRef, ProviderId};
-use ion_harness::config::{Config, ConfigError, IonHome, PROVIDERS, Route};
-use std::io;
+use ion_ai::{
+    Effort, HttpProvider, ModelId, ModelProvider, ModelRef, ProviderId, http::WireFormat,
+};
+use ion_harness::{
+    auth::{AuthStore, CodexProvider, OAuthEndpoints, codex_endpoint_override},
+    config::{Config, ConfigError, Credentials, IonHome, PROVIDERS, Route},
+    routes::ModelRoute,
+};
+use std::{io, sync::Arc};
+
+/// The client, identity and credential notice must describe the same accepted
+/// connection. Resolution never searches for another route or provider.
+pub(super) struct ModelBinding {
+    pub client: ModelRoute,
+    pub fast: bool,
+    pub env: Option<String>,
+}
+
+pub(super) fn bind(home: &IonHome, route: &Route) -> Result<ModelRoute> {
+    Ok(ModelBinding::resolve(home, route, None, Credentials::Current)?.client)
+}
+
+impl ModelBinding {
+    pub fn resolve(
+        home: &IonHome,
+        route: &Route,
+        fast: Option<bool>,
+        credentials: Credentials,
+    ) -> Result<Self> {
+        let fast = fast.unwrap_or_else(|| route.default_fast());
+        if fast && !route.supports_priority() {
+            return Err(input("Fast mode is unavailable for this route").into());
+        }
+        let (mut ep, env) = home.bind_endpoint(route, credentials)?;
+        let model = model_ref(route);
+        let efforts = route.efforts();
+        let provider: Arc<dyn ModelProvider> = if ep.wire == WireFormat::CodexResponses {
+            if let Some(url) = codex_endpoint_override()? {
+                ep.base_url = url;
+            }
+            Arc::new(
+                CodexProvider::new(
+                    AuthStore::new(home.clone()),
+                    OAuthEndpoints::from_env()?,
+                    ep,
+                )?
+                .with_efforts(model.model.0.clone(), efforts)
+                .with_priority(fast),
+            )
+        } else {
+            Arc::new(HttpProvider::new(ep)?.with_efforts(model.model.0.clone(), efforts))
+        };
+        Ok(Self {
+            client: (provider, model),
+            fast,
+            env: env.map(str::to_owned),
+        })
+    }
+}
 
 pub(super) fn resolve_effort(
     explicit: Option<Effort>,

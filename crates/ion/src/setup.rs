@@ -17,13 +17,12 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-use ion_agent::{HttpProvider, ModelProvider, RuntimeError, Session};
-use ion_ai::{ModelId, ModelRef, ProviderId, http::WireFormat};
+use ion_agent::{ModelProvider, RuntimeError, Session};
+use ion_ai::{ModelId, ModelRef, ProviderId};
 use ion_harness::prompt::WorkspaceResources;
 use ion_harness::routes::unavailable_route;
 use ion_harness::{
     ChildEnv, RouteResolver,
-    auth::{AuthStore, CodexProvider, OAuthEndpoints, codex_endpoint_override},
     config::{Config, IonHome, Route},
     mcp::{McpConfig, McpManager},
     resources::{ToolScope, credential_names, manager},
@@ -534,10 +533,9 @@ impl Setup {
                 }
                 Err(err) => return Err(err.to_string()),
             };
-            let model = model_ref(&route);
-            let provider = match build_provider(&home, &route) {
+            let (provider, model) = match routes::bind(&home, &route) {
                 Ok(client) => client,
-                Err(_) if allow_unavailable => unavailable_route(Some(model.clone())).0,
+                Err(_) if allow_unavailable => unavailable_route(Some(model_ref(&route))),
                 Err(err) => return Err(err.to_string()),
             };
             Ok(ion_agent::ResolvedModel {
@@ -553,38 +551,6 @@ impl Setup {
             })
         })
     }
-}
-
-pub(crate) fn build_provider(home: &IonHome, route: &Route) -> Result<Arc<dyn ModelProvider>> {
-    provider_with_speed(home, route, route.fast && route.supports_priority())
-}
-
-fn provider_with_speed(
-    home: &IonHome,
-    route: &Route,
-    fast: bool,
-) -> Result<Arc<dyn ModelProvider>> {
-    if fast && !route.supports_priority() {
-        return Err(input("Fast mode is unavailable for this route").into());
-    }
-    let mut ep = home.resolve_endpoint(route)?;
-    if ep.wire == WireFormat::CodexResponses {
-        if let Some(url) = codex_endpoint_override()? {
-            ep.base_url = url;
-        }
-        return Ok(Arc::new(
-            CodexProvider::new(
-                AuthStore::new(home.clone()),
-                OAuthEndpoints::from_env()?,
-                ep,
-            )?
-            .with_efforts(route.model.clone(), route.efforts())
-            .with_priority(fast),
-        ));
-    }
-    Ok(Arc::new(
-        HttpProvider::new(ep)?.with_efforts(route.model.clone(), route.efforts()),
-    ))
 }
 
 fn kept_worktree(err: impl std::fmt::Display, path: &Path) -> io::Error {

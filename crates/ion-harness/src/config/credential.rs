@@ -20,6 +20,13 @@ impl Credential {
     }
 }
 
+/// Logout may keep an environment override, never a stored or anonymous fallback.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Credentials {
+    Current,
+    EnvironmentOnly,
+}
+
 impl IonHome {
     pub fn validate_api_key_login(&self, provider: &str) -> Result<(), ConfigError> {
         let cfg = self.load()?;
@@ -63,21 +70,33 @@ impl IonHome {
     }
 
     pub fn resolve_endpoint(&self, route: &Route) -> Result<Endpoint, ConfigError> {
-        resolve(route, || self.saved_key(&route.provider))
+        self.bind_endpoint(route, Credentials::Current)
+            .map(|(ep, _)| ep)
+    }
+
+    /// Return the variable actually used, without rereading the environment
+    /// or inspecting the saved key when an override won.
+    pub fn bind_endpoint<'a>(
+        &self,
+        route: &'a Route,
+        credentials: Credentials,
+    ) -> Result<(Endpoint, Option<&'a str>), ConfigError> {
+        resolve(route, credentials, || self.saved_key(&route.provider))
     }
 
     /// Share saved keys within one catalog render or discovery pass only.
-    /// Model requests must use resolve_endpoint for current credentials.
+    /// Model requests must bind fresh credentials.
     pub fn catalog_resolver(&self) -> impl Fn(&Route) -> Option<Endpoint> + '_ {
         let saved = std::cell::OnceCell::new();
         move |route| {
-            resolve(route, || {
+            resolve(route, Credentials::Current, || {
                 match saved.get_or_init(|| AuthStore::new(self.clone()).api_keys()) {
                     Ok(keys) => Ok(keys.get(&route.provider).cloned()),
                     Err(_) => Err(ConfigError::Route("cannot read saved credentials".into())),
                 }
             })
             .ok()
+            .map(|(ep, _)| ep)
         }
     }
 
@@ -88,21 +107,30 @@ impl IonHome {
 
 fn resolve(
     route: &Route,
+    credentials: Credentials,
     saved: impl FnOnce() -> Result<Option<String>, ConfigError>,
-) -> Result<Endpoint, ConfigError> {
+) -> Result<(Endpoint, Option<&str>), ConfigError> {
     let mut ep = route.endpoint()?;
-    if route.provider != CODEX_PROVIDER_ID {
-        let env = route.credential_env();
-        ep.api_key = match env.and_then(key) {
-            Some(key) => Some(key),
-            None => saved()?,
-        };
-        if let Some(env) = env.filter(|_| ep.api_key.is_none()) {
-            return Err(ConfigError::Credential(env.into()));
+    let env = route
+        .credential_env()
+        .filter(|_| route.provider != CODEX_PROVIDER_ID);
+    ep.api_key = env.and_then(key);
+    let source = if ep.api_key.is_some() {
+        env
+    } else {
+        if credentials == Credentials::EnvironmentOnly {
+            return Err(ConfigError::Route("credentials removed".into()));
         }
-    }
+        if route.provider != CODEX_PROVIDER_ID {
+            ep.api_key = saved()?;
+            if let Some(name) = env.filter(|_| ep.api_key.is_none()) {
+                return Err(ConfigError::Credential(name.into()));
+            }
+        }
+        None
+    };
     ep.validate()?;
-    Ok(ep)
+    Ok((ep, source))
 }
 
 fn key(name: &str) -> Option<String> {
