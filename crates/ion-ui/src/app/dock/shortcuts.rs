@@ -42,6 +42,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
         Some(Choice::MoreSessions) => "load more",
         Some(Choice::Navigate(target)) => target.enter_label(),
         Some(Choice::Recall(_)) => "recall",
+        Some(Choice::Request(_)) => "open",
         Some(Choice::Command(_) | Choice::Change(_)) => "inspect",
         Some(Choice::Agent(_) | Choice::Job(_)) => "manage",
         Some(Choice::SteerAgent(_) | Choice::SendLine(_)) => "compose",
@@ -83,7 +84,6 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
     };
     let actions: &[&str] = match menu.kind {
         _ if saving => &[select, exit],
-        MenuKind::Inbox => &["↑↓ navigate", "Enter open", exit],
         MenuKind::ControlInput => &[select, exit],
         MenuKind::Question(_) | MenuKind::Review(_) => {
             &["↑↓ choose", "Enter confirm", scroll, exit]
@@ -118,7 +118,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
             Some(false) if w >= 48 => &[
                 scope,
                 provider_filter,
-                "Unavailable: check /login or route configuration",
+                "Unavailable: check /login or /providers",
                 &hint(EDIT_LIST, "edit list"),
                 &hint(PROVIDERS, "providers"),
                 exit,

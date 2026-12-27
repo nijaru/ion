@@ -65,7 +65,7 @@ pub(super) fn rows() -> Vec<PickerRow<Choice>> {
             label(NAMED),
             label(SCOPE)
         ),
-        format!("/resume: {} · Show or hide journal path", label(PATH)),
+        format!("/resume: {} · Show or hide session file path", label(PATH)),
         format!(
             "/resume: {} · Sort by recent activity or newest created",
             label(SORT)

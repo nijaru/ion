@@ -20,7 +20,7 @@ impl ProviderInfo {
             ProviderAccess::Key { .. } => "Not set",
             ProviderAccess::NoKey => "No key",
             ProviderAccess::Mixed => "Varies by model",
-            ProviderAccess::Unrouted => "Saved · No route",
+            ProviderAccess::Unrouted => "Saved · No model configured",
         }
     }
 

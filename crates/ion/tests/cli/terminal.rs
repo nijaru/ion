@@ -866,8 +866,7 @@ async fn model_search_explains_offline_routes_and_reflects_login() {
     tty.ready().await;
     tty.send("/model explicit-codex\r").await;
     tty.until("explicit-codex").await;
-    tty.until_visible("check /login or route configuration")
-        .await;
+    tty.until_visible("check /login or /providers").await;
     tty.until("\x1b[?2026l").await;
     tty.send("\x1b[27u/model gpt-6.2-sol\r").await;
     tty.until_model_row("gpt-6.2-sol", "openai-codex").await;

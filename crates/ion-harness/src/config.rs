@@ -43,7 +43,7 @@ pub enum ConfigError {
     Io { path: PathBuf, source: io::Error },
     #[error("invalid config JSON: {0}")]
     Json(#[from] serde_json::Error),
-    #[error("no active route; run ion use PROVIDER MODEL")]
+    #[error("no active model; run ion use PROVIDER MODEL")]
     NoRoute,
     #[error("invalid route: {0}")]
     Route(String),

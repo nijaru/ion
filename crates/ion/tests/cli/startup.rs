@@ -51,7 +51,7 @@ async fn startup_failures_leave_session_storage_untouched() {
     }
     assert!(!sessions.exists());
     let out = cli.run(&["-p", "valid prompt"]).await;
-    assert!(String::from_utf8_lossy(&out.stderr).contains("no active route"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no active model"));
     assert!(!sessions.exists());
     let out = cli.run(&["-c", "-p", "valid prompt"]).await;
     assert!(!out.status.success());

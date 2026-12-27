@@ -93,7 +93,7 @@ pub(super) fn resolve(
                 route_id(&saved)
             ),
             None => format!(
-                "Active route {} unavailable; run /login or /model (Ctrl+L): {err}",
+                "Active model {} unavailable; run /login or /model (Ctrl+L): {err}",
                 route_id(&saved)
             ),
         };

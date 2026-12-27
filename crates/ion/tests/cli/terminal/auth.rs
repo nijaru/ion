@@ -481,7 +481,7 @@ async fn first_run_uses_environment_credentials_and_only_lists_ready_catalogs() 
     let cli = Cli::new();
     let out = run(cli.cmd(["-p", "hello"]).env("ANTHROPIC_API_KEY", KEY)).await;
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("no active route"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no active model"));
     assert!(!cli.home().join("sessions").exists());
     let mut tty = Pty::open(
         cli.cmd(["--no-session", "--read-only"])
@@ -567,7 +567,7 @@ async fn explicit_model_login_preserves_the_literal_draft_and_global_default() {
         .env_remove(KEY_ENV),
     );
     tty.reply_cursor().await;
-    tty.until("Active route fixture/second unavailable").await;
+    tty.until("Active model fixture/second unavailable").await;
     tty.until(FRAME_END).await;
     tty.send("\x0c").await;
     tty.until_visible("Ctrl+L providers").await;
@@ -612,7 +612,7 @@ async fn login_reactivates_the_exact_unavailable_saved_route() {
     let home = save(&cli, vec![route]);
     let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--read-only"]));
     tty.reply_cursor().await;
-    tty.until("Active route openai/gpt-5-mini unavailable")
+    tty.until("Active model openai/gpt-5-mini unavailable")
         .await;
     login_key(&mut tty, "openai").await;
     tty.until("Active model openai/gpt-5-mini reloaded").await;
@@ -639,7 +639,7 @@ async fn unavailable_active_route_holds_the_initial_prompt_without_falling_back(
     let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--read-only", "private draft"]));
     tty.reply_cursor().await;
     let frame = tty
-        .take_until("Active route openai-codex/gpt-6.2-sol unavailable; run /login or /model")
+        .take_until("Active model openai-codex/gpt-6.2-sol unavailable; run /login or /model")
         .await;
     if !String::from_utf8_lossy(&frame).contains("private draft") {
         tty.until("private draft").await;

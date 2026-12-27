@@ -114,7 +114,7 @@ impl ModelSwitch {
                 if save {
                     format!("could not save model preferences: {err}")
                 } else {
-                    format!("could not save the route for resume: {err}")
+                    format!("could not save the model for resume: {err}")
                 }
             }),
             self.retired
@@ -475,7 +475,7 @@ pub trait TuiHost: Sized {
     }
 
     async fn model(&self, _id: &str) -> Result<ModelRoute, String> {
-        Err("No model routes available".into())
+        Err("No models available".into())
     }
 
     async fn switch_model(

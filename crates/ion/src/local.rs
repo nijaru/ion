@@ -100,7 +100,7 @@ pub fn activate(args: RouteArgs, context_window: Option<u64>, json: bool) -> Res
     if json {
         line(&mut out, &route)?;
     } else {
-        writeln!(out, "Active route {}/{}", route.provider, route.model)?;
+        writeln!(out, "Active model: {}/{}", route.provider, route.model)?;
     }
     Ok(out.flush()?)
 }
@@ -220,11 +220,11 @@ pub fn config(json: bool) -> Result<()> {
         )?;
         writeln!(
             out,
-            "Active route: {}",
+            "Active model: {}",
             report.active.as_deref().unwrap_or("none")
         )?;
         if let Some(err) = report.route_error {
-            writeln!(out, "Route error: {err}")?;
+            writeln!(out, "Model configuration error: {err}")?;
         }
         let retention = match report.cache_retention {
             ion_ai::CacheRetention::None => "none",
@@ -269,8 +269,8 @@ pub fn config(json: bool) -> Result<()> {
         )?;
         writeln!(
             out,
-            "  Summary route: {}",
-            c.model.as_deref().unwrap_or("active route")
+            "  Summary model: {}",
+            c.model.as_deref().unwrap_or("active model")
         )?;
         writeln!(
             out,

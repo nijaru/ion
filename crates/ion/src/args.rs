@@ -8,25 +8,25 @@ use url::Url;
 #[command(
     version,
     defer(scope_options),
-    about = "Ion coding agent. Tools run on the host without an OS sandbox by default."
+    about = "Run ion in a terminal to start an interactive coding session.\nTools run on the host without an OS sandbox by default."
 )]
 pub struct Cli {
     /// Set the working directory for instructions and coding tools.
     #[arg(long, value_name = "DIR")]
     pub cwd: Option<PathBuf>,
-    /// Open or create a journal path, or reopen an existing session by ID.
+    /// Open or create a session by file path, or reopen one by ID.
     #[arg(help_heading = "Sessions", long, value_name = "PATH_OR_ID")]
     pub session: Option<PathBuf>,
     /// Keep the session in memory.
     #[arg(help_heading = "Sessions", long, conflicts_with = "session")]
     pub no_session: bool,
-    /// Reopen the most recent saved session for this folder without recovering its turn.
+    /// Reopen the latest session in this folder without restarting interrupted work.
     #[arg(help_heading = "Sessions", short = 'c', long = "continue", conflicts_with_all = ["session", "no_session", "resume"])]
     pub continue_session: bool,
-    /// Open the terminal session picker.
+    /// Choose a saved session to reopen.
     #[arg(help_heading = "Sessions", short, long, conflicts_with_all = ["session", "no_session"])]
     pub resume: bool,
-    /// Explicitly recover an interrupted turn before running a print-mode prompt.
+    /// Resume interrupted work before running a print-mode prompt.
     #[arg(help_heading = "Sessions", long)]
     pub recover_turn: bool,
     /// Select read-only tools. This does not enforce OS isolation.
@@ -70,7 +70,7 @@ pub struct Cli {
     /// Skip workspace and agent-home instructions.
     #[arg(help_heading = "Instructions", long)]
     pub no_instructions: bool,
-    /// Select a route, unique model ID, or substring. Optional :effort yields to --thinking.
+    /// Choose a model by provider/model, ID or substring. --thinking overrides :effort.
     #[arg(id = "route_override", long = "model", value_name = "MODEL")]
     pub model: Option<String>,
     /// Start the terminal in fullscreen mode.
@@ -334,7 +334,7 @@ pub struct Tuning {
     /// Disable automatic compaction and the compact tool.
     #[arg(help_heading = "Model and context", long)]
     pub no_compaction: bool,
-    /// Use this route to summarize old conversation context.
+    /// Use this model to summarize earlier messages.
     #[arg(
         help_heading = "Model and context",
         long,
@@ -402,17 +402,17 @@ impl Thinking {
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Read a saved session by journal path or ID.
+    /// Read a saved session by file path or ID.
     Inspect {
         #[arg(value_name = "PATH_OR_ID")]
         path: PathBuf,
-        /// List direct child journals by originating tool call instead of printing the transcript.
+        /// List delegated sessions and their file paths instead of the transcript.
         #[arg(long)]
         children: bool,
     },
-    /// List provider defaults, saved routes and built-in models offline.
+    /// List providers and available models offline.
     Models,
-    /// Save a route and make it active.
+    /// Save a provider and model as the default.
     Use(RouteArgs),
     /// Show or save default tool access for future launches.
     Access {
