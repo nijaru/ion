@@ -153,41 +153,60 @@ async fn system_and_schema_envelope_reduce_the_tool_view_allowance() {
                 },
                 schema: json!({"type":"object"}),
             },
-            |_: Value, ctx: ToolContext| async move {
+            |args: Value, ctx: ToolContext| async move {
                 assert_eq!(ctx.byte_budget, 0);
                 Ok(ToolOutput {
-                    model_view: "truncated".into(),
+                    model_view: args["text"].as_str().unwrap_or_default().into(),
+                    truncated: args["clipped"] == true,
                     ..ToolOutput::default()
                 })
             },
         );
-        let rt = Runtime::builder(
-            ScriptedProvider::new([calls(vec![call("a", "probe", json!({}))]), say("done")]),
-            model(),
-        )
-        .context(ContextConfig {
-            max_input_bytes: 1024,
-            reply_reserve_bytes: 128,
-            keep_recent_turns: 1,
-        })
-        .system(if system {
-            vec!["s".repeat(2048)]
-        } else {
-            Vec::new()
-        })
-        .tools(vec![Arc::new(tool)])
-        .build()
-        .unwrap();
+        let script = Arc::new(ScriptedProvider::new([
+            calls(vec![
+                call("a", "probe", json!({"text":"output"})),
+                call("b", "probe", json!({"clipped":true})),
+                call("c", "probe", json!({})),
+            ]),
+            say("done"),
+        ]));
+        let rt = Runtime::builder(script.clone(), model())
+            .context(ContextConfig {
+                max_input_bytes: 1024,
+                reply_reserve_bytes: 128,
+                keep_recent_turns: 1,
+            })
+            .system(if system {
+                vec!["s".repeat(2048)]
+            } else {
+                Vec::new()
+            })
+            .tools(vec![Arc::new(tool)])
+            .build()
+            .unwrap();
         let s = rt.open_memory().await.unwrap();
         assert_eq!(s.prompt("run").await.unwrap().text, "done");
-        assert!(
-            s.page(Seq(0), 32)
-                .await
-                .unwrap()
-                .iter()
-                .any(|r| matches!(&r.entry,
-            Entry::ToolResult { model_view, .. } if model_view == "[Tool output omitted: context budget exhausted.]"))
-        );
+        let records = s.page(Seq(0), 32).await.unwrap();
+        let views: Vec<_> = records
+            .iter()
+            .filter_map(|r| match &r.entry {
+                Entry::ToolResult { model_view, .. } => Some(model_view.as_str()),
+                _ => None,
+            })
+            .collect();
+        let omitted = "[Tool output omitted: context budget exhausted.]";
+        assert_eq!(views, [omitted, omitted, ""]);
+        let requests = script.requests();
+        let projected: Vec<_> = requests[1]
+            .messages
+            .iter()
+            .flat_map(|m| &m.parts)
+            .filter_map(|part| match part {
+                ion_agent::ContentPart::ToolResult { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(projected, views);
         s.close().await.unwrap();
     }
 }

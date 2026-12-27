@@ -282,16 +282,15 @@ impl Scope {
             let mut room = self.budget.lock().unwrap_or_else(|err| err.into_inner());
             let out = &mut done.out;
             let attached = !out.images.is_empty();
-            let (n, truncated) = crate::turn::Room::new(*room).admit(
+            let n = crate::turn::Room::new(*room).admit(
                 &mut done.status,
                 &mut out.model_view,
+                &mut out.truncated,
                 &mut out.images,
             );
             if attached && out.images.is_empty() {
                 out.outcome = crate::ToolOutcome::Failure;
-                out.truncated = true;
             }
-            out.truncated |= truncated;
             *room = room.saturating_sub(n).saturating_sub(out.model_view.len());
         }
         let raw = done.out.raw.take();

@@ -48,17 +48,26 @@ impl Room {
         &self,
         status: &mut ToolStatus,
         view: &mut String,
+        truncated: &mut bool,
         images: &mut Vec<ion_ai::ImageData>,
-    ) -> (usize, bool) {
+    ) -> usize {
+        const OMITTED: &str = "[Tool output omitted: context budget exhausted.]";
+        const TRUNCATED: &str = "\n[Tool output truncated.]";
         let mut n = image_bytes(images);
         if n > self.images.min(self.bytes) {
             images.clear();
+            *truncated = true;
             n = 0;
             *view = "Tool attachments omitted: image budget exceeded. Retry with smaller images."
                 .into();
             if !status.is_error() {
                 *status = ToolStatus::Error;
             }
+        }
+        // A tool may already have applied its allowance before admission.
+        if *truncated && view.is_empty() {
+            *view = OMITTED.into();
+            return n;
         }
         let mut limit = (self.bytes - n).min(super::VIEW_LIMIT);
         if *status != ToolStatus::Ok {
@@ -68,11 +77,10 @@ impl Room {
                 *view = "Tool failed without a diagnostic.".into();
             }
         }
-        const OMITTED: &str = "[Tool output omitted: context budget exhausted.]";
-        const TRUNCATED: &str = "\n[Tool output truncated.]";
         if view.len() <= limit {
-            return (n, false);
+            return n;
         }
+        *truncated = true;
         let prefix = view.floor_char_boundary(limit.saturating_sub(TRUNCATED.len()));
         if prefix == 0 {
             // A successful command with omitted output isn't a silent command.
@@ -82,7 +90,7 @@ impl Room {
             view.truncate(prefix);
             view.push_str(TRUNCATED);
         }
-        (n, true)
+        n
     }
 
     pub(super) fn observe(
@@ -92,9 +100,10 @@ impl Room {
         mut result: Observation,
         wall_ms: WallMs,
     ) -> Event {
-        let (images, _) = slot.admit(
+        let images = slot.admit(
             &mut result.status,
             &mut result.model_view,
+            &mut result.truncated,
             &mut result.images,
         );
         // Image admission can turn a successful result into a failure. The
@@ -137,6 +146,8 @@ pub struct Observation {
     pub evidence: ion_session::ToolEvidence,
     pub status: ToolStatus,
     pub model_view: String,
+    /// Whether the host clipped the model view, even down to zero bytes.
+    pub truncated: bool,
     pub images: Vec<ion_ai::ImageData>,
     pub compact: Option<CompactRequest>,
     pub scratch: Option<ion_session::Scratchpad>,
@@ -229,6 +240,7 @@ impl CallInfo {
             evidence: Default::default(),
             status,
             model_view,
+            truncated: false,
             images: vec![],
             compact: None,
             scratch: None,

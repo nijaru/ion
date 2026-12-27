@@ -810,6 +810,7 @@ impl Host for Activation<'_> {
                     evidence: Default::default(),
                     status: ToolStatus::Ok,
                     model_view: "é".repeat(VIEW_LIMIT),
+                    truncated: false,
                     images: vec![ion_ai::ImageData {
                         media_type: "image/png".into(),
                         data_b64: "A".repeat(size),
@@ -851,6 +852,7 @@ impl Host for Activation<'_> {
             evidence: Default::default(),
             status: ToolStatus::Ok,
             model_view,
+            truncated: false,
             images: vec![],
             compact,
             scratch: None,
@@ -899,7 +901,9 @@ fn tool_room_uses_the_same_window_as_preflight() {
     let room = Room::remaining(&cfg, bytes, Some((255_616, 74_817))).unwrap();
     let mut view = "command output".to_owned();
     let mut status = ToolStatus::Ok;
-    room.admit(&mut status, &mut view, &mut vec![]);
+    let mut truncated = false;
+    room.admit(&mut status, &mut view, &mut truncated, &mut vec![]);
+    assert!(!truncated);
     assert_eq!(view, "command output");
 }
 
@@ -907,7 +911,8 @@ fn tool_room_uses_the_same_window_as_preflight() {
 fn partial_tool_output_discloses_clipping_within_the_utf8_budget() {
     let mut view = "λ".repeat(80);
     let mut status = ToolStatus::Ok;
-    let (_, clipped) = Room::new(65).admit(&mut status, &mut view, &mut vec![]);
+    let mut clipped = false;
+    Room::new(65).admit(&mut status, &mut view, &mut clipped, &mut vec![]);
     assert!(clipped);
     assert!(view.starts_with('λ'));
     assert!(view.ends_with("[Tool output truncated.]"));
@@ -917,13 +922,20 @@ fn partial_tool_output_discloses_clipping_within_the_utf8_budget() {
 
 #[test]
 fn exhausted_tool_room_distinguishes_omitted_output_from_silence() {
-    for (bytes, text) in [(0, "result"), (1, "λ"), (0, "")] {
+    for (bytes, text, clipped) in [
+        (0, "result", false),
+        (1, "λ", false),
+        (0, "", false),
+        (0, "", true),
+        (512, "", true),
+    ] {
         let mut view = text.to_owned();
         let mut status = ToolStatus::Ok;
-        let (_, truncated) = Room::new(bytes).admit(&mut status, &mut view, &mut vec![]);
-        assert_eq!(truncated, !text.is_empty());
+        let mut truncated = clipped;
+        Room::new(bytes).admit(&mut status, &mut view, &mut truncated, &mut vec![]);
+        assert_eq!(truncated, clipped || !text.is_empty());
         assert_eq!(status, ToolStatus::Ok);
-        if text.is_empty() {
+        if !truncated {
             assert!(view.is_empty());
         } else {
             assert!(view.contains("output omitted"));
@@ -948,6 +960,7 @@ fn rejected_attachments_cannot_schedule_a_continuation() {
         evidence: Default::default(),
         status: ToolStatus::Ok,
         model_view: "scheduled".into(),
+        truncated: false,
         images: vec![ion_ai::ImageData {
             media_type: "image/png".into(),
             data_b64: "AAAA".into(),

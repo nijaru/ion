@@ -39,6 +39,7 @@ pub struct ToolOutput {
     pub model_view: String,
     pub evidence: ion_session::ToolEvidence,
     /// The model view was clipped, independently of raw artifact completeness.
+    /// Set this even if no bytes fit: an empty clipped view means omission, not silence.
     pub truncated: bool,
     pub raw: Option<Vec<u8>>,
     pub raw_truncated: bool,

@@ -331,7 +331,8 @@ fn render(out: CodeOutcome, cap: usize, raw_cap: usize) -> ToolOutput {
         let n = view.floor_char_boundary(cap - TRUNCATED.len());
         format!("{}{TRUNCATED}", &view[..n])
     } else {
-        view[..view.floor_char_boundary(cap)].to_owned()
+        // Admission supplies the omission notice when even the suffix won't fit.
+        String::new()
     };
     let raw_truncated = view.len() > raw_cap;
     view.truncate(view.floor_char_boundary(raw_cap));
@@ -342,6 +343,22 @@ fn render(out: CodeOutcome, cap: usize, raw_cap: usize) -> ToolOutput {
         raw_truncated,
         ..ToolOutput::default()
     }
+}
+
+#[test]
+fn zero_budget_keeps_the_code_result_as_an_artifact() {
+    let out = CodeOutcome {
+        value: json!(42),
+        stdout: "evidence".into(),
+        host_calls: 1,
+    };
+    let rendered = render(out, 0, 1024);
+    assert!(rendered.model_view.is_empty() && rendered.truncated);
+    assert!(!rendered.raw_truncated);
+    assert_eq!(
+        rendered.raw.as_deref(),
+        Some(&b"host_calls=1\nresult=42\nstdout:\nevidence"[..])
+    );
 }
 
 #[test]

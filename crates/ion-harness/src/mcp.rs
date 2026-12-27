@@ -75,11 +75,23 @@ fn content(val: &Value, cap: usize) -> (String, Vec<ImageData>, bool) {
     let mut text = lines.join("\n");
     let truncated = text.len() > cap;
     if truncated {
-        let note = clip("\n[MCP output truncated]", cap);
-        text.truncate(text.floor_char_boundary(cap - note.len()));
-        text.push_str(note);
+        const NOTE: &str = "\n[MCP output truncated]";
+        text.truncate(text.floor_char_boundary(cap.saturating_sub(NOTE.len())));
+        if cap >= NOTE.len() {
+            text.push_str(NOTE);
+        }
     }
     (text, images, truncated)
+}
+
+#[test]
+fn zero_budget_distinguishes_omitted_mcp_text_from_silence() {
+    for value in ["evidence", ""] {
+        let val = serde_json::json!({"content":[{"type":"text", "text":value}]});
+        let (text, _, truncated) = content(&val, 0);
+        assert!(text.is_empty());
+        assert_eq!(truncated, !value.is_empty());
+    }
 }
 
 #[test]
