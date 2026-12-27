@@ -1,5 +1,51 @@
 use super::*;
 
+fn reply(call: &DispatchedCall) -> Event {
+    let mut reply = observe(call, "accepted", None);
+    let Event::ToolObserved { evidence, .. } = &mut reply else {
+        unreachable!()
+    };
+    *evidence = ToolEvidence::final_reply(call.args.clone());
+    reply
+}
+
+#[test]
+fn a_report_wakes_a_parked_reply_on_delivery_or_recovery() {
+    for event in [report(), resume("model")] {
+        let mut j = MemJournal::new(sid());
+        let call = launch(&mut j);
+        let waiting = run(&mut j, reply(&call));
+        assert!(waiting.effect.is_none() && waiting.settled.is_none());
+        let next = model(&run(&mut j, event));
+        finish(&mut j, next);
+    }
+}
+
+#[test]
+fn steering_supersedes_a_terminal_reply_and_survives_reopen() {
+    let mut j = MemJournal::new(sid());
+    let first = model(&run(&mut j, submit("answer")));
+    let step = run(&mut j, batch(first, 1));
+    run(
+        &mut j,
+        Event::Steer {
+            turn: TurnId(1),
+            key: None,
+            input: msg("correct the answer"),
+            wall_ms: WallMs(110),
+        },
+    );
+    let next = model(&run(&mut j, reply(&calls(&step)[0])));
+    let mut j = j.reopen();
+    let active = j.head().unwrap().active.unwrap();
+    assert_eq!(active.in_flight_attempt, Some(next));
+    assert!(!active.steer_pending);
+    // An intermediate tool round must not finalize the superseded reply either.
+    let step = run(&mut j, batch(next, 1));
+    let next = model(&run(&mut j, observe(&calls(&step)[0], "checked", None)));
+    finish(&mut j, next);
+}
+
 fn launch(j: &mut impl Journal) -> DispatchedCall {
     let attempt = model(&run(j, submit("delegate")));
     let step = run(j, batch(attempt, 1));

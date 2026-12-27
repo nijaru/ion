@@ -92,7 +92,9 @@ pub(super) fn apply(
                 }
                 active.final_reply = true;
             }
-            active.unseen_unknown |= *status == ToolStatus::Unknown;
+            if *status == ToolStatus::Unknown {
+                active.unknown_tools.push(*occ);
+            }
             if let Some(req) = compact {
                 let intent = active.pending_intents.get(occ);
                 if active.prompt != Some(crate::PromptOrigin::User)
@@ -140,7 +142,7 @@ pub(super) fn apply(
             if !active.is_operator()
                 && active.batch_empty()
                 && !active.stopping
-                && !active.final_reply
+                && (!active.final_reply || active.steer_pending)
                 && active.after_batch().is_none()
             {
                 // Only a completed batch creates a new keep boundary. Recovery

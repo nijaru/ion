@@ -314,10 +314,17 @@ fn command_summary(commands: &[CommandSettlement]) -> Option<Value> {
 fn output(out: &ChildOutcome, budget: usize) -> ToolOutput {
     let commands = command_summary(&out.close.commands);
     if let Some(summary) = out.summary()
-        && summary.outcome == TurnOutcome::Completed
         && let Some(reply) = &summary.reply
+        && matches!(
+            summary.outcome,
+            TurnOutcome::Completed | TurnOutcome::Failed(_)
+        )
     {
         let mut view = json!({"outcome":"completed", "reply":reply});
+        if let TurnOutcome::Failed(error) = &summary.outcome {
+            view["outcome"] = json!("incomplete");
+            view["error"] = json!(error);
+        }
         if out.journal.is_some() {
             view["resume"] = json!(out.child_id);
         }
@@ -328,6 +335,7 @@ fn output(out: &ChildOutcome, budget: usize) -> ToolOutput {
         if model_view.len() <= budget {
             return ToolOutput {
                 model_view,
+                outcome: ToolOutcome::from_error(summary.outcome != TurnOutcome::Completed),
                 ..Default::default()
             };
         }
@@ -336,7 +344,14 @@ fn output(out: &ChildOutcome, budget: usize) -> ToolOutput {
             fields.remove("reply");
         }
         view["outcome"] = json!("incomplete");
-        view["error"] = json!("reply exceeds output budget");
+        let error = match &summary.outcome {
+            TurnOutcome::Failed(error) => error.as_str(),
+            _ => "reply exceeds output budget",
+        };
+        view["truncated"] = json!(true);
+        view["error"] = json!("");
+        let room = budget.saturating_sub(view.to_string().len());
+        view["error"] = json!(&error[..preview_len(error, room)]);
         return ToolOutput {
             model_view: view.to_string(),
             truncated: true,

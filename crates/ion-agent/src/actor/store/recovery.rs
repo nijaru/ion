@@ -531,6 +531,70 @@ async fn lost_reply_ack_recovers_the_object_without_another_model_call() {
 }
 
 #[tokio::test]
+async fn steering_during_reply_replaces_the_answer_live_and_on_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("steer.db");
+    let script = Arc::new(ScriptedProvider::new([1, 2].map(|n| Response {
+        parts: vec![ContentPart::ToolCall {
+            id: format!("answer-{n}"),
+            name: "reply".into(),
+            args: serde_json::json!({"n":n}),
+            replay: None,
+        }],
+        stop: StopReason::ToolUse,
+        usage: None,
+        response_id: None,
+    })));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let tool = crate::fn_tool(
+        ion_ai::ToolSpec {
+            name: "reply".into(),
+            description: String::new(),
+            schema: serde_json::json!({"type":"object"}),
+        },
+        move |args: serde_json::Value, _| {
+            let tx = tx.clone();
+            async move {
+                if args["n"] == 1 {
+                    let (release, wait) = tokio::sync::oneshot::channel();
+                    tx.send(release).unwrap();
+                    wait.await.unwrap();
+                }
+                Ok(crate::ToolOutput {
+                    evidence: ion_session::ToolEvidence::final_reply(args),
+                    ..Default::default()
+                })
+            }
+        },
+    );
+    let rt = Runtime::builder(script.clone(), model())
+        .tools(vec![Arc::new(tool)])
+        .build()
+        .unwrap();
+    let session = rt.open_new(&path).await.unwrap();
+    let Admission::Started(run) = submit(&session).await else {
+        panic!()
+    };
+    let release = rx.recv().await.unwrap();
+    let correction = Message {
+        role: Role::User,
+        parts: vec![ContentPart::Text("use two".into())],
+    };
+    session
+        .steer(run.turn(), None, correction.clone())
+        .await
+        .unwrap();
+    release.send(()).unwrap();
+    let end = run.wait().await.unwrap();
+    assert_eq!(end.reply, Some(serde_json::json!({"n":2})));
+    assert_eq!(script.requests()[1].messages.last(), Some(&correction));
+    session.close().await.unwrap();
+    let reopened = rt.open_existing(&path).await.unwrap();
+    assert_eq!(reopened.wait(end.turn).await.unwrap(), end);
+    reopened.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn reply_before_lost_sibling_survives_batch_recovery() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("batch.db");
@@ -588,9 +652,24 @@ async fn reply_before_lost_sibling_survives_batch_recovery() {
     let run = s.resume(proof, Default::default()).await.unwrap().unwrap();
     let end = run.wait().await.unwrap();
     assert_eq!(end.reply, Some(args));
-    assert_eq!(end.outcome, TurnOutcome::Completed);
     assert_eq!(script.requests().len(), 1);
-    assert!(s.page(Seq(0), 64).await.unwrap().iter().any(|rec| matches!(&rec.entry, Entry::ToolResult {tool, status:ion_session::ToolStatus::Unknown, ..} if tool == "sibling")));
+    let rows = s.page(Seq(0), 64).await.unwrap();
+    let occ = rows
+        .iter()
+        .find_map(|rec| match &rec.entry {
+            Entry::ToolResult {
+                tool,
+                status: ion_session::ToolStatus::Unknown,
+                occ,
+                ..
+            } if tool == "sibling" => Some(occ),
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        matches!(&end.outcome, TurnOutcome::Failed(reason) if reason.contains(&format!("{}:{}", occ.seq.0, occ.idx)))
+    );
+    assert_eq!(s.wait(end.turn).await.unwrap(), end);
     s.close().await.unwrap();
 }
 

@@ -10,7 +10,7 @@ pub struct TurnSummary {
     pub text: String,
     /// UTF-8 byte offset of the last assistant message, if it did not call tools.
     pub answer_start: Option<usize>,
-    /// First successful terminal tool result, independent of clipped model text.
+    /// First successful terminal result in the final batch, independent of clipped text.
     pub reply: Option<serde_json::Value>,
     pub usage: Usage,
 }
@@ -52,6 +52,8 @@ impl Output {
     pub fn push(&mut self, rec: &Record) -> Option<TurnSummary> {
         match &rec.entry {
             Entry::AssistantCommitted { msg, usage, .. } => {
+                // A correction can supersede a reply from the previous batch.
+                self.reply = None;
                 self.answer_start = (!msg
                     .parts
                     .iter()

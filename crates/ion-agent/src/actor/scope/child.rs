@@ -177,6 +177,7 @@ impl Inheritance {
 async fn recover_child(
     child: &SessionClient,
     cancel: CancellationToken,
+    structured: bool,
 ) -> Result<Option<crate::TurnSummary>, RuntimeError> {
     if let Some(proof) = child.recovery().await? {
         let run = child
@@ -184,17 +185,23 @@ async fn recover_child(
             .await?
             .ok_or(ion_session::MachineError::NoActiveTurn)?;
         let end = run.wait().await?;
-        let reason = match end.outcome {
-            // Do not spend another model call after recovering a terminal result.
-            TurnOutcome::Completed => return Ok(end.reply.is_some().then_some(end)),
+        let reason = match &end.outcome {
+            // Even a recovered terminal reply belongs to the previous prompt.
+            TurnOutcome::Completed if !structured || end.reply.is_some() => return Ok(None),
+            TurnOutcome::Completed => "missing structured reply",
             TurnOutcome::Failed(err) => err,
-            TurnOutcome::Stopped => "stopped".into(),
-            TurnOutcome::MaxTokens => "token limit reached".into(),
+            TurnOutcome::Stopped => "stopped",
+            TurnOutcome::MaxTokens => "token limit reached",
         };
-        return Err(ToolError::Failed(format!(
-            "child recovery ended before completion ({reason}); follow-up not submitted"
-        ))
-        .into());
+        let message =
+            format!("child recovery ended before completion ({reason}); follow-up not submitted");
+        if end.reply.is_some() {
+            return Ok(Some(crate::TurnSummary {
+                outcome: TurnOutcome::Failed(message),
+                ..end
+            }));
+        }
+        return Err(ToolError::Failed(message).into());
     }
     Ok(None)
 }
@@ -517,7 +524,7 @@ impl Scope {
                 biased;
                 () = signal.cancelled() => Err(ToolError::Cancelled.into()),
                 result = async {
-                    if !create && let Some(end) = recover_child(&child, signal.clone()).await? {
+                    if !create && let Some(end) = recover_child(&child, signal.clone(), structured).await? {
                         return Ok(end);
                     }
                     let _ = client.set(child.client());

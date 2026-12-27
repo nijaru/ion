@@ -106,10 +106,13 @@ that answer cannot prove shutdown. Recovery does not start another child.
 
 A structured delegation adds a direct, idempotent `reply` tool after filtering
 parent tools. Its schema is part of the child's execution authority. The first
-successful terminal result records the validated object as evidence, not as a
-possibly clipped preview. Live execution and recovery settle the remaining
-batch before ending the turn, without another model request. A missing reply
-is a failed delegation, not a prose fallback.
+successful reply in a batch records the validated object as evidence, not as
+a possibly clipped preview. Live execution and recovery settle the batch
+before returning it. Unknown sibling effects make the report incomplete and
+identify the affected occurrences alongside the reply. Pending steering
+requires another model step and supersedes the earlier answer. A missing
+reply is a failed delegation, not a prose fallback. Resuming a child submits
+the follow-up only after the previous turn recovers cleanly.
 
 [Messaging](../crates/ion-agent/src/actor/mail.rs) is independent of
 supervision. Each root gets a private `AgentGroup` unless the host explicitly

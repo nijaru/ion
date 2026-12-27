@@ -66,9 +66,7 @@ pub(crate) fn validate_cut(head: &JournalHead) -> Result<(), JournalError> {
         if active.batch_empty()
             && active.in_flight_attempt.is_none()
             && (active.delegations.is_empty()
-                || (active.joining.is_none()
-                    && !active.final_reply
-                    && (!active.parked() || active.steer_pending)))
+                || (active.joining.is_none() && (!active.parked() || active.steer_pending)))
         {
             return Err(transition(
                 "turn must settle, dispatch, or wait for delegated work",
@@ -128,7 +126,8 @@ pub(crate) fn apply_entry(
                 quiet_pending: false,
                 steer_pending: false,
                 compact: None,
-                unseen_unknown: false,
+                unknown_tools: Vec::new(),
+                unknown_report: false,
                 final_reply: false,
                 last_attempt_input_rev: Seq(0),
                 context_pruned: false,
@@ -217,7 +216,7 @@ pub(crate) fn apply_entry(
                     if !active.is_operator()
                         && active.batch_empty()
                         && !active.stopping
-                        && !active.final_reply
+                        && (!active.final_reply || active.steer_pending)
                     {
                         active.start_attempt(seq);
                     }
@@ -304,7 +303,7 @@ pub(crate) fn apply_entry(
                     {
                         return Err(transition("report requires an outstanding delegation"));
                     }
-                    active.unseen_unknown |= *status == ToolStatus::Unknown;
+                    active.unknown_report |= *status == ToolStatus::Unknown;
                     if !active.stopping {
                         active.steer_pending = true;
                     }
@@ -345,7 +344,8 @@ pub(crate) fn apply_entry(
                             "assistant does not match the dispatched attempt",
                         ));
                     }
-                    active.unseen_unknown = false;
+                    active.unknown_tools.clear();
+                    active.unknown_report = false;
                     validate_tool_batch(&msg.parts).map_err(transition)?;
                     for call in calls(seq, msg) {
                         if active.stopping
@@ -495,6 +495,7 @@ impl ActiveTurnSummary {
     }
 
     fn start_attempt(&mut self, seq: Seq) {
+        self.final_reply = false;
         self.in_flight_attempt = Some(self.next_attempt);
         self.last_attempt_input_rev = seq;
         self.steer_pending = false;
@@ -511,10 +512,9 @@ impl ActiveTurnSummary {
 
     pub(crate) fn parked(&self) -> bool {
         !self.stopping
-            && !self.final_reply
             && self.batch_empty()
             && self.in_flight_attempt.is_none()
-            && self.assistant_stop == Some(StopReason::EndTurn)
+            && (self.final_reply || self.assistant_stop == Some(StopReason::EndTurn))
     }
 
     fn can_end(&self, outcome: &TurnOutcome) -> bool {
@@ -527,8 +527,14 @@ impl ActiveTurnSummary {
         match (outcome, &self.assistant_stop) {
             (TurnOutcome::Stopped, _) => self.stopping,
             _ if self.stopping => false,
-            (TurnOutcome::Completed, _) if self.final_reply => true,
-            (TurnOutcome::Failed(_), _) if self.unseen_unknown && self.after_batch().is_some() => {
+            (TurnOutcome::Completed, _) if self.final_reply => {
+                !self.steer_pending && self.unknown_tools.is_empty()
+            }
+            (TurnOutcome::Failed(_), _) if self.final_reply => !self.unknown_tools.is_empty(),
+            (TurnOutcome::Failed(_), _)
+                if (self.unknown_report || !self.unknown_tools.is_empty())
+                    && self.after_batch().is_some() =>
+            {
                 true
             }
             (TurnOutcome::Completed, _) if self.after_batch().is_some() => !self.steer_pending,

@@ -201,15 +201,11 @@ fn batch_exit(
                 calls,
                 operator: false,
             });
-        } else if active.final_reply || step.plan.entries.iter().any(|entry| {
-            matches!(entry, Entry::ToolResult { evidence, .. } if evidence.reply().is_some())
-        }) {
-            // A sibling may have committed the reply before this observation or
-            // before a crash. Recovery has already settled lost delegations.
+        } else if let Some(outcome) = reply_outcome(active, &step) {
             if recovered {
-                step.end(turn, TurnOutcome::Completed, wall_ms);
+                step.end(turn, outcome, wall_ms);
             } else {
-                step.finish(active, TurnOutcome::Completed, wall_ms);
+                step.finish(active, outcome, wall_ms);
             }
         } else if !active.steer_pending
             && active.delegations.is_empty()
@@ -227,6 +223,56 @@ fn batch_exit(
     Ok(step.build())
 }
 
+fn reply_outcome(active: &ActiveTurnSummary, step: &Proposal) -> Option<TurnOutcome> {
+    // Recovered reports also queue input before the batch settles.
+    if active.steer_pending
+        || step
+            .plan
+            .entries
+            .iter()
+            .any(|e| matches!(e, Entry::AgentReport { .. }))
+    {
+        return None;
+    }
+    let replied = active.final_reply || step.plan.entries.iter().any(|entry| {
+        matches!(entry, Entry::ToolResult { evidence, .. } if evidence.reply().is_some())
+    });
+    if !replied {
+        return None;
+    }
+    // The reply proves the answer, not the effects of its siblings.
+    let unknown = unknown_tools(active, step)
+        .map(|occ| format!("{}:{}", occ.seq.0, occ.idx))
+        .collect::<Vec<_>>();
+    Some(if unknown.is_empty() {
+        TurnOutcome::Completed
+    } else {
+        TurnOutcome::Failed(format!(
+            "Unknown tool outcomes at occurrences {}; verify effects before retrying",
+            unknown.join(", ")
+        ))
+    })
+}
+
+// The last observation (or several lost intents on recovery) is still in the plan.
+fn unknown_tools<'a>(
+    active: &'a ActiveTurnSummary,
+    step: &'a Proposal,
+) -> impl Iterator<Item = OccurrenceId> + 'a {
+    active
+        .unknown_tools
+        .iter()
+        .copied()
+        .chain(step.plan.entries.iter().filter_map(|entry| match entry {
+            Entry::ToolResult {
+                status: ToolStatus::Unknown,
+                occ,
+                ..
+            } => Some(*occ),
+            _ => None,
+        }))
+}
+
 fn compact(
     step: &mut Proposal,
     active: &ActiveTurnSummary,
@@ -234,17 +280,8 @@ fn compact(
     wall_ms: WallMs,
 ) -> Result<(), MachineError> {
     // A lossy summary must not be the only record the next model sees of
-    // an uncertain effect. The final observation is still in this plan.
-    let unknown = active.unseen_unknown
-        || step.plan.entries.iter().any(|e| {
-            matches!(
-                e,
-                Entry::ToolResult {
-                    status: ToolStatus::Unknown,
-                    ..
-                }
-            )
-        });
+    // an uncertain effect.
+    let unknown = active.unknown_report || unknown_tools(active, step).next().is_some();
     const WARNING: &str =
         "Tool outcome unknown at checkpoint. Verify the effects before retrying any work.";
     if unknown && !req.continue_after_compaction {

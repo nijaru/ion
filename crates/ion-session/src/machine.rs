@@ -482,11 +482,6 @@ impl TurnMachine {
                     if active.delegations.len() == 1 {
                         step.end(turn, outcome.clone(), wall_ms);
                     }
-                } else if active.final_reply
-                    && active.batch_empty()
-                    && active.delegations.len() == 1
-                {
-                    step.end(turn, TurnOutcome::Completed, wall_ms);
                 } else {
                     step.wake(active);
                 }

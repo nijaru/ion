@@ -126,6 +126,105 @@ async fn missing_reply_is_an_error_with_a_usable_resume_id() {
 }
 
 #[tokio::test]
+async fn structured_recovery_distinguishes_old_evidence_from_a_new_answer() {
+    use ion_session::{CommitPlan, Journal, SessionId, SqliteJournal};
+    for lost_sibling in [false, true] {
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("parent.db");
+        let children = dir.path().join(ion_agent::ChildSession::CHILDREN_DIR);
+        let runtime = |p| {
+            rt(p)
+                .cwd(dir.path())
+                .tools(vec![
+                    Arc::new(SubagentTool::new()),
+                    Arc::new(WriteTool::default()),
+                ])
+                .build()
+                .unwrap()
+        };
+        let mut batch = vec![call("answer", "reply", json!({"count":1}))];
+        if lost_sibling {
+            batch.push(call(
+                "write",
+                "write",
+                json!({"path":"marker", "content":"done"}),
+            ));
+        }
+        let p = Arc::new(ScriptedProvider::new([
+            delegate(json!({"prompt":"first", "schema":schema(), "tools":["write"]})),
+            calls(batch),
+            say("done"),
+        ]));
+        let s = runtime(p).open_new(&db).await.unwrap();
+        s.prompt("delegate").await.unwrap();
+        let original: Value = serde_json::from_str(&results(&s).await[0].1).unwrap();
+        s.close().await.unwrap();
+
+        // Copy an authentic delegated prefix at the crash cut. Either only the
+        // idempotent reply is outstanding, or it committed before the unsafe write.
+        let path = children.join(format!("{}.db", original["resume"].as_str().unwrap()));
+        let source = SqliteJournal::open_existing(&path).unwrap();
+        let records = source.all_records().unwrap();
+        let cut = records
+            .iter()
+            .position(|r| r.entry.kind() == "final_reply")
+            .unwrap()
+            + usize::from(lost_sibling);
+        let id = uuid::Uuid::now_v7().to_string();
+        let mut child = SqliteJournal::open_new_delegated(
+            children.join(format!("{id}.db")),
+            SessionId(id.clone()),
+            None,
+            source.reopen_state().unwrap().delegation.unwrap(),
+        )
+        .unwrap();
+        child
+            .commit(CommitPlan::new(
+                &child.head().unwrap(),
+                records[..cut].iter().map(|r| r.entry.clone()).collect(),
+            ))
+            .unwrap();
+        drop(child);
+        drop(source);
+        let mut responses = vec![delegate(
+            json!({"prompt":"second", "resume":id, "schema":schema(), "tools":["write"]}),
+        )];
+        if !lost_sibling {
+            responses.push(calls(vec![call("new", "reply", json!({"count":2}))]));
+        }
+        responses.push(say("done"));
+        let p = Arc::new(ScriptedProvider::new(responses));
+        let s = runtime(p.clone()).open_existing(&db).await.unwrap();
+        s.prompt("resume").await.unwrap();
+        let (status, body) = results(&s).await.pop().unwrap();
+        let view: Value = serde_json::from_str(&body).unwrap_or_else(|_| panic!("{body}"));
+        let requests = p.requests();
+        if lost_sibling {
+            assert_eq!(requests.len(), 2);
+            assert_eq!(status, ToolStatus::Error);
+            assert_eq!(view["outcome"], "incomplete");
+            assert_eq!(view["reply"]["count"], 1);
+            let error = view["error"].as_str().unwrap();
+            let occ = records
+                .iter()
+                .find_map(|r| match &r.entry {
+                    Entry::ToolIntent { tool, occ, .. } if tool == "write" => Some(occ),
+                    _ => None,
+                })
+                .unwrap();
+            assert!(error.contains(&format!("{}:{}", occ.seq.0, occ.idx)));
+            assert!(error.contains("follow-up not submitted"));
+        } else {
+            assert_eq!(requests.len(), 3);
+            assert_eq!(text_parts(&requests[1], Role::User).last(), Some(&"second"));
+            assert_eq!(status, ToolStatus::Ok);
+            assert_eq!(view["reply"]["count"], 2);
+        }
+        s.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn terminal_reply_still_joins_the_rest_of_the_tool_batch() {
     let dir = tempdir().unwrap();
     let p = Arc::new(ScriptedProvider::new([
