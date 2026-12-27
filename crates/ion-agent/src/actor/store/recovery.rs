@@ -110,6 +110,74 @@ async fn lose_end_ack(rt: &Runtime, path: &std::path::Path) -> (Session, crate::
 }
 
 #[tokio::test]
+async fn lost_steering_ack_fences_claim_and_leaves_the_suffix_retractable() {
+    use crate::{EventStream, StreamEvent};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lost-steer.db");
+    let (entered, started) = tokio::sync::oneshot::channel();
+    let (release, wait) = tokio::sync::oneshot::channel();
+    let stream: EventStream = Box::pin(futures_util::stream::once(async move {
+        entered.send(()).unwrap();
+        wait.await.unwrap();
+        Ok(StreamEvent::Done(answer("done")))
+    }));
+    let rt = Runtime::builder(ScriptedProvider::from_streams([Ok(stream)]), model())
+        .build()
+        .unwrap();
+    let session = rt.open_new(&path).await.unwrap();
+    session
+        .port
+        .commit(|s| {
+            s.lose_ack = Some("steer_admitted");
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let Admission::Started(run) = submit(&session).await else {
+        panic!()
+    };
+    started.await.unwrap();
+    let draft = |text: &str| {
+        session.queue_steer(
+            run.turn(),
+            Message {
+                role: Role::User,
+                parts: vec![ContentPart::Text(text.into())],
+            },
+        )
+    };
+    let mut first = draft("uncertain");
+    let mut later = draft("still mine");
+    release.send(()).unwrap();
+    assert!(matches!(
+        run.wait().await,
+        Err(RuntimeError::Journal(
+            ion_session::JournalError::CommitUncertain(_)
+        ))
+    ));
+    assert!(!first.withdraw());
+    assert!(matches!(
+        first.try_result(),
+        Some(Err(RuntimeError::Journal(
+            ion_session::JournalError::CommitUncertain(_)
+        )))
+    ));
+    assert!(later.withdraw());
+    assert!(session.close().await.is_err());
+    let reopened = rt.open_existing(path).await.unwrap();
+    let records = reopened.page(Seq(0), 32).await.unwrap();
+    let steers: Vec<_> = records
+        .iter()
+        .filter_map(|r| match &r.entry {
+            Entry::SteerAdmitted { input, .. } => Some(input.text()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(steers, ["uncertain"]);
+    reopened.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn lost_continuation_ack_keeps_the_original_wait_target() {
     let script = Arc::new(ScriptedProvider::new([
         Response {
@@ -580,12 +648,14 @@ async fn steering_during_reply_replaces_the_answer_live_and_on_reopen() {
         role: Role::User,
         parts: vec![ContentPart::Text("use two".into())],
     };
-    session
-        .steer(run.turn(), None, correction.clone())
-        .await
-        .unwrap();
+    let rev = session.revision().await.unwrap();
+    let mut draft = session.queue_steer(run.turn(), correction.clone());
+    assert_eq!(session.revision().await.unwrap(), rev);
+    assert!(draft.pending());
     release.send(()).unwrap();
     let end = run.wait().await.unwrap();
+    assert!(!draft.withdraw());
+    assert!(matches!(draft.try_result(), Some(Ok(()))));
     assert_eq!(end.reply, Some(serde_json::json!({"n":2})));
     assert_eq!(script.requests()[1].messages.last(), Some(&correction));
     session.close().await.unwrap();

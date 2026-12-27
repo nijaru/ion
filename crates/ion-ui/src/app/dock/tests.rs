@@ -959,7 +959,7 @@ fn phone_queue_preview_counts_graphemes_not_scalars() {
 }
 
 #[test]
-fn mixed_queue_only_offers_to_restore_unsent_entries() {
+fn deferred_transcript_input_is_never_part_of_the_queue() {
     use ion_session::{Entry, Record, Seq, WallMs};
     for w in [100, 22] {
         let mut app = TuiApp::new(w, 18);
@@ -992,25 +992,22 @@ fn mixed_queue_only_offers_to_restore_unsent_entries() {
                 .join("\n")
         };
         let screen = capture(&mut app);
-        let (accepted, next) = if w == 22 {
-            ("Accepted: first", "Next: third")
+        assert_eq!(app.transcript.queued_steers().len(), 1);
+        assert!(!screen.contains("first"), "{screen}");
+        let (count, next) = if w == 22 {
+            ("2 unsent", "Next: third")
         } else {
-            ("Steering accepted: first", "Follow-up: third")
+            ("2 queued", "Follow-up: third")
         };
-        for label in [
-            accepted,
-            "Steer: second",
-            next,
-            "3 queued",
-            "Alt+↑ restore unsent",
-        ] {
+        for label in ["Steer: second", next, count, "Alt+↑ restore unsent"] {
             assert!(screen.contains(label), "missing {label}:\n{screen}");
         }
         app.dequeue();
         assert_eq!(app.composer.text(), "second\n\nthird");
         let screen = capture(&mut app);
+        assert_eq!(app.queued(), 0);
         assert!(
-            screen.contains(accepted) && screen.contains("1 queued"),
+            !screen.contains("first") && !screen.contains("1 queued"),
             "{screen}"
         );
         assert!(!screen.contains("Alt+↑"), "{screen}");

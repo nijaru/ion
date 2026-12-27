@@ -4,7 +4,7 @@ use super::{
     batch::Dispatch,
     owner::{Disposition, Owner, Pending, Update},
 };
-use ion_ai::{CacheRetention, Request, WireError};
+use ion_ai::{CacheRetention, Request, StopReason, WireError};
 use ion_session::{AttemptId, TurnId, WallMs};
 
 pub enum Summary {
@@ -65,6 +65,11 @@ pub trait Host {
     async fn service_controls(&mut self) -> Result<(), Self::Error> {
         Ok(())
     }
+    /// Admit retractable input for the current turn. Return true only for
+    /// newly committed input, never just because an editor offered a draft.
+    async fn claim_steering(&mut self) -> Result<bool, Self::Error> {
+        Ok(false)
+    }
     async fn launch(&mut self, group: Group) -> Result<(), Self::Error>;
     /// Return one completion per launched call. Join the group before the last.
     async fn complete(&mut self) -> Result<Completion, Self::Error>;
@@ -111,6 +116,17 @@ pub async fn run<H: Host>(mut host: H) -> Result<(), H::Error> {
                     config: host.attempt_config(turn)?,
                 };
                 let out = infer(&mut host, &attempt, instructions).await?;
+                // A normal response can settle in the same commit. Leave
+                // drafts editable on failure, truncation or cancellation.
+                if let Ok(model) = &out
+                    && matches!(
+                        model.response.stop,
+                        StopReason::EndTurn | StopReason::ToolUse
+                    )
+                    && !host.cancelled()
+                {
+                    host.claim_steering().await?;
+                }
                 host.advance(Update::model(&attempt, host.now(), out))
                     .await?
                     .require_applied()?;
@@ -140,8 +156,13 @@ async fn dispatch<H: Host>(host: &mut H, mut batch: Batch) -> Result<(), H::Erro
             Dispatch::Run(group, slot) => {
                 let count = group.calls.len();
                 host.launch(group).await?;
-                for _ in 0..count {
+                for remaining in (0..count).rev() {
                     let (call, result) = host.complete().await?.accept(&slot)?;
+                    // Only the final observation can settle or continue the
+                    // batch. Earlier completions leave drafts retractable.
+                    if remaining == 0 && !batch.has_calls() && !host.cancelled() {
+                        host.claim_steering().await?;
+                    }
                     let event = batch.room.observe(&slot, call, result, host.now());
                     host.advance(event.into()).await?.require_applied()?;
                 }
@@ -241,11 +262,16 @@ async fn infer<H: Host>(
                 Ok(Review(req)) => req,
                 Err(err) => return Ok(Err(err)),
             };
-            // Reentrant steering invalidates approval only before first delivery.
-            if !frozen && apply_steering(host, attempt).await? {
-                host.owner().requests.invalidate();
-                continue;
-            }
+        }
+        // A draft offered during preparation or review invalidates the
+        // projection and its approval, never a frozen transport retry.
+        if !frozen
+            && !host.cancelled()
+            && (host.claim_steering().await? || config.hooks)
+            && apply_steering(host, attempt).await?
+        {
+            host.owner().requests.invalidate();
+            continue;
         }
         if host.cancelled() {
             return Ok(cancelled());

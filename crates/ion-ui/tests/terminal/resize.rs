@@ -87,7 +87,7 @@ fn resize_workload_100_42_22_80() {
     pty.send("stream-run\r");
     pty.wait_visible("pipe-head");
     pty.send("steer-now\rnext-run\x1b[13;3u");
-    pty.wait_visible("Steering accepted: steer-now");
+    pty.wait_visible("Steer: steer-now");
     assert!(
         pty.parser
             .screen()

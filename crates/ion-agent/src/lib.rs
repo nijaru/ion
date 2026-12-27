@@ -50,7 +50,8 @@ mod native {
     pub use crate::session::{
         Admission, CloseMode, CloseReport, CommandDisposition, CommandSettlement, CompactOutcome,
         Compaction, FollowUp, InterruptReport, ReceiptStatus, RestoreTools, RestoredTools, Run,
-        Runtime, Session, SessionClient, SessionSettings, SessionStatus, ToolUpdate, TurnSummary,
+        Runtime, Session, SessionClient, SessionSettings, SessionStatus, SteeringDraft, ToolUpdate,
+        TurnSummary,
     };
     pub use crate::tool::{
         CatalogHandle, ChildCompletion, ChildOutcome, ChildSession, ResolvedModel,

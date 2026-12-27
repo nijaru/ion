@@ -130,7 +130,6 @@ pub enum Action {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Intent {
     Start,
-    Steer(TurnId),
     FollowUp,
 }
 

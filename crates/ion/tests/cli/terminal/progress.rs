@@ -1945,8 +1945,7 @@ async fn fork_from_a_steer_restores_only_its_draft_at_the_previous_settled_turn(
     .await;
     tty.until_visible("waiting").await;
     tty.send("change direction\r").await;
-    tty.until_visible("Steering accepted: change direction")
-        .await;
+    tty.until_visible("Steer: change direction").await;
     fs::write(cli.path().join("release"), "").unwrap();
     let (mut conn, _) = request(&sock).await;
     say(&mut conn, "later answer").await;
@@ -1989,11 +1988,9 @@ async fn stopping_a_build_restores_only_unsent_work_above_the_current_draft() {
     tty.until_visible("BUILD_STARTED").await;
     tty.send("only the library\rskip docs\rreview changes\x1b[13;3ukeep draft")
         .await;
-    tty.until_frame("two accepted corrections, one unsent task", |frame| {
-        // A steer in flight is neither editable nor admitted. Wait for both
-        // accepted steers as well as the unsent follow-up before reading WAL.
+    tty.until_frame("two editable corrections, one follow-up", |frame| {
         frame.contains("3 queued")
-            && frame.matches("Steering accepted:").count() == 2
+            && frame.matches("Steer:").count() == 2
             && frame.contains("Alt+↑ restore unsent")
             && frame.contains("Follow-up: review changes")
             && frame.contains("keep draft")
@@ -2007,10 +2004,10 @@ async fn stopping_a_build_restores_only_unsent_work_above_the_current_draft() {
             .iter()
             .filter(|r| matches!(r.entry, Entry::SteerAdmitted { .. }))
             .count(),
-        2
+        0
     );
     tty.send("\x1b[27u").await;
-    tty.until_visible("queued prompt restored").await;
+    tty.until_visible("queued prompts restored").await;
     settled(&history).await;
     assert_eq!(tool_statuses(&history), [ToolStatus::Interrupted]);
     tty.send(" edited\r").await;
@@ -2026,14 +2023,77 @@ async fn stopping_a_build_restores_only_unsent_work_above_the_current_draft() {
         users,
         [
             "run build",
-            "only the library",
-            "skip docs",
-            "review changes\n\nkeep draft edited"
+            "only the library\n\nskip docs\n\nreview changes\n\nkeep draft edited"
         ]
     );
     say(&mut conn, "reviewed").await;
     tty.until_idle("reviewed").await;
     tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
+async fn recall_during_a_tool_returns_both_queues_above_the_draft_without_admission() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    save(&cli, vec![route("local", sock.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd(["--session", "recall-tool.db"]));
+    tty.ready().await;
+    tty.send("run fixture\r").await;
+    let (mut conn, _) = request(&sock).await;
+    bash_batch(
+        &mut conn,
+        &["printf 'gate%s\\n' ready; while [ ! -f release ]; do sleep 0.02; done"],
+    )
+    .await;
+    tty.until_visible("gateready").await;
+    tty.send("later A\x1b[13;3ufirst edit\rlater B\x1b[13;3usecond edit\rmy draft")
+        .await;
+    tty.until_frame("four editable drafts", |s| {
+        s.contains("4 queued") && s.contains("Alt+↑ restore unsent") && s.contains("my draft")
+    })
+    .await;
+    tty.send("\x1b[1;3A").await;
+    tty.until_frame("steering then follow-ups then draft", |s| {
+        let lines: Vec<_> = s
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        !s.contains("Alt+↑ restore")
+            && lines.windows(5).any(|w| {
+                w == [
+                    "first edit",
+                    "second edit",
+                    "later A",
+                    "later B",
+                    "my draft",
+                ]
+            })
+    })
+    .await;
+    fs::write(cli.path().join("release"), "").unwrap();
+    let (mut conn, req) = request(&sock).await;
+    for text in [
+        "first edit",
+        "second edit",
+        "later A",
+        "later B",
+        "my draft",
+    ] {
+        assert!(!req.to_string().contains(text));
+    }
+    say(&mut conn, "finished fixture").await;
+    tty.until_idle("finished fixture").await;
+    let history = SqliteHistory::open(cli.path().join("recall-tool.db")).unwrap();
+    assert!(
+        !history
+            .page(Seq(0), 64)
+            .unwrap()
+            .iter()
+            .any(|r| matches!(r.entry, Entry::SteerAdmitted { .. }))
+    );
+    tty.send("\x03/quit\r").await;
     tty.done().await;
 }
 
@@ -2054,7 +2114,7 @@ async fn running_command_keeps_its_place_until_the_queued_steer_is_delivered() {
     tty.until_visible("stageone").await;
     tty.send("check again\r").await;
     tty.until_frame("queued preview", |frame| {
-        frame.contains("Steering accepted: check again")
+        frame.contains("Steer: check again")
     })
     .await;
     let row = |frame: &str| frame.lines().position(|line| line.contains("Bash printf"));
@@ -2069,7 +2129,8 @@ async fn running_command_keeps_its_place_until_the_queued_steer_is_delivered() {
         assert_eq!(row(frame), Some(before), "{frame}");
         assert_eq!(frame.matches("Bash printf").count(), 1, "{frame}");
         frame.lines().any(|line| line.trim() == "┃ check again")
-            && !frame.contains("Steering accepted: check again")
+            && !frame.contains("Steer: check again")
+            && !frame.contains("Alt+↑ restore")
     })
     .await;
     say(&mut conn, "verified").await;

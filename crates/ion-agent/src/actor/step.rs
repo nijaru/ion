@@ -63,6 +63,10 @@ impl Host for Native<'_> {
         self.actor.service_controls(self.inbox).await
     }
 
+    async fn claim_steering(&mut self) -> Result<bool, RuntimeError> {
+        self.actor.claim_steering(self.inbox).await
+    }
+
     async fn launch(&mut self, group: turn::Group) -> Result<(), RuntimeError> {
         self.actor.launch(group).await
     }

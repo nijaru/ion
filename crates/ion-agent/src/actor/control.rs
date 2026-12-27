@@ -20,6 +20,10 @@ enum Wake<T> {
 }
 
 impl Inbox {
+    pub(super) fn closing(&self) -> bool {
+        self.closing.is_some() || !matches!(self.shutdown.has_changed(), Ok(false))
+    }
+
     pub(super) fn new(
         rx: mpsc::Receiver<Command>,
         urgent: mpsc::Receiver<StopReply>,
@@ -41,13 +45,20 @@ impl SessionActor {
         &mut self,
         inbox: &mut Inbox,
     ) -> Result<Option<super::drive::Next>, RuntimeError> {
-        match self
-            .service(inbox, std::future::pending::<std::convert::Infallible>())
-            .await?
-        {
-            Wake::Work(done) => Ok(Some(done)),
-            Wake::Closed => Ok(None),
-            Wake::Step(never) => match never {},
+        let steering = self.steering.clone();
+        loop {
+            // A parent parked on its workers has no model or tool boundary
+            // to wake it. Never service the draft notification inside a step.
+            let wake = steering.ready.notified();
+            match self.service(inbox, std::pin::pin!(wake)).await? {
+                Wake::Work(done) => return Ok(Some(done)),
+                Wake::Closed => return Ok(None),
+                Wake::Step(()) => {
+                    if self.work.idle() && !self.owner.ready() {
+                        self.claim_steering(inbox).await?;
+                    }
+                }
+            }
         }
     }
 

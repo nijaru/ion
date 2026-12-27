@@ -49,9 +49,17 @@ async fn steering_rebuilds_and_reauthorizes_before_first_dispatch() {
     s.steer(run.turn(), None, super::input("adjust"))
         .await
         .unwrap();
+    let rev = s.revision().await.unwrap();
+    let mut draft = s.queue_steer(run.turn(), super::input("queued"));
+    assert_eq!(s.revision().await.unwrap(), rev);
     gate.release.notify_one();
     assert_eq!(run.wait().await.unwrap().text, "done");
-    let expected = vec![super::input("start"), super::input("adjust")];
+    assert!(matches!(draft.try_result(), Some(Ok(()))));
+    let expected = vec![
+        super::input("start"),
+        super::input("adjust"),
+        super::input("queued"),
+    ];
     assert_eq!(
         *gate.checked.lock().unwrap(),
         [vec![super::input("start")], expected.clone()]
@@ -69,7 +77,7 @@ async fn steering_rebuilds_and_reauthorizes_before_first_dispatch() {
     }
     assert_eq!(transcript.queued_steers().len(), 0);
     assert!(
-        matches!(&transcript.items().last().unwrap().kind, ion_session::ItemKind::Steer(msg) if msg == &expected[1])
+        matches!(&transcript.items().last().unwrap().kind, ion_session::ItemKind::Steer(msg) if msg == &expected[2])
     );
     s.close().await.unwrap();
     rt.open_existing(path).await.unwrap().close().await.unwrap();

@@ -20,6 +20,7 @@ use crate::{
 /// A live interaction handle. Clients share one admission queue and one
 /// interrupt settlement. No client owns the actor task or the writer lease.
 pub struct SessionClient {
+    pub(crate) steering: Arc<super::Steering>,
     pub(crate) follow_ups: Arc<FollowUps>,
     pub(crate) commands: crate::actor::CommandView,
     pub(crate) roster: crate::actor::Roster,

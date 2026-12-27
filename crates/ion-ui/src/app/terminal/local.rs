@@ -187,6 +187,7 @@ async fn interact<W: Write, H: TuiHost>(
                 .as_ref()
                 .is_some_and(|m| m.kind == MenuKind::ControlInput);
         let confirming = !sending && !review_typeahead && app.pump_input(events, out)?;
+        app.sync_steering(session)?;
         if !confirming {
             let count = session.delegation_count();
             if app.activity.agents != count {

@@ -30,10 +30,10 @@ impl Snapshot {
         h: u16,
         usage: &SessionUsage,
         opts: StatusOptions,
-        (queued, editable): (usize, usize),
+        queued: usize,
     ) -> Vec<Row> {
         let queue = (queued > 0).then(|| format!("{queued} queued"));
-        let unsent = (editable > 0).then(|| format!("{editable} unsent"));
+        let unsent = (queued > 0).then(|| format!("{queued} unsent"));
         let ctx = self.context(usage);
         let (model, right, qualified) = self.model();
         let full = qualified.as_deref().unwrap_or(&right);
@@ -69,7 +69,7 @@ impl Snapshot {
         // action can need its own row; don't displace the editor on tiny screens.
         let restore = |left: &mut Row, right: &Row| {
             let hint = "Alt+↑ restore unsent";
-            if editable == 0 || width(hint, w) > usize::from(w) {
+            if queued == 0 || width(hint, w) > usize::from(w) {
                 return None;
             }
             let mut combined = left.clone();
@@ -127,7 +127,7 @@ impl Snapshot {
             + context_room.max(width(&context, w) + 3 * usize::from(!context.is_empty()));
         let mut status = Row::default();
         append(&mut status, &context, style);
-        if budget <= usize::from(w) && (w > PHONE || editable == 0) {
+        if budget <= usize::from(w) && (w > PHONE || queued == 0) {
             append(&mut status, full, DIM);
             let hint = restore(&mut workspace, &status);
             add_fitting(&mut workspace, metrics, cols(&status, w), w);
@@ -137,11 +137,11 @@ impl Snapshot {
                 .collect();
         }
         // Compact layout allocates the operating state and model first. The
-        // queue includes accepted steers; only unsent entries can be restored.
+        // restore hint gets a separate row when needed.
         let mut details = badges(
             w,
             self.read_only,
-            unsent.as_deref().or(queue.as_deref()),
+            unsent.as_deref(),
             if h < 8 { width(&model, w).min(6) } else { 0 },
         );
         if h < 8 {
@@ -169,13 +169,7 @@ impl Snapshot {
                     DIM,
                 );
             }
-            let mixed = editable > 0 && editable < queued;
-            add_fitting(
-                &mut details,
-                [queue.as_deref().filter(|_| mixed), ephemeral],
-                cols(&status, w),
-                w,
-            );
+            add_fitting(&mut details, [ephemeral], cols(&status, w), w);
         }
         let hint = restore(&mut details, &status);
         add_fitting(&mut details, metrics, cols(&status, w), w);

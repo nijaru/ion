@@ -395,25 +395,26 @@ fn start_burst_binds_enter_to_the_admitted_turn() {
     assert_eq!(app.next_action(), None);
     let turn = TurnId(7);
     app.admitted(turn);
-    assert_eq!(
-        app.next_action(),
-        Some(submit(Intent::Steer(turn), "second"))
-    );
+    assert_eq!(app.next_action(), None);
+    assert_eq!(app.queued(), 2);
     app.settle(turn);
+    assert_eq!(app.next_action(), Some(submit(Intent::FollowUp, "second")));
+    app.admitted(TurnId(8));
+    app.settle(TurnId(8));
     assert_eq!(app.next_action(), Some(submit(Intent::FollowUp, "third")));
 }
 
 #[test]
 fn mixed_input_is_dispatched_or_recalled_once_across_turn_boundaries() {
     // Vary the order of Enter and Alt+Enter, when admission completes, and
-    // how many steers the driver takes before the turn settles.
+    // whether recall wins before or after an unclaimed turn settles.
     let inputs = ["one", "two", "three", "four"];
     let turn = TurnId(3);
     for mask in 0..1 << inputs.len() {
         let (steers, later): (Vec<_>, Vec<_>) =
             (0..inputs.len()).partition(|i| mask & (1 << i) == 0);
         for admitted_at in 0..=inputs.len() {
-            for sent in 0..=steers.len() {
+            for settled in [true, false] {
                 let mut app = TuiApp::new(80, 24);
                 app.queue_prompt("start".into(), false);
                 assert_eq!(app.dispatch(false), None);
@@ -427,26 +428,20 @@ fn mixed_input_is_dispatched_or_recalled_once_across_turn_boundaries() {
                 if admitted_at == inputs.len() {
                     app.admitted(turn);
                 }
-                for &i in &steers[..sent] {
-                    assert_eq!(
-                        app.dispatch(false),
-                        Some(submit(Intent::Steer(turn), inputs[i]))
-                    );
+                assert_eq!(app.dispatch(false), None);
+                if settled {
+                    app.settle(turn);
                 }
-                let remaining: Vec<_> = steers[sent..]
-                    .iter()
-                    .chain(&later)
-                    .map(|&i| inputs[i])
-                    .collect();
+                let remaining: Vec<_> = steers.iter().chain(&later).map(|&i| inputs[i]).collect();
                 assert_eq!(
                     app.queue()
                         .map(|entry| entry.preview(80).1)
                         .collect::<Vec<_>>(),
                     remaining
                 );
-                app.settle(turn);
                 assert_eq!(app.dispatch(false), None, "task has not joined");
                 app.dequeue();
+                app.settle(turn);
                 assert_eq!(app.composer.text(), remaining.join("\n\n"));
                 assert_eq!(app.next_action(), None);
             }
@@ -455,20 +450,17 @@ fn mixed_input_is_dispatched_or_recalled_once_across_turn_boundaries() {
 }
 
 #[test]
-fn unsent_steers_count_as_queued_until_dispatch_or_recall() {
+fn polling_actions_cannot_claim_steering() {
     let mut app = TuiApp::new(80, 24);
     let turn = TurnId(7);
     app.activate(turn);
     burst(&mut app, b"first\rsecond\rthird\r");
     assert_eq!(app.queued(), 3);
     assert!(app.transcript.items().is_empty());
-    assert_eq!(
-        app.next_action(),
-        Some(submit(Intent::Steer(turn), "first"))
-    );
-    assert_eq!(app.queued(), 2);
+    assert_eq!(app.next_action(), None);
+    assert_eq!(app.queued(), 3);
     key(&mut app, Key::AltUp);
-    assert_eq!(app.composer.text(), "second\n\nthird");
+    assert_eq!(app.composer.text(), "first\n\nsecond\n\nthird");
     assert_eq!(app.queued(), 0);
     assert_eq!(app.next_action(), None);
 }
@@ -824,9 +816,14 @@ fn slash_dispatch_stays_local_even_when_work_is_active() {
         assert_eq!(app.active.is_some(), active);
         app.composer.insert("//literal");
         key(&mut app, Key::Enter);
-        assert!(
-            matches!(app.next_action(), Some(Action::Submit { text, .. }) if text == "/literal")
-        );
+        if active {
+            assert_eq!(app.next_action(), None);
+            assert_eq!(app.queue().next().unwrap().preview(80).1, "/literal");
+        } else {
+            assert!(
+                matches!(app.next_action(), Some(Action::Submit { text, .. }) if text == "/literal")
+            );
+        }
         app.composer.insert("/quit");
         key(&mut app, Key::Enter);
         assert_eq!(app.next_action(), Some(Action::Exit));
@@ -1001,9 +998,7 @@ fn ctrl_t_reveals_and_hides_literally_rendered_reasoning() {
             assert_eq!(row.spans[0].style, THINK);
             assert!(app.dock_layout().live.len() >= 13);
             assert_eq!(
-                app.session
-                    .lines(80, 24, &app.usage, app.status_options, (0, 0))[0]
-                    .text(),
+                app.session.lines(80, 24, &app.usage, app.status_options, 0)[0].text(),
                 ""
             );
         } else {

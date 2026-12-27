@@ -410,13 +410,9 @@ fn word_keys_are_atomic_and_edit_the_draft_during_a_turn() {
     for event in dec.feed(b"more\x17\x1b\x08\x0aline\r") {
         app.step(event, None).unwrap();
     }
-    assert_eq!(
-        app.next_action(),
-        Some(ion_ui::Action::Submit {
-            intent: ion_ui::Intent::Steer(ion_session::TurnId(1)),
-            text: "\nline".into(),
-        })
-    );
+    assert_eq!(app.next_action(), None);
+    app.step(TermEvent::Key(Key::AltUp), None).unwrap();
+    assert_eq!(app.composer().text(), "\nline");
 
     assert_eq!(
         dec.feed(b"\x1b[1;3C\x1b[1;3D\x1b[1;5C\x1b[3;3~"),

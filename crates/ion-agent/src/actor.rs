@@ -88,6 +88,7 @@ pub(crate) struct SessionActor {
     settled: watch::Sender<ResultSlot>,
     owner: owner::Owner,
     task: Option<settlement::Task>,
+    steering: Arc<crate::session::Steering>,
     follow_ups: Arc<crate::session::FollowUps>,
     cancel: Option<CancellationToken>,
     work: drive::Work,
@@ -186,11 +187,13 @@ impl SessionActor {
                 .and_then(|h| h.path().parent())
                 .map(|dir| dir.join(crate::ChildSession::CHILDREN_DIR))
         });
+        let steering = Arc::default();
         let follow_ups = Arc::default();
         let actor = Self {
             delegations: delegation::Delegations::new(),
             membership: mail::Membership::new(group, child, tx.downgrade(), profile.cwd.clone()),
             commands: Default::default(),
+            steering: Arc::clone(&steering),
             follow_ups: Arc::clone(&follow_ups),
             catalog: catalog.clone(),
             children_dir,
@@ -218,6 +221,7 @@ impl SessionActor {
         let task = tokio::spawn(actor.run(control::Inbox::new(rx, urgent, close)));
         Ok(Session {
             client: Arc::new(SessionClient {
+                steering,
                 follow_ups,
                 roster,
                 commands,
@@ -295,6 +299,30 @@ impl SessionActor {
                 }
             }
         }
+    }
+
+    async fn claim_steering(&mut self, inbox: &control::Inbox) -> Result<bool, RuntimeError> {
+        let Some(turn) = self.owner.lifecycle.current() else {
+            return Ok(false);
+        };
+        let cutoff = self.steering.cutoff();
+        let mut admitted = false;
+        // Closing cuts off new admissions, not an already claimed receipt.
+        while !inbox.closing() && self.cancel.as_ref().is_some_and(|c| !c.is_cancelled()) {
+            let Some(offer) = self.steering.claim(turn, cutoff) else {
+                break;
+            };
+            let event = Event::Steer {
+                turn,
+                key: None,
+                input: offer.input,
+                wall_ms: self.profile.clock.now_wall(),
+            };
+            let result = self.admit(event, None, None).await.map(|_| ());
+            admitted |= result.is_ok();
+            reply(offer.reply, result)?;
+        }
+        Ok(admitted)
     }
 
     async fn admission_state(

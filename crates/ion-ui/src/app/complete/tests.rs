@@ -289,12 +289,10 @@ fn draft_and_file_choices_share_space_with_a_running_tool_across_resize() {
         }
         feed(&mut app, b"\x1b");
         assert_eq!(app.complete.len(), 0);
+        assert_eq!(app.next_action(), None);
         assert_eq!(
-            app.next_action(),
-            Some(Action::Submit {
-                intent: Intent::Steer(turn),
-                text: "check the result".into(),
-            })
+            app.queue().next().unwrap().preview(80).1,
+            "check the result"
         );
         assert_eq!(
             app.composer.text(),

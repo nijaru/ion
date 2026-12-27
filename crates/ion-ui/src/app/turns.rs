@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 
-use ion_session::TurnId;
+use ion_agent::{RuntimeError, SessionClient, SteeringDraft};
+use ion_session::{JournalError, TurnId};
 
 use super::{Action, Intent, TuiApp};
 
@@ -47,23 +48,21 @@ impl Action {
                 | Self::SendImage
                 | Self::Interact { .. }
                 | Self::Shell(_)
-                | Self::Submit {
-                    intent: Intent::Start | Intent::FollowUp,
-                    ..
-                }
+                | Self::Submit { .. }
         )
     }
 }
 
-// These are local drafts until dispatch. A steer gets a turn ID only when
-// handed to the driver; settlement moves all remaining steers ahead of follow-ups.
+// Steers entered before a start receipt have no turn yet. Once offered,
+// only the ticket decides whether the editor still owns the prompt.
 #[derive(Default)]
 pub(super) struct Pending {
     start: Admission,
     pub(super) skill: super::skill::Submit,
+    offered: VecDeque<(SteeringDraft, Prompt)>,
     steers: VecDeque<Prompt>,
     follow_ups: VecDeque<Prompt>,
-    // Only one admission can be outstanding in the terminal driver.
+    // Only one start can be outstanding in the terminal driver.
     pub(super) invocation: Option<String>,
     withdrawn: bool,
 }
@@ -76,7 +75,6 @@ pub(super) enum Delivery {
 }
 
 pub(super) enum Queued<'a> {
-    Accepted(&'a ion_ai::Message),
     Steer(&'a str),
     FollowUp(&'a str),
 }
@@ -131,8 +129,11 @@ impl Pending {
     }
 
     pub(super) fn entries(&self) -> impl Iterator<Item = Queued<'_>> {
-        self.steers
+        self.offered
             .iter()
+            .filter(|(ticket, _)| ticket.pending())
+            .map(|(_, prompt)| prompt)
+            .chain(&self.steers)
             .map(|s| Queued::Steer(s.preview()))
             .chain(
                 self.follow_ups
@@ -141,7 +142,16 @@ impl Pending {
             )
     }
 
+    fn withdraw_steers(&mut self) {
+        // The actor claims from the front. Take the suffix from the back;
+        // a lost race leaves only receipts, never another editable copy.
+        while let Some((_, prompt)) = self.offered.pop_back_if(|(ticket, _)| ticket.withdraw()) {
+            self.steers.push_front(prompt);
+        }
+    }
+
     fn defer_steers(&mut self) {
+        self.withdraw_steers();
         // An expansion in progress belongs to the same turn as queued steers.
         self.skill.defer_steer();
         while let Some(text) = self.steers.pop_back() {
@@ -168,8 +178,65 @@ impl TuiApp {
         ) || self.actions.front().is_some_and(Action::holds_draft)
     }
 
+    /// Poll commands and new turns. Running-turn drafts are offered separately
+    /// through [`Self::sync_steering`], never dispatched as new commands.
     pub fn next_action(&mut self) -> Option<Action> {
         self.dispatch(true)
+    }
+
+    /// Offer drafts only after the target turn is known. Poll receipts
+    /// independently of observer lag and of the next start/stop command.
+    pub fn sync_steering(&mut self, session: &SessionClient) -> Result<(), RuntimeError> {
+        while let Some((ticket, _)) = self.pending.offered.front_mut()
+            && let Some(result) = ticket.try_result()
+            && let Some((_, prompt)) = self.pending.offered.pop_front()
+        {
+            self.steering_result(prompt, result)?;
+            self.scheduler.immediate();
+        }
+        if let Some(turn) = self.active
+            && !self.pending.starting()
+            && !self.stopping()
+            && !self.passive
+        {
+            for prompt in self.pending.steers.drain(..) {
+                let ticket = session.queue_steer(
+                    turn,
+                    ion_ai::Message {
+                        role: ion_ai::Role::User,
+                        parts: vec![ion_ai::ContentPart::Text(prompt.text.clone())],
+                    },
+                );
+                self.pending.offered.push_back((ticket, prompt));
+            }
+        }
+        Ok(())
+    }
+
+    fn steering_result(
+        &mut self,
+        prompt: Prompt,
+        result: Result<(), RuntimeError>,
+    ) -> Result<(), RuntimeError> {
+        match result {
+            Ok(()) => match prompt.invocation {
+                Some(command) => self.remember_input(command, false),
+                None => self.remember_input(prompt.text, true),
+            },
+            Err(
+                err @ (RuntimeError::Machine(_)
+                | RuntimeError::PassiveTurn(_)
+                | RuntimeError::Journal(JournalError::Busy(_))
+                | RuntimeError::Compacting
+                | RuntimeError::AdmissionCancelled
+                | RuntimeError::InvalidConfig(_)),
+            ) => {
+                self.restore_refused(prompt, &err.to_string());
+            }
+            // Never put a lost or uncertain receipt back into the editor.
+            Err(err) => return Err(err),
+        }
+        Ok(())
     }
 
     // A physical turn may settle before its task joins. Only a new admission
@@ -187,13 +254,6 @@ impl TuiApp {
                 Start::Shell(text) => Action::Shell(text),
                 Start::Resume => Action::Resume,
             }
-        } else if let Some(turn) = self.active
-            && !self.pending.starting()
-            && !self.stopping()
-            && !self.passive
-            && let Some(text) = self.pending.steers.pop_front()
-        {
-            text.submit(Intent::Steer(turn), &mut self.pending)
         } else if let ManualCompact::Queued(instructions) = &mut self.manual_compact {
             let action = Action::Compact(instructions.take());
             self.manual_compact = ManualCompact::InFlight;
@@ -382,7 +442,12 @@ impl TuiApp {
     }
 
     pub(super) fn restore(&mut self, text: String, reason: &str) {
-        let detail = if let Some(command) = self.pending.invocation.take() {
+        let invocation = self.pending.invocation.take();
+        self.restore_refused(Prompt { text, invocation }, reason);
+    }
+
+    fn restore_refused(&mut self, Prompt { text, invocation }: Prompt, reason: &str) {
+        let detail = if let Some(command) = invocation {
             match self.composer.restore_command(command) {
                 Ok(()) => "Skill command restored",
                 Err(command) => match self.composer.remember_refused(command, false) {
@@ -410,7 +475,6 @@ impl TuiApp {
     pub(super) fn dequeue(&mut self) {
         self.status = Some(
             match self.recall_queue() {
-                0 if self.accepted_steers().len() != 0 => "Steering is already part of this turn",
                 0 => "No queued prompts to restore",
                 1 => "Queued prompt restored",
                 _ => "Queued prompts restored",
@@ -453,6 +517,7 @@ impl TuiApp {
         self.pending.withdrawn = true;
         // An unexpanded invocation is still editable in the composer.
         let skill = usize::from(self.pending.skill.withdraw(self.composer.rev()));
+        self.pending.withdraw_steers();
         let n = self.pending.len();
         if n == 0 {
             return skill;
@@ -510,6 +575,39 @@ impl TuiApp {
                 self.stop = Stop::Idle;
             }
             self.scheduler.immediate();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_definite_steering_refusal_restores_the_original_invocation() {
+        for (error, refused) in [
+            (JournalError::Busy("locked".into()).into(), true),
+            (
+                JournalError::CommitUncertain("lost ack".into()).into(),
+                false,
+            ),
+            (JournalError::Fenced.into(), false),
+            (RuntimeError::Closed, false),
+        ] {
+            let mut app = TuiApp::new(80, 24);
+            let prompt = Prompt {
+                text: "expanded".into(),
+                invocation: Some("/skill:check".into()),
+            };
+            let result = app.steering_result(prompt, Err(error));
+            assert_eq!(result.is_ok(), refused);
+            app.dequeue();
+            assert_eq!(
+                app.composer.text(),
+                if refused { "/skill:check" } else { "" }
+            );
+            assert_eq!(app.composer.history().count(), 0);
+            assert_eq!(app.next_action(), None);
         }
     }
 }

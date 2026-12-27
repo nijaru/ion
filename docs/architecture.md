@@ -66,6 +66,8 @@ A request to fix a failing test follows the same decision path during normal exe
 4. **Record the outcome.** Publish observed results after commit. Independent operations can finish out of order; the model receives results in call order. A passing check before an edit says nothing about the edited file.
 5. **Continue or settle.** Steering addresses a particular turn. A follow-up starts separately after success. A stale stop cannot target a later execution. A stop request is not proof that a process exited or cleanup finished.
 
+The terminal offers steering as [retractable drafts](../crates/ion-agent/src/session/steering.rs) for one physical turn. Recall and actor claim remove the same entry. Only a claim can start admission, and only a committed `SteerAdmitted` acknowledges it. The driver checks before first delivery and before the response or final tool observation can settle the turn. Transport retries keep their frozen input. Drafts still unclaimed at settlement precede follow-ups, which wait for a successful join. SDK `steer` still requests immediate admission. The transcript can defer displaying a committed correction until after a response or tool batch; that delay never makes it editable.
+
 No database transaction spans inference or tool execution. If a commit acknowledgement is lost, the writer cannot assume the commit failed. The next owner must reconcile storage before proceeding.
 
 ### A crash during an edit

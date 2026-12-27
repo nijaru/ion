@@ -138,6 +138,94 @@ async fn steer_reaches_next_request_and_dedupes_after_settlement() {
 }
 
 #[tokio::test]
+async fn recall_racing_a_boundary_partitions_the_drafts_exactly_once_on_reopen() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("queue.db");
+    let (entered, ready) = oneshot::channel();
+    let (release, wait) = oneshot::channel();
+    let first: EventStream = Box::pin(stream::once(async {
+        entered.send(()).unwrap();
+        wait.await.unwrap();
+        Ok(StreamEvent::Done(say("first")))
+    }));
+    let done = |s: &str| -> EventStream { Box::pin(stream::iter([Ok(StreamEvent::Done(say(s)))])) };
+    let script = Arc::new(ScriptedProvider::from_streams([
+        Ok(first),
+        Ok(done("second")),
+        Ok(done("after reopen")),
+    ]));
+    let rt = Runtime::builder(script.clone(), model()).build().unwrap();
+    let s = rt.open_new(&path).await.unwrap();
+    let run = s.submit(input("original")).await.unwrap();
+    ready.await.unwrap();
+    let rev = s.revision().await.unwrap();
+    let mut tickets: Vec<_> = (0..16)
+        .map(|i| s.queue_steer(run.turn(), input(&format!("draft {i}"))))
+        .collect();
+    assert_eq!(s.revision().await.unwrap(), rev);
+    assert!(tickets.iter().all(|t| t.pending()));
+    assert!(tickets.pop().unwrap().withdraw());
+    release.send(()).unwrap();
+    // Recall from the back as soon as the first claim wins, without waiting
+    // for a commit or assuming how many more the actor will have claimed.
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while tickets[0].pending() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    while tickets.len() > 2 && tickets.last_mut().unwrap().withdraw() {
+        tickets.pop();
+    }
+    assert_eq!(run.wait().await.unwrap().outcome, TurnOutcome::Completed);
+    for ticket in &mut tickets {
+        assert!(!ticket.withdraw());
+        assert!(matches!(ticket.try_result(), Some(Ok(()))));
+    }
+    let claimed: Vec<_> = (0..tickets.len()).map(|i| format!("draft {i}")).collect();
+    let mut expected = vec!["original".to_owned(), "first".to_owned()];
+    expected.extend(claimed.clone());
+    let context = |i: usize| {
+        script.requests()[i]
+            .messages
+            .iter()
+            .map(|m| m.text())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(context(1), expected);
+    s.close().await.unwrap();
+    let reopened = rt.open_existing(&path).await.unwrap();
+    let records = reopened.page(Seq(0), 64).await.unwrap();
+    let mut transcript = ion_session::Transcript::new();
+    let mut admitted = Vec::new();
+    for r in &records {
+        transcript.apply(r);
+        if let Entry::SteerAdmitted { input, .. } = &r.entry {
+            admitted.push(input.text());
+        }
+    }
+    assert_eq!(admitted, claimed);
+    expected.push("second".into());
+    let text: Vec<_> = transcript
+        .items()
+        .iter()
+        .filter_map(|item| {
+            use ion_session::ItemKind::*;
+            match &item.kind {
+                User(m) | Assistant(m) | Steer(m) => Some(m.text()),
+                _ => None,
+            }
+        })
+        .collect();
+    assert_eq!(text, expected);
+    reopened.prompt("next").await.unwrap();
+    expected.push("next".into());
+    assert_eq!(context(2), expected);
+    reopened.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn interrupt_joins_active_tool_and_skips_remaining_calls() {
     let started = Arc::new(Notify::new());
     let cancelled = Arc::new(Notify::new());

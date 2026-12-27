@@ -221,37 +221,34 @@ async fn fullscreen_steers_the_active_turn_and_holds_follow_up_until_settlement(
     tty.send("first\r").await;
     let (mut conn, _) = timeout(WAIT, sock.accept()).await.unwrap().unwrap();
     read_request(&mut conn).await;
-    tty.send("correction\r").await;
-    tty.send("later\x1b\r").await;
+    tty.send("discard steer\rdiscard follow-up\x1b\r").await;
     tty.until_frame("both messages queued", |frame| {
         frame.contains("Alt+↑ restore unsent")
-            && frame.contains("Follow-up: later")
+            && frame.contains("Follow-up: discard follow-up")
             && frame
                 .lines()
-                .any(|line| line.trim() == "Steering accepted: correction")
+                .any(|line| line.trim() == "Steer: discard steer")
     })
     .await;
     let frame = tty.parser.screen().contents();
     assert!(frame.contains("2 queued"), "{frame}");
-    assert!(!frame.contains("Steer: correction"), "{frame}");
-
-    // Recall must leave the admitted steer alone and return only the editable follow-up.
+    // Both drafts are still editable while the first request is stalled.
     tty.send("\x1b[1;3A").await;
-    tty.until_frame("only unsent text restored", |frame| {
-        frame
-            .lines()
-            .any(|line| line.trim() == "Steering accepted: correction")
-            && !frame.contains("Follow-up: later")
-            && frame.lines().any(|line| line.trim() == "later")
+    tty.until_frame("both drafts restored", |frame| {
+        !frame.contains("Steer: discard steer")
+            && !frame.contains("Follow-up: discard follow-up")
+            && frame.lines().any(|line| line.trim() == "discard steer")
+            && frame.lines().any(|line| line.trim() == "discard follow-up")
             && !frame.contains("Alt+↑ restore")
     })
     .await;
-    tty.send("\x1b\r").await;
-    tty.until_visible("Follow-up: later").await;
-    assert!(
-        !frame.lines().any(|line| line.trim() == "┃ correction"),
-        "{frame}"
-    );
+    tty.send("\x03correction\rlater\x1b\r").await;
+    tty.until_frame("edited queue", |frame| {
+        frame.contains("Steer: correction")
+            && frame.contains("Follow-up: later")
+            && !frame.contains("┃ correction")
+    })
+    .await;
     respond(&mut conn, &done("initial")).await;
     let (mut conn, _) = timeout(WAIT, sock.accept()).await.unwrap().unwrap();
     let req = read_request(&mut conn).await;
@@ -259,25 +256,27 @@ async fn fullscreen_steers_the_active_turn_and_holds_follow_up_until_settlement(
         req["messages"].as_array().unwrap().last().unwrap()["content"],
         "correction"
     );
-    assert!(
-        !req["messages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|m| m["content"] == "later")
-    );
+    let users: Vec<_> = req["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "user")
+        .map(|m| m["content"].as_str().unwrap())
+        .collect();
+    assert_eq!(users, ["first", "correction"]);
     tty.until_frame("admitted correction", |frame| {
         frame.lines().any(|line| line.trim() == "┃ correction")
     })
     .await;
     let frame = tty.parser.screen().contents();
     assert!(
-        !frame
-            .lines()
-            .any(|line| line.trim() == "Steering accepted: correction"),
+        !frame.lines().any(|line| line.trim() == "Steer: correction"),
         "{frame}"
     );
-    assert!(frame.contains("Follow-up: later"), "{frame}");
+    assert!(
+        frame.contains("Follow-up: later") && frame.contains("1 queued"),
+        "{frame}"
+    );
     assert!(
         frame.find("initial").unwrap() < frame.find("correction").unwrap(),
         "{frame}"

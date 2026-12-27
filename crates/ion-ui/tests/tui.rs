@@ -301,13 +301,10 @@ fn prompt_history_direction_and_literal_paste() {
     app.admitted(TurnId(1));
     app.step(TermEvent::Paste("steer".into()), None).unwrap();
     app.step(key(Key::Enter), None).unwrap();
-    assert_eq!(
-        app.next_action(),
-        Some(Action::Submit {
-            intent: Intent::Steer(TurnId(1)),
-            text: "steer".into()
-        })
-    );
+    assert_eq!(app.next_action(), None);
+    app.step(key(Key::AltUp), None).unwrap();
+    assert_eq!(app.composer().text(), "steer");
+    app.step(key(Key::Ctrl('u')), None).unwrap();
     app.step(key(Key::Char('y')), None).unwrap();
     app.step(key(Key::AltEnter), None).unwrap();
     assert_eq!(app.next_action(), None);

@@ -38,12 +38,6 @@ pub(super) fn execute<'a>(
         parts: vec![ContentPart::Text(text.clone())],
     };
     match *intent {
-        Intent::Steer(turn) => submit(
-            action,
-            cancel,
-            session.steer(turn, None, msg).map_ok(|_| None),
-        )
-        .boxed_local(),
         Intent::Start => submit(action, cancel, session.submit(msg).map_ok(Some)).boxed_local(),
         // Capture the queue generation at dispatch, before the first poll.
         Intent::FollowUp => {
@@ -211,7 +205,6 @@ pub(super) fn completed(
         }
         other => other,
     };
-    // Only a new admission owns a task wait. A steer acknowledges an existing turn.
     if let Ok(Some(run)) = res {
         if action == Action::Resume {
             app.passive = false;
@@ -289,28 +282,6 @@ pub(super) fn completed(
             Err(RuntimeError::Machine(MachineError::TurnActive(_)) | RuntimeError::Compacting),
         ) => {
             app.restore(text, "A turn is already active");
-        }
-        (
-            Action::Submit {
-                intent: Intent::Steer(turn),
-                text,
-            },
-            Err(RuntimeError::Machine(MachineError::StaleTurn { active, .. })),
-        ) => {
-            app.settle(turn);
-            if let Some(turn) = active {
-                app.activate(turn);
-            }
-            app.retry_prompt(text);
-        }
-        (
-            Action::Submit {
-                intent: Intent::Steer(_),
-                text,
-            },
-            Err(RuntimeError::Machine(MachineError::TurnStopping(_))),
-        ) => {
-            app.restore(text, "Target turn is stopping");
         }
         // Only definite refusals return input to the editor. In particular,
         // a lost commit acknowledgement must never offer a command again.

@@ -124,7 +124,7 @@ impl TuiApp {
                 available,
                 &self.usage,
                 self.status_options,
-                self.queue_counts(),
+                self.queued(),
             ),
         };
         if let Some(prompt) = decision {

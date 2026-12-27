@@ -153,7 +153,7 @@ async fn model_action_refreshes_limits_and_prices_without_resetting_totals() {
     app.status_options.show_tokens = true;
     let line = |app: &TuiApp| {
         app.session
-            .lines(100, 24, &app.usage, app.status_options, (0, 0))[0]
+            .lines(100, 24, &app.usage, app.status_options, 0)[0]
             .text()
     };
     let row = line(&app);
@@ -363,7 +363,10 @@ async fn lag_replays_commits_and_restores_stalled_live_text() {
     assert_eq!(app.transcript.rev(), rev);
     assert_eq!(app.observed.rev, rev);
     assert_eq!(app.transcript.live().text, "stalled stream");
-    assert!(frame.contains("Steering accepted: steer while stalled"));
+    assert_eq!(app.transcript.queued_steers().len(), 1);
+    assert_eq!(app.queued(), 0);
+    assert!(!frame.contains("steer while stalled"));
+    assert!(!frame.contains("Alt+↑"));
     assert_eq!(app.transcript.items().len(), 133);
     assert_eq!(app.composer.text(), "draft");
     assert_eq!(app.active, Some(turn));
@@ -438,22 +441,6 @@ async fn slash_resume_recovers_a_passive_reopened_turn() {
 }
 
 #[test]
-fn steering_never_starts_a_second_task_wait_or_retries_a_stopping_turn() {
-    let mut app = TuiApp::new(80, 24);
-    let turn = TurnId(1);
-    app.activate(turn);
-    for result in [Ok(None), Err(MachineError::TurnStopping(turn).into())] {
-        app.queue_prompt("adjust".into(), false);
-        let action = app.next_action().unwrap();
-        assert_eq!(completed(&mut app, action, result).unwrap(), None);
-        assert_eq!(app.next_action(), None);
-    }
-    app.settle(turn);
-    assert_eq!(app.next_action(), None);
-    assert_eq!(app.composer.text(), "adjust");
-}
-
-#[test]
 fn passive_interrupt_keeps_the_turn_visible() {
     let mut app = TuiApp::new(80, 24);
     let turn = TurnId(1);
@@ -479,7 +466,7 @@ fn a_large_rejected_prompt_is_recallable_without_displacing_the_draft() {
     completed(
         &mut app,
         Action::Submit {
-            intent: Intent::Steer(turn),
+            intent: Intent::Start,
             text: text.clone(),
         },
         Err(RuntimeError::PassiveTurn(turn)),
@@ -508,7 +495,7 @@ async fn escape_before_first_poll_withdraws_prompts_and_shell_commands() {
             panic!("cancelled command reached shell preparation");
         }
     }
-    for text in ["fresh prompt", "steer", "!touch unwanted"] {
+    for text in ["fresh prompt", "!touch unwanted"] {
         let session = Runtime::builder(
             ScriptedProvider::new([]),
             ModelRef {
@@ -523,9 +510,6 @@ async fn escape_before_first_poll_withdraws_prompts_and_shell_commands() {
         .unwrap();
         let before = session.status().await.unwrap();
         let mut app = TuiApp::new(80, 24);
-        if text == "steer" {
-            app.activate(TurnId(1));
-        }
         app.composer.insert(text);
         app.key(crate::Key::Enter);
         let cancel = CancellationToken::new();
@@ -967,98 +951,115 @@ fn stopping_restores_all_followups_with_the_original_draft() {
     );
 }
 
-#[test]
-fn steering_at_settlement_still_sends_the_prompt_unless_withdrawn() {
+#[tokio::test]
+async fn claim_wins_before_the_ui_polls_receipts_or_sees_the_stopped_turn() {
+    use ion_agent::{EventStream, StreamEvent};
+    use tokio::sync::oneshot;
+    let (entered, ready) = oneshot::channel();
+    let (release, wait) = oneshot::channel();
+    let first: EventStream = Box::pin(futures_util::stream::once(async {
+        entered.send(()).unwrap();
+        wait.await.unwrap();
+        Ok(StreamEvent::Done(Response {
+            parts: vec![ContentPart::Text("answer".into())],
+            stop: StopReason::EndTurn,
+            usage: None,
+            response_id: None,
+        }))
+    }));
+    let (sent, next) = oneshot::channel();
+    let second: EventStream = Box::pin(futures_util::stream::once(async {
+        sent.send(()).unwrap();
+        std::future::pending().await
+    }));
+    let session = Runtime::builder(
+        ScriptedProvider::from_streams([Ok(first), Ok(second)]),
+        ModelRef {
+            provider: ProviderId("test".into()),
+            model: ModelId("test".into()),
+        },
+    )
+    .build()
+    .unwrap()
+    .open_memory()
+    .await
+    .unwrap();
+    let run = session
+        .submit(Message {
+            role: Role::User,
+            parts: vec![ContentPart::Text("start".into())],
+        })
+        .await
+        .unwrap();
+    ready.await.unwrap();
+    let mut app = TuiApp::new(80, 24);
+    app.admitted(run.turn());
+    app.queue_prompt("claimed".into(), false);
+    app.queue_prompt("later".into(), true);
+    app.sync_steering(&session).unwrap();
+    assert_eq!(app.queued(), 2);
+    release.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(3), next)
+        .await
+        .unwrap()
+        .unwrap();
+    // Neither the journal observer nor the ticket receiver has run.
+    assert_eq!(app.queued(), 1);
+    assert_eq!(app.queue().next().unwrap().preview(80).1, "later");
+    app.composer.insert("draft");
+    app.key(crate::Key::AltUp);
+    assert_eq!(app.composer.text(), "later\n\ndraft");
+    app.queue_prompt("not claimed".into(), false);
+    app.sync_steering(&session).unwrap();
+    assert_eq!(app.composer.history().next().unwrap().text(), "claimed");
+    session.interrupt().await.unwrap();
+    app.settle(run.turn());
+    commands::joined(&mut app, run.wait().await).unwrap();
+    assert_eq!(app.composer.text(), "not claimed\n\nlater\n\ndraft");
+    assert_eq!(app.next_action(), None);
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn settlement_before_claim_preserves_the_correction_ahead_of_follow_ups() {
+    let session = Runtime::builder(
+        ScriptedProvider::new([]),
+        ModelRef {
+            provider: ProviderId("test".into()),
+            model: ModelId("test".into()),
+        },
+    )
+    .build()
+    .unwrap()
+    .open_memory()
+    .await
+    .unwrap();
     let turn = TurnId(1);
-    for error in [
-        RuntimeError::Machine(MachineError::StaleTurn {
-            expected: turn,
-            active: None,
-        }),
-        RuntimeError::Compacting,
-    ] {
+    for recall in [false, true] {
         let mut app = TuiApp::new(80, 24);
         app.activate(turn);
+        app.queue_prompt("later".into(), true);
         app.queue_prompt("correction".into(), false);
-        let steer = app.next_action().unwrap();
-        app.notice(Notice::Compacting(true)).unwrap();
-        completed(&mut app, steer, Err(error)).unwrap();
+        app.sync_steering(&session).unwrap();
+        assert_eq!(app.next_action(), None);
         app.settle(turn);
-        app.notice(Notice::Compacting(false)).unwrap();
-        assert_eq!(
-            app.next_action(),
-            Some(Action::Submit {
-                intent: Intent::FollowUp,
-                text: "correction".into(),
-            })
-        );
+        assert_eq!(app.dispatch(false), None);
+        if recall {
+            app.dequeue();
+            assert_eq!(app.composer.text(), "correction\n\nlater");
+            assert_eq!(app.next_action(), None);
+        } else {
+            assert_eq!(
+                app.next_action(),
+                Some(Action::Submit {
+                    intent: Intent::FollowUp,
+                    text: "correction".into(),
+                })
+            );
+            assert_eq!(app.queued(), 1);
+        }
     }
-}
-
-#[test]
-fn cancelled_start_does_not_release_a_late_steer_as_a_fresh_run() {
-    let mut app = TuiApp::new(80, 24);
-    let old = TurnId(1);
-    app.activate(old);
-    app.queue_prompt("old correction".into(), false);
-    let steer = app.next_action().unwrap();
-    app.settle(old);
-    app.queue_prompt("unrelated".into(), false);
-    app.key(crate::Key::Escape);
-    assert_eq!(app.composer.text(), "unrelated");
-    completed(
-        &mut app,
-        steer,
-        Err(RuntimeError::Machine(MachineError::StaleTurn {
-            expected: old,
-            active: None,
-        })),
-    )
-    .unwrap();
-    assert_eq!(app.next_action(), None);
-    assert_eq!(app.composer.text(), "unrelated");
-    app.key(crate::Key::Ctrl('u'));
-    app.key(crate::Key::Up);
-    assert_eq!(app.composer.text(), "old correction");
-}
-
-#[test]
-fn late_steer_refusal_does_not_attach_to_an_unrelated_start() {
-    let mut app = TuiApp::new(80, 24);
-    let old = TurnId(1);
-    app.activate(old);
-    app.queue_prompt("old correction".into(), false);
-    let steer = app.next_action().unwrap();
-    app.settle(old);
-    app.queue_prompt("unrelated".into(), false);
-    app.queue_prompt("new follow-up".into(), true);
-    completed(
-        &mut app,
-        steer,
-        Err(RuntimeError::Machine(MachineError::StaleTurn {
-            expected: old,
-            active: None,
-        })),
-    )
-    .unwrap();
-    assert_eq!(app.composer.text(), "old correction");
-    assert_eq!(
-        app.next_action(),
-        Some(Action::Submit {
-            intent: Intent::Start,
-            text: "unrelated".into(),
-        })
-    );
-    app.admitted(TurnId(2));
-    app.settle(TurnId(2));
-    assert_eq!(
-        app.next_action(),
-        Some(Action::Submit {
-            intent: Intent::FollowUp,
-            text: "new follow-up".into(),
-        })
-    );
-    assert_eq!(app.queued(), 0);
+    session.close().await.unwrap();
 }
 
 #[test]
@@ -1253,22 +1254,11 @@ fn retry_owns_new_input_before_the_stopped_task_joins() {
     assert_eq!(app.composer.text(), "draft");
     let retry = TurnId(2);
     app.admitted(retry);
-    assert_eq!(
-        app.next_action(),
-        Some(Action::Submit {
-            intent: Intent::Steer(retry),
-            text: "correction".into(),
-        })
-    );
+    assert_eq!(app.queued(), 2);
     assert_eq!(app.next_action(), None);
     app.settle(retry);
-    assert_eq!(
-        app.next_action(),
-        Some(Action::Submit {
-            intent: Intent::FollowUp,
-            text: "next step".into(),
-        })
-    );
+    app.dequeue();
+    assert_eq!(app.composer.text(), "correction\n\nnext step\n\ndraft");
 }
 
 #[test]
@@ -1304,13 +1294,7 @@ fn automatic_compaction_accepts_steering_but_holds_followups_until_settlement() 
     app.key(crate::Key::AltEnter);
     app.composer.insert("now");
     app.key(crate::Key::Enter);
-    assert_eq!(
-        app.next_action(),
-        Some(Action::Submit {
-            intent: Intent::Steer(turn),
-            text: "now".into(),
-        })
-    );
+    assert_eq!(app.queued(), 2);
     assert_eq!(app.next_action(), None);
     app.notice(Notice::TurnSettled {
         continuation: None,
@@ -1325,7 +1309,7 @@ fn automatic_compaction_accepts_steering_but_holds_followups_until_settlement() 
         app.next_action(),
         Some(Action::Submit {
             intent: Intent::FollowUp,
-            text: "next".into()
+            text: "now".into()
         })
     );
 }
@@ -1344,12 +1328,11 @@ fn continuation_keeps_the_queue_and_redirects_new_steering() {
     .unwrap();
     assert_eq!(app.next_action(), None);
     app.queue_prompt("correction".into(), false);
+    assert_eq!(app.next_action(), None);
+    assert_eq!(app.active, Some(TurnId(2)));
     assert_eq!(
-        app.next_action(),
-        Some(Action::Submit {
-            intent: Intent::Steer(TurnId(2)),
-            text: "correction".into()
-        })
+        app.queue().next().unwrap().preview(80),
+        ("Steer: ", "correction")
     );
 }
 

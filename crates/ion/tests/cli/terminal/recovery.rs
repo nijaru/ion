@@ -279,18 +279,29 @@ async fn killed_while_streaming_recovers_committed_steering_but_not_an_unsent_fo
     let mut tty = Pty::open(&mut cli.cmd(args));
     tty.ready().await;
     tty.send("original task\r").await;
-    let (mut pending, first) = request(&sock).await;
+    let (mut first_conn, first) = request(&sock).await;
     assert_eq!(sessions::conversation(&first), [("user", "original task")]);
+    tty.send("correction\rlater task\x1b\r").await;
+    tty.until_visible("Steer: correction").await;
+    say(&mut first_conn, "first reply").await;
+    let (mut pending, second) = request(&sock).await;
+    let prefix = [
+        ("user", "original task"),
+        ("assistant", "first reply"),
+        ("user", "correction"),
+    ];
+    assert_eq!(sessions::conversation(&second), prefix);
 
     use tokio::io::AsyncWriteExt;
     let delta = json!({"choices":[{"index":0,"delta":{"content":"unfinished reply"}}]});
     pending.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {delta}\n\n").as_bytes()).await.unwrap();
     tty.until_visible("unfinished reply").await;
 
-    tty.send("correction\rlater task\x1b\r").await;
-    tty.until_frame("one committed steer and one editable follow-up", |s| {
+    tty.send("unclaimed\r").await;
+    tty.until_frame("only new drafts are editable", |s| {
         s.contains("Alt+↑ restore unsent")
-            && s.contains("Steering accepted: correction")
+            && s.contains("Steer: unclaimed")
+            && !s.contains("Steer: correction")
             && s.contains("Follow-up: later task")
     })
     .await;
@@ -314,10 +325,7 @@ async fn killed_while_streaming_recovers_committed_steering_but_not_an_unsent_fo
     assert_eq!(history.rev().unwrap(), rev);
     tty.send("/recover\r").await;
     let (mut conn, recovered) = request(&sock).await;
-    assert_eq!(
-        sessions::conversation(&recovered),
-        [("user", "original task"), ("user", "correction")]
-    );
+    assert_eq!(sessions::conversation(&recovered), prefix);
     say(&mut conn, "recovered answer").await;
     tty.until_idle("recovered answer").await;
     tty.send("check history\r").await;
@@ -326,6 +334,7 @@ async fn killed_while_streaming_recovers_committed_steering_but_not_an_unsent_fo
         sessions::conversation(&next),
         [
             ("user", "original task"),
+            ("assistant", "first reply"),
             ("user", "correction"),
             ("assistant", "recovered answer"),
             ("user", "check history")

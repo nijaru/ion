@@ -140,7 +140,7 @@ async fn overflow_fallback_is_visible_after_reopen_and_preserves_the_retry() {
     tty.until_frame("queued preview", |frame| {
         frame
             .lines()
-            .any(|line| line.trim() == "Steering accepted: keep existing names")
+            .any(|line| line.trim() == "Steer: keep existing names")
     })
     .await;
     say(&mut summary, "").await;

@@ -56,18 +56,6 @@ impl<'a> Queued<'a> {
     pub(super) fn preview(self, width: u16) -> (&'static str, &'a str) {
         let compact = width <= 32;
         match self {
-            Self::Accepted(msg) => (
-                if compact {
-                    "Accepted: "
-                } else {
-                    "Steering accepted: "
-                },
-                msg.parts
-                    .iter()
-                    .filter_map(ion_ai::ContentPart::text)
-                    .find(|s| !s.is_empty())
-                    .unwrap_or("[attachment]"),
-            ),
             Self::Steer(text) => ("Steer: ", text),
             Self::FollowUp(text) => (if compact { "Next: " } else { "Follow-up: " }, text),
         }
@@ -75,22 +63,12 @@ impl<'a> Queued<'a> {
 }
 
 impl TuiApp {
-    pub(super) fn accepted_steers(&self) -> impl ExactSizeIterator<Item = Queued<'_>> {
-        self.transcript.queued_steers().map(Queued::Accepted)
-    }
-
     pub(super) fn queue(&self) -> impl Iterator<Item = Queued<'_>> {
-        self.accepted_steers().chain(self.pending.entries())
+        self.pending.entries()
     }
 
     pub(super) fn queued(&self) -> usize {
-        self.queue_counts().0
-    }
-
-    pub(super) fn queue_counts(&self) -> (usize, usize) {
-        // Count the two sources without inspecting message bodies beyond the preview.
-        let unsent = self.pending.len();
-        (self.accepted_steers().len() + unsent, unsent)
+        self.pending.len()
     }
 
     pub(super) fn working(&self) -> bool {

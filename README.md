@@ -38,9 +38,9 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 
 | Key or command | Action |
 | --- | --- |
-| `Enter` | Send the draft, or steer a running turn. |
+| `Enter` | Send the draft. During a turn, queue steering until the next model or tool-batch boundary. |
 | `Alt+Enter` | Queue a follow-up for after the turn finishes. The queue shows steering first, then follow-ups. |
-| `Alt+↑` | Restore unsent messages to the draft (`Option+↑` on macOS). In saved sessions, committed steering survives a crash and cannot be withdrawn. Unsent messages stay in memory only. |
+| `Alt+↑` | Restore all queued steering, then follow-ups, above the current draft (`Option+↑` on macOS). Queued messages live in memory only. Once claimed, steering leaves the queue and can no longer be recalled. |
 | `Esc` | Dismiss suggestions first, then stop the current turn or shell command. |
 | `Esc` twice | When idle with an empty draft, choose a prompt or steering message to edit in a new branch. Prompts run oldest to newest with the latest selected. The branch starts before the selected turn and opens the prompt in the editor. File changes aren’t undone. |
 | `Ctrl+C` | Clear the draft. Use `Ctrl+-` to undo when offered. Press `Ctrl+C` again to quit. Like `Esc` twice, this has no time limit. Any other input cancels the confirmation. |
