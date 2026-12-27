@@ -23,7 +23,7 @@ impl Write for Writer {
     }
 }
 
-fn feed_prefix(term: &mut Terminal, bytes: &mut Vec<u8>) {
+pub(super) fn feed_prefix(term: &mut Terminal, bytes: &mut Vec<u8>) {
     // Feed complete commands before resizing; the terminal retains any
     // unfinished escape or scalar until the writer resumes.
     let mut boundary = std::str::from_utf8(bytes).map_or_else(|e| e.valid_up_to(), str::len);

@@ -343,6 +343,52 @@ fn short_rows_replay_in_bounded_bursts_and_repaint_the_draft() {
 }
 
 #[test]
+fn resizing_a_budget_split_paragraph_retries_the_whole_unit_or_skips_it() {
+    for (width, height, recoverable) in [(420, 60, true), (80, 12, false)] {
+        let mut app = TuiApp::new(512, 64);
+        let writer = Rc::new(RefCell::new(Out::default()));
+        let mut out = ShadowDiff::new(Writer(writer.clone()));
+        let now = Instant::now();
+        let mut events = VecDeque::from([TermEvent::Key(Key::Char('q'))]);
+        app.pump(&mut events, now, &mut out).unwrap();
+        app.notice(Notice::Committed(Record {
+            seq: Seq(1),
+            entry: Entry::AssistantCommitted {
+                turn: TurnId(1),
+                attempt: ion_session::AttemptId(1),
+                input_rev: Seq(0),
+                msg: Message {
+                    role: Role::Assistant,
+                    parts: vec![ContentPart::Text(format!(
+                        "BEGINNING {} ENDING\n\nNEXT",
+                        "a".repeat(17_000)
+                    ))],
+                },
+                stop: ion_ai::StopReason::EndTurn,
+                usage: None,
+                response_id: None,
+            },
+        }))
+        .unwrap();
+        assert_eq!(app.pump(&mut events, now, &mut out).unwrap(), None);
+        let prefix = std::mem::take(&mut writer.borrow_mut().buf);
+        assert!(prefix.ends_with(b"aaaaaaaaaa"));
+        events.push_back(TermEvent::Resize(width, height));
+        for _ in 0..4 {
+            app.pump(&mut events, now, &mut out).unwrap();
+        }
+        let output = writer.borrow();
+        let rest = std::str::from_utf8(&output.buf).unwrap();
+        for marker in ["BEGINNING", "ENDING"] {
+            assert_eq!(rest.matches(marker).count(), usize::from(recoverable));
+        }
+        assert_eq!(rest.matches("NEXT").count(), 1);
+        assert_eq!(app.composer().text(), "q");
+        assert!(out.shadow().unwrap().cells().iter().any(|c| c.ch == 'q'));
+    }
+}
+
+#[test]
 fn one_large_row_is_written_in_byte_budgeted_chunks() {
     let mut app = TuiApp::new(512, 8);
     let writer = Rc::new(RefCell::new(Out::default()));

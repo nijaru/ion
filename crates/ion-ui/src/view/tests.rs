@@ -488,6 +488,101 @@ fn pending_prompt_reflows_only_unpublished_text_on_each_resize() {
 }
 
 #[test]
+fn native_units_come_from_unwrapped_assistant_paragraphs_only() {
+    use ion_tui::screen::PublicationUnit::{Fixed, Prose};
+    let reply = item(
+        1,
+        assistant(vec![ContentPart::Text(
+            concat!(
+                "Ordinary  **styled**\nprose survives wrapping  \nhard break\n\n",
+                "# Heading\n\n- list item\n\n> quote\n\n```\ncode\n```\n\n",
+                "A | B\n--- | ---\nleft | right\n\n",
+                "has\ta tab\n\ncombining e\u{301}\n\nwide 界\n\nnon-ASCII ñ"
+            )
+            .into(),
+        )]),
+    );
+    let mut staged = super::Compact::new(&reply, (22, 10), false, Detail::Inline(false), None);
+    let Some(Prose(spans)) = staged.unit() else {
+        panic!("expected prose")
+    };
+    assert_eq!(
+        spans.iter().map(|s| s.text.as_str()).collect::<String>(),
+        "Ordinary  styled prose survives wrapping"
+    );
+    assert!(spans.iter().any(|s| s.style.bold && s.text == "styled"));
+    staged.advance(&reply);
+    assert!(matches!(staged.unit(), Some(Prose(_))));
+    assert_eq!(staged.row().unwrap().text(), "hard break");
+    staged.advance(&reply);
+    let mut text = String::new();
+    while let Some(unit) = staged.unit() {
+        let Fixed(spans) = unit else {
+            panic!("unexpected prose: {unit:?}")
+        };
+        text.extend(spans.iter().map(|s| s.text.as_str()));
+        staged.advance(&reply);
+    }
+    for word in [
+        "Heading",
+        "list item",
+        "quote",
+        "code",
+        "left",
+        "right",
+        "tab",
+        "combining",
+        "wide",
+        "non-ASCII",
+    ] {
+        assert!(text.contains(word), "{text}");
+    }
+    for kind in [
+        ItemKind::Operator("operator".into()),
+        kind("bash", ToolStatus::Ok, "result"),
+        kind("edit", ToolStatus::Ok, "diff"),
+    ] {
+        let item = item(2, kind);
+        let mut staged = super::Compact::new(&item, (80, 24), false, Detail::Inline(true), None);
+        assert!(!staged.done());
+        while let Some(unit) = staged.unit() {
+            assert!(matches!(unit, Fixed(_)));
+            staged.advance(&item);
+        }
+    }
+}
+
+#[test]
+fn uncapping_can_promote_a_whole_paragraph_but_not_a_fixed_suffix() {
+    use ion_tui::screen::PublicationUnit::{Fixed, Prose};
+    let reply = item(
+        1,
+        assistant(vec![ContentPart::Text(format!(
+            "{}\n\nnext paragraph",
+            "x".repeat(530)
+        ))]),
+    );
+    let items = std::slice::from_ref(&reply);
+    let mut staged = super::Compact::new(&reply, (512, 256), false, Detail::Inline(false), None);
+    for size in [(513, 256), (512, 257)] {
+        assert!(matches!(staged.unit(), Some(Prose(_))));
+        staged.resize(items, size);
+        assert!(matches!(staged.unit(), Some(Fixed(_))));
+        assert_eq!(staged.row().unwrap().text().len(), 510);
+        staged.resize(items, (512, 256));
+    }
+    staged.resize(items, (513, 256));
+    staged.advance(&reply);
+    staged.resize(items, (80, 24));
+    assert!(matches!(staged.unit(), Some(Fixed(_))));
+    assert_eq!(staged.row().unwrap().text(), "x".repeat(20));
+    staged.advance(&reply);
+    staged.advance(&reply);
+    assert!(matches!(staged.unit(), Some(Prose(_))));
+    assert_eq!(staged.row().unwrap().text(), "next paragraph");
+}
+
+#[test]
 fn pending_reply_reflows_styled_words_and_code_without_old_line_breaks() {
     let reply = item(1, assistant(vec![ContentPart::Text(
         "already sent\n\n> **one two three four five six seven**\n\n```\nabc def ghi jkl mno\n```".into(),

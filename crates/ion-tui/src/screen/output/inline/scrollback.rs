@@ -2,12 +2,37 @@ use super::*;
 use crate::Frame;
 
 mod park;
+mod prose;
 mod tests;
 
+#[derive(Clone)]
+struct Line {
+    // A printed space survives reflow; an erased cell does not.
+    cells: Vec<char>,
+    soft: bool, // the next physical line belongs to this logical line
+}
+
+impl Line {
+    fn blank(w: usize) -> Self {
+        Self {
+            cells: vec![' '; w],
+            soft: false,
+        }
+    }
+
+    fn used(&self) -> usize {
+        self.cells
+            .iter()
+            .rposition(|&c| c != ' ')
+            .map_or(0, |i| i + 1)
+    }
+}
+
 struct Viewport {
-    rows: Vec<Vec<char>>,
+    rows: Vec<Line>,
     x: usize,
     y: usize,
+    pending_wrap: bool,
 }
 
 struct Terminal {
@@ -15,43 +40,73 @@ struct Terminal {
     h: usize,
     view: Viewport,
     primary: Option<Viewport>,
-    history: Vec<Vec<char>>,
+    history: Vec<Line>,
+    autowrap: bool,
 }
 
 impl Viewport {
     fn blank(w: usize, h: usize) -> Self {
         Self {
-            rows: vec![vec![' '; w]; h],
+            rows: vec![Line::blank(w); h],
             x: 0,
             y: 0,
+            pending_wrap: false,
         }
     }
 
-    fn resize(&mut self, w: usize, h: usize) -> Vec<Vec<char>> {
+    fn resize(&mut self, history: &mut Vec<Line>, w: usize, h: usize) {
+        // Reflow whole logical lines, including a line straddling the top of
+        // the viewport. Do not pull completed history back on a height grow.
+        let old_top = history.len();
+        let cursor = old_top + self.y;
+        let mut floor = 0;
         let mut rows = Vec::new();
-        let cursor = self.y;
-        for (y, row) in self.rows.drain(..).enumerate() {
-            let mut len = row.iter().rposition(|&c| c != ' ').map_or(1, |i| i + 1);
-            if y == cursor {
-                len = len.max(self.x + 1);
-                self.y = rows.len() + self.x / w;
-                self.x %= w;
+        let mut text = Vec::new();
+        let mut caret = None;
+        for (y, row) in history.drain(..).chain(self.rows.drain(..)).enumerate() {
+            if y == old_top {
+                floor = rows.len();
             }
-            for chunk in row[..len].chunks(w) {
-                let mut row = chunk.to_vec();
-                row.resize(w, ' ');
+            if y == cursor {
+                caret = Some(text.len() + self.x + usize::from(self.pending_wrap));
+            }
+            let len = if row.soft {
+                row.cells.len()
+            } else {
+                row.used()
+            };
+            text.extend_from_slice(&row.cells[..len]);
+            if row.soft {
+                continue;
+            }
+            if let Some(at) = caret.take() {
+                self.pending_wrap &= at.is_multiple_of(w);
+                let cell = at - usize::from(self.pending_wrap);
+                self.y = rows.len() + cell / w;
+                self.x = cell % w;
+                text.resize(text.len().max(cell + 1), ' ');
+            }
+            if text.is_empty() {
+                text.push(' ');
+            }
+            for (i, chunk) in text.chunks(w).enumerate() {
+                let mut row = Line::blank(w);
+                row.cells[..chunk.len()].copy_from_slice(chunk);
+                row.soft = (i + 1) * w < text.len();
                 rows.push(row);
             }
+            text.clear();
         }
-        while rows.len() > h && rows.len() > self.y + 1 && line(&rows[rows.len() - 1]).is_empty() {
+        assert!(text.is_empty());
+        while rows.len() > floor + h && rows.len() > self.y + 1 && rows.last().unwrap().used() == 0
+        {
             rows.pop();
         }
-        let n = rows.len().saturating_sub(h);
-        let history = rows.drain(..n).collect();
-        rows.resize(h, vec![' '; w]);
+        let n = rows.len().saturating_sub(h).max(floor);
+        history.extend(rows.drain(..n));
+        rows.resize(h, Line::blank(w));
         self.y = self.y.saturating_sub(n);
         self.rows = rows;
-        history
     }
 }
 
@@ -64,16 +119,17 @@ impl Terminal {
             view: Viewport::blank(w, h),
             primary: None,
             history: Vec::new(),
+            autowrap: true,
         }
     }
 
     fn resize(&mut self, w: u16, h: u16) {
         (self.w, self.h) = (w.into(), h.into());
-        let history = self.view.resize(self.w, self.h);
         if let Some(primary) = &mut self.primary {
-            self.history.extend(primary.resize(self.w, self.h));
+            primary.resize(&mut self.history, self.w, self.h);
+            self.view.resize(&mut Vec::new(), self.w, self.h);
         } else {
-            self.history.extend(history);
+            self.view.resize(&mut self.history, self.w, self.h);
         }
     }
 
@@ -85,10 +141,12 @@ impl Terminal {
         (self.view.x as u16, self.view.y as u16)
     }
 
-    fn index(&mut self) {
+    fn index(&mut self, soft: bool) {
+        self.view.pending_wrap = false;
+        self.view.rows[self.view.y].soft = soft;
         if self.view.y + 1 == self.h {
             let row = self.view.rows.remove(0);
-            self.view.rows.push(vec![' '; self.w]);
+            self.view.rows.push(Line::blank(self.w));
             if self.primary.is_none() {
                 self.history.push(row);
             }
@@ -102,10 +160,13 @@ impl Terminal {
         'input: while let Some(c) = s.next() {
             match c {
                 '\x18' => continue,
-                '\r' => self.view.x = 0,
-                '\n' => self.index(),
+                '\r' => {
+                    self.view.pending_wrap = false;
+                    self.view.x = 0;
+                }
+                '\n' => self.index(false),
                 '\x1b' => match s.next() {
-                    Some('D') => self.index(),
+                    Some('D') => self.index(false),
                     Some('\x18') => continue,
                     Some('[') => {
                         let mut args = String::new();
@@ -124,9 +185,19 @@ impl Terminal {
                     c => panic!("unexpected escape {c:?}"),
                 },
                 c if !c.is_control() => {
-                    // Like Rex, reflow printed spaces but not erased cells.
-                    self.view.rows[self.view.y][self.view.x] = if c == ' ' { '\0' } else { c };
-                    self.view.x = (self.view.x + 1).min(self.w - 1);
+                    // DECAWM delays the transition until the *next graphic*.
+                    // SGR in between neither commits nor cancels the wrap.
+                    if self.view.pending_wrap {
+                        self.index(true);
+                        self.view.x = 0;
+                    }
+                    self.view.rows[self.view.y].cells[self.view.x] =
+                        if c == ' ' { '\0' } else { c };
+                    if self.view.x + 1 == self.w {
+                        self.view.pending_wrap = self.autowrap;
+                    } else {
+                        self.view.x += 1;
+                    }
                 }
                 _ => panic!("unexpected output {c:?}"),
             }
@@ -134,6 +205,9 @@ impl Terminal {
     }
 
     fn csi(&mut self, cmd: u8, args: &str) {
+        if matches!(cmd, b'H' | b'M' | b'L' | b'K' | b'A' | b'J') {
+            self.view.pending_wrap = false;
+        }
         match cmd {
             b'H' => {
                 let (y, x) = args.split_once(';').unwrap();
@@ -143,27 +217,30 @@ impl Terminal {
             b'M' => {
                 for _ in 0..args.parse::<usize>().unwrap_or(1) {
                     self.view.rows.remove(self.view.y);
-                    self.view.rows.push(vec![' '; self.w]);
+                    self.view.rows.push(Line::blank(self.w));
                 }
             }
             b'L' => {
                 for _ in 0..args.parse::<usize>().unwrap_or(1) {
                     self.view.rows.pop();
-                    self.view.rows.insert(self.view.y, vec![' '; self.w]);
+                    self.view.rows.insert(self.view.y, Line::blank(self.w));
                 }
             }
-            b'K' if args.is_empty() => self.view.rows[self.view.y][self.view.x..].fill(' '),
             b'A' => self.view.y = self.view.y.saturating_sub(args.parse().unwrap_or(1)),
             b'J' if args == "2" && self.primary.is_some() => {
-                for row in &mut self.view.rows {
-                    row.fill(' ');
+                self.view.rows.fill(Line::blank(self.w))
+            }
+            b'K' | b'J' if args.is_empty() => {
+                let row = &mut self.view.rows[self.view.y];
+                row.cells[self.view.x..].fill(' ');
+                row.soft = false;
+                if cmd == b'J' {
+                    self.view.rows[self.view.y + 1..].fill(Line::blank(self.w));
                 }
             }
-            b'J' if args.is_empty() => {
-                self.view.rows[self.view.y][self.view.x..].fill(' ');
-                for row in &mut self.view.rows[self.view.y + 1..] {
-                    row.fill(' ');
-                }
+            b'h' | b'l' if args == "?7" => {
+                self.autowrap = cmd == b'h';
+                self.view.pending_wrap &= self.autowrap;
             }
             b'h' if args == "?1049" => {
                 let alt = Viewport::blank(self.w, self.h);
@@ -176,10 +253,20 @@ impl Terminal {
     }
 
     fn lines(&self) -> impl Iterator<Item = String> + '_ {
-        self.history
-            .iter()
-            .chain(&self.view.rows)
-            .map(|row| line(row))
+        self.history.iter().chain(&self.view.rows).map(line)
+    }
+
+    fn logical(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        let mut text = String::new();
+        for row in self.history.iter().chain(&self.view.rows) {
+            text.push_str(&line(row));
+            if !row.soft && !text.is_empty() {
+                lines.push(std::mem::take(&mut text));
+            }
+        }
+        assert!(text.is_empty());
+        lines
     }
 
     fn expect(&self, history: &[&str], screen: &[&str]) {
@@ -191,12 +278,11 @@ impl Terminal {
     }
 }
 
-fn line(row: &[char]) -> String {
-    row.iter()
+fn line(row: &Line) -> String {
+    row.cells[..row.used()]
+        .iter()
         .map(|&c| if c == '\0' { ' ' } else { c })
-        .collect::<String>()
-        .trim_end()
-        .to_owned()
+        .collect()
 }
 
 fn repaint(out: &mut ShadowDiff<impl Write>, rows: u16) {
