@@ -89,10 +89,10 @@ parent turn: commit `Delegated` against the originating tool before opening
 the child. A successful launch receipt means accepted, not started. A live
 `Delegation` targets one run and supports observation, steering, a stop
 request and repeatable waits. It grants no authority over a later resume.
-The terminal's `/agents` picker reads the actor's direct roster. It attaches
-a disposable observer to the selected run and resolves its full ID again
-when dispatching a correction or stop. A worker finishing while the picker
-is open can invalidate that selection but cannot transfer it to another run.
+The parent agent uses these handles to supervise its workers. The terminal
+shows activity without granting control of another session. Workers can
+raise blockers through a report or a message to the parent, not a human
+question. Policy approval is independent of delegation.
 
 The driver can continue the parent's work during a delegation. A report is
 a separate journal observation, not a second result for the launching tool.
@@ -176,32 +176,51 @@ by source offset and stages inline rows individually. A new width still
 requires a scan. Transport attempts share the same frozen request, so late
 steering waits for the next model step.
 
-## Tasks and views
+## Session switching
 
-The [terminal host](../crates/ion-ui/src/app/host/tasks.rs) owns each open
-session, its environment, tool resources and outstanding run and compaction
-receipts. A switch changes the subscription, not the lifetime of the task.
-Each view keeps its draft and committed source anchor by live owner ID.
-Journal IDs alone don't distinguish copies. On return, subscribe with a
-snapshot, replay to its revision and then follow the live tail. A failed
-switch must not submit buffered input in the old task.
+The [terminal host](../crates/ion-ui/src/app/host/task.rs) owns one active
+session, its resources and completion receipts. A switch requires joined
+work and no outstanding managed commands. Ion opens the destination first,
+then closes the old actor and retires its resources before accepting more
+input. If opening fails, buffered confirmations cannot dispatch work in the
+old session.
 
-On exit the CLI requests stop everywhere before joining any one session.
+Only drafts stay in memory between visits. They are keyed by the journal
+binding, not just the session ID: a copy must not inherit the original’s
+unsent input. A memory-only conversation has no binding and requires
+explicit confirmation to discard.
+
 Child process credential exclusions only grow across the host, including
 when a proposed configuration fails validation after loading. Already running
-processes can't be scrubbed retroactively. Each task has its own provider and
-summarizer; account changes require a single open task.
+processes can't be scrubbed retroactively.
 
 Use the [session feed](../crates/ion-agent/src/actor/feed.rs) to follow
 committed work and recover after lag. The CLI exposes no separate viewer
 socket. A messaging group grants neither session access nor supervision.
 
+## Terminal reports
+
+The terminal sends [status](../crates/ion-ui/src/app/terminal/local/status.rs)
+between frames. A live human request takes precedence over running work.
+Finishing one model step or requesting stop doesn't signal completion.
+The run receipt determines the outcome.
+
+Before starting the runtime the CLI removes `OSC7577_TOKEN` from the
+environment, including in noninteractive modes. Only the terminal gets the
+[reporter](../crates/ion-tui/src/screen/output/resume.rs). The host
+[builds an argument list](../crates/ion/src/setup/terminal/resume.rs) from
+a verified journal and a small set of switches, never from raw launch arguments.
+A session change replaces or withdraws the report. Losing the terminal doesn't
+clear it. A terminal's decision to restart Ion grants no authority to recover
+a turn or repeat a tool call.
+
 ## Human decisions
 
-A [decision inbox](../crates/ion-agent/src/actor/human.rs) belongs to the
-trusted host. Tools have a weak sender, not the authority to answer. A note
-doesn't wait. A question belongs to an executing tool occurrence; its answer
-is ordinary tool output and follows the same commit and recovery rules.
+The trusted host [answers requests](../crates/ion-agent/src/actor/human.rs).
+Tools have a weak sender, not the authority to answer. The terminal shows
+one request at a time without moving focus away from the draft. A question
+belongs to an executing tool occurrence. Its answer is ordinary tool output
+and follows the same commit and recovery rules.
 Delivery to a waiter does not prove that a result committed.
 
 An approval instead reviews a single normalized call before execution.

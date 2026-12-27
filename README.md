@@ -46,10 +46,8 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 | `Ctrl+C` | Clear the draft. Press twice quickly to quit. |
 | `Ctrl+-` | Undo a draft edit. |
 | `Ctrl+G` | Inspect or edit the full draft in an external editor. |
-| `Ctrl+N`, `/tasks` | Switch open sessions or start another without stopping work. |
-| `/resume` | Browse saved sessions. |
-| `/agents` | Inspect, correct or stop a worker in this session. |
-| `Alt+R`, `/inbox` | Read notes, answer questions and review pending actions across tasks without replacing your draft. |
+| `/new`, `/resume` | Start fresh or switch to a saved conversation. |
+| `Alt+R` | Answer a pending [question or approval](#questions-and-approvals) without replacing your draft. |
 | `Alt+I` | Attach or remove a local image. `Alt+S` sends the reviewed image and text together. |
 | `Alt+E`, `/commands` | Manage this session’s live commands or inspect earlier results without rerunning them. |
 | `Alt+C` | Filter recorded edits and writes. `Enter` opens the result in History. `Ctrl+R` drafts a revision without sending it. |
@@ -65,13 +63,10 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 | `/settings` | Change display options, tools and compaction preferences. |
 | `/help` | Search commands and shortcuts. |
 
-**Keep work running.** Start a build, press `Ctrl+N` and choose **New task**.
-Return with `Ctrl+N`. Your draft stays in the original session. Use
-`/commands` there to check the build. If you [enable delegation](#delegation),
-use `/agents` to check its workers. [Questions and approvals](#questions-and-approvals)
-from any open session appear in `/inbox`.
-
-`/quit` stops **all** open sessions. Saved history survives; unsent drafts do not.
+**Work in parallel.** Ask Ion to [delegate](#delegation) part of the work.
+The main agent coordinates its workers and reports back here. For independent
+conversations, run Ion in separate terminals. `/quit` stops the current session
+and its workers. Saved history survives; unsent drafts do not.
 
 **Attach an image.** With the session idle, press `Alt+I` before or after
 typing your prompt. Enter a local path (relative to the session workspace or
@@ -340,9 +335,8 @@ Built-in API-key providers read `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
 `META_API_KEY`. Meta uses an API key, not a Muse subscription. OpenRouter lists a
 curated subset; use `ion use openrouter vendor/model` for other chat models.
 `ion logout PROVIDER` removes stored credentials, not environment variables.
-`/login` and `/logout` refresh the current session. With several tasks open,
-quit Ion before changing credentials. Other open sessions can still hold
-authenticated clients. Ion reports invalid routes and missing credentials at startup.
+`/login` and `/logout` refresh the current session. Other processes can still
+hold authenticated clients. Ion reports invalid routes and missing credentials at startup.
 If `--model` needs credentials, print mode fails. The TUI keeps the initial prompt
 in the editor. Sign in or switch models, then press `Enter` to send it.
 
@@ -404,19 +398,21 @@ An explicit `/model provider/model` still selects a route outside the scope.
 
 ## Sessions and branching
 
-Use `/tasks` for sessions open in this terminal, including in-memory ones.
-Each keeps its workspace, tools, model, commands, draft and fullscreen
-reading position in committed history. `/resume` reuses a session if it's
-already open. A failed switch leaves buffered text for review rather than
-executing it in the wrong workspace.
+Ion runs one conversation per terminal. Finish the turn or stop it with
+`Esc` before switching. Use `/commands` to collect outstanding commands first.
+A successful switch releases the previous journal. If the new session can't
+open, buffered text stays editable instead of running in the wrong workspace.
 
-Open sessions retain their resources until exit. `Ctrl+D` won't abandon a
-draft or running work in another session.
+Drafts and unsent follow-ups stay in memory with their saved journal until
+you return or quit. If the picker can't list the journal, finish or clear
+the draft first. Empty journals need a name to appear in the picker.
+Ion asks before discarding a memory-only conversation.
 
 | Command | Action |
 | --- | --- |
 | `ion -c` | Reopen the latest saved session in this folder. |
-| `ion -r`, `/resume` | Browse or search saved sessions. The picker pauses follow-ups. Dismissing it resumes the queue; a failed switch restores it for editing. Switching between saved sessions parks your draft and unsent queue in the original session until you return or exit Ion. Drafts are not written to disk. |
+| `ion -r`, `/resume` | Browse saved sessions. The picker pauses follow-ups. Dismiss it to resume the queue. A failed switch restores queued input for editing. |
+| `/new` | Start a fresh conversation. |
 | `ion --session PATH` | Open or create a journal. Use `--no-session` for memory only. |
 | `ion --session ID`, `ion inspect ID` | Reopen or inspect a saved session by ID. |
 | `/session` | Show identity, recovery state, model, and usage. |
@@ -448,7 +444,7 @@ turn, whichever came later. Shell commands don't change it. Ion resolves the rou
 exactly against current settings, never by fuzzy search. If two local endpoints
 advertise the same provider/model ID, select the intended endpoint with `ion use` first.
 `--model` overrides the choice for a settled session, not an interrupted turn's authority.
-When opening a journal that isn’t already running, `/resume` resolves thinking effort like a fresh launch: `--thinking`, then an explicit
+`/resume` resolves thinking effort like a fresh launch: `--thinking`, then an explicit
 model suffix, then the model's saved default. It doesn't carry over a session-only
 thinking level from the conversation you leave.
 
@@ -470,6 +466,26 @@ Set `worktree.enabled` in `config.json` to make that the default, or pass
 the corresponding subdirectory if it exists in the checkout, or at its root otherwise.
 Ion keeps the checkout and reports its path on exit. Reopen the saved session
 without `--worktree` to use that checkout again.
+
+### Terminal status and resume
+
+In terminals such as Rex, [OSC 7501](https://www.superlogical.com/rex/docs/build/program-status.md)
+reports when Ion is working, waiting for an answer or approval, done, idle
+or in error. It sends no conversation text. No plugin or startup hook is required.
+
+When a terminal provides `OSC7577_TOKEN`, Ion can also report a
+[resume command](https://www.superlogical.com/rex/docs/build/program-resume.md)
+for a uniquely identified saved session. It includes the executable path,
+`--session id:UUID` (or `id:fork-UUID`), `--cwd` and supported launch flags.
+It never includes a prompt or credentials. Ion skips memory-only sessions,
+external files, ambiguous lookups and launches it can't safely reconstruct,
+including explicit tool lists, `--model` and `--full-access`.
+
+**Rex requires a matching [trust rule](https://www.superlogical.com/rex/docs/customize/resume-rules.md).**
+Ion isn't in Rex's documented built-in rules. Restrict any rule to trusted
+workspaces and keep access and review flags intact. A restart uses the new
+process's configuration and credentials. It reopens the conversation without
+replaying work. Quitting explicitly clears the record.
 
 ## Tools, skills, and compaction
 
@@ -510,7 +526,7 @@ changes modify it. Ion applies saved settings first, then CLI options.
 
 | Option | Effect |
 | --- | --- |
-| `--tools +ask` | Let the model ask a blocking question or post an informational note (terminal only). |
+| `--tools +ask` | Let the main agent ask a blocking question (terminal only). |
 | `--review-bash` | Review each agent Bash call, including nested calls (terminal only). |
 | `--tools +subagent` | Enable delegation for this launch. |
 | `--tools +subagent,+message` | Let the parent and participating children exchange messages. |
@@ -537,13 +553,14 @@ invalidate the provider's prompt cache.
 ### Questions and approvals
 
 Both options are off by default and independent.
-Try `ion --tools +ask --review-bash`. Open `/inbox` with `Alt+R` and select a
-request. New arrivals don't take focus.
+Try `ion --tools +ask --review-bash`. A pending question or command appears
+beside the draft without taking focus. Press `Alt+R` to respond. If several
+calls need review, Ion presents the next one after your decision.
 
 - A **question** waits for an answer. Type a single line and press `Enter`
   to send it. Press `Esc` to park the reply, or select **Decline** and press
   `Enter`. Replies are recorded as tool results and sent to the model.
-  Don't include secrets. An **FYI** doesn't block work. Press `Enter` to dismiss it.
+  Don't include secrets.
 - A **review** shows the workspace and Bash arguments. Use `PgDn` for a
   long command. Choose **Deny** or **Allow once** with the arrows, then
   press `Enter`. Nothing is selected by default. Approval applies to that
@@ -559,11 +576,11 @@ Ask Ion to delegate a specific task, such as reviewing the tests while it
 works on a fix. Workers can run in parallel, including in the background.
 Ion waits for their reports before finishing, even in print mode.
 
-Use `/agents` to find a worker by task or model. Select it to see current
-activity, send a correction or request a stop. The list includes foreground
-and background workers in this session, not independent messaging peers.
-A correction goes only to the selected worker. Wait for a result or report
-before assuming a worker has exited.
+Tell the main agent if you want to change direction or stop a worker.
+The terminal shows the number of active workers. With [messaging](#messaging),
+a background worker can ask the main agent for a decision. Other workers can
+report blockers in their results. Only the main agent can ask you a question.
+Bash review still applies to workers.
 
 Workers start with a separate conversation and read-only tools by default.
 They can't delegate. They normally share the parent's model and workspace.
@@ -786,7 +803,7 @@ model attempts and tool groups, committing observations before continuing.
 The shared owner routes committed work and tracks a run through continuations.
 The host joins workers and reports cleanup before the run can settle. The WASI
 tests use an in-memory workspace. The Tokio session actor, SQLite and built-in
-workspace tools require a native host. See the [architecture guide](docs/architecture.md) for current guarantees and [how sessions and views interact](docs/architecture.md#tasks-and-views).
+workspace tools require a native host. See the [architecture guide](docs/architecture.md) for current guarantees and [how sessions and views interact](docs/architecture.md#session-switching).
 
 | Crate | Responsibility |
 | --- | --- |

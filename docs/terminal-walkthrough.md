@@ -45,16 +45,20 @@ For a longer run, use `/compact` before that last question. To check queueing, s
 | Exercise | What to verify |
 | --- | --- |
 | Steer and fork | During a model-run command, send a correction with Enter. Once idle, clear the draft, press Esc twice and select the correction. Only that draft returns. Earlier settled turns remain, no part of the selected turn is replayed, and files stay as they were. Check the original session separately. |
-| Live task switch | While a shell command runs, type a draft, press Ctrl+N and start another task. Return with Ctrl+N. Check the original result, draft and workspace. Quit only after checking both tasks. |
+| Session switch | While a shell command runs, try `/new`. Confirm Ion refuses the switch and the command finishes normally. |
 | Managed command | Ask Ion to start a slow check in the background and leave it running. Open `/commands` to check its output. When idle, collect the finished result and verify the exit status. Reopening the result must not rerun it. |
 | Model and effort | Filter the picker by family and version, dismiss and reopen. Check the selected model and draft before and after selection. Use only approved routes. |
 | Long context | Carry an early requirement through several repairs and a natural auto-compaction. Check the next request, tool output and final files. Manual compaction alone doesn't cover this. |
 | Slow or failed request | While waiting, type a draft. Observe retry or stop, then reopen. Compare committed tool intents and outcomes before retrying anything. Never infer that an uncertain operation didn't run. |
 
 The walkthrough disables questions and Bash review. Check them separately
-with `cargo test --locked -p ion --test cli -- terminal::inbox`. These
-loopback terminal tests cover cross-session replies, denial without side
+with `cargo test --locked -p ion --test cli -- terminal::decisions`. These
+loopback terminal tests cover reply and draft isolation, denial without side
 effects, and one-shot approval. They don't contact a model.
+
+To check terminal integration offline, run
+`cargo test --locked -p ion --test cli -- program_status program_resume`.
+These tests check the wire reports, not a terminal's trust rules.
 
 ## Record the result
 
