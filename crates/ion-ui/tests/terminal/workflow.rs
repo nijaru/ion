@@ -164,14 +164,14 @@ pub(super) async fn fixture(dir: &Path) {
         saves: RefCell::default(),
         scopes: RefCell::default(),
     };
-    let mut tasks = ion_ui::Tasks::new(session, &host);
-    run_terminal_with_host(&mut tasks, Mode::Inline, TerminalStart::default())
+    let mut task = ion_ui::Task::new(session, &host);
+    run_terminal_with_host(&mut task, Mode::Inline, TerminalStart::default())
         .await
         .unwrap();
-    assert_eq!(tasks.current().session.id(), &saved_id);
-    let history = tasks.current().session.history().unwrap();
+    assert_eq!(task.session.id(), &saved_id);
+    let history = task.session.history().unwrap();
     // Draining cannot downgrade the stop requested by the host on quit.
-    tasks.close(CloseMode::Drain).await.unwrap();
+    task.close(CloseMode::Drain).await.unwrap();
     assert_eq!(host.opens.into_inner(), [None, Some(saved_id.0)]);
     let prefs = UiPrefs {
         group_tools: false,
@@ -273,6 +273,8 @@ fn slash_workflow_uses_live_pickers_and_quits_during_a_turn() {
     pty.send("\x03");
     pty.wait_for("\x1b[?25h");
     pty.send("/new\r");
+    pty.wait_visible("Discard memory-only conversation?");
+    pty.send("\x1b[B\r");
     pty.wait_for("workflow/fresh");
     pty.send("@fr");
     pty.wait_for("fresh-workspace.txt");

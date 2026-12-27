@@ -10,7 +10,7 @@ use std::{
 use super::{Open, lock, open_db, storage, verify_path, verify_regular};
 use crate::JournalError;
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(in crate::sqlite) struct Inode(u64, u64);
 
 impl From<&Metadata> for Inode {

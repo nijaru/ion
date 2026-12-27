@@ -389,7 +389,6 @@ impl TuiApp {
             COMMANDS => self.review_commands(),
             PROMPTS => self.search_prompts(),
             INBOX => self.show_inbox(),
-            TASKS => self.actions.push_back(Action::Tasks),
             MODELS => self.start_models(""),
             NEXT_MODEL | PREV_MODEL | ALT_PREV_MODEL => {
                 self.actions.push_back(Action::CycleModel {
@@ -423,11 +422,12 @@ impl TuiApp {
             }
             EXIT if self.composer.text().is_empty() => {
                 if !self.busy() {
-                    self.actions.push_front(if self.parked.is_empty() {
-                        Action::Exit
+                    if self.drafts.values().any(|draft| draft.has_draft()) {
+                        self.status =
+                            Some("Unsent drafts · /resume to edit or /quit to discard".into());
                     } else {
-                        Action::ExitIfIdle
-                    });
+                        self.actions.push_front(Action::Exit);
+                    }
                 }
             }
             key if Shortcut::Find.matches(key) => self.open_find(),

@@ -104,7 +104,7 @@ async fn optional<F: Future>(job: Option<F>) -> F::Output {
 }
 
 #[cfg(any(unix, windows))]
-use crate::{Action, Mode, ShadowDiff, Tasks, TuiApp, TuiError, TuiHost, app::host::tasks::Waits};
+use crate::{Action, Mode, ShadowDiff, Task, TuiApp, TuiError, TuiHost, app::host::task::Waits};
 #[cfg(any(unix, windows))]
 use ion_agent::Session;
 #[cfg(any(unix, windows))]
@@ -140,7 +140,6 @@ pub async fn run_terminal_with_mode(session: &Session, mode: Mode) -> Result<(),
         local::View {
             session,
             host: &(),
-            parked: &[],
             waits: &mut Waits::default(),
         },
         &mut app,
@@ -155,13 +154,13 @@ pub async fn run_terminal_with_mode(session: &Session, mode: Mode) -> Result<(),
 
 #[cfg(any(unix, windows))]
 pub async fn run_terminal_with_host(
-    tasks: &mut Tasks<impl TuiHost>,
+    current: &mut Task<impl TuiHost>,
     mode: Mode,
     start: TerminalStart,
 ) -> Result<(), TuiError> {
     let (mut signal, mut tty, mut out, mut app) = open(mode)?;
-    let session = &tasks.current.session;
-    let host = &tasks.current.host;
+    let session = &current.session;
+    let host = &current.host;
     let mut startup = start.pick_session;
     app.apply_ui_prefs(host.ui_prefs());
     app.startup_notice = start.notice;
@@ -188,10 +187,9 @@ pub async fn run_terminal_with_host(
     loop {
         let result = local::drive(
             local::View {
-                session: &tasks.current.session,
-                host: &tasks.current.host,
-                waits: &mut tasks.current.waits,
-                parked: &tasks.parked,
+                session: &current.session,
+                host: &current.host,
+                waits: &mut current.waits,
             },
             &mut app,
             &mut tty,
@@ -200,40 +198,28 @@ pub async fn run_terminal_with_host(
             &mut events,
         )
         .await;
-        let store = app.recall.take();
-        let (target, action) = match result {
-            Ok(Some(next)) => next,
-            done => {
-                if let Some(store) = store {
-                    store.finish().await;
-                }
-                return done.map(|_| ());
-            }
-        };
-        // /new has always let the user move queued prompts to a blank
-        // editor for review. Never move a draft behind a recalled command.
-        let carry_queue = action == Action::New && !app.composer.has_draft();
-        if !carry_queue {
-            app.save_switch_draft();
-            if let Some(status) = &mut app.status {
-                status.push_str(" in previous session");
-            }
-        }
-        let anchor = tasks.attach(target, &mut app, startup).await?;
-        startup = false;
-        if let Some(store) = store {
+        if let Some(store) = app.recall.take() {
             store.finish().await;
         }
-        if carry_queue {
-            app.save_switch_draft();
+        let Some((target, action)) = result? else {
+            return Ok(());
+        };
+        if !startup {
+            app.switch_draft(&current.session, &target.session);
         }
+        // The destination is already open. A failed open never costs us
+        // the old writer; a successful one releases it before accepting input.
+        std::mem::replace(current, target)
+            .close(ion_agent::CloseMode::Drain)
+            .await?;
+        startup = false;
         match action {
             Action::Tree(target) => {
                 app.status = Some(
                     if !target.text.is_empty() {
                         app.restore_prompt(&target.text);
                         "Navigated session tree — edit the restored prompt and submit"
-                    } else if tasks.current.session.id() == &target.session {
+                    } else if current.session.id() == &target.session {
                         "Navigated to the branch tip"
                     } else {
                         "Navigated to an earlier revision"
@@ -250,15 +236,12 @@ pub async fn run_terminal_with_host(
         }
         let mut next = TuiApp::new(app.terminal_size.0, app.terminal_size.1);
         next.set_mode(app.mode);
-        // Resolve against each replay prefix, not a saved layout. Navigation
-        // during loading can replace the anchor before its item arrives.
-        next.viewport.set_anchor(anchor);
         next.inline_start = app.inline_start.next_session();
         next.apply_ui_prefs(app.ui_prefs());
         // The terminal may have resized while this draft was parked.
         app.composer.set_wrap_width(next.composer.wrap_width());
         next.composer = std::mem::take(&mut app.composer);
-        next.parked = std::mem::take(&mut app.parked);
+        next.drafts = std::mem::take(&mut app.drafts);
         next.inbox = std::mem::take(&mut app.inbox);
         next.status = app.status.take();
         app = next;
@@ -283,9 +266,9 @@ pub async fn run_terminal_with_mode(
 
 #[cfg(not(any(unix, windows)))]
 pub async fn run_terminal_with_host(
-    tasks: &mut crate::Tasks<impl crate::TuiHost>,
+    current: &mut crate::Task<impl crate::TuiHost>,
     mode: crate::Mode,
     _start: TerminalStart,
 ) -> Result<(), crate::TuiError> {
-    run_terminal_with_mode(&tasks.current.session, mode).await
+    run_terminal_with_mode(&current.session, mode).await
 }

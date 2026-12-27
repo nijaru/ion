@@ -82,7 +82,7 @@ pub struct SqliteJournal {
 }
 
 /// Detached identity, without a connection or writer lease.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct HistoryBinding {
     path: PathBuf,
     session: SessionId,

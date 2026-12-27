@@ -859,6 +859,11 @@ async fn model_can_yield_and_finish_a_command_on_the_next_turn() {
     tty.until_idle("Reader ready").await;
     let frame = tty.parser.screen().contents();
     assert!(frame.contains("read x"), "{frame}");
+    // An idle model can still own a live process. Switching must not kill
+    // the reader or throw away the handle needed to collect its output.
+    tty.send("/new\r").await;
+    tty.until_visible("Collect outstanding commands in /commands")
+        .await;
     tty.send("send the value\r").await;
     let (mut conn, _) = request(&sock).await;
     respond(

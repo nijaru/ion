@@ -72,8 +72,8 @@ pub struct TreeTarget {
 
 pub use ion_session::sqlite::HistoryBinding as TreeSource;
 
-pub(super) mod tasks;
-pub use tasks::{Task, Tasks};
+pub(super) mod task;
+pub use task::Task;
 
 pub struct Reload {
     pub meta: ModelMeta,
@@ -509,6 +509,11 @@ pub trait TuiHost: Sized {
     /// the future when the picker closes. `None` searches all folders.
     async fn sessions(&self, _cwd: Option<PathBuf>) -> Result<SessionRows, String> {
         Ok(Box::new(std::iter::empty()))
+    }
+
+    /// Whether a saved journal can be reached again through this host's picker.
+    fn lists_journal(&self, _path: &std::path::Path) -> bool {
+        true
     }
 
     async fn workspace_notice(&self, _session: &Session) -> Result<Option<String>, String> {

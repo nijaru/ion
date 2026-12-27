@@ -42,7 +42,7 @@ use controls::Surface;
 pub use host::{
     CredentialChange, ForkTarget, ModelCatalog, ModelFacts, ModelMeta, ModelOptions, ModelPricing,
     ModelSave, ModelSwitch, ProviderAccess, ProviderInfo, Reload, SessionRows, SkillCommand,
-    StatusOptions, Task, Tasks, ToolSetting, TreeSource, TreeTarget, TuiHost, UiPrefs,
+    StatusOptions, Task, ToolSetting, TreeSource, TreeTarget, TuiHost, UiPrefs,
 };
 #[cfg(windows)]
 pub use terminal::{ConsoleInput, ConsoleOutput};
@@ -126,13 +126,10 @@ pub enum Action {
     SessionName(String),
     Reload,
     New,
-    Tasks,
-    Attach(uuid::Uuid),
     Switch(ion_harness::SessionTarget),
     Fork(ForkTarget),
     Tree(TreeTarget),
     CloneSession,
-    ExitIfIdle,
     Exit,
 }
 
@@ -149,17 +146,11 @@ struct Cursor {
     rev: Seq,
 }
 
-struct Parked {
-    composer: Composer,
-    anchor: Option<crate::Anchor>,
-    label: String,
-}
-
 pub struct TuiApp {
     transcript: Transcript,
     composer: Composer,
     attachment: Option<attachment::Attachment>,
-    parked: HashMap<uuid::Uuid, Parked>,
+    drafts: HashMap<ion_session::sqlite::HistoryBinding, Composer>,
     inbox: commands::inbox::Inbox,
     recall: Option<recall::Store>,
     recall_through: Option<Seq>,
@@ -231,7 +222,7 @@ impl TuiApp {
             transcript: Transcript::new(),
             composer: Composer::default(),
             attachment: None,
-            parked: HashMap::new(),
+            drafts: HashMap::new(),
             inbox: Default::default(),
             recall: None,
             recall_through: None,

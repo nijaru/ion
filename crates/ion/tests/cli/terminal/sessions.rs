@@ -202,6 +202,11 @@ async fn inline_session_headers_separate_content_not_empty_sessions() {
     tty.ready().await;
     let header = concat!("ion v", env!("CARGO_PKG_VERSION"));
     for (count, answer) in [(1, "first answer"), (2, "second answer")] {
+        if count == 2 {
+            tty.send("/new\r").await;
+            tty.until_visible("Discard memory-only conversation?").await;
+            tty.send("\x1b[B\r").await;
+        }
         tty.send("/new\r/new\rhello\r").await;
         let (mut conn, _) = request(&sock).await;
         say(&mut conn, answer).await;
@@ -782,15 +787,14 @@ async fn reopen_recovers_with_the_saved_route_and_workspace() {
         }
         let mut tty = Pty::open(&mut cmd);
         tty.reply_cursor().await;
-        let _running = if flag == "/resume" {
+        if flag == "/resume" {
             tty.send("start here\r").await;
-            let (conn, req) = request(&sock).await;
+            let (mut conn, req) = request(&sock).await;
             assert_eq!(req["model"], "today");
-            tty.send("queued for review\x1b[13;3u/resume\r").await;
-            Some(conn)
-        } else {
-            None
-        };
+            say(&mut conn, "ready to leave").await;
+            tty.until_idle("ready to leave").await;
+            tty.send("/resume\r").await;
+        }
         if flag != "-c" {
             tty.until_visible("Tab scope").await;
             tty.until("\x1b[?2026l").await;
@@ -802,32 +806,11 @@ async fn reopen_recovers_with_the_saved_route_and_workspace() {
             tty.until("\x1b[?2026l").await;
             tty.send("\r").await;
         }
-        tty.until("/recover").await;
         if flag == "/resume" {
-            tty.until("Moved 1 queued prompt to draft").await;
-            let before = SqliteHistory::open(&path).unwrap().header().unwrap().rev;
-            tty.send("\x0e").await;
-            tty.until_frame("running task parked", |s| {
-                s.contains("Open tasks (1/2)") && s.contains("running")
-            })
-            .await;
-            tty.send("\r").await;
-            tty.until_visible("queued for review").await;
-            tty.send("\x0e").await;
-            tty.until_frame("paused task parked", |s| {
-                s.contains("Open tasks (1/2)") && s.contains("paused")
-            })
-            .await;
-            tty.send("\r").await;
-            tty.until_frame("still paused", |s| {
-                s.contains("/recover") && !s.contains("Open tasks")
-            })
-            .await;
-            assert_eq!(
-                SqliteHistory::open(&path).unwrap().header().unwrap().rev,
-                before
-            );
+            tty.until_visible("Discard memory-only conversation?").await;
+            tty.send("\x1b[B\r").await;
         }
+        tty.until("/recover").await;
         tty.send("/recover\r").await;
         let (mut conn, req) = request(&sock).await;
         assert_eq!(req["model"], "recorded");
@@ -916,12 +899,12 @@ async fn unavailable_paused_route_reopens_passively_and_recovers_after_login() {
 }
 
 #[tokio::test]
-async fn new_moves_queued_follow_ups_into_the_draft_without_sending() {
+async fn new_refuses_live_work_and_restores_follow_ups_without_sending() {
     for saved in [false, true] {
         let sock = listen().await;
         let cli = Cli::new();
         let home = save(&cli, vec![route("first", sock.local_addr().unwrap())]);
-        let mut cmd = cli.cmd(["--read-only"]);
+        let mut cmd = cli.cmd(["--read-only", "--fullscreen"]);
         if !saved {
             cmd.arg("--no-session");
         }
@@ -929,34 +912,44 @@ async fn new_moves_queued_follow_ups_into_the_draft_without_sending() {
         tty.ready().await;
         tty.send("keep running\r").await;
         let (mut conn, _) = request(&sock).await;
-        for i in 0..3 {
-            tty.send(&format!("first-{i}\x1b[13;3usecond-{i}\x1b[13;3u/new\r"))
-                .await;
-            tty.until_visible("Moved 2 queued prompts to draft").await;
-            let frame = tty.parser.screen().contents();
-            assert!(frame.contains(&format!("first-{i}")), "{frame}");
-            assert!(frame.contains(&format!("second-{i}")), "{frame}");
-
-            tty.send(" edited\r").await;
-            let req;
-            (conn, req) = request(&sock).await;
-            let prompts: Vec<_> = req["messages"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|m| m["role"] == "user")
-                .map(|m| m["content"].as_str().unwrap())
-                .collect();
-            assert_eq!(prompts, [format!("first-{i}\n\nsecond-{i} edited")]);
+        tty.send("first\x1b[13;3usecond\x1b[13;3u/new\r").await;
+        tty.until_frame("blocked switch", |s| {
+            s.contains("Wait for work to finish") && s.contains("first") && s.contains("second")
+        })
+        .await;
+        say(&mut conn, "ran to completion").await;
+        tty.until_idle("ran to completion").await;
+        tty.send(" edited\r").await;
+        let (mut conn, req) = request(&sock).await;
+        assert_eq!(
+            conversation(&req),
+            [
+                ("user", "keep running"),
+                ("assistant", "ran to completion"),
+                ("user", "first\n\nsecond edited"),
+            ]
+        );
+        say(&mut conn, "safe to switch").await;
+        tty.until_idle("safe to switch").await;
+        tty.send("/new\r").await;
+        if !saved {
+            tty.until_visible("Discard memory-only conversation?").await;
+            tty.send("\r").await;
+            tty.until_frame("kept conversation", |s| {
+                s.contains("safe to switch") && !s.contains("Discard memory-only")
+            })
+            .await;
+            tty.send("/new\r").await;
+            tty.until_visible("Discard memory-only conversation?").await;
+            tty.send("\x1b[B\r").await;
         }
+        tty.send("fresh start\r").await;
+        let (mut conn, req) = request(&sock).await;
+        assert_eq!(conversation(&req), [("user", "fresh start")]);
         say(&mut conn, "switch complete").await;
-        tty.until_visible("switch complete").await;
+        tty.until_idle("switch complete").await;
         tty.send("/quit\r").await;
         tty.done().await;
-        assert_eq!(
-            sock.into_std().unwrap().accept().unwrap_err().kind(),
-            io::ErrorKind::WouldBlock
-        );
         if saved {
             let mut inputs: Vec<_> = fs::read_dir(home.sessions())
                 .unwrap()
@@ -968,10 +961,8 @@ async fn new_moves_queued_follow_ups_into_the_draft_without_sending() {
             assert_eq!(
                 inputs,
                 [
-                    ["first-0\n\nsecond-0 edited"],
-                    ["first-1\n\nsecond-1 edited"],
-                    ["first-2\n\nsecond-2 edited"],
-                    ["keep running"],
+                    vec!["fresh start"],
+                    vec!["keep running", "first\n\nsecond edited"]
                 ]
             );
         }
@@ -1395,9 +1386,6 @@ fn journal_inputs(path: &Path) -> Vec<String> {
         .collect()
 }
 
-#[path = "tasks.rs"]
-mod tasks;
-
 #[tokio::test]
 async fn switching_projects_rebinds_same_named_skills_in_both_directions() {
     let sock = listen().await;
@@ -1519,6 +1507,37 @@ async fn failed_resume_typeahead(split: bool) {
 }
 
 #[tokio::test]
+async fn switching_does_not_strand_a_draft_in_an_unlisted_journal() {
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("test", "127.0.0.1:1")]);
+    let dir = home.sessions();
+    fs::create_dir_all(&dir).unwrap();
+    seeded(
+        cli.path(),
+        &dir,
+        "listed",
+        "other prompt",
+        "other answer",
+        SystemClock::default(),
+    )
+    .await;
+    let mut tty = Pty::open(&mut cli.cmd(["--session", "custom.db"]));
+    tty.ready().await;
+    tty.send("/resume\r").await;
+    tty.until_visible("Sessions · folder").await;
+    tty.send("\x1b[27uunsent text").await;
+    tty.until_visible("unsent text").await;
+    recall_command(&mut tty, "/resume").await;
+    select_session(&mut tty, "listed.db").await;
+    tty.until_frame("draft still reachable", |s| {
+        s.contains("isn't in /resume") && s.contains("unsent text")
+    })
+    .await;
+    tty.send("\x15/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn resume_keeps_unsent_input_with_its_journal() {
     let sock = listen().await;
     let cli = Cli::new();
@@ -1608,10 +1627,8 @@ async fn resume_keeps_unsent_input_with_its_journal() {
 
     // A refused switch is not a dismissal: don't silently start the queue
     // in the session the user tried to leave.
-    assert!(matches!(
-        SqliteJournal::open_existing(&a),
-        Err(ion_session::JournalError::LeaseHeld)
-    ));
+    // The inactive journal no longer has a writer in this process.
+    drop(SqliteJournal::open_existing(&a).unwrap());
     let locked = seeded(
         cli.path(),
         &dir,

@@ -420,7 +420,7 @@ fn help_shows_draft_aliases_and_contextual_actions() {
         "Alt+I · Attach or remove a local image; Alt+S sends with text",
         "/resume: Ctrl+S · Sort",
         "/model: Ctrl+S · Pin or unpin",
-        "/tasks · Switch open sessions (Ctrl+N)",
+        "/resume · Browse saved sessions",
         "/inbox · Review pending requests (Alt+R)",
     ] {
         assert!(rows.iter().any(|row| row.label.contains(hint)), "{hint}");

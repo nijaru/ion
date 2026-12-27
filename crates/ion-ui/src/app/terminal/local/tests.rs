@@ -30,7 +30,7 @@ async fn replacing_a_read_drops_only_the_superseded_request() {
 }
 
 #[tokio::test]
-async fn switch_keeps_both_writers_until_join_and_reports_every_retirement_error() {
+async fn closing_releases_writer_before_host_cleanup_and_reports_errors() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("old.db");
     let rt = Runtime::builder(
@@ -50,29 +50,13 @@ async fn switch_keeps_both_writers_until_join_and_reports_every_retirement_error
             Err(format!("fixture cleanup {}", self.0.display()))
         }
     }
-    let other = dir.path().join("other.db");
-    let mut tasks = crate::Tasks::new(rt.open_new(&path).await.unwrap(), Host(path.clone()));
-    let next = Task::new(rt.open_new(&other).await.unwrap(), Host(other.clone()));
-    let mut app = TuiApp::new(80, 24);
-    tasks
-        .attach(switch::Next::Open(next), &mut app, false)
-        .await
-        .unwrap();
-    for file in [&path, &other] {
-        assert!(matches!(
-            ion_session::SqliteJournal::open_existing(file),
-            Err(ion_session::JournalError::LeaseHeld)
-        ));
-    }
-    let err = tasks
-        .close(ion_agent::CloseMode::StopAndJoin)
-        .await
-        .unwrap_err();
-    assert_eq!(err.to_string().matches("fixture cleanup").count(), 2);
+    let task = Task::new(rt.open_new(&path).await.unwrap(), Host(path.clone()));
+    let err = task.close(ion_agent::CloseMode::Drain).await.unwrap_err();
+    assert!(err.to_string().contains("fixture cleanup"));
 }
 
 #[tokio::test]
-async fn a_failed_run_still_reports_its_receipt_when_shutdown_happens_in_another_task() {
+async fn a_failed_run_still_reports_its_receipt_at_shutdown() {
     let rt = Runtime::builder(
         ScriptedProvider::new([]),
         ModelRef {
@@ -82,9 +66,8 @@ async fn a_failed_run_still_reports_its_receipt_when_shutdown_happens_in_another
     )
     .build()
     .unwrap();
-    let mut tasks = crate::Tasks::new(rt.open_memory().await.unwrap(), ());
-    let run = tasks
-        .current
+    let mut task = Task::new(rt.open_memory().await.unwrap(), ());
+    let run = task
         .session
         .submit(Message {
             role: Role::User,
@@ -92,14 +75,8 @@ async fn a_failed_run_still_reports_its_receipt_when_shutdown_happens_in_another
         })
         .await
         .unwrap();
-    tasks.current.waits.run = Some(run);
-    let next = Task::new(rt.open_memory().await.unwrap(), ());
-    let mut app = TuiApp::new(80, 24);
-    tasks
-        .attach(switch::Next::Open(next), &mut app, false)
-        .await
-        .unwrap();
-    let err = tasks.close(ion_agent::CloseMode::Drain).await.unwrap_err();
+    task.waits.run = Some(run);
+    let err = task.close(ion_agent::CloseMode::Drain).await.unwrap_err();
     assert!(
         err.to_string().contains("scripted provider exhausted"),
         "{err}"
@@ -821,7 +798,7 @@ fn refused_admission_does_not_send_dependent_followups() {
 }
 
 #[tokio::test]
-async fn refused_input_survives_only_its_own_task_round_trip() {
+async fn refused_input_survives_only_its_own_journal_round_trip() {
     let rt = Runtime::builder(
         ScriptedProvider::new([]),
         ModelRef {
@@ -831,8 +808,9 @@ async fn refused_input_survives_only_its_own_task_round_trip() {
     )
     .build()
     .unwrap();
-    let mut tasks = crate::Tasks::new(rt.open_memory().await.unwrap(), ());
-    let next = Task::new(rt.open_memory().await.unwrap(), ());
+    let dir = tempfile::tempdir().unwrap();
+    let old = rt.open_new(dir.path().join("old.db")).await.unwrap();
+    let next = rt.open_new(dir.path().join("other.db")).await.unwrap();
     let mut app = TuiApp::new(80, 24);
     app.composer
         .replay_input("old workspace recall".into(), true);
@@ -841,17 +819,10 @@ async fn refused_input_survives_only_its_own_task_round_trip() {
     app.composer.insert("new draft");
     completed(&mut app, action, Err(RuntimeError::AdmissionCancelled)).unwrap();
     assert_eq!(app.composer.text(), "new draft");
-    app.save_switch_draft();
-    tasks
-        .attach(switch::Next::Open(next), &mut app, false)
-        .await
-        .unwrap();
+    app.switch_draft(&old, &next);
     assert_eq!(app.composer.text(), "");
     assert_eq!(app.composer.history().count(), 0);
-    tasks
-        .attach(switch::Next::Parked(0), &mut app, false)
-        .await
-        .unwrap();
+    app.switch_draft(&next, &old);
     assert_eq!(app.composer.text(), "new draft");
     assert_eq!(app.composer.history().count(), 1);
     app.composer.replay_input("older prompt".into(), true);
@@ -862,10 +833,8 @@ async fn refused_input_survives_only_its_own_task_round_trip() {
     app.key(crate::Key::Down);
     assert_eq!(app.composer.text(), "new draft");
     assert_eq!(app.next_action(), None);
-    tasks
-        .close(ion_agent::CloseMode::StopAndJoin)
-        .await
-        .unwrap();
+    old.close().await.unwrap();
+    next.close().await.unwrap();
 }
 
 #[test]

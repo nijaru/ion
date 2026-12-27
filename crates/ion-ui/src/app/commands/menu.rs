@@ -23,6 +23,7 @@ impl Menu {
             MenuKind::Thinking
                 | MenuKind::Speed
                 | MenuKind::Manage
+                | MenuKind::Discard
                 | MenuKind::Agent
                 | MenuKind::Inbox
                 | MenuKind::Note(_)
@@ -80,7 +81,7 @@ impl Menu {
             MenuKind::Tree => "Session tree",
             MenuKind::Commands if self.job_count() != 0 => "Commands",
             MenuKind::Commands => "Command history",
-            MenuKind::Tasks => "Open tasks",
+            MenuKind::Discard => "Discard memory-only conversation?",
             MenuKind::Inbox => "Inbox · all tasks",
             MenuKind::Question(_) => return "Question".into(),
             MenuKind::Review(_) => return "Review".into(),

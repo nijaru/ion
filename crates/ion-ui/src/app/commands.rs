@@ -20,7 +20,6 @@ mod scoped;
 mod sessions;
 pub(in crate::app) use sessions::PAGE as SESSION_PAGE;
 mod settings;
-mod tasks;
 pub(super) use settings::{Preference, Setting};
 
 pub(super) const SKILL: &str = "/skill:";
@@ -54,7 +53,6 @@ enum Kind {
     Login,
     Logout,
     Resume,
-    Tasks,
     Inbox,
     Changes,
     Commands,
@@ -92,12 +90,6 @@ impl Command {
             true,
         ),
         Self::new(Kind::Settings, "/settings", "Change preferences", false),
-        Self::new(
-            Kind::Tasks,
-            "/tasks",
-            "Switch open sessions (Ctrl+N)",
-            false,
-        ),
         Self::new(Kind::Resume, "/resume", "Browse saved sessions", false),
         Self::new(Kind::New, "/new", "Start a fresh session", false),
         Self::new(
@@ -215,14 +207,14 @@ pub(super) enum Choice {
     Pick(models::Pick),
     Thinking(Option<Effort>),
     Session(crate::SessionTarget),
-    Task(uuid::Uuid),
+    Stay,
+    Discard(Option<crate::SessionTarget>),
     Request(uuid::Uuid),
     Reply,
     Decline,
     Dismiss,
     Deny,
     Allow,
-    NewTask,
     Navigate(std::sync::Arc<navigation::Target>),
     MoreSessions,
     Provider(crate::ProviderInfo),
@@ -259,7 +251,7 @@ pub(super) enum MenuKind {
     Login,
     Logout,
     Sessions,
-    Tasks,
+    Discard,
     Inbox,
     Note(uuid::Uuid),
     Question(uuid::Uuid),
@@ -316,7 +308,7 @@ impl Choice {
         }
         for group in groups.into_values().filter(|g| g.len() > 1) {
             for row in group {
-                if let Self::Task(id) | Self::Agent(id) | Self::Job(id) = row.id {
+                if let Self::Agent(id) | Self::Job(id) = row.id {
                     row.label
                         .insert_str(0, &format!("{:06x} · ", id.as_u128() & 0xffffff));
                 }
@@ -464,8 +456,7 @@ impl TuiApp {
             },
             Kind::Logout if args.is_empty() => Action::ShowLogout,
             Kind::Logout => Action::Logout(args),
-            Kind::New => Action::New,
-            Kind::Tasks => Action::Tasks,
+            Kind::New => return self.switch_to(None),
             Kind::Recover => {
                 if self.passive {
                     self.queue_recovery();
@@ -495,6 +486,39 @@ impl TuiApp {
             }
         };
         self.actions.push_back(action);
+    }
+
+    fn switch_to(&mut self, target: Option<crate::SessionTarget>) {
+        // The startup picker has no conversation; its prompt belongs to the destination.
+        if self.session.ephemeral
+            && !matches!(self.inline_start, super::inline::Start::Picker)
+            && (!self.transcript.items().is_empty()
+                || self.replay_through.0 != 0
+                || self.composer.has_draft()
+                || self.pending.len() != 0)
+            && self.active.is_none()
+        {
+            self.save_switch_draft();
+            self.open_menu(
+                MenuKind::Discard,
+                vec![
+                    PickerRow {
+                        id: Choice::Stay,
+                        label: "Keep this conversation".into(),
+                        available: true,
+                    },
+                    PickerRow {
+                        id: Choice::Discard(target),
+                        label: "Discard and switch".into(),
+                        available: true,
+                    },
+                ],
+                None,
+            );
+        } else {
+            self.actions
+                .push_back(target.map_or(Action::New, Action::Switch));
+        }
     }
 
     fn history_ready(&mut self) -> bool {
@@ -750,7 +774,16 @@ impl TuiApp {
                     return true;
                 }
                 Choice::Thinking(level) => Action::Think(level),
-                Choice::Session(id) => Action::Switch(id),
+                Choice::Session(id) => {
+                    self.menu = None;
+                    self.switch_to(Some(id));
+                    return true;
+                }
+                Choice::Stay => {
+                    self.menu = None;
+                    return true;
+                }
+                Choice::Discard(target) => target.map_or(Action::New, Action::Switch),
                 Choice::Request(id) => {
                     self.show_request(id);
                     return true;
@@ -760,8 +793,6 @@ impl TuiApp {
                 | Choice::Dismiss
                 | Choice::Deny
                 | Choice::Allow => return true,
-                Choice::Task(id) => Action::Attach(id),
-                Choice::NewTask => Action::New,
                 Choice::Navigate(target) => std::sync::Arc::unwrap_or_clone(target).select(),
                 Choice::MoreSessions => {
                     menu.more_sessions();

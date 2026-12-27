@@ -172,7 +172,7 @@ async fn run_session(mut cli: Cli, headless: bool) -> Result<u8> {
         let scope = setup.tool_scope();
         let (session, workspace) = setup.open_scoped(open, &scope).await?;
         let host = setup::Host::new(&setup, scope, &cli, workspace);
-        let mut tasks = ion_ui::Tasks::new(session, host);
+        let mut task = ion_ui::Task::new(session, host);
         let mode = if cli.fullscreen || (!cli.inline && setup.fullscreen()) {
             ion_ui::Mode::Fullscreen
         } else {
@@ -188,16 +188,13 @@ async fn run_session(mut cli: Cli, headless: bool) -> Result<u8> {
         // Only the terminal owns signals once it can hand the tty to a cooked-mode child.
         let out = match ready_stop(stop.as_mut()).await {
             Some(reason) => Err(reason),
-            None => match ion_ui::run_terminal_with_host(&mut tasks, mode, start).await {
+            None => match ion_ui::run_terminal_with_host(&mut task, mode, start).await {
                 Err(ion_ui::TuiError::Signal(code)) => Err(Stop::Signal(code)),
                 res => Ok(res),
             },
         };
-        let binding = tasks.current().session.history_binding();
-        let closed = tasks
-            .close(CloseMode::StopAndJoin)
-            .await
-            .map_err(Into::into);
+        let binding = task.session.history_binding();
+        let closed = task.close(CloseMode::StopAndJoin).await.map_err(Into::into);
         if matches!(out, Ok(Ok(())))
             && closed.is_ok()
             && let Some(binding) = binding

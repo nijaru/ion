@@ -138,10 +138,13 @@ impl Target {
         }
     }
 
+    pub fn in_catalog(dir: &Path, path: &Path) -> io::Result<bool> {
+        Ok(path.parent() == Some(dir.canonicalize()?.as_path())
+            && path.extension().is_some_and(|e| e == "db"))
+    }
+
     pub fn listed(dir: &Path, target: SessionTarget) -> Result<Self> {
-        if target.path.parent() != Some(dir.canonicalize()?.as_path())
-            || target.path.extension().is_none_or(|e| e != "db")
-        {
+        if !Self::in_catalog(dir, &target.path)? {
             return Err(input("Invalid saved session").into());
         }
         let saved = Saved::listed(&target)?;

@@ -220,7 +220,7 @@ pub(super) fn target(
     if cut.session != session || cut.digest != sig {
         return Err(input("Tree point changed; list sessions again").into());
     }
-    // A sibling prompt can share this cut with a parked session. Editing it
+    // A sibling prompt can share this cut with another session. Editing it
     // needs a new draft owner; only an explicit tip visit reuses the journal.
     if text.is_empty() && history.rev()? == through {
         return Target::listed(dir, branch_target(&src, cut.session, through)?);

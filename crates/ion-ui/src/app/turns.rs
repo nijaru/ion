@@ -35,8 +35,6 @@ impl Action {
                 Self::SendImage
                     | Self::New
                     | Self::Switch(_)
-                    | Self::Tasks
-                    | Self::Attach(_)
                     | Self::Tree(_)
                     | Self::Fork(_)
                     | Self::CloneSession
@@ -193,17 +191,9 @@ impl TuiApp {
             action
         } else if let Some(action) = self.actions.pop_front() {
             action
-        } else if allow_start
-            && self.ready_follow_up()
-            && !self.menu.as_ref().is_some_and(|menu| {
-                matches!(
-                    menu.kind,
-                    super::commands::MenuKind::Sessions | super::commands::MenuKind::Tasks
-                )
-            })
-        {
+        } else if allow_start && self.ready_follow_up() && self.sessions_scope().is_none() {
             // Settlement can race session discovery or selection. Let the
-            // switch park unsent work, or resume it if the picker is dismissed.
+            // switch save unsent input as a draft, or resume it if the picker is dismissed.
             self.pending
                 .follow_ups
                 .pop_front()?

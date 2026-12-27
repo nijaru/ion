@@ -87,17 +87,7 @@ async fn compaction_auth_is_guarded_disabled_reloaded_and_fresh_in_new_sessions(
     tty.until("Compaction model summary-local/summarizer unavailable; run /login")
         .await;
 
-    // The parked task also owns a summarizer. Don't accept a key we
-    // cannot install there, even when the old binding is unavailable.
-    tty.send("/login summary-local\r").await;
-    tty.until_visible("Multiple tasks open · quit Ion before changing credentials")
-        .await;
-    assert!(store.api_key("summary-local").unwrap().is_none());
-    tty.send("/quit\r").await;
-    tty.done().await;
-
-    let mut tty = Pty::open(&mut cli.cmd(args));
-    tty.ready().await;
+    // The old summarizer is closed. Changing credentials no longer needs a restart.
     login_key(&mut tty, "summary-local").await;
     tty.until("Compaction model summary-local/summarizer reloaded")
         .await;
@@ -114,12 +104,9 @@ async fn compaction_auth_is_guarded_disabled_reloaded_and_fresh_in_new_sessions(
         tty.until_visible("Context compacted").await;
     }
     tty.send("/logout summary-local\r").await;
-    tty.until_visible("Multiple tasks open · quit Ion before changing credentials")
+    tty.until_visible("Removed stored API key for summary-local")
         .await;
-    assert_eq!(
-        store.api_key("summary-local").unwrap().as_deref(),
-        Some(super::auth::KEY)
-    );
+    assert!(store.api_key("summary-local").unwrap().is_none());
     tty.send("/quit\r").await;
     tty.done().await;
 }
