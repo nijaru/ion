@@ -188,11 +188,10 @@ async fn skips_ephemeral_external_and_unsafe_launches() {
     ] {
         let mut tty = Pty::open(cli.cmd(args).env("OSC7577_TOKEN", TOKEN));
         tty.reply_cursor().await;
-        let mut output = tty.take_until("\x1b[?25h").await;
+        tty.until_clean("\x1b[?25h", Some(OSC)).await;
         // Registration is asynchronous. Exercise input after first paint too.
-        tty.send("still editing").await;
-        output.extend(tty.take_until("still editing").await);
-        assert!(!String::from_utf8_lossy(&output).contains(OSC));
+        tty.send("Z").await;
+        tty.until_clean("Z", Some(OSC)).await;
         tty.send("\x15/quit\r").await;
         tty.done().await;
     }
