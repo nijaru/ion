@@ -71,25 +71,35 @@ A `subagent` call waits by default. With `"background":true` it returns a run
 ID and delivers the report later. Independent calls in a batch can run in
 parallel.
 
-Use `subagent` to list live runs (`{"action":"status"}`),
-correct a run (`{"action":"steer","run":"…","message":"…"}`) or request
-cancellation (`{"action":"stop","run":"…"}`). A run ID never starts new work.
+Use `subagent` to list configured routes (`{"action":"models"}`), list live
+runs (`{"action":"status"}`), correct a run
+(`{"action":"steer","run":"…","message":"…"}`) or request cancellation
+(`{"action":"stop","run":"…"}`). Control actions never start new work.
 Stopping the parent cancels and joins its outstanding children. It doesn't
 undo edits.
 
-Children start with their own conversation. They cannot delegate or use
-the human `ask` tool. Return blockers in the report or use [messaging](#messaging)
-to ask the parent from a background run.
-They use the parent's model and workspace
+Children start with their own conversation unless `"fork":true` copies the
+parent's settled prefix (mutually exclusive with `resume`; the current turn
+stays out of the copy, and write authority is never inherited). Children cannot
+delegate or use the human `ask` tool. Return blockers in the report or use
+[messaging](#messaging) to ask the parent from a background run.
+Fresh children use the parent's model and workspace
 unless a configured model or existing directory is selected. Use separate
 worktrees for concurrent edits; children share the filesystem.
 
 - Use `thinking` (for example, `"thinking":"low"`) to override effort for one
   call. Otherwise the same route inherits the parent's active effort and a
-  different route uses its own default. Repeat overrides on resume.
+  different route uses its own default. Switching `model` on `resume` without
+  `thinking` resets effort to the new model's default.
 - A new child gets active read-only tools and `message` if enabled. If none
   are active, specify tools. An explicit list replaces the defaults; `[]` means reasoning
   only. Shell and write access always require explicit selection.
+- Pass an object JSON Schema in `schema` (up to 16 KiB) for structured output.
+  The child receives a direct `reply` tool—even with `tools: []`—whose
+  validated object is returned as `reply` once the batch settles cleanly.
+  Finishing without calling `reply` fails with the child's `resume` ID;
+  unknown sibling effects and pending steering are preserved rather than
+  masked. Repeat `schema` on a follow-up.
 - The parent receives the final answer, not the child's tool-round narration.
   An incomplete report includes a reason and may contain partial work. Check
   effects before retrying. A clipped preview is distinct from an unfinished turn.
@@ -97,9 +107,10 @@ worktrees for concurrent edits; children share the filesystem.
   not as a resume instruction. Check the journal and any external effects
   before retrying. Use `ion inspect ID` for managed sessions.
 - Other saved reports include a `resume` ID for follow-ups from the same parent.
-  Repeat a different model or directory. Without an explicit tool list,
-  resuming keeps previously selected tools that are still active and in the
-  default child set. In-memory children cannot be resumed.
+  Resuming inherits the child's saved model and workspace when omitted. Without
+  an explicit tool list, resuming keeps previously selected tools that are
+  still active and in the default child set (never implicitly restoring shell
+  or write tools). In-memory children cannot be resumed.
 
 ## Messaging
 
