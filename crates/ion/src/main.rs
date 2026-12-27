@@ -18,6 +18,7 @@ use clap::Parser;
 use ion_agent::CloseMode;
 use ion_ai::{ContentPart, Message, Role};
 use ion_proto::stdio;
+use ion_tui::screen::ProgramResume;
 
 use args::{AcpArgs, AcpCommand, Cli, Command};
 use setup::Launch;
@@ -27,8 +28,27 @@ static ALLOC: monty_alloc::LimitedAllocator = monty_alloc::LimitedAllocator;
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
+fn main() -> ExitCode {
+    // Strip even malformed tokens, and in every mode: tools, editors and
+    // protocol clients must never inherit permission to register commands.
+    let token = std::env::var_os("OSC7577_TOKEN");
+    if token.is_some() {
+        // SAFETY: first thing in single-threaded startup, before Tokio or
+        // any other threads that might read the process environment.
+        #[expect(unsafe_code, reason = "remove_var requires single-threaded startup")]
+        unsafe {
+            std::env::remove_var("OSC7577_TOKEN")
+        };
+    }
+    launch(
+        token
+            .and_then(|s| s.into_string().ok())
+            .and_then(ProgramResume::new),
+    )
+}
+
 #[tokio::main]
-async fn main() -> ExitCode {
+async fn launch(program_resume: Option<ProgramResume>) -> ExitCode {
     let cli = Cli::parse();
     let headless = cli.cmd.is_none() && (cli.print || !io::stdout().is_terminal());
     if let Err(err) = cli.validate(headless) {
@@ -38,7 +58,7 @@ async fn main() -> ExitCode {
         diagnostic(err);
         return ExitCode::FAILURE;
     }
-    let out = run(cli, headless).await;
+    let out = run(cli, headless, program_resume).await;
     ion_harness::auth::AuthStore::drain_in_flight().await;
     match out {
         Ok(code) => ExitCode::from(code),
@@ -63,7 +83,7 @@ fn diagnostic(msg: impl std::fmt::Display) {
     }
 }
 
-async fn run(mut cli: Cli, headless: bool) -> Result<u8> {
+async fn run(mut cli: Cli, headless: bool, program_resume: Option<ProgramResume>) -> Result<u8> {
     match cli.cmd.take() {
         Some(Command::Inspect { path, children }) => local::inspect(&path, children, cli.json)?,
         Some(Command::Models) => local::models(cli.json)?,
@@ -89,7 +109,7 @@ async fn run(mut cli: Cli, headless: bool) -> Result<u8> {
         Some(Command::Acp(AcpArgs { cmd: None })) => {
             ion_proto::acp::serve_stdio(setup::acp(cli).await?).await?;
         }
-        None => return run_session(cli, headless).await,
+        None => return run_session(cli, headless, program_resume).await,
     }
     Ok(0)
 }
@@ -118,7 +138,11 @@ fn session_in_use() -> Box<dyn Error + Send + Sync> {
         "Session already open. Quit the other Ion process or wait for the closed terminal to release it, then retry.").into()
 }
 
-async fn run_session(mut cli: Cli, headless: bool) -> Result<u8> {
+async fn run_session(
+    mut cli: Cli,
+    headless: bool,
+    program_resume: Option<ProgramResume>,
+) -> Result<u8> {
     let stop = shutdown(cli.timeout)?;
     tokio::pin!(stop);
     let args = std::mem::take(&mut cli.prompts);
@@ -179,6 +203,7 @@ async fn run_session(mut cli: Cli, headless: bool) -> Result<u8> {
             ion_ui::Mode::Inline
         };
         let start = ion_ui::TerminalStart {
+            program_resume,
             prompt: prompts.pop(),
             notice,
             hold_prompt,

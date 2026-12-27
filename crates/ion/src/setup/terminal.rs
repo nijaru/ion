@@ -26,6 +26,7 @@ use super::{Setup, ToolScope, build_provider, discover};
 mod credentials;
 mod models;
 mod providers;
+mod resume;
 mod routes;
 mod sessions;
 mod tools;
@@ -93,6 +94,14 @@ impl TuiHost for Host<'_> {
 
     fn on_quit(&self, session: &Session) {
         session.request_close(ion_agent::CloseMode::StopAndJoin);
+    }
+
+    async fn program_resume(
+        &self,
+        session: &Session,
+        cwd: &std::path::Path,
+    ) -> Option<ion_tui::screen::ResumeCommand> {
+        self.resume_command(session, cwd).await
     }
 
     fn input_history_dir(&self) -> Option<PathBuf> {

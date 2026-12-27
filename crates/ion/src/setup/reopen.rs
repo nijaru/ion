@@ -241,6 +241,37 @@ fn bare_id(raw: &str) -> bool {
             .all(|c| c.is_ascii_hexdigit() || c == b'-')
 }
 
+fn generated_id(id: &str) -> bool {
+    let id = id.strip_prefix(FORK_PREFIX).unwrap_or(id);
+    uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id)
+}
+
+/// Only a complete, unique lookup is safe for unattended restoration.
+/// Never fall back to a path: --session PATH creates a missing journal.
+pub(super) fn resume_selector(
+    home: &IonHome,
+    binding: &ion_session::sqlite::HistoryBinding,
+    id: &SessionId,
+) -> Option<String> {
+    if !home.path().is_absolute() || !generated_id(&id.0) {
+        return None;
+    }
+    let selector = format!("id:{}", id.0);
+    let deadline = Instant::now() + Duration::from_millis(25);
+    let (path, found) = lookup(
+        home,
+        Path::new(&selector),
+        LookupScope::Roots,
+        Some(deadline),
+    )
+    .ok()??;
+    if path != binding.path() || found != *id {
+        return None;
+    }
+    binding.open().ok()?;
+    Some(selector)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LookupScope {
     Roots,
@@ -296,6 +327,9 @@ fn lookup(
             dirs.push(children);
         }
     }
+    // A missing full id:UUID must never resolve to, e.g., fork-UUID.
+    // Keep fragments available for manual selection.
+    let allow_partial = query.len() >= 8 && !(raw.starts_with("id:") && generated_id(query));
     let mut exact = Vec::new();
     let mut partial = Vec::new();
     for dir in dirs {
@@ -324,13 +358,13 @@ fn lookup(
                 row.id
             } else {
                 // An unreadable journal could be a backup with the same ID.
-                // Don't advertise a bare selector on incomplete evidence.
+                // Don't advertise a selector on incomplete evidence.
                 SqliteHistory::try_session_id(&path)?
             };
             let id = &session.0;
             if id == query {
                 exact.push((path, session));
-            } else if query.len() >= 8 && (id.starts_with(query) || id.ends_with(query)) {
+            } else if allow_partial && (id.starts_with(query) || id.ends_with(query)) {
                 partial.push((path, session));
             }
         }

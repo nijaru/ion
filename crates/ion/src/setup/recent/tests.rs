@@ -57,6 +57,24 @@ fn id_index_tracks_missing_moved_duplicate_and_replaced_journals() {
 }
 
 #[test]
+fn exact_resume_never_substitutes_a_fork_or_creates_a_missing_journal() {
+    let (_temp, home) = home();
+    let id = uuid::Uuid::now_v7().to_string();
+    let selector = PathBuf::from(format!("id:{id}"));
+    named(
+        &home.sessions().join("different.db"),
+        &format!("fork-{id}"),
+        home.path(),
+    );
+    assert!(Target::named(&home, selector, false).is_err());
+    assert!(
+        resolve_arg(&home, Path::new(&format!("id:{}", &id[id.len() - 8..])))
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
 fn an_open_writer_can_change_visibility_in_the_wal_without_changing_revision() {
     let (_temp, home) = home();
     let dir = home.sessions();

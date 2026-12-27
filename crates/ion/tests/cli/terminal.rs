@@ -29,6 +29,8 @@ mod find;
 mod images;
 #[path = "terminal/mcp.rs"]
 mod mcp;
+#[path = "terminal/program_resume.rs"]
+mod program_resume;
 #[path = "terminal/progress.rs"]
 mod progress;
 #[path = "terminal/recovery.rs"]

@@ -347,7 +347,7 @@ pub struct Tuning {
 }
 
 impl Tuning {
-    fn flags(&self) -> [(bool, &'static str); 16] {
+    pub(crate) fn flags(&self) -> [(bool, &'static str); 16] {
         [
             (self.tools.is_some(), "--tools"),
             (self.exclude_tools.is_some(), "--exclude-tools"),

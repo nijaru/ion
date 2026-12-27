@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 base64.workspace = true
+sha2.workspace = true
 crossterm = { version = "0.29.0", default-features = false }
 unicode-width = "0.2.2"
 unicode-segmentation = "1.13.3"

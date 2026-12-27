@@ -30,6 +30,7 @@ mod editor;
 
 #[derive(Default)]
 pub struct TerminalStart {
+    pub program_resume: Option<ion_tui::screen::ProgramResume>,
     pub prompt: Option<String>,
     pub notice: Option<String>,
     pub hold_prompt: bool,
@@ -164,6 +165,7 @@ pub async fn run_terminal_with_host(
     let mut startup = start.pick_session;
     app.apply_ui_prefs(host.ui_prefs());
     app.startup_notice = start.notice;
+    app.program_resume = start.program_resume;
     let mut events = VecDeque::new();
     if let Some(text) = start.prompt {
         if start.hold_prompt
@@ -237,6 +239,7 @@ pub async fn run_terminal_with_host(
         let mut next = TuiApp::new(app.terminal_size.0, app.terminal_size.1);
         next.set_mode(app.mode);
         next.inline_start = app.inline_start.next_session();
+        next.program_resume = app.program_resume.take();
         next.apply_ui_prefs(app.ui_prefs());
         // The terminal may have resized while this draft was parked.
         app.composer.set_wrap_width(next.composer.wrap_width());

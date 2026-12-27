@@ -6,8 +6,10 @@ mod alternate;
 mod ansi;
 mod clipboard;
 mod inline;
+mod resume;
 mod status;
 use ansi::{attributes, position};
+pub use resume::{ProgramResume, ResumeCommand};
 pub use status::ProgramStatus;
 
 pub const CLIPBOARD_LIMIT: usize = 64 * 1024;

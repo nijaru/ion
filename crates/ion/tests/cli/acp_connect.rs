@@ -65,6 +65,31 @@ async fn next(rx: &mut BufReader<ChildStdout>) -> Value {
 }
 
 #[tokio::test]
+async fn program_resume_token_is_stripped_before_noninteractive_children() {
+    for token in ["dummy-token-replace-me", "invalid token fixture!"] {
+        let cli = Cli::new();
+        let peer = r#"test -z "${OSC7577_TOKEN+x}" && : > stripped"#;
+        let out = run(cli
+            .cmd([
+                "acp",
+                "connect",
+                "--list-options",
+                "--",
+                "/bin/sh",
+                "-c",
+                peer,
+            ])
+            .env("OSC7577_TOKEN", token))
+        .await;
+        assert!(cli.path().join("stripped").is_file());
+        for bytes in [out.stdout, out.stderr] {
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(!text.contains(token) && !text.contains("\x1b]7577;"));
+        }
+    }
+}
+
+#[tokio::test]
 async fn peer_selects_model_before_dependent_thinking_level() {
     let cli = Cli::new();
     // The second model adds a select option that wasn't present at session/new.

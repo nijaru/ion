@@ -320,6 +320,16 @@ pub trait TuiHost: Sized {
     /// A host that owns execution can request shutdown here and join on return.
     fn on_quit(&self, _session: &Session) {}
 
+    /// Return only a safe, repeatable command for this attachment. None
+    /// withdraws the previous session's program resume record.
+    async fn program_resume(
+        &self,
+        _session: &Session,
+        _cwd: &std::path::Path,
+    ) -> Option<ion_tui::screen::ResumeCommand> {
+        None
+    }
+
     /// Opt into workspace-scoped editor recall for saved sessions.
     fn input_history_dir(&self) -> Option<PathBuf> {
         None

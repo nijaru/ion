@@ -93,6 +93,13 @@ async fn interact<W: Write, H: TuiHost>(
         .and_then(crate::app::history::Reader::start);
     let (mut observer, status) = session.observe_with_status().await?;
     app.session = Snapshot::read(session, host).await?;
+    if let Some(resume) = &mut app.program_resume {
+        let command = match &app.session.settings {
+            Some(settings) => host.program_resume(session, &settings.cwd).await,
+            None => None,
+        };
+        resume.set(command);
+    }
     app.recall_through = Some(status.rev);
     if let Err(err) = app.sync_input_history(host).await {
         app.status = Some(err.into());
@@ -529,6 +536,9 @@ pub(super) fn resume<W: Write>(
     out: &mut ShadowDiff<W>,
 ) -> Result<(), TuiError> {
     out.set_inline_origin(tty.resume()?);
+    if let Some(resume) = &mut app.program_resume {
+        resume.report_again();
+    }
     let (w, h) = tty.size();
     app.resize(w, h);
     Ok(())
@@ -543,7 +553,7 @@ async fn drain<W: Write>(out: &mut ShadowDiff<W>) -> io::Result<()> {
 }
 
 async fn clear_dock<W: Write>(
-    app: &TuiApp,
+    app: &mut TuiApp,
     out: &mut ShadowDiff<W>,
     editor: bool,
 ) -> Result<(), TuiError> {
@@ -554,6 +564,12 @@ async fn clear_dock<W: Write>(
             // The inline dock may be hidden underneath the alternate screen.
             out.leave_alt(None)?;
         } else {
+            if let Some(resume) = &mut app.program_resume {
+                // Clear on explicit exit, never EOF, SIGHUP or SIGTERM.
+                resume.set(None);
+                resume.flush(out)?;
+                drain(out).await?;
+            }
             out.program_status("ion", ProgramStatus::Clear)?;
         }
         drain(out).await?;

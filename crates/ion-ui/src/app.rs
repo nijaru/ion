@@ -206,6 +206,7 @@ pub struct TuiApp {
     history: Option<history::Reader>,
     log: Option<history::log::Log>,
     copy: Option<String>,
+    program_resume: Option<ion_tui::screen::ProgramResume>,
     live_dirty: bool,
     actions: VecDeque<Action>,
 }
@@ -277,6 +278,7 @@ impl TuiApp {
             history: None,
             log: None,
             copy: None,
+            program_resume: None,
             live_dirty: false,
             actions: VecDeque::new(),
         };
@@ -481,6 +483,12 @@ impl TuiApp {
             return Ok(None);
         }
         self.finish_row(out);
+        if let Some(resume) = &mut self.program_resume
+            && resume.flush(out)? == WriteStatus::Accepted
+        {
+            self.scheduler.immediate();
+            return Ok(None);
+        }
         if let Some(text) = self
             .copy
             .take()

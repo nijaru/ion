@@ -71,6 +71,7 @@ impl Cli {
             .env("ION_HOME", self.home())
             .env("HOME", self.user_home())
             .env("USERPROFILE", self.user_home())
+            .env_remove("OSC7577_TOKEN")
             .env_remove("OPENAI_API_KEY")
             .env_remove("ANTHROPIC_API_KEY")
             .env_remove("GEMINI_API_KEY")
