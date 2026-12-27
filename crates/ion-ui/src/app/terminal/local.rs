@@ -208,12 +208,10 @@ pub(super) async fn drive<W: Write>(
                 }
                 Action::AttachImage => app.attach_image().await,
                 Action::SendImage => {
-                    // Physical settlement is not permission to replace the prior task wait.
-                    if task.is_some() || app.busy() {
-                        app.status = Some("Task still settling · retry Alt+S when idle".into());
-                    } else if let Some(run) = app.send_image(session).await? {
-                        task = Some(run.wait().boxed());
-                    }
+                    command = Some((
+                        CancellationToken::new(),
+                        app.send_image(session).boxed_local(),
+                    ));
                     app.scheduler.immediate();
                 }
                 Action::Compact(instructions) => {
@@ -317,7 +315,9 @@ pub(super) async fn drive<W: Write>(
         #[cfg(windows)]
         let input = std::future::pending::<io::Result<()>>();
         tokio::select! {
-            ready = input => ready?,
+            // Buffered edits wait for the image receipt. A full input batch
+            // leaves the descriptor readable, so don't spin on readiness.
+            ready = input, if !app.sending_image() || events.is_empty() => ready?,
             res = signal.recv(false) => return Err(TuiError::Signal(res?)),
             result = optional(branch.as_mut()) => {
                 branch = None;

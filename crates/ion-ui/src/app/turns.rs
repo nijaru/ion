@@ -25,6 +25,7 @@ impl Action {
         matches!(
             self,
             Self::Resume
+                | Self::SendImage
                 | Self::Shell(_)
                 | Self::Submit {
                     intent: Intent::Start | Intent::FollowUp,
@@ -170,6 +171,13 @@ impl TuiApp {
         } else {
             return None;
         };
+        // The reviewed pair must not replace an earlier task's join or wait
+        // in the queue while the user can still edit it.
+        if action == Action::SendImage && (!allow_start || self.busy()) {
+            self.status = Some("Task still settling · retry Alt+S when idle".into());
+            self.scheduler.immediate();
+            return None;
+        }
         if action.admits() {
             self.pending.start = Admission::InFlight;
         }

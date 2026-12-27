@@ -611,13 +611,83 @@ async fn compaction_conflict_keeps_dependent_input_with_the_retried_start() {
 }
 
 #[test]
-fn uncertain_admission_does_not_offer_the_prompt_for_resubmission() {
+fn uncertain_admission_does_not_offer_input_for_resubmission() {
+    for text in ["possibly committed", "!touch file", "!!touch file"] {
+        let mut app = TuiApp::new(80, 24);
+        app.composer.insert(text);
+        app.key(crate::Key::Enter);
+        let action = app.next_action().unwrap();
+        let uncertain = ion_session::JournalError::CommitUncertain("lost receipt".into());
+        assert!(completed(&mut app, action, Err(uncertain.into())).is_err());
+        app.key(crate::Key::Up);
+        assert!(app.composer.text().is_empty());
+        assert_eq!(app.next_action(), None);
+    }
+}
+
+#[test]
+fn busy_shell_restores_the_command_without_releasing_dependent_work() {
+    for draft in ["", "new draft"] {
+        let mut app = TuiApp::new(80, 24);
+        app.composer.insert("!!generate report");
+        app.key(crate::Key::Enter);
+        let action = app.next_action().unwrap();
+        if !draft.is_empty() {
+            app.queue_prompt("publish".into(), true);
+            app.composer.insert(draft);
+        }
+        let busy = ion_session::JournalError::Busy("writer busy".into());
+        completed(&mut app, action, Err(busy.into())).unwrap();
+        assert!(!app.busy() && !app.operator);
+        assert_eq!(app.next_action(), None);
+        if !draft.is_empty() {
+            assert_eq!(app.composer.take(), "publish\n\nnew draft");
+            app.key(crate::Key::Up);
+        }
+        assert_eq!(app.shell_draft(), Some(("generate report", false)));
+    }
+}
+
+#[test]
+fn image_receipt_preserves_review_and_buffered_edits_only_on_refusal() {
+    use crate::{TermEvent, app::attachment::Attachment};
     let mut app = TuiApp::new(80, 24);
-    app.queue_prompt("possibly committed".into(), false);
+    app.composer.insert("describe");
+    app.attachment = Some(Attachment::Ready {
+        path: "photo.png".into(),
+        image: ion_ai::ImageData {
+            media_type: "image/png".into(),
+            data_b64: "AA==".into(),
+        },
+        model: ModelRef {
+            provider: ProviderId("test".into()),
+            model: ModelId("test".into()),
+        },
+        review: Default::default(),
+    });
+    app.actions.push_back(Action::SendImage);
+    assert_eq!(app.dispatch(false), None);
+    assert!(!app.busy());
+    app.actions.push_back(Action::SendImage);
+    let action = app.next_action().unwrap();
+    let mut events = VecDeque::from([TermEvent::Resize(90, 24), TermEvent::Paste(" it".into())]);
+    let out = ShadowDiff::new(Vec::new());
+    app.pump_input(&mut events, &out).unwrap();
+    assert_eq!(app.size, (90, 24));
+    assert_eq!(app.composer.text(), "describe");
+    let busy = ion_session::JournalError::Busy("writer busy".into());
+    completed(&mut app, action, Err(busy.into())).unwrap();
+    assert!(app.status.as_deref().unwrap().contains("Image not sent"));
+    assert!(
+        matches!(&app.attachment, Some(Attachment::Ready { image, .. }) if image.data_b64 == "AA==")
+    );
+    assert_eq!(app.next_action(), None);
+    app.pump_input(&mut events, &out).unwrap();
+    assert_eq!(app.composer.text(), "describe it");
+    app.actions.push_back(Action::SendImage);
     let action = app.next_action().unwrap();
     let uncertain = ion_session::JournalError::CommitUncertain("lost receipt".into());
-    assert!(completed(&mut app, action, Err(RuntimeError::Journal(uncertain))).is_err());
-    assert!(app.composer.text().is_empty());
+    assert!(completed(&mut app, action, Err(uncertain.into())).is_err());
     assert_eq!(app.next_action(), None);
 }
 

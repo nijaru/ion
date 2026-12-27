@@ -172,6 +172,12 @@ pub(super) fn completed(
                 }
             }
             Action::Shell(text) => app.remember_input(text.clone(), false),
+            Action::SendImage => {
+                app.status = None;
+                app.attachment = None;
+                let text = app.composer.take();
+                app.remember_input(text, true);
+            }
             _ => {}
         }
     }
@@ -252,25 +258,12 @@ pub(super) fn completed(
         (Action::Shell(text), Err(RuntimeError::AdmissionCancelled)) => {
             app.restore_shell(text, "Shell command not run");
         }
-        (
-            Action::Shell(text),
-            Err(
-                err @ (RuntimeError::Tool(_)
-                | RuntimeError::Machine(_)
-                | RuntimeError::Compacting
-                | RuntimeError::PassiveTurn(_)
-                | RuntimeError::InvalidConfig(_)),
-            ),
-        ) => {
+        (Action::Shell(text), Err(err @ RuntimeError::Tool(_))) => {
             app.restore_shell(text, &err.to_string());
         }
+        (Action::SendImage, Err(err @ RuntimeError::Wire(_))) => app.image_refused(err),
         (Action::Submit { text, .. }, Err(RuntimeError::Wire(ion_ai::WireError::Auth(msg)))) => {
             app.restore(text, &msg);
-        }
-        // Busy is a refused admission. An uncertain commit must still propagate:
-        // returning its text for resubmission could duplicate the input.
-        (Action::Submit { text, .. }, Err(err @ RuntimeError::Journal(JournalError::Busy(_)))) => {
-            app.restore(text, &err.to_string());
         }
         (Action::Submit { text, .. }, Err(RuntimeError::AdmissionCancelled)) => {
             app.restore(text, "Prompt cancelled");
@@ -308,6 +301,23 @@ pub(super) fn completed(
         ) => {
             app.restore(text, "Target turn is stopping");
         }
+        // Only definite refusals return input to the editor. In particular,
+        // a lost commit acknowledgement must never offer a command again.
+        (
+            action,
+            Err(
+                err @ (RuntimeError::Journal(JournalError::Busy(_))
+                | RuntimeError::Machine(_)
+                | RuntimeError::Compacting
+                | RuntimeError::PassiveTurn(_)
+                | RuntimeError::InvalidConfig(_)),
+            ),
+        ) => match action {
+            Action::Submit { text, .. } => app.restore(text, &err.to_string()),
+            Action::Shell(text) => app.restore_shell(text, &err.to_string()),
+            Action::SendImage => app.image_refused(err),
+            _ => return Err(err.into()),
+        },
         (_, Err(err)) => return Err(err.into()),
         (_, Ok(_)) => {}
     }

@@ -147,42 +147,32 @@ impl TuiApp {
         ));
     }
 
-    // Keep the editor intact until the actor accepts the exact reviewed
-    // pair. A lost commit acknowledgement is fatal, not a retryable refusal.
-    pub(super) async fn send_image(
+    pub(super) fn sending_image(&self) -> bool {
+        self.attachment.is_some()
+            && (self.pending.in_flight() || self.actions.front() == Some(&Action::SendImage))
+    }
+
+    pub(super) fn send_image<'a>(
         &mut self,
-        session: &SessionClient,
-    ) -> Result<Option<Run>, RuntimeError> {
+        session: &'a SessionClient,
+    ) -> impl Future<Output = (Action, Result<Option<Run>, RuntimeError>)> + use<'a> {
         let Some(Attachment::Ready { model, image, .. }) = &self.attachment else {
-            return Ok(None);
+            unreachable!("only a reviewed image can be sent");
         };
-        let text = self.composer.text().to_owned();
-        match session
-            .submit_image(model.clone(), text, image.clone())
-            .await
-        {
-            Ok(run) => {
-                self.attachment = None;
-                let text = self.composer.take();
-                self.remember_input(text, true);
-                self.admitted(run.turn());
-                Ok(Some(run))
-            }
-            Err(
-                err @ (RuntimeError::Machine(_)
-                | RuntimeError::InvalidConfig(_)
-                | RuntimeError::Compacting
-                | RuntimeError::Wire(_)
-                | RuntimeError::PassiveTurn(_)),
-            ) => {
-                self.status = Some(format!(
-                    "Image not sent: {err} · {} to remove",
-                    label(IMAGE)
-                ));
-                Ok(None)
-            }
-            Err(err) => Err(err),
-        }
+        self.status = Some("Sending image…".into());
+        let receipt = session.submit_image(
+            model.clone(),
+            self.composer.text().to_owned(),
+            image.clone(),
+        );
+        async move { (Action::SendImage, receipt.await.map(Some)) }
+    }
+
+    pub(super) fn image_refused(&mut self, err: RuntimeError) {
+        self.status = Some(format!(
+            "Image not sent: {err} · {} to remove",
+            label(IMAGE)
+        ));
     }
 
     pub(super) async fn attach_image(&mut self) {
