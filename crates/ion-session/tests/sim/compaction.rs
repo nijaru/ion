@@ -593,6 +593,55 @@ fn recent_window_counts_only_replayable_settled_messages() {
 }
 
 #[test]
+fn output_only_usage_is_recorded_but_does_not_measure_the_prompt() {
+    let provider = route("provider");
+    let cfg = projection::config(4000);
+    let mut j = MemJournal::new(sid());
+    for (turn, input, output, cache_read) in [(1, 0, 5, 0), (2, 12_000, 20, 9_000), (3, 0, 5, 0)] {
+        let attempt = model(&run(&mut j, submit(&"x".repeat(20_000))));
+        let mut ev = done_for(
+            TurnId(turn),
+            attempt,
+            StopReason::EndTurn,
+            vec![ContentPart::Text("ok".into())],
+        );
+        let usage = ion_ai::Usage {
+            input,
+            output,
+            cache_read,
+            cache_write: 0,
+        };
+        if let Event::ModelDone { resp, .. } = &mut ev {
+            resp.usage = Some(usage);
+        }
+        run(&mut j, ev);
+        let records = j.all_records().unwrap();
+        let recorded = records.iter().rev().find_map(|r| match &r.entry {
+            Entry::AssistantCommitted { usage, .. } => Some(*usage),
+            _ => None,
+        });
+        assert_eq!(recorded, Some(Some(usage)));
+        let estimate = estimate_context_tokens(&records, &provider, &cfg, 500, Seq(0));
+        match turn {
+            1 => {
+                assert!(!estimate.from_usage);
+                assert!(estimate.estimated_bytes > 20_000 && estimate.tokens > 5_000);
+            }
+            2 => {
+                assert!(estimate.from_usage);
+                assert_eq!(estimate.tokens, 12_020);
+                assert_eq!(estimate.estimated_bytes, 0);
+            }
+            _ => {
+                // The previous complete prefix is still valid; estimate the entire tail.
+                assert!(estimate.from_usage);
+                assert!(estimate.estimated_bytes > 20_000 && estimate.tokens > 17_020);
+            }
+        }
+    }
+}
+
+#[test]
 fn context_usage_anchors_to_reported_usage_and_reestimates_after_compaction() {
     let provider = route("provider");
     let cfg = projection::config(4000);

@@ -15,6 +15,7 @@ fn content(val: &Value, cap: usize) -> (String, Vec<ImageData>, bool) {
     let mut lines = Vec::new();
     let mut images = Vec::new();
     let mut room = ion_agent::TOOL_IMAGE_BYTES;
+    let structured = val.get("structuredContent");
     for block in val["content"].as_array().into_iter().flatten() {
         let (item, key) = match block["type"].as_str() {
             Some("resource_link") => {
@@ -39,6 +40,15 @@ fn content(val: &Value, cap: usize) -> (String, Vec<ImageData>, bool) {
         };
         let image = block["type"] == "image";
         if !image && let Some(text) = item["text"].as_str() {
+            // MCP servers often mirror the structured result as JSON for text-only
+            // clients. Keep one compact copy, without rewriting the raw artifact.
+            if block["type"] == "text"
+                && val["isError"] != true
+                && let Some(value) = structured
+                && serde_json::from_str::<Value>(text).is_ok_and(|parsed| parsed == *value)
+            {
+                continue;
+            }
             lines.push(text.to_owned());
             continue;
         }
@@ -69,7 +79,7 @@ fn content(val: &Value, cap: usize) -> (String, Vec<ImageData>, bool) {
             lines.push("[Invalid or unsupported MCP media omitted]".into());
         }
     }
-    if let Some(value) = val.get("structuredContent") {
+    if let Some(value) = structured {
         lines.push(value.to_string());
     }
     let mut text = lines.join("\n");
@@ -82,6 +92,27 @@ fn content(val: &Value, cap: usize) -> (String, Vec<ImageData>, bool) {
         }
     }
     (text, images, truncated)
+}
+
+#[test]
+fn structured_content_only_replaces_equivalent_success_text() {
+    let structured = serde_json::json!({"a":1,"b":[2]});
+    let mirror = r#"{ "b": [2], "a": 1 }"#;
+    let mut val = serde_json::json!({
+        "content":[{"type":"text","text":"details"}, {"type":"text","text":mirror},
+                   {"type":"text","text":"{\"a\":2}"}],
+        "structuredContent":structured,
+    });
+    let expected = format!("details\n{{\"a\":2}}\n{structured}");
+    let (text, _, truncated) = content(&val, expected.len());
+    assert_eq!(text, expected);
+    assert!(!truncated);
+    assert_eq!(val["content"][1]["text"], mirror);
+    val["isError"] = Value::Bool(true);
+    assert_eq!(
+        content(&val, 1024).0,
+        format!("details\n{mirror}\n{{\"a\":2}}\n{structured}")
+    );
 }
 
 #[test]

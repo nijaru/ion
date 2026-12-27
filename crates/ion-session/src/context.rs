@@ -342,7 +342,7 @@ struct Projection<'a> {
     messages: Vec<MessageView<'a>>,
     pinned: &'a [String],
     microcompacted: usize,
-    usage: Option<(Seq, usize, u64)>,
+    usage_anchor: Option<(Seq, usize, u64)>,
 }
 
 fn latest_compaction(records: &[Record]) -> Option<&Record> {
@@ -464,9 +464,9 @@ fn project<'a>(
                 if let Some(ion_ai::ContextChange::Checkpoint(ctx)) = change.as_deref() {
                     source = Some(&ctx.source);
                 }
-                out.usage = None;
+                out.usage_anchor = None;
             }
-            Entry::ContextPruned { .. } => out.usage = None,
+            Entry::ContextPruned { .. } => out.usage_anchor = None,
             Entry::AssistantCommitted {
                 turn,
                 input_rev,
@@ -499,9 +499,9 @@ fn project<'a>(
                     && let Destination::Replay(t) = target
                     && source.is_none_or(|s| s == t)
                     && model.is_none_or(|m| m == &t.model)
-                    && let Some(tokens) = usage::reported(stop, *usage)
+                    && let Some(tokens) = usage::prefix_tokens(stop, *usage)
                 {
-                    out.usage = Some((rec.seq, out.messages.len(), tokens));
+                    out.usage_anchor = Some((rec.seq, out.messages.len(), tokens));
                 }
                 let prune = analysis.prune(turn, rec.seq);
                 // Results must stay adjacent to their calls even when steering lands mid-batch.

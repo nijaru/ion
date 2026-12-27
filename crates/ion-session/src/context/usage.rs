@@ -39,7 +39,7 @@ pub(super) fn estimate(
     bytes: impl FnOnce() -> usize,
 ) -> ContextUsage {
     let (tokens, bytes, from_usage) =
-        if let Some((_, i, tokens)) = out.usage.filter(|(seq, ..)| *seq > since) {
+        if let Some((_, i, tokens)) = out.usage_anchor.filter(|(seq, ..)| *seq > since) {
             let rest = &out.messages[i..];
             (tokens, if rest.is_empty() { 0 } else { size(rest) }, true)
         } else {
@@ -113,10 +113,12 @@ fn tokens_for_bytes(bytes: usize) -> u64 {
         .unwrap_or(u64::MAX)
 }
 
-pub(super) fn reported(stop: &StopReason, usage: Option<Usage>) -> Option<u64> {
-    let u = usage.filter(|_| !matches!(stop, StopReason::ContentFilter | StopReason::Other(_)))?;
-    // Usage.input already includes cache_read and cache_write across all wire adapters.
-    let input = u.input.max(u.cache_read.saturating_add(u.cache_write));
-    let tokens = input.saturating_add(u.output);
-    (tokens > 0).then_some(tokens)
+pub(super) fn prefix_tokens(stop: &StopReason, usage: Option<Usage>) -> Option<u64> {
+    let u = usage?;
+    // Output alone is billable but says nothing about the size of the prompt.
+    if u.input == 0 || matches!(stop, StopReason::ContentFilter | StopReason::Other(_)) {
+        return None;
+    }
+    // Every adapter includes cache reads and writes in the input total.
+    Some(u.input.saturating_add(u.output))
 }
