@@ -183,27 +183,43 @@ async fn drive(
             return Ok(None);
         }
         let mut obs = session.observe();
-        let run = if let Some(target) = recovery.take() {
+        let run = {
             let cancel = CancellationToken::new();
             let _guard = cancel.clone().drop_guard();
-            let mut job = std::pin::pin!(session.resume(target, cancel.clone()));
+            let mut job = std::pin::pin!(async {
+                if let Some(target) = recovery.take() {
+                    let run = session
+                        .resume(target, cancel.clone())
+                        .await?
+                        .ok_or_else(|| {
+                            io::Error::other("interrupted turn disappeared during recovery")
+                        })?;
+                    Ok(Some(run))
+                } else if let Some(prompt) = prompts.next() {
+                    session
+                        .submit_fresh(crate::message(prompt), cancel.clone())
+                        .await
+                        .map(Some)
+                } else {
+                    Ok(None)
+                }
+            });
             tokio::select! {
                 biased;
                 reason = stop.as_mut() => {
                     *interrupted = Some(reason);
                     cancel.cancel();
+                    // Don't mistake a lost commit acknowledgement for a clean cancellation.
                     match job.await {
-                        Ok(_) | Err(RuntimeError::RecoveryCancelled) => return Ok(None),
+                        Ok(_) | Err(RuntimeError::RecoveryCancelled | RuntimeError::AdmissionCancelled) => return Ok(None),
                         Err(err) => return Err(err.into()),
                     }
                 }
-                res = &mut job => res?,
+                res = &mut job => match res? {
+                    Some(run) => run,
+                    None => return Ok(None),
+                },
             }
-            .ok_or_else(|| io::Error::other("interrupted turn disappeared during recovery"))?
-        } else if let Some(prompt) = prompts.next() {
-            session.submit(crate::message(prompt)).await?
-        } else {
-            return Ok(None);
         };
         let end = tokio::select! {
             biased;

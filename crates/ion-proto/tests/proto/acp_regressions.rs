@@ -500,6 +500,92 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for FlushGate<W> {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_queued_input_before_actor_admission() {
+    cancel_at_admission(false).await;
+}
+
+#[tokio::test]
+async fn cancel_while_append_ack_is_withheld() {
+    cancel_at_admission(true).await;
+}
+
+async fn cancel_at_admission(append: bool) {
+    struct Gate {
+        script: Arc<ScriptedProvider>,
+        reached: Arc<Semaphore>,
+        release: Option<std::sync::Mutex<std::sync::mpsc::Receiver<()>>>,
+    }
+    impl ModelProvider for Gate {
+        fn execution_identity(&self) -> &str {
+            // Authority is prepared for the queued input before owner.admit.
+            if let Some(rx) = &self.release {
+                self.reached.add_permits(1);
+                rx.lock().unwrap().recv_timeout(DEADLINE).unwrap();
+            }
+            "gate"
+        }
+
+        fn available(&self) -> bool {
+            // Fresh admission has sampled its guard. On the single-thread
+            // runtime the test resumes when the actor awaits the locked append.
+            if self.release.is_none() {
+                self.reached.add_permits(1);
+            }
+            true
+        }
+
+        fn stream(&self, req: Arc<Request>) -> StreamFuture<'_> {
+            self.script.stream(req)
+        }
+    }
+    let (release, rx) = std::sync::mpsc::channel();
+    let reached = Arc::new(Semaphore::new(0));
+    let script = Arc::new(ScriptedProvider::new([say("unexpected dispatch")]));
+    let gate = Gate {
+        script: script.clone(),
+        reached: reached.clone(),
+        release: (!append).then(|| std::sync::Mutex::new(rx)),
+    };
+    let rt = Runtime::builder(gate, model()).build().unwrap();
+    let dir = Dir::new();
+    let (mut client, rx, tx) = Client::connect(4096);
+    let mut server = std::pin::pin!(acp::serve(SessionFactory::new(rt, &dir.0), rx, tx));
+    let (path, lock) = tokio::select! {
+        res = &mut server => panic!("early exit: {res:?}"),
+        state = async {
+            init(&mut client).await;
+            let id = new(&mut client, &dir).await;
+            let path = dir.0.join(id.as_str().unwrap()).join("journal.db");
+            let lock = append.then(|| {
+                let db = rusqlite::Connection::open(&path).unwrap();
+                db.execute_batch("BEGIN IMMEDIATE").unwrap();
+                db
+            });
+            client.send(prompt("p", &id, "skip")).await;
+            started(&reached).await;
+            client.send(cancel(&id)).await;
+            (path, lock)
+        } => state,
+    };
+    // Poll the biased ACP reader through the cancel frame before releasing either gate.
+    assert!(futures_util::poll!(&mut server).is_pending());
+    if let Some(db) = lock {
+        db.execute_batch("ROLLBACK").unwrap();
+    } else {
+        release.send(()).unwrap();
+    }
+    let (result, ()) = tokio::join!(server, async {
+        assert_eq!(client.reply("p").await["result"]["stopReason"], "cancelled");
+        client.eof().await;
+    });
+    result.unwrap();
+    assert!(script.requests().is_empty());
+    let head = SqliteJournal::open_existing(path).unwrap().head().unwrap();
+    assert!(head.active.is_none());
+    assert_eq!(head.next_turn.0, if append { 2 } else { 1 });
+}
+
 #[tokio::test]
 async fn cancel_received_before_submit_leaves_no_turn() {
     use tokio::io::AsyncWriteExt;

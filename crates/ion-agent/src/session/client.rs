@@ -77,6 +77,16 @@ impl SessionClient {
         self.admit(None, None, input, None).await?.into_run()
     }
 
+    /// Cancel before admission or stop a racing commit before dispatch. After
+    /// admission, use the returned run to request a stop and await settlement.
+    pub async fn submit_fresh(
+        &self,
+        input: Message,
+        cancel: CancellationToken,
+    ) -> Result<Run, RuntimeError> {
+        self.submit_guarded(None, input, cancel).await?.into_run()
+    }
+
     /// Bind an explicit image to the reviewed route. Unlike ordinary replay
     /// or tool images, do not retry this turn as a text-only request.
     pub async fn submit_image(

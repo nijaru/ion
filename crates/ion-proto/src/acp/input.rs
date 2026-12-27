@@ -51,6 +51,8 @@ impl<R: AsyncBufRead + Unpin> Input<R> {
         work: impl Future<Output = T>,
     ) -> Result<T, ProtoError> {
         let stop = self.stop.clone();
+        // A disconnect or framing error can drop work with admission still queued.
+        let guard = target.map(|(_, token)| token.clone().drop_guard());
         tokio::pin!(work);
         loop {
             tokio::select! {
@@ -87,7 +89,12 @@ impl<R: AsyncBufRead + Unpin> Input<R> {
                         }
                     }
                 }
-                out = &mut work => return Ok(out),
+                out = &mut work => {
+                    if let Some(guard) = guard {
+                        guard.disarm();
+                    }
+                    return Ok(out);
+                },
             }
         }
     }

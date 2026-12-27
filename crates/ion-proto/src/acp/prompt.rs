@@ -24,11 +24,9 @@ pub(super) async fn run(
             "session has an interrupted turn; reopen it in Ion and use /recover, or start a new session",
         )));
     }
-    if cancel.is_cancelled() {
-        return Ok(stop(TurnOutcome::Stopped));
-    }
-    let run = match session.submit(msg).await {
+    let run = match session.submit_fresh(msg, cancel.clone()).await {
         Ok(run) => run,
+        Err(RuntimeError::AdmissionCancelled) => return Ok(stop(TurnOutcome::Stopped)),
         Err(err) => return Ok(Err(Fault::runtime(err))),
     };
     let updates = Updates { seq: status.rev };
