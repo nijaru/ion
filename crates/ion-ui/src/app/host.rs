@@ -522,7 +522,7 @@ pub trait TuiHost: Sized {
     }
 
     /// Whether a saved journal can be reached again through this host's picker.
-    fn lists_journal(&self, _path: &std::path::Path) -> bool {
+    async fn lists_journal(&self, _binding: ion_session::sqlite::HistoryBinding) -> bool {
         true
     }
 

@@ -61,9 +61,8 @@ pub(super) async fn select<H: TuiHost>(
         return Err("Collect outstanding commands in /commands before switching".into());
     }
     if unsent
-        && session
-            .history_path()
-            .is_some_and(|path| !host.lists_journal(path))
+        && let Some(binding) = session.history_binding()
+        && !host.lists_journal(binding).await
     {
         return Err(
             "This file isn't in /resume · finish or clear the draft before switching".into(),

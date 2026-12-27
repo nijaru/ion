@@ -101,7 +101,9 @@ async fn authenticated_commands_follow_the_attached_journal_and_clear_on_quit() 
             .env("OSC7577_TOKEN", TOKEN),
     );
     tty.reply_cursor().await;
-    let picker = tty.take_until("chosen").await;
+    let mut picker = tty.take_until("chosen").await;
+    // A label can arrive before the picker has finished painting its selection.
+    picker.extend(tty.take_until("\x1b[?2026l").await);
     assert!(!String::from_utf8_lossy(&picker).contains(OSC));
     tty.send("\r").await;
     let picked = command(&mut tty, &cwd).await;

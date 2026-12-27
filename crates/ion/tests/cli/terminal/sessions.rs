@@ -1521,20 +1521,23 @@ async fn switching_does_not_strand_a_draft_in_an_unlisted_journal() {
         SystemClock::default(),
     )
     .await;
-    let mut tty = Pty::open(&mut cli.cmd(["--session", "custom.db"]));
-    tty.ready().await;
-    tty.send("/resume\r").await;
-    tty.until_visible("Sessions · folder").await;
-    tty.send("\x1b[27uunsent text").await;
-    tty.until_visible("unsent text").await;
-    recall_command(&mut tty, "/resume").await;
-    select_session(&mut tty, "listed.db").await;
-    tty.until_frame("draft still reachable", |s| {
-        s.contains("isn't in /resume") && s.contains("unsent text")
-    })
-    .await;
-    tty.send("\x15/quit\r").await;
-    tty.done().await;
+    // Both an external file and an empty unnamed journal are absent from /resume.
+    for args in [vec!["--session", "custom.db"], vec![]] {
+        let mut tty = Pty::open(&mut cli.cmd(args));
+        tty.ready().await;
+        tty.send("/resume\r").await;
+        tty.until_visible("Sessions · folder").await;
+        tty.send("\x1b[27uunsent text").await;
+        tty.until_visible("unsent text").await;
+        recall_command(&mut tty, "/resume").await;
+        select_session(&mut tty, "listed.db").await;
+        tty.until_frame("draft still reachable", |s| {
+            s.contains("isn't in /resume") && s.contains("unsent text")
+        })
+        .await;
+        tty.send("\x15/quit\r").await;
+        tty.done().await;
+    }
 }
 
 #[tokio::test]

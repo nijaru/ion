@@ -9,7 +9,7 @@ use ion_harness::SessionTarget;
 use ion_harness::config::IonHome;
 use ion_session::{
     Seq, SessionId, SqliteHistory, SqliteJournal,
-    sqlite::{ForkCut, ReopenState},
+    sqlite::{ForkCut, HistoryBinding, ReopenState},
 };
 
 use super::{input, recent, workspace};
@@ -250,7 +250,7 @@ fn generated_id(id: &str) -> bool {
 /// Never fall back to a path: --session PATH creates a missing journal.
 pub(super) fn resume_selector(
     home: &IonHome,
-    binding: &ion_session::sqlite::HistoryBinding,
+    binding: &HistoryBinding,
     id: &SessionId,
 ) -> Option<String> {
     if !home.path().is_absolute() || !generated_id(&id.0) {
@@ -388,20 +388,20 @@ fn lookup(
     Err(input(format!("Ambiguous session ID {query}; {hint}")).into())
 }
 
+// The picker hides unnamed journals until their first turn. Don't leave
+// an unsent draft there, or print a quit hint for an unused journal.
+pub(super) fn visible_id(binding: &HistoryBinding) -> Option<SessionId> {
+    let history = binding.open().ok()?;
+    let hdr = history.header().ok()?;
+    (hdr.has_turns || history.name().ok()?.is_some()).then_some(hdr.session)
+}
+
 impl super::Setup {
-    pub async fn resume_command(
-        &self,
-        binding: ion_session::sqlite::HistoryBinding,
-    ) -> Option<String> {
+    pub async fn resume_command(&self, binding: HistoryBinding) -> Option<String> {
         let home = self.home.clone();
         tokio::task::spawn_blocking(move || {
-            let history = binding.open().ok()?;
-            let hdr = history.header().ok()?;
-            if !hdr.has_turns && history.name().ok().flatten().is_none() {
-                return None;
-            }
+            let id = visible_id(&binding)?.0;
             let path = binding.path();
-            let id = hdr.session.0;
             // Backups can share an ID. Only advertise a selector that resolves
             // to this journal, never the newest journal in the workspace.
             // A short selector is optional. Never make quitting wait for a full archive scan.

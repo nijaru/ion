@@ -389,8 +389,14 @@ impl TuiHost for Host<'_> {
     async fn sessions(&self, cwd: Option<PathBuf>) -> std::result::Result<SessionRows, String> {
         self.session_rows(cwd).await
     }
-    fn lists_journal(&self, path: &std::path::Path) -> bool {
-        super::Target::in_catalog(&self.setup.home.sessions(), path).unwrap_or(false)
+    async fn lists_journal(&self, binding: ion_session::sqlite::HistoryBinding) -> bool {
+        let dir = self.setup.home.sessions();
+        tokio::task::spawn_blocking(move || {
+            super::Target::in_catalog(&dir, binding.path()).unwrap_or(false)
+                && super::reopen::visible_id(&binding).is_some()
+        })
+        .await
+        .unwrap_or(false)
     }
 
     async fn workspace_notice(
