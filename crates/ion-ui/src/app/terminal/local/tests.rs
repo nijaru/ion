@@ -1350,7 +1350,7 @@ fn continuation_keeps_the_queue_and_redirects_new_steering() {
 }
 
 #[test]
-fn settlement_after_the_last_commit_repaints_working_status() {
+fn working_status_survives_turn_settlement_until_the_run_joins() {
     let mut app = TuiApp::new(80, 24);
     let turn = TurnId(1);
     app.activate(turn);
@@ -1373,6 +1373,11 @@ fn settlement_after_the_last_commit_repaints_working_status() {
         outcome: ion_session::TurnOutcome::Completed,
     })
     .unwrap();
+    // The local driver still holds the run receipt. A session switch would
+    // be refused, so the composer must not advertise an idle session yet.
+    app.render_with_cursor(now, &mut out, true, || None)
+        .unwrap();
+    assert!(status(&out).contains("Working"));
     app.render(now, &mut out).unwrap();
     assert!(!status(&out).contains("Working"));
 }

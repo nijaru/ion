@@ -244,7 +244,9 @@ async fn interact<W: Write, H: TuiHost>(
                 while app.next_item < app.transcript.items().len() && Instant::now() < deadline {
                     let before = app.next_item;
                     app.scheduler.immediate();
-                    app.render_with_cursor(Instant::now(), out, || tty.recover_cursor())?;
+                    app.render_with_cursor(Instant::now(), out, app.working(), || {
+                        tty.recover_cursor()
+                    })?;
                     if app.next_item == before && out.remaining_rows() != 0 {
                         tokio::time::sleep(Duration::from_millis(2)).await;
                     } else {
@@ -416,7 +418,7 @@ async fn interact<W: Write, H: TuiHost>(
             working,
             app.decision.as_ref().map(|request| request.kind()),
         )?;
-        match app.render_with_cursor(now, out, || tty.recover_cursor()) {
+        match app.render_with_cursor(now, out, working, || tty.recover_cursor()) {
             Ok(_) => {}
             Err(TuiError::Io(err)) if tty::disconnected(&err) => return Ok(None),
             Err(err) => return Err(err),

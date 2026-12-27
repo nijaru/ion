@@ -70,6 +70,10 @@ impl TuiApp {
             .chain(self.pending.previews())
     }
 
+    pub(super) fn working(&self) -> bool {
+        self.stopping() || self.compacting || (self.active.is_some() && !self.passive)
+    }
+
     pub(super) fn activity_row(&self, w: u16) -> Option<Row> {
         let live = self.transcript.live();
         if let Some(retry) = live.retry
@@ -91,7 +95,7 @@ impl TuiApp {
                 .clipped(w),
             );
         }
-        (self.compacting || self.stopping() || self.active.is_some() && !self.passive).then(|| {
+        (self.working() || self.activity.start.is_some()).then(|| {
             self.activity.row(
                 w,
                 live.preview_limited && !self.stopping() && !self.compacting,

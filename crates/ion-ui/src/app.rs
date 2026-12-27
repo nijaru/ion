@@ -469,13 +469,14 @@ impl TuiApp {
         now: Instant,
         out: &mut ShadowDiff<W>,
     ) -> Result<Option<Paint>, TuiError> {
-        self.render_with_cursor(now, out, || None)
+        self.render_with_cursor(now, out, self.working(), || None)
     }
 
     fn render_with_cursor<W: Write>(
         &mut self,
         now: Instant,
         out: &mut ShadowDiff<W>,
+        working: bool,
         cursor: impl FnOnce() -> Option<(u16, u16)>,
     ) -> Result<Option<Paint>, TuiError> {
         out.begin_tick();
@@ -503,10 +504,7 @@ impl TuiApp {
             return Ok(None);
         }
         self.acknowledge_selection(out);
-        if self.activity.update(
-            now,
-            self.stopping() || self.compacting || (self.active.is_some() && !self.passive),
-        ) {
+        if self.activity.update(now, working) {
             self.scheduler.immediate();
         }
         let searching = self.surface() == Surface::Viewer && self.search.is_some();
