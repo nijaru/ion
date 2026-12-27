@@ -1,10 +1,10 @@
 use std::{collections::VecDeque, mem::size_of, ops::Range};
 
-use unicode_segmentation::UnicodeSegmentation;
+use ion_tui::layout::{BreakPolicy, graphemes, lines};
 
 use crate::{
     Span, Style,
-    display::{glyph, printable_ascii, spans, width, wrap_cells, wrap_space},
+    display::{glyph, printable_ascii, spans, width},
     screen::Continuation,
 };
 
@@ -98,7 +98,7 @@ impl Row {
         mut style: impl FnMut(usize) -> Style,
     ) {
         let mut col = 0;
-        for (off, g) in line.grapheme_indices(true) {
+        for (off, g) in graphemes(line) {
             let (g, n) = glyph(g, inner, col);
             col += n;
             self.push(g, style(off));
@@ -190,9 +190,12 @@ impl Rows {
         };
         let mut i = 0;
         let mut start = 0;
-        let mut hard = spans(text, inner);
-        let mut soft = flow(text, inner);
-        let ranges = std::iter::from_fn(|| if prose { soft.next() } else { hard.next() });
+        let policy = if prose {
+            BreakPolicy::Prose
+        } else {
+            BreakPolicy::Literal
+        };
+        let ranges = lines(text, inner, policy).map(|line| line.range);
         let mut prev: Option<Range<usize>> = None;
         for (j, r) in ranges.enumerate() {
             // A trailing newline leaves an empty row at the end of the last span.
@@ -301,47 +304,5 @@ fn split_prefix(row: &Row, body: &mut Row) -> Row {
 }
 
 pub(crate) fn flow(s: &str, w: u16) -> impl Iterator<Item = Range<usize>> {
-    let mut start = Some(0);
-    std::iter::from_fn(move || flow_row(s, w, &mut start))
-}
-
-pub(super) fn flow_row(s: &str, w: u16, start: &mut Option<usize>) -> Option<Range<usize>> {
-    let w = w.max(1);
-    let at = start.take()?;
-    let s = &s[at..];
-    let mut col = 0;
-    let mut space = None;
-    let mut word = false;
-    for (i, g) in s.grapheme_indices(true) {
-        if matches!(g, "\n" | "\r\n") {
-            *start = Some(at + i + g.len());
-            return Some(at..at + i);
-        }
-        let sep = wrap_space(g);
-        if sep && word && !s[..i].ends_with(' ') {
-            space = Some(i);
-        }
-        let n = wrap_cells(g, w, col);
-        if col + n > usize::from(w) {
-            let end = space.unwrap_or(i);
-            let rest = space.map_or(&s[end..], |_| s[end..].trim_start_matches(' '));
-            if let Some(next) = rest
-                .strip_prefix("\r\n")
-                .or_else(|| rest.strip_prefix('\n'))
-            {
-                *start = Some(at + s.len() - next.len());
-            } else if !rest.is_empty() {
-                *start = Some(at + s.len() - rest.len());
-            }
-            return Some(at..at + end);
-        }
-        // Only ASCII spaces can be elided and restored as selection
-        // padding. Keep tabs and Unicode separators in the source range.
-        if sep && word && g != " " {
-            space = Some(i + g.len());
-        }
-        word |= !sep;
-        col += n;
-    }
-    Some(at..at + s.len())
+    lines(s, w, BreakPolicy::Prose).map(|line| line.range)
 }

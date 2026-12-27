@@ -144,7 +144,7 @@ fn folded_paste_reflows_without_exposing_an_interior_caret() {
     c.paste(&"x".repeat(1001));
     let end = c.caret();
     c.insert(" after");
-    for w in [48, 17, 5, 1, 80] {
+    for w in [100, 42, 22, 17, 5, 1, 80] {
         c.set_wrap_width(w);
         for key in [
             Key::Home,

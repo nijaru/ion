@@ -1,6 +1,5 @@
-use crate::display::glyph;
+use crate::layout::{glyph, graphemes};
 pub use crossterm::style::Color;
-use unicode_segmentation::UnicodeSegmentation;
 
 mod modes;
 mod output;
@@ -74,7 +73,7 @@ fn glyphs<E>(
         Ok(true)
     };
     if let [span] = spans {
-        for g in span.text.graphemes(true) {
+        for (_, g) in graphemes(&span.text) {
             if !emit(g, span.style)? {
                 break;
             }
@@ -86,7 +85,7 @@ fn glyphs<E>(
             Some((*end, s.style))
         });
         let mut run = runs.next();
-        for (i, g) in text.grapheme_indices(true) {
+        for (i, g) in graphemes(&text) {
             while run.is_some_and(|(end, _)| end <= i) {
                 run = runs.next();
             }

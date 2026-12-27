@@ -2,8 +2,9 @@ use std::{borrow::Cow, ops::Range};
 
 use ion_session::{Item, ItemKind};
 
-use super::{Row, project::part_text, row::flow_row, style::PROMPT};
+use super::{Row, project::part_text, style::PROMPT};
 use crate::display::printable_ascii;
+use ion_tui::layout::{BreakPolicy, line};
 
 // Offsets are local to a part. Keep the previous range so a seek can restore
 // selection gaps and soft wraps without rendering the preceding row.
@@ -75,18 +76,18 @@ impl Cursor {
             },
             _ => return None,
         };
-        let mut next = Some(self.start);
         let rail = self.width > 2;
         let inner = if rail {
             self.width - 2
         } else {
             self.width.max(1)
         };
-        let range = flow_row(&text, inner, &mut next)?;
+        let row = line(&text, self.start, inner, BreakPolicy::Prose);
+        let range = row.range;
         let source = self.base + self.start;
         let previous = self.previous.take();
-        if let Some(start) = next {
-            self.start = start;
+        if row.continues {
+            self.start = row.consumed_to;
             self.previous = Some(range.clone());
         } else {
             self.part += 1;

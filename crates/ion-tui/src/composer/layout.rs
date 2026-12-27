@@ -1,7 +1,6 @@
 use super::{Composer, Edit};
-use crate::display::{glyph, width, wrap_cells, wrap_space};
+use crate::layout::{BreakPolicy, glyph, graphemes, line, width};
 use std::ops::Range;
-use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Default)]
 pub(super) struct Layout {
@@ -167,7 +166,7 @@ impl Composer {
         let w = self.layout.width.max(1);
         let mut at = r.start;
         self.affinity = RowAffinity::Leading;
-        for (j, g) in self.projection.visible(&self.text)[r.clone()].grapheme_indices(true) {
+        for (j, g) in graphemes(&self.projection.visible(&self.text)[r.clone()]) {
             x += glyph(g, w, x).1;
             let end = r.start + j + g.len();
             if x > col {
@@ -188,70 +187,20 @@ fn wrap_lines(
     rows: &mut Vec<Range<usize>>,
 ) {
     let mut start = range.start;
-    for line in text[range].split('\n') {
-        let end = start + line.len();
-        let visible = if end < text.len() {
-            line.strip_suffix('\r').unwrap_or(line)
+    while start <= range.end {
+        let row = line(text, start, w, BreakPolicy::Editable);
+        // A label has no editable interior. Move it intact to the next row
+        // unless it alone is wider than the viewport.
+        let before = projection.display(projection.original(row.range.end, false));
+        if before > start && before < row.range.end {
+            rows.push(start..before);
+            start = before;
         } else {
-            line
-        };
-        wrap_line(visible, start, w, projection, rows, end < text.len());
-        start = end + 1;
-    }
-}
-
-fn wrap_line(
-    text: &str,
-    base: usize,
-    w: u16,
-    projection: &super::paste::Projection,
-    rows: &mut Vec<Range<usize>>,
-    hard_break: bool,
-) {
-    let mut start = 0;
-    loop {
-        let mut col = 0;
-        let mut split = None;
-        let mut word = false;
-        let mut space = false;
-        let mut end = text.len();
-        for (i, g) in text[start..].grapheme_indices(true) {
-            let i = start + i;
-            let sep = wrap_space(g);
-            if word && space && !sep {
-                split = Some(i);
-            }
-            col += wrap_cells(g, w, col);
-            if col > usize::from(w) {
-                end = if g == " " && word {
-                    // A separating space may hang off the row, but remains editable text.
-                    i + 1
-                } else if sep {
-                    // An overflowing separator doesn't push the previous word down.
-                    i
-                } else {
-                    split.unwrap_or(i)
-                };
+            rows.push(row.range);
+            if !row.continues {
                 break;
             }
-            word |= !sep;
-            space = sep;
+            start = row.consumed_to;
         }
-        // A folded paste has no editable interior. Move a split label onto
-        // its own row so End on the preceding text cannot cross the paste.
-        // Labels wider than the viewport must still make progress.
-        if end < text.len() {
-            let before = projection.display(projection.original(base + end, false));
-            if before > base + start {
-                end = before - base;
-            }
-        }
-        rows.push(base + start..base + end);
-        // Only a hanging space at the end of the draft needs another
-        // caret row. A hard break already starts the next line.
-        if end == text.len() && (hard_break || col <= usize::from(w)) {
-            break;
-        }
-        start = end;
     }
 }

@@ -3,6 +3,7 @@
 pub mod composer;
 pub mod display;
 pub mod input;
+pub mod layout;
 pub mod list;
 pub mod palette;
 pub mod picker;
