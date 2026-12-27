@@ -17,11 +17,7 @@ impl<W: Write> ShadowDiff<W> {
         osc.push_str("\x1b]52;c;");
         STANDARD.encode_string(text, &mut osc);
         osc.push('\x07');
-        self.queue(osc.into_bytes(), None, None, None, Vec::new(), None);
-        if let Some(p) = &mut self.pending {
-            p.clipboard = true;
-        }
-        self.drain()
+        self.osc(osc.into_bytes())
     }
 }
 

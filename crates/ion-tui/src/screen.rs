@@ -7,7 +7,7 @@ mod output;
 mod presentation;
 pub use modes::Modes;
 pub use output::{CLIPBOARD_LIMIT, InlineMark, RowStatus};
-pub use output::{ShadowDiff, WriteStatus};
+pub use output::{ProgramStatus, ShadowDiff, WriteStatus};
 pub use presentation::Presentation;
 
 pub fn terminal_size(w: u16, h: u16) -> (u16, u16) {

@@ -5,6 +5,44 @@ use super::{
     *,
 };
 
+#[tokio::test]
+async fn program_status_tracks_the_task_not_individual_tool_rounds() {
+    async fn expect(tty: &mut Pty, body: &str) {
+        tty.until("\x1b]7501;").await;
+        assert_eq!(
+            tty.take_until("\x1b\\").await,
+            format!("state={body}\x1b\\").as_bytes()
+        );
+    }
+
+    let sock = listen().await;
+    let cli = Cli::new();
+    let mut tty = Pty::open(fullscreen(&cli, &sock).args(["--tools", "+ask"]));
+    tty.reply_cursor().await;
+    expect(&mut tty, "idle:app=ion").await;
+    tty.send("private prompt\r").await;
+    expect(&mut tty, "working:app=ion").await;
+    let (mut first, _) = request(&sock).await;
+    super::agents::calls(
+        &mut first,
+        &[("note", "ask", json!({"text":"private FYI","notify":true}))],
+    )
+    .await;
+    let (mut second, _) = request(&sock).await;
+    say(&mut second, "private answer").await;
+    expect(&mut tty, "done:app=ion").await;
+    tty.send("/new\r").await;
+    expect(&mut tty, "idle:app=ion").await;
+    tty.send("another prompt\r").await;
+    expect(&mut tty, "working:app=ion").await;
+    let (_pending, _) = request(&sock).await;
+    tty.send("\x1b[27u").await;
+    expect(&mut tty, "idle:app=ion").await;
+    tty.send("/quit\r").await;
+    expect(&mut tty, "clear").await;
+    tty.done().await;
+}
+
 fn tool_statuses(history: &SqliteHistory) -> Vec<ToolStatus> {
     history
         .page(Seq(0), 64)

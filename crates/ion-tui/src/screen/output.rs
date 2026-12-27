@@ -6,7 +6,9 @@ mod alternate;
 mod ansi;
 mod clipboard;
 mod inline;
+mod status;
 use ansi::{attributes, position};
+pub use status::ProgramStatus;
 
 pub const CLIPBOARD_LIMIT: usize = 64 * 1024;
 
@@ -139,7 +141,7 @@ struct Pending {
     row: Option<RowWrite>,
     park: Option<(usize, usize)>,
     advanced: bool,
-    clipboard: bool,
+    osc: bool,
 }
 
 type Probe<W> = fn(&W) -> Option<(u16, u16)>;
@@ -198,7 +200,7 @@ impl Pending {
     }
 
     fn check_geometry<W>(&mut self, out: &W, probe: Option<Probe<W>>) {
-        if !self.clipboard
+        if !self.osc
             && let Some(size) = probe
                 .and_then(|probe| probe(out))
                 .filter(|&size| size != self.geometry)
@@ -310,7 +312,7 @@ impl<W: Write> ShadowDiff<W> {
         self.inline_mark = InlineMark::fresh();
         self.shadow = None;
         note_resize(&mut self.min_height, h);
-        if let Some(p) = self.pending.as_mut().filter(|p| !p.clipboard) {
+        if let Some(p) = self.pending.as_mut().filter(|p| !p.osc) {
             note_resize(&mut p.min_height, h);
         }
     }
@@ -456,8 +458,8 @@ impl<W: Write> ShadowDiff<W> {
             }
         }
         if let Some(mut p) = self.pending.take() {
-            // A clipboard write has no screen geometry to commit.
-            if p.clipboard {
+            // OSC reports have no screen geometry to commit.
+            if p.osc {
                 return Ok(WriteStatus::Drained);
             }
             let was_publishing = self.publishing;
@@ -696,6 +698,15 @@ impl<W: Write> ShadowDiff<W> {
         buf
     }
 
+    fn osc(&mut self, bytes: Vec<u8>) -> io::Result<WriteStatus> {
+        self.require_idle()?;
+        self.queue(bytes, None, None, None, Vec::new(), None);
+        if let Some(p) = &mut self.pending {
+            p.osc = true;
+        }
+        self.drain()
+    }
+
     fn require_idle(&self) -> io::Result<()> {
         if self.pending.is_some() {
             Err(io::ErrorKind::WouldBlock.into())
@@ -741,7 +752,7 @@ impl<W: Write> ShadowDiff<W> {
             row,
             park: None,
             advanced: false,
-            clipboard: false,
+            osc: false,
         });
     }
 }

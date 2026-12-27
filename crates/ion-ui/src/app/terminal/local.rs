@@ -18,7 +18,9 @@ use crate::app::{commands::MenuKind, session::Snapshot, skill, turns::ManualComp
 use crate::{Action, ShadowDiff, Task, TuiApp, TuiError, TuiHost, app::host::task::Waits};
 
 mod commands;
+mod status;
 use commands::execute;
+use ion_tui::screen::ProgramStatus;
 
 impl TuiApp {
     pub(super) async fn refresh_workspace_notice(
@@ -47,6 +49,33 @@ pub(super) async fn drive<W: Write, H: TuiHost>(
     signal: &mut Shutdown,
     events: &mut VecDeque<crate::TermEvent>,
 ) -> Result<Option<(Task<H>, Action)>, TuiError> {
+    let result = interact(view, app, tty, out, signal, events).await;
+    // A fatal error can bypass the next render. Preserve the original error
+    // even if the terminal is no longer writable.
+    let state = match &result {
+        Err(TuiError::Runtime(_) | TuiError::History(_)) => ProgramStatus::Error,
+        Err(TuiError::Signal(_)) => ProgramStatus::Idle,
+        _ => return result,
+    };
+    let _ = tokio::time::timeout(Duration::from_millis(100), async {
+        drain(out).await?;
+        out.program_status("ion", state)?;
+        drain(out).await
+    })
+    .await;
+    result
+}
+
+async fn interact<W: Write, H: TuiHost>(
+    view: View<'_, H>,
+    app: &mut TuiApp,
+    tty: &mut Terminal,
+    out: &mut ShadowDiff<W>,
+    signal: &mut Shutdown,
+    events: &mut VecDeque<crate::TermEvent>,
+) -> Result<Option<(Task<H>, Action)>, TuiError> {
+    let mut reporter = status::Reporter::new();
+    reporter.report(out, ProgramStatus::Idle)?;
     let View {
         session,
         host,
@@ -255,7 +284,10 @@ pub(super) async fn drive<W: Write, H: TuiHost>(
                             app.status = None;
                             waits.compact = Some(job);
                         }
-                        Err(err) => finish_compaction(app, Err(err)),
+                        Err(err) => {
+                            reporter.admission(Some(&err));
+                            finish_compaction(app, Err(err));
+                        }
                     }
                 }
                 #[cfg(unix)]
@@ -353,6 +385,13 @@ pub(super) async fn drive<W: Write, H: TuiHost>(
         {
             menu.picker.clear_selection();
         }
+        // Physical settlement can precede continuations and stop hooks.
+        // Keep reporting work until the task receipt has joined.
+        let working = task.is_some()
+            || waits.compact.is_some()
+            || app.pending.in_flight()
+            || (app.busy() && !app.passive);
+        reporter.sync(out, working, app.inbox.blocking())?;
         match app.render_with_cursor(now, out, || tty.recover_cursor()) {
             Ok(_) => {}
             Err(TuiError::Io(err)) if tty::disconnected(&err) => return Ok(None),
@@ -422,6 +461,9 @@ pub(super) async fn drive<W: Write, H: TuiHost>(
             }
             (action, res) = optional(command.as_mut().map(|(_, result)| result)) => {
                 command = None;
+                if action.admits() {
+                    reporter.admission(res.as_ref().err());
+                }
                 if let Some(run) = commands::resolve(session, app, action, res).await? {
                     task = Some(run.wait().boxed());
                     waits.run = Some(run);
@@ -431,10 +473,12 @@ pub(super) async fn drive<W: Write, H: TuiHost>(
             end = optional(task.as_mut()), if app.active.is_none() && command.is_none() => {
                 task = None;
                 waits.run = None;
+                reporter.joined(end.as_ref().map(|summary| &summary.outcome));
                 commands::joined(app, end)?;
             }
             out = optional(waits.compact.as_ref().map(|job| job.wait())) => {
                 waits.compact = None;
+                reporter.compacted(&out);
                 finish_compaction(app, out);
             }
             loaded = skills.wait() => {
@@ -486,26 +530,29 @@ pub(super) fn resume<W: Write>(
     Ok(())
 }
 
+async fn drain<W: Write>(out: &mut ShadowDiff<W>) -> io::Result<()> {
+    while out.drain()? == crate::WriteStatus::Accepted {
+        out.begin_tick();
+        tokio::time::sleep(Duration::from_millis(8)).await;
+    }
+    Ok(())
+}
+
 async fn clear_dock<W: Write>(
     app: &TuiApp,
     out: &mut ShadowDiff<W>,
     editor: bool,
 ) -> Result<(), TuiError> {
-    async fn drain<W: Write>(out: &mut ShadowDiff<W>) -> io::Result<()> {
-        while out.drain()? == crate::WriteStatus::Accepted {
-            out.begin_tick();
-            tokio::time::sleep(Duration::from_millis(8)).await;
-        }
-        Ok(())
-    }
     out.set_geometry(app.terminal_size);
     let flush = async {
         drain(out).await?;
         if editor {
             // The inline dock may be hidden underneath the alternate screen.
             out.leave_alt(None)?;
-            drain(out).await?;
+        } else {
+            out.program_status("ion", ProgramStatus::Clear)?;
         }
+        drain(out).await?;
         out.clear_inline()?;
         drain(out).await
     };

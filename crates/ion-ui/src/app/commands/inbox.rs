@@ -22,6 +22,13 @@ pub(in crate::app) struct Inbox {
 }
 
 impl Inbox {
+    pub(in crate::app) fn blocking(&self) -> Option<&RequestKind> {
+        self.pending
+            .iter()
+            .map(|r| &r.kind)
+            .find(|kind| !matches!(kind, RequestKind::Note { .. }))
+    }
+
     pub(in crate::app) fn find(&self, id: Uuid) -> Option<&HumanRequest> {
         self.pending.iter().find(|r| r.id == id).map(AsRef::as_ref)
     }
