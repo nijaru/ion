@@ -425,6 +425,49 @@ async fn keyed_follow_up_retries_bypass_a_held_fifo_without_starting_work() {
 }
 
 #[tokio::test]
+async fn cancelling_follow_ups_rechecks_keys_after_a_miss_or_busy_reply() {
+    let gate = Arc::new(Notify::new());
+    let release = gate.clone();
+    let script = Arc::new(ScriptedProvider::from_streams([
+        Ok(Box::pin(futures_util::stream::once(async move {
+            release.notified().await;
+            Ok(StreamEvent::Done(say("busy")))
+        })) as EventStream),
+        Ok(Box::pin(futures_util::stream::once(async {
+            Ok(StreamEvent::Done(say("once")))
+        })) as EventStream),
+    ]));
+    let rt = Runtime::builder(script.clone(), model()).build().unwrap();
+    let s = rt.open_memory().await.unwrap();
+    let active = s.submit(input("busy")).await.unwrap();
+    let key = RequestKey("accepted".into());
+    let head = s
+        .enqueue_follow_up(Some(key.clone()), input("different"))
+        .await;
+    let mut busy = Box::pin(head.admit());
+    let mut retry = Box::pin(s.enqueue_follow_up(Some(key.clone()), input("first")));
+    assert!(futures_util::poll!(&mut busy).is_pending());
+    assert!(futures_util::poll!(&mut retry).is_pending());
+    // Drain both commands while the first turn is still active.
+    s.page(Seq(0), 1).await.unwrap();
+    assert!(futures_util::poll!(&mut busy).is_pending());
+    gate.notify_one();
+    active.wait().await.unwrap();
+
+    let first = s.submit_keyed(key.clone(), input("first")).await.unwrap();
+    s.wait_task(first.turn()).await.unwrap();
+    assert!(futures_util::poll!(&mut retry).is_pending());
+    s.cancel_follow_ups();
+    let existing = retry.await.admit().await.unwrap();
+    assert_eq!(existing.turn(), first.turn());
+    assert!(matches!(existing, Admission::Existing { .. }));
+    assert!(matches!(busy.await,
+        Err(RuntimeError::Machine(MachineError::KeyConflict(k))) if k == key));
+    s.close().await.unwrap();
+    assert_eq!(script.requests().len(), 2);
+}
+
+#[tokio::test]
 async fn cancelling_queued_follow_ups_preserves_an_accepted_key() {
     let script = Arc::new(ScriptedProvider::new([say("once")]));
     let rt = Runtime::builder(script.clone(), model()).build().unwrap();

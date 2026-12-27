@@ -66,19 +66,22 @@ impl SessionClient {
             // A retry may bypass the FIFO only for an existing journal receipt.
             let lookup = async {
                 if let Some(key) = &key {
-                    let receipt = self
-                        .ask(|tx| super::Command::LookupSubmission {
+                    let receipt = || {
+                        self.ask(|tx| super::Command::LookupSubmission {
                             key: key.clone(),
                             input: input.clone(),
                             tx,
                         })
-                        .await?;
-                    if let Some(existing) = receipt {
+                    };
+                    if !cancel.is_cancelled()
+                        && let Some(existing) = receipt().await?
+                    {
                         return Ok(existing);
                     }
+                    // A direct submission can claim the key after the first miss.
+                    cancel.cancelled().await;
+                    return receipt().await?.ok_or(RuntimeError::AdmissionCancelled);
                 }
-                // Cancellation withdraws fresh input, not a receipt. Resolve the
-                // key first, just as submit_guarded does at the FIFO head.
                 cancel.cancelled().await;
                 Err(RuntimeError::AdmissionCancelled)
             };
@@ -127,7 +130,13 @@ impl FollowUp<'_> {
                 Err(RuntimeError::Machine(MachineError::TurnActive(_))) => {
                     tokio::select! {
                         biased;
-                        () = cancel.cancelled() => return Err(RuntimeError::AdmissionCancelled),
+                        // A busy reply can also predate a receipt. The cancelled
+                        // guard lets the actor resolve the key but forbids new work.
+                        () = cancel.cancelled() => {
+                            if key.is_none() {
+                                return Err(RuntimeError::AdmissionCancelled);
+                            }
+                        },
                         () = session.tx.closed() => return Err(session.closed()),
                         _ = release.changed() => {}
                     }
