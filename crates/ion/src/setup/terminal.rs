@@ -48,6 +48,13 @@ fn prefs(cfg: &super::Config) -> UiPrefs {
 }
 
 impl<'a> Host<'a> {
+    fn load_config(&self) -> Result<super::Config, ConfigError> {
+        let cfg = self.setup.home.load()?;
+        // A later validation failure must not expose a newly named key.
+        self.scope.borrow().observe(&cfg, None);
+        Ok(cfg)
+    }
+
     fn shell_enabled(&self) -> bool {
         cfg!(unix) && !self.read_only() && !self.setup.opts.tuning.no_tools
     }
@@ -144,9 +151,7 @@ impl TuiHost for Host<'_> {
 
     fn saved_models(&self) -> std::result::Result<Vec<String>, String> {
         Ok(self
-            .setup
-            .home
-            .load()
+            .load_config()
             .map_err(|err| err.to_string())?
             .enabled_models)
     }
@@ -184,7 +189,8 @@ impl TuiHost for Host<'_> {
     }
 
     fn providers(&self) -> Result<Vec<ion_ui::ProviderInfo>, String> {
-        providers::list(&self.setup.home)
+        let cfg = self.load_config().map_err(|err| err.to_string())?;
+        providers::list(&self.setup.home, &cfg)
     }
 
     async fn add_provider(&self) -> Result<String, String> {
@@ -223,7 +229,7 @@ impl TuiHost for Host<'_> {
         let msg = auth::logout_provider(&self.setup.home, provider)
             .await
             .map_err(|err| err.to_string())?;
-        Ok(if self.setup.home.load().is_err() {
+        Ok(if self.load_config().is_err() {
             format!("Cannot load config.json; tools unchanged · {msg}")
         } else {
             msg
@@ -341,7 +347,7 @@ impl TuiHost for Host<'_> {
     }
 
     fn default_model(&self) -> Option<String> {
-        let cfg = self.setup.home.load().ok()?;
+        let cfg = self.load_config().ok()?;
         cfg.default_model
     }
 

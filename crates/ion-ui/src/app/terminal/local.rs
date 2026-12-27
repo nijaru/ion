@@ -319,6 +319,18 @@ pub(super) async fn drive<W: Write, H: TuiHost>(
                         Err(err) => app.status = Some(err),
                     }
                 }
+                // The store is shared, but this action only rebinds the attached
+                // model and summarizer. Refuse before prompting or writing.
+                Action::ShowLogin
+                | Action::ShowLogout
+                | Action::Login { .. }
+                | Action::Logout(_)
+                    if !parked.is_empty() =>
+                {
+                    app.status =
+                        Some("Multiple tasks open · quit Ion before changing credentials".into());
+                    app.scheduler.immediate();
+                }
                 Action::ShowLogin => auth::menu(app, host, false),
                 Action::ShowLogout => auth::menu(app, host, true),
                 Action::Login { provider, browse } => {

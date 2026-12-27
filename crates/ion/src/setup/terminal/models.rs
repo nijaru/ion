@@ -14,7 +14,7 @@ impl Host<'_> {
         let mut offline = Vec::new();
         let mut seen = BTreeSet::new();
         let s = self.setup;
-        let cfg = &s.home.load().map_err(|err| err.to_string())?;
+        let cfg = &self.load_config().map_err(|err| err.to_string())?;
         let mut cached: Vec<_> = self.temporary_route(cfg).into_iter().collect();
         let mut conflicts = Vec::new();
         {

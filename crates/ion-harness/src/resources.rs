@@ -9,7 +9,6 @@ use crate::{
 
 pub struct ToolScope {
     current: Resources,
-    seen: ChildEnv,
 }
 
 #[must_use]
@@ -36,7 +35,6 @@ impl ToolScope {
     pub fn new(cfg: Arc<Config>, env: ChildEnv, definitions: McpConfig) -> Self {
         let mcp = manager(&definitions, &env);
         Self {
-            seen: env.clone(),
             current: Resources {
                 summary: cfg.clone(),
                 cfg,
@@ -49,14 +47,14 @@ impl ToolScope {
 
     /// Inherit accepted definitions and credential exclusions, never live
     /// connections or a process launched for a different session.
-    pub fn for_session(&mut self, mut cfg: Config, route: Option<&Route>) -> Self {
+    pub fn for_session(&self, mut cfg: Config, route: Option<&Route>) -> Self {
         if let Some(route) = route {
             cfg.update_route(route.clone());
         }
         self.observe(&cfg, None);
         Self::new(
             Arc::new(cfg),
-            self.seen.clone(),
+            self.current.env.latest(),
             self.current.definitions.clone(),
         )
     }
@@ -77,12 +75,12 @@ impl ToolScope {
         }
     }
 
-    pub fn observe(&mut self, cfg: &Config, route: Option<&Route>) {
+    pub fn observe(&self, cfg: &Config, route: Option<&Route>) {
         // Removing a credential from disk doesn't remove it from the process environment.
-        self.seen.deny(credential_names(cfg, route));
+        self.current.env.observe(credential_names(cfg, route));
     }
 
-    pub fn switch_model(&mut self, mut cfg: Config, route: &Route) -> Resources {
+    pub fn switch_model(&self, mut cfg: Config, route: &Route) -> Resources {
         // Neither the tool selection nor the live summarizer changes on model selection.
         cfg.default_tools
             .clone_from(&self.current.cfg.default_tools);
@@ -94,7 +92,7 @@ impl ToolScope {
     /// Only a full reload supplies new MCP definitions. A new session may
     /// need fresh processes even when the definitions are unchanged.
     pub fn prepare(
-        &mut self,
+        &self,
         mut cfg: Config,
         route: Option<&Route>,
         definitions: Option<McpConfig>,
@@ -103,8 +101,8 @@ impl ToolScope {
             cfg.update_route(route.clone());
         }
         self.observe(&cfg, None);
-        let env = self.seen.clone();
-        let replace = definitions.is_some() || env != self.current.env;
+        let env = self.current.env.latest();
+        let replace = definitions.is_some() || !env.same_binding(&self.current.env);
         let definitions = definitions.unwrap_or_else(|| self.current.definitions.clone());
         let mcp = if replace {
             manager(&definitions, &env)
@@ -149,4 +147,45 @@ pub fn credential_names<'a>(
         .iter()
         .filter_map(|p| p.api_key_env.clone())
         .chain(route.and_then(|r| r.api_key_env.clone()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::BashTool;
+    use ion_agent::Tool;
+
+    #[test]
+    fn exclusions_survive_rejected_changes_and_task_switches_without_rekeying_live_tools() {
+        let env = ChildEnv::new(vec![], vec!["FIRST_CRED".into()]);
+        let bash = BashTool::with_env(Default::default(), env.clone());
+        let identity = bash.execution_identity();
+        let allowed = env.clone().with_allow(&["NEXT_CRED".into()]);
+        let a = ToolScope::new(Default::default(), env, McpConfig::default());
+        let mut b = a.for_session(Config::default(), None);
+        let mut route = Route::new("local", "model", "http://127.0.0.1:1");
+        route.api_key_env = Some("next_cred".into());
+        let next = b.switch_model(Config::default(), &route);
+        assert!(!next.env.same_binding(&a.current().env));
+        assert!(b.finish(next, false).is_none());
+
+        // Even an explicit MCP allow-list cannot undo credential scrubbing.
+        let c = a.for_session(Config::default(), None);
+        for policy in [
+            &allowed,
+            &a.current().env,
+            &b.current().env,
+            &c.current().env,
+        ] {
+            for key in ["FIRST_CRED", "NEXT_CRED"] {
+                assert!(!policy.permits(key.as_ref()));
+                assert!(ChildEnv::default().permits(key.as_ref()));
+            }
+        }
+        assert_eq!(bash.execution_identity(), identity);
+        assert_ne!(
+            BashTool::with_env(Default::default(), c.current().env.clone()).execution_identity(),
+            identity
+        );
+    }
 }

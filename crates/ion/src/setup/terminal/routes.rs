@@ -68,7 +68,7 @@ impl Host<'_> {
         let route = id
             .split_once('/')
             .and_then(|(p, m)| self.route_in(&cfg, p, m));
-        self.scope.borrow_mut().observe(&cfg, route.as_ref());
+        self.scope.borrow().observe(&cfg, route.as_ref());
         let route =
             route.ok_or_else(|| input(format!("unknown route {id}; configure it with ion use")))?;
         Ok((cfg, route))

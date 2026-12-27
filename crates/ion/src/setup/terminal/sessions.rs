@@ -126,7 +126,7 @@ impl Host<'_> {
             .saved()
             .is_none_or(|s| s.cwd.is_none())
             .then_some(settings.cwd);
-        let cfg = setup.home.load()?;
+        let cfg = self.load_config()?;
         let explicit = self.cli.model.as_deref();
         let binding = target.saved().and_then(|s| s.model.as_ref());
         let selected = startup::resolve(
@@ -176,7 +176,7 @@ impl Host<'_> {
         {
             remember_binding(&setup.home, route)?;
         }
-        let scope = self.scope.borrow_mut().for_session(cfg, route.as_ref());
+        let scope = self.scope.borrow().for_session(cfg, route.as_ref());
         setup.env = scope.current().env.clone();
         setup.cfg = scope.current().cfg.clone();
         setup

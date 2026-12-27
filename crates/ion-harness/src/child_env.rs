@@ -1,23 +1,62 @@
-use std::{ffi::OsStr, process::Command};
+use std::{
+    collections::BTreeSet,
+    ffi::OsStr,
+    process::Command,
+    sync::{Arc, Mutex, MutexGuard},
+};
 
 use sha2::{Digest, Sha256};
 
-#[derive(Debug, Clone, Default, Eq, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct ChildEnv {
     allow: Vec<String>,
-    deny: Vec<String>,
+    // The accepted policy is part of a tool's journal identity. It must
+    // stay fixed even as other tasks tighten the rules for future spawns.
+    deny: BTreeSet<String>,
+    seen: Arc<Mutex<BTreeSet<String>>>,
 }
 
 impl ChildEnv {
     pub fn new(allow: Vec<String>, deny: Vec<String>) -> Self {
-        Self { allow, deny }
+        let mut env = Self {
+            allow,
+            ..Self::default()
+        };
+        env.deny(deny);
+        env
     }
 
+    fn seen(&self) -> MutexGuard<'_, BTreeSet<String>> {
+        self.seen.lock().unwrap_or_else(|err| err.into_inner())
+    }
+
+    /// All clones, including tools already held by running tasks, enforce
+    /// newly observed exclusions. No reload or rollback can remove one.
+    pub(crate) fn observe(&self, names: impl IntoIterator<Item = String>) {
+        let names = names
+            .into_iter()
+            .map(|name| name.to_ascii_uppercase())
+            .collect::<Vec<_>>();
+        self.seen().extend(names);
+    }
+
+    /// Tighten all clones and bind this copy to the resulting policy.
     pub fn deny(&mut self, names: impl IntoIterator<Item = String>) {
-        self.deny
-            .extend(names.into_iter().map(|name| name.to_ascii_uppercase()));
-        self.deny.sort_unstable();
-        self.deny.dedup();
+        self.observe(names);
+        *self = self.latest();
+    }
+
+    pub(crate) fn latest(&self) -> Self {
+        Self {
+            allow: self.allow.clone(),
+            deny: self.seen().clone(),
+            seen: self.seen.clone(),
+        }
+    }
+
+    /// Compare tool bindings, not the current launch-time exclusions.
+    pub fn same_binding(&self, other: &Self) -> bool {
+        self.allow == other.allow && self.deny == other.deny
     }
 
     pub(crate) fn with_allow(mut self, allow: &[String]) -> Self {
@@ -29,13 +68,8 @@ impl ChildEnv {
         if self.allow.is_empty() && self.deny.is_empty() {
             return None;
         }
-        let keys = |xs: &[String]| {
-            let mut keys: Vec<_> = xs.iter().map(|s| s.to_ascii_uppercase()).collect();
-            keys.sort_unstable();
-            keys.dedup();
-            keys
-        };
-        let cfg = serde_json::json!([keys(&self.allow), keys(&self.deny)]);
+        let allow: BTreeSet<_> = self.allow.iter().map(|s| s.to_ascii_uppercase()).collect();
+        let cfg = serde_json::json!([allow, self.deny]);
         Some(format!("{:x}", Sha256::digest(cfg.to_string())))
     }
 
@@ -44,7 +78,7 @@ impl ChildEnv {
             return false;
         };
         let name = name.to_ascii_uppercase();
-        if self.deny.iter().any(|key| key.eq_ignore_ascii_case(&name)) {
+        if self.seen().contains(&name) {
             return false;
         }
         if self.allow.iter().any(|key| key.eq_ignore_ascii_case(&name)) {

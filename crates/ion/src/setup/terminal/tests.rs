@@ -125,6 +125,7 @@ async fn model_changes_keep_the_idle_loadout_until_resource_reload() {
     edit("bash", "ION_TEST_SECOND_KEY");
     fs::write(setup.home.path().join("mcp.json"), "{").unwrap();
     assert!(host.reload(&session).await.is_err());
+    assert!(!setup.env.permits("ION_TEST_SECOND_KEY".as_ref()));
     session
         .refresh_providers(
             Some((Arc::new(ScriptedProvider::new([])), model_ref(&alt))),

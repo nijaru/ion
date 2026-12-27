@@ -78,7 +78,7 @@ impl Host<'_> {
     ) -> Result<ion_ui::Reload, String> {
         let settings = session.settings().await.map_err(|err| err.to_string())?;
         let mut setup = self.setup.clone();
-        let cfg = setup.home.load().map_err(|err| err.to_string())?;
+        let cfg = self.load_config().map_err(|err| err.to_string())?;
         let route = self.binding(&cfg, &settings.model.provider.0, &settings.model.model.0);
         let meta = self.meta(&cfg, route.as_ref());
         crate::setup::check_effort(route.as_ref(), settings.effort)
@@ -112,7 +112,7 @@ impl Host<'_> {
         let definitions = self.load_mcp().map_err(|err| err.to_string())?;
         let next = self
             .scope
-            .borrow_mut()
+            .borrow()
             .prepare(cfg, route.as_ref(), Some(definitions));
         setup.env = next.env.clone();
         setup.cfg = next.cfg.clone();
@@ -173,11 +173,11 @@ impl Host<'_> {
         cfg: Config,
         route: &Route,
     ) -> Result<(Option<ToolUpdate>, Resources), RuntimeError> {
-        let next = self.scope.borrow_mut().switch_model(cfg, route);
+        let next = self.scope.borrow().switch_model(cfg, route);
         let mut setup = self.setup.clone();
         let subagents = session.catalog().active().spec("subagent").is_some();
         setup.cfg = next.cfg.clone();
-        if next.env == self.scope.borrow().current().env {
+        if next.env.same_binding(&self.scope.borrow().current().env) {
             let update = if subagents {
                 Some(ToolUpdate::Overlay(ToolCatalog::new([setup.subagent()])?))
             } else {

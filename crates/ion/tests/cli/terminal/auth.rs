@@ -53,6 +53,27 @@ async fn tui_login_rotates_the_key_on_the_next_turn() {
 }
 
 #[tokio::test]
+async fn logout_with_a_parked_task_leaves_the_store_and_live_key_unchanged() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("first", sock.local_addr().unwrap())]);
+    let store = AuthStore::new(home);
+    store.save_api_key("local", OLD_KEY.into()).await.unwrap();
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--read-only"]));
+    tty.ready().await;
+    tty.send("/new\r/logout local\r").await;
+    tty.until_visible("Multiple tasks open · quit Ion before changing credentials")
+        .await;
+    assert_eq!(store.api_key("local").unwrap().as_deref(), Some(OLD_KEY));
+    tty.send("/tasks\r").await;
+    tty.until_visible("Open tasks").await;
+    tty.send("\r").await;
+    prompt_with_key(&mut tty, &sock, OLD_KEY).await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn tui_logout_disables_the_live_route_without_credentials() {
     let sock = listen().await;
     let cli = Cli::new();

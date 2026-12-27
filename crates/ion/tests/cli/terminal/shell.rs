@@ -241,6 +241,52 @@ async fn shell_context_and_local_output_survive_reopen_without_a_model_call() {
 }
 
 #[tokio::test]
+async fn reload_scrubs_future_bash_calls_in_a_parked_turn() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    let mut model = route("first", sock.local_addr().unwrap());
+    model.api_key_env = Some("OLD_CRED".into());
+    save(&cli, vec![model.clone()]);
+    let mut tty = Pty::open(
+        cli.cmd(["--no-session", "--fullscreen"])
+            .envs([("OLD_CRED", "synthetic-old"), ("NEW_CRED", "synthetic-new")]),
+    );
+    tty.ready().await;
+    tty.send("inspect environment\r").await;
+    let (mut first, _, _) = crate::auth::request(&sock, "/v1/chat/completions").await;
+    tty.send("/new\r/tasks\r").await;
+    tty.until_frame("parked turn", |s| {
+        s.contains("Open tasks") && s.contains("running")
+    })
+    .await;
+    model.api_key_env = Some("NEW_CRED".into());
+    save(&cli, vec![model]);
+    tty.send("\x1b[27u/reload\r").await;
+    tty.until_visible("Reloaded configuration").await;
+
+    // The original tool is already bound and its turn never reattaches.
+    let args = json!({"command":r#"printf 'child:%s/%s' "${OLD_CRED-unset}" "${NEW_CRED-unset}""#});
+    respond(&mut first, &[
+        json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"probe","function":{"name":"bash","arguments":args.to_string()}}]}}]}),
+        json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
+    ]).await;
+    let (mut conn, _, req) = crate::auth::request(&sock, "/v1/chat/completions").await;
+    let req = decode(&req);
+    let result = req["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!(result["role"], "tool");
+    assert!(
+        result["content"]
+            .as_str()
+            .unwrap()
+            .contains("child:unset/unset"),
+        "{result}"
+    );
+    say(&mut conn, "done").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn route_reload_scrubs_new_credentials_from_bash() {
     const ENV: &str = "ION_TEST_CANARY_CRED";
     let sock = listen().await;

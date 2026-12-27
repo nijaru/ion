@@ -2,12 +2,11 @@ use std::collections::BTreeMap;
 
 use ion_harness::{
     auth::{AuthStatus, AuthStore, CODEX_PROVIDER_ID},
-    config::{ConfigError, Credential, IonHome, PROVIDERS},
+    config::{Config, ConfigError, Credential, IonHome, PROVIDERS},
 };
 use ion_ui::{ProviderAccess as Access, ProviderInfo};
 
-pub(super) fn list(home: &IonHome) -> Result<Vec<ProviderInfo>, String> {
-    let cfg = home.load().map_err(|e| e.to_string())?;
+pub(super) fn list(home: &IonHome, cfg: &Config) -> Result<Vec<ProviderInfo>, String> {
     let store = AuthStore::new(home.clone());
     let mut rows = BTreeMap::new();
     let codex = store.status();

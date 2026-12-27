@@ -12,7 +12,7 @@ impl Host<'_> {
         if let Some(model) = default_model(provider) {
             return Some(format!("{provider}/{model}"));
         }
-        let cfg = self.setup.home.load().ok()?;
+        let cfg = self.load_config().ok()?;
         cfg.active()
             .filter(|r| r.provider == provider)
             .or_else(|| cfg.routes().find(|r| r.provider == provider))
