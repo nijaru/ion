@@ -140,6 +140,12 @@ impl Terminal {
                 self.view.x = (x.parse::<usize>().unwrap() - 1).min(self.w - 1);
                 self.view.y = (y.parse::<usize>().unwrap() - 1).min(self.h - 1);
             }
+            b'M' => {
+                for _ in 0..args.parse::<usize>().unwrap_or(1) {
+                    self.view.rows.remove(self.view.y);
+                    self.view.rows.push(vec![' '; self.w]);
+                }
+            }
             b'L' => {
                 for _ in 0..args.parse::<usize>().unwrap_or(1) {
                     self.view.rows.pop();

@@ -564,11 +564,11 @@ impl<W: Write> ShadowDiff<W> {
         }
         let (w, h) = frame.size();
         let mut buf = self.update();
-        let mut inserted = 0..0;
+        let mut splice = None;
         let mut dock = match self.surface {
             Surface::Inline(n) => {
-                if let Some((dock, gap)) = self.grow_dock(&mut buf, n, &frame)? {
-                    inserted = gap;
+                if let Some((dock, change)) = self.splice_dock(&mut buf, n, &frame)? {
+                    splice = Some(change);
                     Some(dock)
                 } else {
                     Some(self.prepare_dock(&mut buf, n, None)?)
@@ -585,7 +585,8 @@ impl<W: Write> ShadowDiff<W> {
         let old = self
             .shadow
             .as_ref()
-            .filter(|_| !resized || !inserted.is_empty());
+            .filter(|_| !resized || splice.is_some());
+        let splice = splice.unwrap_or_default();
         let previous = self
             .dock
             .as_ref()
@@ -595,17 +596,11 @@ impl<W: Write> ShadowDiff<W> {
         let mut style = reset;
         for y in top..h {
             let row = usize::from(y) * usize::from(w);
-            // Frames are bottom-aligned. Rows above the insertion were higher
-            // numbered in the old frame; the suffix keeps its frame indices.
-            let old_y = if y < inserted.start {
-                y + (inserted.end - inserted.start)
-            } else {
-                y
-            };
-            let old_row = usize::from(old_y) * usize::from(w);
+            let old_y = splice.previous(y);
             let prior = previous
-                .filter(|_| !inserted.contains(&y))
-                .and_then(|d| d.lines.get(usize::from(old_y - (h - d.rows))));
+                .zip(old_y)
+                .and_then(|(d, y)| d.lines.get(usize::from(y - (h - d.rows))));
+            let old_row = usize::from(old_y.unwrap_or_default()) * usize::from(w);
             let old = old.filter(|_| dock.is_none() || prior.is_some());
             // Printed spaces can wrap on resize. Erase the blank suffix instead
             // so the terminal reflows exactly the width tracked by the dock.

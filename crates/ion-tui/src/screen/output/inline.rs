@@ -8,6 +8,26 @@ use super::{
     Dock, END, ROW_BYTES, RowWrite, ShadowDiff, Surface, WriteStatus, attributes, position,
 };
 
+/// A change of height within a fixed viewport. Frame rows are bottom
+/// aligned: the suffix keeps its indices and the prefix moves as a unit.
+#[derive(Default)]
+pub(super) struct Splice {
+    old_top: u16,
+    new_top: u16,
+    prefix: u16,
+}
+
+impl Splice {
+    pub(super) fn previous(&self, y: u16) -> Option<u16> {
+        let offset = y - self.new_top;
+        if offset < self.prefix {
+            Some(self.old_top + offset)
+        } else {
+            (y >= self.old_top + self.prefix).then_some(y)
+        }
+    }
+}
+
 impl<W: Write> ShadowDiff<W> {
     pub fn inline_mark(&self) -> super::InlineMark {
         self.inline_mark
@@ -190,25 +210,23 @@ impl<W: Write> ShadowDiff<W> {
         offset.min(h.saturating_sub(1))
     }
 
-    // Streaming growth isn't terminal reflow. Scroll only what won't fit,
-    // then insert blank lines at the first changed row. IL alone would drop
-    // the bottom of the composer; scrolling first preserves native history.
-    pub(super) fn grow_dock(
+    // Only a geometry change requires reflow. Make room before inserting
+    // lines so the terminal never discards the bottom of the composer.
+    pub(super) fn splice_dock(
         &self,
         buf: &mut Vec<u8>,
         rows: u16,
         frame: &super::Frame,
-    ) -> io::Result<Option<(Dock, std::ops::Range<u16>)>> {
+    ) -> io::Result<Option<(Dock, Splice)>> {
         let (Some(dock), Some(old)) = (&self.dock, &self.shadow) else {
             return Ok(None);
         };
         let (w, h) = frame.size();
         let rows = rows.min(h);
-        if rows <= dock.rows || self.dock_moved(dock) || dock.parked || self.publishing {
+        if rows == dock.rows || self.dock_moved(dock) || dock.parked || self.publishing {
             return Ok(None);
         }
         let next = self.place_dock(buf, rows, dock.top)?;
-        let growth = rows - dock.rows;
         let top = h - rows;
         let w = usize::from(w);
         let prefix = frame.cells[usize::from(top) * w..]
@@ -216,12 +234,21 @@ impl<W: Write> ShadowDiff<W> {
             .zip(old.cells[usize::from(h - dock.rows) * w..].chunks_exact(w))
             .take_while(|(a, b)| a == b)
             .count() as u16;
-        if prefix < dock.rows {
+        if rows < dock.rows {
             position(buf, 0, next.top + prefix)?;
-            write!(buf, "\x1b[{growth}L")?;
+            write!(buf, "\x1b[{}M", dock.rows - rows)?;
+        } else if prefix < dock.rows {
+            position(buf, 0, next.top + prefix)?;
+            write!(buf, "\x1b[{}L", rows - dock.rows)?;
         }
-        let start = top + prefix;
-        Ok(Some((next, start..start + growth)))
+        Ok(Some((
+            next,
+            Splice {
+                old_top: h - dock.rows,
+                new_top: top,
+                prefix,
+            },
+        )))
     }
 
     pub(super) fn prepare_dock(
@@ -418,8 +445,8 @@ mod tests {
                 && s.find(|c: char| c.is_ascii_alphabetic())
                     .is_some_and(|i| s.as_bytes()[i] == b'T')
         }));
-        assert!(body.starts_with("\x1b[3;1H\x1b[J"));
-        assert!(body.contains("\x1b[3;1Hnew popup"));
+        assert!(body.starts_with("\x1b[3;1H\x1b[1M"));
+        assert!(body.contains("\x1b[3;1Hnew\x1b[3;5Hpopup"), "{body:?}");
         assert!(body.ends_with("\x1b[4;3H\x1b[?25h\x1b[?7h"));
         assert!(!body.contains("\x1b[?2026"));
     }

@@ -634,11 +634,12 @@ fn slack_row_retries_when_shrink_interrupts_publication() {
 }
 
 #[test]
-fn streaming_growth_inserts_only_the_new_line_above_the_composer() {
+fn streaming_changes_move_the_composer_without_repainting_it() {
     let mut term = Terminal::new(32, 8);
     term.feed(b"shell1\r\nshell2\r\nshell3\r\n");
     let mut out = start(&term, Some((0, 3)));
-    for n in 4..=7 {
+    let mut previous = 0;
+    for n in [4, 5, 7, 4, 6, 5, 7] {
         out.enter_inline(n).unwrap();
         let mut frame = Frame::new(32, 8);
         for i in 0..n - 3 {
@@ -649,15 +650,29 @@ fn streaming_growth_inserts_only_the_new_line_above_the_composer() {
         frame.put_str(0, 7, "footer", Style::default());
         frame.set_cursor(Some((5, 6)));
         out.paint(frame).unwrap();
-        if n > 4 {
+        if previous != 0 {
             let bytes = std::str::from_utf8(&out.out).unwrap();
             assert!(!bytes.contains("\x1b[J"), "{bytes:?}");
-            assert_eq!(bytes.matches("reply").count(), 1);
+            assert_eq!(
+                bytes.matches("reply").count(),
+                usize::from(n.saturating_sub(previous))
+            );
             for unchanged in ["Working", "draft", "footer"] {
                 assert!(!bytes.contains(unchanged), "{bytes:?}");
             }
         }
+        previous = n;
         term.drain(&mut out);
+        let visible = content(&term);
+        assert_eq!(visible.len(), usize::from(n) + 3);
+        for i in 0..n - 3 {
+            assert_eq!(visible[3 + usize::from(i)], format!("reply {i}"));
+        }
+        assert_eq!(
+            &visible[usize::from(n)..],
+            &["--- Working ---", "draft", "footer"]
+        );
+        assert_eq!(line(&term.view.rows[term.view.y]), "draft");
     }
     term.expect(
         &["shell1", "shell2"],
