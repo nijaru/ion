@@ -644,6 +644,68 @@ async fn silent_overflow_with_prompt_only_requires_a_settled_cut() {
 }
 
 #[tokio::test]
+async fn overflow_prune_cannot_spend_the_savings_on_a_command_reminder() {
+    async fn run(max_input_bytes: usize) -> Vec<Arc<Request>> {
+        let invoke = |name| {
+            let response = calls(vec![call(name, name, json!({}))]);
+            Ok(Box::pin(stream::iter([Ok(StreamEvent::Done(response))])) as EventStream)
+        };
+        let script = Arc::new(ScriptedProvider::from_streams([
+            invoke("bash"),
+            invoke("launch"),
+            Err(overflow()),
+            done("recovered"),
+        ]));
+        let spec = |name: &str| ToolSpec {
+            name: name.into(),
+            description: String::new(),
+            schema: json!({"type":"object"}),
+        };
+        let bash = fn_tool(spec("bash"), |_: Value, _| async {
+            Ok(ToolOutput {
+                model_view: "x".repeat(260),
+                ..ToolOutput::default()
+            })
+        });
+        let launch = fn_tool(spec("launch"), |_: Value, ctx| async move {
+            ctx.start_command(Duration::ZERO, |io| async move {
+                let stop = io.stop.clone();
+                let _pipes = io.started();
+                stop.cancelled().await;
+                Ok(ToolOutput::default())
+            })
+            .await
+        });
+        let session = Runtime::builder(script.clone(), model())
+            .tools(vec![Arc::new(bash), Arc::new(launch)])
+            .context(ContextConfig {
+                max_input_bytes,
+                reply_reserve_bytes: 0,
+                keep_recent_turns: 0,
+            })
+            .build()
+            .unwrap()
+            .open_memory()
+            .await
+            .unwrap();
+        assert_eq!(session.prompt("start").await.unwrap().text, "recovered");
+        assert_eq!(session.close().await.unwrap().commands.len(), 1);
+        script.requests()
+    }
+
+    // Calibrate against the actual envelope and reminder, not a fixed wire size.
+    let roomy = run(100_000).await;
+    let reminder = roomy[2].messages.last().unwrap().text();
+    assert!(reminder.contains("Uncollected bash") && reminder.contains("via tool"));
+    let tight = run(ion_ai::json_len(&*roomy[2]).unwrap() - 16).await;
+    assert_eq!(tight.len(), 4);
+    assert_eq!(tight[2].messages.last().unwrap().role, Role::Tool);
+    let rejected = ion_ai::json_len(&*tight[2]).unwrap();
+    let retry = ion_ai::json_len(&*tight[3]).unwrap();
+    assert!(retry < rejected, "retry {retry} >= rejected {rejected}");
+}
+
+#[tokio::test]
 async fn overflow_prunes_a_single_turn_and_retries_only_once() {
     for recover in [true, false] {
         let batch = |ids: &[&str]| {

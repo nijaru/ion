@@ -94,7 +94,13 @@ impl Envelope {
                 None,
             )
         };
-        let receipt = hint.inject(cfg, &mut out, &mut tokens);
+        // project_pruned guarantees a smaller retry before optional hints.
+        // A newly fitting command reminder could cost more than the cut saved.
+        let receipt = if prune.is_some() {
+            None
+        } else {
+            hint.inject(cfg, &mut out, &mut tokens)
+        };
         let room = Room::remaining(
             cfg.context,
             out.estimated_bytes,
