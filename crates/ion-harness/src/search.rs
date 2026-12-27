@@ -144,9 +144,9 @@ fn snapshot(cwd: &Path, query: &str, cancel: &CancellationToken, limit: usize) -
         return Vec::new();
     }
     let mut root = cwd.to_path_buf();
-    for (depth, part) in Path::new(base).components().enumerate() {
+    for part in Path::new(base).components() {
         use std::path::Component;
-        if depth >= 32 || cancel.is_cancelled() {
+        if cancel.is_cancelled() {
             return Vec::new();
         }
         match part {
@@ -228,7 +228,7 @@ fn traverse(
                 break;
             }
             if let Walk::Completion { remaining } = mode
-                && (*remaining == 0 || dirs.len() >= 32)
+                && *remaining == 0
             {
                 continue;
             }
@@ -337,6 +337,33 @@ fn scoped_query_filters_before_the_snapshot_limit() -> io::Result<()> {
         std::os::unix::fs::symlink(&outside, cwd.join("link"))?;
         assert!(workspace_files(&cwd, "link/a", &cancel).is_empty());
     }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn completion_finds_files_beyond_depth_32() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut deep = dir.path().to_path_buf();
+    let mut prefix = String::new();
+    for i in 0..40 {
+        let seg = format!("d{i:02}");
+        deep.push(&seg);
+        prefix.push_str(&seg);
+        prefix.push('/');
+    }
+    fs::create_dir_all(&deep)?;
+    fs::write(deep.join("target_leaf.rs"), "")?;
+    let cancel = CancellationToken::new();
+    let expected = format!("{prefix}target_leaf.rs");
+    assert_eq!(
+        workspace_files(dir.path(), "target_leaf", &cancel),
+        [expected.as_str()]
+    );
+    assert_eq!(
+        workspace_files(dir.path(), &format!("{prefix}target"), &cancel),
+        [expected.as_str()]
+    );
     Ok(())
 }
 

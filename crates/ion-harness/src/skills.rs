@@ -9,9 +9,9 @@ use std::{
 use crate::{file::read_following, paths, search::ignore};
 
 const MANIFEST_LIMIT: u64 = 256 * 1024;
+const MANIFEST_BYTES_LIMIT: usize = 8 * 1024 * 1024;
 const DIR_LIMIT: usize = 1024;
 const ENTRY_LIMIT: usize = 8192;
-const SKILL_LIMIT: usize = 128;
 const PROMPT_LIMIT: usize = 32 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,7 +101,7 @@ struct Scan {
     seen: HashSet<PathBuf>,
     dirs: usize,
     entries: usize,
-    manifests: usize,
+    manifest_bytes: usize,
 }
 
 impl Scan {
@@ -150,16 +150,24 @@ impl Scan {
                 };
                 stack.extend(children.into_iter().rev().map(|p| (p, rules.len())));
             } else {
-                if self.manifests == SKILL_LIMIT {
+                if self.manifest_bytes >= MANIFEST_BYTES_LIMIT {
                     return false;
                 }
-                self.manifests += 1;
-                match load(&path) {
-                    Ok(skill) => out.skills.push(skill),
+                match manifest(&path) {
+                    Ok(src) => {
+                        self.manifest_bytes = self.manifest_bytes.saturating_add(src.len().max(1));
+                        match parse(&path, &src) {
+                            Ok((skill, _)) => out.skills.push(skill),
+                            Err(err) if path == root || path.ends_with("SKILL.md") => {
+                                warn(out, &path, &err)
+                            }
+                            Err(_) => {} // Ordinary Markdown in a skills root need not be a skill.
+                        }
+                    }
                     Err(err) if path == root || path.ends_with("SKILL.md") => {
                         warn(out, &path, &err)
                     }
-                    Err(_) => {} // Ordinary Markdown in a skills root need not be a skill.
+                    Err(_) => {}
                 }
             }
         }
@@ -203,10 +211,6 @@ fn manifest(path: &Path) -> io::Result<String> {
     let buf = read_following(path, MANIFEST_LIMIT)?
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "missing skill file"))?;
     String::from_utf8(buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
-}
-
-fn load(path: &Path) -> io::Result<Skill> {
-    parse(path, &manifest(path)?).map(|(skill, _)| skill)
 }
 
 fn parse<'a>(path: &Path, src: &'a str) -> io::Result<(Skill, &'a str)> {
@@ -331,27 +335,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn discovery_bounds_traversal_and_manifest_loads() {
+    fn discovery_bounds_traversal_and_manifest_bytes() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("skills");
-        std::fs::create_dir(&root).unwrap();
-        for i in 0..=SKILL_LIMIT {
-            let path = root.join(format!("skill-{i:03}"));
-            std::fs::create_dir(&path).unwrap();
-            std::fs::write(path.join("SKILL.md"), "---\ndescription: fixture\n---\n").unwrap();
+        let root_a = dir.path().join("skills-a");
+        let root_b = dir.path().join("skills-b");
+        std::fs::create_dir(&root_a).unwrap();
+        std::fs::create_dir(&root_b).unwrap();
+        for i in 0..130 {
+            std::fs::write(root_a.join(format!("note-{i:03}.md")), "# plain note\n").unwrap();
         }
+        let skill_a = root_a.join("real-a");
+        std::fs::create_dir(&skill_a).unwrap();
+        std::fs::write(skill_a.join("SKILL.md"), "---\ndescription: from a\n---\n").unwrap();
+        let skill_b = root_b.join("real-b");
+        std::fs::create_dir(&skill_b).unwrap();
+        std::fs::write(skill_b.join("SKILL.md"), "---\ndescription: from b\n---\n").unwrap();
         let out = discover(SkillOptions {
             cwd: dir.path(),
             ion_home: None,
             user_home: None,
-            explicit: std::slice::from_ref(&root),
+            explicit: &[root_a.clone(), root_b],
         });
-        assert_eq!(out.skills.len(), SKILL_LIMIT);
-        assert!(
-            out.warnings
-                .iter()
-                .any(|msg| msg.contains("discovery limit"))
-        );
+        let names: Vec<_> = out.skills.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["real-a", "real-b"]);
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
         for mut scan in [
             Scan {
                 dirs: DIR_LIMIT,
@@ -361,9 +368,13 @@ mod tests {
                 entries: ENTRY_LIMIT - 1,
                 ..Scan::default()
             },
+            Scan {
+                manifest_bytes: MANIFEST_BYTES_LIMIT,
+                ..Scan::default()
+            },
         ] {
             let mut out = Discovery::default();
-            assert!(!scan.visit(root.clone(), true, &mut out));
+            assert!(!scan.visit(root_a.clone(), true, &mut out));
             assert!(out.skills.is_empty());
         }
     }
@@ -520,7 +531,7 @@ mod tests {
 
     #[test]
     fn rendered_skill_cap_includes_escaping_and_omission() {
-        let skills: Vec<_> = (0..SKILL_LIMIT)
+        let skills: Vec<_> = (0..128)
             .map(|i| Skill {
                 path: "SKILL.md".into(),
                 name: format!("skill-{i}"),
