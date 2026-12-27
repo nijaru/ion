@@ -36,25 +36,8 @@ fn result(req: &Value, id: &str) -> Value {
     serde_json::from_str(tool["content"].as_str().unwrap()).unwrap()
 }
 
-async fn manage(tty: &mut Pty, label: &str, run: &str) {
-    tty.send("/agents\r").await;
-    tty.until_visible("Active agents").await;
-    tty.send(label).await;
-    tty.until_frame("one matching agent", |s| {
-        s.contains("Active agents (1/1)")
-            && s.contains(&format!("› {label} · background"))
-            && !s.contains(&format!("{} · {label}", &run[run.len() - 6..]))
-    })
-    .await;
-    tty.send("\r").await;
-    tty.until_frame("selected agent", |s| {
-        s.contains(label) && s.contains("Steer with a correction")
-    })
-    .await;
-}
-
 #[tokio::test]
-async fn foreground_completion_retires_open_controls_without_stopping_the_parent() {
+async fn only_parent_can_ask_the_human_even_with_explicit_worker_tools() {
     let cli = Cli::new();
     let parent = listen().await;
     let worker = listen().await;
@@ -65,28 +48,56 @@ async fn foreground_completion_retires_open_controls_without_stopping_the_parent
             route("worker", worker.local_addr().unwrap()),
         ],
     );
-    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--tools", "+subagent", "--fullscreen"]));
+    let mut tty = Pty::open(&mut cli.cmd([
+        "--no-session",
+        "--tools",
+        "+subagent,+message,+ask",
+        "--fullscreen",
+    ]));
     tty.ready().await;
     tty.send("review\r").await;
-    let (mut lead, _) = request(&parent).await;
-    let job = json!({"model":"local/worker","prompt":"Check the manifest","tools":[]});
+    let (mut lead, initial) = request(&parent).await;
+    let has = |req: &Value, name: &str| {
+        req["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["function"]["name"] == name)
+    };
+    assert!(has(&initial, "ask"));
+    let mut job = json!({"model":"local/worker","prompt":"Check the manifest","tools":["ask"]});
+    calls(&mut lead, &[("invalid", "subagent", job.clone())]).await;
+    let (mut lead, refusal) = request(&parent).await;
+    assert!(
+        refusal["messages"]
+            .to_string()
+            .contains("only the parent can ask")
+    );
+    job.as_object_mut().unwrap().remove("tools");
     calls(&mut lead, &[("review", "subagent", job)]).await;
-    let (mut child, _) = request(&worker).await;
-    tty.send("/agents\r").await;
-    tty.until_visible("Check the manifest · foreground").await;
-    tty.send("\r").await;
-    tty.until_visible("Steer with a correction").await;
-    say(&mut child, "Checked the manifest").await;
+    let (mut child, delegated) = request(&worker).await;
+    assert!(!has(&delegated, "ask"));
+    assert!(has(&delegated, "message"));
+    assert!(delegated["messages"].to_string().contains("to=parent"));
+    let [delta, finish] = done("Checked the manifest");
+    child.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {delta}\n\n").as_bytes()).await.unwrap();
+    tty.until_frame("foreground worker progress", |frame| {
+        frame.contains("1 agent")
+            && frame.contains("Checked the manifest")
+            && !frame.contains("/agents")
+    })
+    .await;
+    child
+        .write_all(format!("data: {finish}\n\ndata: [DONE]\n\n").as_bytes())
+        .await
+        .unwrap();
+    child.shutdown().await.unwrap();
     let (mut lead, report) = request(&parent).await;
     assert!(
         report["messages"]
             .to_string()
             .contains("Checked the manifest")
     );
-    tty.until_visible("Agent unavailable").await;
-    tty.send("\x1b[27u").await;
-    tty.until_visible("No active agents").await;
-    tty.send("\x1b[27u").await;
     say(&mut lead, "Still working independently").await;
     tty.until_idle("Still working independently").await;
     tty.send("/quit\r").await;
@@ -156,7 +167,7 @@ async fn supervise_three_workers_then_interrupt_and_reopen_without_repeating_eff
     assert_eq!(fs::read(cli.path().join("progress")).unwrap(), b"started");
     say(&mut lead, "Prepared export").await;
     tty.until_frame("active delegation count", |frame| {
-        frame.contains("Prepared export") && frame.contains("3 agents · /agents")
+        frame.contains("Prepared export") && frame.contains("3 agents")
     })
     .await;
     calls(
@@ -197,40 +208,28 @@ async fn supervise_three_workers_then_interrupt_and_reopen_without_repeating_eff
     .await;
     let (mut a, ack) = request(&schema).await;
     assert_eq!(result(&ack, "share")["accepted"], true);
-    manage(&mut tty, "Check columns", &first).await;
-    tty.send("\r").await;
-    tty.until_visible("Steer agent").await;
-    tty.send("Too late").await;
     say(&mut a, "Shared the header").await;
     let (mut lead, report) = request(&parent).await;
     assert!(report["messages"].to_string().contains("Shared the header"));
-    tty.send("\r").await;
-    tty.until_frame("unsubmitted correction retained", |s| {
-        s.contains("Agent is no longer active") && s.contains("Too late")
-    })
-    .await;
-    tty.send("\x1b[27u\x1b[27u\x1b[27u").await;
+    let steer = json!({"action":"steer","run":second,"message":"Include only pear"});
+    calls(&mut lead, &[("correct", "subagent", steer)]).await;
+    let (mut lead, corrected) = request(&parent).await;
+    assert_eq!(
+        result(&corrected, "correct"),
+        json!({"run":second,"queued":true})
+    );
     say(&mut lead, "Header confirmed").await;
     tty.until_frame("two remaining", |frame| {
-        frame.contains("Header confirmed") && frame.contains("2 agents · /agents")
+        frame.contains("Header confirmed") && frame.contains("2 agents")
     })
     .await;
 
-    manage(&mut tty, "Build table", &second).await;
-    tty.send("\r").await;
-    tty.until_visible("Steer agent · Build table").await;
-    tty.send("Include only pear\r").await;
-    tty.until_visible("Agent accepted correction").await;
-    tty.send("\x12Include only pear").await;
-    tty.until_visible("No matches").await;
-    tty.send("\x1b[27u").await;
     say(&mut b, "Ready to write").await;
     let (mut b, redirect) = request(&export).await;
     let view = redirect["messages"].to_string();
     for expected in ["Header: fruit,count", "Include only pear"] {
         assert_eq!(view.matches(expected).count(), 1);
     }
-    manage(&mut tty, "Audit rows", &third).await;
     let check =
         "echo active > checking; while [ ! -f release ]; do sleep 0.05; done; wc -l data >> late";
     calls(
@@ -238,7 +237,6 @@ async fn supervise_three_workers_then_interrupt_and_reopen_without_repeating_eff
         &[("count", "bash", json!({"command":check,"timeout_secs":20}))],
     )
     .await;
-    tty.until_visible("bash: echo active").await;
     timeout(WAIT, async {
         while !cli.path().join("checking").exists() {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -246,15 +244,34 @@ async fn supervise_three_workers_then_interrupt_and_reopen_without_repeating_eff
     })
     .await
     .unwrap();
-    tty.send("\x1b[B\r").await;
-    tty.until_visible("Agent stop requested").await;
-    let (mut lead, stopped) = request(&parent).await;
-    let view = stopped["messages"].to_string();
-    assert!(view.contains("child stopped") && !view.contains("Include only pear"));
+    tty.send("Cancel the audit only\r").await;
+    let (mut lead, cancel) = request(&parent).await;
+    assert!(
+        cancel["messages"]
+            .to_string()
+            .contains("Cancel the audit only")
+    );
+    calls(
+        &mut lead,
+        &[("cancel", "subagent", json!({"action":"stop","run":third}))],
+    )
+    .await;
+    let (mut lead, receipt) = request(&parent).await;
+    assert_eq!(
+        result(&receipt, "cancel"),
+        json!({"run":third,"stop_requested":true})
+    );
+    // The stop receipt may arrive before the terminal report.
+    if !receipt["messages"].to_string().contains("child stopped") {
+        say(&mut lead, "Requested cancellation").await;
+        let (next, report) = request(&parent).await;
+        assert!(report["messages"].to_string().contains("child stopped"));
+        lead = next;
+    }
     fs::write(cli.path().join("release"), "").unwrap();
     say(&mut lead, "Audit cancelled").await;
     tty.until_frame("one remaining", |frame| {
-        frame.contains("Audit cancelled") && frame.contains("1 agent · /agents")
+        frame.contains("Audit cancelled") && frame.contains("1 agent")
     })
     .await;
     let export_table =
@@ -301,12 +318,10 @@ async fn supervise_three_workers_then_interrupt_and_reopen_without_repeating_eff
     );
     let mut tty = Pty::open(&mut cli.cmd(flags));
     tty.ready().await;
-    tty.send("/agents\r").await;
-    tty.until_visible("No active agents").await;
-    tty.send("\x1b[27uCheck saved work\r").await;
+    tty.send("Check saved work\r").await;
     let (mut lead, reopened) = request(&parent).await;
     let history = reopened["messages"].to_string();
-    assert!(history.contains("Check saved work") && !history.contains("/agents"));
+    assert!(history.contains("Check saved work"));
     assert_eq!(history.matches("Wrote filtered table").count(), 1);
     say(&mut lead, "Table ready").await;
     tty.until_idle("Table ready").await;

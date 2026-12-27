@@ -198,6 +198,13 @@ impl Human {
             .scope
             .as_ref()
             .ok_or_else(|| ToolError::Denied("No active tool call".into()))?;
+        // SDK children can inherit tools directly. Only the main session may
+        // initiate human contact; policy approvals go through approve separately.
+        if scope.session_depth != 0 {
+            return Err(ToolError::Denied(
+                "Report questions and updates to the parent agent".into(),
+            ));
+        }
         let _guard = scope.tracker.register()?;
         if !valid(&text) {
             return Err(ToolError::InvalidArgs(

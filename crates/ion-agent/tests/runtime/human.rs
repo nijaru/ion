@@ -110,6 +110,62 @@ impl Hook for Gate {
 }
 
 #[tokio::test]
+async fn delegated_tools_cannot_contact_the_human_but_still_require_approval() {
+    let inbox = DecisionInbox::default();
+    let human = inbox.sender();
+    let contact = fn_tool(spec("contact"), move |_: Value, ctx: ToolContext| {
+        let human = human.clone();
+        async move {
+            assert!(matches!(
+                human.notify(&ctx, "Update".into()).await,
+                Err(ion_agent::ToolError::Denied(_))
+            ));
+            assert!(matches!(
+                human.ask(&ctx, "Choose".into()).await,
+                Err(ion_agent::ToolError::Denied(_))
+            ));
+            ctx.invoke_tool("inner", json!({})).await
+        }
+    });
+    let spawn = fn_tool(spec("spawn"), |_: Value, ctx: ToolContext| async move {
+        ctx.spawn_child(ion_agent::ChildSession::new("worker"))
+            .await
+            .unwrap();
+        Ok(ToolOutput::default())
+    });
+    let gate = Gate(Arc::new(AtomicBool::new(false)));
+    let session = Runtime::builder(
+        ScriptedProvider::new([
+            calls(vec![call("s", "spawn", json!({}))]),
+            calls(vec![call("c", "contact", json!({}))]),
+            say("worker done"),
+            say("done"),
+        ]),
+        model(),
+    )
+    .tools(vec![
+        Arc::new(spawn),
+        Arc::new(contact),
+        super::extensions::unit("inner"),
+    ])
+    .hooks(HookPipeline::new(vec![Arc::new(gate)]))
+    .approval(inbox.sender())
+    .build()
+    .unwrap()
+    .open_memory()
+    .await
+    .unwrap();
+    let run = session.submit(input("review")).await.unwrap();
+    let request = pending(&inbox).await;
+    assert_ne!(&request.session, session.id());
+    assert!(matches!(&request.kind, RequestKind::Approval { call, .. } if call.tool == "inner"));
+    inbox.respond(request.id, Decision::Deny).unwrap();
+    assert_eq!(run.wait().await.unwrap().outcome, TurnOutcome::Completed);
+    assert!(inbox.pending().is_empty());
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn nested_approval_rechecks_authority_and_lost_host_fails_closed() {
     for revoke in [true, false] {
         let inbox = DecisionInbox::default();

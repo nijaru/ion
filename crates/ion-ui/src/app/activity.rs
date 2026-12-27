@@ -47,9 +47,6 @@ impl Activity {
         if self.agents != 0 && w >= 38 {
             let unit = if self.agents == 1 { "agent" } else { "agents" };
             row.push(&format!(" · {} {unit}", self.agents), DIM);
-            if w >= 50 {
-                row.push(" · /agents", DIM);
-            }
         }
         row
     }

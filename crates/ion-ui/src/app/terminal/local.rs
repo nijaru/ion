@@ -139,7 +139,11 @@ pub(super) async fn drive<W: Write, H: TuiHost>(
                 .is_some_and(|m| m.kind == MenuKind::ControlInput);
         let confirming = !sending && !review_typeahead && app.pump_input(events, out)?;
         if !confirming {
-            app.refresh_agents(session);
+            let count = session.delegation_count();
+            if app.activity.agents != count {
+                app.activity.agents = count;
+                app.scheduler.immediate();
+            }
         }
         if opening || !confirming {
             app.refresh_commands(session, opening, task.is_none());
@@ -226,10 +230,7 @@ pub(super) async fn drive<W: Write, H: TuiHost>(
                     );
                     app.scheduler.immediate();
                 }
-                Action::Agents => app.show_agents(session),
-                Action::SteerAgent { .. }
-                | Action::StopAgent(_)
-                | Action::Submit { .. }
+                Action::Submit { .. }
                 | Action::Interact { .. }
                 | Action::Shell(_)
                 | Action::Interrupt

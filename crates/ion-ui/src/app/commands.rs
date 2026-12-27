@@ -4,7 +4,6 @@ use ion_ai::Effort;
 use super::{Action, TuiApp};
 use crate::{Key, Picker, PickerRow};
 
-mod agents;
 mod changes;
 mod executions;
 pub(super) mod inbox;
@@ -56,7 +55,6 @@ enum Kind {
     Inbox,
     Changes,
     Commands,
-    Agents,
     Fork,
     Tree,
     Clone,
@@ -111,12 +109,6 @@ impl Command {
             true,
         ),
         Self::new(Kind::Logout, "/logout", "Remove stored credentials", true),
-        Self::new(
-            Kind::Agents,
-            "/agents",
-            "Check, correct or stop a worker in this session",
-            false,
-        ),
         Self::new(
             Kind::Inbox,
             "/inbox",
@@ -231,9 +223,6 @@ pub(super) enum Choice {
     CloseInput(uuid::Uuid),
     Collect(uuid::Uuid),
     StopJob(uuid::Uuid),
-    Agent(uuid::Uuid),
-    SteerAgent(uuid::Uuid),
-    StopAgent(uuid::Uuid),
     Recall(ion_tui::composer::HistoryEntry),
     Setting(Setting),
 }
@@ -262,8 +251,6 @@ pub(super) enum MenuKind {
     Changes,
     Commands,
     Job(uuid::Uuid),
-    Agents,
-    Agent,
     ControlInput,
     Help,
     SessionInfo,
@@ -295,7 +282,7 @@ pub(super) struct Menu {
 }
 
 impl Choice {
-    // Long commands and worker prompts may differ only beyond the visible
+    // Long commands may differ only beyond the visible
     // prefix. Disambiguate lookalikes without asking people to type IDs.
     fn distinguish(rows: &mut [PickerRow<Self>]) {
         if rows.len() < 2 {
@@ -308,7 +295,7 @@ impl Choice {
         }
         for group in groups.into_values().filter(|g| g.len() > 1) {
             for row in group {
-                if let Self::Agent(id) | Self::Job(id) = row.id {
+                if let Self::Job(id) = row.id {
                     row.label
                         .insert_str(0, &format!("{:06x} · ", id.as_u128() & 0xffffff));
                 }
@@ -375,7 +362,6 @@ impl TuiApp {
                 self.show_inbox();
                 return;
             }
-            Kind::Agents => Action::Agents,
             Kind::Commands => {
                 self.review_commands();
                 return;
@@ -611,8 +597,7 @@ impl TuiApp {
                         MenuKind::Inbox,
                         MenuKind::Question(_) | MenuKind::Review(_) | MenuKind::Note(_)
                     ) | (MenuKind::Commands, MenuKind::Job(_))
-                        | (MenuKind::Agents, MenuKind::Agent)
-                        | (MenuKind::Agent | MenuKind::Job(_), MenuKind::ControlInput)
+                        | (MenuKind::Job(_), MenuKind::ControlInput)
                         | (MenuKind::Model, MenuKind::Scoped)
                         | (MenuKind::Model, MenuKind::Providers)
                         | (MenuKind::Providers, MenuKind::Manage)
@@ -820,26 +805,18 @@ impl TuiApp {
                     self.open_menu(MenuKind::Job(id), vec![], None);
                     return true;
                 }
-                Choice::SendLine(_) | Choice::SteerAgent(_)
-                    if menu.kind != MenuKind::ControlInput =>
-                {
+                Choice::SendLine(_) if menu.kind != MenuKind::ControlInput => {
                     // Keep the typed target on the confirmation row, separate from
                     // the prompt and its recall, even if the roster changes.
                     let target = menu.target_label().unwrap_or("Unavailable");
-                    let stdin = matches!(choice, Choice::SendLine(_));
-                    let label = if stdin {
-                        target.to_owned()
-                    } else {
-                        format!("Steer agent · {target}")
-                    };
                     let row = PickerRow {
                         id: choice,
-                        label,
+                        label: target.to_owned(),
                         available: true,
                     };
                     self.status = None;
                     self.open_menu(MenuKind::ControlInput, vec![row], None);
-                    if stdin && let Some(menu) = &mut self.menu {
+                    if let Some(menu) = &mut self.menu {
                         menu.detail = Some("Recorded locally · not for secrets".into());
                     }
                     return true;
@@ -854,15 +831,6 @@ impl TuiApp {
                 },
                 Choice::Collect(id) => Action::Interact { id, input: None },
                 Choice::StopJob(id) => Action::StopJob(id),
-                Choice::Agent(run) => {
-                    self.agent_actions(run);
-                    return true;
-                }
-                Choice::SteerAgent(run) => Action::SteerAgent {
-                    run,
-                    text: menu.query.trim().into(),
-                },
-                Choice::StopAgent(run) => Action::StopAgent(run),
                 Choice::Command(id) => {
                     self.menu = None;
                     self.set_mode(crate::Mode::Viewer);

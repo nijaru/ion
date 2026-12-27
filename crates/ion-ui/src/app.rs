@@ -116,12 +116,6 @@ pub enum Action {
         id: uuid::Uuid,
         input: Option<String>,
     },
-    Agents,
-    SteerAgent {
-        run: uuid::Uuid,
-        text: String,
-    },
-    StopAgent(uuid::Uuid),
     SessionInfo,
     SessionName(String),
     Reload,

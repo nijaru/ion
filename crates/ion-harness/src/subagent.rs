@@ -124,6 +124,12 @@ impl SubagentTool {
                         "children cannot delegate; omit subagent from tools".into(),
                     ));
                 }
+                if names.iter().any(|name| name == "ask") {
+                    return Err(ToolError::InvalidArgs(
+                        "only the parent can ask the human; omit ask and use message if enabled"
+                            .into(),
+                    ));
+                }
                 // The runtime validates the entire selection before opening a child.
                 child.tools = Some(names);
             }
@@ -174,7 +180,7 @@ impl Tool for SubagentTool {
                 "background": {"type":"boolean","description":"Continue working while the child runs. Reports arrive automatically; do not poll."},
                 "prompt": {"type": "string", "description": "Self-contained task, constraints, relevant paths and evidence to return, or a follow-up. Up to 100 KiB."},
                 "label": {"type": "string", "description": "Optional short title for the terminal, one line up to 80 characters."},
-                "tools": {"type": "array", "items": {"type": "string"}, "description": "Omit for active read-only tools and message if enabled (on resume, only previously selected ones). An explicit list selects exactly those active parent tools. Request bash or editing tools explicitly each time. [] means reasoning only."},
+                "tools": {"type": "array", "items": {"type": "string"}, "description": "Omit for active read-only tools and message if enabled (on resume, only previously selected ones). Select only active parent tools except ask and subagent. Include message if enabled for background questions. Request bash or editing tools explicitly each time. [] means reasoning only."},
                 "cwd": {"type": "string", "description": "Existing working directory, absolute or relative to yours."},
                 "model": {"type": "string", "description": "Omit to inherit. Only override with a known configured provider/model."},
                 "thinking": {"type": "string", "enum": ion_ai::Effort::levels().map(ion_ai::Effort::label).collect::<Vec<_>>(), "description": "Override effort for this call only. Otherwise inherit the parent's current level on the same route, or the other model's configured default. Repeat overrides on resume."},

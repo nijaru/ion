@@ -22,8 +22,7 @@ pub(super) enum Stop {
 
 impl Action {
     pub(super) fn sends_line(&self) -> bool {
-        matches!(self, Self::SteerAgent { .. })
-            || matches!(self, Self::Interact { input: Some(line), .. } if !line.is_empty())
+        matches!(self, Self::Interact { input: Some(line), .. } if !line.is_empty())
     }
 
     fn holds_draft(&self) -> bool {

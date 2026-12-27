@@ -305,6 +305,23 @@ fn ctrl_c_clears_without_interrupting_and_requires_a_quick_second_press_to_exit(
 }
 
 #[test]
+fn worker_controls_are_not_terminal_commands() {
+    for draft in [
+        "/agents",
+        "/agents steer run correction",
+        "/agents stop run",
+    ] {
+        let mut app = TuiApp::new(80, 24);
+        app.composer.insert(draft);
+        app.key(Key::Enter);
+        assert_eq!(app.next_action(), None);
+        assert!(app.menu.is_none());
+        assert_eq!(app.composer.text(), draft);
+        assert!(app.status.unwrap().starts_with("Unknown command"));
+    }
+}
+
+#[test]
 fn unexpected_arguments_never_execute_a_command_or_discard_the_draft() {
     for draft in [
         "/quit later",
@@ -312,8 +329,6 @@ fn unexpected_arguments_never_execute_a_command_or_discard_the_draft() {
         "/clone name",
         "/reload now",
         "/copy last",
-        "/agents steer 00000000-0000-0000-0000-000000000000 correction",
-        "/agents stop 00000000-0000-0000-0000-000000000000",
         "/commands send 00000000-0000-0000-0000-000000000000 line",
     ] {
         let mut app = TuiApp::new(80, 24);

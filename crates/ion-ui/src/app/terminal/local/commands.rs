@@ -75,30 +75,9 @@ async fn execute_control(
 ) -> (Action, Result<Option<Run>, RuntimeError>) {
     let _guard = cancel.clone().drop_guard();
     let res = match &action {
-        Action::Shell(_)
-        | Action::Interact { .. }
-        | Action::SteerAgent { .. }
-        | Action::StopAgent(_)
-            if cancel.is_cancelled() =>
-        {
+        Action::Shell(_) | Action::Interact { .. } if cancel.is_cancelled() => {
             Err(RuntimeError::AdmissionCancelled)
         }
-        Action::SteerAgent { run, .. } | Action::StopAgent(run) => match session.delegation(*run) {
-            None => Err(RuntimeError::InvalidConfig(
-                "Agent is no longer active".into(),
-            )),
-            Some(agent) if agent.stopping() => Err(RuntimeError::InvalidConfig(
-                "Agent is already stopping".into(),
-            )),
-            Some(agent) => {
-                if let Action::SteerAgent { text, .. } = &action {
-                    agent.steer(text.clone()).await.map(|()| None)
-                } else {
-                    agent.request_stop();
-                    Ok(None)
-                }
-            }
-        },
         // Reject stale controls before recording user input. The tool
         // repeats this lookup and claims the sole collector after commit.
         Action::Interact { id, input }
@@ -244,18 +223,6 @@ pub(super) fn completed(
         app.admission_failed();
     }
     match (action, res) {
-        (Action::SteerAgent { .. }, result) => {
-            app.status = Some(match result {
-                Ok(_) => "Agent accepted correction".into(),
-                Err(err) => format!("Agent correction not confirmed: {err}"),
-            });
-        }
-        (Action::StopAgent(_), result) => {
-            app.status = Some(match result {
-                Ok(_) => "Agent stop requested".into(),
-                Err(err) => err.to_string(),
-            });
-        }
         (Action::Resume, Err(RuntimeError::RecoveryCancelled)) => {
             app.status = Some(TuiApp::RECOVERY_CANCELLED.into());
         }

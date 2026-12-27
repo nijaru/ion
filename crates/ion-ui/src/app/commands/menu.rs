@@ -24,7 +24,6 @@ impl Menu {
                 | MenuKind::Speed
                 | MenuKind::Manage
                 | MenuKind::Discard
-                | MenuKind::Agent
                 | MenuKind::Inbox
                 | MenuKind::Note(_)
                 | MenuKind::Review(_)
@@ -87,8 +86,6 @@ impl Menu {
             MenuKind::Review(_) => return "Review".into(),
             MenuKind::Note(_) => return "FYI".into(),
             MenuKind::Job(_) => "Command controls",
-            MenuKind::Agents => "Active agents",
-            MenuKind::Agent => self.target_label().unwrap_or("Agent controls"),
             MenuKind::ControlInput => return "Send input".into(),
             MenuKind::Changes => "Recorded edits and writes",
             MenuKind::Prompts => "Prompt history",
@@ -166,10 +163,6 @@ impl Menu {
             "No pending requests"
         } else if self.kind == MenuKind::Commands && self.all_rows.is_empty() {
             "No shell commands recorded"
-        } else if self.kind == MenuKind::Agent {
-            "Agent unavailable"
-        } else if self.kind == MenuKind::Agents && self.all_rows.is_empty() {
-            "No active agents"
         } else if self.kind == MenuKind::Prompts && self.all_rows.is_empty() {
             "No prompts yet"
         } else if self.kind == MenuKind::Sessions && self.all_rows.is_empty() {
@@ -288,8 +281,7 @@ impl Menu {
             | MenuKind::Prompts
             | MenuKind::Fork
             | MenuKind::Changes
-            | MenuKind::Commands
-            | MenuKind::Agents => None,
+            | MenuKind::Commands => None,
             MenuKind::ModelProvider
             | MenuKind::Providers
             | MenuKind::Sessions
@@ -312,10 +304,7 @@ impl Menu {
             return;
         }
         if self.kind == MenuKind::ControlInput {
-            let max = match self.picker.selected().map(|row| &row.id) {
-                Some(Choice::SendLine(_)) => 65535, // reserve a byte for the newline
-                _ => 100 * 1024,
-            };
+            let max = 65535; // reserve a byte for the newline
             if text.chars().any(char::is_control) || self.query.len() + text.len() > max {
                 self.warning = Some(format!("Enter one line up to {max} bytes"));
                 return;
@@ -395,10 +384,7 @@ impl Menu {
         }
         if self.confirms(key) {
             if self.kind == MenuKind::ControlInput
-                && (self.warning.is_some()
-                    || self.query.is_empty()
-                    || (matches!(self.picker.selected()?.id, Choice::SteerAgent(_))
-                        && self.query.trim().is_empty()))
+                && (self.warning.is_some() || self.query.is_empty())
             {
                 return None;
             }
