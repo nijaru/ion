@@ -106,19 +106,19 @@ async fn select(
 }
 
 #[cfg(unix)]
-struct Raw(nix::sys::termios::Termios);
+struct Raw(rustix::termios::Termios);
 
 #[cfg(unix)]
 impl Raw {
-    fn new() -> nix::Result<Self> {
-        use nix::sys::termios::{SetArg, cfmakeraw, tcgetattr, tcsetattr};
+    fn new() -> io::Result<Self> {
+        use rustix::termios::{OptionalActions, tcgetattr, tcsetattr};
 
         let stdin = io::stdin();
         let saved = tcgetattr(&stdin)?;
         let mut mode = saved.clone();
-        cfmakeraw(&mut mode);
-        mode.output_flags = saved.output_flags;
-        tcsetattr(&stdin, SetArg::TCSANOW, &mode)?;
+        mode.make_raw();
+        mode.output_modes = saved.output_modes;
+        tcsetattr(&stdin, OptionalActions::Now, &mode)?;
         Ok(Self(saved))
     }
 }
@@ -126,10 +126,11 @@ impl Raw {
 #[cfg(unix)]
 impl Drop for Raw {
     fn drop(&mut self) {
-        use nix::sys::termios::{SetArg, tcsetattr};
+        use rustix::termios::{OptionalActions, tcsetattr};
 
         // Discard selector typeahead before canonical input is re-enabled.
-        let _ = tcsetattr(io::stdin(), SetArg::TCSAFLUSH, &self.0);
+        let _ =
+            rustix::io::retry_on_intr(|| tcsetattr(io::stdin(), OptionalActions::Flush, &self.0));
     }
 }
 

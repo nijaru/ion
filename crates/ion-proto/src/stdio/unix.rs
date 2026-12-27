@@ -6,10 +6,8 @@ use std::{
     task::{Context, Poll, ready},
 };
 
-use nix::{
-    fcntl::{FcntlArg, OFlag, fcntl},
-    unistd::isatty,
-};
+use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+use std::io::IsTerminal;
 use tokio::{
     io::{AsyncRead, AsyncWrite, Interest, ReadBuf, unix::AsyncFd},
     task::coop::poll_proceed,
@@ -38,14 +36,13 @@ struct Nonblock {
 impl Stdio {
     fn new(file: File, interest: Interest) -> io::Result<Self> {
         let ty = file.metadata()?.file_type();
-        let tty = isatty(&file).unwrap_or(false);
-        if !ty.is_fifo() && !ty.is_socket() && !tty {
+        if !ty.is_fifo() && !ty.is_socket() && !file.is_terminal() {
             return Ok(Self::File(tokio::fs::File::from_std(file)));
         }
-        let flags = OFlag::from_bits_retain(fcntl(&file, FcntlArg::F_GETFL)?);
-        let restore_blocking = !flags.contains(OFlag::O_NONBLOCK);
+        let flags = fcntl_getfl(&file)?;
+        let restore_blocking = !flags.contains(OFlags::NONBLOCK);
         if restore_blocking {
-            fcntl(&file, FcntlArg::F_SETFL(flags | OFlag::O_NONBLOCK))?;
+            fcntl_setfl(&file, flags | OFlags::NONBLOCK)?;
         }
         let fd = Nonblock {
             file,
@@ -71,10 +68,9 @@ impl Drop for Nonblock {
     fn drop(&mut self) {
         // Duplicated descriptors share the nonblocking flag with the original stdio handle.
         if self.restore_blocking
-            && let Ok(bits) = fcntl(&self.file, FcntlArg::F_GETFL)
+            && let Ok(flags) = fcntl_getfl(&self.file)
         {
-            let flags = OFlag::from_bits_retain(bits) - OFlag::O_NONBLOCK;
-            let _ = fcntl(&self.file, FcntlArg::F_SETFL(flags));
+            let _ = fcntl_setfl(&self.file, flags - OFlags::NONBLOCK);
         }
     }
 }

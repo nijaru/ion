@@ -293,12 +293,17 @@ async fn mutations_follow_aliases_and_preserve_digest_guards() {
 #[cfg(unix)]
 #[tokio::test]
 async fn non_regular_symlink_targets_are_rejected() {
-    use nix::{sys::stat::Mode, unistd::mkfifo};
     use std::os::unix::{fs::symlink, net::UnixListener};
 
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path();
-    mkfifo(cwd.join("fifo").as_path(), Mode::S_IRUSR | Mode::S_IWUSR).unwrap();
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(cwd.join("fifo"))
+            .status()
+            .unwrap()
+            .success()
+    );
     fs::create_dir(cwd.join("dir")).unwrap();
     let sock = match UnixListener::bind(cwd.join("sock")) {
         Ok(sock) => Some(sock),

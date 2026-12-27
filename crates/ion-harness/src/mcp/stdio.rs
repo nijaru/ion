@@ -10,33 +10,21 @@ use std::{
 
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    process::{Child, ChildStdin, ChildStdout},
+    process::ChildStdout,
     task::JoinHandle,
     time::timeout,
 };
 
-use ion_agent::Policy;
+use ion_agent::{Policy, process::Process};
 
 use super::{
     client::{FRAME_LIMIT, Fault, Reply, decode, encode},
     config,
 };
 use crate::ChildEnv;
-#[cfg(unix)]
-use crate::process_watch::Group;
 
 pub(super) struct Stdio {
-    // Drop the group guard before the child handle can reap the leader.
-    #[cfg(unix)]
-    group: Group,
-    /// Set when the fallback watcher reaped the leader via `try_wait`: the
-    /// numeric PGID may be reused and helper exits are unproven.
-    #[cfg(unix)]
-    unconfirmed: bool,
-    #[cfg(unix)]
-    watch: Option<crate::process_watch::Watch>,
-    child: Child,
-    stdin: Option<ChildStdin>,
+    child: Process,
     stdout: BufReader<ChildStdout>,
     drain: JoinHandle<()>,
 }
@@ -60,14 +48,8 @@ impl Stdio {
         if let Some(cwd) = &cfg.cwd {
             cmd.current_dir(cwd);
         }
-        let mut child = cmd
-            .spawn()
+        let mut child = Process::spawn(&mut cmd)
             .map_err(|_| Fault::Message("could not start MCP subprocess"))?;
-        #[cfg(unix)]
-        let group = Group(child.id().map(|pid| nix::unistd::Pid::from_raw(pid as i32)));
-        #[cfg(unix)]
-        let watch = group.0.map(crate::process_watch::Watch::new);
-        let stdin = child.stdin.take();
         let stdout = child
             .stdout
             .take()
@@ -81,14 +63,7 @@ impl Stdio {
             while let Ok(1..) = stderr.read(&mut buf).await {}
         });
         Ok(Self {
-            #[cfg(unix)]
-            group,
-            #[cfg(unix)]
-            unconfirmed: false,
-            #[cfg(unix)]
-            watch,
             child,
-            stdin,
             stdout: BufReader::new(stdout),
             drain,
         })
@@ -158,6 +133,7 @@ impl Stdio {
     pub async fn send(&mut self, mut buf: Vec<u8>, sent: &mut bool) -> Result<(), Fault> {
         buf.push(b'\n');
         let stdin = self
+            .child
             .stdin
             .as_mut()
             .ok_or(Fault::Message("MCP stdin is closed"))?;
@@ -205,31 +181,12 @@ impl Stdio {
         }
     }
 
-    #[cfg(not(unix))]
     fn exited(&mut self) -> bool {
-        self.child.try_wait().ok().flatten().is_some()
-    }
-
-    #[cfg(unix)]
-    fn exited(&mut self) -> bool {
-        let Some(exit) = self
-            .watch
-            .as_mut()
-            .and_then(|watch| watch.poll(&mut self.child).ok())
-        else {
-            return false;
-        };
-        if exit.reaped() {
-            // Stop tracking the group so a reused numeric PGID is never
-            // signalled; cleanup can no longer be proven, so flag it.
-            self.group.0 = None;
-            self.unconfirmed = true;
-        }
-        exit.exited()
+        self.child.exited().unwrap_or(false)
     }
 
     pub async fn finish(&mut self) {
-        self.stdin.take();
+        self.child.stdin.take();
         // Only normal shutdown offers EOF grace. A server flushing its last
         // notifications must not block on a full pipe or delay forced cleanup.
         if timeout(Duration::from_millis(500), self.drain_until_exit())
@@ -238,83 +195,32 @@ impl Stdio {
         {
             return;
         }
-        // Keep the group guard armed across both waits, even if shutdown is cancelled.
-        #[cfg(unix)]
-        if let Some(pid) = self.group.0
-            && nix::sys::signal::killpg(pid, nix::sys::signal::Signal::SIGTERM).is_ok()
-        {
+        if self.child.terminate() {
             let _ = timeout(Duration::from_secs(2), self.drain_until_exit()).await;
         }
     }
 
     async fn drain_until_exit(&mut self) {
         let _ = tokio::io::copy(&mut self.stdout, &mut tokio::io::sink()).await;
-        #[cfg(unix)]
-        if crate::process_watch::Watch::REAPS {
-            return;
-        }
-        while !self.exited() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        let _ = self.child.wait_exit().await;
     }
 
     pub async fn close(mut self) -> Result<(), Fault> {
-        self.stdin.take();
-        #[cfg(unix)]
-        let kill = if self.unconfirmed {
-            Ok(())
-        } else {
-            self.group.kill()
-        };
-        #[cfg(not(unix))]
-        let kill = self
-            .child
-            .start_kill()
-            .map_err(|_| Fault::Message("could not kill MCP subprocess"));
-        if kill.is_err() {
-            let _ = self.child.start_kill();
-        }
-        let waited = timeout(Duration::from_secs(5), self.child.wait()).await;
-        let reaped = matches!(waited, Ok(Ok(_)));
-        #[cfg(unix)]
-        let kill = if reaped {
-            self.group.reaped(kill).await
-        } else {
-            if waited.is_ok() {
-                // A failed wait cannot guarantee that we still own this PGID.
-                self.group.0 = None;
-            }
-            kill
-        }
-        .map_err(|err| Fault::Transport(format!("MCP process group cleanup unconfirmed: {err}")));
+        let result = timeout(Duration::from_secs(5), self.child.finish()).await;
         self.drain.abort();
         let _ = (&mut self.drain).await;
-        #[cfg(unix)]
-        let unconfirmed = self.unconfirmed;
-        #[cfg(not(unix))]
-        let unconfirmed = false;
-        close_fold(kill, reaped, unconfirmed)
-    }
-}
-
-/// Folds the kill outcome with the reap outcome: whether the group can still
-/// be signalled changes what an operator may safely retry, and a fallback
-/// reaped leader leaves group exit unproven, so cleanup must not read as clean.
-fn close_fold(kill: Result<(), Fault>, reaped: bool, unconfirmed: bool) -> Result<(), Fault> {
-    if !reaped {
-        return Err(match kill {
-            Err(kill) => {
-                Fault::Transport(format!("could not reap MCP subprocess; {}", kill.message()))
+        let result = result.map_err(|_| Fault::Message("MCP subprocess cleanup timed out"))?;
+        match (result.status, result.cleanup) {
+            (Ok(_), Ok(())) => Ok(()),
+            (Ok(_), Err(err)) => Err(Fault::Transport(format!("MCP {err}"))),
+            (Err(err), cleanup) => {
+                let detail = cleanup.err().map_or(String::new(), |e| format!("; {e}"));
+                Err(Fault::Transport(format!(
+                    "could not reap MCP subprocess: {err}{detail}"
+                )))
             }
-            Ok(()) => Fault::Message("could not reap MCP subprocess"),
-        });
+        }
     }
-    if unconfirmed {
-        return Err(Fault::Message(
-            "MCP subprocess exited; process group cleanup is unconfirmed",
-        ));
-    }
-    kill
 }
 
 impl Drop for Stdio {
@@ -376,53 +282,5 @@ mod tests {
         })
         .await
         .unwrap();
-    }
-
-    #[test]
-    fn the_fallback_fold_reports_unconfirmed_group_cleanup() {
-        // A fallback watcher reaping the leader via try_wait cannot prove the
-        // group exited, and the PGID must never be signalled again.
-        let err = close_fold(Ok(()), true, true).unwrap_err();
-        assert!(
-            matches!(err, Fault::Message(msg) if msg.contains("unconfirmed")),
-            "{err:?}"
-        );
-        // A proven platform with a successful kill still closes cleanly.
-        assert!(close_fold(Ok(()), true, false).is_ok());
-        // A failed reap still folds in the kill outcome.
-        let err = close_fold(Err(Fault::Message("nope")), false, false).unwrap_err();
-        assert!(
-            matches!(err, Fault::Transport(ref msg) if msg.contains("could not reap")),
-            "{err:?}"
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn denied_group_signal_requires_proof_the_group_is_gone() -> std::io::Result<()> {
-        use nix::{errno::Errno, unistd::Pid};
-        use std::os::unix::process::CommandExt;
-        let mut child = std::process::Command::new("/bin/cat")
-            .process_group(0)
-            .stdin(Pipe::piped())
-            .spawn()?;
-        let pid = Some(Pid::from_raw(child.id() as i32));
-        let denied = Err(Errno::EPERM);
-        let mut group = Group(pid);
-        assert_eq!(group.reaped(denied).await, denied);
-        assert!(group.0.is_none());
-        // The final member can disappear after the first signal-zero probe.
-        let mut group = Group(pid);
-        let (result, waited) = tokio::join!(biased;
-            group.reaped(denied),
-            async {
-                child.stdin.take();
-                child.wait()
-            }
-        );
-        waited?;
-        assert_eq!(result, Ok(()));
-        assert!(group.0.is_none());
-        Ok(())
     }
 }

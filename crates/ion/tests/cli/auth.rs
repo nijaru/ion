@@ -393,12 +393,9 @@ async fn login_refresh_device_relogin_offline_reports_and_logout() {
 #[cfg(unix)]
 #[tokio::test]
 async fn signal_shutdown_drains_a_refresh_after_the_turn_settles() {
-    use nix::{
-        sys::signal::{Signal, kill},
-        unistd::Pid,
-    };
+    use rustix::process::{Pid, Signal, kill_process};
 
-    for sig in [Signal::SIGINT, Signal::SIGTERM] {
+    for sig in [Signal::INT, Signal::TERM] {
         let cli = Cli::new();
         let sock = listen().await;
         let issuer = url(&sock);
@@ -418,7 +415,11 @@ async fn signal_shutdown_drains_a_refresh_after_the_turn_settles() {
         respond(conn, "401 Unauthorized", "application/json", "{}").await;
         let (refresh, _, body) = request(&sock, "/oauth/token").await;
         assert_eq!(form(&body)["refresh_token"], REFRESH);
-        kill(Pid::from_raw(child.id().unwrap().try_into().unwrap()), sig).unwrap();
+        kill_process(
+            Pid::from_raw(child.id().unwrap().try_into().unwrap()).unwrap(),
+            sig,
+        )
+        .unwrap();
         timeout(WAIT, async {
             let mut line = String::new();
             loop {
@@ -443,7 +444,7 @@ async fn signal_shutdown_drains_a_refresh_after_the_turn_settles() {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(out.status.code(), Some(128 + sig as i32));
+        assert_eq!(out.status.code(), Some(128 + sig.as_raw()));
         redacted(&String::from_utf8_lossy(&out.stderr));
         let doc = decode(&fs::read_to_string(cli.home().join("auth.json")).unwrap());
         assert_eq!(doc["openai_codex"]["refresh_token"], ROTATED);

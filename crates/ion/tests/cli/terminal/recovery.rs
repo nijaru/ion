@@ -414,10 +414,9 @@ async fn paused_mcp_catalog_is_restored_only_on_explicit_recovery() {
 }
 
 async fn stop_during_discovery(terminal: bool) {
-    use nix::{
-        errno::Errno,
-        sys::signal::{Signal, kill},
-        unistd::Pid,
+    use rustix::{
+        io::Errno,
+        process::{Pid, Signal, kill_process, test_kill_process},
     };
 
     let sock = listen().await;
@@ -435,7 +434,7 @@ async fn stop_during_discovery(terminal: bool) {
         let pid = mcp::entered(&cli, "list").await;
         tty.send("\x1b[27u").await;
         tty.until("Recovery cancelled; turn remains paused").await;
-        assert_eq!(kill(pid, None), Err(Errno::ESRCH));
+        assert_eq!(test_kill_process(pid), Err(Errno::SRCH));
         tty.send("/quit\r").await;
         tty.done().await;
         pid
@@ -446,9 +445,9 @@ async fn stop_during_discovery(terminal: bool) {
             .spawn()
             .unwrap();
         let pid = mcp::entered(&cli, "list").await;
-        kill(
-            Pid::from_raw(i32::try_from(child.id().unwrap()).unwrap()),
-            Signal::SIGTERM,
+        kill_process(
+            Pid::from_raw(i32::try_from(child.id().unwrap()).unwrap()).unwrap(),
+            Signal::TERM,
         )
         .unwrap();
         let out = timeout(Duration::from_secs(5), child.wait_with_output())
@@ -458,7 +457,7 @@ async fn stop_during_discovery(terminal: bool) {
         assert_eq!(out.status.code(), Some(143));
         pid
     };
-    assert_eq!(kill(pid, None), Err(Errno::ESRCH));
+    assert_eq!(test_kill_process(pid), Err(Errno::SRCH));
     assert_eq!(h.rev().unwrap(), rev);
     assert!(h.unfinished_turn().unwrap().is_some());
     assert!(

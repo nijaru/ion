@@ -17,8 +17,6 @@ pub mod ls;
 pub mod mcp;
 mod object;
 pub mod paths;
-#[cfg(unix)]
-mod process_watch;
 pub mod prompt;
 mod read;
 pub mod resources;

@@ -370,7 +370,10 @@ out["output"]
 #[cfg(unix)]
 #[tokio::test]
 async fn code_mode_sees_activated_mcp_tools_and_cli_reaps_server() {
-    use nix::{errno::Errno, sys::signal::kill, unistd::Pid};
+    use rustix::{
+        io::Errno,
+        process::{Pid, test_kill_process},
+    };
 
     let sock = listen().await;
     let cli = Cli::new();
@@ -482,7 +485,7 @@ out["output"]
     timeout(WAIT, srv).await.unwrap().unwrap();
     let pid = fs::read_to_string(cli.path().join("mcp.pid")).unwrap();
     assert_eq!(
-        kill(Pid::from_raw(pid.parse().unwrap()), None),
-        Err(Errno::ESRCH)
+        test_kill_process(Pid::from_raw(pid.parse().unwrap()).unwrap()),
+        Err(Errno::SRCH)
     );
 }

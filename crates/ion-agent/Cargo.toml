@@ -27,7 +27,7 @@ serde = { workspace = true, optional = true }
 serde_json.workspace = true
 sha2 = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }
-tokio = { workspace = true, optional = true, features = ["io-util", "net", "rt", "rt-multi-thread", "macros", "sync", "time"] }
+tokio = { workspace = true, optional = true, features = ["io-util", "net", "process", "rt", "rt-multi-thread", "macros", "sync", "time"] }
 tokio-util = { workspace = true, optional = true }
 uuid = { workspace = true, optional = true, features = ["serde"] }
 
@@ -52,4 +52,4 @@ required-features = ["native"]
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 tempfile.workspace = true
-tokio = { workspace = true, features = ["io-util", "net"] }
+tokio = { workspace = true, features = ["io-util", "net", "test-util"] }

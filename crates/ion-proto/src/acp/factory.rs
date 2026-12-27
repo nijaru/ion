@@ -280,8 +280,9 @@ fn verify(dir: &Path, cwd: &Path) -> io::Result<Identity> {
     let mut opts = OpenOptions::new();
     #[cfg(unix)]
     {
+        use rustix::fs::OFlags;
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK);
+        opts.custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32);
     }
     let file = opts.read(true).open(path)?;
     let meta = file.metadata()?;

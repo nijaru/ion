@@ -116,14 +116,11 @@ async fn authenticated_commands_follow_the_attached_journal_and_clear_on_quit() 
 
 #[tokio::test]
 async fn terminal_shutdown_keeps_the_record_and_restarts_without_replaying_work() {
-    use nix::{
-        sys::signal::{Signal, kill},
-        unistd::Pid,
-    };
+    use rustix::process::{Pid, Signal, kill_process};
     let cli = Cli::new();
     save(&cli, vec![route("test", "127.0.0.1:1")]);
     let mut args = vec!["--fullscreen".to_owned()];
-    for (signal, code) in [(Signal::SIGHUP, 129), (Signal::SIGTERM, 143)] {
+    for (signal, code) in [(Signal::HUP, 129), (Signal::TERM, 143)] {
         let mut tty = Pty::open(cli.cmd(&args).env("OSC7577_TOKEN", TOKEN));
         tty.reply_cursor().await;
         let argv = command(&mut tty, &cli.path().canonicalize().unwrap()).await;
@@ -131,7 +128,11 @@ async fn terminal_shutdown_keeps_the_record_and_restarts_without_replaying_work(
             assert_eq!(args, argv[1..]);
         }
         args = argv[1..].to_vec();
-        kill(Pid::from_raw(tty.child.id().unwrap() as i32), signal).unwrap();
+        kill_process(
+            Pid::from_raw(tty.child.id().unwrap() as i32).unwrap(),
+            signal,
+        )
+        .unwrap();
         assert_eq!(
             timeout(WAIT, tty.child.wait())
                 .await

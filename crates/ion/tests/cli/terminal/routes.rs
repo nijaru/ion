@@ -755,7 +755,7 @@ async fn local_group_routes_between_independent_terminals_only_while_live() {
     let name = uuid::Uuid::now_v7().simple().to_string();
     let dir = PathBuf::from(format!(
         "/tmp/ion-peers-{}/{}",
-        nix::unistd::geteuid(),
+        rustix::process::geteuid().as_raw(),
         name
     ));
     let a = Cli::new();
@@ -1754,7 +1754,7 @@ async fn rejected_model_switch_does_not_cancel_a_live_mcp_call() {
     tty.send("/model local/b\r").await;
     tty.until("A turn is active. Press Esc to stop it first.")
         .await;
-    nix::sys::signal::kill(pid, None).unwrap();
+    rustix::process::test_kill_process(pid).unwrap();
     fs::remove_file(hold).unwrap();
     let (mut conn, req) = request(&sock).await;
     assert_eq!(req["model"], "a");

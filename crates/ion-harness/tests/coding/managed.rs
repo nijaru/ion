@@ -194,7 +194,10 @@ async fn yielding_does_not_reset_the_deadline_or_block_on_full_pipes() {
 
 #[tokio::test]
 async fn session_close_reaps_running_commands_and_their_groups() {
-    use nix::{errno::Errno, sys::signal::killpg, unistd::Pid};
+    use rustix::{
+        io::Errno,
+        process::{Pid, test_kill_process_group},
+    };
     let dir = tempdir().unwrap();
     let s = runtime(dir.path()).open_memory().await.unwrap();
     let id = start(&s, "echo $$; sleep 60 & wait").await;
@@ -213,5 +216,8 @@ async fn session_close_reaps_running_commands_and_their_groups() {
         .unwrap()
         .unwrap();
     assert!(report.cleanup_errors.is_empty(), "{report:?}");
-    assert_eq!(killpg(Pid::from_raw(pid), None), Err(Errno::ESRCH));
+    assert_eq!(
+        test_kill_process_group(Pid::from_raw(pid).unwrap()),
+        Err(Errno::SRCH)
+    );
 }

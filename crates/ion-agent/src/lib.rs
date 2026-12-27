@@ -18,6 +18,8 @@ mod observer;
 #[cfg(feature = "native")]
 pub mod policy;
 #[cfg(feature = "native")]
+pub mod process;
+#[cfg(feature = "native")]
 mod profile;
 #[cfg(feature = "native")]
 mod session;

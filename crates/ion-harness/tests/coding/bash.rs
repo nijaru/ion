@@ -16,7 +16,10 @@ async fn bash_detaches_from_the_controlling_terminal() {
 
 #[tokio::test]
 async fn bash_times_out_and_cancel_reaps() {
-    use nix::{errno::Errno, sys::signal::kill, unistd::Pid};
+    use rustix::{
+        io::Errno,
+        process::{Pid, test_kill_process},
+    };
 
     let dir = tempdir().unwrap();
     let cwd = dir.path();
@@ -45,7 +48,10 @@ async fn bash_times_out_and_cancel_reaps() {
             .parse::<i32>()
             .unwrap()
     };
-    assert_eq!(kill(Pid::from_raw(pid("timed")), None), Err(Errno::ESRCH));
+    assert_eq!(
+        test_kill_process(Pid::from_raw(pid("timed")).unwrap()),
+        Err(Errno::SRCH)
+    );
 
     let ctx = ctx(cwd, 1024);
     let cancel = ctx.cancel.clone();
@@ -69,7 +75,10 @@ async fn bash_times_out_and_cancel_reaps() {
     let out = out.unwrap();
     assert_eq!(out.outcome, ToolOutcome::Interrupted);
     assert!(out.model_view.contains("cancelled"));
-    assert_eq!(kill(Pid::from_raw(pid("running")), None), Err(Errno::ESRCH));
+    assert_eq!(
+        test_kill_process(Pid::from_raw(pid("running")).unwrap()),
+        Err(Errno::SRCH)
+    );
 }
 
 #[tokio::test]

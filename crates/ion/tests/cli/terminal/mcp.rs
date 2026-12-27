@@ -56,7 +56,7 @@ async fn reload_reaps_started_mcp_server_and_replaces_catalog() {
     let (mut conn, req) = request(&sock).await;
     assert!(req["tools"].to_string().contains("mcp_search"));
     let pid = entered(&cli, "server").await;
-    nix::sys::signal::kill(pid, None).unwrap();
+    rustix::process::test_kill_process(pid).unwrap();
     say(&mut conn, "fixture ready").await;
     // The journal can settle before the terminal accepts /reload.
     tty.until_idle("fixture ready").await;
@@ -67,8 +67,8 @@ async fn reload_reaps_started_mcp_server_and_replaces_catalog() {
     tty.until_visible("Reloaded configuration and resources")
         .await;
     assert_eq!(
-        nix::sys::signal::kill(pid, None),
-        Err(nix::errno::Errno::ESRCH)
+        rustix::process::test_kill_process(pid),
+        Err(rustix::io::Errno::SRCH)
     );
     assert_eq!(
         fs::read_to_string(cli.path().join("shutdown")).expect("server must finish EOF cleanup"),
@@ -89,7 +89,7 @@ pub(super) async fn activate(sock: &TcpListener) {
     extensions::call(sock, "mcp_search", json!({})).await;
 }
 
-pub(super) async fn entered(cli: &Cli, name: &str) -> nix::unistd::Pid {
+pub(super) async fn entered(cli: &Cli, name: &str) -> rustix::process::Pid {
     let path = cli.path().join(format!("{name}.pid"));
     timeout(WAIT, async {
         let mut poll = tokio::time::interval(Duration::from_millis(5));
@@ -97,7 +97,7 @@ pub(super) async fn entered(cli: &Cli, name: &str) -> nix::unistd::Pid {
             if let Ok(s) = fs::read_to_string(&path)
                 && let Some(pid) = s.strip_suffix('\n').and_then(|s| s.parse().ok())
             {
-                return nix::unistd::Pid::from_raw(pid);
+                return rustix::process::Pid::from_raw(pid).unwrap();
             }
             poll.tick().await;
         }

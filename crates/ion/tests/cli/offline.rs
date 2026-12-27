@@ -688,10 +688,7 @@ async fn detached_inspect_reads_a_populated_journal_with_an_active_writer() {
 #[cfg(unix)]
 #[tokio::test]
 async fn protocol_exits_on_sigterm_with_stdin_open_and_private_session_files() {
-    use nix::{
-        sys::signal::{Signal, kill},
-        unistd::Pid,
-    };
+    use rustix::process::{Pid, Signal, kill_process};
     use std::os::unix::fs::PermissionsExt;
 
     let cli = Cli::new();
@@ -733,9 +730,9 @@ async fn protocol_exits_on_sigterm_with_stdin_open_and_private_session_files() {
         };
         assert_eq!(mode(&root), 0o700);
         assert_eq!(mode(&db), 0o600);
-        kill(
-            Pid::from_raw(app.child.id().unwrap().try_into().unwrap()),
-            Signal::SIGTERM,
+        kill_process(
+            Pid::from_raw(app.child.id().unwrap().try_into().unwrap()).unwrap(),
+            Signal::TERM,
         )
         .unwrap();
         let status = timeout(Duration::from_secs(5), app.child.wait())
@@ -767,7 +764,13 @@ async fn config_refuses_symlinks_fifos_and_oversized_files() {
             .contains("not a regular file")
     );
     fs::remove_file(&cfg).unwrap();
-    nix::unistd::mkfifo(&cfg, nix::sys::stat::Mode::S_IRUSR).unwrap();
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&cfg)
+            .status()
+            .unwrap()
+            .success()
+    );
     let out = cli.run(&["models"]).await;
     assert!(!out.status.success());
     assert!(

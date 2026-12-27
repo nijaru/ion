@@ -839,10 +839,7 @@ async fn model_discovery_merges_in_place_and_persists_runtime_windows() {
 
 #[tokio::test]
 async fn login_disables_paste_echo_and_restores_it_on_interrupt() {
-    use nix::{
-        sys::signal::{Signal, kill},
-        unistd::Pid,
-    };
+    use rustix::process::{Pid, Signal, kill_process};
 
     let cli = Cli::new();
     let mut tty = Pty::open(
@@ -857,9 +854,9 @@ async fn login_disables_paste_echo_and_restores_it_on_interrupt() {
             .local_modes
             .contains(LocalModes::ECHO)
     );
-    kill(
-        Pid::from_raw(tty.child.id().unwrap().try_into().unwrap()),
-        Signal::SIGINT,
+    kill_process(
+        Pid::from_raw(tty.child.id().unwrap().try_into().unwrap()).unwrap(),
+        Signal::INT,
     )
     .unwrap();
     let status = timeout(WAIT, tty.child.wait()).await.unwrap().unwrap();
@@ -956,13 +953,7 @@ async fn model_search_explains_offline_routes_and_reflects_login() {
 
 #[tokio::test]
 async fn ctrl_z_restores_the_tty_until_continued_and_preserves_the_draft() {
-    use nix::{
-        sys::{
-            signal::{Signal, kill},
-            wait::{WaitPidFlag, WaitStatus, waitpid},
-        },
-        unistd::Pid,
-    };
+    use rustix::process::{Pid, Signal, WaitOptions, kill_process, waitpid};
 
     let cli = Cli::new();
     save(&cli, vec![route("first", "127.0.0.1:1")]);
@@ -972,16 +963,20 @@ async fn ctrl_z_restores_the_tty_until_continued_and_preserves_the_draft() {
             cmd.arg("--fullscreen");
         }
         let mut tty = Pty::open(cmd.process_group(0));
-        let pid = Pid::from_raw(tty.child.id().unwrap() as i32);
+        let pid = Pid::from_raw(tty.child.id().unwrap() as i32).unwrap();
         tty.ready().await;
         tty.send("retained-draft").await;
         tty.until("retained-draft").await;
         tty.send("\x1a").await;
         timeout(WAIT, async {
             loop {
-                match waitpid(pid, Some(WaitPidFlag::WUNTRACED | WaitPidFlag::WNOHANG)).unwrap() {
-                    WaitStatus::Stopped(_, Signal::SIGTSTP) => break,
-                    WaitStatus::StillAlive => tokio::time::sleep(Duration::from_millis(5)).await,
+                match waitpid(Some(pid), WaitOptions::UNTRACED | WaitOptions::NOHANG).unwrap() {
+                    Some((_, status))
+                        if status.stopping_signal() == Some(Signal::TSTP.as_raw()) =>
+                    {
+                        break;
+                    }
+                    None => tokio::time::sleep(Duration::from_millis(5)).await,
                     other => panic!("unexpected child state: {other:?}"),
                 }
             }
@@ -989,7 +984,7 @@ async fn ctrl_z_restores_the_tty_until_continued_and_preserves_the_draft() {
         .await
         .unwrap();
         assert_eq!(tcgetattr(&tty.slave).unwrap().local_modes, tty.saved);
-        kill(pid, Signal::SIGCONT).unwrap();
+        kill_process(pid, Signal::CONT).unwrap();
         tty.reply_cursor().await;
         if fullscreen {
             tty.until("\x1b[?1049h").await;
@@ -1003,10 +998,7 @@ async fn ctrl_z_restores_the_tty_until_continued_and_preserves_the_draft() {
 
 #[tokio::test]
 async fn editor_sigint_cancels_only_the_edit_and_reaps_the_child() {
-    use nix::{
-        sys::signal::{Signal, killpg},
-        unistd::Pid,
-    };
+    use rustix::process::{Pid, Signal, kill_process_group};
 
     let cli = Cli::new();
     save(&cli, vec![route("first", "127.0.0.1:1")]);
@@ -1031,9 +1023,9 @@ async fn editor_sigint_cancels_only_the_edit_and_reaps_the_child() {
     );
     let draft = PathBuf::from(fs::read_to_string(path).unwrap());
     assert!(draft.exists());
-    killpg(
-        Pid::from_raw(tty.child.id().unwrap().try_into().unwrap()),
-        Signal::SIGINT,
+    kill_process_group(
+        Pid::from_raw(tty.child.id().unwrap().try_into().unwrap()).unwrap(),
+        Signal::INT,
     )
     .unwrap();
     tty.reply_cursor().await;

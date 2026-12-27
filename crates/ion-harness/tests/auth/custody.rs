@@ -321,7 +321,6 @@ async fn truncated_unauthorized_refresh_retains_the_http_status() {
 #[cfg(unix)]
 #[tokio::test]
 async fn unsafe_storage_is_refused_without_opening_or_mutating_it() {
-    use nix::{sys::stat::Mode, unistd::mkfifo};
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     let home = Home::new();
@@ -345,7 +344,13 @@ async fn unsafe_storage_is_refused_without_opening_or_mutating_it() {
         match case {
             "symlink" => symlink(&target, &path).unwrap(),
             "hard link" => fs::hard_link(&target, &path).unwrap(),
-            "fifo" => mkfifo(&path, Mode::S_IRUSR | Mode::S_IWUSR).unwrap(),
+            "fifo" => assert!(
+                std::process::Command::new("mkfifo")
+                    .arg(&path)
+                    .status()
+                    .unwrap()
+                    .success()
+            ),
             "permissions" => {
                 fs::write(&path, doc).unwrap();
                 fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();

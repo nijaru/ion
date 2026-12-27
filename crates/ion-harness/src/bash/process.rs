@@ -7,21 +7,15 @@ use std::{
     time::Duration,
 };
 
-use nix::unistd::Pid;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    process::Child,
     time::{Instant, sleep_until},
 };
 
-use ion_agent::{Policy, ToolContext, ToolError, ToolOutcome, ToolOutput};
+use ion_agent::{Policy, ToolContext, ToolError, ToolOutcome, ToolOutput, process::Process};
 
 use super::{super::CAP, capture::Capture};
-use crate::{
-    ChildEnv,
-    process_watch::{Exit, Group, Watch},
-    sandbox,
-};
+use crate::{ChildEnv, sandbox};
 
 pub(super) async fn run(
     command: String,
@@ -97,20 +91,13 @@ pub(super) async fn run(
 }
 
 async fn drive(
-    mut child: Child,
+    mut child: Process,
     mut capture: Capture,
     timeout: Option<Duration>,
     deadline: Option<Instant>,
     ctx: ToolContext,
     control: Option<ion_agent::CommandIo>,
 ) -> Result<ToolOutput, ToolError> {
-    let pid = child
-        .id()
-        .and_then(|id| i32::try_from(id).ok())
-        .ok_or_else(|| ToolError::Cleanup("spawned process has no group id".into()))?;
-    let pid = Pid::from_raw(pid);
-    let mut watch = Watch::new(pid);
-    let mut group = Group(Some(pid));
     let (input, preview) = control.map(ion_agent::CommandIo::started).unzip();
     let mut stdin = child.stdin.take();
     // Poll input alongside the pipes. A full stdin must never prevent us
@@ -158,69 +145,34 @@ async fn drive(
     let mut drain: Option<Drain> = None;
     let mut drained = true;
     let mut cleanup = Vec::new();
-    let mut kill = Ok(());
     let mut poll = tokio::time::interval(Duration::from_millis(10));
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     while reaped.is_none() || out_open || err_open {
         tokio::select! {
             biased;
-            () = ctx.cancel.cancelled(), if reason.is_none() && reaped.is_none() => {
+            () = ctx.cancel.cancelled(), if reaped.is_none() => {
                 reason = Some((ToolOutcome::Interrupted, "Command cancelled.\n".to_owned()));
-                kill = group.kill();
-                if kill.is_err() {
-                    let _ = child.start_kill();
-                }
             }
             expired = async {
                 tokio::select! {
                     biased;
-                    () = at(deadline), if reason.is_none() => true,
+                    () = at(deadline) => true,
                     _ = poll.tick() => false,
                 }
             }, if reaped.is_none() => {
-                let exit = match watch.poll(&mut child) {
-                    Ok(exit) => exit,
-                    Err(err) => {
-                        cleanup.push(format!("could not observe shell exit: {err}"));
-                        Exit::Running
+                match child.exited() {
+                    Ok(false) if !expired => continue,
+                    Ok(false) => {
+                        reason = Some((ToolOutcome::Failure, format!("Command timed out after {}s. Check for partial effects before retrying with a longer timeout_secs.\n", timeout.map_or(0.0, |t| t.as_secs_f64()))));
                     }
-                };
-                if exit.exited() || !cleanup.is_empty() || kill.is_err() {
-                    // A fallback watcher can reap before group cleanup. Probe
-                    // for absence, but never signal a potentially reused PGID.
-                    if exit.reaped() && let Some(pid) = group.0.take()
-                        && nix::sys::signal::killpg(pid, None) != Err(nix::errno::Errno::ESRCH)
-                    {
-                        cleanup.push("process group exit unconfirmed after reap".into());
-                    }
-                    if reason.is_none() {
-                        kill = group.kill();
-                    }
-                    if kill.is_err() || !exit.exited() {
-                        let _ = child.start_kill();
-                    }
-                    let waited = child.wait().await;
-                    if waited.is_ok() {
-                        kill = group.reaped(kill).await;
-                    } else {
-                        group.0 = None;
-                    }
-                    if let Err(err) = kill {
-                        cleanup.push(format!(
-                            "command may still be running; could not confirm exit of process group {pid}: {err}"
-                        ));
-                    }
-                    reaped = Some(waited);
-                    drain = Some(Drain::new());
-                } else if expired {
-                    reason = Some((ToolOutcome::Failure, format!("Command timed out after {}s. Check for partial effects before retrying with a longer timeout_secs.\n", timeout.map_or(0.0, |t| t.as_secs_f64()))));
-                    kill = group.kill();
-                    if kill.is_err() {
-                        let _ = child.start_kill();
-                    }
+                    Ok(true) => {}
+                    Err(err) => cleanup.push(format!("could not observe shell exit: {err}")),
                 }
             }
-            () = &mut pump, if pumping && reaped.is_none() => pumping = false,
+            () = &mut pump, if pumping && reaped.is_none() => {
+                pumping = false;
+                continue;
+            }
             read = async {
                 let read = async {
                     tokio::select! {
@@ -243,7 +195,6 @@ async fn drive(
                     Ok(n) if cleanup.is_empty() => {
                         if let Err(err) = capture.push(&buf[..n], is_stderr).await {
                             cleanup.push(format!("could not save shell output: {err}"));
-                            let _ = group.kill();
                         } else if let Some(report) = &preview {
                             report(capture.live());
                         } else if ctx.observes_output() {
@@ -255,10 +206,18 @@ async fn drive(
                         *open = false;
                         let stream = if is_stderr { "stderr" } else { "stdout" };
                         cleanup.push(format!("could not read shell {stream}: {e}"));
-                        let _ = group.kill();
                     }
                 }
+                if cleanup.is_empty() { continue; }
             }
+        }
+        if reaped.is_none() {
+            let result = child.finish().await;
+            if let Err(err) = result.cleanup {
+                cleanup.push(format!("command may still be running; {err}"));
+            }
+            reaped = Some(result.status);
+            drain = Some(Drain::new());
         }
     }
     drop((stdout, stderr));
@@ -357,7 +316,7 @@ fn spawn(
     policy: &Policy,
     workspace: Option<&Path>,
     interactive: bool,
-) -> Result<Child, ToolError> {
+) -> Result<Process, ToolError> {
     let mut shells = ["bash", "/bin/sh"].into_iter();
     let mut shell = "/bin/bash";
     loop {
@@ -374,7 +333,7 @@ fn spawn(
                 Stdio::null()
             });
         env.apply(cmd.as_std_mut());
-        match cmd.spawn() {
+        match Process::spawn(&mut cmd) {
             Err(err)
                 if matches!(
                     err.kind(),
@@ -393,68 +352,10 @@ mod tests {
     use super::*;
     use tokio::{io::AsyncWriteExt, time::advance};
 
-    #[tokio::test]
-    async fn successful_group_signal_retains_the_identity_until_reap() {
-        let mut child = tokio::process::Command::new("/bin/sleep")
-            .arg("30")
-            .process_group(0)
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        let pid = Pid::from_raw(child.id().unwrap() as i32);
-        let mut group = Group(Some(pid));
-        group.kill().unwrap();
-        assert_eq!(group.0, Some(pid));
-        assert!(!child.wait().await.unwrap().success());
-        group.reaped(Ok(())).await.unwrap();
-        assert!(group.0.is_none());
-    }
-
-    #[tokio::test]
-    async fn denied_cleanup_waits_for_group_disappearance_without_signalling() {
-        use nix::errno::Errno;
-
-        // Stand in for a remaining group member while injecting the leader's
-        // signal error. It must exit naturally, not be killed by a retry.
-        let mut child = tokio::process::Command::new("/bin/sleep")
-            .arg("0.2")
-            .process_group(0)
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        let mut group = Group(Some(Pid::from_raw(child.id().unwrap() as i32)));
-        let (cleanup, status) = tokio::join!(group.reaped(Err(Errno::EPERM)), child.wait());
-        assert!(status.unwrap().success());
-        assert_eq!(cleanup, Ok(()));
-        assert!(group.0.is_none());
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn surviving_group_is_unconfirmed_even_if_the_signal_succeeded() {
-        use nix::errno::Errno;
-
-        let mut child = tokio::process::Command::new("/bin/sleep")
-            .arg("30")
-            .process_group(0)
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        // A group signal can reach the leader but miss another member. Stand
-        // in for that survivor, which a post-reap probe must never signal.
-        let pid = Pid::from_raw(child.id().unwrap() as i32);
-        for signal in [Err(Errno::EPERM), Ok(())] {
-            let mut group = Group(Some(pid));
-            assert!(group.reaped(signal).await.is_err());
-            assert!(group.0.is_none());
-            assert!(child.try_wait().unwrap().is_none());
-        }
-        child.kill().await.unwrap();
-    }
-
     #[test]
     fn lost_shell_exit_is_always_a_cleanup_failure() {
         for errors in [vec![], vec!["group signal denied".to_owned()]] {
-            let wait = Err(io::Error::from_raw_os_error(nix::libc::ECHILD));
+            let wait = Err(io::Error::from(rustix::io::Errno::CHILD));
             let Err(ToolError::Cleanup(msg)) = settled(Some(wait), errors.clone()) else {
                 panic!("unconfirmed shell effects must remain unknown");
             };

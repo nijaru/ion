@@ -701,10 +701,9 @@ async fn prompt_model_override_keeps_slashes_and_scrubs_configured_keys() {
 #[cfg(unix)]
 #[tokio::test]
 async fn signal_reaps_running_shell_in_each_stdio_mode() {
-    use nix::{
-        errno::Errno,
-        sys::signal::{Signal, kill},
-        unistd::Pid,
+    use rustix::{
+        io::Errno,
+        process::{Pid, Signal, kill_process, test_kill_process},
     };
 
     let mut sock = listen().await;
@@ -712,11 +711,11 @@ async fn signal_reaps_running_shell_in_each_stdio_mode() {
     cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
         .await;
     for (mode, sig) in [
-        ("print", Signal::SIGINT),
-        ("print", Signal::SIGTERM),
-        ("print", Signal::SIGHUP),
-        ("rpc", Signal::SIGTERM),
-        ("acp", Signal::SIGTERM),
+        ("print", Signal::INT),
+        ("print", Signal::TERM),
+        ("print", Signal::HUP),
+        ("rpc", Signal::TERM),
+        ("acp", Signal::TERM),
     ] {
         let server = tokio::spawn(async move {
             let args = json!({"command": "printf '%s' $$ > shell.pid; exec sleep 30"});
@@ -728,7 +727,7 @@ async fn signal_reaps_running_shell_in_each_stdio_mode() {
             ]).await;
             sock
         });
-        let name = format!("print-{}.db", sig as i32);
+        let name = format!("print-{}.db", sig.as_raw());
         let mut app = match mode {
             "print" => Pipe::spawn(
                 &cli,
@@ -789,23 +788,31 @@ async fn signal_reaps_running_shell_in_each_stdio_mode() {
                 if let Ok(s) = fs::read_to_string(&marker)
                     && let Ok(pid) = s.parse()
                 {
-                    break Pid::from_raw(pid);
+                    break Pid::from_raw(pid).unwrap();
                 }
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
         .await
         .unwrap();
-        kill(Pid::from_raw(child.id().unwrap().try_into().unwrap()), sig).unwrap();
+        kill_process(
+            Pid::from_raw(child.id().unwrap().try_into().unwrap()).unwrap(),
+            sig,
+        )
+        .unwrap();
         let status = timeout(Duration::from_secs(5), child.wait())
             .await
             .unwrap()
             .unwrap();
         assert_eq!(
             status.code(),
-            Some(if mode == "print" { 128 + sig as i32 } else { 0 })
+            Some(if mode == "print" {
+                128 + sig.as_raw()
+            } else {
+                0
+            })
         );
-        assert_eq!(kill(pid, None), Err(Errno::ESRCH));
+        assert_eq!(test_kill_process(pid), Err(Errno::SRCH));
         let path = db.to_str().unwrap();
         let journal = decode(&success(cli.run(&["inspect", path, "--json"]).await));
         assert_eq!(

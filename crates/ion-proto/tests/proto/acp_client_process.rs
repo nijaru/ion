@@ -1,8 +1,7 @@
 use ion_proto::acp::client::ClientConfig;
-use nix::{
-    errno::Errno,
-    sys::signal::{kill, killpg},
-    unistd::Pid,
+use rustix::{
+    io::Errno,
+    process::{Pid, test_kill_process, test_kill_process_group},
 };
 
 use super::*;
@@ -65,7 +64,10 @@ async fn close_reaps_uncooperative_child() {
         .parse()
         .unwrap();
     timeout(DEADLINE, client.close()).await.unwrap().unwrap();
-    assert_eq!(kill(Pid::from_raw(pid), None), Err(Errno::ESRCH));
+    assert_eq!(
+        test_kill_process(Pid::from_raw(pid).unwrap()),
+        Err(Errno::SRCH)
+    );
 }
 
 #[tokio::test]
@@ -87,10 +89,10 @@ async fn close_terminates_child_process_group() {
         .unwrap()
         .id;
     let (leader, worker) = id.split_once(':').unwrap();
-    let pid = |s: &str| Pid::from_raw(s.parse().unwrap());
+    let pid = |s: &str| Pid::from_raw(s.parse().unwrap()).unwrap();
     timeout(DEADLINE, client.close()).await.unwrap().unwrap();
-    assert_eq!(killpg(pid(leader), None), Err(Errno::ESRCH));
-    assert_eq!(kill(pid(worker), None), Err(Errno::ESRCH));
+    assert_eq!(test_kill_process_group(pid(leader)), Err(Errno::SRCH));
+    assert_eq!(test_kill_process(pid(worker)), Err(Errno::SRCH));
 }
 
 #[tokio::test]

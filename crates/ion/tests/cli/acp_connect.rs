@@ -1,7 +1,6 @@
-use nix::{
-    errno::Errno,
-    sys::signal::{Signal, kill},
-    unistd::Pid,
+use rustix::{
+    io::Errno,
+    process::{Pid, Signal, kill_process, test_kill_process},
 };
 use tokio::net::{TcpListener, TcpStream};
 
@@ -522,14 +521,14 @@ async fn sigterm_cancels_an_inflight_turn_and_reaps_peer() {
     let mut rx = BufReader::new(child.stdout.take().unwrap());
     let _conn = gated(&sock, "partial").await;
     let pid = fs::read_to_string(cli.path().join("work/peer.pid")).unwrap();
-    let pid = Pid::from_raw(pid.parse().unwrap());
-    kill(pid, None).unwrap();
+    let pid = Pid::from_raw(pid.parse().unwrap()).unwrap();
+    test_kill_process(pid).unwrap();
     assert_eq!(next(&mut rx).await["type"], "initialized");
     let session = next(&mut rx).await;
     let id = session["session_id"].as_str().unwrap();
-    kill(
-        Pid::from_raw(child.id().unwrap().try_into().unwrap()),
-        Signal::SIGTERM,
+    kill_process(
+        Pid::from_raw(child.id().unwrap().try_into().unwrap()).unwrap(),
+        Signal::TERM,
     )
     .unwrap();
     // An ACP reply proves cancellation settled before the client closed the transport.
@@ -547,7 +546,7 @@ async fn sigterm_cancels_an_inflight_turn_and_reaps_peer() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(kill(pid, None), Err(Errno::ESRCH));
+    assert_eq!(test_kill_process(pid), Err(Errno::SRCH));
     let db = peer.home().join("sessions").join(id).join("journal.db");
     let journal = decode(&success(
         peer.run(&["inspect", db.to_str().unwrap(), "--json"]).await,

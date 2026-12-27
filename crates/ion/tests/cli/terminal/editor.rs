@@ -1,9 +1,6 @@
 use super::sessions::{request, say};
 use super::*;
-use nix::{
-    sys::signal::{Signal, kill},
-    unistd::Pid,
-};
+use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 
 async fn raw_editor(cli: &Cli) -> (Pty, Pid) {
     save(cli, vec![route("first", "127.0.0.1:1")]);
@@ -24,12 +21,12 @@ async fn raw_editor(cli: &Cli) -> (Pty, Pid) {
             .contains(LocalModes::ECHO)
     );
     let pid = fs::read_to_string(cli.path().join("descendant")).unwrap();
-    (tty, Pid::from_raw(pid.trim().parse().unwrap()))
+    (tty, Pid::from_raw(pid.trim().parse().unwrap()).unwrap())
 }
 
 async fn gone(pid: Pid) {
     timeout(WAIT, async {
-        while kill(pid, None) != Err(nix::errno::Errno::ESRCH) {
+        while test_kill_process(pid) != Err(rustix::io::Errno::SRCH) {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -67,9 +64,9 @@ async fn external_edit_keeps_a_folded_shell_example_literal() {
 async fn signal_restores_editor_termios_and_stops_descendants() {
     let cli = Cli::new();
     let (mut tty, pid) = raw_editor(&cli).await;
-    kill(
-        Pid::from_raw(tty.child.id().unwrap() as i32),
-        Signal::SIGTERM,
+    kill_process(
+        Pid::from_raw(tty.child.id().unwrap() as i32).unwrap(),
+        Signal::TERM,
     )
     .unwrap();
     let status = timeout(WAIT, tty.child.wait()).await.unwrap().unwrap();

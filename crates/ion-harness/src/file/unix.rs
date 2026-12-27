@@ -7,11 +7,9 @@ use std::{
 };
 
 use ion_agent::{CancellationToken, ToolError};
-use nix::{
-    errno::Errno,
-    fcntl::{AtFlags, OFlag, openat, renameat},
-    sys::stat::{Mode, fstatat},
-    unistd::{AccessFlags, UnlinkatFlags, faccessat, unlinkat},
+use rustix::{
+    fs::{Access, AtFlags, Mode, OFlags, accessat, mkdirat, openat, renameat, statat, unlinkat},
+    io::Errno,
 };
 use uuid::Uuid;
 
@@ -40,7 +38,7 @@ impl Target {
         }
         let dir = OpenOptions::new()
             .read(true)
-            .custom_flags(nix::libc::O_DIRECTORY | nix::libc::O_NONBLOCK)
+            .custom_flags((OFlags::DIRECTORY | OFlags::NONBLOCK).bits() as i32)
             .open(parent)?;
         Ok(Self {
             name: name.into(),
@@ -56,14 +54,13 @@ impl Target {
         create_dirs: bool,
         cancel: &CancellationToken,
     ) -> Result<Self, ToolError> {
-        use nix::sys::stat::mkdirat;
         use std::path::Component;
 
         let denied = || ToolError::Denied("invalid workspace write target".into());
         let relative = path.strip_prefix(root).map_err(|_| denied())?;
         let name = relative.file_name().ok_or_else(denied)?;
         let mut dir = File::open("/")?;
-        let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         for (part, create) in root
             .strip_prefix("/")
             .map_err(|_| denied())?
@@ -83,10 +80,10 @@ impl Target {
             };
             let open = || openat(&dir, name, flags, Mode::empty());
             let fd = match open() {
-                Err(Errno::ENOENT) if create => {
+                Err(Errno::NOENT) if create => {
                     match mkdirat(&dir, name, Mode::from_bits_truncate(0o777)) {
                         Ok(()) => dir.sync_all()?,
-                        Err(Errno::EEXIST) => {}
+                        Err(Errno::EXIST) => {}
                         Err(err) => return Err(io::Error::from(err).into()),
                     }
                     open()
@@ -106,15 +103,15 @@ impl Target {
         match openat(
             &self.dir,
             self.name.as_os_str(),
-            OFlag::O_RDONLY | OFlag::O_NONBLOCK | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::empty(),
         ) {
             Ok(fd) => Ok(Some(regular(File::from(fd))?)),
-            Err(Errno::ENOENT) => Ok(None),
-            Err(Errno::ELOOP)
+            Err(Errno::NOENT) => Ok(None),
+            Err(Errno::LOOP)
                 if matches!(
-                    fstatat(&self.dir, self.name.as_os_str(), AtFlags::empty()),
-                    Err(Errno::ENOENT)
+                    statat(&self.dir, self.name.as_os_str(), AtFlags::empty()),
+                    Err(Errno::NOENT)
                 ) =>
             {
                 Ok(None)
@@ -129,10 +126,10 @@ impl Target {
         if let Some(file) = self.open()? {
             // renameat checks the directory, not whether we can write the target.
             let permissions = super::replacement_permissions(&file.metadata()?)?;
-            faccessat(
+            accessat(
                 &self.dir,
                 self.name.as_os_str(),
-                AccessFlags::W_OK,
+                Access::WRITE_OK,
                 AtFlags::empty(),
             )
             .map_err(io::Error::from)?;
@@ -206,8 +203,8 @@ impl<'a> Stage<'a> {
         let fd = openat(
             dir,
             name.as_str(),
-            OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_CLOEXEC,
-            Mode::S_IRUSR | Mode::S_IWUSR,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
         )?;
         Ok(Self {
             dir,
@@ -220,7 +217,7 @@ impl<'a> Stage<'a> {
 impl Drop for Stage<'_> {
     fn drop(&mut self) {
         if !self.name.is_empty() {
-            let _ = unlinkat(self.dir, self.name.as_str(), UnlinkatFlags::NoRemoveDir);
+            let _ = unlinkat(self.dir, self.name.as_str(), AtFlags::empty());
         }
     }
 }

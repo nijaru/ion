@@ -510,12 +510,16 @@ async fn read_paginates_at_utf8_boundaries_and_hashes_whole_file() {
 #[cfg(unix)]
 #[tokio::test]
 async fn read_and_edit_reject_fifo_without_a_writer() {
-    use nix::{sys::stat::Mode, unistd::mkfifo};
-
     let dir = tempdir().unwrap();
     let cwd = dir.path();
     let path = cwd.join("fifo");
-    mkfifo(&path, Mode::S_IRUSR | Mode::S_IWUSR).unwrap();
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
     let read = ReadTool::new(cwd.into());
     let edit = EditTool::new(cwd.into());
     let run = async {

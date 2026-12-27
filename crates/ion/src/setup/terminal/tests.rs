@@ -248,7 +248,10 @@ async fn reload_without_credentials_preserves_the_unavailable_binding() {
 #[tokio::test]
 async fn mcp_reload_rejects_busy_turn_then_commits_before_retirement_error() {
     use ion_agent::{RestoreTools, ToolError};
-    use nix::{errno::Errno, sys::signal::kill, unistd::Pid};
+    use rustix::{
+        io::Errno,
+        process::{Pid, test_kill_process},
+    };
     let dir = tempfile::tempdir().unwrap();
     let home = IonHome::new(dir.path().join("ion"));
     let sock = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -282,6 +285,7 @@ for line in sys.stdin:
                 .parse()
                 .unwrap(),
         )
+        .unwrap()
     };
     let cli = Cli::try_parse_from(["ion", "--no-session"]).unwrap();
     let (setup, _) = Setup::load(home, &cli, super::super::startup::Mode::Terminal, None).unwrap();
@@ -343,7 +347,7 @@ for line in sys.stdin:
             let unused = pid();
             assert_ne!(unused, live);
             host.retire(next, accepted).await?;
-            assert_eq!(kill(unused, None), Err(Errno::ESRCH));
+            assert_eq!(test_kill_process(unused), Err(Errno::SRCH));
             Ok(())
         })
         .await
@@ -356,7 +360,7 @@ for line in sys.stdin:
         &old
     ));
     assert!(session.catalog().active().spec("write").is_some());
-    kill(live, None).unwrap();
+    test_kill_process(live).unwrap();
     session.interrupt().await.unwrap();
     session.wait(turn).await.unwrap();
     let reload = host
@@ -374,7 +378,7 @@ for line in sys.stdin:
             .contains("fixture retirement failure")
     );
     assert!(staged());
-    assert_eq!(kill(live, None), Err(Errno::ESRCH));
+    assert_eq!(test_kill_process(live), Err(Errno::SRCH));
     let new = host.scope.borrow().current().mcp().unwrap();
     assert!(!Arc::ptr_eq(&new, &old));
     assert!(session.catalog().active().spec("grep").is_some());

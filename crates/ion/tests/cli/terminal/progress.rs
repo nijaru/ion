@@ -1033,10 +1033,9 @@ async fn queue_recall_and_branch_refresh_follow_the_turn() {
 
 #[tokio::test]
 async fn terminal_shutdown_joins_the_running_command_and_skips_the_rest() {
-    use nix::{
-        errno::Errno,
-        sys::signal::{Signal, kill},
-        unistd::Pid,
+    use rustix::{
+        io::Errno,
+        process::{Pid, Signal, kill_process, test_kill_process},
     };
     for disconnect in [false, true] {
         let sock = listen().await;
@@ -1061,15 +1060,16 @@ async fn terminal_shutdown_joins_the_running_command_and_skips_the_rest() {
                 .unwrap()
                 .parse()
                 .unwrap(),
-        );
+        )
+        .unwrap();
         tty.send("later task\x1b\r").await;
         tty.until_visible("Follow-up: later task").await;
         if disconnect {
             drop(tty.master);
         } else {
-            kill(
-                Pid::from_raw(tty.child.id().unwrap().try_into().unwrap()),
-                Signal::SIGTERM,
+            kill_process(
+                Pid::from_raw(tty.child.id().unwrap().try_into().unwrap()).unwrap(),
+                Signal::TERM,
             )
             .unwrap();
         }
@@ -1080,7 +1080,7 @@ async fn terminal_shutdown_joins_the_running_command_and_skips_the_rest() {
             assert_eq!(status.code(), Some(143));
             assert_eq!(tcgetattr(&tty.slave).unwrap().local_modes, tty.saved);
         }
-        assert_eq!(kill(shell, None), Err(Errno::ESRCH));
+        assert_eq!(test_kill_process(shell), Err(Errno::SRCH));
         assert!(!cli.path().join("unexpected").exists());
         let h = SqliteHistory::open(&path).unwrap();
         assert_eq!(

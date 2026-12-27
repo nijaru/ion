@@ -192,7 +192,7 @@ fn private(meta: &fs::Metadata) -> bool {
     meta.is_file()
         && meta.nlink() == 1
         && meta.mode() & 0o077 == 0
-        && meta.uid() == nix::unistd::geteuid().as_raw()
+        && meta.uid() == rustix::process::geteuid().as_raw()
 }
 
 #[cfg(not(unix))]
@@ -207,8 +207,9 @@ fn load(path: &Path) -> Option<Rows> {
     let mut options = fs::File::options();
     #[cfg(unix)]
     {
+        use rustix::fs::OFlags;
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK);
+        options.custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32);
     }
     let file = options.read(true).open(path).ok()?;
     if !private(&file.metadata().ok()?) {

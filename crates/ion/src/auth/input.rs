@@ -66,26 +66,26 @@ fn erase(buf: &mut Vec<u8>) {
 }
 
 #[cfg(unix)]
-pub(super) struct Hidden(nix::sys::termios::Termios);
+pub(super) struct Hidden(rustix::termios::Termios);
 
 #[cfg(unix)]
 impl Hidden {
     pub(super) fn open() -> io::Result<Self> {
-        use nix::sys::termios::{
-            InputFlags, LocalFlags, SetArg, SpecialCharacterIndices, tcgetattr, tcsetattr,
+        use rustix::termios::{
+            InputModes, LocalModes, OptionalActions, SpecialCodeIndex, tcgetattr, tcsetattr,
         };
 
         let stdin = io::stdin();
         let saved = tcgetattr(&stdin)?;
         let mut mode = saved.clone();
-        mode.local_flags
-            .remove(LocalFlags::ECHO | LocalFlags::ECHONL | LocalFlags::ICANON);
-        mode.input_flags
-            .remove(InputFlags::IXON | InputFlags::IGNCR | InputFlags::INLCR);
-        mode.input_flags.insert(InputFlags::ICRNL);
-        mode.control_chars[SpecialCharacterIndices::VMIN as usize] = 1;
-        mode.control_chars[SpecialCharacterIndices::VTIME as usize] = 0;
-        tcsetattr(&stdin, SetArg::TCSAFLUSH, &mode)?;
+        mode.local_modes
+            .remove(LocalModes::ECHO | LocalModes::ECHONL | LocalModes::ICANON);
+        mode.input_modes
+            .remove(InputModes::IXON | InputModes::IGNCR | InputModes::INLCR);
+        mode.input_modes.insert(InputModes::ICRNL);
+        mode.special_codes[SpecialCodeIndex::VMIN] = 1;
+        mode.special_codes[SpecialCodeIndex::VTIME] = 0;
+        tcsetattr(&stdin, OptionalActions::Flush, &mode)?;
         Ok(Self(saved))
     }
 }
@@ -93,10 +93,11 @@ impl Hidden {
 #[cfg(unix)]
 impl Drop for Hidden {
     fn drop(&mut self) {
-        use nix::sys::termios::{SetArg, tcsetattr};
+        use rustix::termios::{OptionalActions, tcsetattr};
 
         // Login input must not be delivered to the shell or the resumed composer.
-        while tcsetattr(io::stdin(), SetArg::TCSAFLUSH, &self.0) == Err(nix::errno::Errno::EINTR) {}
+        let _ =
+            rustix::io::retry_on_intr(|| tcsetattr(io::stdin(), OptionalActions::Flush, &self.0));
     }
 }
 

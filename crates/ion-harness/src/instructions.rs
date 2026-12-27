@@ -232,7 +232,12 @@ mod tests {
         fs::remove_file(&target)?;
         assert!(discover(tmp.path(), None)?.is_empty());
         fs::remove_file(&path)?;
-        nix::unistd::mkfifo(&path, nix::sys::stat::Mode::S_IRUSR)?;
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&path)
+                .status()?
+                .success()
+        );
         let found = discover_with_warnings(tmp.path(), None, None)?;
         assert!(found.docs.is_empty());
         assert_eq!(found.warnings.len(), 1);

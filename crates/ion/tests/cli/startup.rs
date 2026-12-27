@@ -247,24 +247,16 @@ async fn tty_prepends_piped_stdin_to_the_initial_prompt() {
 
 #[cfg(unix)]
 async fn tty_prompt(piped: bool) {
-    use nix::{
-        errno::Errno,
-        fcntl::{FcntlArg, OFlag, fcntl},
-        pty::{Winsize, openpty},
-        sys::signal::{Signal, kill},
-        unistd::Pid,
+    use rustix::{
+        fs::{OFlags, fcntl_getfl, fcntl_setfl},
+        io::Errno,
+        process::{Pid, Signal, kill_process},
     };
     use std::io::{self, Read};
 
-    let size = Winsize {
-        ws_row: 30,
-        ws_col: 100,
-        ws_xpixel: 0,
-        ws_ypixel: 0,
-    };
-    let pty = match crate::pty::allocate(|| openpty(&size, None)) {
+    let (mut master, slave) = match crate::pty::pair(100, 30) {
         Ok(pty) => pty,
-        Err(Errno::EPERM | Errno::EACCES) if std::env::var_os("CI").is_none() => {
+        Err(Errno::PERM | Errno::ACCESS) if std::env::var_os("CI").is_none() => {
             eprintln!("PTY unavailable");
             return;
         }
@@ -273,19 +265,14 @@ async fn tty_prompt(piped: bool) {
     let cli = Cli::new();
     cli.use_local("http://127.0.0.1:1/v1").await;
 
-    let mut master = fs::File::from(pty.master);
-    fcntl(&master, FcntlArg::F_SETFL(OFlag::O_NONBLOCK)).unwrap();
+    fcntl_setfl(&master, fcntl_getfl(&master).unwrap() | OFlags::NONBLOCK).unwrap();
     let mut cmd = cli.cmd(["--session", "tty.db", "hello from the terminal"]);
     if piped {
         cmd.stdin(Stdio::piped());
     } else {
-        cmd.stdin(Stdio::from(pty.slave.try_clone().unwrap()));
+        cmd.stdin(slave.try_clone().unwrap());
     }
-    let mut child = cmd
-        .stdout(Stdio::from(pty.slave))
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut child = cmd.stdout(slave).stderr(Stdio::piped()).spawn().unwrap();
     if piped {
         let mut stdin = child.stdin.take().unwrap();
         stdin.write_all(b"context from pipe\n").await.unwrap();
@@ -315,9 +302,9 @@ async fn tty_prompt(piped: bool) {
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        kill(
-            Pid::from_raw(child.id().unwrap().try_into().unwrap()),
-            Signal::SIGTERM,
+        kill_process(
+            Pid::from_raw(child.id().unwrap().try_into().unwrap()).unwrap(),
+            Signal::TERM,
         )
         .unwrap();
         assert_eq!(child.wait().await.unwrap().code(), Some(143));
@@ -346,10 +333,7 @@ async fn tty_prompt(piped: bool) {
 #[cfg(unix)]
 #[tokio::test]
 async fn pipe_and_positional_input_commit_before_provider_work() {
-    use nix::{
-        sys::signal::{Signal, kill},
-        unistd::Pid,
-    };
+    use rustix::process::{Pid, Signal, kill_process};
     let cli = Cli::new();
     cli.use_local("http://127.0.0.1:1/v1").await;
     for (args, input, expected) in [
@@ -373,9 +357,9 @@ async fn pipe_and_positional_input_commit_before_provider_work() {
         let start = &row["record"]["entry"];
         assert_eq!(start["kind"], "turn_started");
         assert_eq!(start["input"]["parts"], json!([{"Text": expected}]));
-        kill(
-            Pid::from_raw(child.id().unwrap().try_into().unwrap()),
-            Signal::SIGTERM,
+        kill_process(
+            Pid::from_raw(child.id().unwrap().try_into().unwrap()).unwrap(),
+            Signal::TERM,
         )
         .unwrap();
         timeout(WAIT, child.wait()).await.unwrap().unwrap();
@@ -387,10 +371,7 @@ async fn pipe_and_positional_input_commit_before_provider_work() {
 async fn tty_warns_when_saved_session_workspace_differs() {
     use ion_agent::{ModelId, ModelRef, ProviderId, Runtime, ScriptedProvider};
     use ion_ai::{Response, StopReason};
-    use nix::{
-        fcntl::{FcntlArg, OFlag, fcntl},
-        pty::{Winsize, openpty},
-    };
+    use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
     use std::io::{self, Read, Write};
 
     let cli = Cli::new();
@@ -421,20 +402,13 @@ async fn tty_warns_when_saved_session_workspace_differs() {
     s.prompt("previous prompt").await.unwrap();
     s.close().await.unwrap();
 
-    let size = Winsize {
-        ws_row: 24,
-        ws_col: 320,
-        ws_xpixel: 0,
-        ws_ypixel: 0,
-    };
-    let pty = crate::pty::allocate(|| openpty(&size, None)).unwrap();
-    let mut master = fs::File::from(pty.master);
-    fcntl(&master, FcntlArg::F_SETFL(OFlag::O_NONBLOCK)).unwrap();
+    let (mut master, slave) = crate::pty::pair(320, 24).unwrap();
+    fcntl_setfl(&master, fcntl_getfl(&master).unwrap() | OFlags::NONBLOCK).unwrap();
     let mut child = cli
         .cmd(["--session", "workspace.db", "--cwd"])
         .arg(&cwd)
-        .stdin(Stdio::from(pty.slave.try_clone().unwrap()))
-        .stdout(Stdio::from(pty.slave))
+        .stdin(slave.try_clone().unwrap())
+        .stdout(slave)
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();

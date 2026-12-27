@@ -2,7 +2,10 @@
 
 use clap::Parser;
 use ion_agent::{ContentPart, Response, ScriptedProvider, StopReason};
-use nix::{errno::Errno, sys::signal::kill, unistd::Pid};
+use rustix::{
+    io::Errno,
+    process::{Pid, test_kill_process},
+};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader},
@@ -114,7 +117,7 @@ for line in sys.stdin:
         std::fs::read_to_string(dir.path().join("pids"))
             .unwrap()
             .lines()
-            .map(|s| Pid::from_raw(s.parse().unwrap()))
+            .map(|s| Pid::from_raw(s.parse().unwrap()).unwrap())
             .collect::<Vec<_>>()
     };
 
@@ -138,7 +141,7 @@ for line in sys.stdin:
             )
             .await;
             if let Some(pid) = prev {
-                assert_eq!(kill(pid, None), Ok(()));
+                assert_eq!(test_kill_process(pid), Ok(()));
             }
             let res = request(
                 &mut rx,
@@ -155,13 +158,13 @@ for line in sys.stdin:
             assert_eq!(pids.len(), (i / 2) as usize);
             let pid = *pids.last().unwrap();
             assert_ne!(Some(pid), prev);
-            assert_eq!(kill(pid, None), Ok(()));
+            assert_eq!(test_kill_process(pid), Ok(()));
             prev = Some(pid);
         }
         tx.shutdown().await.unwrap();
         task.await.unwrap().unwrap();
         for pid in pids() {
-            assert_eq!(kill(pid, None), Err(Errno::ESRCH));
+            assert_eq!(test_kill_process(pid), Err(Errno::SRCH));
         }
     })
     .await

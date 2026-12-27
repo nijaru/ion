@@ -41,8 +41,7 @@ impl Launch {
         let mut cmd = tokio::process::Command::new(self.program());
         cmd.args(self.args())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+            .stderr(Stdio::piped());
         #[cfg(unix)]
         detach(cmd.as_std_mut());
         #[cfg(target_os = "linux")]
@@ -62,7 +61,7 @@ fn detach(cmd: &mut std::process::Command) {
     // worker with SIGTTIN. setsid also makes the child's PID its group ID.
     // SAFETY: setsid is async-signal-safe; the hook captures no parent state.
     unsafe {
-        cmd.pre_exec(|| nix::unistd::setsid().map(|_| ()).map_err(Into::into));
+        cmd.pre_exec(|| rustix::process::setsid().map(|_| ()).map_err(Into::into));
     }
 }
 

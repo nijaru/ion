@@ -187,8 +187,14 @@ fn pids(cwd: &Path) -> Vec<i32> {
 }
 
 fn reaped(pid: i32) {
-    use nix::{errno::Errno, sys::signal::kill, unistd::Pid};
-    assert_eq!(kill(Pid::from_raw(pid), None), Err(Errno::ESRCH));
+    use rustix::{
+        io::Errno,
+        process::{Pid, test_kill_process},
+    };
+    assert_eq!(
+        test_kill_process(Pid::from_raw(pid).unwrap()),
+        Err(Errno::SRCH)
+    );
 }
 
 #[tokio::test]

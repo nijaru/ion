@@ -55,8 +55,10 @@ fn open_options(nofollow: bool) -> OpenOptions {
     {
         use std::os::unix::fs::OpenOptionsExt;
 
-        let flags = if nofollow { nix::libc::O_NOFOLLOW } else { 0 };
-        opts.custom_flags(nix::libc::O_NONBLOCK | flags);
+        use rustix::fs::OFlags;
+        let mut flags = OFlags::NONBLOCK;
+        flags.set(OFlags::NOFOLLOW, nofollow);
+        opts.custom_flags(flags.bits() as i32);
     }
     #[cfg(not(unix))]
     let _ = (&mut opts, nofollow);

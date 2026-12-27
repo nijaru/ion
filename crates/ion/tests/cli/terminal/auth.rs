@@ -793,18 +793,15 @@ async fn hidden_key_entry_is_not_limited_by_canonical_tty_lines() {
 
 #[tokio::test]
 async fn sigquit_restores_hidden_login_terminal_without_saving() {
-    use nix::{
-        sys::signal::{Signal, kill},
-        unistd::Pid,
-    };
+    use rustix::process::{Pid, Signal, kill_process};
 
     let cli = Cli::new();
     let mut tty = Pty::open(&mut cli.cmd(["login", "anthropic"]));
     tty.until("API key for anthropic (input hidden): ").await;
     tty.send("unsent-key").await;
-    kill(
-        Pid::from_raw(tty.child.id().unwrap().try_into().unwrap()),
-        Signal::SIGQUIT,
+    kill_process(
+        Pid::from_raw(tty.child.id().unwrap().try_into().unwrap()).unwrap(),
+        Signal::QUIT,
     )
     .unwrap();
     let status = timeout(WAIT, tty.child.wait()).await.unwrap().unwrap();
