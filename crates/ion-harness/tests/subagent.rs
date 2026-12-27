@@ -2,6 +2,8 @@
 
 #[path = "subagent/background.rs"]
 mod background;
+#[path = "subagent/fork.rs"]
+mod fork;
 #[path = "subagent/messages.rs"]
 mod messages;
 #[path = "subagent/parallel.rs"]

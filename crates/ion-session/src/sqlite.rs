@@ -288,18 +288,23 @@ impl SqliteJournal {
         )
         .map_err(sqlite)?;
         if let Some(d) = delegation {
-            tx.execute(
-                "INSERT INTO delegation_origin (id, parent_session_id, parent_seq, parent_idx)
-                 VALUES (1, ?1, ?2, ?3)",
-                params![
-                    d.parent.0,
-                    int(d.occurrence.seq.0)?,
-                    i64::from(d.occurrence.idx)
-                ],
-            )
-            .map_err(sqlite)?;
+            Self::record_delegation(&tx, d)?;
         }
         tx.commit().map_err(sqlite)
+    }
+
+    fn record_delegation(db: &Connection, d: &DelegationOrigin) -> Result<(), JournalError> {
+        db.execute(
+            "INSERT INTO delegation_origin (id, parent_session_id, parent_seq, parent_idx)
+             VALUES (1, ?1, ?2, ?3)",
+            params![
+                d.parent.0,
+                int(d.occurrence.seq.0)?,
+                i64::from(d.occurrence.idx)
+            ],
+        )
+        .map_err(sqlite)?;
+        Ok(())
     }
 
     /// Visit the assistant output and settlement of one completed turn.

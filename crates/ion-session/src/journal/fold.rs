@@ -113,6 +113,7 @@ pub(crate) fn apply_entry(
             head.authority_hash = None;
             head.active = Some(Arc::new(ActiveTurnSummary {
                 turn: *turn,
+                settled_through: head.rev,
                 prompt,
                 next_attempt: AttemptId(1),
                 stopping: false,

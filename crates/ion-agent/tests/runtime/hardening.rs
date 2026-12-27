@@ -475,6 +475,7 @@ async fn child_keeps_its_workspace_through_a_long_tool_loop() {
         let provider = ScriptedProvider::new(rounds.chain([say("finished")]));
         let mut child = ChildSession::new("child");
         child.cwd = Some("sub/../sub".into());
+        child.tools = Some(vec!["leaf".into()]);
         child.model = Some(ion_agent::ResolvedModel::new(Arc::new(provider), model()));
         let out = ctx.spawn_child(child).await.unwrap();
         let summary = out.summary().unwrap();

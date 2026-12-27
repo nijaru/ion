@@ -18,7 +18,7 @@ mod scope;
 mod settlement;
 mod step;
 mod store;
-pub(crate) use store::{Disk, Port};
+pub(crate) use store::{Port, Source};
 pub(crate) mod command;
 mod commands;
 pub(crate) use commands::CommandView;
@@ -101,14 +101,14 @@ pub(crate) struct SessionActor {
 impl SessionActor {
     pub(crate) async fn open(
         profile: Arc<RuntimeProfile>,
-        path: Option<Disk>,
+        source: Source,
         session: Option<SessionId>,
         group: AgentGroup,
     ) -> Result<Session, RuntimeError> {
         let children = Arc::new(Semaphore::new(scope::MAX_ACTIVE_CHILDREN));
         Self::open_scoped(
             profile,
-            path,
+            source,
             session,
             None,
             CancellationToken::new(),
@@ -124,7 +124,7 @@ impl SessionActor {
     #[allow(clippy::too_many_arguments)]
     async fn open_scoped(
         mut profile: Arc<RuntimeProfile>,
-        path: Option<Disk>,
+        source: Source,
         session: Option<SessionId>,
         children_dir: Option<PathBuf>,
         root: CancellationToken,
@@ -144,7 +144,7 @@ impl SessionActor {
                 history,
                 output,
             },
-        ) = Store::open(path, session, notices.clone(), workspace).await?;
+        ) = Store::open(source, session, notices.clone(), workspace).await?;
 
         // Read under the writer lease, before fixing the child's catalog ceiling.
         if let Some(inheritance) = inheritance {

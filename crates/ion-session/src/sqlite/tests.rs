@@ -638,6 +638,45 @@ fn fork_copies_the_settled_prefix_and_rejects_a_mid_turn_cut() {
 
     let history = SqliteHistory::open(&src).unwrap();
     let cut = history.fork_cut(Seq(5)).unwrap();
+    let child = dir.join("worker.db");
+    let fork_child = |parent, seq| {
+        SqliteJournal::open_delegated_fork(
+            &history,
+            &child,
+            SessionId("worker".into()),
+            cut.through,
+            &crate::DelegationOrigin {
+                parent,
+                occurrence: crate::OccurrenceId { seq, idx: 0 },
+            },
+            |_| {},
+        )
+    };
+    assert!(fork_child(SessionId("other".into()), Seq(8)).is_err());
+    assert!(fork_child(cut.session.clone(), cut.through).is_err());
+    assert!(!child.exists());
+    let worker = fork_child(cut.session.clone(), Seq(8)).unwrap();
+    assert!(matches!(
+        SqliteJournal::open_existing(&child),
+        Err(JournalError::LeaseHeld)
+    ));
+    drop(worker);
+    // A crash before the first child admission cannot import a previous
+    // parent tool selection, route, workspace or keyed receipt on resume.
+    let worker = SqliteJournal::open_existing(&child).unwrap();
+    let saved = worker.reopen_state().unwrap();
+    assert_eq!(saved.delegation.unwrap().parent, cut.session);
+    assert_eq!(saved.head.rev, cut.through);
+    assert!(saved.last_authority.is_none());
+    assert!(saved.workspace.is_none());
+    assert!(saved.model.is_none());
+    assert!(
+        worker
+            .lookup_key(&RequestKey("first".into()))
+            .unwrap()
+            .is_none()
+    );
+    drop(worker);
     let dst = dir.join("fork.db");
     let head = SqliteJournal::fork_journal(&src, &dst, SessionId("fork".into()), &cut).unwrap();
     assert_eq!(head.session, SessionId("fork".into()));
@@ -752,7 +791,7 @@ fn fork_copies_the_settled_prefix_and_rejects_a_mid_turn_cut() {
             Err(rusqlite::Error::InvalidQuery)
         })
         .unwrap_err();
-    assert!(matches!(err, JournalError::Storage(_)));
+    assert!(matches!(err, JournalError::CommitUncertain(_)));
     assert!(unknown.exists());
     assert!(SqliteHistory::open(&unknown).is_err());
 
@@ -871,7 +910,7 @@ fn fork_rejects_a_tampered_source_row() {
 }
 
 #[test]
-fn delegated_journal_persists_origin_and_rejects_self_or_dual_lineage() {
+fn delegated_journal_persists_origin_and_rejects_self_or_conflicting_lineage() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let origin = crate::DelegationOrigin {

@@ -12,7 +12,7 @@ use crate::actor::delegation::{Delegation, Launch, Render};
 use crate::{
     ChildCompletion, ChildOutcome, ChildSession, CloseReport, Notice, Observer, RuntimeError,
     RuntimeProfile, SessionClient, ToolError, TurnOutcome,
-    actor::{CloseMode, Disk, Progress, SessionActor, join_error},
+    actor::{CloseMode, Progress, SessionActor, Source, join_error},
 };
 use tokio::sync::oneshot;
 
@@ -359,6 +359,11 @@ impl Scope {
         if self.cancel.is_cancelled() {
             return Err(ToolError::Cancelled.into());
         }
+        if spec.fork && spec.resume.is_some() {
+            return Err(
+                ToolError::InvalidArgs("fork and resume are mutually exclusive".into()).into(),
+            );
+        }
         let children_dir = self.children_dir.as_ref().filter(|_| !spec.memory).cloned();
         let (id, create) = match spec.resume {
             Some(id) => {
@@ -376,13 +381,16 @@ impl Scope {
         let session = ion_session::SessionId(id.clone());
         let mut profile = (*self.profile).clone();
         profile.restorer = None;
-        if let Some(ceiling) = spec.max_tools {
-            profile.reserved.clear();
-            profile.tools = profile.tools.subset(ceiling)?;
-        }
+        // A history fork is never a tool grant. Only host-selected defaults
+        // or an explicit subset can pass through the parent's active catalog.
+        profile.reserved.clear();
         let inherit_tools = spec.tools.is_none();
+        if let Some(ceiling) = spec.max_tools {
+            profile.tools = profile.tools.subset(ceiling)?;
+        } else if inherit_tools {
+            profile.tools = Default::default();
+        }
         if let Some(tools) = spec.tools {
-            profile.reserved.clear();
             profile.tools = profile.tools.subset(tools)?;
         }
         let structured = spec.schema.is_some();
@@ -412,14 +420,15 @@ impl Scope {
         if let Some(prefix) = spec.system_prefix {
             profile.system.insert(0, prefix);
         }
-        let path = children_dir
+        let source = children_dir
             .as_ref()
             .map(|dir| {
                 ensure_child_dir(dir, create)?;
                 let path = dir.join(format!("{id}.db"));
                 Ok::<_, io::Error>(if create {
-                    Disk::NewChild {
+                    Source::NewChild {
                         path,
+                        fork: None,
                         session: session.clone(),
                         delegation: ion_session::DelegationOrigin {
                             parent: self.session.clone(),
@@ -427,10 +436,11 @@ impl Scope {
                         },
                     }
                 } else {
-                    Disk::Existing(path)
+                    Source::Existing(path)
                 })
             })
-            .transpose()?;
+            .transpose()?
+            .unwrap_or_else(|| Source::Memory(Vec::new()));
         let children = self.children.clone();
         let permit = children.clone().try_acquire_owned().map_err(|_| {
             RuntimeError::InvalidConfig("active child session limit reached".into())
@@ -478,11 +488,19 @@ impl Scope {
             blocking: render.is_none(),
         };
         let (permit, guard) = custody;
+        let port = self.port.clone();
+        let turn = self.turn;
         let work = Box::pin(async move {
             let _permit = permit;
+            let source = if spec.fork {
+                port.call(move |parent| parent.fork_source(turn, source))
+                    .await?
+            } else {
+                source
+            };
             let child = SessionActor::open_scoped(
                 Arc::new(profile),
-                path,
+                source,
                 Some(session),
                 children_dir,
                 cancel,

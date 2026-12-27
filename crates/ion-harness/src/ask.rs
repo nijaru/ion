@@ -13,6 +13,10 @@ struct Ask {
 }
 
 impl Tool for AskTool {
+    fn child_restriction(&self) -> Option<&'static str> {
+        Some("only the parent can ask the human; omit ask and use message if enabled")
+    }
+
     fn spec(&self) -> ToolSpec {
         crate::spec(
             "ask",

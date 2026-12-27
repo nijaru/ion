@@ -1,4 +1,4 @@
-use super::{DISK_CAPTURE, Disk, MEMORY_CAPTURE, Opened, Owner};
+use super::{DISK_CAPTURE, MEMORY_CAPTURE, Opened, Owner, Source};
 use crate::{Notice, RuntimeError};
 use ion_session::{LiveTail, TurnId};
 use std::{
@@ -31,15 +31,15 @@ impl std::ops::Deref for Store {
 
 impl Store {
     pub(in crate::actor) async fn open(
-        path: Option<Disk>,
+        source: Source,
         session: Option<ion_session::SessionId>,
         notices: broadcast::Sender<Notice>,
         workspace: Option<String>,
     ) -> Result<(Self, Opened), RuntimeError> {
-        let capture_limit = if path.is_some() {
-            DISK_CAPTURE
-        } else {
+        let capture_limit = if matches!(source, Source::Memory(_)) {
             MEMORY_CAPTURE
+        } else {
+            DISK_CAPTURE
         };
         let (tx, mut rx) = mpsc::channel::<Job>(1);
         let (ready, open) = oneshot::channel();
@@ -48,7 +48,7 @@ impl Store {
         let thread = thread::Builder::new()
             .name("ion-store".into())
             .spawn(
-                move || match Owner::open(path, session, notices, workspace.as_deref()) {
+                move || match Owner::open(source, session, notices, workspace.as_deref()) {
                     Ok((mut owner, opened)) => {
                         if ready.send(Ok(opened)).is_ok() {
                             while let Some(job) = rx.blocking_recv() {

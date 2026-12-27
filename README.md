@@ -595,10 +595,18 @@ report blockers in their results. Only the main agent can ask you a question.
 Bash review still applies to workers.
 
 Workers start with a separate conversation and read-only tools by default.
-They can't delegate. They normally share the parent's model and workspace.
-Shell and write access require explicit selection. Use separate worktrees
+They can't delegate. Ask for a fork to share conversation history through
+previous turns. The current turn stays out of the copy. Workers normally
+share the parent's model and workspace; a resumed worker uses its saved
+model and workspace. Shell and write access require explicit selection on
+every invocation, including resumes. Use separate worktrees
 for concurrent edits. Stopping the parent stops its workers but won't undo
 changes. If a report is incomplete, check the files before retrying.
+
+The main agent can list configured routes and thinking levels with
+`subagent(action: "models")`. For a structured report, supply an object
+JSON Schema of at most 16 KiB. The worker submits its answer with `reply`,
+even when it has no other tools. Repeat the schema on a follow-up.
 
 If Ion exits before the parent receives a report, run
 `ion inspect PARENT --children` with the parent's session ID or file path.

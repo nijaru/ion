@@ -179,7 +179,7 @@ fn preamble(has: &dyn Fn(&str) -> bool) -> String {
         let defaults = crate::selection::child_defaults(has).collect::<Vec<_>>();
         if defaults.is_empty() {
             text.push_str(
-                " No read-only tools are active. Specify tools or [] for reasoning only.",
+                " No read-only tools are active. New children default to reasoning only.",
             );
         } else {
             let _ = write!(text, " New child defaults: {}.", defaults.join(", "));

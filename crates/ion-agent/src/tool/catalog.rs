@@ -103,6 +103,11 @@ impl ToolCatalog {
                     "child tool {name:?} is not active in the parent"
                 ))
             })?;
+            if let Some(reason) = entry.tool.child_restriction() {
+                return Err(RuntimeError::InvalidConfig(format!(
+                    "parent-only tool {name:?}: {reason}"
+                )));
+            }
             entries.insert(name, entry.clone());
         }
         Ok(Self(Arc::new(entries)))

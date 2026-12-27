@@ -115,10 +115,12 @@ pub struct ChildSession {
     pub label: Option<String>,
     pub cwd: Option<PathBuf>,
     pub memory: bool,
+    /// Copy the parent's settled history into a new child, never its live turn.
+    pub fork: bool,
     /// Require a final object matching this JSON Schema for this invocation.
     pub schema: Option<Value>,
-    /// Explicit subset of the parent's tools. When omitted, a new child inherits
-    /// the active tools; a resumed child keeps only previously active names.
+    /// Explicit subset of the parent's tools. Omission grants only the host's
+    /// `max_tools` defaults (none unless specified), intersected on resume.
     pub tools: Option<Vec<String>>,
     /// Upper bound on active parent tools (for example, read-only mode) that
     /// still allows a resumed child to intersect its previously saved tool names.
@@ -148,6 +150,7 @@ impl fmt::Debug for ChildSession {
             .field("label", &self.label)
             .field("cwd", &self.cwd)
             .field("memory", &self.memory)
+            .field("fork", &self.fork)
             .field("schema", &self.schema)
             .field("tools", &self.tools)
             .field("max_tools", &self.max_tools)
@@ -299,6 +302,11 @@ pub trait Tool: Send + Sync {
     /// Restrictive modes reject tools without explicit support, including native tools.
     fn supports_policy(&self, policy: &crate::Policy) -> bool {
         policy.permissions == crate::HostPermissions::Unsandboxed
+    }
+
+    /// Explain why this capability is parent-only, even for an explicit child list.
+    fn child_restriction(&self) -> Option<&'static str> {
+        None
     }
 
     /// Opt this tool's active runs into discovery and attributed peer inputs.

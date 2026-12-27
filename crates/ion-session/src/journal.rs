@@ -528,6 +528,8 @@ pub(crate) struct ChildIntent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveTurnSummary {
     pub turn: TurnId,
+    /// Last revision before this turn's admission, including any prior checkpoint.
+    pub settled_through: Seq,
     pub prompt: Option<PromptOrigin>,
     pub next_attempt: AttemptId,
     pub stopping: bool,

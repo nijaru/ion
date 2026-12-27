@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     ModelProvider, RuntimeBuilder, RuntimeError, RuntimeProfile, Tool, ToolCatalog,
     actor::{
-        Disk, SessionActor,
+        SessionActor, Source,
         command::{Command, Reconfigure},
         join_error,
     },
@@ -54,12 +54,12 @@ impl Runtime {
 
     async fn open(
         &self,
-        disk: Option<Disk>,
+        source: Source,
         id: Option<ion_session::SessionId>,
     ) -> Result<Session, RuntimeError> {
         SessionActor::open(
             self.profile.clone(),
-            disk,
+            source,
             id,
             self.profile.peer_group.clone().unwrap_or_default(),
         )
@@ -76,12 +76,12 @@ impl Runtime {
     }
 
     pub async fn open_memory(&self) -> Result<Session, RuntimeError> {
-        self.open(None, None).await
+        self.open(Source::Memory(vec![]), None).await
     }
 
     /// Create a new journal exclusively, even if an existing session has no turns.
     pub async fn open_new(&self, path: impl AsRef<Path>) -> Result<Session, RuntimeError> {
-        self.open(Some(Disk::New(path.as_ref().into())), None).await
+        self.open(Source::New(path.as_ref().into()), None).await
     }
 
     /// Create a new journal exclusively with an explicit session identity.
@@ -90,17 +90,15 @@ impl Runtime {
         path: impl AsRef<Path>,
         id: ion_session::SessionId,
     ) -> Result<Session, RuntimeError> {
-        self.open(Some(Disk::New(path.as_ref().into())), Some(id))
-            .await
+        self.open(Source::New(path.as_ref().into()), Some(id)).await
     }
 
     pub async fn open_or_create(&self, path: impl AsRef<Path>) -> Result<Session, RuntimeError> {
-        self.open(Some(Disk::Either(path.as_ref().into())), None)
-            .await
+        self.open(Source::Either(path.as_ref().into()), None).await
     }
 
     pub async fn open_existing(&self, path: impl AsRef<Path>) -> Result<Session, RuntimeError> {
-        self.open(Some(Disk::Existing(path.as_ref().into())), None)
+        self.open(Source::Existing(path.as_ref().into()), None)
             .await
     }
 }

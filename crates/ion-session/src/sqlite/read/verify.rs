@@ -116,10 +116,10 @@ fn fold(
     let meta = meta(db)?;
     let parent = lineage(db, &meta)?.parent;
     let delegation = delegation(db, &meta.session)?;
-    if parent.is_some() && delegation.is_some() {
-        return Err(storage(
-            "journal cannot have both fork and delegation origins",
-        ));
+    if let (Some(prefix), Some(origin)) = (&parent, &delegation)
+        && (prefix.session != origin.parent || prefix.through >= origin.occurrence.seq)
+    {
+        return Err(storage("delegation must follow a fork of the same parent"));
     }
     let inherited = parent.as_ref().map_or(Seq(0), |p| p.through);
     if let Some(p) = &parent
@@ -175,8 +175,15 @@ fn fold(
             }
         }
         apply_entry(&mut head, &rec, |seq| boundary(db, seq))?;
-        if rec.seq == inherited && head.active.is_some() {
-            return Err(storage("fork provenance does not end at a settled cut"));
+        if rec.seq == inherited {
+            if head.active.is_some() {
+                return Err(storage("fork provenance does not end at a settled cut"));
+            }
+            // The immutable source prefix is intact, but its Code Mode scratchpad
+            // is not the delegated worker's mutable execution state.
+            if delegation.is_some() {
+                head.scratch = Default::default();
+            }
         }
         visit(rec);
     }

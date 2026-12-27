@@ -486,6 +486,7 @@ async fn nested_child_fanout_shares_the_root_capacity() {
         let (entered, release) = (entered.clone(), release.clone());
         async move {
             let child = || ChildSession {
+                tools: Some(vec!["block".into()]),
                 memory: true,
                 model: Some(ion_agent::ResolvedModel::new(
                     Arc::new(ScriptedProvider::new([
@@ -534,7 +535,13 @@ async fn nested_child_fanout_shares_the_root_capacity() {
         }
     });
     let parent = fn_tool(spec("parent"), |_: Value, cx: ToolContext| async move {
-        let child = cx.spawn_child(ChildSession::new("child")).await.unwrap();
+        let child = cx
+            .spawn_child(ChildSession {
+                tools: Some(vec!["fanout".into(), "block".into()]),
+                ..ChildSession::new("child")
+            })
+            .await
+            .unwrap();
         Ok(ToolOutput {
             model_view: child.summary().unwrap().text.clone(),
             ..ToolOutput::default()

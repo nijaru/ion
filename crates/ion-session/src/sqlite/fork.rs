@@ -6,7 +6,12 @@ use super::{
     FORK_PENDING, FORMAT, ForkCut, Lease, SqliteHistory, SqliteJournal, artifact, finish, int,
     new_path, permissions, read, sqlite, storage,
 };
-use crate::{JournalError, JournalHead, Seq, SessionId};
+use crate::{DelegationOrigin, JournalError, JournalHead, Record, Seq, SessionId};
+
+enum Published {
+    Open(SqliteJournal),
+    Reconciled(JournalHead),
+}
 
 impl SqliteJournal {
     /// Copies an identified settled prefix. Historical inputs retain their
@@ -27,11 +32,48 @@ impl SqliteJournal {
         cut: &ForkCut,
         commit: impl FnOnce(rusqlite::Transaction<'_>) -> rusqlite::Result<()>,
     ) -> Result<JournalHead, JournalError> {
+        let history = SqliteHistory::open(src)?;
+        match Self::publish_fork(&history, dst, session, cut, None, |_| {}, commit)? {
+            Published::Open(journal) => Ok(journal.head),
+            Published::Reconciled(head) => Ok(head),
+        }
+    }
+
+    /// Publish a child with both origins in the prefix transaction. Keep the
+    /// destination lease continuously from creation through the child's run.
+    pub fn open_delegated_fork(
+        src: &SqliteHistory,
+        dst: &Path,
+        session: SessionId,
+        through: Seq,
+        delegation: &DelegationOrigin,
+        visit: impl FnMut(Record),
+    ) -> Result<Self, JournalError> {
+        let cut = src.fork_cut(through)?;
+        match Self::publish_fork(src, dst, session, &cut, Some(delegation), visit, |tx| {
+            tx.commit()
+        })? {
+            Published::Open(journal) => Ok(journal),
+            // Reconciliation can prove publication, never authorize a new effect.
+            Published::Reconciled(_) => Err(JournalError::CommitUncertain(
+                "lost delegated fork acknowledgement".into(),
+            )),
+        }
+    }
+
+    fn publish_fork(
+        src: &SqliteHistory,
+        dst: &Path,
+        session: SessionId,
+        cut: &ForkCut,
+        delegation: Option<&DelegationOrigin>,
+        visit: impl FnMut(Record),
+        commit: impl FnOnce(rusqlite::Transaction<'_>) -> rusqlite::Result<()>,
+    ) -> Result<Published, JournalError> {
         let through = cut.through;
         if session == cut.session || session == cut.root {
             return Err(storage("fork requires a new session identity"));
         }
-        let src = SqliteHistory::open(src)?;
         let source = src.snapshot()?;
         if read::fork_cut(&source, through)? != *cut {
             return Err(storage("fork source identity, workspace or prefix changed"));
@@ -61,6 +103,9 @@ impl SqliteJournal {
                 params![cut.session.0, cut.root.0, int(through.0)?, cut.digest],
             )
             .map_err(sqlite)?;
+            if let Some(origin) = delegation {
+                Self::record_delegation(&tx, origin)?;
+            }
             // Entries, artifacts, provenance, and publication form one cut.
             tx.execute(
                 "UPDATE meta SET last_turn = ?1, last_activity_ms = ?2, format_version = ?3, root_workspace = ?4 WHERE id = 1",
@@ -73,19 +118,29 @@ impl SqliteJournal {
             )
             .map_err(sqlite)?;
             // Validate the destination while publication can still roll back.
-            let verified = read::verified_cut(&tx, |_| {})?;
+            let verified = read::verified_cut(&tx, visit)?;
             finish(&mut dest.fenced, commit(tx))?;
             dest.writable()?;
             Ok(verified)
         })();
         match copied {
-            Ok(head) => Ok(head),
+            Ok(head) => {
+                dest.head = head;
+                Ok(Published::Open(dest))
+            }
             Err(err) => match dest.reconcile(&session, cut) {
-                Ok(read::ForkState::Published(head)) => Ok(head),
+                Ok(read::ForkState::Published(head)) => Ok(Published::Reconciled(head)),
                 Ok(read::ForkState::Pending) => Err(err),
-                Err(other) => Err(storage(format!(
-                    "fork failed: {err}; destination reconciliation also failed: {other}"
-                ))),
+                Err(other) => {
+                    let message = format!(
+                        "fork failed: {err}; destination reconciliation also failed: {other}"
+                    );
+                    if matches!(err, JournalError::CommitUncertain(_) | JournalError::Fenced) {
+                        Err(JournalError::CommitUncertain(message))
+                    } else {
+                        Err(storage(message))
+                    }
+                }
             },
         }
     }

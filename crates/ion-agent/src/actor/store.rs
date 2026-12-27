@@ -19,12 +19,14 @@ use uuid::Uuid;
 
 use crate::{Notice, Observer, RuntimeError, SessionStatus, ToolCapture, TurnSummary};
 
-pub(crate) enum Disk {
+pub(crate) enum Source {
+    Memory(Vec<Record>),
     New(PathBuf),
     NewChild {
         path: PathBuf,
         session: SessionId,
         delegation: ion_session::DelegationOrigin,
+        fork: Option<(HistoryBinding, Seq)>,
     },
     Existing(PathBuf),
     Either(PathBuf),
@@ -36,10 +38,6 @@ enum JournalStore {
 }
 
 impl JournalStore {
-    pub(super) fn memory(session: SessionId) -> Self {
-        Self::Mem(MemJournal::new(session))
-    }
-
     pub(super) fn journal(&self) -> &dyn Journal {
         match self {
             Self::Sqlite(db) => db,
@@ -81,38 +79,60 @@ pub(super) struct Opened {
 
 impl Owner {
     fn open(
-        path: Option<Disk>,
+        source: Source,
         session: Option<SessionId>,
         notices: broadcast::Sender<Notice>,
         workspace: Option<&str>,
     ) -> Result<(Self, Opened), RuntimeError> {
         let mut index = Index::default();
-        let (db, binding) = match path {
-            Some(disk) => {
-                let visit = |rec| index.apply(Cow::Owned(rec));
-                let db = match disk {
-                    Disk::New(path) => {
-                        SqliteJournal::open_new_in(path, session.unwrap_or_else(id), workspace)?
-                    }
-                    Disk::NewChild {
-                        path,
-                        session,
-                        delegation,
-                    } => SqliteJournal::open_new_delegated(path, session, workspace, delegation)?,
-                    Disk::Existing(path) => SqliteJournal::open_existing_visit(path, visit)?,
-                    Disk::Either(path) => SqliteJournal::open_or_create_visit(
-                        path,
-                        session.unwrap_or_else(id),
-                        workspace,
-                        visit,
-                    )?,
-                };
-                let binding = db
-                    .history_binding()
-                    .ok_or(ion_session::JournalError::Fenced)?;
-                (JournalStore::Sqlite(db), Some(binding))
+        let visit = |rec| index.apply(Cow::Owned(rec));
+        let db = match source {
+            Source::Memory(records) => {
+                for rec in &records {
+                    index.apply(Cow::Borrowed(rec));
+                }
+                JournalStore::Mem(MemJournal::from_delegated_prefix(
+                    session.unwrap_or_else(id),
+                    records,
+                )?)
             }
-            None => (JournalStore::memory(session.unwrap_or_else(id)), None),
+            Source::New(path) => JournalStore::Sqlite(SqliteJournal::open_new_in(
+                path,
+                session.unwrap_or_else(id),
+                workspace,
+            )?),
+            Source::NewChild {
+                path,
+                session,
+                delegation,
+                fork,
+            } => JournalStore::Sqlite(match fork {
+                Some((binding, through)) => SqliteJournal::open_delegated_fork(
+                    &binding.open()?,
+                    &path,
+                    session,
+                    through,
+                    &delegation,
+                    visit,
+                )?,
+                None => SqliteJournal::open_new_delegated(path, session, workspace, delegation)?,
+            }),
+            Source::Existing(path) => {
+                JournalStore::Sqlite(SqliteJournal::open_existing_visit(path, visit)?)
+            }
+            Source::Either(path) => JournalStore::Sqlite(SqliteJournal::open_or_create_visit(
+                path,
+                session.unwrap_or_else(id),
+                workspace,
+                visit,
+            )?),
+        };
+        let binding = match &db {
+            JournalStore::Sqlite(db) => Some(
+                db.history_binding()
+                    .ok_or(ion_session::JournalError::Fenced)?,
+            ),
+            JournalStore::Mem(_) => None,
         };
         let head = db.journal().head()?;
         let output = Output::recover(&index.context);
@@ -139,6 +159,52 @@ impl Owner {
 
     pub(super) fn journal(&self) -> &dyn Journal {
         self.db.journal()
+    }
+
+    pub(super) fn fork_source(&self, turn: TurnId, source: Source) -> Result<Source, RuntimeError> {
+        let journal = self.journal();
+        let through = journal
+            .head()?
+            .active
+            .as_ref()
+            .filter(|a| a.turn == turn)
+            .ok_or(ion_session::MachineError::StaleGeneration)?
+            .settled_through;
+        match (source, &self.db) {
+            (Source::Memory(_), _) => {
+                let n =
+                    usize::try_from(through.0).map_err(|_| RuntimeError::HistoryGap(through.0))?;
+                let records = journal.records_from(Seq(0), n)?;
+                if records.len() != n {
+                    return Err(RuntimeError::HistoryGap(through.0));
+                }
+                Ok(Source::Memory(records))
+            }
+            (
+                Source::NewChild {
+                    path,
+                    session,
+                    delegation,
+                    ..
+                },
+                JournalStore::Sqlite(db),
+            ) => {
+                // Read and verify the prefix on the child's store thread. Bind to
+                // this leased file, not whatever later occupies the parent path.
+                let binding = db
+                    .history_binding()
+                    .ok_or(ion_session::JournalError::Fenced)?;
+                Ok(Source::NewChild {
+                    path,
+                    session,
+                    delegation,
+                    fork: Some((binding, through)),
+                })
+            }
+            _ => Err(RuntimeError::InvalidConfig(
+                "fork requires a new child".into(),
+            )),
+        }
     }
 
     pub(super) fn name(&self) -> Result<Option<String>, RuntimeError> {
@@ -426,7 +492,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("lost.db");
         let (store, _) = Store::open(
-            Some(Disk::New(path.clone())),
+            Source::New(path.clone()),
             None,
             broadcast::channel(1).0,
             None,
@@ -499,9 +565,10 @@ mod tests {
         for read in [true, false] {
             use ion_session::JournalError;
 
-            let (store, _) = Store::open(None, None, broadcast::channel(1).0, None)
-                .await
-                .unwrap();
+            let (store, _) =
+                Store::open(Source::Memory(vec![]), None, broadcast::channel(1).0, None)
+                    .await
+                    .unwrap();
             let port = store.port();
             let (entered, ready) = oneshot::channel();
             let (release, wait) = oneshot::channel();
@@ -537,7 +604,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_effect_lease_does_not_keep_admission_open() {
-        let (store, _) = Store::open(None, None, broadcast::channel(1).0, None)
+        let (store, _) = Store::open(Source::Memory(vec![]), None, broadcast::channel(1).0, None)
             .await
             .unwrap();
         let port = store.port();
@@ -558,7 +625,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("store.db");
         let (store, _) = Store::open(
-            Some(Disk::New(path.clone())),
+            Source::New(path.clone()),
             None,
             broadcast::channel(1).0,
             None,

@@ -69,6 +69,29 @@ impl MemJournal {
         }
     }
 
+    /// Import only settled conversation history. Admission keys, mutable scratch
+    /// and raw captures are local to the parent, not capabilities of the child.
+    pub fn from_delegated_prefix(
+        session: SessionId,
+        records: Vec<Record>,
+    ) -> Result<Self, JournalError> {
+        let mut journal = Self::new(session.clone());
+        journal.head = super::fold_head(session, &records)?;
+        if journal.head.active.is_some() {
+            return Err(super::transition(
+                "delegated prefix contains an unfinished turn",
+            ));
+        }
+        journal.head.scratch = Default::default();
+        for rec in &records {
+            if let Entry::TurnEnded { turn, outcome, .. } = &rec.entry {
+                journal.outcomes.insert(*turn, (outcome.clone(), rec.seq));
+            }
+        }
+        journal.records = records;
+        Ok(journal)
+    }
+
     /// Visit the assistant output and settlement of one completed turn.
     pub fn visit_turn_output(
         &self,

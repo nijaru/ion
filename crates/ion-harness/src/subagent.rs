@@ -28,6 +28,8 @@ struct Args {
     model: Option<String>,
     thinking: Option<String>,
     resume: Option<String>,
+    #[serde(default)]
+    fork: bool,
     schema: Option<Value>,
 }
 
@@ -46,10 +48,9 @@ impl Control {
         ctx: &ToolContext,
         routes: Option<&dyn SubagentRoutes>,
     ) -> Result<ToolOutput, ToolError> {
-        let active = ctx.delegations()?;
         let target = |id: &str| {
-            active
-                .iter()
+            ctx.delegations()?
+                .into_iter()
                 .find(|a| a.id().to_string() == id)
                 .ok_or_else(|| ToolError::InvalidArgs("not a live run of this session".into()))
         };
@@ -66,7 +67,7 @@ impl Control {
                 })).collect();
                 json!({"models": models})
             }
-            Self::Status {} => Value::Array(active.iter().map(|a| json!({
+            Self::Status {} => Value::Array(ctx.delegations()?.iter().map(|a| json!({
                 "run": a.id().to_string(), "session": a.session().0, "stopping": a.stopping(),
                 "label": a.label(), "background": a.background(),
             })).collect()),
@@ -114,7 +115,13 @@ impl SubagentTool {
                 "label must be one line of 1–80 characters".into(),
             ));
         }
+        if a.fork && a.resume.is_some() {
+            return Err(ToolError::InvalidArgs(
+                "fork and resume are mutually exclusive".into(),
+            ));
+        }
         let mut child = ChildSession::new(a.prompt);
+        child.fork = a.fork;
         child.label = Some(a.label.unwrap_or_else(|| {
             child
                 .prompt
@@ -134,39 +141,18 @@ impl SubagentTool {
         child.resume = a.resume;
         child.routes = self.routes.clone();
         child.schema = a.schema;
-        match a.tools {
-            Some(names) => {
-                if names.iter().any(|name| name == "subagent") {
-                    return Err(ToolError::InvalidArgs(
-                        "children cannot delegate; omit subagent from tools".into(),
-                    ));
-                }
-                if names.iter().any(|name| name == "ask") {
-                    return Err(ToolError::InvalidArgs(
-                        "only the parent can ask the human; omit ask and use message if enabled"
-                            .into(),
-                    ));
-                }
-                // The runtime validates the entire selection before opening a child.
-                child.tools = Some(names);
-            }
-            None => {
-                let active = ctx.active_tools().ok_or_else(|| {
-                    ToolError::InvalidArgs("subagent requires a runtime tool context".into())
-                })?;
-                // A ceiling, not an explicit selection: on resume this also
-                // intersects the saved tools, never restoring write access implicitly.
-                let defaults: Vec<_> = crate::selection::child_defaults(|name| active.has(name))
+        child.tools = a.tools;
+        if child.tools.is_none() {
+            let active = ctx.active_tools().ok_or_else(|| {
+                ToolError::InvalidArgs("subagent requires a runtime tool context".into())
+            })?;
+            // A ceiling, not an explicit selection: on resume this also
+            // intersects the saved tools, never restoring write access implicitly.
+            child.max_tools = Some(
+                crate::selection::child_defaults(|name| active.has(name))
                     .map(str::to_owned)
-                    .collect();
-                if defaults.is_empty() && child.resume.is_none() && child.schema.is_none() {
-                    return Err(ToolError::InvalidArgs(
-                        "no read-only tools are active; specify tools or [] for reasoning only"
-                            .into(),
-                    ));
-                }
-                child.max_tools = Some(defaults);
-            }
+                    .collect(),
+            );
         }
         if let Some(route) = a.model {
             let routes = self.routes.as_ref().ok_or_else(|| {
@@ -181,6 +167,10 @@ impl SubagentTool {
 }
 
 impl Tool for SubagentTool {
+    fn child_restriction(&self) -> Option<&'static str> {
+        Some("children cannot delegate; omit subagent from tools")
+    }
+
     fn execution_identity(&self) -> String {
         "ion-coding:subagent:v6".into()
     }
@@ -188,11 +178,12 @@ impl Tool for SubagentTool {
     fn spec(&self) -> ToolSpec {
         spec(
             "subagent",
-            "Provide prompt to delegate one task. Wait by default; background returns a run ID and delivers the report automatically. A new child has its own context, cannot delegate, and inherits model and cwd. Use action alone to list configured models and thinking levels (models) or live runs (status). Use stop with run, or steer with run and message.",
+            "Provide prompt to delegate one task. Wait by default; background returns a run ID and delivers the report automatically. A child cannot delegate or ask the human. New children inherit model and cwd but no history unless fork is true. Use action alone to list configured models and thinking levels (models) or live runs (status). Use stop with run, or steer with run and message.",
             json!({
                 "action": {"type":"string","enum":["models","status","steer","stop"],"description":"Discovery or control only. Omit when delegating."},
                 "run": {"type":"string","description":"Live run ID, not a saved resume ID."},
                 "message": {"type":"string","description":"Correction for a running agent."},
+                "fork": {"type":"boolean", "default":false, "description":"Copy settled parent history before this turn, not the current request or tool calls. Does not grant tools. Cannot combine with resume."},
                 "background": {"type":"boolean","description":"Continue working while the child runs. Reports arrive automatically; do not poll."},
                 "schema": {"type":"object", "description":"Optional JSON Schema with type object, at most 16 KiB. The child must call reply; the result includes reply instead of prose. Repeat on resume. Works with tools: []."},
                 "prompt": {"type": "string", "description": "Self-contained task, constraints, relevant paths and evidence to return, or a follow-up. Up to 100 KiB."},

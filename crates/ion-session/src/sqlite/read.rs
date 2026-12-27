@@ -339,13 +339,28 @@ pub(super) fn reopen_state(
     db: &Connection,
     head: JournalHead,
 ) -> Result<ReopenState, JournalError> {
+    let delegation = delegation(db, &head.session)?;
+    // A crash can leave a published fork before its first child admission.
+    // Parent history must never count as a saved child selection.
+    if delegation.is_some()
+        && lineage(db, &meta(db)?)?
+            .parent
+            .is_some_and(|p| p.through == head.rev)
+    {
+        return Ok(ReopenState {
+            head,
+            workspace: None,
+            model: None,
+            last_authority: None,
+            delegation,
+        });
+    }
     let model = match head.active.as_deref() {
         Some(a) if !a.is_operator() => a.authority().map(|a| a.model().clone()),
         _ => last_model(db, head.rev)?,
     };
     let (workspace, last_authority) =
         last_binding(db, super::int(head.next_turn.0 - 1)?, head.rev)?;
-    let delegation = delegation(db, &head.session)?;
     Ok(ReopenState {
         head,
         workspace,

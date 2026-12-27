@@ -125,9 +125,12 @@ async fn delegated_tools_cannot_contact_the_human_but_still_require_approval() {
         }
     });
     let spawn = fn_tool(spec("spawn"), |_: Value, ctx: ToolContext| async move {
-        ctx.spawn_child(ion_agent::ChildSession::new("worker"))
-            .await
-            .unwrap();
+        ctx.spawn_child(ion_agent::ChildSession {
+            tools: Some(vec!["contact".into(), "inner".into()]),
+            ..ion_agent::ChildSession::new("worker")
+        })
+        .await
+        .unwrap();
         Ok(ToolOutput::default())
     });
     let gate = Gate(Arc::new(AtomicBool::new(false)));

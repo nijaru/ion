@@ -60,6 +60,7 @@ async fn child_inherits_profile_and_joins_on_parent_cancellation() {
             }
             let child = ctx.spawn_child(ChildSession {
                 cwd: Some(PathBuf::from("child")),
+                tools: Some(vec!["block".into()]),
                 ..ChildSession::new("child")
             });
             tokio::select! {
@@ -155,7 +156,12 @@ async fn tool_cancellation_before_actor_admission_rejects_queued_delegation() {
 #[tokio::test]
 async fn child_cleanup_reaches_parent_settlement_once_even_when_handled() {
     let parent = fn_tool(spec("parent"), |_: Value, ctx: ToolContext| async move {
-        let result = ctx.spawn_child(ChildSession::new("child")).await;
+        let result = ctx
+            .spawn_child(ChildSession {
+                tools: Some(vec!["worker".into()]),
+                ..ChildSession::new("child")
+            })
+            .await;
         assert!(
             matches!(result, Err(RuntimeError::Tool(ToolError::Cleanup(ref msg))) if msg == "join failed"),
             "{result:?}"
@@ -210,9 +216,9 @@ async fn implicit_child_tools_do_not_enable_reserved_declarations() {
     session.close().await.unwrap();
     let requests = script.requests();
     assert_eq!(requests.len(), 3);
-    for req in requests {
-        assert_eq!(req.tools, [spec("parent")]);
-    }
+    assert_eq!(requests[0].tools, [spec("parent")]);
+    assert!(requests[1].tools.is_empty());
+    assert_eq!(requests[2].tools, [spec("parent")]);
 }
 
 #[tokio::test]
@@ -228,6 +234,7 @@ async fn settled_child_reuses_tool_names_with_current_implementations() {
                     let child = ctx
                         .spawn_child(ChildSession {
                             resume,
+                            max_tools: Some(vec![identity.into(), "parent".into()]),
                             ..ChildSession::new("work")
                         })
                         .await
