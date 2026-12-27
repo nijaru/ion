@@ -397,7 +397,7 @@ mod tests {
         );
     }
 
-    #[cfg(target_vendor = "apple")]
+    #[cfg(unix)]
     #[tokio::test]
     async fn denied_group_signal_requires_proof_the_group_is_gone() -> std::io::Result<()> {
         use nix::{errno::Errno, unistd::Pid};

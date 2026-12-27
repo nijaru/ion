@@ -388,7 +388,23 @@ mod tests {
     use super::*;
     use tokio::{io::AsyncWriteExt, time::advance};
 
-    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn successful_group_signal_retains_the_identity_until_reap() {
+        let mut child = tokio::process::Command::new("/bin/sleep")
+            .arg("30")
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let pid = Pid::from_raw(child.id().unwrap() as i32);
+        let mut group = Group(Some(pid));
+        group.kill().unwrap();
+        assert_eq!(group.0, Some(pid));
+        assert!(!child.wait().await.unwrap().success());
+        group.reaped(Ok(())).await.unwrap();
+        assert!(group.0.is_none());
+    }
+
     #[tokio::test]
     async fn denied_cleanup_waits_for_group_disappearance_without_signalling() {
         use nix::errno::Errno;
@@ -408,7 +424,6 @@ mod tests {
         assert!(group.0.is_none());
     }
 
-    #[cfg(target_os = "macos")]
     #[tokio::test(start_paused = true)]
     async fn surviving_group_is_unconfirmed_even_if_the_signal_succeeded() {
         use nix::errno::Errno;

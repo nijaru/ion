@@ -8,8 +8,10 @@ impl Group {
         use nix::sys::signal::{Signal, killpg};
         if let Some(pid) = self.0 {
             match killpg(pid, Signal::SIGKILL) {
-                Ok(()) if cfg!(target_vendor = "apple") => {}
-                Ok(()) | Err(Errno::ESRCH) => self.0 = None,
+                // Success means at least one member received the signal. Keep
+                // the group for a signal-zero check once the leader is reaped.
+                Ok(()) => {}
+                Err(Errno::ESRCH) => self.0 = None,
                 Err(err) => return Err(err),
             }
         }
@@ -19,11 +21,9 @@ impl Group {
     pub(crate) async fn reaped(&mut self, kill: Result<(), Errno>) -> Result<(), Errno> {
         // Never signal this numeric group again once the leader's PID can be reused.
         let pid = self.0.take();
-        // On Darwin, killpg can succeed for the shell while Seatbelt denies
-        // signalling its children. It can also return EPERM for a zombie-only
-        // group. In either case allow time to drain and require ESRCH.
-        if cfg!(target_vendor = "apple")
-            && matches!(kill, Ok(()) | Err(Errno::EPERM))
+        // Descendants can still be exiting, or unreachable under the caller's
+        // permissions (e.g. Seatbelt). Only ESRCH confirms disappearance.
+        if matches!(kill, Ok(()) | Err(Errno::EPERM))
             && let Some(pid) = pid
         {
             let mut remaining = Errno::EBUSY;
