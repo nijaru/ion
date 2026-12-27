@@ -697,7 +697,6 @@ fn label(tool: &str) -> &str {
         "ls" => "List",
         "subagent" => "Subagent",
         "compact" => "Compact",
-        "toolbox" => "Toolbox",
         "codemode" | "code_exec" => "Code Mode",
         _ => tool,
     }

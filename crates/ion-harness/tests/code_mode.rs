@@ -10,7 +10,7 @@ use ion_agent::{
     fn_tool,
 };
 use ion_harness::code_mode::{
-    CodeError, CodeExecTool, CodeLimits, CodeOutcome, CodeRuntime, CodeStep, MontyRuntime,
+    CodeError, CodeExecTool, CodeLimits, CodeOutcome, CodeStep, MontyState,
 };
 use ion_session::{ReplayPolicy, SqliteHistory};
 use serde_json::{Value, json};
@@ -79,9 +79,7 @@ fn read_result(view: &str) -> Value {
 }
 
 async fn complete(code: &str, limits: CodeLimits) -> Result<CodeOutcome, CodeError> {
-    let step = MontyRuntime
-        .start(code.into(), json!({}), limits, &ctx(1024))
-        .await?;
+    let step = MontyState::start(code.into(), json!({}), limits, &ctx(1024)).await?;
     let CodeStep::Complete(out) = step else {
         panic!("unexpected host call")
     };
@@ -168,14 +166,14 @@ except RuntimeError as err:
 available = [tool["name"] for tool in list_tools("READ")]
 assert "read" in available
 assert "bash" not in available
-assert list_tools("toolbox") == []
+assert list_tools("compact") == []
 try:
-    api("toolbox")
+    api("compact")
     assert False
 except RuntimeError:
     pass
 try:
-    call_tool("toolbox", {})
+    call_tool("compact", {})
     assert False
 except RuntimeError:
     pass
@@ -195,6 +193,7 @@ print("filtered", len(matches))
 {"matches": matches, "has_read": "read" in available, "has_self": "codemode" in available}
 "#;
     let mut tools = ion_harness::base_tools_with_env(ion_harness::ChildEnv::default());
+    tools.push(Arc::new(ion_agent::CompactTool));
     tools.push(Arc::new(CodeExecTool::new(
         CodeLimits::default().allow_untracked_memory(),
     )));
@@ -203,12 +202,7 @@ print("filtered", len(matches))
         model(),
     )
     .cwd(dir.path())
-    .catalog(
-        ion_agent::ToolCatalog::new(tools)
-            .unwrap()
-            .with_toolbox(Some("mcp__"))
-            .unwrap(),
-    )
+    .tools(tools)
     .build()
     .unwrap();
     let s = rt.open_or_create(&db).await.unwrap();
@@ -675,24 +669,18 @@ async fn host_wait_time_is_excluded_from_vm_budget() {
         max_duration: Duration::from_millis(100),
         ..CodeLimits::default().allow_untracked_memory()
     };
-    let CodeStep::Yield { state, .. } = MontyRuntime
-        .start(
-            "reply = list_tools()\nlen(reply)".into(),
-            json!({}),
-            limits,
-            &cx,
-        )
-        .await
-        .unwrap()
-    else {
+    let CodeStep::Yield { state, .. } = MontyState::start(
+        "reply = list_tools()\nlen(reply)".into(),
+        json!({}),
+        limits,
+        &cx,
+    )
+    .await
+    .unwrap() else {
         panic!("expected a suspension")
     };
     tokio::time::sleep(Duration::from_millis(150)).await;
-    let CodeStep::Complete(out) = MontyRuntime
-        .resume(state, Ok(json!(["tool"])), &cx)
-        .await
-        .unwrap()
-    else {
+    let CodeStep::Complete(out) = state.resume(Ok(json!(["tool"])), &cx).await.unwrap() else {
         panic!("expected completion")
     };
     assert_eq!(out.value, 1);

@@ -4,12 +4,12 @@ mod convert;
 mod monty;
 mod tool;
 
-use std::{future::Future, time::Duration};
+use std::time::Duration;
 
 use ion_agent::{ToolContext, ToolError};
 use serde_json::Value;
 
-pub use self::{monty::MontyRuntime, tool::CodeExecTool};
+pub use self::{monty::MontyState, tool::CodeExecTool};
 
 #[derive(Debug, Clone, Copy)]
 pub struct CodeLimits {
@@ -95,28 +95,12 @@ pub enum HostRequest {
     Load { key: String },
 }
 
-pub enum CodeStep<S> {
-    Yield { request: HostRequest, state: S },
+pub enum CodeStep {
+    Yield {
+        request: HostRequest,
+        state: Box<MontyState>,
+    },
     Complete(CodeOutcome),
-}
-
-pub trait CodeRuntime: Send + Sync {
-    type State: Send;
-
-    fn start(
-        &self,
-        code: String,
-        input: Value,
-        limits: CodeLimits,
-        ctx: &ToolContext,
-    ) -> impl Future<Output = Result<CodeStep<Self::State>, CodeError>> + Send;
-
-    fn resume(
-        &self,
-        state: Self::State,
-        result: Result<Value, CodeError>,
-        ctx: &ToolContext,
-    ) -> impl Future<Output = Result<CodeStep<Self::State>, CodeError>> + Send;
 }
 
 fn check_cancel(ctx: &ToolContext) -> Result<(), CodeError> {

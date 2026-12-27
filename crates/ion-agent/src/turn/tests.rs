@@ -725,22 +725,18 @@ impl Host for Activation<'_> {
         };
         let pending = &self.local.pending;
         let model = delivered
-            .prepare(
-                false,
-                |_| false,
-                |mut call| {
-                    let pending = pending.clone();
-                    async move {
-                        if pending.replace(false) {
-                            yield_once().await;
-                        }
-                        if call.args["path"] == "./a" {
-                            call.args["path"] = json!("a");
-                        }
-                        Ok(call.args)
+            .prepare(false, |mut call| {
+                let pending = pending.clone();
+                async move {
+                    if pending.replace(false) {
+                        yield_once().await;
                     }
-                },
-            )
+                    if call.args["path"] == "./a" {
+                        call.args["path"] = json!("a");
+                    }
+                    Ok(call.args)
+                }
+            })
             .await;
         assert_eq!(self.local.journal.head().unwrap(), head);
         Ok(model)
@@ -1577,7 +1573,7 @@ fn preflight(attempt: &Attempt) -> Model {
                 || false,
             )
             .await?
-            .prepare(false, |_| false, |call| async move { Ok(call.args) })
+            .prepare(false, |call| async move { Ok(call.args) })
             .await
     };
     let Poll::Ready(Ok(model)) = pin!(model).poll(&mut Context::from_waker(Waker::noop())) else {

@@ -585,7 +585,6 @@ async fn headless_sse_executes_coding_tools_and_inspects_saved_results() {
                 0
             );
         }
-        assert!(!tools.iter().any(|v| v["function"]["name"] == "toolbox"));
         assert_eq!(first["tools"], second["tools"]);
         let code = tools
             .iter()

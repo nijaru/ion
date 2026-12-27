@@ -295,7 +295,7 @@ fn cleanup(report: ion_agent::CloseReport) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use ion_agent::{CancellationToken, Tool, ToolContext};
-    use ion_harness::code_mode::{CodeError, CodeExecTool, CodeLimits, CodeRuntime, MontyRuntime};
+    use ion_harness::code_mode::{CodeError, CodeExecTool, CodeLimits, MontyState};
     use serde_json::{Value, json};
 
     #[test]
@@ -326,9 +326,7 @@ keep = []
 for i in range(250000):
     keep.append([i, str(i), {'value': i}])
 len(keep)";
-        let out = MontyRuntime
-            .start(code.into(), Value::Null, CodeLimits::default(), &ctx)
-            .await;
+        let out = MontyState::start(code.into(), Value::Null, CodeLimits::default(), &ctx).await;
         assert!(matches!(out, Err(CodeError::LimitExceeded(msg)) if msg.contains("MemoryError")));
     }
 }

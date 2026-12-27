@@ -139,7 +139,6 @@ impl Delivered {
     pub async fn prepare<F: Future<Output = Result<Value, Refusal>>>(
         self,
         cancelled: bool,
-        nested: impl Fn(&str) -> bool,
         mut authorize: impl FnMut(PreToolCall) -> F,
     ) -> Result<Model, WireError> {
         let mut resp = self.response;
@@ -176,12 +175,6 @@ impl Delivered {
                 if !self.direct.contains(name) {
                     let reason = if self.inactive.contains(name) {
                         "tool disabled for this request; choose an enabled tool"
-                    } else if nested(name) {
-                        if self.direct.contains("toolbox") {
-                            "tool not declared for direct calls; call toolbox with name for the schema or name and args to run it"
-                        } else {
-                            "tool unavailable for this request; choose a directly declared tool"
-                        }
                     } else {
                         "unknown tool; check the current tool names"
                     };

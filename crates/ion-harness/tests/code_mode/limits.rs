@@ -4,7 +4,7 @@ use super::*;
 async fn cancellation_escapes_guest_handlers_during_bytecode_execution() {
     let cx = ctx(1024);
     let cancel = cx.cancel.clone();
-    let step = MontyRuntime.start(
+    let step = MontyState::start(
         "list_tools()\nwhile True:\n    try:\n        while True:\n            pass\n    except BaseException:\n        pass".into(),
         Value::Null,
         CodeLimits { max_duration: Duration::from_secs(10), ..CodeLimits::default().allow_untracked_memory() },
@@ -13,7 +13,7 @@ async fn cancellation_escapes_guest_handlers_during_bytecode_execution() {
     let CodeStep::Yield { state, .. } = step else {
         panic!("expected a suspended script")
     };
-    let task = tokio::spawn(async move { MontyRuntime.resume(state, Ok(json!([])), &cx).await });
+    let task = tokio::spawn(async move { state.resume(Ok(json!([])), &cx).await });
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(!task.is_finished());
     cancel.cancel();

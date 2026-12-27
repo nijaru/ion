@@ -106,7 +106,6 @@ pub(crate) struct Scope {
     pub(super) port: Port,
     pub(super) profile: Arc<RuntimeProfile>,
     pub(super) catalog: CatalogHandle,
-    pub(super) context: Option<Arc<ion_ai::ModelContext>>,
     pub(super) children_dir: Option<PathBuf>,
     pub(super) session: SessionId,
     pub(super) children: Arc<Semaphore>,
@@ -156,16 +155,6 @@ impl Scope {
 
     pub(crate) fn catalog(&self) -> &CatalogHandle {
         &self.catalog
-    }
-
-    pub(crate) fn nested(&self, name: &str) -> bool {
-        self.context.as_ref().is_some_and(|c| c.is_nested(name))
-    }
-
-    pub(crate) fn direct(&self, name: &str) -> bool {
-        self.context
-            .as_ref()
-            .is_some_and(|c| !c.is_nested(name) && c.active_tools().any(|t| t.name == name))
     }
 
     pub(crate) fn profile(&self) -> &RuntimeProfile {

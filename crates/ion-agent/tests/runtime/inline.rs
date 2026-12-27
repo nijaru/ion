@@ -33,17 +33,14 @@ impl ModelProvider for Masked {
 }
 
 #[tokio::test]
-async fn native_masks_keep_dynamic_names_in_the_toolbox() {
+async fn native_masks_keep_declarations_stable_across_tool_toggles() {
     for api in [WireFormat::Responses, WireFormat::Gemini] {
         let p = Arc::new(Masked(
             api,
             ScriptedProvider::new([
                 say("before"),
-                calls(vec![
-                    call("direct", "mcp__lookup", json!({})),
-                    call("nested", "toolbox", json!({"name":"mcp__lookup","args":{}})),
-                ]),
-                say("after"),
+                calls(vec![call("disabled", "optional", json!({}))]),
+                say("denied"),
                 calls(vec![call("reserved", "optional", json!({}))]),
                 say("enabled"),
             ]),
@@ -53,23 +50,14 @@ async fn native_masks_keep_dynamic_names_in_the_toolbox() {
             target.model.0 = "gpt-6.2-sol".into();
         }
         let optional = unit("optional");
-        let catalog = ToolCatalog::new([unit("read")])
-            .unwrap()
-            .with_toolbox(Some("mcp__"))
-            .unwrap();
         let rt = Runtime::builder(p.clone(), target)
-            .catalog(catalog)
+            .tools(vec![unit("read")])
             .reserve_tool(optional.spec())
             .build()
             .unwrap();
         let s = rt.open_memory().await.unwrap();
         s.prompt("before").await.unwrap();
-        // A nested name outside Gemini's declaration limits must not disable VALIDATED.
-        let long = format!("mcp__{}", "a".repeat(64));
-        s.catalog()
-            .extend(vec![unit("mcp__lookup"), unit(&long)])
-            .unwrap();
-        s.prompt("after").await.unwrap();
+        s.prompt("disabled").await.unwrap();
         s.set_tool_enabled(optional, true).await.unwrap();
         s.prompt("enable").await.unwrap();
         let records = s.page(Seq(0), 128).await.unwrap();
@@ -86,9 +74,13 @@ async fn native_masks_keep_dynamic_names_in_the_toolbox() {
         for req in &reqs {
             assert_eq!(encode(req).unwrap()["tools"], baseline["tools"]);
         }
-        assert!(records.iter().any(
-            |r| matches!(&r.entry, Entry::ChildToolIntent { tool, .. } if tool == "mcp__lookup")
-        ));
+        assert!(
+            records
+                .iter()
+                .any(|r| matches!(&r.entry, Entry::ToolResult {
+            call_id, status: ToolStatus::Error, model_view, ..
+        } if call_id == "disabled" && model_view.contains("disabled")))
+        );
         let direct: Vec<_> = records
             .iter()
             .filter_map(|r| match &r.entry {
@@ -96,7 +88,7 @@ async fn native_masks_keep_dynamic_names_in_the_toolbox() {
                 _ => None,
             })
             .collect();
-        assert_eq!(direct, ["toolbox", "optional"]);
+        assert_eq!(direct, ["optional"]);
     }
 }
 
@@ -109,7 +101,6 @@ async fn gemini_toggles_only_the_allowlist_across_reopen() {
             say("on"),
             calls(vec![
                 call("stale", "optional", json!({})),
-                call("hidden", "toolbox", json!({})),
                 call("missing", "missing", json!({})),
             ]),
             say("denied"),
@@ -117,12 +108,7 @@ async fn gemini_toggles_only_the_allowlist_across_reopen() {
     ));
     let optional = unit("optional");
     let rt = Runtime::builder(p.clone(), model())
-        .catalog(
-            ToolCatalog::new([unit("regular")])
-                .unwrap()
-                .with_toolbox(None)
-                .unwrap(),
-        )
+        .tools(vec![unit("regular")])
         .reserve_tool(optional.spec())
         .build()
         .unwrap();
@@ -136,15 +122,11 @@ async fn gemini_toggles_only_the_allowlist_across_reopen() {
     let s = rt.open_existing(&path).await.unwrap();
     s.prompt("off again").await.unwrap();
     let records = s.page(Seq(0), 64).await.unwrap();
-    for (id, hint) in [
-        ("stale", "disabled"),
-        ("hidden", "unavailable"),
-        ("missing", "unknown tool"),
-    ] {
+    for (id, hint) in [("stale", "disabled"), ("missing", "unknown tool")] {
         assert!(
             records.iter().any(|r| matches!(&r.entry,
                 Entry::ToolResult { call_id, status: ToolStatus::Error, model_view, .. }
-                    if call_id == id && model_view.contains(hint) && !model_view.contains("toolbox")
+                    if call_id == id && model_view.contains(hint)
             )),
             "{id}"
         );
@@ -250,14 +232,8 @@ async fn anthropic_replays_dynamic_definitions_without_restoring_authority() {
             say("denied"),
         ]),
     ));
-    let catalog = || {
-        ToolCatalog::new([unit("read")])
-            .unwrap()
-            .with_toolbox(Some("mcp__"))
-            .unwrap()
-    };
     let rt = Runtime::builder(p.clone(), model())
-        .catalog(catalog())
+        .tools(vec![unit("read")])
         .reserve_tool(unit("optional").spec())
         .build()
         .unwrap();
@@ -273,12 +249,7 @@ async fn anthropic_replays_dynamic_definitions_without_restoring_authority() {
     let updated = Arc::new(fn_tool(spec, |_: serde_json::Value, _| async {
         Ok(ToolOutput::default())
     }));
-    s.stage_tools(
-        ToolCatalog::new([unit("read"), updated])
-            .unwrap()
-            .with_toolbox(Some("mcp__"))
-            .unwrap(),
-    );
+    s.stage_tools(ToolCatalog::new([unit("read"), updated]).unwrap());
     s.prompt("redefined").await.unwrap();
     s.close().await.unwrap();
 

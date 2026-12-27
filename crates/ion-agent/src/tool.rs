@@ -1,7 +1,6 @@
 mod output;
 pub use output::{ToolOutcome, ToolOutput};
 mod catalog;
-mod toolbox;
 
 pub use catalog::{CatalogHandle, ToolCatalog};
 

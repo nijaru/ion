@@ -256,8 +256,7 @@ e = call_tool("edit", {"path": path, "base_digest": digest, "edits": [{"oldText"
 assert e["ok"]
 call_tool("read", {"path": "tree.txt"})["output"]
 "#;
-        let req = call(&sock, "codemode", json!({"code":code})).await;
-        assert!(!names(&req).contains(&"toolbox"));
+        call(&sock, "codemode", json!({"code":code})).await;
         finish(&sock).await
     };
     let (out, req) = timeout(WAIT, async {
@@ -442,11 +441,10 @@ for line in sys.stdin:
             assert!(base.contains(&name), "{base:?}");
         }
         assert!(!base.contains(&ECHO));
-        assert!(!base.contains(&"mcp_activate") && !base.contains(&"toolbox"));
+        assert!(!base.contains(&"mcp_activate"));
         let code = r#"
 available = [tool["name"] for tool in list_tools()]
 assert "subagent" in available and "mcp__demo__echo" in available
-assert "toolbox" not in available
 out = call_tool("mcp__demo__echo")
 assert out["ok"]
 out["output"]

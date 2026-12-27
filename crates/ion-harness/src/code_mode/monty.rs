@@ -14,8 +14,7 @@ use monty_types::{
 use serde_json::{Value, json};
 
 use super::{
-    CodeError, CodeLimits, CodeOutcome, CodeRuntime, CodeStep, HostRequest, check_cancel, convert,
-    tool::NAME,
+    CodeError, CodeLimits, CodeOutcome, CodeStep, HostRequest, check_cancel, convert, tool::NAME,
 };
 
 const CALL_TOOL: &str = "call_tool";
@@ -25,9 +24,7 @@ const STORE: &str = "store";
 const LOAD: &str = "load";
 const VM_ALLOCATION_LIMIT: usize = 16 * 1024 * 1024;
 
-#[derive(Debug, Default, Clone, Copy)]
-pub struct MontyRuntime;
-
+/// A suspended host call and the remaining resources of its script.
 pub struct MontyState {
     call: FunctionCall,
     run: Run,
@@ -39,16 +36,13 @@ struct Run {
     host_calls: usize,
 }
 
-impl CodeRuntime for MontyRuntime {
-    type State = Box<MontyState>;
-
-    async fn start(
-        &self,
+impl MontyState {
+    pub async fn start(
         code: String,
         input: Value,
         limits: CodeLimits,
         ctx: &ToolContext,
-    ) -> Result<CodeStep<Self::State>, CodeError> {
+    ) -> Result<CodeStep, CodeError> {
         check_cancel(ctx)?;
         let tracked = LIVE_MEMORY.load(Ordering::Relaxed) != 0;
         if limits.require_memory_tracker && !tracked {
@@ -104,19 +98,18 @@ impl CodeRuntime for MontyRuntime {
         .await
     }
 
-    async fn resume(
-        &self,
-        state: Self::State,
+    pub async fn resume(
+        self: Box<Self>,
         result: Result<Value, CodeError>,
         ctx: &ToolContext,
-    ) -> Result<CodeStep<Self::State>, CodeError> {
+    ) -> Result<CodeStep, CodeError> {
         if let Err(err @ (CodeError::Cancelled | CodeError::Cleanup(_) | CodeError::Unknown(_))) =
             result
         {
             return Err(err);
         }
         slice(ctx, move |ctx| {
-            let MontyState { call, run } = *state;
+            let MontyState { call, run } = *self;
             let reply = match result {
                 Ok(val) => match convert::from_json(val, run.limits) {
                     Ok(obj) => ExtFunctionResult::Return(obj),
@@ -136,8 +129,8 @@ impl CodeRuntime for MontyRuntime {
 
 async fn slice(
     ctx: &ToolContext,
-    step: impl FnOnce(&ToolContext) -> Result<CodeStep<Box<MontyState>>, CodeError> + Send + 'static,
-) -> Result<CodeStep<Box<MontyState>>, CodeError> {
+    step: impl FnOnce(&ToolContext) -> Result<CodeStep, CodeError> + Send + 'static,
+) -> Result<CodeStep, CodeError> {
     check_cancel(ctx)?;
     let cx = ctx.clone();
     let result = ctx
@@ -152,7 +145,7 @@ impl Run {
         mut self,
         ctx: &ToolContext,
         step: impl FnOnce(PrintWriter<'_>) -> Result<RunProgress, MontyException>,
-    ) -> Result<CodeStep<Box<MontyState>>, CodeError> {
+    ) -> Result<CodeStep, CodeError> {
         let mut next = self.run(ctx, step)?;
         loop {
             check_cancel(ctx)?;

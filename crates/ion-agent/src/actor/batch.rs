@@ -115,14 +115,7 @@ impl SessionActor {
         let (tx, rx) = watch::channel(live);
         let mut jobs = JoinSet::new();
         for (i, mut call) in calls.into_iter().enumerate() {
-            let mut ctx = self.tool_context(
-                &call,
-                active,
-                compact,
-                &cancel,
-                budget,
-                head.model_context.clone(),
-            );
+            let mut ctx = self.tool_context(&call, active, compact, &cancel, budget);
             if call.info().tool == "codemode" {
                 ctx.scratch = Some(head.scratch.clone());
             }
@@ -152,7 +145,6 @@ impl SessionActor {
         compact: bool,
         owner_cancel: &CancellationToken,
         budget: usize,
-        context: Option<Arc<ion_ai::ModelContext>>,
     ) -> ToolContext {
         let call = job.info();
         let mut ctx =
@@ -169,7 +161,6 @@ impl SessionActor {
                 ion_session::transcript::tool_target(&call.tool, job.args(), None)
                     .unwrap_or_else(|| call.tool.clone())
             }),
-            context,
             port,
             profile: self.profile.clone(),
             catalog: self

@@ -185,7 +185,7 @@ async fn child_cleanup_reaches_parent_settlement_once_even_when_handled() {
 }
 
 #[tokio::test]
-async fn implicit_child_tools_do_not_promote_nested_reservations() {
+async fn implicit_child_tools_do_not_enable_reserved_declarations() {
     let parent: Arc<dyn Tool> = Arc::new(fn_tool(
         spec("parent"),
         |_: Value, ctx: ToolContext| async move {
@@ -195,20 +195,13 @@ async fn implicit_child_tools_do_not_promote_nested_reservations() {
             Ok(ToolOutput::default())
         },
     ));
-    let optional: Arc<dyn Tool> = Arc::new(fn_tool(spec("optional"), |_: Value, _| async {
-        Ok(ToolOutput::default())
-    }));
-    let catalog = ToolCatalog::new([parent, optional])
-        .unwrap()
-        .with_toolbox(None)
-        .unwrap();
     let script = Arc::new(ScriptedProvider::new([
         calls(vec![call("1", "parent", json!({}))]),
         say("child done"),
         say("parent done"),
     ]));
     let rt = Runtime::builder(script.clone(), model())
-        .catalog(catalog)
+        .tools(vec![parent])
         .reserve_tool(spec("optional"))
         .build()
         .unwrap();
@@ -217,9 +210,9 @@ async fn implicit_child_tools_do_not_promote_nested_reservations() {
     session.close().await.unwrap();
     let requests = script.requests();
     assert_eq!(requests.len(), 3);
-    assert!(requests[0].tools.iter().any(|spec| spec.name == "toolbox"));
-    assert!(!requests[1].tools.iter().any(|spec| spec.name == "optional"));
-    assert!(requests[1].tools.iter().any(|spec| spec.name == "toolbox"));
+    for req in requests {
+        assert_eq!(req.tools, [spec("parent")]);
+    }
 }
 
 #[tokio::test]

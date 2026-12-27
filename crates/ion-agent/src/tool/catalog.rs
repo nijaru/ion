@@ -12,7 +12,6 @@ use jsonschema::Validator;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::toolbox::Toolbox;
 use crate::{RuntimeError, Tool, ToolError};
 
 #[derive(Clone, Default)]
@@ -24,7 +23,6 @@ struct Registered {
     fp: ToolFingerprint,
     identity: String,
     validator: Validator,
-    toolbox: Option<Toolbox>,
 }
 
 impl Registered {
@@ -49,7 +47,6 @@ impl Registered {
         let validator = jsonschema::validator_for(&spec.schema)
             .map_err(|err| RuntimeError::InvalidConfig(format!("{} schema: {err}", spec.name)))?;
         Ok(Self {
-            toolbox: None,
             tool,
             spec,
             fp,
@@ -83,25 +80,6 @@ impl ToolCatalog {
             slot.insert(Arc::new(Registered::new(tool, spec, identity)?));
         }
         Ok(Self(Arc::new(entries)))
-    }
-
-    /// Offer reserved tools and a dynamic namespace through one stable function.
-    /// Native masks can cover reservations even when the namespace stays nested.
-    pub fn with_toolbox(mut self, prefix: Option<&'static str>) -> Result<Self, RuntimeError> {
-        if prefix == Some("") || self.spec("toolbox").is_some() {
-            return Err(RuntimeError::InvalidConfig(
-                "invalid toolbox prefix or duplicate toolbox".into(),
-            ));
-        }
-        let tool = Toolbox { prefix };
-        let mut entry = Registered::new(Arc::new(tool), tool.spec(), tool.execution_identity())?;
-        entry.toolbox = Some(tool);
-        Arc::make_mut(&mut self.0).insert(entry.spec.name.clone(), Arc::new(entry));
-        Ok(self)
-    }
-
-    pub(crate) fn toolbox(&self) -> Option<Toolbox> {
-        self.0.get("toolbox")?.toolbox
     }
 
     // Filter at activation so declarations, nested discovery and the journal's
@@ -199,10 +177,9 @@ impl ToolCatalog {
         self.0.values().map(|e| &e.spec)
     }
 
-    /// Nested callers already have the underlying tools, not the model's
-    /// portable dispatcher. Compaction controls the enclosing turn.
+    /// Compaction controls the enclosing turn and cannot be nested.
     pub fn direct_only(&self, name: &str) -> bool {
-        name == "compact" || (name == "toolbox" && self.toolbox().is_some())
+        name == "compact"
     }
 
     pub fn spec(&self, name: &str) -> Option<&ToolSpec> {

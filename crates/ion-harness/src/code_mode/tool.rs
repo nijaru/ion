@@ -5,10 +5,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{
-    CodeError, CodeLimits, CodeOutcome, CodeRuntime, CodeStep, HostRequest, MontyRuntime,
-    check_cancel,
-};
+use super::{CodeError, CodeLimits, CodeOutcome, CodeStep, HostRequest, MontyState, check_cancel};
 use crate::{CAP, args, spec};
 
 pub(super) const NAME: &str = "codemode";
@@ -29,9 +26,7 @@ impl CodeExecTool {
         // Stage writes locally. Only the successful, committed observation
         // replaces the session snapshot, never a host call in mid-script.
         let mut staged: Option<ion_session::Scratchpad> = None;
-        let mut step = MontyRuntime
-            .start(a.code, Value::Object(a.input), self.limits, ctx)
-            .await?;
+        let mut step = MontyState::start(a.code, Value::Object(a.input), self.limits, ctx).await?;
         loop {
             check_cancel(ctx)?;
             let (request, state) = match step {
@@ -79,7 +74,7 @@ impl CodeExecTool {
                 HostRequest::ListTools { query } => Ok(self.list_tools(ctx, query.as_deref())),
                 HostRequest::DescribeTool { name } => self.describe_tool(ctx, &name),
             };
-            step = MontyRuntime.resume(state, result, ctx).await?;
+            step = state.resume(result, ctx).await?;
         }
     }
 

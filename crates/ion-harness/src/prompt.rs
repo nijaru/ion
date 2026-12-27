@@ -207,10 +207,6 @@ fn preamble(active_tools: &[&str]) -> String {
             "subagent",
             "Issue independent calls in the same turn. Keep tightly coupled work local. Give each child the scope, constraints and evidence to return. Use separate worktrees for concurrent writers. Use background only when you have independent work. Reports arrive automatically; do not poll. Verify reports. Resume incomplete work with the returned resume ID or finish it yourself.",
         ),
-        (
-            "toolbox",
-            "Look up optional tools by name, then pass name and args to run one.",
-        ),
         ("web_fetch", "Check a public URL."),
         ("web_search", "Find public sources."),
         ("write", "Create or replace whole files."),

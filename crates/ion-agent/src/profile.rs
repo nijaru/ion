@@ -278,15 +278,12 @@ impl RuntimeProfile {
         }
         match api {
             Responses | Anthropic => Some(api),
-            Gemini => {
-                let toolbox = self.tools.toolbox();
-                self.tools
-                    .specs()
-                    .filter(|s| !toolbox.is_some_and(|t| t.dynamic(self, &s.name)))
-                    .chain(self.reserved.values())
-                    .all(ion_ai::codec::gemini::maskable)
-                    .then_some(api)
-            }
+            Gemini => self
+                .tools
+                .specs()
+                .chain(self.reserved.values())
+                .all(ion_ai::codec::gemini::maskable)
+                .then_some(api),
             _ => None,
         }
     }
@@ -298,10 +295,6 @@ impl RuntimeProfile {
         let mut tools: Vec<_> = self.tools.specs().cloned().collect();
         let mut disabled = Vec::new();
         let mask = self.native_mask(&source);
-        let nested = self
-            .tools
-            .toolbox()
-            .map_or_else(Vec::new, |t| t.nested(self, mask));
         if mask.is_some() {
             for spec in self.reserved.values() {
                 if self.tools.spec(&spec.name).is_none() {
@@ -331,7 +324,7 @@ impl RuntimeProfile {
             source,
             system,
             tools,
-            nested,
+            nested: Vec::new(),
             disabled,
             max_output: self.max_output,
             effort: self.effort,

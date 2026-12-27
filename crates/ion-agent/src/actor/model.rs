@@ -43,18 +43,14 @@ pub(super) async fn attempt(
         )
         .await?;
     let model = delivered
-        .prepare(
-            cancel.is_cancelled(),
-            |name| p.tools.toolbox().is_some() && p.tools.spec(name).is_some(),
-            |call| async move {
-                authorize(p, session, call, cancel)
-                    .await
-                    .map_err(|err| match err {
-                        ToolError::Cancelled => Refusal::Cancelled,
-                        other => Refusal::Denied(other.to_string()),
-                    })
-            },
-        )
+        .prepare(cancel.is_cancelled(), |call| async move {
+            authorize(p, session, call, cancel)
+                .await
+                .map_err(|err| match err {
+                    ToolError::Cancelled => Refusal::Cancelled,
+                    other => Refusal::Denied(other.to_string()),
+                })
+        })
         .await?;
     Ok((model, timing.into_inner()))
 }
