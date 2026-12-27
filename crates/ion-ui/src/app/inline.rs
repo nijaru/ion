@@ -2,11 +2,11 @@ use crate::display::{content_width, margin};
 use std::{collections::VecDeque, io::Write};
 
 use ion_session::{Item, ItemKind};
-use ion_tui::screen::InlineMark;
+use ion_tui::screen::{InlineMark, PublicationUnit};
 
 use crate::view::{Compact, Detail, ItemGroup, Row, item_group, render_group, tool_batch};
 
-use super::{RowStatus, ShadowDiff, TuiApp, TuiError, WriteStatus, footer};
+use super::{PublicationStatus, ShadowDiff, TuiApp, TuiError, WriteStatus, footer};
 
 // Track what actually reached scrollback, not how many journal items
 // were visited: some items are invisible, others span multiple rows.
@@ -30,7 +30,7 @@ impl Start {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum PendingRow {
+pub(super) enum PendingUnit {
     LeadBlank,
     Header,
     Item,
@@ -130,21 +130,21 @@ impl TuiApp {
         false
     }
 
-    pub(super) fn finish_row<W: Write>(&mut self, out: &mut ShadowDiff<W>) -> bool {
-        let Some(status) = out.take_row() else {
+    pub(super) fn finish_publication<W: Write>(&mut self, out: &mut ShadowDiff<W>) -> bool {
+        let Some(status) = out.take_publication() else {
             return true;
         };
-        let kind = self.pending_row.take();
-        // Only a proven cancellation authorizes replay. Even a partial row can
-        // enter history on resize without the final LF or IND reaching the tty.
-        if matches!(status, RowStatus::Cancelled) {
+        let kind = self.pending_unit.take();
+        // Only a proven cancellation authorizes replay. A partial paragraph
+        // can escape into history before its delimiter reaches the tty.
+        if status == PublicationStatus::Cancelled {
             return false;
         }
         if let Some(kind) = kind {
             match kind {
-                PendingRow::LeadBlank => self.inline_start = Start::Header,
-                PendingRow::Header => self.inline_start = Start::HeaderOnly,
-                PendingRow::Item => {
+                PendingUnit::LeadBlank => self.inline_start = Start::Header,
+                PendingUnit::Header => self.inline_start = Start::HeaderOnly,
+                PendingUnit::Item => {
                     self.inline_start = Start::Transcript;
                     if let Some(publication) = &mut self.publication {
                         publication
@@ -154,7 +154,7 @@ impl TuiApp {
                 }
             }
         }
-        matches!(status, RowStatus::Published)
+        status == PublicationStatus::Published
     }
 
     pub(super) fn publish<W: Write>(
@@ -167,11 +167,11 @@ impl TuiApp {
         }
         for _ in 0..out.remaining_rows() {
             let kind = match self.inline_start {
-                Start::LeadBlank => PendingRow::LeadBlank,
-                Start::Header => PendingRow::Header,
-                Start::Picker | Start::HeaderOnly | Start::Transcript => PendingRow::Item,
+                Start::LeadBlank => PendingUnit::LeadBlank,
+                Start::Header => PendingUnit::Header,
+                Start::Picker | Start::HeaderOnly | Start::Transcript => PendingUnit::Item,
             };
-            if matches!(kind, PendingRow::Item) {
+            if matches!(kind, PendingUnit::Item) {
                 if self.publication.as_ref().is_some_and(|p| p.rows.done())
                     && let Some(p) = self.publication.take()
                 {
@@ -200,33 +200,32 @@ impl TuiApp {
                 if let Some(p) = &mut self.publication {
                     p.rows.resize(
                         &self.transcript.items()[self.next_item..p.end],
-                        content_width(self.size.0),
+                        self.terminal_size,
                     );
                 }
             }
-            let blank = Row::default();
             let startup;
-            let row = match kind {
-                PendingRow::LeadBlank => Some(&blank),
-                PendingRow::Header => {
+            let unit = match kind {
+                PendingUnit::LeadBlank => Some(PublicationUnit::Fixed(&[])),
+                PendingUnit::Header => {
                     startup = footer::header();
-                    Some(&startup)
+                    Some(PublicationUnit::Fixed(&startup.spans))
                 }
-                PendingRow::Item => self.publication.as_ref().and_then(|p| p.rows.row()),
+                PendingUnit::Item => self.publication.as_ref().and_then(|p| p.rows.unit()),
             };
-            let Some(row) = row else {
+            let Some(unit) = unit else {
                 self.scheduler.immediate();
                 continue;
             };
-            let Some(status) = out.commit_row(&row.spans, margin(self.size.0))? else {
+            let Some(status) = out.publish(unit, margin(self.size.0))? else {
                 break;
             };
-            self.pending_row = Some(kind);
+            self.pending_unit = Some(kind);
             self.scheduler.immediate();
             if status == WriteStatus::Accepted {
                 return Ok(false);
             }
-            if !self.finish_row(out) {
+            if !self.finish_publication(out) {
                 return Ok(false);
             }
         }
@@ -265,7 +264,6 @@ impl TuiApp {
     fn stage_publication(&mut self, group: ItemGroup) -> bool {
         let items = self.transcript.items();
         let item = &items[self.next_item];
-        let w = content_width(self.size.0);
         let lead = group.lead_blank(Some(self.prev_visible_group), false);
         let diffs = self.tool_display.inline_diffs;
         let (rows, end) = if group == ItemGroup::Tool && self.tool_display.grouped {
@@ -285,7 +283,13 @@ impl TuiApp {
                 return false;
             }
             (
-                Compact::batch(batch, w, lead, diffs, &self.viewport.artifacts),
+                Compact::batch(
+                    batch,
+                    self.terminal_size,
+                    lead,
+                    diffs,
+                    &self.viewport.artifacts,
+                ),
                 end,
             )
         } else {
@@ -301,7 +305,7 @@ impl TuiApp {
                 .as_ref()
                 .and_then(|req| self.viewport.artifacts.get(&req.artifact.id));
             (
-                Compact::new(item, w, lead, detail, preview),
+                Compact::new(item, self.terminal_size, lead, detail, preview),
                 self.next_item + 1,
             )
         };

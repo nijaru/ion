@@ -37,7 +37,7 @@ fn feed_prefix(term: &mut Terminal, bytes: &mut Vec<u8>) {
 
 #[test]
 fn blocked_transcript_row_preserves_shell_and_retries_once_after_reflow() {
-    use crate::screen::{Span, Style, output::RowStatus};
+    use crate::screen::{PublicationStatus, Span, Style};
     for height in [6, 24] {
         for cut in 1.. {
             let mut term = Terminal::new(80, height);
@@ -73,13 +73,13 @@ fn blocked_transcript_row_preserves_shell_and_retries_once_after_reflow() {
                 term.lines().collect::<String>().starts_with(shell),
                 "height {height} cut {cut}"
             );
-            let status = out.take_row().unwrap();
+            let status = out.take_publication().unwrap();
             out.clear_resized_dock(|| Some(term.cursor())).unwrap();
-            if matches!(status, RowStatus::Cancelled) {
+            if matches!(status, PublicationStatus::Cancelled) {
                 for range in crate::display::spans(result, 24) {
                     let row = [Span::new(&result[range], Style::default())];
                     assert_eq!(out.commit_row(&row, 0).unwrap(), Some(WriteStatus::Drained));
-                    assert!(matches!(out.take_row(), Some(RowStatus::Published)));
+                    assert_eq!(out.take_publication(), Some(PublicationStatus::Published));
                 }
             }
             repaint(&mut out, 4);

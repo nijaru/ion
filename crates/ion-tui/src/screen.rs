@@ -5,7 +5,9 @@ mod modes;
 mod output;
 mod presentation;
 pub use modes::Modes;
-pub use output::{CLIPBOARD_LIMIT, InlineMark, ProgramResume, ResumeCommand, RowStatus};
+pub use output::{
+    CLIPBOARD_LIMIT, InlineMark, ProgramResume, PublicationStatus, PublicationUnit, ResumeCommand,
+};
 #[cfg(feature = "frame-observer")]
 pub use output::{FrameStamp, PresentationOutcome, observe_frames};
 pub use output::{ProgramStatus, ShadowDiff, WriteStatus};

@@ -547,7 +547,7 @@ pub(super) async fn suspend<W: Write>(
     out: &mut ShadowDiff<W>,
 ) -> Result<(), TuiError> {
     clear_dock(app, out, true).await?;
-    app.finish_row(out);
+    app.finish_publication(out);
     Ok(tty.suspend()?)
 }
 

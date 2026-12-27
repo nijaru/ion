@@ -113,10 +113,13 @@ impl Table {
                             .truncate(last.text.trim_end_matches([' ', '\t']).len());
                     }
                     let mut cell_rows = if out.trace.is_some() {
-                        Rows::recording(Checkpoint {
-                            byte,
-                            ..Checkpoint::default()
-                        })
+                        Rows::recording(
+                            Checkpoint {
+                                byte,
+                                ..Checkpoint::default()
+                            },
+                            false,
+                        )
                     } else {
                         Rows::default()
                     };
@@ -125,7 +128,7 @@ impl Table {
                 })
                 .collect();
             let position =
-                |cell: &Rows, y: usize| cell.trace.as_ref()?.positions.get(y).map(|p| p.byte);
+                |cell: &Rows, y: usize| cell.trace.as_ref()?.positions.get(y).map(|p| p.start.byte);
             if stacked {
                 for (j, cell) in wrapped.iter().enumerate() {
                     for (y, row) in cell.rows.iter().enumerate() {

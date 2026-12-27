@@ -427,6 +427,11 @@ impl Markdown {
         if std::mem::take(&mut self.blank) {
             self.out.push(Row::default(), at.saturating_sub(1));
         }
+        if self.paragraph && self.out.publish_prose(&mut self.line, at) {
+            self.line.clear();
+            self.offsets.clear();
+            return;
+        }
         self.out.wrap(
             &self.line,
             |i, off| {

@@ -508,7 +508,8 @@ async fn inline_tool_disclosure_is_reversible_even_after_a_long_reply() {
         let (mut last, _) = request(&sock).await;
         tty.until_visible("• 3 commands").await;
         let body = if long_reply {
-            "answer line\n".repeat(60)
+            // Soft breaks are spaces. Force 60 physical rows at 100 columns.
+            "answer line\n".repeat(500)
         } else {
             String::new()
         };

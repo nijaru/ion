@@ -5,8 +5,31 @@ use crate::Style;
 
 use super::{
     super::{Span, geometry, glyphs, padded_width},
-    Dock, Phase, ROW_BYTES, RowWrite, ShadowDiff, Surface, WriteStatus, attributes, position,
+    Dock, Phase, ROW_BYTES, ShadowDiff, Surface, WriteStatus, attributes, position,
 };
+
+mod transaction;
+use transaction::Layout;
+pub(super) use transaction::Transaction;
+
+/// Only finalized, unrailed paragraphs may delegate line breaks to the tty.
+#[derive(Clone, Copy, Debug)]
+pub enum PublicationUnit<'a> {
+    Prose(&'a [Span]),
+    Fixed(&'a [Span]),
+}
+
+impl PublicationUnit<'_> {
+    pub fn eligible(spans: &[Span]) -> bool {
+        spans.iter().any(|s| !s.text.is_empty())
+            && spans.iter().all(|s| {
+                crate::layout::printable_ascii(&s.text)
+                    && s.style.surface == crate::style::Surface::Plain
+                    && s.style.bg.is_none()
+                    && !s.style.reverse
+            })
+    }
+}
 
 /// A change of height within a fixed viewport. Frame rows are bottom
 /// aligned: the suffix keeps its indices and the prefix moves as a unit.
@@ -198,6 +221,9 @@ impl<W: Write> ShadowDiff<W> {
 
     fn dock_offset(&self, dock: &Dock) -> u16 {
         let (w, h) = self.geometry;
+        if let Some(cursor) = dock.tentative {
+            return (cursor / usize::from(w.max(1))).min(usize::from(h.saturating_sub(1))) as u16;
+        }
         let n = dock.cursor.saturating_sub(dock.top);
         let mut offset = n;
         if w != 0 && w < dock.size.0 {
@@ -225,7 +251,7 @@ impl<W: Write> ShadowDiff<W> {
         if rows == dock.rows
             || self.dock_moved(dock)
             || dock.parked
-            || self.phase == Phase::Publishing
+            || self.phase == Phase::PaintingDock
         {
             return Ok(None);
         }
@@ -286,6 +312,14 @@ impl<W: Write> ShadowDiff<W> {
         let top = if let Some(y) = cursor_y {
             // Only the emulator knows how many physical rows survived reflow.
             y.saturating_sub(self.dock_offset(dock))
+        } else if dock.tentative.is_some() {
+            // Without a cursor report we know only that the cursor is at
+            // the first cleared line. Make the bottom `rows` safe before
+            // using CUP: a tentative paragraph may have left just one.
+            for _ in 1..rows {
+                buf.extend_from_slice(b"\r\n");
+            }
+            h - rows
         } else if dock.size.0 != self.geometry.0 {
             h - rows
         } else {
@@ -312,7 +346,78 @@ impl<W: Write> ShadowDiff<W> {
         Ok(Dock::at(self.geometry, rows, top))
     }
 
-    pub fn commit_row(&mut self, line: &[Span], pad: u16) -> io::Result<Option<WriteStatus>> {
+    pub fn publish(
+        &mut self,
+        unit: PublicationUnit<'_>,
+        pad: u16,
+    ) -> io::Result<Option<WriteStatus>> {
+        match unit {
+            PublicationUnit::Fixed(line) => self.commit_row(line, pad),
+            PublicationUnit::Prose(spans) => self.paragraph(spans),
+        }
+    }
+
+    fn paragraph(&mut self, spans: &[Span]) -> io::Result<Option<WriteStatus>> {
+        self.require_idle()?;
+        if self.rows_left == 0 || self.row_bytes == 0 {
+            return Ok(None);
+        }
+        let (w, h) = self.geometry;
+        if geometry(w, h) != self.geometry || !PublicationUnit::eligible(spans) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "native wrapping requires printable prose and uncapped geometry",
+            ));
+        }
+        let Surface::Inline(n) = self.surface else {
+            return Err(io::Error::other(
+                "inline scrollback requires an inline dock",
+            ));
+        };
+        let n = n.clamp(1, h);
+        let mut buf = self.update();
+        let top = match &self.dock {
+            Some(dock) if !self.dock_moved(dock) => dock.top,
+            _ => self.prepare_dock(&mut buf, n, None)?.top,
+        };
+        // Park the entire live tail before autowrap can scroll it into history.
+        // The paragraph starts in column zero: no synthetic margin or gutter.
+        buf.extend_from_slice(b"\x1b[?25l\x1b[0m");
+        position(&mut buf, 0, top)?;
+        let anchor = buf.len();
+        buf.extend_from_slice(b"\x1b[J\x1b[?7h");
+        let payload = buf.len();
+        let mut cells = 0;
+        let mut style = self.reset_style();
+        for span in spans {
+            if style != Some(span.style) {
+                attributes(&mut buf, span.style, self.palette.as_ref())?;
+                style = Some(span.style);
+            }
+            buf.extend_from_slice(span.text.as_bytes());
+            cells += span.text.len();
+        }
+        if style != self.reset_style() {
+            buf.extend_from_slice(b"\x1b[0m");
+        }
+        let rows = cells.div_ceil(usize::from(w));
+        let tx = Transaction {
+            anchor,
+            payload,
+            delimiter: buf.len(),
+            layout: Layout::Prose { rows },
+            interrupted: None,
+        };
+        // CR cancels pending wrap at W, 2W, ... . LF enters the first
+        // dock row. Reserving n-1 more scrolls only max(0, top+rows+n-h).
+        buf.extend_from_slice(b"\r\n");
+        buf.extend(std::iter::repeat_n(b'\n', usize::from(n - 1)));
+        let dock = Dock::at(self.geometry, n, top);
+        self.start(buf, None, None, Some(dock), Vec::new(), Some(tx))
+            .map(Some)
+    }
+
+    fn commit_row(&mut self, line: &[Span], pad: u16) -> io::Result<Option<WriteStatus>> {
         self.require_idle()?;
         if self.rows_left == 0 {
             return Ok(None);
@@ -347,7 +452,7 @@ impl<W: Write> ShadowDiff<W> {
         // Only a preceding publication guarantees that empty lines are clear.
         if consume.is_some()
             || !dock.lines.is_empty()
-            || (self.phase != Phase::Publishing && !resized)
+            || (self.phase != Phase::PaintingDock && !resized)
         {
             position(&mut buf, 0, top)?;
             anchor = Some(buf.len());
@@ -402,13 +507,12 @@ impl<W: Write> ShadowDiff<W> {
             position(&mut buf, 0, dock.cursor)?;
             // Only LF at the physical bottom publishes one row above the inline dock.
         }
-        let row = RowWrite {
-            advance: buf.len(),
-            slack,
+        let row = Transaction {
             anchor,
-            text,
-            width,
-            progress: super::RowProgress::Writing,
+            payload: text.min(buf.len()),
+            delimiter: buf.len(),
+            layout: Layout::Fixed { width, slack },
+            interrupted: None,
         };
         buf.extend_from_slice(if slack { b"\x1bD" } else { b"\n" });
         buf.extend_from_slice(b"\x1b[?7h");
@@ -568,8 +672,8 @@ mod tests {
         assert!(inline.enter_inline(2).is_ok());
         assert!(inline.commit_row(&spans, 0).is_ok());
         assert!(matches!(
-            inline.take_row(),
-            Some(super::super::RowStatus::Published)
+            inline.take_publication(),
+            Some(super::super::PublicationStatus::Published)
         ));
         let ansi = String::from_utf8_lossy(&inline.into_inner()).into_owned();
         assert!(ansi.contains(sgr), "{ansi:?}");

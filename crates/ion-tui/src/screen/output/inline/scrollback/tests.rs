@@ -1,6 +1,6 @@
 use super::{Terminal, line, repaint};
 use crate::Frame;
-use crate::screen::output::{RowStatus, ShadowDiff, WriteStatus};
+use crate::screen::output::{PublicationStatus, ShadowDiff, WriteStatus};
 use crate::screen::{Span, Style};
 use std::io::{self, Write};
 
@@ -20,7 +20,7 @@ fn publish(out: &mut ShadowDiff<impl Write>, rows: &[&str]) {
                 .unwrap(),
             Some(WriteStatus::Drained)
         );
-        assert!(matches!(out.take_row(), Some(RowStatus::Published)));
+        assert_eq!(out.take_publication(), Some(PublicationStatus::Published));
     }
 }
 
@@ -574,7 +574,7 @@ fn width_shrink_before_scroll_retries_without_leaking_a_partial_line() {
     out.set_geometry((16, 12));
     out.out.block = false;
     out.drain().unwrap();
-    assert!(matches!(out.take_row(), Some(RowStatus::Cancelled)));
+    assert_eq!(out.take_publication(), Some(PublicationStatus::Cancelled));
     term.feed(&std::mem::take(&mut out.out.buf));
     out.clear_resized_dock(|| Some(term.cursor())).unwrap();
     publish(&mut out, &["abcdefghijklmno", "pqrstuv", "Thinking..."]);
@@ -620,7 +620,7 @@ fn height_shrink_before_lf_can_publish_a_prefix_without_an_advance() {
         out.set_geometry((w, 4));
         out.out.block = false;
         out.drain().unwrap();
-        assert!(matches!(out.take_row(), Some(RowStatus::Uncertain)));
+        assert_eq!(out.take_publication(), Some(PublicationStatus::Uncertain));
     }
 }
 
@@ -649,7 +649,7 @@ fn slack_row_is_uncertain_when_height_shrinks_before_ind() {
         out.set_geometry((24, 8));
         out.out.block = false;
         assert_eq!(out.drain().unwrap(), WriteStatus::Drained);
-        assert!(matches!(out.take_row(), Some(RowStatus::Uncertain)));
+        assert_eq!(out.take_publication(), Some(PublicationStatus::Uncertain));
         term.feed(&std::mem::take(&mut out.out.buf));
         out.clear_resized_dock(|| dsr.then(|| term.cursor()))
             .unwrap();

@@ -147,7 +147,13 @@ pub(super) struct Checkpoint {
 pub(super) struct Trace {
     resume: Checkpoint,
     block: usize,
-    pub positions: Vec<Checkpoint>,
+    pub native: bool,
+    pub positions: Vec<Position>,
+}
+
+pub(super) struct Position {
+    pub start: Checkpoint,
+    pub prose: bool,
 }
 
 #[derive(Default)]
@@ -171,10 +177,11 @@ pub(super) fn row_at(starts: &[usize], source: usize, sub_row: usize) -> usize {
 }
 
 impl Rows {
-    pub(super) fn recording(resume: Checkpoint) -> Self {
+    pub(super) fn recording(resume: Checkpoint, native: bool) -> Self {
         Self {
             trace: Some(Box::new(Trace {
                 resume,
+                native,
                 ..Trace::default()
             })),
             ..Self::default()
@@ -212,16 +219,48 @@ impl Rows {
         self.emit(row, at, checkpoint);
     }
 
-    pub(super) fn emit(&mut self, row: Row, at: usize, checkpoint: Checkpoint) {
+    pub(super) fn emit(&mut self, row: Row, at: usize, start: Checkpoint) {
+        self.record(
+            row,
+            at,
+            Position {
+                start,
+                prose: false,
+            },
+        );
+    }
+
+    fn record(&mut self, row: Row, at: usize, position: Position) {
         if let Some(trace) = &mut self.trace {
-            if checkpoint.block < trace.resume.block {
+            if position.start.block < trace.resume.block {
                 return;
             }
-            trace.positions.push(checkpoint);
+            trace.positions.push(position);
         }
         self.rows.push(row);
         self.starts
             .push(at.max(self.starts.last().copied().unwrap_or(0)));
+    }
+
+    // Preserve the styled source before word wrapping can discard spaces.
+    // A partially published fixed block must stay fixed even after uncapping.
+    pub(super) fn publish_prose(&mut self, runs: &mut Vec<Span>, at: usize) -> bool {
+        let Some(trace) = &self.trace else {
+            return false;
+        };
+        if !trace.native
+            || trace.block == trace.resume.block && trace.resume.byte != 0
+            || !ion_tui::screen::PublicationUnit::eligible(runs)
+        {
+            return false;
+        }
+        let start = self.begin_block();
+        let row = Row {
+            spans: std::mem::take(runs),
+            ..Row::default()
+        };
+        self.record(row, at, Position { start, prose: true });
+        true
     }
 
     pub fn append(&mut self, rows: Self) {

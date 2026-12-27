@@ -1439,12 +1439,13 @@ fn streaming_reply_keeps_its_separator_when_committed() {
                 .skip(1)
                 .map(|s| s.split_once("\x1b[?7h").unwrap().0)
                 .collect();
-            let [tool, blank, reply] = &rows[rows.len() - 3..] else {
+            let [tool, blank] = &rows[rows.len() - 2..] else {
                 unreachable!()
             };
             assert!(tool.contains('•') && tool.contains("Bash"), "{rows:?}");
             assert!(!blank.contains("Reply") && blank.is_ascii(), "{rows:?}");
-            assert!(reply.contains("Reply"), "{rows:?}");
+            let (_, reply) = ansi.rsplit_once("\x1b[?25l\x1b[?7l\x1b[0m").unwrap();
+            assert!(reply.contains("\x1b[?7hReply\r\n"), "{reply:?}");
         } else {
             let frame = out.shadow().unwrap();
             for y in reply - 2..=reply {

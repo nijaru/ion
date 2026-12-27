@@ -10,7 +10,7 @@ use ion_session::{Entry, ItemKind, Record, Seq, Transcript, TurnId};
 
 use crate::{
     Composer, Frame, FrameScheduler, Paint, ShadowDiff, TermEvent, ToolDisplay, Viewport,
-    screen::{RowStatus, WriteStatus, geometry, terminal_size},
+    screen::{PublicationStatus, WriteStatus, geometry, terminal_size},
     view::{ItemGroup, LiveRows},
 };
 
@@ -174,7 +174,7 @@ pub struct TuiApp {
     hints_override: Option<bool>,
     catalog: ion_agent::CatalogHandle,
     editable_tools: Vec<ToolSetting>,
-    pending_row: Option<inline::PendingRow>,
+    pending_unit: Option<inline::PendingUnit>,
     live_rows: LiveRows,
     observed: Cursor,
     replay_through: Seq,
@@ -249,7 +249,7 @@ impl TuiApp {
             hints_override: None,
             catalog: Default::default(),
             editable_tools: Vec::new(),
-            pending_row: None,
+            pending_unit: None,
             live_rows: LiveRows::default(),
             observed: Cursor::default(),
             replay_through: Seq(0),
@@ -493,7 +493,7 @@ impl TuiApp {
         if painting {
             self.acknowledge_pointer(out);
         }
-        self.finish_row(out);
+        self.finish_publication(out);
         if let Some(resume) = &mut self.program_resume
             && resume.flush(out)? == WriteStatus::Accepted
         {

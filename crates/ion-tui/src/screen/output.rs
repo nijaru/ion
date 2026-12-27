@@ -12,6 +12,8 @@ mod inline;
 mod resume;
 mod status;
 use ansi::{attributes, position};
+pub use inline::PublicationUnit;
+use inline::Transaction;
 pub use resume::{ProgramResume, ResumeCommand};
 pub use status::ProgramStatus;
 
@@ -30,8 +32,8 @@ pub enum WriteStatus {
     Drained,
 }
 
-#[derive(Clone, Copy)]
-pub enum RowStatus {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PublicationStatus {
     Published,
     Uncertain,
     Cancelled,
@@ -113,6 +115,8 @@ struct Dock {
     cursor_at: usize,
     parked: bool,
     position_lost: bool,
+    // Logical cursor in an interrupted native line, before terminal reflow.
+    tentative: Option<usize>,
 }
 
 impl Dock {
@@ -127,6 +131,7 @@ impl Dock {
             cursor_at: 0,
             parked: false,
             position_lost: false,
+            tentative: None,
         }
     }
 
@@ -145,67 +150,18 @@ impl Dock {
     }
 }
 
-#[derive(Clone, Copy)]
-struct RowWrite {
-    anchor: usize,
-    text: usize,
-    width: u16,
-    advance: usize,
-    slack: bool,
-    progress: RowProgress,
-}
-
-#[derive(Clone, Copy)]
-enum RowProgress {
-    Writing,
-    Aborted { written: usize },
-    Advanced,
-}
-
-impl RowWrite {
-    fn end(self) -> usize {
-        self.advance + if self.slack { 2 } else { 1 }
-    }
-
-    fn status(self, dock: Option<&Dock>, min_width: u16, min_height: Option<u16>) -> RowStatus {
-        match self.progress {
-            RowProgress::Advanced if min_height.is_none() => RowStatus::Published,
-            RowProgress::Aborted { written } if written <= self.text => RowStatus::Cancelled,
-            RowProgress::Aborted { .. } => {
-                // Resize itself can scroll a tentative prefix into immutable history,
-                // even without LF/IND. Require the whole reflowed suffix to fit.
-                if let (Some(dock), Some(h)) = (dock, min_height)
-                    && h >= dock.size.1
-                    && min_width != 0
-                {
-                    let rows = |w: u16| usize::from(w.max(1).div_ceil(min_width));
-                    let suffix = dock
-                        .lines
-                        .iter()
-                        .map(|line| rows(line.width))
-                        .sum::<usize>();
-                    if rows(self.width) + suffix.max(usize::from(dock.rows.saturating_sub(1)))
-                        <= usize::from(h)
-                    {
-                        return RowStatus::Cancelled;
-                    }
-                }
-                RowStatus::Uncertain
-            }
-            _ => RowStatus::Uncertain,
-        }
-    }
-}
-
 fn note_resize(min_height: &mut Option<u16>, h: u16) {
     *min_height = Some(min_height.unwrap_or(h).min(h));
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
-    Presented,
     Preparing,
-    Publishing,
+    Payload,
+    Delimiter,
+    ReservingDock,
+    PaintingDock,
+    Complete,
 }
 
 struct Pending {
@@ -219,7 +175,7 @@ struct Pending {
     surface: Option<Surface>,
     dock: Option<Dock>,
     marks: Vec<(usize, u8)>,
-    row: Option<RowWrite>,
+    publication: Option<Transaction>,
     park: Option<(usize, usize)>,
     min_width: u16,
     osc: bool,
@@ -316,7 +272,7 @@ pub struct ShadowDiff<W> {
     modes: Modes,
     dock: Option<Dock>,
     inline_origin: Option<(u16, u16)>,
-    row: Option<RowStatus>,
+    receipt: Option<PublicationStatus>,
     phase: Phase,
     row_bytes: usize,
     rows_left: u16,
@@ -353,8 +309,8 @@ impl<W: Write> ShadowDiff<W> {
             surface: Surface::Screen,
             geometry: (0, 0),
             min_height: None,
-            row: None,
-            phase: Phase::Presented,
+            receipt: None,
+            phase: Phase::Complete,
             row_bytes: ROW_BYTES,
             rows_left: ROWS,
             probe: None,
@@ -376,7 +332,7 @@ impl<W: Write> ShadowDiff<W> {
     pub fn shadow(&self) -> Option<&Frame> {
         self.shadow
             .as_deref()
-            .filter(|_| self.phase == Phase::Presented)
+            .filter(|_| self.phase == Phase::Complete)
     }
 
     /// A non-owning handle to the last completed paint. Upgrade on pointer-down
@@ -384,7 +340,7 @@ impl<W: Write> ShadowDiff<W> {
     pub fn snapshot(&self) -> Option<Weak<Frame>> {
         self.shadow
             .as_ref()
-            .filter(|_| self.phase == Phase::Presented)
+            .filter(|_| self.phase == Phase::Complete)
             .map(Arc::downgrade)
     }
 
@@ -432,7 +388,11 @@ impl<W: Write> ShadowDiff<W> {
         self.row_bytes = ROW_BYTES;
         // Backpressure may split a synchronized repaint across ticks. Keep
         // any unspent replacement allowance until the dock is painted.
-        if self.phase == Phase::Publishing || self.pending.as_ref().is_some_and(|p| p.row.is_some())
+        if self.phase == Phase::PaintingDock
+            || self
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.publication.is_some())
         {
             self.rows_left = self.rows_left.max(ROWS);
         } else {
@@ -446,8 +406,8 @@ impl<W: Write> ShadowDiff<W> {
         self.rows_left
     }
 
-    pub fn take_row(&mut self) -> Option<RowStatus> {
-        self.row.take()
+    pub fn take_publication(&mut self) -> Option<PublicationStatus> {
+        self.receipt.take()
     }
 
     pub fn drain(&mut self) -> io::Result<WriteStatus> {
@@ -458,8 +418,8 @@ impl<W: Write> ShadowDiff<W> {
         if let Some(h) = p.min_height.filter(|_| p.off == 0 && p.surface.is_none()) {
             self.shadow = None;
             note_resize(&mut self.min_height, h);
-            if p.row.is_some() {
-                self.row = Some(RowStatus::Cancelled);
+            if p.publication.is_some() {
+                self.receipt = Some(PublicationStatus::Cancelled);
             }
             self.pending = None;
             return Ok(WriteStatus::Drained);
@@ -470,7 +430,7 @@ impl<W: Write> ShadowDiff<W> {
                     Surface::Inline(_) => self.dock.as_ref(),
                     _ => None,
                 },
-                self.phase != Phase::Presented,
+                self.phase != Phase::Complete,
             );
         }
 
@@ -495,38 +455,15 @@ impl<W: Write> ShadowDiff<W> {
                     }
                 }
             }
-            if let Some(row) = p.row.filter(|r| matches!(r.progress, RowProgress::Writing)) {
-                p.check_geometry(&self.out, self.probe);
-                if p.min_height.is_some() {
-                    if p.off < row.anchor {
-                        p.dock.clone_from(&self.dock);
-                    } else if p.off < row.advance
-                        && let Some(dock) = &mut p.dock
-                    {
-                        dock.cursor = dock.top;
-                        dock.x = ansi::interrupted_column(&p.buf[..p.off], row.anchor, dock.size.0);
-                    }
-                    // Freeze exposure before cleanup bytes (including CAN for a
-                    // split IND) can advance the write offset across another cut.
-                    p.row = Some(RowWrite {
-                        progress: RowProgress::Aborted { written: p.off },
-                        ..row
-                    });
-                    p.abandon_paint(self.phase != Phase::Presented);
-                }
-            }
             let mut end = p.buf.len();
-            if p.row.is_some() {
+            if p.publication.is_some() {
                 if self.row_bytes == 0 {
                     return Ok(WriteStatus::Accepted);
                 }
-                end = end.min(p.off + self.row_bytes);
-                if let Some(row) = p.row
-                    && matches!(row.progress, RowProgress::Writing)
-                    && p.off < row.advance
-                {
-                    end = end.min(row.advance);
-                }
+                p.check_geometry(&self.out, self.probe);
+                end = p
+                    .publication_boundary(&self.dock, self.phase != Phase::Complete)
+                    .min(p.off + self.row_bytes);
             }
             if let Some((start, after)) = p.park {
                 // Recheck the size before the cursor move and again before the erase.
@@ -543,13 +480,7 @@ impl<W: Write> ShadowDiff<W> {
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                 Ok(n) => {
                     p.off += n;
-                    if let Some(row) = &mut p.row
-                        && matches!(row.progress, RowProgress::Writing)
-                        && p.off >= row.end()
-                    {
-                        row.progress = RowProgress::Advanced;
-                    }
-                    if p.row.is_some() {
+                    if p.publication.is_some() {
                         self.row_bytes -= n;
                     }
                     if let Some(&(at, flags)) = p.marks.first()
@@ -582,9 +513,9 @@ impl<W: Write> ShadowDiff<W> {
                 return Ok(WriteStatus::Drained);
             }
             self.phase = if p.presents() {
-                Phase::Presented
-            } else if p.row.is_some() {
-                Phase::Publishing
+                Phase::Complete
+            } else if p.publication.is_some() {
+                Phase::PaintingDock
             } else {
                 Phase::Preparing
             };
@@ -618,7 +549,7 @@ impl<W: Write> ShadowDiff<W> {
             let retired = if p.min_height.is_some() {
                 let old = self.shadow.take().and_then(Arc::into_inner);
                 p.frame.or(old)
-            } else if p.row.is_some() {
+            } else if p.publication.is_some() {
                 // The retained dock lines still correspond to the same
                 // bottom-aligned frame indices. Paint ignores displaced rows.
                 None
@@ -644,33 +575,17 @@ impl<W: Write> ShadowDiff<W> {
             if let Some(surface) = p.surface {
                 self.surface = surface;
             }
-            if let Some(row) = p.row {
-                let status = row.status(p.dock.as_ref(), p.min_width, p.min_height);
-                if matches!(row.progress, RowProgress::Aborted { written } if written >= row.advance)
-                    && let Some(dock) = &mut p.dock
-                {
-                    // The tentative line still occupies the top of the dock.
-                    dock.lines.insert(
-                        0,
-                        DockRow {
-                            width: row.width,
-                            prior_width: 0,
-                            entered: 0,
-                        },
-                    );
+            if let Some(tx) = p.publication {
+                let status = tx.finish(p.dock.as_mut(), p.min_width, p.min_height);
+                if status == PublicationStatus::Published {
+                    self.inline_mark.row += tx.rows() as u64;
                 }
-                if row.slack
-                    && matches!(row.progress, RowProgress::Advanced)
-                    && let Some(dock) = &mut p.dock
-                {
-                    dock.top += 1;
-                    dock.cursor = dock.top;
+                if status != PublicationStatus::Cancelled {
+                    self.rows_left = self
+                        .rows_left
+                        .saturating_sub(tx.rows().min(u16::MAX as usize) as u16);
                 }
-                if matches!(status, RowStatus::Published) {
-                    self.inline_mark.row += 1;
-                }
-                self.rows_left -= u16::from(!matches!(status, RowStatus::Cancelled));
-                self.row = Some(status);
+                self.receipt = Some(status);
             }
             self.dock = p.dock;
         }
@@ -860,7 +775,7 @@ impl<W: Write> ShadowDiff<W> {
 
     fn update(&mut self) -> Vec<u8> {
         let mut buf = std::mem::take(&mut self.scratch);
-        if self.phase == Phase::Presented {
+        if self.phase == Phase::Complete {
             buf.extend_from_slice(BEGIN);
         }
         buf
@@ -890,9 +805,9 @@ impl<W: Write> ShadowDiff<W> {
         surface: Option<Surface>,
         dock: Option<Dock>,
         marks: Vec<(usize, u8)>,
-        row: Option<RowWrite>,
+        publication: Option<Transaction>,
     ) -> io::Result<WriteStatus> {
-        self.queue(buf, frame, surface, dock, marks, row);
+        self.queue(buf, frame, surface, dock, marks, publication);
         self.drain()
     }
 
@@ -903,7 +818,7 @@ impl<W: Write> ShadowDiff<W> {
         surface: Option<Surface>,
         dock: Option<Dock>,
         marks: Vec<(usize, u8)>,
-        row: Option<RowWrite>,
+        publication: Option<Transaction>,
     ) {
         let mut pending = Pending {
             #[cfg(feature = "frame-observer")]
@@ -916,7 +831,7 @@ impl<W: Write> ShadowDiff<W> {
             surface,
             dock,
             marks,
-            row,
+            publication,
             park: None,
             min_width: self.geometry.0,
             osc: false,
