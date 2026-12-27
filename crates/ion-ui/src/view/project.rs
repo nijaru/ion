@@ -1,4 +1,7 @@
-use std::{borrow::Cow, collections::VecDeque, mem::size_of, sync::Arc};
+use std::{borrow::Cow, mem::size_of, sync::Arc};
+
+mod publication;
+pub(crate) use publication::Compact;
 
 use ion_ai::{ContentPart, Message};
 use ion_session::{Item, ItemKind, LiveTail, transcript::ImageInfo};
@@ -39,107 +42,6 @@ impl Projector {
             pending.advance(item);
         }
         rows
-    }
-}
-
-pub(crate) struct Compact {
-    rows: VecDeque<Row>,
-    w: u16,
-    // Source positions before and after the staged prompt row. Only an
-    // acknowledged row moves the publication boundary.
-    prompt: Option<PendingPrompt>,
-}
-
-struct PendingPrompt {
-    start: prompt::Cursor,
-    end: prompt::Cursor,
-}
-
-impl Compact {
-    pub(crate) fn new(
-        item: &Item,
-        w: u16,
-        lead_blank: bool,
-        detail: Detail,
-        preview: Option<&Preview>,
-    ) -> Self {
-        let cursor = match Source::new(item, w, detail, false, lead_blank, preview) {
-            Source::Ready(rows) => return Self::from_rows(rows, w),
-            Source::Prompt(cursor) => cursor,
-        };
-        let mut pending = Self {
-            rows: VecDeque::new(),
-            w,
-            prompt: Some(PendingPrompt {
-                start: cursor.clone(),
-                end: cursor,
-            }),
-        };
-        pending.fill(item);
-        if lead_blank && !pending.done() {
-            pending.rows.push_front(Row::default());
-        }
-        pending
-    }
-
-    pub(crate) fn from_rows(rows: Rows, w: u16) -> Self {
-        Self {
-            rows: rows.rows.into(),
-            w,
-            prompt: None,
-        }
-    }
-
-    pub(crate) fn resize(&mut self, item: &Item, w: u16) {
-        if w == self.w || self.done() {
-            return;
-        }
-        self.w = w;
-        if let Some(prompt) = &mut self.prompt {
-            // The optional leading blank precedes the staged line.
-            self.rows.pop_back();
-            prompt.start.resize(w);
-            self.fill(item);
-        } else {
-            self.rows = super::row::reflow(self.rows.drain(..), w);
-        }
-    }
-
-    fn fill(&mut self, item: &Item) {
-        if let Some(prompt) = &mut self.prompt {
-            prompt.end.clone_from(&prompt.start);
-            if let Some(line) = prompt.end.next(item) {
-                self.rows.push_back(line.render());
-            }
-        }
-    }
-
-    pub(crate) fn row(&self) -> Option<&Row> {
-        self.rows.front()
-    }
-
-    pub(crate) fn staged_len(&self) -> usize {
-        self.rows.len()
-    }
-
-    pub(crate) fn keep_tail(&mut self, limit: usize) {
-        // Only tool and compaction cuts can be reclaimed from scrollback.
-        debug_assert!(self.prompt.is_none());
-        self.rows.drain(..self.rows.len().saturating_sub(limit));
-    }
-
-    pub(crate) fn advance(&mut self, item: &Item) {
-        self.rows.pop_front();
-        if self.rows.is_empty()
-            && let Some(prompt) = &mut self.prompt
-        {
-            prompt.start.clone_from(&prompt.end);
-            self.fill(item);
-        }
-    }
-
-    pub(crate) fn done(&self) -> bool {
-        self.rows.is_empty()
     }
 }
 
@@ -212,8 +114,10 @@ fn assistant(out: &mut Rows, msg: &Message, w: u16, thinking: bool) {
             pending_spans.clear();
             return;
         }
-        let before = out.rows.len();
-        if pending_spans.len() == 1 {
+        let before = out.emissions();
+        // Inline checkpoints address the concatenated styled source. Only
+        // History needs to translate offsets back to individual journal parts.
+        if pending_spans.len() == 1 || out.trace.is_some() {
             markdown::append(out, pending_text, pending_spans[0].2, w, *after_thought);
         } else {
             // Render into fresh Rows so Rows::push()'s monotonic clamp against
@@ -234,7 +138,7 @@ fn assistant(out: &mut Rows, msg: &Message, w: u16, thinking: bool) {
                 out.push(row, mapped);
             }
         }
-        *after_thought &= out.rows.len() == before;
+        *after_thought &= out.emissions() == before;
         pending_text.clear();
         pending_spans.clear();
     };
@@ -405,12 +309,15 @@ impl Projection {
         lead_blank: bool,
         preview: Option<&Preview>,
     ) -> Self {
-        match Source::new(item, w, detail, thinking, lead_blank, preview) {
-            Source::Ready(rows) => Self::Ready(Arc::new(rows)),
-            Source::Prompt(cursor) => {
-                Self::Prompt(Arc::new(prompt::Index::new(item, cursor, lead_blank)))
-            }
+        let mut out = Rows::default();
+        if let Some(cursor) = render_item(&mut out, item, w, detail, thinking, preview) {
+            return Self::Prompt(Arc::new(prompt::Index::new(item, cursor, lead_blank)));
         }
+        if lead_blank && !out.rows.is_empty() {
+            out.rows.insert(0, Row::default());
+            out.starts.insert(0, 0);
+        }
+        Self::Ready(Arc::new(out))
     }
 
     pub fn len(&self) -> usize {
@@ -445,7 +352,11 @@ impl Projection {
             Self::Ready(layout) => layout,
             Self::Prompt(index) => {
                 let (rows, starts) = index.rows(item, index.len.saturating_sub(limit)).unzip();
-                Arc::new(Rows { rows, starts })
+                Arc::new(Rows {
+                    rows,
+                    starts,
+                    trace: None,
+                })
             }
         }
     }
@@ -469,87 +380,75 @@ impl Projection {
     }
 }
 
-enum Source {
-    Ready(Rows),
-    Prompt(prompt::Cursor),
-}
-
-impl Source {
-    fn new(
-        item: &Item,
-        w: u16,
-        detail: Detail,
-        thinking: bool,
-        lead_blank: bool,
-        preview: Option<&Preview>,
-    ) -> Self {
-        let mut out = Rows::default();
-        match &item.kind {
-            ItemKind::User(_) | ItemKind::Steer(_) | ItemKind::Operator(_) => {
-                return Self::Prompt(prompt::Cursor::new(w));
+fn render_item(
+    out: &mut Rows,
+    item: &Item,
+    w: u16,
+    detail: Detail,
+    thinking: bool,
+    preview: Option<&Preview>,
+) -> Option<prompt::Cursor> {
+    match &item.kind {
+        ItemKind::User(_) | ItemKind::Steer(_) | ItemKind::Operator(_) => {
+            return Some(prompt::Cursor::new(w));
+        }
+        ItemKind::Peer { mail, text } => {
+            use ion_session::MailKind;
+            let kind = match &mail.kind {
+                MailKind::Note { quiet: true } => "Quiet note",
+                MailKind::Note { quiet: false } => "Note",
+                MailKind::Question => "Question",
+                MailKind::Reply { .. } => "Reply",
+            };
+            out.push(
+                Row::plain(format!("{kind} from {}", mail.from), BRAND).clipped(w),
+                0,
+            );
+            plain(out, text, Style::default(), w, 1);
+        }
+        ItemKind::Assistant(msg) => assistant(out, msg, w, thinking),
+        ItemKind::Tool { .. } => tool::render_into(out, &item.kind, w, detail, preview, usize::MAX),
+        ItemKind::Compaction {
+            local_fallback,
+            summary,
+            pinned,
+            covered_through,
+        } => {
+            let label = if *local_fallback {
+                "local fallback"
+            } else {
+                "summarized"
+            };
+            let mut title = format!("Compaction · {label} through #{}", covered_through.0);
+            if !detail.expanded() {
+                title.push_str(" (Ctrl+O for summary)");
             }
-            ItemKind::Peer { mail, text } => {
-                use ion_session::MailKind;
-                let kind = match &mail.kind {
-                    MailKind::Note { quiet: true } => "Quiet note",
-                    MailKind::Note { quiet: false } => "Note",
-                    MailKind::Question => "Question",
-                    MailKind::Reply { .. } => "Reply",
-                };
-                out.push(
-                    Row::plain(format!("{kind} from {}", mail.from), BRAND).clipped(w),
-                    0,
-                );
-                plain(&mut out, text, Style::default(), w, 1);
+            out.push(Row::plain(title, BRAND).clipped(w), 0);
+            if detail.expanded() {
+                prose(out, summary, w, 1);
             }
-            ItemKind::Assistant(msg) => assistant(&mut out, msg, w, thinking),
-            ItemKind::Tool { .. } => out = tool::render(&item.kind, w, detail, preview),
-            ItemKind::Compaction {
-                local_fallback,
-                summary,
-                pinned,
-                covered_through,
-            } => {
-                let label = if *local_fallback {
-                    "local fallback"
-                } else {
-                    "summarized"
-                };
-                let mut title = format!("Compaction · {label} through #{}", covered_through.0);
-                if !detail.expanded() {
-                    title.push_str(" (Ctrl+O for summary)");
-                }
-                out.push(Row::plain(title, BRAND).clipped(w), 0);
-                if detail.expanded() {
-                    prose(&mut out, summary, w, 1);
-                }
-                if detail.expanded() && !pinned.is_empty() {
-                    plain(
-                        &mut out,
-                        &format!("Pinned\n{}", pinned.join("\n")),
-                        DIM,
-                        w,
-                        summary.len() + 2,
-                    );
-                }
-            }
-            ItemKind::Notice(s) => {
-                let empty = Row::default();
-                out.wrap(
-                    &[crate::Span::new(s, WARN)],
-                    |_, off| off,
-                    (&empty, &empty),
+            if detail.expanded() && !pinned.is_empty() {
+                plain(
+                    out,
+                    &format!("Pinned\n{}", pinned.join("\n")),
+                    DIM,
                     w,
-                    true,
+                    summary.len() + 2,
                 );
             }
         }
-        if lead_blank && !out.rows.is_empty() {
-            out.rows.insert(0, Row::default());
-            out.starts.insert(0, 0);
+        ItemKind::Notice(s) => {
+            let empty = Row::default();
+            out.wrap(
+                &[crate::Span::new(s, WARN)],
+                |_, off| off,
+                (&empty, &empty),
+                w,
+                true,
+            );
         }
-        Self::Ready(out)
     }
+    None
 }
 
 impl Rows {

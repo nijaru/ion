@@ -80,15 +80,14 @@ fn resize_workload_100_42_22_80() {
     pty.wait_visible("workload");
     pty.send("seed-run\r");
     pty.wait_visible("let seed = 42;");
-    // vt100 crops the bottom instead of reflowing. Scroll displaced rows
-    // into history: six lost rows plus two extra for each rule and footer.
-    // The caret moves with the top rule, above the lower rule and footer.
-    pty.parser.process(b"\x1b[12S\x1b[18;2H");
+    // vt100 crops the bottom on shrink. Model displacement by the dock's
+    // reflow before set_size; the published lines themselves fit at 42.
+    shrink_primary(&mut pty.parser, 42, 24);
     pty.resize(42, 24);
     pty.send("stream-run\r");
     pty.wait_visible("pipe-head");
     pty.send("steer-now\rnext-run\x1b[13;3u");
-    pty.wait_visible("2 queued");
+    pty.wait_visible("edit 1 unsent");
     pty.send("\x1b[200~draft-one\ndraft-two\nlast-end\x1b[201~\x1b[D\x1b[D\x1b[D!");
     pty.wait_visible("last-!end");
     check_workload(&mut pty);
@@ -116,6 +115,24 @@ fn resize_workload_100_42_22_80() {
     pty.send("\x03/quit\r");
     pty.wait_for("ION_FIXTURE_OK");
     pty.finish();
+}
+
+fn shrink_primary(parser: &mut vt100::Parser, cols: u16, rows: u16) {
+    let s = parser.screen();
+    let (height, width) = s.size();
+    let (y, x) = s.cursor_position();
+    let mut displaced = height - rows;
+    let mut caret = y;
+    for (i, row) in s.rows(0, width).enumerate() {
+        let cells = ion_tui::layout::width(&row, width) as u16;
+        let extra = cells.saturating_sub(1) / cols;
+        displaced += extra;
+        if i < usize::from(y) {
+            caret += extra;
+        }
+    }
+    parser
+        .process(format!("\x1b[{displaced}S\x1b[{};{}H", caret + 1 - displaced, x + 1).as_bytes());
 }
 
 fn check_workload(pty: &mut Pty) {

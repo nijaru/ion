@@ -5,6 +5,7 @@ use ion_session::{ArtifactId, ArtifactRef, Item, ItemId, ItemKind};
 pub(crate) const LIMIT: usize = 64 * 1024;
 pub(crate) const TAIL: usize = 8 * 1024;
 
+#[derive(Clone)]
 pub(crate) struct Preview {
     pub text: String,
     pub tail: Option<String>,

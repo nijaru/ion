@@ -218,7 +218,13 @@ impl Markdown {
                 }
             }
             Event::Rule => {
-                self.add(&"─".repeat(usize::from(self.w.min(24))), BORDER, at);
+                // A rule is decoration, not a run with a width-dependent
+                // continuation offset. Fit it beside the quote/list rail.
+                let rail =
+                    self.quotes * 2 + self.lists.iter().map(|list| list.indent).sum::<usize>();
+                let w = usize::from(self.w.max(1));
+                let inner = if rail < w { w - rail } else { w };
+                self.add(&"─".repeat(inner.min(24)), BORDER, at);
                 self.break_block();
             }
             _ => {}
@@ -382,7 +388,7 @@ impl Markdown {
 
     fn break_block(&mut self) {
         self.flush();
-        self.blank = !self.out.rows.is_empty();
+        self.blank = self.out.emissions() != 0;
     }
 
     fn flush(&mut self) {

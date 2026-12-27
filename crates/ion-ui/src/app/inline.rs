@@ -42,14 +42,12 @@ pub(super) struct Publication {
     group: ItemGroup,
 }
 
-// One cut per mutable publication, not per row. The writer knows which
-// prefix has left the screen. Keep the staged height (including rows still
-// in flight) so a mid-write toggle never discards the unpublished answer.
+// Reclaim only from a known source boundary still owned by the writer.
+// A visible row count cannot identify a suffix after regrouping or resize.
 struct Cut {
     mark: InlineMark,
     start: usize,
     previous: ItemGroup,
-    height: usize,
 }
 
 #[derive(Default)]
@@ -58,7 +56,6 @@ pub(super) struct Recent {
     tools: crate::ToolDisplay,
     expanded: bool,
     pub(super) releasing: bool,
-    partial: Option<usize>,
 }
 
 impl TuiApp {
@@ -85,7 +82,6 @@ impl TuiApp {
             mark,
             start,
             previous: self.prev_visible_group,
-            height: 0,
         });
     }
 
@@ -122,11 +118,7 @@ impl TuiApp {
                 }
                 _ => false,
             };
-            // Disclosure can borrow a whole visible block, never a suffix of
-            // one whose heading is already in scrollback.
-            let height = if disclosure { 0 } else { cut.height };
-            if affected && let Some(skipped) = out.reclaim_visible(cut.mark, height) {
-                self.recent.partial = (skipped != 0).then(|| cut.height - skipped);
+            if affected && out.reclaim_inline(cut.mark) {
                 self.next_item = cut.start;
                 self.prev_visible_group = cut.previous;
                 self.publication = None;
@@ -204,7 +196,7 @@ impl TuiApp {
                 }
                 if let Some(p) = &mut self.publication {
                     p.rows.resize(
-                        &self.transcript.items()[self.next_item],
+                        &self.transcript.items()[self.next_item..p.end],
                         content_width(self.size.0),
                     );
                 }
@@ -273,7 +265,7 @@ impl TuiApp {
         let w = content_width(self.size.0);
         let lead = group.lead_blank(Some(self.prev_visible_group), false);
         let diffs = self.tool_display.inline_diffs;
-        let (mut rows, end) = if group == ItemGroup::Tool && self.tool_display.grouped {
+        let (rows, end) = if group == ItemGroup::Tool && self.tool_display.grouped {
             let batch = tool_batch(items, self.next_item);
             let end = self.next_item + batch.len();
             let mut waiting = false;
@@ -290,18 +282,7 @@ impl TuiApp {
                 return false;
             }
             (
-                Compact::from_rows(
-                    render_group(
-                        batch,
-                        w,
-                        lead,
-                        diffs,
-                        &self.viewport.artifacts,
-                        usize::MAX,
-                        None,
-                    ),
-                    w,
-                ),
+                Compact::batch(batch, w, lead, diffs, &self.viewport.artifacts),
                 end,
             )
         } else {
@@ -321,14 +302,6 @@ impl TuiApp {
                 self.next_item + 1,
             )
         };
-        if let Some(limit) = self.recent.partial.take() {
-            rows.keep_tail(limit);
-        }
-        if let Some(cut) = self.recent.cuts.back_mut()
-            && cut.start == self.next_item
-        {
-            cut.height = rows.staged_len();
-        }
         self.publication = Some(Publication { rows, end, group });
         true
     }

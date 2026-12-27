@@ -1981,7 +1981,10 @@ async fn stopping_a_build_restores_only_unsent_work_above_the_current_draft() {
     tty.send("only the library\rskip docs\rreview changes\x1b[13;3ukeep draft")
         .await;
     tty.until_frame("two accepted corrections, one unsent task", |frame| {
-        frame.contains("edit 1 unsent")
+        // A steer in flight is neither editable nor admitted. Wait for both
+        // accepted steers as well as the unsent follow-up before reading WAL.
+        frame.contains("3 queued")
+            && frame.contains("edit 1 unsent")
             && frame.contains("Follow-up: review changes")
             && frame.contains("keep draft")
     })

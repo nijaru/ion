@@ -3,7 +3,10 @@ use pulldown_cmark::Alignment;
 use crate::display::width;
 
 use super::{Row, Rows, Style};
-use crate::view::{row::CellRun, style::BORDER};
+use crate::view::{
+    row::{CellRun, Checkpoint},
+    style::BORDER,
+};
 
 pub(super) struct Table {
     pub at: usize,
@@ -50,19 +53,9 @@ impl Table {
         let gap = sep.chars().count();
         let room = usize::from(w).saturating_sub(n.saturating_sub(1) * gap);
         let empty = Row::default();
-        if room < n {
-            for (at, cells) in self.rows {
-                let mut line = Row::default();
-                for (i, cell) in cells.into_iter().enumerate() {
-                    if i != 0 {
-                        line.push(" │ ", BORDER);
-                    }
-                    line.spans.extend(cell.spans);
-                }
-                out.wrap(&line.spans, |_, _| at, (&empty, &empty), w, true);
-            }
-            return;
-        }
+        // At less than one cell per column, stack the same cell sources.
+        // Never flatten them with separators: a later width can fit columns again.
+        let stacked = room < n;
         let mut cols = vec![1; n];
         for (_, cells) in &self.rows {
             for (col, cell) in cols.iter_mut().zip(cells) {
@@ -71,7 +64,9 @@ impl Table {
                 }
             }
         }
-        if cols.iter().sum::<usize>() > room {
+        if stacked {
+            cols.fill(usize::from(w));
+        } else if cols.iter().sum::<usize>() > room {
             let mut lo = 1;
             let mut hi = room;
             while lo < hi {
@@ -91,10 +86,23 @@ impl Table {
             }
         }
         for (i, (at, cells)) in self.rows.into_iter().enumerate() {
+            let mut cursor = out.begin_block();
+            if out.published(cursor.block) && i != 0 {
+                continue;
+            }
             let wrapped: Vec<_> = cells
                 .into_iter()
                 .zip(&cols)
-                .map(|(mut cell, &col)| {
+                .enumerate()
+                .map(|(j, (mut cell, &col))| {
+                    let offset = match cursor.column {
+                        Some(active) if j < active => None,
+                        Some(active) if j == active => Some(cursor.byte),
+                        _ => cursor.cells.get(j).copied().unwrap_or(Some(0)),
+                    };
+                    let Some(byte) = offset else {
+                        return Rows::default();
+                    };
                     if let Some(first) = cell.spans.first_mut() {
                         let start =
                             first.text.len() - first.text.trim_start_matches([' ', '\t']).len();
@@ -104,13 +112,45 @@ impl Table {
                         last.text
                             .truncate(last.text.trim_end_matches([' ', '\t']).len());
                     }
-                    let mut cell_rows = Rows::default();
+                    let mut cell_rows = if out.trace.is_some() {
+                        Rows::recording(Checkpoint {
+                            byte,
+                            ..Checkpoint::default()
+                        })
+                    } else {
+                        Rows::default()
+                    };
                     cell_rows.wrap(&cell.spans, |_, _| at, (&empty, &empty), col as u16, true);
-                    cell_rows.rows
+                    cell_rows
                 })
                 .collect();
-            let height = wrapped.iter().map(Vec::len).max().unwrap_or(1);
+            let position =
+                |cell: &Rows, y: usize| cell.trace.as_ref()?.positions.get(y).map(|p| p.byte);
+            if stacked {
+                for (j, cell) in wrapped.iter().enumerate() {
+                    for (y, row) in cell.rows.iter().enumerate() {
+                        if out.trace.is_some() {
+                            cursor.column = Some(j);
+                            cursor.byte = position(cell, y).unwrap_or_default();
+                        }
+                        out.emit(row.clone(), at, cursor.clone());
+                    }
+                }
+                if i == 0 {
+                    out.begin_block();
+                }
+                continue;
+            }
+            let height = wrapped
+                .iter()
+                .map(|cell| cell.rows.len())
+                .max()
+                .unwrap_or(1);
             for y in 0..height {
+                if out.trace.is_some() {
+                    cursor.column = None;
+                    cursor.cells = wrapped.iter().map(|cell| position(cell, y)).collect();
+                }
                 let mut row = Row::default();
                 let mut runs = Vec::new();
                 let mut offset = 0;
@@ -121,7 +161,7 @@ impl Table {
                     }
                     let cell = wrapped
                         .get(j)
-                        .and_then(|rows| rows.get(y))
+                        .and_then(|cell| cell.rows.get(y))
                         .unwrap_or(&empty);
                     let text = cell.text();
                     let pad = col.saturating_sub(width(&text, col as u16));
@@ -147,7 +187,7 @@ impl Table {
                     }
                 }
                 row.cells = runs.into_boxed_slice();
-                out.push(row, at);
+                out.emit(row, at, cursor.clone());
             }
             if i == 0 {
                 let bar = cols

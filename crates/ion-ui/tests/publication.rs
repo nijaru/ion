@@ -116,6 +116,59 @@ fn resize_retries_only_rows_whose_lf_never_reached_the_writer() {
 }
 
 #[test]
+fn resize_resumes_a_blocked_styled_list_at_the_acknowledged_source_byte() {
+    for accept_lf in [false, true] {
+        let mut app = TuiApp::new(22, 18);
+        let writer = Rc::new(RefCell::new(Out::default()));
+        let mut out = ShadowDiff::new(Writer(writer.clone()));
+        let now = Instant::now();
+        let mut events = VecDeque::new();
+        app.pump(&mut events, now, &mut out).unwrap();
+        {
+            let mut writer = writer.borrow_mut();
+            writer.armed = true;
+            writer.arm_after = Some("first-word");
+            writer.accept_lf = accept_lf;
+        }
+        app.notice(Notice::Committed(Record {
+            seq: Seq(1),
+            entry: Entry::AssistantCommitted {
+                turn: TurnId(1),
+                attempt: ion_session::AttemptId(1),
+                input_rev: Seq(0),
+                msg: Message {
+                    role: Role::Assistant,
+                    parts: vec![ContentPart::Text(
+                        "- **first-word secondword thirdword fourthword**".into(),
+                    )],
+                },
+                stop: ion_ai::StopReason::EndTurn,
+                usage: None,
+                response_id: None,
+            },
+        }))
+        .unwrap();
+        assert_eq!(app.pump(&mut events, now, &mut out).unwrap(), None);
+        events.push_back(TermEvent::Resize(80, 28));
+        writer.borrow_mut().blocked = false;
+        app.pump(&mut events, now, &mut out).unwrap();
+        let writer = writer.borrow();
+        let retry = std::str::from_utf8(&writer.buf[writer.at.unwrap()..]).unwrap();
+        assert_eq!(
+            retry.matches('•').count(),
+            usize::from(!accept_lf),
+            "{retry:?}"
+        );
+        assert_eq!(retry.matches("first-word").count(), usize::from(!accept_lf));
+        assert_eq!(
+            retry.matches("secondword thirdword fourthword").count(),
+            1,
+            "{retry:?}"
+        );
+    }
+}
+
+#[test]
 fn resize_retries_a_slack_row_before_consuming_the_next_row() {
     let mut app = TuiApp::new(40, 16);
     let writer = Rc::new(RefCell::new(Out::default()));

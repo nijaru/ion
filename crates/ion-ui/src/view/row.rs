@@ -1,4 +1,4 @@
-use std::{collections::VecDeque, mem::size_of, ops::Range};
+use std::{mem::size_of, ops::Range};
 
 use ion_tui::layout::{BreakPolicy, graphemes, lines};
 
@@ -12,7 +12,6 @@ use crate::{
 pub(crate) struct Row {
     pub spans: Vec<Span>,
     pub(super) prefix: usize,
-    pub(super) prose: bool,
     // Only multi-line table rows need separate reading order per column.
     pub(super) cells: Box<[CellRun]>,
     pub wrap: Wrap,
@@ -130,10 +129,39 @@ impl Row {
     }
 }
 
+/// A block is one semantic emission (paragraph, code line, label or table
+/// record), not a visual row. Offsets address its unwrapped styled source.
+#[derive(Default, Clone, Debug)]
+pub(super) struct Checkpoint {
+    pub block: usize,
+    pub byte: usize,
+    // Stacked cells advance in source order. Store a single active column
+    // rather than copying a potentially unbounded vector for every line.
+    pub column: Option<usize>,
+    pub cells: Box<[Option<usize>]>,
+}
+
+// History uses journal anchors. Only a pending inline publication needs
+// exact restart positions, including simultaneous progress in several cells.
+#[derive(Default)]
+pub(super) struct Trace {
+    resume: Checkpoint,
+    block: usize,
+    pub positions: Vec<Checkpoint>,
+}
+
 #[derive(Default)]
 pub(crate) struct Rows {
     pub rows: Vec<Row>,
     pub starts: Vec<usize>,
+    pub(super) trace: Option<Box<Trace>>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Window {
+    All,
+    Head(usize),
+    Tail(usize),
 }
 
 pub(super) fn row_at(starts: &[usize], source: usize, sub_row: usize) -> usize {
@@ -143,7 +171,54 @@ pub(super) fn row_at(starts: &[usize], source: usize, sub_row: usize) -> usize {
 }
 
 impl Rows {
+    pub(super) fn recording(resume: Checkpoint) -> Self {
+        Self {
+            trace: Some(Box::new(Trace {
+                resume,
+                ..Trace::default()
+            })),
+            ..Self::default()
+        }
+    }
+
+    /// Markdown spacing follows logical emissions even when a restart skips
+    /// the already published prefix without laying it out.
+    pub(super) fn emissions(&self) -> usize {
+        self.trace.as_ref().map_or(self.rows.len(), |t| t.block)
+    }
+
+    pub(super) fn published(&self, block: usize) -> bool {
+        self.trace.as_ref().is_some_and(|t| block < t.resume.block)
+    }
+
+    pub(super) fn begin_block(&mut self) -> Checkpoint {
+        let Some(trace) = &mut self.trace else {
+            return Checkpoint::default();
+        };
+        let block = trace.block;
+        trace.block += 1;
+        if block == trace.resume.block {
+            trace.resume.clone()
+        } else {
+            Checkpoint {
+                block,
+                ..Checkpoint::default()
+            }
+        }
+    }
+
     pub fn push(&mut self, row: Row, at: usize) {
+        let checkpoint = self.begin_block();
+        self.emit(row, at, checkpoint);
+    }
+
+    pub(super) fn emit(&mut self, row: Row, at: usize, checkpoint: Checkpoint) {
+        if let Some(trace) = &mut self.trace {
+            if checkpoint.block < trace.resume.block {
+                return;
+            }
+            trace.positions.push(checkpoint);
+        }
         self.rows.push(row);
         self.starts
             .push(at.max(self.starts.last().copied().unwrap_or(0)));
@@ -169,10 +244,32 @@ impl Rows {
         &mut self,
         runs: &[Span],
         source: impl Fn(usize, usize) -> usize,
-        (prefix, next): (&Row, &Row),
+        rails: (&Row, &Row),
         w: u16,
         prose: bool,
     ) {
+        let policy = if prose {
+            BreakPolicy::Prose
+        } else {
+            BreakPolicy::Literal
+        };
+        self.wrap_selected(runs, source, rails, w, policy, Window::All);
+    }
+
+    /// Select visual ranges once, before rendering glyphs or clipping labels.
+    pub(super) fn wrap_selected(
+        &mut self,
+        runs: &[Span],
+        source: impl Fn(usize, usize) -> usize,
+        (prefix, next): (&Row, &Row),
+        w: u16,
+        policy: BreakPolicy,
+        window: Window,
+    ) -> bool {
+        let mut checkpoint = self.begin_block();
+        if self.published(checkpoint.block) {
+            return false;
+        }
         let w = w.max(1);
         let joined: String;
         let text = if let [run] = runs {
@@ -190,14 +287,29 @@ impl Rows {
         };
         let mut i = 0;
         let mut start = 0;
-        let policy = if prose {
-            BreakPolicy::Prose
-        } else {
-            BreakPolicy::Literal
+        let offset = checkpoint.byte;
+        let mut ranges = lines(&text[offset..], inner, policy);
+        let mut tail = std::collections::VecDeque::new();
+        let mut clipped = false;
+        let limit = match window {
+            Window::Tail(n) if offset == 0 => {
+                for line in &mut ranges {
+                    if tail.len() == n {
+                        tail.pop_front();
+                        clipped = true;
+                    }
+                    tail.push_back(line);
+                }
+                n
+            }
+            Window::Head(n) => n,
+            _ => usize::MAX,
         };
-        let ranges = lines(text, inner, policy).map(|line| line.range);
         let mut prev: Option<Range<usize>> = None;
-        for (j, r) in ranges.enumerate() {
+        let mut selected = tail.into_iter().chain(ranges);
+        for line in selected.by_ref().take(limit) {
+            let r = offset + line.range.start..offset + line.range.end;
+            let first = checkpoint.byte == 0;
             // A trailing newline leaves an empty row at the end of the last span.
             while i + 1 < runs.len() && start + runs[i].text.len() <= r.start {
                 start += runs[i].text.len();
@@ -206,14 +318,13 @@ impl Rows {
             let at = source(i, r.start - start);
             let mut row = if inner == w {
                 Row::default()
-            } else if j == 0 {
+            } else if first {
                 prefix.clone()
             } else {
                 next.clone()
             };
-            row.prose = prose;
             row.prefix = row.spans.iter().map(|s| s.text.len()).sum();
-            if inner != w && (j != 0 || prefix == next) {
+            if inner != w && (!first || prefix == next) {
                 row.continuation.indent = indent as u16;
             }
             if let Some(last) = prev {
@@ -222,6 +333,7 @@ impl Rows {
             prev = Some(r.clone());
             // Wrapping already chose grapheme boundaries. Printable ASCII
             // needs neither glyph substitution nor cross-span clustering.
+            let consumed_to = offset + line.consumed_to;
             let line = &text[r.clone()];
             if !line.is_empty() && printable_ascii(line) {
                 let mut pos = r.start;
@@ -232,75 +344,23 @@ impl Rows {
                     i += 1;
                 }
                 row.push(&text[pos..r.end], runs[i].style);
-                self.push(row, at);
-                continue;
-            }
-            row.push_glyphs(line, inner, |off| {
-                while runs
-                    .get(i)
-                    .is_some_and(|s| start + s.text.len() <= off + r.start)
-                {
-                    start += runs[i].text.len();
-                    i += 1;
-                }
-                runs[i].style
-            });
-            self.push(row, at);
-        }
-    }
-}
-
-// Only the unpublished suffix is available here. Undo soft wraps within
-// that suffix, preserving styled runs and hard breaks (including blank rows).
-pub(super) fn reflow(rows: impl Iterator<Item = Row>, w: u16) -> VecDeque<Row> {
-    let mut rows = rows.peekable();
-    let mut out = Rows::default();
-    while let Some(first) = rows.next() {
-        let mut body = Row::default();
-        let prefix = split_prefix(&first, &mut body);
-        let mut next = None;
-        while let Some(row) = rows.next_if(|r| r.wrap != Wrap::Break) {
-            // The gap also counts trailing spaces already in the rendered row.
-            let gap = row.continuation.gap.unwrap_or(0);
-            if first.prose && gap != 0 {
-                let trailing = body
-                    .spans
-                    .iter()
-                    .rev()
-                    .flat_map(|s| s.text.bytes().rev())
-                    .take(gap)
-                    .take_while(|&b| b == b' ')
-                    .count();
-                let style = body.spans.last().map_or_default(|s| s.style);
-                body.push(&" ".repeat(gap.saturating_sub(trailing)), style);
-            }
-            let rail = split_prefix(&row, &mut body);
-            next.get_or_insert(rail);
-        }
-        // A single-row list item has no continuation to sample. Hang
-        // new rows under its text rather than repeating the bullet.
-        let next = next.unwrap_or_else(|| {
-            if first.prefix != 0 && first.continuation.indent == 0 {
-                Row::plain(" ".repeat(width(&prefix.text(), w)), Default::default())
             } else {
-                prefix.clone()
+                row.push_glyphs(line, inner, |off| {
+                    while runs
+                        .get(i)
+                        .is_some_and(|s| start + s.text.len() <= off + r.start)
+                    {
+                        start += runs[i].text.len();
+                        i += 1;
+                    }
+                    runs[i].style
+                });
             }
-        });
-        out.wrap(&body.spans, |_, _| 0, (&prefix, &next), w, first.prose);
+            self.emit(row, at, checkpoint.clone());
+            checkpoint.byte = consumed_to;
+        }
+        clipped || selected.next().is_some()
     }
-    out.rows.into()
-}
-
-fn split_prefix(row: &Row, body: &mut Row) -> Row {
-    let mut prefix = Row::default();
-    let mut left = row.prefix;
-    for span in &row.spans {
-        let n = left.min(span.text.len());
-        prefix.push(&span.text[..n], span.style);
-        body.push(&span.text[n..], span.style);
-        left -= n;
-    }
-    prefix
 }
 
 pub(crate) fn flow(s: &str, w: u16) -> impl Iterator<Item = Range<usize>> {

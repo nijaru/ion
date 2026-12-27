@@ -3,7 +3,7 @@ mod shortcuts;
 
 use std::ops::Range;
 
-use unicode_segmentation::UnicodeSegmentation;
+use ion_tui::layout::{BreakPolicy, graphemes, lines as visual_lines};
 
 use super::{
     Surface, TuiApp,
@@ -511,19 +511,21 @@ impl TuiApp {
             let w = w.saturating_sub(prefix.len() as u16);
             // Bound the preview without cutting a combining sequence or
             // treating every scalar of a joined emoji as a separate cell.
-            let preview: String = text
-                .graphemes(true)
+            let preview: String = graphemes(text)
                 .take(usize::from(w) * lines + 1)
-                .map(|g| match g {
+                .map(|(_, g)| match g {
                     "\r" => "",
                     "\n" | "\r\n" if lines > 1 => "\n",
                     _ if g.chars().any(char::is_control) => " ",
-                    _ => crate::display::glyph(g, w, 0).0,
+                    _ => g,
                 })
                 .collect();
-            for (i, part) in flow(&preview, w).take(lines).enumerate() {
-                let line = &preview[part.clone()];
-                let text = if i + 1 == lines && part.end < preview.len() {
+            for (i, part) in visual_lines(&preview, w, BreakPolicy::Prose)
+                .take(lines)
+                .enumerate()
+            {
+                let line = &preview[part.range];
+                let text = if i + 1 == lines && part.continues {
                     clip(&format!("{line}…"), w)
                 } else {
                     line.to_owned()

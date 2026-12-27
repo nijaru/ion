@@ -36,7 +36,6 @@ impl Line<'_> {
         } else {
             Row::default()
         };
-        row.prose = true;
         if let Some(last) = self.previous {
             row.join(&self.text, last, self.range.clone());
         }

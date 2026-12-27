@@ -2,15 +2,16 @@ use ion_session::{
     Item, ItemKind, ToolStatus,
     transcript::{ChildTool, ImageInfo},
 };
+use ion_tui::layout::BreakPolicy;
 
 use crate::{
     Style,
-    display::{clip, clip_left, clip_middle, spans, width},
+    display::{clip, clip_left, clip_middle, width},
 };
 
 use super::{
     artifact::{Artifacts, Preview, Request, TAIL},
-    row::{Row, Rows},
+    row::{Row, Rows, Window},
     style::{ADD, BOLD, BORDER, DIM, ERR, OK, REMOVE, WARN},
 };
 
@@ -76,17 +77,21 @@ pub(super) fn image(img: &ImageInfo) -> String {
     format!("[image: {}, {size}]", img.media_type)
 }
 
+#[cfg(test)]
 pub(super) fn render(kind: &ItemKind, w: u16, detail: Detail, captured: Option<&Preview>) -> Rows {
-    render_bounded(kind, w, detail, captured, usize::MAX)
+    let mut rows = Rows::default();
+    render_into(&mut rows, kind, w, detail, captured, usize::MAX);
+    rows
 }
 
-fn render_bounded(
+pub(super) fn render_into(
+    out: &mut Rows,
     kind: &ItemKind,
     w: u16,
     detail: Detail,
     captured: Option<&Preview>,
     cap: usize,
-) -> Rows {
+) {
     let ItemKind::Tool {
         tool,
         status,
@@ -100,9 +105,9 @@ fn render_bounded(
         ..
     } = kind
     else {
-        return Rows::default();
+        return;
     };
-    let mut out = Rows::default();
+    let cap = cap.saturating_add(out.rows.len());
     let branch = match detail {
         Detail::Branch { last, .. } => Some(last),
         _ => None,
@@ -203,11 +208,11 @@ fn render_bounded(
         // Keep a wrapped command distinct from its output, but start both
         // at the same column even when a narrow terminal shortens the rail.
         let indent = " ".repeat(width(&rail.text(), w));
-        target_rows(&mut out, target, w, &Row::plain(indent, DIM));
+        target_rows(out, target, w, &Row::plain(indent, DIM));
     }
     if let Some(summary) = summary {
         if detail.expanded() {
-            output_line(&mut out, true, &summary, DIM, &rail, w, 1);
+            output_line(out, true, &summary, DIM, &rail, w, 1);
         }
     } else if detail.expanded() {
         let prose = prose_output(tool, *status);
@@ -220,7 +225,7 @@ fn render_bounded(
             && !text.contains(err)
             && !tail.is_some_and(|s| s.contains(err))
         {
-            output_line(&mut out, true, err, ERR, &rail, w, at);
+            output_line(out, true, err, ERR, &rail, w, at);
             at += err.len() + 1;
         }
         let text = if error
@@ -246,7 +251,7 @@ fn render_bounded(
             } else {
                 Style::default()
             };
-            output_line(&mut out, prose, line, style, &rail, w, at);
+            output_line(out, prose, line, style, &rail, w, at);
             at += line.len() + 1;
         }
         if let Some(tail) = tail {
@@ -257,12 +262,12 @@ fn render_bounded(
             at += tail.len() + 1;
         }
         for img in images {
-            metadata(&mut out, &image(img), w, at);
+            metadata(out, &image(img), w, at);
             at += 1;
         }
         if let Some(a) = artifact {
             if captured.is_some_and(|p| p.clipped) {
-                metadata(&mut out, "[Preview limited to 64 KiB]", w, at);
+                metadata(out, "[Preview limited to 64 KiB]", w, at);
             } else if captured.is_none() {
                 let id: String = a.id.0.chars().take(12).collect();
                 let label = if a.complete {
@@ -270,7 +275,7 @@ fn render_bounded(
                 } else {
                     "partial output captured"
                 };
-                metadata(&mut out, &format!("[{label}: artifact {id}]"), w, at);
+                metadata(out, &format!("[{label}: artifact {id}]"), w, at);
             }
         }
     } else if matches!(status, ToolStatus::Error | ToolStatus::Unknown) {
@@ -299,14 +304,17 @@ fn render_bounded(
         };
         // Keep compact diagnostics bounded even for a single enormous
         // stderr line, but show a wrap rather than silently losing the cause.
-        let inner = w.saturating_sub(width(&rail.text(), w) as u16).max(1);
         let limit = cap.saturating_sub(out.rows.len()).min(3);
         if limit > 0 {
-            let mut lines = super::flow(text, inner);
-            let end = lines.nth(limit - 1).map_or(text.len(), |r| r.end);
-            let clipped = lines.next().is_some();
             let style = status_style(*status);
-            output_line(&mut out, true, &text[..end], style, &rail, w, 1);
+            let clipped = out.wrap_selected(
+                &[crate::Span::new(text, style)],
+                |_, off| 1 + off,
+                (&rail, &rail),
+                w,
+                BreakPolicy::Prose,
+                Window::Head(limit),
+            );
             if clipped && let Some(last) = out.rows.last_mut() {
                 last.push("…", style);
                 *last = last.clipped(w);
@@ -320,21 +328,24 @@ fn render_bounded(
         };
         let mut line_clipped = false;
         for &(line, style) in preview {
-            line_clipped |= line_row(&mut out, line, style, &rail, w);
+            line_clipped |= line_row(out, line, style, &rail, w);
         }
         if extra > 0 {
             let more = if partial || clipped { "≥" } else { "" };
             line_row(
-                &mut out,
+                out,
                 &format!("… {more}+{extra} more lines (Ctrl+O)"),
                 DIM,
                 &rail,
                 w,
             );
         } else if partial || clipped {
-            line_row(&mut out, "… more lines clipped (Ctrl+O)", DIM, &rail, w);
+            line_row(out, "… more lines clipped (Ctrl+O)", DIM, &rail, w);
         } else if line_clipped {
-            line_row(&mut out, "… lines clipped (Ctrl+O)", DIM, &rail, w);
+            line_row(out, "… lines clipped (Ctrl+O)", DIM, &rail, w);
+        } else {
+            // Reserve the optional disclosure's identity across widths.
+            out.begin_block();
         }
     } else if matches!(detail, Detail::Inline(_))
         && tool == "bash"
@@ -351,25 +362,26 @@ fn render_bounded(
             } else {
                 0
             };
-        let shortened = output_tail(&mut out, lines, Style::default(), &rail, w);
+        let shortened = output_tail(out, lines, Style::default(), &rail, w);
         if total > 3 && !partial {
             let bound = if clipped { "≥" } else { "" };
             line_row(
-                &mut out,
+                out,
                 &format!("… Ctrl+O: {bound}{total} lines total"),
                 DIM,
                 &rail,
                 w,
             );
         } else if shortened || clipped || total > 3 {
-            line_row(&mut out, "… Ctrl+O for details", DIM, &rail, w);
+            line_row(out, "… Ctrl+O for details", DIM, &rail, w);
+        } else {
+            out.begin_block();
         }
     }
     let room = cap.saturating_sub(out.rows.len());
     if room > 0 && !children.is_empty() {
-        nested(&mut out, children, w, detail, branch, room);
+        nested(out, children, w, detail, branch, room);
     }
-    out
 }
 
 const NESTED_VISIBLE: usize = 4;
@@ -523,31 +535,20 @@ pub(super) fn output_tail<'a>(
     w: u16,
 ) -> bool {
     const LIMIT: usize = 3;
-    let inner = w.saturating_sub(width(&rail.text(), w) as u16).max(1);
-    let mut tail = Vec::with_capacity(LIMIT);
-    let mut starts = std::collections::VecDeque::with_capacity(LIMIT);
-    let mut remaining = LIMIT;
-    let mut shortened = false;
-    for line in lines.rev().take(LIMIT) {
-        if remaining == 0 {
-            shortened = true;
-            break;
-        }
-        starts.clear();
-        for r in spans(line, inner) {
-            if starts.len() == remaining {
-                starts.pop_front();
-                shortened = true;
-            }
-            starts.push_back(r.start);
-        }
-        tail.push(&line[starts[0]..]);
-        remaining -= starts.len();
+    let mut tail = lines.rev().take(LIMIT).collect::<Vec<_>>();
+    if tail.is_empty() {
+        return false;
     }
-    for line in tail.into_iter().rev() {
-        out.literal(line, style, rail, rail, w, out.rows.len());
-    }
-    shortened
+    tail.reverse();
+    let at = out.rows.len();
+    out.wrap_selected(
+        &[crate::Span::new(tail.join("\n"), style)],
+        |_, off| at + off,
+        (rail, rail),
+        w,
+        BreakPolicy::Literal,
+        Window::Tail(LIMIT),
+    )
 }
 
 fn diagnostic(text: &str) -> Option<&str> {
@@ -1003,7 +1004,9 @@ pub(super) fn group_child(
 ) -> Rows {
     let req = detail.request(item);
     let captured = req.as_ref().and_then(|r| artifacts.get(&r.artifact.id));
-    render_bounded(&item.kind, w, detail, captured, cap)
+    let mut rows = Rows::default();
+    render_into(&mut rows, &item.kind, w, detail, captured, cap);
+    rows
 }
 
 pub(super) fn output_rail(w: u16, branch: Option<bool>, error: bool) -> Row {
@@ -1041,16 +1044,15 @@ fn diff_style(line: &str, hunk: &mut bool) -> Style {
 }
 
 fn line_row(out: &mut Rows, line: &str, style: Style, rail: &Row, w: u16) -> bool {
-    let mut rows = Rows::default();
-    let w = w.max(1);
-    let margin = width(&rail.text(), w) as u16;
-    let inner = if margin < w { w - margin } else { w };
-    let end = spans(line, inner).next().map_or(0, |r| r.end);
-    rows.literal(&line[..end], style, rail, rail, w, 0);
-    if let Some(row) = rows.rows.into_iter().next() {
-        out.push(row, out.rows.len());
-    }
-    end < line.len()
+    let at = out.rows.len();
+    out.wrap_selected(
+        &[crate::Span::new(line, style)],
+        |_, _| at,
+        (rail, rail),
+        w,
+        BreakPolicy::Literal,
+        Window::Head(1),
+    )
 }
 
 #[cfg(test)]

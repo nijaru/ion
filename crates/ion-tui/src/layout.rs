@@ -1,7 +1,7 @@
 //! Cell geometry over source bytes. Only rendering substitutes display glyphs.
 use std::ops::Range;
 
-use unicode_linebreak::linebreaks;
+use unicode_linebreak::{BreakClass, break_property, linebreaks};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -111,6 +111,15 @@ pub fn line(text: &str, start: usize, w: u16, policy: BreakPolicy) -> VisualLine
     }
 }
 
+// A Unicode Prepend character can share a cluster with an ASCII space.
+// Trimming scalars could leave half a cluster at the end of the line.
+fn unpadded_len(s: &str) -> usize {
+    if !s.ends_with(' ') {
+        return s.len();
+    }
+    s.len() - graphemes(s).rev().take_while(|(_, g)| *g == " ").count()
+}
+
 fn split(s: &str, overflow: usize, g: &str, policy: BreakPolicy) -> (usize, usize) {
     if policy == BreakPolicy::Literal {
         return (overflow, overflow);
@@ -121,13 +130,16 @@ fn split(s: &str, overflow: usize, g: &str, policy: BreakPolicy) -> (usize, usiz
         if policy == BreakPolicy::Editable {
             return (overflow + 1, overflow + 1);
         }
-        let end = fits.trim_end_matches(' ').len();
+        let end = unpadded_len(fits);
         let used = graphemes(&s[overflow..])
             .take_while(|(_, g)| *g == " ")
             .count();
         return (end, overflow + used);
     }
-    if policy == BreakPolicy::Editable && g.chars().all(char::is_whitespace) {
+    if policy == BreakPolicy::Editable
+        && g.chars()
+            .all(|c| c.is_whitespace() && break_property(c as u32) != BreakClass::NonBreakingGlue)
+    {
         return (overflow, overflow);
     }
     // Include the first overflowing cluster as lookahead. The synthetic
@@ -142,7 +154,7 @@ fn split(s: &str, overflow: usize, g: &str, policy: BreakPolicy) -> (usize, usiz
         }
     }
     let visible = if policy == BreakPolicy::Prose && end > indent {
-        s[..end].trim_end_matches(' ').len()
+        unpadded_len(&s[..end])
     } else {
         end
     };
@@ -160,6 +172,7 @@ mod tests {
             "   one    two   ",
             "你好，世界。",
             "a\u{a0}bc",
+            "x\u{600}   abc",
             "e\u{301} 👩🏽‍💻\x1b",
             "https://example.org/abcdefghijklmnopqrstuvwxyz?q=long-token",
         ] {
@@ -194,6 +207,7 @@ mod tests {
     fn preferred_breaks_and_substitution() {
         assert_eq!(line("你好，世界", 0, 4, Prose).range, 0..3);
         assert_eq!(line("a b\u{a0}c", 0, 4, Prose).range, 0..1);
+        assert_eq!(line("a b\u{a0}c", 0, 3, Editable).range, 0..2);
         assert_eq!(line("one   two", 0, 4, Prose).consumed_to, 6);
         assert_eq!(line("one   two", 0, 4, Editable).range, 0..5);
         assert_eq!(glyph("\x1b", 8, 0), ("�", 1));

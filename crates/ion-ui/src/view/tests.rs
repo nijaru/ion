@@ -474,11 +474,11 @@ fn pending_prompt_reflows_only_unpublished_text_on_each_resize() {
     assert_eq!(pending.row().unwrap().content(), "published");
     pending.advance(&item);
     for width in [8, 20, 6] {
-        pending.resize(&item, width);
+        pending.resize(std::slice::from_ref(&item), width);
     }
     assert_eq!(pending.row().unwrap().text(), "┃ abcd");
     pending.advance(&item);
-    pending.resize(&item, 15);
+    pending.resize(std::slice::from_ref(&item), 15);
     let mut got = Vec::new();
     while let Some(row) = pending.row() {
         got.push(row.text());
@@ -495,11 +495,11 @@ fn pending_reply_reflows_styled_words_and_code_without_old_line_breaks() {
     let mut pending = super::Compact::new(&reply, 48, false, Detail::Inline(false), None);
     assert_eq!(pending.row().unwrap().text(), "already sent");
     pending.advance(&reply);
-    pending.resize(&reply, 12);
+    pending.resize(std::slice::from_ref(&reply), 12);
     pending.advance(&reply);
     assert_eq!(pending.row().unwrap().text(), "│ one two");
     pending.advance(&reply);
-    pending.resize(&reply, 19);
+    pending.resize(std::slice::from_ref(&reply), 19);
     let row = pending.row().unwrap();
     assert_eq!(row.text(), "│ three four five");
     assert!(row.spans.last().unwrap().style.bold);
@@ -512,6 +512,115 @@ fn pending_reply_reflows_styled_words_and_code_without_old_line_breaks() {
     assert_eq!(pending.row().unwrap().text(), "│ no");
     pending.advance(&reply);
     assert!(pending.done());
+}
+
+#[test]
+fn pending_blocks_regenerate_prefixes_styles_and_glyphs_from_source() {
+    let reply = item(
+        1,
+        assistant(vec![
+            ContentPart::Text("- **first second ".into()),
+            ContentPart::Text("third fourth**\n\n```\n12345678\tx界👩🏽‍💻\n```".into()),
+        ]),
+    );
+    let mut pending = super::Compact::new(&reply, 10, false, Detail::Inline(false), None);
+    let items = std::slice::from_ref(&reply);
+    assert_eq!(pending.row().unwrap().text(), "• first");
+    pending.advance(&reply);
+    // At one column the glyphs become replacements and the rails disappear.
+    // Without an acknowledgement neither transformation can become source.
+    for w in [1, 42, 2, 15] {
+        pending.resize(items, w);
+    }
+    let continuation = pending.row().unwrap();
+    assert_eq!(continuation.text(), "  second third");
+    assert!(continuation.spans.last().unwrap().style.bold);
+    pending.advance(&reply);
+    assert_eq!(pending.row().unwrap().text(), "  fourth");
+    pending.advance(&reply);
+    pending.advance(&reply);
+    pending.resize(items, 10);
+    assert_eq!(pending.row().unwrap().text(), "│ 12345678");
+    pending.advance(&reply);
+    for w in [3, 1, 80] {
+        pending.resize(items, w);
+    }
+    assert_eq!(pending.row().unwrap().text(), "│     x界👩🏽‍💻");
+    pending.advance(&reply);
+    assert!(pending.done());
+}
+
+#[test]
+fn table_publication_resumes_each_cell_independently_across_stacking() {
+    let reply = item(
+        1,
+        assistant(vec![ContentPart::Text(
+            "| A | B | C |\n|---|---|---|\n| abcdefghij | KLMNOPQRSTUVWXYZ | 123 |\n\nafter".into(),
+        )]),
+    );
+    let mut pending = super::Compact::new(&reply, 18, false, Detail::Inline(false), None);
+    let items = std::slice::from_ref(&reply);
+    let mut source = String::new();
+    for w in [18, 18, 18, 2, 1, 14, 3, 80]
+        .into_iter()
+        .chain(std::iter::repeat_n(80, 8))
+    {
+        pending.resize(items, w);
+        let Some(row) = pending.row() else { break };
+        source.extend(row.text().chars().filter(char::is_ascii_alphanumeric));
+        pending.advance(&reply);
+    }
+    assert!(pending.done());
+    for expected in ["ABC", "abcdefghij", "KLMNOPQRSTUVWXYZ", "123"] {
+        let actual: String = source.chars().filter(|&c| expected.contains(c)).collect();
+        let suffix: String = "after".chars().filter(|&c| expected.contains(c)).collect();
+        assert_eq!(actual, format!("{expected}{suffix}"), "{source}");
+    }
+    assert!(source.ends_with("after"));
+}
+
+#[test]
+fn grouped_publication_reselects_tool_sources_not_clipped_fragments() {
+    let items = [
+        item(
+            1,
+            kind(
+                "read",
+                ToolStatus::Error,
+                "first second third fourth fifth sixth",
+            ),
+        ),
+        item(
+            2,
+            kind(
+                "edit",
+                ToolStatus::Ok,
+                "@@ -1 +1 @@\n-before\n+after-change",
+            ),
+        ),
+    ];
+    let mut pending = super::Compact::batch(&items, 14, false, true, &Default::default());
+    pending.advance(&items[0]); // group heading
+    pending.resize(&items, 80);
+    assert!(pending.row().unwrap().text().contains("src/**main**.rs"));
+    pending.advance(&items[0]);
+    pending.resize(&items, 14);
+    assert_eq!(pending.row().unwrap().content(), "first second");
+    pending.advance(&items[0]);
+    for w in [4, 22, 80] {
+        pending.resize(&items, w);
+    }
+    assert_eq!(pending.row().unwrap().content(), "third fourth fifth sixth");
+    pending.advance(&items[0]);
+    pending.resize(&items, 8);
+    pending.advance(&items[0]); // clipped edit heading
+    pending.resize(&items, 80);
+    let mut rest = Vec::new();
+    while let Some(row) = pending.row() {
+        rest.push(row.content());
+        pending.advance(&items[0]);
+    }
+    assert_eq!(rest, ["@@ -1 +1 @@", "-before", "+after-change"]);
 }
 
 #[test]
@@ -569,7 +678,7 @@ fn user_turn_spacing_and_prompt_preserve_literal_markdown() {
     let row = line(&layout.rows, "┃ **literal**");
     assert_eq!(row.spans[0].style, PROMPT);
     let mut pending = super::Compact::new(&prompt, 80, true, Detail::Inline(true), None);
-    pending.resize(&prompt, 8);
+    pending.resize(std::slice::from_ref(&prompt), 8);
     assert!(pending.row().unwrap().spans.is_empty());
     pending.advance(&prompt);
     let mut text = String::new();
