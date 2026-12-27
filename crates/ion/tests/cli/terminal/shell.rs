@@ -5,7 +5,7 @@ use super::{
     *,
 };
 
-async fn ended(h: &SqliteHistory, count: usize) {
+pub(super) async fn ended(h: &SqliteHistory, count: usize) {
     timeout(WAIT, async {
         let mut poll = tokio::time::interval(Duration::from_millis(10));
         loop {

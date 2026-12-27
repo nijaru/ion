@@ -75,7 +75,10 @@ async fn execute_control(
 ) -> (Action, Result<Option<Run>, RuntimeError>) {
     let _guard = cancel.clone().drop_guard();
     let res = match &action {
-        Action::Shell(_) | Action::SteerAgent { .. } | Action::StopAgent(_)
+        Action::Shell(_)
+        | Action::Interact { .. }
+        | Action::SteerAgent { .. }
+        | Action::StopAgent(_)
             if cancel.is_cancelled() =>
         {
             Err(RuntimeError::AdmissionCancelled)
@@ -95,6 +98,29 @@ async fn execute_control(
                     Ok(None)
                 }
             }
+        },
+        // Reject stale controls before recording user input. The tool
+        // repeats this lookup and claims the sole collector after commit.
+        Action::Interact { id, input }
+            if !session.commands().iter().any(|job| {
+                job.id == *id
+                    && job.state
+                        == if input.is_some() {
+                            ion_agent::CommandState::Running
+                        } else {
+                            ion_agent::CommandState::Finished
+                        }
+            }) =>
+        {
+            Err(RuntimeError::InvalidConfig(
+                "Command is no longer available for that action".into(),
+            ))
+        }
+        Action::Interact { id, input } => match host.job_call(*id, input.as_deref()) {
+            Some(call) => session.run_tool(call).await.map(Some),
+            None => Err(RuntimeError::InvalidConfig(
+                "Command controls are unavailable".into(),
+            )),
         },
         Action::Shell(text) => {
             let call = crate::app::shell::parse(text)
@@ -172,6 +198,10 @@ pub(super) fn completed(
                 }
             }
             Action::Shell(text) => app.remember_input(text.clone(), false),
+            Action::Interact { input: Some(s), .. } if !s.is_empty() => {
+                app.status = None;
+                app.composer.take();
+            }
             Action::SendImage => {
                 app.status = None;
                 app.attachment = None;
@@ -255,6 +285,12 @@ pub(super) fn completed(
             app.stop = Stop::Idle;
             app.passive = true;
         }
+        (
+            Action::Interact { .. },
+            Err(err @ (RuntimeError::Tool(_) | RuntimeError::AdmissionCancelled)),
+        ) => {
+            app.status = Some(format!("Command control refused: {err}"));
+        }
         (Action::Shell(text), Err(RuntimeError::AdmissionCancelled)) => {
             app.restore_shell(text, "Shell command not run");
         }
@@ -316,6 +352,7 @@ pub(super) fn completed(
             Action::Submit { text, .. } => app.restore(text, &err.to_string()),
             Action::Shell(text) => app.restore_shell(text, &err.to_string()),
             Action::SendImage => app.image_refused(err),
+            Action::Interact { .. } => app.status = Some(format!("Command control refused: {err}")),
             _ => return Err(err.into()),
         },
         (_, Err(err)) => return Err(err.into()),

@@ -197,10 +197,19 @@ interrupting a later wait leaves the command running. The original `timeout_secs
 still applies. If Ion reports an unknown outcome, check for surviving processes
 and partial changes before retrying.
 
+Use `/jobs` to inspect a managed command’s latest output or request a stop,
+even during another turn. When idle, you can send one line, close stdin or
+collect a finished result. Collection consumes the handle. These operator
+calls are local, like `!!`: the journal records the input, and the process
+can echo it. Don't send secrets. `/commands` and `Alt+E` inspect history;
+neither controls a process.
+
 Each open session allows eight active commands and retains up to sixteen handles
 in total. Finished commands awaiting collection use a handle but not an active
 slot. At capacity, Ion lists eligible model command IDs, finished first. Poll
 with `command_id` to collect the result. Commands use pipes, not a terminal.
+When a script yields a command, Ion can remind the model of its ID even if
+the script fails, without including computed arguments or output in the reminder.
 After compaction, Ion reminds the model of uncollected IDs from direct
 `bash` calls, pairing each ID with a
 short command preview when space permits. If context is tight, Ion sends

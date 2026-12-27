@@ -19,7 +19,8 @@ mod store;
 pub(crate) use store::{Disk, Port};
 pub(crate) mod command;
 mod commands;
-pub use commands::CommandIo;
+pub(crate) use commands::CommandView;
+pub use commands::{CommandIo, CommandState, ManagedCommand};
 mod execution;
 mod model;
 use crate::{Admission, CloseMode, CloseReport, InterruptReport, ReceiptStatus, TurnSummary};
@@ -208,11 +209,13 @@ impl SessionActor {
             hint: crate::turn::Hint::default(),
         };
         let roster = actor.delegations.roster();
+        let commands = actor.commands.view();
         let task = tokio::spawn(actor.run(control::Inbox::new(rx, urgent, close)));
         Ok(Session {
             client: Arc::new(SessionClient {
                 follow_ups,
                 roster,
+                commands,
                 port,
                 tx,
                 control,

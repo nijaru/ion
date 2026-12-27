@@ -147,11 +147,6 @@ impl TuiApp {
         ));
     }
 
-    pub(super) fn sending_image(&self) -> bool {
-        self.attachment.is_some()
-            && (self.pending.in_flight() || self.actions.front() == Some(&Action::SendImage))
-    }
-
     pub(super) fn send_image<'a>(
         &mut self,
         session: &'a SessionClient,

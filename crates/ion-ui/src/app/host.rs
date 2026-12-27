@@ -443,6 +443,11 @@ pub trait TuiHost {
         Ok(())
     }
 
+    /// A control never falls back to running the text as a new command.
+    fn job_call(&self, _id: uuid::Uuid, _input: Option<&str>) -> Option<ion_session::OperatorCall> {
+        None
+    }
+
     fn shell_call(
         &self,
         _command: &str,

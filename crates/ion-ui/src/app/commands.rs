@@ -7,6 +7,7 @@ use crate::{Key, Picker, PickerRow};
 mod agents;
 mod changes;
 mod executions;
+mod jobs;
 pub(super) use executions::bash_result;
 mod hotkeys;
 mod menu;
@@ -54,6 +55,7 @@ enum Kind {
     Changes,
     Commands,
     Agents,
+    Jobs,
     Fork,
     Tree,
     Clone,
@@ -105,6 +107,12 @@ impl Command {
             Kind::Agents,
             "/agents",
             "Steer or stop a live delegated run",
+            true,
+        ),
+        Self::new(
+            Kind::Jobs,
+            "/jobs",
+            "Inspect, stop or collect managed commands",
             true,
         ),
         Self::new(Kind::Resume, "/resume", "Browse saved sessions", false),
@@ -205,6 +213,11 @@ pub(super) enum Choice {
     Shortcut(usize),
     Change(ion_session::ItemId),
     Command(ion_session::ItemId),
+    Job(uuid::Uuid),
+    SendLine(uuid::Uuid),
+    CloseInput(uuid::Uuid),
+    Collect(uuid::Uuid),
+    StopJob(uuid::Uuid),
     Agent(uuid::Uuid),
     SteerAgent(uuid::Uuid),
     StopAgent(uuid::Uuid),
@@ -230,6 +243,8 @@ pub(super) enum MenuKind {
     Prompts,
     Changes,
     Commands,
+    Jobs,
+    Job(uuid::Uuid),
     Agents,
     Agent,
     Help,
@@ -282,7 +297,12 @@ impl TuiApp {
             ));
             return;
         };
-        let args = args.trim();
+        // Trailing spaces can be significant on a process's stdin.
+        let args = if matches!(cmd.kind, Kind::Jobs) {
+            args.trim_start()
+        } else {
+            args.trim()
+        };
         if !cmd.args && !args.is_empty() {
             self.status = Some(format!(
                 "{name} takes no arguments · Use // to send as text"
@@ -298,6 +318,10 @@ impl TuiApp {
             Kind::Fork | Kind::Copy | Kind::Changes | Kind::Commands
         ) && !self.history_ready()
         {
+            return;
+        }
+        if matches!(cmd.kind, Kind::Jobs) && !args.is_empty() {
+            self.send_job_line(&args);
             return;
         }
         if matches!(cmd.kind, Kind::Agents) && !args.is_empty() {
@@ -320,6 +344,7 @@ impl TuiApp {
             _ => self.remember_input(command, false),
         }
         let action = match cmd.kind {
+            Kind::Jobs => Action::Jobs,
             Kind::Agents => Action::Agents,
             Kind::Commands => {
                 self.review_commands();
@@ -519,7 +544,8 @@ impl TuiApp {
             .filter(|menu| {
                 matches!(
                     (menu.kind, kind),
-                    (MenuKind::Agents, MenuKind::Agent)
+                    (MenuKind::Jobs, MenuKind::Job(_))
+                        | (MenuKind::Agents, MenuKind::Agent)
                         | (MenuKind::Model, MenuKind::Scoped)
                         | (MenuKind::Model, MenuKind::Providers)
                         | (MenuKind::Providers, MenuKind::Manage)
@@ -701,6 +727,21 @@ impl TuiApp {
                     browse: false,
                 },
                 Choice::Logout(id) => Action::Logout(id),
+                Choice::Job(id) => {
+                    self.open_menu(MenuKind::Job(id), vec![], None);
+                    return true;
+                }
+                Choice::SendLine(id) => {
+                    self.menu = None;
+                    self.compose_job_line(id);
+                    return true;
+                }
+                Choice::CloseInput(id) => Action::Interact {
+                    id,
+                    input: Some(String::new()),
+                },
+                Choice::Collect(id) => Action::Interact { id, input: None },
+                Choice::StopJob(id) => Action::StopJob(id),
                 Choice::Agent(run) => {
                     self.agent_actions(run);
                     return true;

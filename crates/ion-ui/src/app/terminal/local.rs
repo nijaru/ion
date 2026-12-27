@@ -122,6 +122,7 @@ pub(super) async fn drive<W: Write>(
         let confirming = app.pump_input(events, out)?;
         if !confirming {
             app.refresh_agents(session);
+            app.refresh_jobs(session);
         }
         if picking && app.menu.is_none() && !matches!(app.actions.front(), Some(Action::Switch(_)))
         {
@@ -194,10 +195,23 @@ pub(super) async fn drive<W: Write>(
             // Host actions may await while newer keystrokes accumulate.
             drained = false;
             match action {
+                Action::Jobs => app.show_jobs(session),
+                Action::StopJob(id) => {
+                    app.status = Some(
+                        if session.request_command_stop(id) {
+                            "Command stop requested · /jobs to collect"
+                        } else {
+                            "Command is no longer running"
+                        }
+                        .into(),
+                    );
+                    app.scheduler.immediate();
+                }
                 Action::Agents => app.show_agents(session),
                 Action::SteerAgent { .. }
                 | Action::StopAgent(_)
                 | Action::Submit { .. }
+                | Action::Interact { .. }
                 | Action::Shell(_)
                 | Action::Interrupt
                 | Action::Resume => {
@@ -315,9 +329,9 @@ pub(super) async fn drive<W: Write>(
         #[cfg(windows)]
         let input = std::future::pending::<io::Result<()>>();
         tokio::select! {
-            // Buffered edits wait for the image receipt. A full input batch
+            // Buffered edits wait for the admission receipt. A full input batch
             // leaves the descriptor readable, so don't spin on readiness.
-            ready = input, if !app.sending_image() || events.is_empty() => ready?,
+            ready = input, if !app.holds_draft() || events.is_empty() => ready?,
             res = signal.recv(false) => return Err(TuiError::Signal(res?)),
             result = optional(branch.as_mut()) => {
                 branch = None;

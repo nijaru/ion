@@ -20,6 +20,7 @@ use crate::{
 /// interrupt settlement. No client owns the actor task or the writer lease.
 pub struct SessionClient {
     pub(crate) follow_ups: Arc<FollowUps>,
+    pub(crate) commands: crate::actor::CommandView,
     pub(crate) roster: crate::actor::Roster,
     pub(crate) port: crate::actor::Port,
     pub(crate) tx: mpsc::Sender<Command>,
@@ -32,6 +33,18 @@ pub struct SessionClient {
 }
 
 impl SessionClient {
+    /// Live process snapshots, including completed jobs that still need collection.
+    /// History and clients of other sessions confer no command authority.
+    pub fn commands(&self) -> Vec<crate::ManagedCommand> {
+        self.commands.snapshot()
+    }
+
+    /// Signal an exact live job without disturbing its current collector.
+    /// A true return is a stop request, not confirmation of process exit.
+    pub fn request_command_stop(&self, id: uuid::Uuid) -> bool {
+        self.commands.request_stop(id)
+    }
+
     /// Resolve only a current, directly supervised run. A session ID, old
     /// launch or messaging peer cannot confer control over another run.
     pub fn delegation(&self, run: uuid::Uuid) -> Option<crate::Delegation> {

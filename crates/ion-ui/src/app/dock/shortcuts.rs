@@ -42,7 +42,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
         Some(Choice::Navigate(target)) => target.enter_label(),
         Some(Choice::Recall(_)) => "recall",
         Some(Choice::Command(_) | Choice::Change(_)) => "inspect",
-        Some(Choice::Agent(_)) => "manage",
+        Some(Choice::Agent(_) | Choice::Job(_)) => "manage",
         Some(Choice::SteerAgent(_)) => "compose",
         Some(Choice::StopAgent(_)) => "request stop",
         Some(Choice::Login(_)) => "sign in",

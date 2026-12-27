@@ -19,6 +19,66 @@ type Input = (String, oneshot::Sender<Result<(), String>>);
 #[derive(Clone, Default)]
 pub(super) struct Commands(Arc<Mutex<Table>>);
 
+/// A process snapshot carries no control token or process identifier.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ManagedCommand {
+    pub id: Uuid,
+    pub state: CommandState,
+    pub label: Option<String>,
+    pub tail: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommandState {
+    Running,
+    Collecting,
+    Stopping,
+    /// The driver returned. Only collection establishes its outcome.
+    Finished,
+}
+
+// Do not extend task ownership if the actor disappears unexpectedly.
+pub(crate) struct CommandView(std::sync::Weak<Mutex<Table>>);
+
+impl CommandView {
+    pub(crate) fn snapshot(&self) -> Vec<ManagedCommand> {
+        let Some(table) = self.0.upgrade().map(Commands) else {
+            return Vec::new();
+        };
+        let mut rows = Vec::new();
+        for (&id, cmd) in &table.lock().entries {
+            let label = match &cmd.origin {
+                Origin::Direct { label, .. } => Some(label.clone()),
+                _ => None,
+            };
+            let tail = cmd.tail.lock().unwrap_or_else(|e| e.into_inner());
+            let start = tail.ceil_char_boundary(tail.len().saturating_sub(1024));
+            rows.push(ManagedCommand {
+                id,
+                label,
+                state: cmd.state(),
+                tail: tail[start..].to_owned(),
+            });
+        }
+        rows.sort_unstable_by_key(|c| c.id);
+        rows
+    }
+
+    pub(crate) fn request_stop(&self, id: Uuid) -> bool {
+        let Some(table) = self.0.upgrade().map(Commands) else {
+            return false;
+        };
+        let Some(cmd) = table.lock().entries.get(&id).cloned() else {
+            return false;
+        };
+        if matches!(cmd.state(), CommandState::Finished | CommandState::Stopping) {
+            return false;
+        }
+        cmd.stop.cancel();
+        true
+    }
+}
+
 #[derive(Default)]
 struct Table {
     closed: bool,
@@ -37,10 +97,7 @@ impl Table {
         let mut ids = Vec::new();
         for (id, cmd) in &self.entries {
             // collect holds this lock while waiting; count busy slots conservatively.
-            let finished = cmd
-                .task
-                .try_lock()
-                .is_ok_and(|slot| slot.as_ref().is_some_and(JoinHandle::is_finished));
+            let finished = cmd.state() == CommandState::Finished;
             if !finished {
                 live += 1;
             }
@@ -160,6 +217,22 @@ struct Command {
 }
 
 impl Command {
+    fn state(&self) -> CommandState {
+        let task = self.task.try_lock();
+        if task
+            .as_ref()
+            .is_ok_and(|slot| slot.as_ref().is_some_and(JoinHandle::is_finished))
+        {
+            CommandState::Finished
+        } else if self.stop.is_cancelled() {
+            CommandState::Stopping
+        } else if task.is_err() {
+            CommandState::Collecting
+        } else {
+            CommandState::Running
+        }
+    }
+
     async fn join(&self) -> Option<String> {
         let task = self.task.lock().await.take()?;
         match task.await {
@@ -264,6 +337,10 @@ impl CommandIo {
 }
 
 impl Commands {
+    pub(super) fn view(&self) -> CommandView {
+        CommandView(Arc::downgrade(&self.0))
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Table> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }

@@ -29,7 +29,10 @@ pub use native::*;
 
 #[cfg(feature = "native")]
 mod native {
-    pub use crate::actor::{AgentGroup, CommandIo, Delegation, MessageReceipt, Peer, ReplyWait};
+    pub use crate::actor::{
+        AgentGroup, CommandIo, CommandState, Delegation, ManagedCommand, MessageReceipt, Peer,
+        ReplyWait,
+    };
     pub use ion_session::MailKind;
 
     pub use crate::actor::{Feed, Replay};

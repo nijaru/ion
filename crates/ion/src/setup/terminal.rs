@@ -48,6 +48,10 @@ fn prefs(cfg: &super::Config) -> UiPrefs {
 }
 
 impl<'a> Host<'a> {
+    fn shell_enabled(&self) -> bool {
+        cfg!(unix) && !self.read_only() && !self.setup.opts.tuning.no_tools
+    }
+
     pub fn new(
         setup: &'a Setup,
         scope: &'a RefCell<ToolScope>,
@@ -294,17 +298,23 @@ impl TuiHost for Host<'_> {
         Ok(())
     }
 
+    fn job_call(&self, id: uuid::Uuid, input: Option<&str>) -> Option<ion_session::OperatorCall> {
+        self.shell_enabled().then(|| ion_session::OperatorCall {
+            tool: "bash".into(),
+            args: serde_json::json!({"command_id": id, "stdin": input, "yield_ms": 250}),
+            include_in_context: false,
+        })
+    }
+
     fn shell_call(
         &self,
         command: &str,
         include_in_context: bool,
     ) -> Option<ion_session::OperatorCall> {
-        (cfg!(unix) && !self.read_only() && !self.setup.opts.tuning.no_tools).then(|| {
-            ion_session::OperatorCall {
-                tool: "bash".into(),
-                args: serde_json::json!({"command": command}),
-                include_in_context,
-            }
+        self.shell_enabled().then(|| ion_session::OperatorCall {
+            tool: "bash".into(),
+            args: serde_json::json!({"command": command}),
+            include_in_context,
         })
     }
 

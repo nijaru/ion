@@ -111,6 +111,12 @@ pub enum Action {
     SaveThinking(Option<Effort>),
     SaveUiPrefs(UiPrefs),
     SetTool(ToolSetting, bool),
+    Jobs,
+    StopJob(uuid::Uuid),
+    Interact {
+        id: uuid::Uuid,
+        input: Option<String>,
+    },
     Agents,
     SteerAgent {
         run: uuid::Uuid,

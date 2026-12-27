@@ -21,11 +21,17 @@ pub(super) enum Stop {
 }
 
 impl Action {
+    fn holds_draft(&self) -> bool {
+        matches!(self, Self::SendImage)
+            || matches!(self, Self::Interact { input: Some(s), .. } if !s.is_empty())
+    }
+
     pub(super) fn admits(&self) -> bool {
         matches!(
             self,
             Self::Resume
                 | Self::SendImage
+                | Self::Interact { .. }
                 | Self::Shell(_)
                 | Self::Submit {
                     intent: Intent::Start | Intent::FollowUp,
@@ -80,7 +86,9 @@ enum Admission {
     #[default]
     Idle,
     Queued(Start),
-    InFlight,
+    InFlight {
+        holds_draft: bool,
+    },
 }
 
 enum Start {
@@ -95,7 +103,7 @@ impl Pending {
     }
 
     pub(super) fn in_flight(&self) -> bool {
-        matches!(self.start, Admission::InFlight)
+        matches!(self.start, Admission::InFlight { .. })
     }
 
     pub(super) fn len(&self) -> usize {
@@ -129,6 +137,13 @@ impl Pending {
 }
 
 impl TuiApp {
+    pub(super) fn holds_draft(&self) -> bool {
+        matches!(
+            self.pending.start,
+            Admission::InFlight { holds_draft: true }
+        ) || self.actions.front().is_some_and(Action::holds_draft)
+    }
+
     pub fn next_action(&mut self) -> Option<Action> {
         self.dispatch(true)
     }
@@ -179,7 +194,17 @@ impl TuiApp {
             return None;
         }
         if action.admits() {
-            self.pending.start = Admission::InFlight;
+            if matches!(action, Action::Interact { .. }) {
+                if !allow_start || self.busy() || self.passive {
+                    self.status = Some("Wait for idle before collecting or sending input".into());
+                    self.scheduler.immediate();
+                    return None;
+                }
+                self.operator = true;
+            }
+            self.pending.start = Admission::InFlight {
+                holds_draft: action.holds_draft(),
+            };
         }
         Some(action)
     }

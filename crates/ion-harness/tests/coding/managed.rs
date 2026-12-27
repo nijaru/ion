@@ -83,6 +83,10 @@ async fn managed_input_and_collection_are_scoped_to_the_open_session() {
         "{view}"
     );
     let id = start(&s, "printf ready; cat; printf done; exit 7").await;
+    let handle = id.parse().unwrap();
+    assert_eq!(s.commands()[0].id, handle);
+    assert!(other.commands().is_empty());
+    assert!(!other.request_command_stop(handle));
     let poll = json!({"command_id":id, "yield_ms":0});
     assert_eq!(execute(&other, poll.clone()).await.0, ToolStatus::Error);
     for command in ["poll", "status"] {
@@ -106,6 +110,8 @@ async fn managed_input_and_collection_are_scoped_to_the_open_session() {
         view.contains("readyhello\ndone") && view.contains('7'),
         "{view}"
     );
+    assert!(s.commands().is_empty());
+    assert!(!s.request_command_stop(handle));
     assert_eq!(execute(&s, poll.clone()).await.0, ToolStatus::Error);
     let id = start(&s, "sleep 60").await;
     let (status, view) = execute(&s, json!({"command_id":id, "stop":true,"yield_ms":3000})).await;
@@ -114,6 +120,8 @@ async fn managed_input_and_collection_are_scoped_to_the_open_session() {
     other.close().await.unwrap();
     s.close().await.unwrap();
     let reopened = rt.open_existing(&path).await.unwrap();
+    assert!(reopened.commands().is_empty());
+    assert!(!reopened.request_command_stop(handle));
     assert_eq!(execute(&reopened, poll).await.0, ToolStatus::Error);
     reopened.close().await.unwrap();
 }

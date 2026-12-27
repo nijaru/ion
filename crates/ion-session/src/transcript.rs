@@ -90,6 +90,19 @@ impl From<&ImageData> for ImageInfo {
 
 pub(crate) fn operator_label(call: &OperatorCall) -> String {
     let prefix = if call.include_in_context { "!" } else { "!!" };
+    // Job control is not a replayable shell draft. Keep stdin out of
+    // history/search labels, even though the journal records the exact intent.
+    if call.tool == "bash"
+        && let Some(id) = call.args.get("command_id").and_then(Value::as_str)
+    {
+        let verb = match call.args.get("stdin").and_then(Value::as_str) {
+            Some("") => "close input",
+            Some(_) => "send input",
+            None if call.args["stop"] == true => "request stop",
+            None => "collect",
+        };
+        return format!("Command {id} · {verb}");
+    }
     if call.tool == "bash"
         && let Some(command) = call.args.get("command").and_then(Value::as_str)
     {

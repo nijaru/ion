@@ -218,14 +218,14 @@ impl TuiApp {
     ) -> Result<bool, TuiError> {
         // The terminal prepends resizes ahead of buffered keys. Apply them
         // before revalidating the selection that owned the pending key.
-        while (self.queued_confirmation.is_some() || self.sending_image())
+        while (self.queued_confirmation.is_some() || self.holds_draft())
             && let Some(resize) = input.pop_front_if(|e| matches!(e, TermEvent::Resize(..)))
         {
             self.step(resize, None)?;
         }
-        // The reviewed pair stays in the editor until its receipt. Keep
+        // Reviewed input stays in the editor until its receipt. Keep
         // subsequent edits in terminal order, including paste and removal.
-        if self.sending_image() {
+        if self.holds_draft() {
             return Ok(false);
         }
         if let Some((key, id)) = self.queued_confirmation.take()
