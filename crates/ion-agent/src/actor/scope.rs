@@ -13,8 +13,11 @@ use ion_session::{
     CommitOutcome, CommitPlan, Entry, JournalError, OccurrenceId, SessionId, ToolStatus, TurnId,
 };
 use serde_json::Value;
-use tokio::sync::{Notify, Semaphore, watch};
-use tokio_util::sync::CancellationToken;
+use tokio::sync::{Semaphore, watch};
+use tokio_util::{
+    sync::CancellationToken,
+    task::{TaskTracker, task_tracker::TaskTrackerToken},
+};
 
 use super::{
     execution,
@@ -29,67 +32,47 @@ pub(super) const MAX_ACTIVE_CHILDREN: usize = 16;
 
 #[derive(Clone)]
 pub struct EffectTracker {
-    state: Arc<Tracker>,
+    tasks: TaskTracker,
+    cleanup: Arc<Mutex<Vec<String>>>,
     port: Port,
     cancel: CancellationToken,
 }
 
-#[derive(Default)]
-struct Tracker {
-    state: Mutex<State>,
-    idle: Notify,
-}
-
-#[derive(Default)]
-struct State {
-    closed: bool,
-    active: usize,
-    cleanup: Vec<String>,
-}
-
-impl Tracker {
-    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|err| err.into_inner())
-    }
-}
-
 pub struct EffectGuard {
-    tracker: Arc<Tracker>,
+    cleanup: Arc<Mutex<Vec<String>>>,
+    // Release the store lease before waking the settlement waiter.
     _lease: Lease,
+    _token: TaskTrackerToken,
 }
 
 impl EffectTracker {
     pub(super) fn new(port: Port, cancel: CancellationToken) -> Self {
         Self {
-            state: Arc::default(),
+            tasks: TaskTracker::new(),
+            cleanup: Arc::default(),
             port,
             cancel,
         }
     }
 
     pub fn register(&self) -> Result<EffectGuard, ToolError> {
-        let mut state = self.state.lock();
-        if state.closed || self.cancel.is_cancelled() {
+        // close() doesn't bar new tokens. Count this effect before checking
+        // closure so it either participates in join or never gets a lease.
+        let token = self.tasks.token();
+        if self.tasks.is_closed() || self.cancel.is_cancelled() {
             return Err(ToolError::Cancelled);
         }
-        let lease = self.port.retain().ok_or(ToolError::Cancelled)?;
-        state.active += 1;
         Ok(EffectGuard {
-            tracker: self.state.clone(),
-            _lease: lease,
+            cleanup: self.cleanup.clone(),
+            _lease: self.port.retain().ok_or(ToolError::Cancelled)?,
+            _token: token,
         })
     }
 
     pub(super) async fn join(&self) -> Vec<String> {
-        {
-            let mut state = self.state.lock();
-            state.closed = true;
-            if state.active == 0 {
-                return std::mem::take(&mut state.cleanup);
-            }
-        }
-        self.state.idle.notified().await;
-        std::mem::take(&mut self.state.lock().cleanup)
+        self.tasks.close();
+        self.tasks.wait().await;
+        std::mem::take(&mut *self.cleanup.lock().unwrap_or_else(|err| err.into_inner()))
     }
 }
 
@@ -104,17 +87,10 @@ impl EffectGuard {
     }
 
     pub(super) fn record_cleanup(&self, message: String) {
-        self.tracker.lock().cleanup.push(message);
-    }
-}
-
-impl Drop for EffectGuard {
-    fn drop(&mut self) {
-        let mut state = self.tracker.lock();
-        state.active -= 1;
-        if state.closed && state.active == 0 {
-            self.tracker.idle.notify_one();
-        }
+        self.cleanup
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .push(message);
     }
 }
 
