@@ -198,7 +198,7 @@ fn edit(
             Ok((target.stage(bytes.as_bytes(), &ctx.cancel)?, digest))
         };
         staged.push(prepare().map_err(|err| preflight_error(err, &labels[i], targets.len() > 1))?);
-        cuts.push((diff.bytes.len(), diff.truncated));
+        cuts.push((diff.bytes.len(), diff.raw_truncated));
     }
     // Recheck the entire set after staging, then again immediately before
     // each rename. External editors do not participate in our queue.
@@ -280,7 +280,7 @@ fn replacement(
     // Each file has its own preview allowance even after the shared
     // history artifact fills up.
     diff.preview(&label, changes.unified_diff().context_radius(0), room);
-    if diff.truncated {
+    if diff.raw_truncated {
         return Ok((out, digest));
     }
     // Unified diff body lines always carry a prefix. A bare blank line
@@ -292,7 +292,7 @@ fn replacement(
         .unified_diff()
         .header(&label, &label)
         .to_writer(&mut *diff);
-    if diff.truncated {
+    if diff.raw_truncated {
         const NOTE: &[u8] = b"\n[diff truncated at 256 KiB]\n";
         let n = (DIFF_CAP - NOTE.len()).min(diff.bytes.len());
         let n =
@@ -333,6 +333,7 @@ fn concurrent_change_after_staging_preserves_the_external_edit_and_reports_the_p
     let result = publish(staged, &names, &cancel);
     let diff = Diff {
         bytes: b"a\nb\nc\n".to_vec(),
+        preview_truncated: true,
         ..Default::default()
     };
     let out = diff
@@ -343,6 +344,7 @@ fn concurrent_change_after_staging_preserves_the_external_edit_and_reports_the_p
         )
         .unwrap();
     assert!(out.is_error());
+    assert!(!out.truncated);
     assert_eq!(out.evidence.published(), ["a"]);
     assert_eq!(out.raw.as_deref(), Some(b"a\n".as_slice()));
     assert!(out.model_view.contains("Published a. Stopped before b"));
@@ -357,7 +359,8 @@ fn concurrent_change_after_staging_preserves_the_external_edit_and_reports_the_p
 struct Diff {
     feedback: String,
     bytes: Vec<u8>,
-    truncated: bool,
+    raw_truncated: bool,
+    preview_truncated: bool,
 }
 
 impl Diff {
@@ -382,15 +385,17 @@ impl Diff {
             // Never retain the proposed diff for files we didn't publish.
             let (end, clipped) = cuts[count - 1];
             self.bytes.truncate(end);
-            self.truncated = clipped;
+            self.raw_truncated = clipped;
             self.feedback = err.to_string();
+            self.preview_truncated = false;
             outcome = ion_agent::ToolOutcome::Failure;
         }
         Ok(ToolOutput {
             outcome,
             evidence: ion_session::ToolEvidence::publication(paths),
             raw: Some(self.bytes),
-            raw_truncated: self.truncated,
+            raw_truncated: self.raw_truncated,
+            truncated: self.preview_truncated,
             ..text(self.feedback)
         })
     }
@@ -400,6 +405,7 @@ impl Diff {
     fn preview(&mut self, path: &str, changes: &dyn std::fmt::Display, room: usize) {
         const CUT: &str = "\n[diff cut; read file]";
         if room < CUT.len() {
+            self.preview_truncated = true;
             return;
         }
         let mut buf = [0; PREVIEW_CAP];
@@ -417,6 +423,7 @@ impl Diff {
                 .push_str(chunk.valid().trim_end_matches(['\n', '\r']));
         }
         if !complete {
+            self.preview_truncated = true;
             self.feedback.push_str(CUT);
         }
     }
@@ -427,7 +434,7 @@ impl Write for Diff {
         let n = buf.len().min(DIFF_CAP - self.bytes.len());
         self.bytes.extend_from_slice(&buf[..n]);
         if n < buf.len() {
-            self.truncated = true;
+            self.raw_truncated = true;
             return Err(io::Error::other("diff byte cap reached"));
         }
         Ok(n)

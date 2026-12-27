@@ -428,6 +428,7 @@ async fn coordinated_edits_stage_every_file_before_publishing_any() {
     request["additional_files"][0]["edits"] = json!({"oldText":"old","newText":"new"});
     edit.prepare_args(&mut request);
     let out = edit.execute(request, ctx(cwd)).await.unwrap();
+    assert!(!out.truncated);
     let diff = String::from_utf8(out.raw.unwrap()).unwrap();
     assert!(
         diff.contains("--- first") && diff.contains("--- second"),
@@ -435,6 +436,24 @@ async fn coordinated_edits_stage_every_file_before_publishing_any() {
     );
     assert_eq!(fs::read(cwd.join("first")).unwrap(), b"new\r\n");
     assert_eq!(fs::read(cwd.join("second")).unwrap(), b"new\n");
+}
+
+#[tokio::test]
+async fn edit_reports_an_omitted_preview_when_only_the_receipt_fits() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("file"), "old\n").unwrap();
+    let mut ctx = ctx(dir.path());
+    ctx.byte_budget = "Replaced 1 block.".len();
+    let args = json!({"path":"file", "edits":[{"old_text":"old","new_text":"new"}]});
+    let out = EditTool::default().execute(args, ctx).await.unwrap();
+    assert_eq!(out.model_view, "Replaced 1 block.");
+    assert!(out.truncated);
+    assert!(!out.raw_truncated);
+    assert!(
+        String::from_utf8(out.raw.unwrap())
+            .unwrap()
+            .contains("-old\n+new")
+    );
 }
 
 #[tokio::test]
@@ -451,6 +470,7 @@ async fn a_large_first_edit_cannot_crowd_out_the_next_file() {
         });
         let out = EditTool::default().execute(args, ctx(cwd)).await.unwrap();
         assert_eq!(out.raw_truncated, clipped);
+        assert!(out.truncated);
         if clipped {
             let raw = String::from_utf8(out.raw.unwrap()).unwrap();
             assert!(raw.len() <= 256 * 1024 && raw.ends_with("[diff truncated at 256 KiB]\n"));

@@ -473,6 +473,38 @@ for i in range(8):
 }
 
 #[tokio::test]
+async fn nested_edit_reports_a_cut_preview_even_when_the_artifact_fits() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("value");
+    std::fs::write(&path, "old\n").unwrap();
+    let code = r#"
+r = call_tool("edit", {"path":"value", "edits":[{"old_text":"old","new_text":"x" * 4000}]})
+[r["ok"], "[diff cut; read file]" in r["output"], r["truncated"]]
+"#;
+    let rt = Runtime::builder(provider(json!({"code":code})), model())
+        .cwd(dir.path())
+        .tools(vec![
+            Arc::new(ion_harness::EditTool::default()),
+            Arc::new(CodeExecTool::new(
+                CodeLimits::default().allow_untracked_memory(),
+            )),
+        ])
+        .build()
+        .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    s.prompt("run").await.unwrap();
+    let page = s.page(Seq(0), 64).await.unwrap();
+    s.close().await.unwrap();
+    let (status, view) = result(&page);
+    assert_eq!(status, ToolStatus::Ok, "{view}");
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        "x".repeat(4000) + "\n"
+    );
+    assert_eq!(read_result(view), json!([true, true, true]));
+}
+
+#[tokio::test]
 async fn bash_truncation_depends_on_capture_not_stdout() {
     let script = r#"
 literal = call_tool("bash", {"command": "echo '[Truncated]'"})
