@@ -80,9 +80,7 @@ pub(super) async fn select<H: TuiHost>(
         && let Some(binding) = session.history_binding()
         && !host.lists_journal(binding).await
     {
-        return Err(
-            "This file isn't in /resume · finish or clear the draft before switching".into(),
-        );
+        return Err("Can't reopen via /resume · finish or clear the draft before switching".into());
     }
     let next = match action {
         Action::Switch(target) => host.open(session, Some(target)).await?,

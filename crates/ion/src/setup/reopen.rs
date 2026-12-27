@@ -9,7 +9,7 @@ use ion_harness::SessionTarget;
 use ion_harness::config::IonHome;
 use ion_session::{
     Seq, SessionId, SqliteHistory, SqliteJournal,
-    sqlite::{ForkCut, HistoryBinding, ReopenState},
+    sqlite::{ForkCut, HistoryBinding, ReopenState, SessionHeader},
 };
 
 use super::{input, recent, workspace};
@@ -391,17 +391,17 @@ fn lookup(
 
 // The picker hides unnamed journals until their first turn. Don't leave
 // an unsent draft there, or print a quit hint for an unused journal.
-pub(super) fn visible_id(binding: &HistoryBinding) -> Option<SessionId> {
+pub(super) fn visible_header(binding: &HistoryBinding) -> Option<SessionHeader> {
     let history = binding.open().ok()?;
     let hdr = history.header().ok()?;
-    (hdr.has_turns || history.name().ok()?.is_some()).then_some(hdr.session)
+    (hdr.has_turns || history.name().ok()?.is_some()).then_some(hdr)
 }
 
 impl super::Setup {
     pub async fn resume_command(&self, binding: HistoryBinding) -> Option<String> {
         let home = self.home.clone();
         tokio::task::spawn_blocking(move || {
-            let id = visible_id(&binding)?.0;
+            let id = visible_header(&binding)?.session.0;
             let path = binding.path();
             // Backups can share an ID. Only advertise a selector that resolves
             // to this journal, never the newest journal in the workspace.

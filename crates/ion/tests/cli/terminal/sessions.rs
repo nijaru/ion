@@ -1507,7 +1507,7 @@ async fn failed_resume_typeahead(split: bool) {
 }
 
 #[tokio::test]
-async fn switching_does_not_strand_a_draft_in_an_unlisted_journal() {
+async fn switching_does_not_strand_a_draft_in_an_unreachable_journal() {
     let cli = Cli::new();
     let home = save(&cli, vec![route("test", "127.0.0.1:1")]);
     let dir = home.sessions();
@@ -1521,8 +1521,31 @@ async fn switching_does_not_strand_a_draft_in_an_unlisted_journal() {
         SystemClock::default(),
     )
     .await;
-    // Both an external file and an empty unnamed journal are absent from /resume.
-    for args in [vec!["--session", "custom.db"], vec![]] {
+    let missing = cli.path().join("missing");
+    fs::create_dir(&missing).unwrap();
+    let path = seeded(
+        &missing,
+        &dir,
+        "visible",
+        "saved prompt",
+        "saved answer",
+        SystemClock::default(),
+    )
+    .await;
+    let id = SqliteHistory::open(path)
+        .unwrap()
+        .header()
+        .unwrap()
+        .session
+        .0;
+    fs::remove_dir(&missing).unwrap();
+    // External and empty unnamed journals are hidden. The visible journal
+    // opened with an override can't be reopened by the picker either.
+    for args in [
+        vec!["--session", "custom.db"],
+        vec![],
+        vec!["--session", &id, "--cwd", "."],
+    ] {
         let mut tty = Pty::open(&mut cli.cmd(args));
         tty.ready().await;
         tty.send("/resume\r").await;
@@ -1532,7 +1555,7 @@ async fn switching_does_not_strand_a_draft_in_an_unlisted_journal() {
         recall_command(&mut tty, "/resume").await;
         select_session(&mut tty, "listed.db").await;
         tty.until_frame("draft still reachable", |s| {
-            s.contains("isn't in /resume") && s.contains("unsent text")
+            s.contains("Can't reopen via /resume") && s.contains("unsent text")
         })
         .await;
         tty.send("\x15/quit\r").await;

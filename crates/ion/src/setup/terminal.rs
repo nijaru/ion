@@ -393,7 +393,11 @@ impl TuiHost for Host<'_> {
         let dir = self.setup.home.sessions();
         tokio::task::spawn_blocking(move || {
             super::Target::in_catalog(&dir, binding.path()).unwrap_or(false)
-                && super::reopen::visible_id(&binding).is_some()
+                // Startup --cwd can override a missing recorded workspace.
+                // The picker must reopen with the recorded one.
+                && super::reopen::visible_header(&binding).is_some_and(|header| {
+                    header.workspace.is_none_or(|cwd| super::workspace(Some(cwd.into())).is_ok())
+                })
         })
         .await
         .unwrap_or(false)
