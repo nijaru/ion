@@ -18,8 +18,8 @@ use super::{
 
 mod find;
 mod selection;
-use find::{Find, Hit};
-pub(crate) use find::{Matches, Scan};
+pub(crate) use find::Matches;
+use find::{Cursor, Find, Hit, Point};
 
 pub(crate) const PAGE: u64 = 16 * 1024;
 
@@ -32,7 +32,8 @@ pub(crate) struct Request {
 #[derive(Clone, Eq, PartialEq)]
 pub(crate) struct FindRequest {
     pub artifact: ArtifactRef,
-    pub query: String,
+    query: String,
+    cursor: Cursor,
 }
 
 pub(crate) struct Log {
@@ -129,10 +130,22 @@ impl Log {
     }
 
     pub fn find_request(&self) -> Option<FindRequest> {
-        let query = self.find.as_ref()?.pending(Instant::now())?;
+        let find = self.find.as_ref()?;
+        let at = match &self.page {
+            Page::Text { rows, .. } => rows.starts.get(self.top).copied().unwrap_or(0),
+            _ => 0,
+        };
+        let (query, cursor) = find.pending(
+            Instant::now(),
+            Point {
+                page: self.req.start,
+                at,
+            },
+        )?;
         Some(FindRequest {
             artifact: self.req.artifact.clone(),
             query: query.into(),
+            cursor,
         })
     }
 
@@ -140,23 +153,20 @@ impl Log {
         if self.find_request().as_ref() != Some(req) {
             return;
         }
-        let at = match &self.page {
-            Page::Text { rows, .. } => rows.starts.get(self.top).copied().unwrap_or(0),
-            _ => 0,
-        };
-        if let Some(hit) = self
-            .find
-            .as_mut()
-            .and_then(|s| s.found(out, (self.req.start, at)))
-        {
+        let last = self.last_page();
+        if let Some(hit) = self.find.as_mut().and_then(|s| s.found(out, last)) {
             self.go_to(hit);
         }
     }
 
     fn go_to(&mut self, hit: Hit) {
         self.selection = None;
-        self.go_to_page(hit.page);
-        self.anchor = Some(hit.at);
+        self.go_to_page(hit.start.page);
+        self.anchor = Some(hit.start.at);
+    }
+
+    fn last_page(&self) -> u64 {
+        (self.req.artifact.bytes - 1) / PAGE * PAGE
     }
 
     fn go_to_page(&mut self, start: u64) {
@@ -180,9 +190,10 @@ impl Log {
 
     fn key(&mut self, key: Key, action: Option<Shortcut>, h: usize) {
         self.feedback = None;
+        let last = self.last_page();
         if let Some(find) = &mut self.find {
             if let Some(by) = Shortcut::direction(key) {
-                if let Some(hit) = find.step(by) {
+                if let Some(hit) = find.step(by, last) {
                     self.go_to(hit);
                 }
                 return;
@@ -191,7 +202,6 @@ impl Log {
                 return;
             }
         }
-        let last = (self.req.artifact.bytes - 1) / PAGE * PAGE;
         use Shortcut::*;
         let start = match action {
             Some(Left) => self.req.start.saturating_sub(PAGE),
@@ -252,7 +262,7 @@ impl Log {
             let footer = if let Some(msg) = self.feedback {
                 clip(msg, w)
             } else if let Some(find) = &self.find {
-                find.footer(w)
+                find.footer(w, self.last_page() != 0)
             } else {
                 shortcuts::footer(w)
             };
@@ -294,8 +304,7 @@ impl Log {
                     .find
                     .as_ref()
                     .and_then(Find::hit)
-                    .filter(|hit| hit.page == self.req.start)
-                    .map(|hit| row_at(hit.at));
+                    .and_then(|hit| hit.on_page(self.req.start));
                 let selection = self
                     .selection
                     .as_ref()
@@ -304,19 +313,10 @@ impl Log {
                     let i = self.top + i;
                     if let Some(spans) = selection
                         .as_ref()
+                        .or(selected.as_ref())
                         .and_then(|r| selection::highlight(text, rows, i, r))
                     {
                         frame.put_spans(0, y, &spans, w);
-                    } else if selected == Some(i) {
-                        frame.put_str(
-                            0,
-                            y,
-                            &row.text(),
-                            crate::Style {
-                                reverse: true,
-                                ..Default::default()
-                            },
-                        );
                     } else {
                         frame.put_spans(0, y, &row.spans, w);
                     }

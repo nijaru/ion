@@ -135,19 +135,20 @@ async fn log_page(session: &SessionClient, req: log::Request) -> Page {
 
 async fn find(session: &SessionClient, req: log::FindRequest) -> Found {
     const WINDOW: u64 = 8 * log::PAGE;
-    let mut scan = log::Scan::new(&req.query);
-    let mut at = 0;
-    while at < req.artifact.bytes {
-        let (base, buf) = window(session, &req.artifact, at, WINDOW).await?;
-        let end = at.saturating_add(WINDOW).min(req.artifact.bytes);
-        while at < end {
-            if !scan.push(at, &page_text(base, &buf, at)) {
-                return Ok(scan.finish());
-            }
-            at = at.saturating_add(log::PAGE);
+    let mut cached: Option<(u64, u64, Vec<u8>)> = None;
+    req.scan(async |page| {
+        let start = page / WINDOW * WINDOW;
+        if let Some((at, base, buf)) = &cached
+            && *at == start
+        {
+            return Ok(page_text(*base, buf, page));
         }
-    }
-    Ok(scan.finish())
+        let (base, buf) = window(session, &req.artifact, start, WINDOW).await?;
+        let text = page_text(base, &buf, page);
+        cached = Some((start, base, buf));
+        Ok(text)
+    })
+    .await
 }
 
 async fn window(

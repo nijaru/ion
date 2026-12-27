@@ -742,6 +742,28 @@ fn history_and_output_keep_focus_over_a_busy_draft() {
     assert!(app.busy());
 }
 
+#[tokio::test]
+async fn output_find_moves_only_the_selected_span_on_one_line() {
+    let mut app = TuiApp::new(32, 5);
+    let text = "go NOW or now!";
+    capture(&mut app, text.len() as u64);
+    app.set_mode(Mode::Viewer);
+    keys(&mut app, b"o\x1b[102;6unow");
+    let log = app.log.as_mut().unwrap();
+    log.loaded(&log.request().unwrap().clone(), Ok(text.into()));
+    tokio::time::sleep(std::time::Duration::from_millis(81)).await;
+    let req = log.find_request().unwrap();
+    log.found(&req, req.scan(async |_| Ok(text.into())).await);
+    for expected in [3..6, 10..13] {
+        let layout = app.dock_layout();
+        let frame = app.frame(&layout);
+        for (x, cell) in frame.cells()[32..64].iter().enumerate() {
+            assert_eq!(cell.style.reverse, expected.contains(&x), "column {x}");
+        }
+        keys(&mut app, b"\r");
+    }
+}
+
 #[test]
 fn output_end_tracks_reflow_until_manual_scroll() {
     let mut app = TuiApp::new(80, 10);

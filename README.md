@@ -249,7 +249,7 @@ recalling or changing your draft. `Ctrl+Home` goes to the top; `Ctrl+End` follow
 - **Inspect output:** Use `Alt+E` to choose a command. In the output viewer, `←` and `→` switch pages and `Esc` returns to History. Press `Esc` again to return to your draft.
 - **Review a repair:** `Alt+C` lists recorded changes with the nearest shell results before and after each one. Match their `#` numbers in `Alt+E` to inspect the logs. The order is when results were recorded, not when commands started. A later successful command may be unrelated to the edit.
 - **Find:** From the composer, History or captured output, `Ctrl+Shift+F` opens Find. `Enter` or `Ctrl+G` finds the next match; `Shift+Enter` or `Ctrl+Shift+G` finds the previous one. `Esc` closes Find.
-- The output viewer searches beyond the History preview and ignores ASCII case. Narrow the query if the count reaches `4096+`.
+- The output viewer searches beyond the History preview, starting at the visible row. The count is local to the matching block. Enter and Shift+Enter continue across blocks and wrap at either end.
 
 ## Models and configuration
 

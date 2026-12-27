@@ -1,23 +1,69 @@
-use std::time::{Duration, Instant};
+use std::{
+    ops::Range,
+    time::{Duration, Instant},
+};
 
 use ion_session::transcript::search_case;
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::super::{query, shortcuts::Shortcut};
+use super::{
+    super::{query, shortcuts::Shortcut},
+    PAGE,
+};
 use crate::Key;
 
-const MAX_HITS: usize = 4096;
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct Hit {
+pub(super) struct Point {
     pub page: u64,
     pub at: usize,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Hit {
+    pub start: Point,
+    end: Point,
+}
+
+impl Hit {
+    pub fn on_page(self, page: u64) -> Option<Range<usize>> {
+        (self.start.page..=self.end.page).contains(&page).then(|| {
+            let start = if self.start.page == page {
+                self.start.at
+            } else {
+                0
+            };
+            let end = if self.end.page == page {
+                self.end.at
+            } else {
+                usize::MAX
+            };
+            start..end
+        })
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) struct Cursor {
+    pub origin: Point,
+    pub backwards: bool,
+}
+
+impl Cursor {
+    fn next_page(&self, page: u64, last: u64) -> u64 {
+        if self.backwards {
+            page.checked_sub(PAGE).unwrap_or(last)
+        } else if page == last {
+            0
+        } else {
+            page + PAGE
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Matches {
-    pub hits: Vec<Hit>,
-    pub capped: bool,
+    hits: Vec<Hit>,
+    i: usize,
 }
 
 #[derive(Default)]
@@ -32,18 +78,27 @@ enum State {
     Empty,
     Scan {
         ready: Instant,
+        cursor: Option<Cursor>,
         steps: isize,
     },
-    Done {
-        found: Matches,
-        i: usize,
-    },
+    Done(Matches),
     Error(String),
 }
 
 impl Find {
-    pub fn pending(&self, now: Instant) -> Option<&str> {
-        matches!(self.state, State::Scan { ready, .. } if ready <= now).then_some(&self.query)
+    pub fn pending(&self, now: Instant, origin: Point) -> Option<(&str, Cursor)> {
+        let State::Scan { ready, cursor, .. } = self.state else {
+            return None;
+        };
+        (ready <= now).then(|| {
+            (
+                self.query.as_str(),
+                cursor.unwrap_or(Cursor {
+                    origin,
+                    backwards: false,
+                }),
+            )
+        })
     }
 
     pub fn input(&mut self, key: Key) -> bool {
@@ -75,50 +130,67 @@ impl Find {
             // Don't restart disk scans for each key in a burst.
             State::Scan {
                 ready: Instant::now() + Duration::from_millis(80),
+                cursor: None,
                 steps: 0,
             }
         };
     }
 
-    pub fn found(&mut self, out: Result<Matches, String>, origin: (u64, usize)) -> Option<Hit> {
+    pub fn found(&mut self, out: Result<Matches, String>, last: u64) -> Option<Hit> {
+        let State::Scan { steps, .. } = self.state else {
+            return None;
+        };
         self.state = match out {
-            Ok(found) => {
-                let i = found
-                    .hits
-                    .partition_point(|hit| (hit.page, hit.at) < origin);
-                let i = if i == found.hits.len() { 0 } else { i };
-                let i = match self.state {
-                    State::Scan { steps, .. } if !found.hits.is_empty() => {
-                        advance(i, steps, found.hits.len())
-                    }
-                    _ => i,
-                };
-                State::Done { found, i }
-            }
+            Ok(found) => State::Done(found),
             Err(message) => State::Error(message),
         };
-        self.hit()
+        self.step(steps, last)
     }
 
     pub fn hit(&self) -> Option<Hit> {
-        match &self.state {
-            State::Done { found, i } => found.hits.get(*i).copied(),
-            _ => None,
-        }
+        let State::Done(found) = &self.state else {
+            return None;
+        };
+        found.hits.get(found.i).copied()
     }
 
-    pub fn step(&mut self, by: isize) -> Option<Hit> {
+    pub fn step(&mut self, by: isize, last: u64) -> Option<Hit> {
         match &mut self.state {
             State::Scan { steps, .. } => *steps = steps.saturating_add(by),
-            State::Done { found, i } if !found.hits.is_empty() => {
-                *i = advance(*i, by, found.hits.len())
+            State::Done(found) if !found.hits.is_empty() => {
+                let n = found.hits.len();
+                let target = (found.i as isize).saturating_add(by);
+                if last == 0 || (0..n as isize).contains(&target) {
+                    found.i = target.rem_euclid(n as isize) as usize;
+                } else {
+                    // The next scan selects the first (or last) hit of the next
+                    // nonempty block. Carry any further key repeats across it.
+                    let backwards = target < 0;
+                    let mut cursor = Cursor {
+                        origin: Point {
+                            page: found.hits[0].start.page,
+                            at: 0,
+                        },
+                        backwards,
+                    };
+                    cursor.origin.page = cursor.next_page(cursor.origin.page, last);
+                    self.state = State::Scan {
+                        ready: Instant::now(),
+                        cursor: Some(cursor),
+                        steps: if backwards {
+                            target + 1
+                        } else {
+                            target - n as isize
+                        },
+                    };
+                }
             }
             _ => {}
         }
         self.hit()
     }
 
-    pub fn footer(&self, w: u16) -> String {
+    pub fn footer(&self, w: u16, paged: bool) -> String {
         match &self.state {
             State::Empty => crate::display::clip(
                 &format!("Search: _ · {} close", Shortcut::Back.primary()),
@@ -126,100 +198,163 @@ impl Find {
             ),
             State::Scan { .. } => query::bar(&self.query, "Searching…", "…", w),
             State::Error(e) => crate::display::clip(&format!("Search failed: {e}"), w),
-            State::Done { found, i } if !found.hits.is_empty() => {
-                let flag = if found.capped { "+" } else { "" };
-                let count = format!("{}/{}{flag}", i + 1, found.hits.len());
-                query::bar(&self.query, &count, &count, w)
+            State::Done(found) if !found.hits.is_empty() => {
+                let count = format!("{}/{}", found.i + 1, found.hits.len());
+                if paged {
+                    query::bar(
+                        &self.query,
+                        &format!("{count} in block"),
+                        &format!("#{count}"),
+                        w,
+                    )
+                } else {
+                    query::bar(&self.query, &count, &count, w)
+                }
             }
-            State::Done { .. } => query::bar(&self.query, "No matches", "0/0", w),
+            State::Done(_) => query::bar(&self.query, "No matches", "0/0", w),
         }
     }
 }
 
-fn advance(i: usize, by: isize, n: usize) -> usize {
-    (i + by.rem_euclid(n as isize) as usize) % n
+// Each block owns all matches starting in it. Scan blocks in either order,
+// but always match left-to-right so reversing direction retraces the same hits.
+impl super::FindRequest {
+    pub(crate) async fn scan(
+        &self,
+        read: impl AsyncFnMut(u64) -> Result<String, String>,
+    ) -> Result<Matches, String> {
+        scan(
+            &self.query,
+            self.cursor,
+            (self.artifact.bytes - 1) / PAGE * PAGE,
+            read,
+        )
+        .await
+    }
 }
 
-pub(crate) struct Scan {
-    query: String,
-    tail: String,
-    pieces: Vec<(usize, Hit)>,
-    found: Matches,
-}
-
-impl Scan {
-    pub fn new(query: &str) -> Self {
-        Self {
-            query: query.chars().flat_map(search_case).collect(),
-            tail: String::new(),
-            pieces: Vec::new(),
-            found: Matches::default(),
+async fn scan(
+    query: &str,
+    cursor: Cursor,
+    last: u64,
+    mut read: impl AsyncFnMut(u64) -> Result<String, String>,
+) -> Result<Matches, String> {
+    let query: String = query.chars().flat_map(search_case).collect();
+    let mut page = cursor.origin.page;
+    let mut wrapped = Matches::default();
+    loop {
+        let mut block = Folded::default();
+        block.push(page, &read(page).await?, usize::MAX);
+        let len = block.text.len();
+        if len > 0 {
+            // Only a query-sized suffix may come from later blocks. Empty
+            // cleaned pages contribute nothing, and EOF never joins to BOF.
+            let limit = len + query.len() - 1;
+            let mut next = page;
+            while block.text.len() < limit && next < last {
+                next += PAGE;
+                block.push(next, &read(next).await?, limit);
+            }
+            let hits = block.hits(&query, len);
+            if !hits.is_empty() {
+                let i = if cursor.backwards {
+                    hits.len() - 1
+                } else if page == cursor.origin.page {
+                    hits.partition_point(|hit| hit.start.at < cursor.origin.at)
+                } else {
+                    0
+                };
+                if i < hits.len() {
+                    return Ok(Matches { hits, i });
+                }
+                wrapped.hits = hits;
+            }
+        }
+        page = cursor.next_page(page, last);
+        if page == cursor.origin.page {
+            return Ok(wrapped);
         }
     }
+}
 
-    pub fn push(&mut self, page: u64, text: &str) -> bool {
-        if text.is_empty() || self.query.is_empty() {
-            return true;
+#[derive(Default)]
+struct Folded {
+    text: String,
+    pieces: Vec<Piece>,
+}
+
+struct Piece {
+    offset: usize,
+    source: Point,
+    // A case expansion or contraction maps back to one whole source scalar.
+    scalar: Option<usize>,
+}
+
+impl Folded {
+    fn push(&mut self, page: u64, text: &str, limit: usize) {
+        if text.is_empty() {
+            return;
         }
-        let start = self.tail.len();
-        self.pieces.push((start, Hit { page, at: 0 }));
+        let base = self.text.len();
+        self.pieces.push(Piece {
+            offset: base,
+            source: Point { page, at: 0 },
+            scalar: None,
+        });
         if text.is_ascii() {
-            self.tail.push_str(text);
-            self.tail[start..].make_ascii_lowercase();
-        } else {
-            // Offsets are linear until a lowercase mapping changes byte length.
-            // An expansion's extra scalars still point at the original character.
-            for (at, c) in text.char_indices() {
-                let before = self.tail.len();
-                for lower in search_case(c) {
-                    if self.tail.len() != before {
-                        self.pieces.push((self.tail.len(), Hit { page, at }));
-                    }
-                    self.tail.push(lower);
-                }
-                if self.tail.len() - before != c.len_utf8() {
-                    self.pieces.push((
-                        self.tail.len(),
-                        Hit {
-                            page,
-                            at: at + c.len_utf8(),
-                        },
-                    ));
-                }
+            self.text.push_str(&text[..text.len().min(limit - base)]);
+            self.text[base..].make_ascii_lowercase();
+            return;
+        }
+        for (at, c) in text.char_indices() {
+            let offset = self.text.len();
+            if offset >= limit {
+                break;
+            }
+            self.text.extend(search_case(c));
+            if self.text.len() - offset != c.len_utf8() {
+                self.pieces.push(Piece {
+                    offset,
+                    source: Point { page, at },
+                    scalar: Some(c.len_utf8()),
+                });
+                self.pieces.push(Piece {
+                    offset: self.text.len(),
+                    source: Point {
+                        page,
+                        at: at + c.len_utf8(),
+                    },
+                    scalar: None,
+                });
             }
         }
-        // Keep enough unmatched text to recognize a match divided by a page boundary.
-        let mut cut = self
-            .tail
-            .ceil_char_boundary(self.tail.len().saturating_sub(self.query.len() - 1));
-        for (at, _) in self.tail.match_indices(&self.query) {
-            if self.found.hits.len() == MAX_HITS {
-                self.found.capped = true;
-                return false;
-            }
-            let (start, mut hit) =
-                self.pieces[self.pieces.partition_point(|&(start, _)| start <= at) - 1];
-            hit.at += at - start;
-            self.found.hits.push(hit);
-            cut = cut.max(at + self.query.len());
-        }
-        if cut == self.tail.len() {
-            self.pieces.clear();
-        } else {
-            let i = self.pieces.partition_point(|&(at, _)| at <= cut) - 1;
-            self.pieces.drain(..i);
-            self.pieces[0].1.at += cut - self.pieces[0].0;
-            self.pieces[0].0 = cut;
-            for (at, _) in &mut self.pieces {
-                *at -= cut
-            }
-        }
-        self.tail.drain(..cut);
-        true
     }
 
-    pub fn finish(self) -> Matches {
-        self.found
+    fn source(&self, byte: usize, end: bool) -> Point {
+        let piece = &self.pieces[self.pieces.partition_point(|p| p.offset <= byte) - 1];
+        let mut point = piece.source;
+        point.at += match piece.scalar {
+            Some(len) => {
+                if end {
+                    len
+                } else {
+                    0
+                }
+            }
+            None => byte - piece.offset + usize::from(end),
+        };
+        point
+    }
+
+    fn hits(&self, query: &str, len: usize) -> Vec<Hit> {
+        self.text
+            .match_indices(query)
+            .take_while(|&(at, _)| at < len)
+            .map(|(at, _)| Hit {
+                start: self.source(at, false),
+                end: self.source(at + query.len() - 1, true),
+            })
+            .collect()
     }
 }
 
@@ -227,24 +362,57 @@ impl Scan {
 mod tests {
     use super::*;
 
-    #[test]
-    fn narrow_footer_keeps_the_query_visible_through_scan_and_result() {
+    async fn run(find: &mut Find, pages: &[&str], origin: Point) -> Option<Hit> {
+        let last = (pages.len() as u64 - 1) * PAGE;
+        while let Some((q, cursor)) = find.pending(Instant::now() + Duration::from_secs(1), origin)
+        {
+            let out = scan(q, cursor, last, async |page| {
+                Ok(pages[(page / PAGE) as usize].into())
+            })
+            .await;
+            find.found(out, last);
+        }
+        find.hit()
+    }
+
+    #[tokio::test]
+    async fn pages_in_both_directions_from_the_current_row_and_wraps() {
+        let page = "x...".repeat(4096);
+        let pages = [page.as_str(); 3];
+        let last = 2 * PAGE;
+        let origin = Point { page: last, at: 5 };
         let mut find = Find::default();
+        find.paste("X");
+        let hit = run(&mut find, &pages, origin).await.unwrap();
+        assert_eq!(hit.start, Point { page: last, at: 8 });
+        find.step(4094, last);
+        for (i, step) in (0..12287)
+            .map(|i| (i, 1))
+            .chain((0..12288).rev().map(|i| (i, -1)))
+        {
+            let hit = run(&mut find, &pages, origin).await.unwrap();
+            assert_eq!(hit.start.page, i as u64 / 4096 * PAGE);
+            assert_eq!(
+                hit.on_page(hit.start.page),
+                Some(i % 4096 * 4..i % 4096 * 4 + 1)
+            );
+            find.step(step, last);
+        }
+    }
+
+    #[tokio::test]
+    async fn narrow_footer_keeps_the_query_visible_through_scan_and_result() {
+        let mut find = Find::default();
+        let origin = Point { page: 0, at: 0 };
         find.paste("long query 界");
-        assert!(find.footer(10).contains('界'));
-        find.found(Ok(Matches::default()), (0, 0));
-        assert!(find.footer(10).contains('界'));
-        assert!(find.footer(80).contains("No matches"));
-        assert!(find.footer(10).contains("0/0"));
-        find.found(
-            Ok(Matches {
-                hits: vec![Hit { page: 0, at: 0 }],
-                capped: true,
-            }),
-            (0, 0),
-        );
+        assert!(find.footer(10, false).contains('界'));
+        run(&mut find, &[""], origin).await;
+        assert!(find.footer(80, false).contains("No matches"));
+        assert!(find.footer(10, false).contains("0/0"));
+        find.edited();
+        run(&mut find, &["long query 界"], origin).await;
         for w in 0..100 {
-            let bar = find.footer(w);
+            let bar = find.footer(w, true);
             assert!(
                 crate::display::width(&bar, w) <= usize::from(w),
                 "{w}: {bar}"
@@ -253,61 +421,33 @@ mod tests {
                 assert!(bar.contains('界'), "{w}: {bar}");
             }
         }
-        assert!(find.footer(10).contains("1/1+"));
+        assert!(find.footer(80, true).contains("1/1 in block"));
     }
 
-    #[test]
-    fn finds_across_pages_including_empty_pages_without_losing_byte_positions() {
-        let mut s = Scan::new("DX名");
-        assert!(s.push(0, "🦀 D"));
-        assert!(s.push(1, ""));
-        assert!(s.push(2, "x名 DX"));
-        assert!(s.push(3, "名dx名"));
+    #[tokio::test]
+    async fn unicode_spans_cross_empty_pages_and_map_expansions_back_to_source() {
+        let mut find = Find::default();
+        let origin = Point { page: 0, at: 0 };
+        find.paste("résumé ος");
+        let pages = ["İKRÉSU", "", "MÉ ΟΣ İrésumé οσ"];
+        let hit = run(&mut find, &pages, origin).await.unwrap();
+        assert_eq!(hit.on_page(0), Some("İK".len()..usize::MAX));
+        assert_eq!(hit.on_page(2 * PAGE), Some(0.."MÉ ΟΣ".len()));
+        find.step(1, 2 * PAGE);
+        let next = run(&mut find, &pages, origin).await.unwrap();
         assert_eq!(
-            s.finish().hits,
-            [
-                Hit { page: 0, at: 5 },
-                Hit { page: 2, at: 5 },
-                Hit { page: 3, at: 3 }
-            ]
+            next.on_page(2 * PAGE),
+            Some("MÉ ΟΣ İ".len()..pages[2].len())
         );
-    }
-
-    #[test]
-    fn unicode_hits_keep_original_page_offsets_across_case_changes() {
-        let mut scan = Scan::new("résumé ος");
-        scan.push(0, "İKRÉSU");
-        scan.push(100, "MÉ ΟΣ İrésumé οσ");
-        assert_eq!(
-            scan.finish().hits,
-            [
-                Hit {
-                    page: 0,
-                    at: "İK".len()
-                },
-                Hit {
-                    page: 100,
-                    at: "MÉ ΟΣ İ".len()
-                },
-            ]
-        );
-    }
-
-    #[test]
-    fn match_in_a_lowercase_expansion_points_to_the_original_character() {
-        let mut scan = Scan::new("\u{307}x");
-        scan.push(0, "hi İ");
-        scan.push(10, "x");
-        assert_eq!(scan.finish().hits, [Hit { page: 0, at: 3 }]);
-    }
-
-    #[test]
-    fn cap_only_applies_when_there_is_an_additional_match() {
-        let mut s = Scan::new("x");
-        assert!(s.push(0, &"X".repeat(MAX_HITS)));
-        assert!(!s.push(1, "x"));
-        let done = s.finish();
-        assert_eq!(done.hits.len(), MAX_HITS);
-        assert!(done.capped);
+        find.step(-1, 2 * PAGE);
+        assert_eq!(run(&mut find, &pages, origin).await, Some(hit));
+        for query in ["i", "\u{307}"] {
+            let mut find = Find::default();
+            find.paste(query);
+            let hit = run(&mut find, &["hi İ"], Point { at: 2, ..origin })
+                .await
+                .unwrap();
+            assert_eq!(hit.on_page(0), Some(3..5));
+        }
     }
 }

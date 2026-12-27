@@ -1890,7 +1890,14 @@ async fn history_finds_and_copies_the_middle_of_a_saved_log_without_rerunning_it
     tty.until(&format!("{:063}", 0)).await;
     tty.send("\x1b[102;6u\x1b[200~middle_diagnostic\x1b[201~\x07")
         .await;
-    tty.until("middle_diagnostic SECOND").await;
+    tty.until_visible("middle_diagnostic SECOND").await;
+    for x in 0..24 {
+        assert_eq!(
+            tty.parser.screen().cell(1, x).unwrap().inverse(),
+            x < 17,
+            "column {x}"
+        );
+    }
     tty.send("\x1b[<0;1;2M\x1b[<32;17;2M\x1b[<0;17;2m").await;
     let response = tty.take_until("\x07").await;
     let prefix = b"\x1b]52;c;";
