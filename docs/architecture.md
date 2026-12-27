@@ -111,6 +111,8 @@ Routes grant only delivery to a live run. Revoking the listening tool or
 settling the run closes that route, including queued deliveries. A new run
 doesn't inherit the previous address.
 
+For an in-process peer, the sender first tries to reserve a command slot
+without waiting. A full queue leaves the question open for a later reply.
 Before delivery, the sender commits `MessageIntent` against its tool. Even
 an idempotent wrapper cannot replay it. The recipient commits `AgentMessage`
 before acknowledging acceptance. The next assistant's `input_rev` shows

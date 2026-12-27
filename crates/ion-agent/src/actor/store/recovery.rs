@@ -1,5 +1,8 @@
 use super::*;
-use crate::{Admission, ReceiptStatus, Runtime, ScriptedProvider, Session};
+use crate::{
+    Admission, MailKind, ReceiptStatus, Runtime, ScriptedProvider, Session, Tool, ToolContext,
+    ToolError, ToolFuture,
+};
 use ion_ai::{
     ContentPart, Message, ModelId, ModelRef, ProviderId, Response, Role, StopReason, Usage,
 };
@@ -304,9 +307,7 @@ async fn delegation_ack_failure_fences_both_receipts() {
     }
 }
 
-#[tokio::test]
-async fn lost_message_ack_fences_only_the_uncertain_journal() {
-    use crate::{MailKind, Tool, ToolContext, ToolError, ToolFuture};
+fn messaging_runtime() -> (Runtime, tokio::sync::mpsc::UnboundedReceiver<ToolContext>) {
     struct Hold(tokio::sync::mpsc::UnboundedSender<ToolContext>);
     impl Tool for Hold {
         fn spec(&self) -> ion_ai::ToolSpec {
@@ -328,29 +329,89 @@ async fn lost_message_ack_fences_only_the_uncertain_journal() {
             })
         }
     }
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let hold = Response {
+        parts: vec![ContentPart::ToolCall {
+            id: "test".into(),
+            name: "hold".into(),
+            args: serde_json::json!({}),
+            replay: None,
+        }],
+        stop: StopReason::ToolUse,
+        ..answer("")
+    };
+    let runtime = Runtime::builder(
+        ScriptedProvider::new([hold.clone(), hold, answer("resumed")]),
+        model(),
+    )
+    .tools(vec![Arc::new(Hold(tx))])
+    .build()
+    .unwrap()
+    .with_agent_group(crate::AgentGroup::default());
+    (runtime, rx)
+}
+
+#[tokio::test]
+async fn busy_peer_does_not_consume_the_reply() {
+    let (runtime, mut rx) = messaging_runtime();
+    let parent = runtime.open_memory().await.unwrap();
+    let worker = runtime.open_memory().await.unwrap();
+    let _parent_run = submit(&parent).await;
+    let sender = rx.recv().await.unwrap();
+    let _worker_run = submit(&worker).await;
+    let asker = rx.recv().await.unwrap();
+    let to_parent = asker.peers().await.unwrap()[0].run;
+    let to_worker = sender.peers().await.unwrap()[0].run;
+    let question = asker
+        .send_message(to_parent, MailKind::Question, "which branch?".into())
+        .await
+        .unwrap();
+    let reply = MailKind::Reply {
+        question: question.id.clone(),
+    };
+
+    // Hold every command slot without racing the worker's receive loop.
+    let slots = worker
+        .tx
+        .try_reserve_many(worker.tx.max_capacity())
+        .unwrap();
+    let refused = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        sender.send_message(to_worker, reply.clone(), "main".into()),
+    )
+    .await
+    .expect("delivery must not wait for command capacity");
+    assert!(matches!(
+        refused,
+        Err(ToolError::Failed(reason)) if reason.contains("not admitted")
+    ));
+    drop(slots);
+    sender
+        .send_message(to_worker, reply.clone(), "main".into())
+        .await
+        .unwrap();
+    assert_eq!(question.wait().await, crate::ReplyWait::Answered);
+    assert!(matches!(
+        sender
+            .send_message(to_worker, reply, "duplicate".into())
+            .await,
+        Err(ToolError::InvalidArgs(_))
+    ));
+    for session in [parent, worker] {
+        session
+            .close_with(crate::CloseMode::StopAndJoin)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn lost_message_ack_fences_only_the_uncertain_journal() {
     for (fault, received) in [("message_intent", false), ("agent_message", true)] {
         let dir = tempfile::tempdir().unwrap();
         let from = dir.path().join("from.db");
         let to = dir.path().join("to.db");
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let hold = Response {
-            parts: vec![ContentPart::ToolCall {
-                id: "test".into(),
-                name: "hold".into(),
-                args: serde_json::json!({}),
-                replay: None,
-            }],
-            stop: StopReason::ToolUse,
-            ..answer("")
-        };
-        let runtime = Runtime::builder(
-            ScriptedProvider::new([hold.clone(), hold, answer("resumed")]),
-            model(),
-        )
-        .tools(vec![Arc::new(Hold(tx))])
-        .build()
-        .unwrap()
-        .with_agent_group(crate::AgentGroup::default());
+        let (runtime, mut rx) = messaging_runtime();
         let a = runtime.open_new(&from).await.unwrap();
         let b = runtime.open_new(&to).await.unwrap();
         let Admission::Started(one) = submit(&a).await else {

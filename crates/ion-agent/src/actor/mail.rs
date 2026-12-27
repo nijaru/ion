@@ -179,7 +179,9 @@ pub(super) struct Address {
 impl Address {
     async fn target(&self, id: Uuid, question: bool) -> Result<Target, ToolError> {
         if let Some(route) = self.in_process(id, question)? {
-            return Ok(Target::Here(route));
+            // Intent consumes an open question. Refuse a full queue before
+            // committing it, without waiting for the peer to make progress.
+            return Ok(Target::Here(route.reserve()?));
         }
         #[cfg(unix)]
         if let Some(dir) = &self.group.directory {
@@ -219,7 +221,7 @@ fn unavailable() -> ToolError {
 }
 
 enum Target {
-    Here(Route),
+    Here(Delivery),
     #[cfg(unix)]
     Local(local::Destination),
 }
@@ -241,25 +243,41 @@ impl Presence {
 }
 
 impl Route {
+    fn reserve(&self) -> Result<Delivery, ToolError> {
+        let slot = self
+            .tx
+            .upgrade()
+            .ok_or_else(unavailable)?
+            .try_reserve_owned()
+            .map_err(|_| ToolError::Failed("peer closed or busy; message not admitted".into()))?;
+        Ok(Delivery {
+            slot,
+            closed: self.closed.clone(),
+        })
+    }
+}
+
+struct Delivery {
+    slot: mpsc::OwnedPermit<Command>,
+    closed: CancellationToken,
+}
+
+impl Delivery {
     async fn deliver(
-        &self,
+        self,
         mail: Mail,
         text: String,
         cancel: CancellationToken,
     ) -> Result<(), ToolError> {
         let id = mail.id.clone();
         let (tx, rx) = oneshot::channel();
-        self.tx
-            .upgrade()
-            .ok_or_else(unavailable)?
-            .try_send(Command::Message {
-                mail,
-                text,
-                closed: self.closed.clone(),
-                cancel,
-                tx,
-            })
-            .map_err(|_| ToolError::Failed("peer closed or busy; message not admitted".into()))?;
+        self.slot.send(Command::Message {
+            mail,
+            text,
+            closed: self.closed,
+            cancel,
+            tx,
+        });
         match rx.await {
             Ok(Ok(())) => Ok(()),
             Ok(Err(RuntimeError::Machine(e))) => Err(ToolError::InvalidArgs(e.to_string())),
@@ -411,9 +429,10 @@ impl ToolContext {
             let pending = scope.custody(result)?;
             let id = mail.id.clone();
             let presence = match target {
-                Target::Here(route) => {
-                    route.deliver(mail, text, scope.cancel.clone()).await?;
-                    Presence::Here(route.closed)
+                Target::Here(delivery) => {
+                    let closed = delivery.closed.clone();
+                    delivery.deliver(mail, text, scope.cancel.clone()).await?;
+                    Presence::Here(closed)
                 }
                 #[cfg(unix)]
                 Target::Local(conn) => Presence::Local(conn.send(mail, text, &scope.cancel).await?),

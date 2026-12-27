@@ -368,7 +368,7 @@ async fn handle(
     let result = tokio::select! {
         biased;
         () = disconnected(&mut stream) => return Ok(()),
-        r = route.deliver(mail,offer.text,cancel) => r,
+        r = async { route.reserve()?.deliver(mail, offer.text, cancel).await } => r,
     };
     let ack = match result {
         Ok(()) => Ack::Accepted,
