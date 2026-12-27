@@ -999,7 +999,9 @@ fn ctrl_t_reveals_and_hides_literally_rendered_reasoning() {
             assert_eq!(row.spans[0].style, THINK);
             assert!(app.dock_layout().live.len() >= 13);
             assert_eq!(
-                app.session.lines(80, 24, &app.usage, app.status_options, 0)[0].text(),
+                app.session
+                    .lines(80, 24, &app.usage, app.status_options, (0, 0))[0]
+                    .text(),
                 ""
             );
         } else {

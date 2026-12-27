@@ -47,7 +47,7 @@ fn workspace_and_session_name_fit_the_available_width() {
         24,
         &SessionUsage::default(),
         StatusOptions::default(),
-        0,
+        (0, 0),
     );
     assert!(rows[0].text().starts_with("project (topic) · release plan"));
 }
@@ -58,7 +58,7 @@ fn context_is_visible_at_startup_and_styles_strict_thresholds() {
     f.meta.context_window = Some(262_144);
     let mut u = SessionUsage::default();
     let opts = StatusOptions::default();
-    let line = |f: &Snapshot, u: &SessionUsage| f.lines(80, 24, u, opts, 0)[0].text();
+    let line = |f: &Snapshot, u: &SessionUsage| f.lines(80, 24, u, opts, (0, 0))[0].text();
     f.meta.pricing = Some(Default::default());
     assert!(line(&f, &u).ends_with("0.0%/262k · desktop/qwen · high"));
     u.totals = ion_ai::Usage {
@@ -80,7 +80,7 @@ fn context_is_visible_at_startup_and_styles_strict_thresholds() {
             input,
             ..Default::default()
         });
-        let [row] = &f.lines(80, 24, &u, opts, 0)[..] else {
+        let [row] = &f.lines(80, 24, &u, opts, (0, 0))[..] else {
             unreachable!()
         };
         assert!(
@@ -121,8 +121,8 @@ fn usage_arriving_does_not_move_the_composer() {
     u.last = Some(u.totals);
     u.cost_usd = 12.34;
     for w in 24..=120 {
-        let before = f.lines(w, 24, &SessionUsage::default(), opts, 0);
-        let after = f.lines(w, 24, &u, opts, 0);
+        let before = f.lines(w, 24, &SessionUsage::default(), opts, (0, 0));
+        let after = f.lines(w, 24, &u, opts, (0, 0));
         assert_eq!(before.len(), after.len(), "{w}");
         assert!(after.len() <= 2);
         assert!(after.iter().all(|row| cols(row, w) <= usize::from(w)));
@@ -205,13 +205,13 @@ fn subscription_replaces_cost_without_changing_footer_height() {
     u.cost_usd = 1.23;
     for w in 24..=120 {
         tx.publish(vec![]);
-        let before = f.lines(w, 24, &u, Default::default(), 0);
+        let before = f.lines(w, 24, &u, Default::default(), (0, 0));
         tx.publish(vec![QuotaWindow {
             minutes: 10080,
             used_percent: 28.,
             reset_unix: unix_now() + 600,
         }]);
-        let after = f.lines(w, 24, &u, Default::default(), 0);
+        let after = f.lines(w, 24, &u, Default::default(), (0, 0));
         assert_eq!(before.len(), after.len(), "{w}");
         assert!(
             after
@@ -254,7 +254,7 @@ fn cost_precision_and_telemetry_are_independent() {
             (1.25, " · $1.25"),
         ] {
             u.cost_usd = cost;
-            let [row] = &f.lines(100, 24, &u, opts, 0)[..] else {
+            let [row] = &f.lines(100, 24, &u, opts, (0, 0))[..] else {
                 unreachable!()
             };
             let left = row.text();
@@ -277,7 +277,7 @@ fn narrow_footer_drops_only_the_provider_before_clipping_the_model() {
         (20, "vendor/astra · high"),
         (60, "long-provider-name/vendor/astra · high"),
     ] {
-        let lines = f.lines(w, 40, &usage, StatusOptions::default(), 0);
+        let lines = f.lines(w, 40, &usage, StatusOptions::default(), (0, 0));
         assert!(
             lines.last().unwrap().text().ends_with(expected),
             "{lines:?}"
@@ -294,7 +294,7 @@ fn visible_reasoning_never_implies_an_effort_setting() {
             24,
             &SessionUsage::default(),
             StatusOptions::default(),
-            0,
+            (0, 0),
         )[0]
         .text()
     };
@@ -315,7 +315,7 @@ fn phone_footer_wraps_badges_and_keeps_effort_on_long_models() {
     f.ephemeral = true;
     let usage = SessionUsage::default();
     for w in 20..=44 {
-        let rows = f.lines(w, 48, &usage, StatusOptions::default(), 2);
+        let rows = f.lines(w, 48, &usage, StatusOptions::default(), (2, 0));
         assert_eq!(rows.len(), 2);
         let lines: Vec<_> = rows.iter().map(Row::text).collect();
         assert!(lines[1].ends_with("0.0%/262k"));
@@ -335,7 +335,7 @@ fn footer_uses_display_width_and_keeps_the_model_visible() {
     let u = SessionUsage::default();
     let opts = StatusOptions::default();
     for w in [23, 40] {
-        let rows = f.lines(w, 24, &u, opts, 0);
+        let rows = f.lines(w, 24, &u, opts, (0, 0));
         assert_eq!(rows.len(), 2);
         assert!(rows[1].text().ends_with("qwen · high"));
     }
@@ -343,7 +343,7 @@ fn footer_uses_display_width_and_keeps_the_model_visible() {
     f.settings.as_mut().unwrap().model.model.0 = "猫a".into();
     for w in 1..30 {
         for h in [7, 8, 12, 24, 48] {
-            for row in f.lines(w, h, &u, opts, 0) {
+            for row in f.lines(w, h, &u, opts, (0, 0)) {
                 assert!(width(&row.text(), w) <= usize::from(w), "{row:?}");
             }
         }
@@ -365,8 +365,8 @@ fn short_height_footer_keeps_effort_fast_and_distinguishing_model_suffix() {
 
     for w in [40, 48, 55] {
         for h in [7, 8, 11, 24] {
-            let l1 = f1.lines(w, h, &u, opts, 0).first().unwrap().text();
-            let l2 = f2.lines(w, h, &u, opts, 0).first().unwrap().text();
+            let l1 = f1.lines(w, h, &u, opts, (0, 0)).first().unwrap().text();
+            let l2 = f2.lines(w, h, &u, opts, (0, 0)).first().unwrap().text();
             assert!(l1.contains(" · high · Fast"), "{w}x{h}: {l1}");
             assert!(l2.contains(" · high · Fast"), "{w}x{h}: {l2}");
             assert!(

@@ -28,7 +28,7 @@ impl Snapshot {
         h: u16,
         usage: &SessionUsage,
         opts: StatusOptions,
-        queued: usize,
+        (queued, editable): (usize, usize),
     ) -> Vec<Row> {
         let queue = (queued > 0).then(|| format!("{queued} queued"));
         let ctx = self.context(usage);
@@ -62,12 +62,20 @@ impl Snapshot {
             .tps
             .filter(|_| opts.show_tps)
             .map(|n| format!("{n:.1} tok/s"));
+        let edit = (editable > 0).then(|| {
+            if editable == queued {
+                "Alt+↑ edit unsent".to_owned()
+            } else {
+                format!("Alt+↑ edit {editable} unsent")
+            }
+        });
         let metrics = [
             cost.as_deref(),
             tokens.as_deref(),
             cache.as_deref(),
             ttft.as_deref(),
             tps.as_deref(),
+            edit.as_deref(),
         ];
         let badges = [
             self.read_only.then_some("read-only"),

@@ -66,7 +66,7 @@ impl TuiApp {
                 .unwrap_or("[attachment]")
         });
         admitted
-            .map(|text| ("", text))
+            .map(|text| ("Steering: ", text))
             .chain(self.pending.previews())
     }
 

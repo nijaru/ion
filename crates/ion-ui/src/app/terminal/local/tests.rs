@@ -153,7 +153,7 @@ async fn model_action_refreshes_limits_and_prices_without_resetting_totals() {
     app.status_options.show_tokens = true;
     let line = |app: &TuiApp| {
         app.session
-            .lines(100, 24, &app.usage, app.status_options, 0)[0]
+            .lines(100, 24, &app.usage, app.status_options, (0, 0))[0]
             .text()
     };
     let row = line(&app);
@@ -363,7 +363,7 @@ async fn lag_replays_commits_and_restores_stalled_live_text() {
     assert_eq!(app.transcript.rev(), rev);
     assert_eq!(app.observed.rev, rev);
     assert_eq!(app.transcript.live().text, "stalled stream");
-    assert!(frame.contains("Queued") && frame.contains("steer while stalled"));
+    assert!(frame.contains("Steering: steer while stalled"));
     assert_eq!(app.transcript.items().len(), 133);
     assert_eq!(app.composer.text(), "draft");
     assert_eq!(app.active, Some(turn));

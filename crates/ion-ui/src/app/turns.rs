@@ -127,7 +127,7 @@ impl Pending {
     pub(super) fn previews(&self) -> impl Iterator<Item = (&'static str, &str)> {
         self.steers
             .iter()
-            .map(|s| ("", s.preview()))
+            .map(|s| ("Steering: ", s.preview()))
             .chain(self.follow_ups.iter().map(|s| ("Follow-up: ", s.preview())))
     }
 

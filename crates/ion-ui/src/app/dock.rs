@@ -9,10 +9,10 @@ use super::{
 };
 use crate::{
     Frame, Picker, Style,
-    display::{clip, clip_left, content_width, margin, spans, width},
+    display::{clip, clip_left, content_width, margin, width},
     list::{SettingValue, SettingsRow, paint_settings},
     view::{
-        LiveWindow, Row,
+        LiveWindow, Row, flow,
         style::{BOLD, BORDER, BRAND, DIM, WARN},
     },
 };
@@ -97,9 +97,13 @@ impl TuiApp {
         let mut footer_rows = match &self.menu {
             _ if h <= 1 => Vec::new(),
             Some(menu) => shortcuts::rows(menu, w, h, self.session.meta),
-            None => self
-                .session
-                .lines(w, h, &self.usage, self.status_options, self.queued()),
+            None => self.session.lines(
+                w,
+                h,
+                &self.usage,
+                self.status_options,
+                (self.queued(), self.pending.len()),
+            ),
         };
         if h > 1
             && self.menu.is_none()
@@ -454,7 +458,7 @@ impl TuiApp {
             (self.status.as_deref(), DIM),
         ] {
             if let Some(s) = s {
-                rows.extend(spans(s, w).take(6).map(|r| Row::plain(&s[r], style)));
+                rows.extend(flow(s, w).take(6).map(|r| Row::plain(&s[r], style)));
             }
         }
         let queued = self.queued();
@@ -468,7 +472,7 @@ impl TuiApp {
             if queued != 0 {
                 hint.push_str(&format!(" · {queued} queued"));
             }
-            rows.extend(spans(&hint, w).take(3).map(|r| Row::plain(&hint[r], DIM)));
+            rows.extend(flow(&hint, w).take(3).map(|r| Row::plain(&hint[r], DIM)));
         } else if self.stopping() {
             rows.push(Row::plain("Stopping", DIM));
         } else if self.compacting {
@@ -492,27 +496,12 @@ impl TuiApp {
         if w < 18 || self.passive || self.stopping() {
             return rows;
         }
-        if queued == 0 || room < 2 {
+        if queued == 0 {
             return rows;
         }
-        let slots = (room - 1).min(3);
+        let overflow = usize::from(queued > room && room > 1);
+        let slots = (room - overflow).min(3);
         let n = queued.min(slots);
-        let mut heading = Row::plain("Queued:", DIM);
-        if queued > n {
-            heading.push(&format!(" +{} more", queued - n), DIM);
-        }
-        let editable = self.pending.len();
-        if editable > 0 {
-            let hint = if editable == queued {
-                "  Alt+↑ edit unsent".to_owned()
-            } else {
-                format!("  Alt+↑ edit {editable} unsent")
-            };
-            if width(&heading.text(), w) + width(&hint, w) <= usize::from(w) {
-                heading.push(&hint, DIM);
-            }
-        }
-        rows.push(heading.clipped(w));
         // Give a single pending message two lines. With multiple messages
         // prioritize seeing each one over wrapping the first.
         let lines = if queued == 1 { slots.min(2) } else { 1 };
@@ -530,7 +519,7 @@ impl TuiApp {
                     }
                 })
                 .collect();
-            for (i, part) in spans(&preview, w).take(lines).enumerate() {
+            for (i, part) in flow(&preview, w).take(lines).enumerate() {
                 let line = &preview[part.clone()];
                 let text = if i + 1 == lines && part.end < preview.len() {
                     clip(&format!("{line}…"), w)
@@ -544,6 +533,9 @@ impl TuiApp {
                 };
                 rows.push(Row::plain(format!("{indent}{text}"), DIM));
             }
+        }
+        if queued > n && rows.len() < usize::from(cap) {
+            rows.push(Row::plain(format!("+{} more", queued - n), DIM));
         }
         rows
     }

@@ -810,22 +810,22 @@ fn queue_previews_are_bounded_and_do_not_edit_recalled_drafts() {
     }
     let rows = app.status_rows(6, true);
     assert_eq!(rows.len(), 4);
-    assert_eq!(rows[0].text(), "Queued: +3 more  Alt+↑ edit unsent");
-    assert_eq!(rows[1].text(), "one two");
+    assert_eq!(rows[3].text(), "+3 more");
+    assert_eq!(rows[0].text(), "Steering: one two");
     assert!(
         rows.iter()
             .flat_map(|row| &row.spans)
             .all(|span| span.style == DIM)
     );
-    assert!(rows[2].text().starts_with("Follow-up: 猫"));
-    assert!(rows[2].text().ends_with('…'));
-    assert_eq!(rows[3].text(), "Follow-up: 1");
+    assert!(rows[1].text().starts_with("Follow-up: 猫"));
+    assert!(rows[1].text().ends_with('…'));
+    assert_eq!(rows[2].text(), "Follow-up: 1");
     for mode in [Mode::Inline, Mode::Fullscreen] {
         app.set_mode(mode);
         let layout = app.dock_layout();
         let frame = app.frame(&layout);
         let rule = layout.dock.unwrap().top.unwrap();
-        assert!(row(&frame, rule - 5).contains("+3 more"));
+        assert!(row(&frame, rule - 2).contains("+3 more"));
         assert!(row(&frame, rule - 1).trim().is_empty());
         assert!(row(&frame, rule).contains("Working"));
     }
@@ -846,11 +846,29 @@ fn pending_message_wraps_once_and_leaves_the_composer_separate() {
     let layout = app.dock_layout();
     let frame = app.frame(&layout);
     let top = layout.dock.unwrap().top.unwrap();
-    assert_eq!(row(&frame, top - 4).trim(), "Queued:  Alt+↑ edit unsent");
-    assert_eq!(row(&frame, top - 3).trim_end(), " First line");
-    assert_eq!(row(&frame, top - 2).trim_end(), " Second line…");
+    assert!(!row(&frame, top - 4).contains("Queued:"));
+    assert_eq!(row(&frame, top - 3).trim_end(), " Steering: First line");
+    assert_eq!(row(&frame, top - 2).trim_end(), "           Second line…");
     assert!(row(&frame, top - 1).trim().is_empty());
     assert!(row(&frame, top).contains("Working"));
+}
+
+#[test]
+fn phone_previews_and_status_wrap_at_word_boundaries() {
+    let mut app = TuiApp::new(32, 20);
+    app.activate(TurnId(1));
+    app.queue_prompt("Keep these words together".into(), false);
+    app.status = Some("The selected model is currently unavailable".into());
+    let rows = app.status_rows(6, true);
+    assert_eq!(
+        rows.iter().map(Row::text).collect::<Vec<_>>(),
+        [
+            "The selected model is",
+            "currently unavailable",
+            "Steering: Keep these words",
+            "          together"
+        ]
+    );
 }
 
 #[test]

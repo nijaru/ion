@@ -1937,7 +1937,7 @@ async fn fork_from_a_steer_restores_only_its_draft_at_the_previous_settled_turn(
     .await;
     tty.until_visible("waiting").await;
     tty.send("change direction\r").await;
-    tty.until_visible("Queued").await;
+    tty.until_visible("Steering: change direction").await;
     fs::write(cli.path().join("release"), "").unwrap();
     let (mut conn, _) = request(&sock).await;
     say(&mut conn, "later answer").await;
@@ -2041,7 +2041,7 @@ async fn running_command_keeps_its_place_until_the_queued_steer_is_delivered() {
     tty.until_visible("stageone").await;
     tty.send("check again\r").await;
     tty.until_frame("queued preview", |frame| {
-        frame.contains("Queued") && frame.lines().any(|line| line.trim() == "check again")
+        frame.contains("Steering: check again")
     })
     .await;
     let row = |frame: &str| frame.lines().position(|line| line.contains("Bash printf"));
@@ -2056,7 +2056,7 @@ async fn running_command_keeps_its_place_until_the_queued_steer_is_delivered() {
         assert_eq!(row(frame), Some(before), "{frame}");
         assert_eq!(frame.matches("Bash printf").count(), 1, "{frame}");
         frame.lines().any(|line| line.trim() == "┃ check again")
-            && !frame.lines().any(|line| line.trim() == "Queued:")
+            && !frame.contains("Steering: check again")
     })
     .await;
     say(&mut conn, "verified").await;

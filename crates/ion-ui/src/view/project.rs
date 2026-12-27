@@ -544,7 +544,16 @@ impl Source {
                     );
                 }
             }
-            ItemKind::Notice(s) => plain(&mut out, s, WARN, w, 0),
+            ItemKind::Notice(s) => {
+                let empty = Row::default();
+                out.wrap(
+                    &[crate::Span::new(s, WARN)],
+                    |_, off| off,
+                    (&empty, &empty),
+                    w,
+                    true,
+                );
+            }
         }
         if lead_blank && !out.rows.is_empty() {
             out.rows.insert(0, Row::default());

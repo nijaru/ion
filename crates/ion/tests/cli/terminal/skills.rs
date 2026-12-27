@@ -188,7 +188,7 @@ async fn queued_skill_previews_and_restores_the_editable_invocation() {
     let (mut conn, _) = request(&sock).await;
     tty.send(&format!("{SKILL} weekly\x1b[13;3u")).await;
     tty.until_frame("queued skill", |frame| {
-        frame.contains("Queued") && frame.contains(&format!("{SKILL} weekly"))
+        frame.contains(&format!("Follow-up: {SKILL} weekly"))
     })
     .await;
     // Browsing an unedited history entry doesn't add a second draft.

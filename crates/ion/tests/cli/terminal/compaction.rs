@@ -64,10 +64,9 @@ async fn compaction_auth_is_guarded_disabled_reloaded_and_fresh_in_new_sessions(
     );
     tty.send("after summary\r").await;
     tty.until_frame("queued preview", |frame| {
-        frame.contains("Queued")
-            && frame
-                .lines()
-                .any(|line| line.trim() == "Follow-up: after summary")
+        frame
+            .lines()
+            .any(|line| line.trim() == "Follow-up: after summary")
     })
     .await;
     tty.send("\x1b[27u").await;
@@ -138,10 +137,9 @@ async fn overflow_fallback_is_visible_after_reopen_and_preserves_the_retry() {
     assert!(!req.to_string().contains("continue the task"));
     tty.send("keep existing names\r").await;
     tty.until_frame("queued preview", |frame| {
-        frame.contains("Queued")
-            && frame
-                .lines()
-                .any(|line| line.trim() == "keep existing names")
+        frame
+            .lines()
+            .any(|line| line.trim() == "Steering: keep existing names")
     })
     .await;
     say(&mut summary, "").await;
