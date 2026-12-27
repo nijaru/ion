@@ -17,7 +17,7 @@ pub(super) fn position(buf: &mut Vec<u8>, x: u16, y: u16) -> io::Result<()> {
     write!(buf, "\x1b[{};{}H", u32::from(y) + 1, u32::from(x) + 1)
 }
 
-/// Replay only the cursor moves and styled text emitted by frame painting.
+/// Replay cursor moves, dock erasure and styled text in a frame or inline row.
 /// This runs on interrupted writes, not on every cell of every frame.
 pub(super) fn interrupted_column(buf: &[u8], entered: usize, w: u16) -> u16 {
     let Some(start) = buf[..entered].iter().rposition(|&b| b == 0x1b) else {
@@ -33,7 +33,7 @@ pub(super) fn interrupted_column(buf: &[u8], entered: usize, w: u16) -> u16 {
         let Some(run) = seq.strip_prefix('[') else {
             break;
         };
-        let Some(end) = run.find(['H', 'm']) else {
+        let Some(end) = run.find(['H', 'J', 'm']) else {
             break;
         };
         if run.as_bytes()[end] == b'H' {

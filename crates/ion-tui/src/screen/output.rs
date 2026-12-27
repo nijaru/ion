@@ -370,7 +370,17 @@ impl<W: Write> ShadowDiff<W> {
                     p.dock.clone_from(&self.dock);
                 } else if let Some(dock) = &mut p.dock {
                     dock.cursor = dock.top;
+                    // A width shrink can reflow the written prefix above the
+                    // cursor. Include those fragments when erasing for retry.
+                    dock.x = ansi::interrupted_column(&p.buf[..p.off], anchor, dock.size.0);
                 }
+                p.abandon_paint();
+                p.row = Some(RowWrite::Cancelled);
+                None
+            }
+            Some(RowWrite::Slack { ind, .. }) if p.min_height.is_some() && p.off == ind + 1 => {
+                // Only ESC was written. Completing IND after reflow could land
+                // inside the result, so cancel it at the preceding CR instead.
                 p.abandon_paint();
                 p.row = Some(RowWrite::Cancelled);
                 None
@@ -430,7 +440,8 @@ impl<W: Write> ShadowDiff<W> {
             match self.out.write(&p.buf[p.off..end]) {
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                 Ok(n) => {
-                    p.advanced |= advance.is_some_and(|(at, _)| p.off <= at && at < p.off + n);
+                    p.advanced |=
+                        advance.is_some_and(|(at, len)| p.off < at + len && at + len <= p.off + n);
                     p.off += n;
                     if p.row.is_some() {
                         self.row_bytes -= n;

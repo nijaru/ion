@@ -52,7 +52,8 @@ fn blocked_transcript_row_preserves_shell_and_retries_once_after_reflow() {
             repaint(&mut out, 4);
             term.feed(&std::mem::take(&mut out.out.buf));
             out.out.allowance = cut;
-            let row = [Span::new("result", Style::default())];
+            let result = "result: 0123456789abcdef0123456789abcdef0123456789abcdef";
+            let row = [Span::new(result, Style::default())];
             if out.commit_row(&row, 0).unwrap() == Some(WriteStatus::Drained) {
                 break;
             }
@@ -75,19 +76,18 @@ fn blocked_transcript_row_preserves_shell_and_retries_once_after_reflow() {
             let status = out.take_row().unwrap();
             out.clear_resized_dock(|| Some(term.cursor())).unwrap();
             if matches!(status, RowStatus::Cancelled) {
-                assert_eq!(out.commit_row(&row, 0).unwrap(), Some(WriteStatus::Drained));
-                assert!(matches!(out.take_row(), Some(RowStatus::Published)));
+                for range in crate::display::spans(result, 24) {
+                    let row = [Span::new(&result[range], Style::default())];
+                    assert_eq!(out.commit_row(&row, 0).unwrap(), Some(WriteStatus::Drained));
+                    assert!(matches!(out.take_row(), Some(RowStatus::Published)));
+                }
             }
             repaint(&mut out, 4);
             term.feed(&out.into_inner().buf);
             let lines: Vec<_> = term.lines().collect();
-            assert!(
-                lines.concat().starts_with(shell),
-                "height {height} cut {cut}: {lines:?}"
-            );
             assert_eq!(
-                lines.iter().filter(|s| *s == "result").count(),
-                1,
+                lines.concat(),
+                format!("{shell}{result}dockdockdockdock"),
                 "height {height} cut {cut}: {lines:?}"
             );
         }
