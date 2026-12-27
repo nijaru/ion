@@ -570,13 +570,14 @@ fn width_shrink_before_scroll_retries_without_leaking_a_partial_line() {
     out.commit_row(&[Span::new(prior, Style::default())], 0)
         .unwrap();
     term.feed(&std::mem::take(&mut out.out.buf));
-    term.resize(16, 12);
-    out.set_geometry((16, 12));
+    // Leave room for the reflowed caret to move below its old row.
+    term.resize(16, 13);
+    out.set_geometry((16, 13));
     out.out.block = false;
     out.drain().unwrap();
-    assert_eq!(out.take_publication(), Some(PublicationStatus::Cancelled));
     term.feed(&std::mem::take(&mut out.out.buf));
     out.clear_resized_dock(|| Some(term.cursor())).unwrap();
+    assert_eq!(out.take_publication(), Some(PublicationStatus::Cancelled));
     publish(&mut out, &["abcdefghijklmno", "pqrstuv", "Thinking..."]);
     repaint(&mut out, 4);
     term.feed(&out.into_inner().buf);
@@ -592,6 +593,41 @@ fn width_shrink_before_scroll_retries_without_leaking_a_partial_line() {
             "dock"
         ]
     );
+}
+
+#[test]
+fn harmless_height_shrink_retries_a_fixed_row_once() {
+    for probe in [false, true] {
+        let mut term = Terminal::new(80, 40);
+        term.feed(b"prior\r\n");
+        let mut out = ShadowDiff::new(Cut::default());
+        out.set_geometry((80, 40));
+        out.set_inline_origin(Some(term.cursor()));
+        out.enter_inline(4).unwrap();
+        repaint(&mut out, 4);
+        out.out.block = true;
+        let row = [Span::new("fixed row", Style::default())];
+        assert_eq!(
+            out.commit_row(&row, 0).unwrap(),
+            Some(WriteStatus::Accepted)
+        );
+        term.feed(&std::mem::take(&mut out.out.buf));
+        term.resize(80, 39);
+        out.set_geometry((80, 39));
+        out.out.block = false;
+        out.drain().unwrap();
+        term.feed(&std::mem::take(&mut out.out.buf));
+        out.clear_resized_dock(|| probe.then(|| term.cursor()))
+            .unwrap();
+        assert_eq!(out.take_publication(), Some(PublicationStatus::Cancelled));
+        publish(&mut out, &["fixed row", "next"]);
+        repaint(&mut out, 4);
+        term.feed(&out.into_inner().buf);
+        term.expect(
+            &[],
+            &["prior", "fixed row", "next", "dock", "dock", "dock", "dock"],
+        );
+    }
 }
 
 #[test]
@@ -625,7 +661,7 @@ fn height_shrink_before_lf_can_publish_a_prefix_without_an_advance() {
 }
 
 #[test]
-fn slack_row_is_uncertain_when_height_shrinks_before_ind() {
+fn contained_slack_row_retries_when_height_shrinks_before_ind() {
     let rows = [
         "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11",
     ];
@@ -649,14 +685,17 @@ fn slack_row_is_uncertain_when_height_shrinks_before_ind() {
         out.set_geometry((24, 8));
         out.out.block = false;
         assert_eq!(out.drain().unwrap(), WriteStatus::Drained);
-        assert_eq!(out.take_publication(), Some(PublicationStatus::Uncertain));
+        assert_eq!(out.take_publication(), Some(PublicationStatus::Cancelled));
         term.feed(&std::mem::take(&mut out.out.buf));
         out.clear_resized_dock(|| dsr.then(|| term.cursor()))
             .unwrap();
-        publish(&mut out, &["next"]);
+        publish(&mut out, &["tentative", "next"]);
         repaint(&mut out, 4);
         term.feed(&out.into_inner().buf);
-        term.expect(&rows[..8], &[&rows[8..], &["next"], &["dock"; 4]].concat());
+        term.expect(
+            &rows[..9],
+            &[&rows[9..], &["tentative", "next"], &["dock"; 4]].concat(),
+        );
     }
 }
 

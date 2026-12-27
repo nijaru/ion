@@ -222,7 +222,7 @@ impl TuiApp {
             };
             self.pending_unit = Some(kind);
             self.scheduler.immediate();
-            if status == WriteStatus::Accepted {
+            if status == WriteStatus::Accepted || out.needs_rollback() {
                 return Ok(false);
             }
             if !self.finish_publication(out) {

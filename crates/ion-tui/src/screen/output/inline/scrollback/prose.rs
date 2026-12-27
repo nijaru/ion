@@ -229,9 +229,10 @@ fn resize_at_each_paragraph_byte_erases_only_recoverable_prefixes() {
                 out.set_geometry((next, 10));
                 assert_eq!(out.drain().unwrap(), WriteStatus::Drained);
                 term.feed(&std::mem::take(&mut out.out.buf));
-                let status = out.take_publication().unwrap();
+                let before = term.logical();
                 out.clear_resized_dock(|| probe.then(|| term.cursor()))
                     .unwrap();
+                let status = out.take_publication().unwrap();
                 if status == PublicationStatus::Cancelled {
                     assert!(!delimited);
                     out.publish(unit, 0).unwrap();
@@ -239,12 +240,76 @@ fn resize_at_each_paragraph_byte_erases_only_recoverable_prefixes() {
                 }
                 out.paint(frame(next, 10)).unwrap();
                 term.feed(&out.into_inner().buf);
+                // A prefix requiring unconfirmed upward movement must stay
+                // untouched. All other cuts still deliver the whole paragraph.
+                let expected = if !probe && !delimited && status == PublicationStatus::Uncertain {
+                    let prefix = &before[SHELL.len()];
+                    assert!(
+                        prefix == &text
+                            || text.starts_with(prefix) && prefix.len() >= usize::from(next),
+                        "{w} -> {next} cut {cut}: {prefix:?}"
+                    );
+                    prefix
+                } else {
+                    &text
+                };
                 assert_eq!(
                     term.logical(),
-                    [SHELL, &[text.as_str()], DOCK].concat(),
+                    [SHELL, &[expected.as_str()], DOCK].concat(),
                     "{w}->{next} cut {cut} {status:?} probe {probe}"
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn rollback_needs_evidence_of_reflow_before_erasing_upward() {
+    for reflow in [false, true] {
+        for probe in [false, true] {
+            let (mut term, mut out) = writer(80, 10);
+            let spans = [Span::new("X".repeat(70), Style::default())];
+            let unit = PublicationUnit::Prose(&spans);
+            let (_, mut reference) = start(80, 10);
+            reference.publish(unit, 0).unwrap();
+            let payload = reference.out.iter().position(|&b| b == b'X').unwrap();
+            out.out.cut = Some((payload + 60, ErrorKind::WouldBlock));
+            assert_eq!(out.publish(unit, 0).unwrap(), Some(WriteStatus::Accepted));
+            term.feed(&std::mem::take(&mut out.out.buf));
+            if reflow {
+                term.resize(40, 10);
+            } else {
+                term.w = 40;
+                term.view.x = 39;
+                for row in &mut term.view.rows {
+                    row.cells.truncate(40);
+                }
+            }
+            out.set_geometry((40, 10));
+            out.drain().unwrap();
+            term.feed(&std::mem::take(&mut out.out.buf));
+            out.clear_resized_dock(|| probe.then(|| term.cursor()))
+                .unwrap();
+            if reflow && probe {
+                assert_eq!(out.take_publication(), Some(PublicationStatus::Cancelled));
+                out.publish(unit, 0).unwrap();
+            } else {
+                assert_eq!(out.take_publication(), Some(PublicationStatus::Uncertain));
+                assert!(!out.out.buf.windows(3).any(|b| b == b"\x1b[J"));
+            }
+            out.paint(frame(40, 10)).unwrap();
+            term.feed(&out.into_inner().buf);
+            let n = if !reflow {
+                40
+            } else if probe {
+                70
+            } else {
+                60
+            };
+            assert_eq!(
+                term.logical(),
+                [SHELL, &["X".repeat(n).as_str()], DOCK].concat()
+            );
         }
     }
 }

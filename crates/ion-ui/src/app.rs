@@ -493,6 +493,12 @@ impl TuiApp {
         if painting {
             self.acknowledge_pointer(out);
         }
+        let mut cursor = Some(cursor);
+        let mut probe = || cursor.take()?();
+        if out.needs_rollback() && out.clear_resized_dock(&mut probe)? == WriteStatus::Accepted {
+            self.scheduler.immediate();
+            return Ok(None);
+        }
         self.finish_publication(out);
         if let Some(resume) = &mut self.program_resume
             && resume.flush(out)? == WriteStatus::Accepted
@@ -530,11 +536,11 @@ impl TuiApp {
         let surface = if self.inline() {
             let rows = self.size.1 - layout.live.start;
             match out.enter_inline(rows)? {
-                WriteStatus::Drained => out.clear_resized_dock(cursor)?,
+                WriteStatus::Drained => out.clear_resized_dock(probe)?,
                 status => status,
             }
         } else {
-            out.enter_alt(cursor)?
+            out.enter_alt(probe)?
         };
         if surface == WriteStatus::Accepted {
             self.scheduler.immediate();

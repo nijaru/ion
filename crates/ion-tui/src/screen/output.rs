@@ -104,6 +104,13 @@ struct DockRow {
     entered: usize,
 }
 
+#[derive(Clone, Copy)]
+enum Rollback {
+    // Logical caret in a native line before terminal reflow.
+    Prose(usize),
+    Fixed,
+}
+
 #[derive(Clone)]
 struct Dock {
     size: (u16, u16),
@@ -115,8 +122,7 @@ struct Dock {
     cursor_at: usize,
     parked: bool,
     position_lost: bool,
-    // Logical cursor in an interrupted native line, before terminal reflow.
-    tentative: Option<usize>,
+    rollback: Option<Rollback>,
 }
 
 impl Dock {
@@ -131,7 +137,7 @@ impl Dock {
             cursor_at: 0,
             parked: false,
             position_lost: false,
-            tentative: None,
+            rollback: None,
         }
     }
 
@@ -406,7 +412,19 @@ impl<W: Write> ShadowDiff<W> {
         self.rows_left
     }
 
+    /// A resized tentative line needs a cursor report before replay is safe.
+    pub fn needs_rollback(&self) -> bool {
+        self.receipt == Some(PublicationStatus::Cancelled)
+            && self
+                .dock
+                .as_ref()
+                .is_some_and(|dock| dock.rollback.is_some())
+    }
+
     pub fn take_publication(&mut self) -> Option<PublicationStatus> {
+        if self.needs_rollback() {
+            self.validate_rollback(None);
+        }
         self.receipt.take()
     }
 

@@ -1,4 +1,4 @@
-use super::super::{Dock, DockRow, Pending, Phase, PublicationStatus, ansi};
+use super::super::{Dock, DockRow, Pending, Phase, PublicationStatus, Rollback, ansi};
 
 /// Offsets into the immutable publication bytes. Only the writer's accepted
 /// byte count advances a phase; an acknowledgement may lag a complete write.
@@ -89,7 +89,10 @@ impl Transaction {
             Layout::Prose { .. } => {
                 // Nothing follows the tentative line: we parked the entire
                 // dock. Check the original viewport AND every intervening size.
-                let cursor = dock.tentative.unwrap_or_default();
+                let Some(Rollback::Prose(cursor)) = dock.rollback else {
+                    dock.position_lost = true;
+                    return Uncertain;
+                };
                 if cursor < usize::from(dock.size.0) * usize::from(dock.size.1)
                     && cursor < usize::from(min_width) * usize::from(h)
                 {
@@ -102,15 +105,21 @@ impl Transaction {
             Layout::Fixed { width, .. } => {
                 // Fixed publication can leave the old composer below the
                 // tentative row. It, too, can push that row into scrollback.
-                let fits = if h >= dock.size.1 && min_width != 0 {
+                let fits = if min_width != 0 {
                     let rows = |w: u16| usize::from(w.max(1).div_ceil(min_width));
-                    let suffix = dock
+                    // Only occupied lines and the cursor can displace the
+                    // prefix. Empty reservation below them is disposable.
+                    let occupied = dock
                         .lines
+                        .iter()
+                        .rposition(|line| line.width != 0)
+                        .map_or(0, |i| i + 1);
+                    let suffix = dock.lines[..occupied]
                         .iter()
                         .map(|line| rows(line.width))
                         .sum::<usize>();
-                    rows(width) + suffix.max(usize::from(dock.rows.saturating_sub(1)))
-                        <= usize::from(h)
+                    let below = usize::from(dock.cursor.saturating_sub(dock.top));
+                    rows(width) + suffix + below.saturating_sub(occupied) <= usize::from(h)
                 } else {
                     false
                 };
@@ -125,8 +134,10 @@ impl Transaction {
                     );
                 }
                 if fits {
+                    dock.rollback = Some(Rollback::Fixed);
                     return Cancelled;
                 }
+                dock.position_lost = true;
             }
         }
         Uncertain
@@ -165,12 +176,8 @@ impl Pending {
                     let cells = printed(&self.buf[tx.payload.min(self.off)..self.off]);
                     // At the right margin the cursor is still on the last
                     // cell until another graphic actually triggers the wrap.
-                    dock.tentative = Some(
-                        cells
-                            - usize::from(
-                                cells != 0 && cells.is_multiple_of(usize::from(dock.size.0)),
-                            ),
-                    );
+                    let pending = cells != 0 && cells.is_multiple_of(usize::from(dock.size.0));
+                    dock.rollback = Some(Rollback::Prose(cells - usize::from(pending)));
                 } else if self.off < tx.delimiter {
                     dock.cursor = dock.top;
                     dock.x =

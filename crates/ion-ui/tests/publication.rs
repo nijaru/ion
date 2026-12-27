@@ -81,8 +81,8 @@ fn add(app: &mut TuiApp, s: &str) {
 }
 
 #[test]
-fn resize_retries_only_rows_whose_lf_never_reached_the_writer() {
-    for accept_lf in [false, true] {
+fn resize_retries_only_undelimited_rows_with_a_known_anchor() {
+    for (width, accept_lf) in [(40, false), (40, true), (22, false), (22, true)] {
         let mut app = TuiApp::new(40, 10);
         let writer = Rc::new(RefCell::new(Out::default()));
         let mut out = ShadowDiff::new(Writer(writer.clone()));
@@ -97,7 +97,8 @@ fn resize_retries_only_rows_whose_lf_never_reached_the_writer() {
         }
         add(&mut app, "FIRSTROW\nSECONDROW");
         assert_eq!(app.pump(&mut events, now, &mut out).unwrap(), None);
-        events.push_back(TermEvent::Resize(22, 10));
+        let height = if width == 40 { 11 } else { 10 };
+        events.push_back(TermEvent::Resize(width, height));
         assert_eq!(app.pump(&mut events, now, &mut out).unwrap(), None);
         assert!(out.shadow().is_none());
 
@@ -106,12 +107,21 @@ fn resize_retries_only_rows_whose_lf_never_reached_the_writer() {
             app.pump(&mut events, now, &mut out).unwrap(),
             Some(Paint::Immediate)
         );
-        assert_eq!(out.shadow().unwrap().size(), (22, 10));
+        assert_eq!(out.shadow().unwrap().size(), (width, height));
         let writer = writer.borrow();
         let rest = std::str::from_utf8(&writer.buf[writer.at.unwrap()..]).unwrap();
-        assert_eq!(rest.matches("FIRSTROW").count(), usize::from(!accept_lf));
+        // At 22 columns the old rules may have wrapped above the cursor.
+        // The unprobed pump cannot distinguish that from cropping.
+        assert_eq!(
+            rest.matches("FIRSTROW").count(),
+            usize::from(!accept_lf && width == 40)
+        );
         assert_eq!(rest.matches("SECONDROW").count(), 1);
-        assert_eq!(rest.matches('\n').count(), 2);
+        if width == 22 && !accept_lf {
+            assert!(!rest.contains("A\r\x1b[J"), "{rest:?}");
+        } else if width == 22 {
+            assert_eq!(rest.matches('\n').count(), 2);
+        }
     }
 }
 
@@ -193,7 +203,7 @@ fn height_shrink_before_lf_never_replays_the_tentative_source_row() {
 }
 
 #[test]
-fn height_shrink_before_ind_consumes_the_uncertain_slack_row() {
+fn height_shrink_before_ind_retries_the_contained_slack_row() {
     let mut app = TuiApp::new(40, 16);
     let writer = Rc::new(RefCell::new(Out::default()));
     let mut out = ShadowDiff::new(Writer(writer.clone()));
@@ -219,8 +229,9 @@ fn height_shrink_before_ind_consumes_the_uncertain_slack_row() {
     );
     let writer = writer.borrow();
     let rest = std::str::from_utf8(&writer.buf[writer.at.unwrap()..]).unwrap();
-    assert!(rest.find("\x1b[J").unwrap() < rest.find("SECONDROW").unwrap());
-    assert!(!rest.contains("FIRSTROW"));
+    assert!(rest.find("\x1b[J").unwrap() < rest.find("FIRSTROW").unwrap());
+    assert!(rest.find("FIRSTROW").unwrap() < rest.find("SECONDROW").unwrap());
+    assert_eq!(rest.matches("FIRSTROW").count(), 1);
     assert_eq!(rest.matches("SECONDROW").count(), 1);
 }
 
@@ -344,7 +355,9 @@ fn short_rows_replay_in_bounded_bursts_and_repaint_the_draft() {
 
 #[test]
 fn resizing_a_budget_split_paragraph_retries_the_whole_unit_or_skips_it() {
-    for (width, height, recoverable) in [(420, 60, true), (80, 12, false)] {
+    // A height-only resize keeps the known soft wraps. Without a cursor
+    // report, even a contained width shrink cannot prove the new offset.
+    for (width, height, recoverable) in [(512, 60, true), (420, 60, false), (80, 12, false)] {
         let mut app = TuiApp::new(512, 64);
         let writer = Rc::new(RefCell::new(Out::default()));
         let mut out = ShadowDiff::new(Writer(writer.clone()));

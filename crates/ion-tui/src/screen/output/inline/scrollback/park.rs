@@ -73,8 +73,8 @@ fn blocked_transcript_row_preserves_shell_and_retries_once_after_reflow() {
                 term.lines().collect::<String>().starts_with(shell),
                 "height {height} cut {cut}"
             );
-            let status = out.take_publication().unwrap();
             out.clear_resized_dock(|| Some(term.cursor())).unwrap();
+            let status = out.take_publication().unwrap();
             if matches!(status, PublicationStatus::Cancelled) {
                 for range in crate::display::spans(result, 24) {
                     let row = [Span::new(&result[range], Style::default())];

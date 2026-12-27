@@ -5,7 +5,7 @@ use crate::Style;
 
 use super::{
     super::{Span, geometry, glyphs, padded_width},
-    Dock, Phase, ROW_BYTES, ShadowDiff, Surface, WriteStatus, attributes, position,
+    Dock, Phase, ROW_BYTES, Rollback, ShadowDiff, Surface, WriteStatus, attributes, position,
 };
 
 mod transaction;
@@ -102,6 +102,54 @@ impl<W: Write> ShadowDiff<W> {
         Some(skipped as usize)
     }
 
+    // Containment proves the prefix is visible, not where it starts. In
+    // particular a cropping terminal clamps the column without adding rows.
+    // Resolve the receipt before allowing the caller to replay the unit.
+    pub(super) fn validate_rollback(&mut self, report: Option<(u16, u16)>) {
+        let Some(dock) = &self.dock else { return };
+        if self.rollback_proven(dock, report) {
+            return;
+        }
+        if let Some(dock) = &mut self.dock {
+            dock.position_lost = true;
+        }
+        if self.receipt == Some(super::PublicationStatus::Cancelled) {
+            self.receipt = Some(super::PublicationStatus::Uncertain);
+        }
+    }
+
+    fn rollback_proven(&self, dock: &Dock, report: Option<(u16, u16)>) -> bool {
+        let width = usize::from(self.geometry.0.max(1));
+        let Some(rollback) = dock.rollback else {
+            // A completed draft can also have a caret beyond the new margin.
+            // A clamped column is not evidence that it moved down a line.
+            return usize::from(dock.x) < width
+                || report.is_none_or(|(x, y)| usize::from(x) != width - 1 || y > dock.cursor);
+        };
+        let old = usize::from(dock.size.0.max(1));
+        let (rows, at) = match rollback {
+            Rollback::Prose(at) => (at / old, at),
+            Rollback::Fixed => (usize::from(dock.cursor - dock.top), usize::from(dock.x)),
+        };
+        let offset = usize::from(self.dock_offset(dock));
+        if offset <= rows {
+            return true;
+        }
+        let cropped = (at % old).min(width - 1);
+        let expected_y =
+            (usize::from(dock.top) + offset).min(usize::from(self.geometry.1.saturating_sub(1)));
+        report.is_some_and(|(x, y)| {
+            let (x, y) = (usize::from(x), usize::from(y));
+            y >= offset
+                && (!matches!(rollback, Rollback::Prose(_)) || y >= expected_y)
+                && (y > usize::from(dock.top) + rows || x != cropped)
+                && (x == at % width
+                    // Reflow can release DECAWM's pending wrap at the old margin.
+                    || matches!(rollback, Rollback::Prose(_))
+                        && (at + 1).is_multiple_of(old) && x == at % width + 1)
+        })
+    }
+
     pub fn clear_resized_dock(
         &mut self,
         cursor: impl FnOnce() -> Option<(u16, u16)>,
@@ -115,8 +163,9 @@ impl<W: Write> ShadowDiff<W> {
         self.require_idle()?;
         let mut buf = self.update();
         let (w, h) = self.geometry;
-        let y = cursor().filter(|&(x, y)| x < w && y < h).map(|(_, y)| y);
-        let dock = self.prepare_dock(&mut buf, rows, y)?;
+        let report = cursor().filter(|&(x, y)| x < w && y < h);
+        self.validate_rollback(report);
+        let dock = self.prepare_dock(&mut buf, rows, report.map(|(_, y)| y))?;
         self.start(buf, None, Some(self.surface), Some(dock), Vec::new(), None)
     }
 
@@ -132,7 +181,12 @@ impl<W: Write> ShadowDiff<W> {
         }
         let (w, h) = self.geometry;
         let mut next = if self.dock_moved(dock) {
-            let Some((_, y)) = cursor().filter(|&(x, y)| x < w && y < h) else {
+            let report = cursor().filter(|&(x, y)| x < w && y < h);
+            self.validate_rollback(report);
+            let Some(dock) = &self.dock else {
+                return Ok(WriteStatus::Drained);
+            };
+            let Some((_, y)) = report.filter(|_| !dock.position_lost) else {
                 // The primary viewport may still contain a draft. Without a reliable
                 // anchor, switching is safer than guessing which visible rows to erase.
                 if let Some(dock) = &mut self.dock {
@@ -166,6 +220,7 @@ impl<W: Write> ShadowDiff<W> {
             return Ok(WriteStatus::Drained);
         }
         self.require_idle()?;
+        self.validate_rollback(None);
         let mut buf = self.update();
         if let Some(dock) = &self.dock
             && !dock.position_lost
@@ -221,7 +276,7 @@ impl<W: Write> ShadowDiff<W> {
 
     fn dock_offset(&self, dock: &Dock) -> u16 {
         let (w, h) = self.geometry;
-        if let Some(cursor) = dock.tentative {
+        if let Some(Rollback::Prose(cursor)) = dock.rollback {
             return (cursor / usize::from(w.max(1))).min(usize::from(h.saturating_sub(1))) as u16;
         }
         let n = dock.cursor.saturating_sub(dock.top);
@@ -298,7 +353,9 @@ impl<W: Write> ShadowDiff<W> {
             next.parked = false;
             return Ok(next);
         }
-        if dock.position_lost || (moved && dock.parked && cursor_y.is_none()) {
+        if dock.position_lost
+            || (moved && cursor_y.is_none() && (dock.parked || !self.rollback_proven(dock, None)))
+        {
             // After reflow or scrollback pullback, only the terminal knows the anchor.
             position(buf, 0, h - 1)?;
             for _ in 0..rows {
@@ -312,7 +369,7 @@ impl<W: Write> ShadowDiff<W> {
         let top = if let Some(y) = cursor_y {
             // Only the emulator knows how many physical rows survived reflow.
             y.saturating_sub(self.dock_offset(dock))
-        } else if dock.tentative.is_some() {
+        } else if matches!(dock.rollback, Some(Rollback::Prose(_))) {
             // Without a cursor report we know only that the cursor is at
             // the first cleared line. Make the bottom `rows` safe before
             // using CUP: a tentative paragraph may have left just one.
