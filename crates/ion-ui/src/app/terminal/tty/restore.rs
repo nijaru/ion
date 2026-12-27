@@ -12,7 +12,7 @@ use std::{
 
 use rustix::termios::{OptionalActions, Termios, tcsetattr};
 
-use super::write;
+use super::{drain_release, write};
 use crate::screen::Modes;
 
 type Hook = dyn Fn(&PanicHookInfo<'_>) + Send + Sync + 'static;
@@ -22,6 +22,7 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 pub(super) struct Guard {
     tty: Arc<Restore>,
     prior: Option<Arc<Box<Hook>>>,
+    pub(super) release_pending: bool,
 }
 
 struct Restore {
@@ -46,12 +47,13 @@ impl Guard {
         let reset = tty.clone();
         let hook = prior.clone();
         panic::set_hook(Box::new(move |info| {
-            let _ = reset.run(true);
+            let _ = reset.run(true, false);
             hook(info);
         }));
         Ok(Self {
             tty,
             prior: Some(prior),
+            release_pending: false,
         })
     }
 
@@ -65,7 +67,7 @@ impl Guard {
     }
 
     pub(super) fn suspend(&self) -> io::Result<()> {
-        self.tty.run(false)
+        self.tty.run(false, false)
     }
 
     pub(super) fn active(&self) -> bool {
@@ -75,7 +77,7 @@ impl Guard {
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        let _ = self.tty.run(true);
+        let _ = self.tty.run(true, self.release_pending);
         let Some(prior) = self.prior.take() else {
             return;
         };
@@ -98,7 +100,7 @@ impl Drop for Guard {
 }
 
 impl Restore {
-    fn run(&self, newline: bool) -> io::Result<()> {
+    fn run(&self, newline: bool, release_pending: bool) -> io::Result<()> {
         let mut raw = self.raw.lock().unwrap_or_else(|err| err.into_inner());
         // A suspended editor may have changed termios without enabling Ion's modes.
         let reset = if *raw {
@@ -110,6 +112,10 @@ impl Restore {
         } else {
             Ok(())
         };
+        // Pop both Kitty stacks before draining, while echo is still off.
+        if *raw && reset.is_ok() && release_pending {
+            drain_release(&self.fd);
+        }
         loop {
             match tcsetattr(&self.fd, OptionalActions::Now, &self.saved) {
                 Ok(()) => break,

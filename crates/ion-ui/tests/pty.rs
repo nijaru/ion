@@ -590,6 +590,26 @@ fn tall_inline_publication_scrolls_at_the_physical_bottom() {
 }
 
 #[test]
+fn kitty_exit_drains_the_confirming_release_before_restoring_echo() {
+    let mut pty = Pty::open("geometry", 80, 24);
+    pty.until("\x1b[22;2H\x1b[?25h");
+    pty.send("\x1b[99;5u\x1b[99;5:3u");
+    pty.until("Press Ctrl+C again to quit");
+    pty.send("\x1b[99;5u");
+    pty.until("\x1b[<u");
+    pty.send("\x1b[99;5:3ushell\n");
+    pty.done();
+    fcntl_setfl(
+        &pty.slave,
+        fcntl_getfl(&pty.slave).unwrap() | OFlags::NONBLOCK,
+    )
+    .unwrap();
+    let mut buf = [0; 64];
+    let n = pty.slave.read(&mut buf).unwrap();
+    assert_eq!(&buf[..n], b"shell\n");
+}
+
+#[test]
 fn inline_exit_erases_the_dock_before_restoring_modes() {
     for exit in ["/quit", ""] {
         let mut pty = Pty::open("geometry", 80, 24);

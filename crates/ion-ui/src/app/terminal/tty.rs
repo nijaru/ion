@@ -192,12 +192,26 @@ impl Terminal {
         // Disable future probing only when the terminal stayed silent; interleaved user input
         // can interrupt a single probe without meaning DSR is unsupported.
         self.probe_failed = cursor.is_none() && input.is_empty();
-        self.early.extend(self.decoder.feed(&input));
+        let events = self.decode(&input);
+        self.early.extend(events);
         self.deadline = self
             .decoder
             .awaiting_escape()
             .then(|| Instant::now() + Self::ESCAPE);
         cursor.filter(|_| size(self.fd.get_ref()).ok() == Some(geometry))
+    }
+
+    fn decode(&mut self, bytes: &[u8]) -> Vec<TermEvent> {
+        let events = self.decoder.feed(bytes);
+        // Rex may deliver the CSI-u release in a separate read just after
+        // the confirming Ctrl+C. Legacy ^C and ordinary exits need no wait.
+        if !bytes.is_empty() {
+            self.guard.release_pending =
+                matches!(events.last(), Some(TermEvent::Key(crate::Key::Ctrl('c'))))
+                    && !bytes.ends_with(b"\x03")
+                    && !bytes.ends_with(b":3u");
+        }
+        events
     }
 
     pub fn output(&self) -> io::Result<File> {
@@ -250,7 +264,7 @@ impl Terminal {
             {
                 Ok(0) => return Ok(self.finish(events)),
                 Ok(n) => {
-                    events.extend(self.decoder.feed(&buf[..n]));
+                    events.extend(self.decode(&buf[..n]));
                     self.deadline = self.decoder.awaiting_escape().then_some(now + Self::ESCAPE);
                 }
                 Err(e) if disconnected(&e) => return Ok(self.finish(events)),
@@ -291,6 +305,31 @@ impl Terminal {
         self.eof = true;
         events.extend(self.decoder.finish());
         false
+    }
+}
+
+fn drain_release(mut fd: &File) {
+    // A release already in flight can arrive after the pop. Bound the wait
+    // and stop at the CSI terminator, leaving subsequent shell input queued.
+    let deadline = Instant::now() + Duration::from_millis(10);
+    for _ in 0..32 {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let timeout = Timespec {
+            tv_sec: 0,
+            tv_nsec: left.subsec_nanos().into(),
+        };
+        if !matches!(
+            poll(&mut [PollFd::new(fd, PollFlags::IN)], Some(&timeout)),
+            Ok(1)
+        ) {
+            break;
+        }
+        let mut byte = [0];
+        if !matches!(fd.read(&mut byte), Ok(1))
+            || !matches!(byte[0], 27 | b'[' | b'0'..=b'9' | b';' | b':')
+        {
+            break;
+        }
     }
 }
 

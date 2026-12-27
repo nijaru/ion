@@ -240,7 +240,17 @@ async fn scan(
     mut read: impl AsyncFnMut(u64) -> Result<String, String>,
 ) -> Result<Matches, String> {
     let query: String = query.chars().flat_map(search_case).collect();
-    let mut page = cursor.origin.page;
+    // Only a query with a proper prefix equal to a suffix can overlap
+    // itself. Its alignment can depend on an arbitrarily long run (aa in
+    // aaaaa...), so carry the consumed prefix from BOF even for reverse
+    // navigation. Independent queries can still seek straight to the cursor.
+    let overlaps = query
+        .char_indices()
+        .skip(1)
+        .any(|(i, _)| query.starts_with(&query[i..]));
+    let first = if overlaps { 0 } else { cursor.origin.page };
+    let mut page = first;
+    let mut consumed = 0;
     let mut wrapped = Matches::default();
     loop {
         let mut block = Folded::default();
@@ -255,7 +265,7 @@ async fn scan(
                 next += PAGE;
                 block.push(next, &read(next).await?, limit);
             }
-            let hits = block.hits(&query, len);
+            let hits = block.hits(&query, len, &mut consumed);
             if !hits.is_empty() {
                 let i = if cursor.backwards {
                     hits.len() - 1
@@ -264,14 +274,29 @@ async fn scan(
                 } else {
                     0
                 };
-                if i < hits.len() {
+                if overlaps && cursor.backwards {
+                    // Keep the latest preceding block, or the last one at EOF
+                    // if there was no preceding match.
+                    wrapped = Matches { hits, i };
+                } else if i < hits.len() && (!overlaps || page >= cursor.origin.page) {
                     return Ok(Matches { hits, i });
+                } else if wrapped.hits.is_empty() {
+                    wrapped.hits = hits;
                 }
-                wrapped.hits = hits;
             }
         }
+        if overlaps {
+            if page == last
+                || (cursor.backwards && page == cursor.origin.page && !wrapped.hits.is_empty())
+            {
+                return Ok(wrapped);
+            }
+            page += PAGE;
+            continue;
+        }
+        consumed = 0;
         page = cursor.next_page(page, last);
-        if page == cursor.origin.page {
+        if page == first {
             return Ok(wrapped);
         }
     }
@@ -346,15 +371,24 @@ impl Folded {
         point
     }
 
-    fn hits(&self, query: &str, len: usize) -> Vec<Hit> {
-        self.text
-            .match_indices(query)
-            .take_while(|&(at, _)| at < len)
-            .map(|(at, _)| Hit {
-                start: self.source(at, false),
-                end: self.source(at + query.len() - 1, true),
-            })
-            .collect()
+    fn hits(&self, query: &str, len: usize, consumed: &mut usize) -> Vec<Hit> {
+        let start = *consumed;
+        let mut hits = Vec::new();
+        if start < len {
+            for (offset, _) in self.text[start..].match_indices(query) {
+                let at = start + offset;
+                if at >= len {
+                    break;
+                }
+                *consumed = at + query.len();
+                hits.push(Hit {
+                    start: self.source(at, false),
+                    end: self.source(*consumed - 1, true),
+                });
+            }
+        }
+        *consumed = consumed.saturating_sub(len);
+        hits
     }
 }
 
@@ -397,6 +431,55 @@ mod tests {
                 Some(i % 4096 * 4..i % 4096 * 4 + 1)
             );
             find.step(step, last);
+        }
+    }
+
+    #[tokio::test]
+    async fn every_page_split_matches_flat_non_overlapping_search() {
+        for (text, query) in [
+            ("aaaa", "aa"),
+            ("aAaaAaa", "aa"),
+            ("ababababa", "aba"),
+            ("abababab", "abab"),
+            ("abbabb", "abb"),
+            ("aaaaaa", "aaa"),
+        ] {
+            let expected: Vec<_> = text
+                .to_lowercase()
+                .match_indices(query)
+                .map(|(at, _)| at..at + query.len())
+                .collect();
+            for split in 0..1 << (text.len() - 1) {
+                let mut starts = vec![0];
+                starts.extend((1..text.len()).filter(|i| split & (1 << (i - 1)) != 0));
+                starts.push(text.len());
+                let pages: Vec<_> = starts.windows(2).map(|p| &text[p[0]..p[1]]).collect();
+                let last = PAGE * (pages.len() - 1) as u64;
+                let absolute = |p: Point| starts[(p.page / PAGE) as usize] + p.at;
+                for backwards in [false, true] {
+                    let mut find = Find::default();
+                    find.paste(query);
+                    let origin = Point { page: last, at: 0 };
+                    let first = expected
+                        .iter()
+                        .position(|r| r.start >= absolute(origin))
+                        .unwrap_or(0);
+                    for step in 0..=expected.len() {
+                        let hit = run(&mut find, &pages, origin).await.unwrap();
+                        let index = if backwards {
+                            first + expected.len() - step
+                        } else {
+                            first + step
+                        };
+                        assert_eq!(
+                            absolute(hit.start)..absolute(hit.end),
+                            expected[index % expected.len()],
+                            "{query} in {pages:?}, backwards={backwards}"
+                        );
+                        find.step(if backwards { -1 } else { 1 }, last);
+                    }
+                }
+            }
         }
     }
 
