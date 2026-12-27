@@ -107,12 +107,11 @@ fn run(root: PathBuf, a: Args, ctx: ToolContext) -> Result<ToolOutput, ToolError
     } else {
         a.pattern
     };
-    let invalid = |err: regex::Error| ToolError::InvalidArgs(err.to_string());
     let re = RegexBuilder::new(&pattern)
         .case_insensitive(a.ignore_case)
         .size_limit(2 * 1024 * 1024)
         .build()
-        .map_err(invalid)?;
+        .map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
     let glob = a
         .glob
         .as_deref()
@@ -122,7 +121,7 @@ fn run(root: PathBuf, a: Args, ctx: ToolContext) -> Result<ToolOutput, ToolError
             Glob::relative(pattern.trim_start_matches("./")).map(|glob| (glob, exclude))
         })
         .transpose()
-        .map_err(invalid)?;
+        .map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
     let mut buf = Vec::new();
     let mut skipped = 0;
     let limit = a.limit.unwrap_or(100);
