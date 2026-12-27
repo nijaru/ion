@@ -531,7 +531,7 @@ fn double_escape_only_arms_on_an_idle_empty_draft() {
     key(&mut app, Key::Escape);
     assert!(app.menu.is_none());
     key(&mut app, Key::Left);
-    key(&mut app, Key::Escape);
+    burst(&mut app, b"\x1b[27;1:1u\x1b[27;1:2u\x1b[27;1:2u");
     assert!(app.menu.is_none());
     let mut out = crate::ShadowDiff::new(Vec::new());
     let later = std::time::Instant::now() + std::time::Duration::from_secs(86_400);

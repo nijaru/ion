@@ -241,16 +241,10 @@ fn translate(ev: Event) -> Option<TermEvent> {
             });
         }
         Event::Paste(s) => return Some(TermEvent::Paste(s)),
-        Event::Key(key)
-            if key.kind == KeyEventKind::Repeat
-                && key.code == KeyCode::Enter
-                && !key.modifiers.contains(KeyModifiers::SHIFT) =>
-        {
-            return None;
-        }
         Event::Key(key) if key.kind != KeyEventKind::Release => key,
         _ => return None,
     };
+    let repeat = key.kind == KeyEventKind::Repeat;
     let mods = key.modifiers;
     let word = mods.intersects(KeyModifiers::ALT | KeyModifiers::CONTROL);
     let key = match key.code {
@@ -293,7 +287,11 @@ fn translate(ev: Event) -> Option<TermEvent> {
         KeyCode::F(10) => Key::ToggleFullscreen,
         _ => return None,
     };
-    Some(TermEvent::Key(key))
+    Some(if repeat {
+        TermEvent::Repeat(key)
+    } else {
+        TermEvent::Key(key)
+    })
 }
 
 pub(super) fn disconnected(err: &io::Error) -> bool {

@@ -124,6 +124,10 @@ impl Log {
         };
     }
 
+    pub(in crate::app) fn editing_query(&self) -> bool {
+        self.find.is_some()
+    }
+
     pub fn find_request(&self) -> Option<FindRequest> {
         let query = self.find.as_ref()?.pending(Instant::now())?;
         Some(FindRequest {

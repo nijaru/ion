@@ -46,6 +46,7 @@ pub enum Pointer {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TermEvent {
     Key(Key),
+    Repeat(Key),
     Paste(String),
     PasteTooLarge,
     PasteAborted,
@@ -336,23 +337,27 @@ fn sequence(params: &[u8], end: u8) -> Option<TermEvent> {
         };
         return Some(TermEvent::Pointer { kind, x, y });
     }
-    key_sequence(params, end).map(TermEvent::Key)
-}
-
-fn key_sequence(params: &str, end: u8) -> Option<Key> {
     let mut parts = params.split(';');
     let first = parts.next().unwrap_or_default();
     let mut mods = parts.next().unwrap_or("1").split(':');
     // Kitty reports Caps Lock and Num Lock even on otherwise unmodified keys.
     let flags = mods.next()?.parse::<u32>().ok()?.checked_sub(1)? & !(64 | 128);
-    let event = mods.next();
-    if event == Some("3") || flags & !7 != 0 {
+    let event = match mods.next() {
+        None | Some("1") => TermEvent::Key,
+        Some("2") => TermEvent::Repeat,
+        _ => return None, // Releases and unknown event kinds are not presses.
+    };
+    if mods.next().is_some() || flags & !7 != 0 {
         return None;
     }
+    key_sequence(first, parts.next(), end, flags).map(event)
+}
+
+fn key_sequence(first: &str, extra: Option<&str>, end: u8, flags: u32) -> Option<Key> {
     if flags & 6 == 6 {
         let bracket = match end {
             b'u' => first.split(':').next() == Some("93"),
-            b'~' => first == "27" && parts.next() == Some("93"),
+            b'~' => first == "27" && extra == Some("93"),
             _ => false,
         };
         return (flags == 6 && bracket).then_some(Key::JumpBack);
@@ -375,9 +380,6 @@ fn key_sequence(params: &str, end: u8) -> Option<Key> {
                 base
             };
             let key = code(n, flags)?;
-            if event == Some("2") && matches!(key, Key::Enter | Key::AltEnter) {
-                return None;
-            }
             // Preserve text and remapped ASCII shortcuts (e.g. Dvorak).
             if let Key::Ctrl(c) | Key::CtrlShift(c) | Key::AltChar(c) = key
                 && !c.is_ascii()
@@ -396,7 +398,7 @@ fn key_sequence(params: &str, end: u8) -> Option<Key> {
             "6" => Some(Key::PageDown),
             "13" if flags == 1 => Some(Key::ShiftEnter),
             "21" => Some(Key::ToggleFullscreen),
-            "27" => code(parts.next()?.parse().ok()?, flags),
+            "27" => code(extra?.parse().ok()?, flags),
             _ => None,
         },
         _ => None,

@@ -87,10 +87,57 @@ impl TuiApp {
         }
     }
 
+    // Admit repeats by editing/navigation intent, not by a blacklist of effects.
+    // For example, Backspace can confirm a thinking level and Space can toggle a setting.
+    fn repeatable(&self, key: Key) -> bool {
+        use Key::*;
+        if matches!(
+            key,
+            Up | Down | PageUp | PageDown | Home | End | CtrlHome | CtrlEnd | CtrlUp | CtrlDown
+        ) {
+            return true;
+        }
+        match self.surface() {
+            Surface::Draft => {
+                matches!(
+                    key,
+                    Char(_)
+                        | ShiftEnter
+                        | Backspace
+                        | Delete
+                        | Left
+                        | Right
+                        | WordLeft
+                        | WordRight
+                        | DeleteWordBack
+                        | DeleteWordForward
+                        | Ctrl('a' | 'b' | 'e' | 'f' | 'j' | 'k' | 'u' | 'w' | 'y' | '-')
+                ) || (key == EXIT && !self.composer.text().is_empty())
+            }
+            Surface::Picker => self.menu.as_ref().is_some_and(|m| {
+                m.filterable()
+                    && matches!(key, Char(_) | Backspace | Ctrl('w'))
+                    && !(m.kind == MenuKind::Settings && key == Char(' ') && m.query.is_empty())
+            }),
+            Surface::Viewer => self.search.is_some() && matches!(key, Char(_) | Backspace),
+            Surface::Log => {
+                matches!(key, Left | Right | Backspace)
+                    || matches!(key, Char(_))
+                        && self.log.as_ref().is_some_and(|log| log.editing_query())
+            }
+        }
+    }
+
     pub fn step(&mut self, event: TermEvent, notice: Option<Notice>) -> Result<(), TuiError> {
         if let Some(notice) = notice {
             self.notice(notice)?;
         }
+        // Ignore held shortcuts before they can consume or satisfy an armed press.
+        let event = match event {
+            TermEvent::Repeat(key) if self.repeatable(key) => TermEvent::Key(key),
+            TermEvent::Repeat(_) => return Ok(()),
+            event => event,
+        };
         let surface = self.surface();
         // Paste, pointer input and global shortcuts bypass the picker key handler.
         if !matches!(event, TermEvent::Key(SAVE) if surface == Surface::Picker)
@@ -332,6 +379,7 @@ impl TuiApp {
                 && (matches!(
                     event,
                     TermEvent::Key(Key::Up | Key::Down | Key::PageUp | Key::PageDown)
+                        | TermEvent::Repeat(Key::Up | Key::Down | Key::PageUp | Key::PageDown)
                 ) || !self.inline() && matches!(event, TermEvent::MouseWheel(_)));
             let pressed = matches!(event, TermEvent::Key(SEND | QUEUE));
             self.step(event, None)?;

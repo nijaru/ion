@@ -99,13 +99,7 @@ fn ctrl_alt_chords_do_not_trigger_plain_control_shortcuts() {
 fn repeated_and_unbound_enter_chords_never_submit_or_queue() {
     let mut dec = Decoder::default();
     for chord in [
-        "13;5u",
-        "57414;5u",
-        "27;5;13~",
-        "13;4u",
-        "13;6u",
-        "13;1:2u",
-        "57414;3:2u",
+        "13;5u", "57414;5u", "27;5;13~", "13;4u", "13;6u", "13;1:3u", "13;1:4u",
     ] {
         assert!(
             dec.feed(format!("\x1b[{chord}").as_bytes()).is_empty(),
@@ -113,6 +107,18 @@ fn repeated_and_unbound_enter_chords_never_submit_or_queue() {
         );
     }
     assert_eq!(dec.feed(b"\x1b[13;2~"), [TermEvent::Key(Key::ShiftEnter)]);
+    let mut app = TuiApp::new(80, 24);
+    let events = dec.feed(b"x\x1b[120;1:2u\x1b[1;1:2D\x1b[13;1:2u\x1b[57414;3:2u");
+    assert_eq!(
+        &events[1..],
+        [Key::Char('x'), Key::Left, Key::Enter, Key::AltEnter].map(TermEvent::Repeat)
+    );
+    for event in events {
+        app.step(event, None).unwrap();
+    }
+    assert_eq!(app.composer().text(), "xx");
+    assert_eq!(app.composer().caret(), 1);
+    assert_eq!(app.next_action(), None);
 }
 
 #[test]
@@ -156,7 +162,7 @@ fn kitty_shortcuts_use_layout_fallback_without_remapping_text_or_ascii() {
     for (seq, key) in [
         ("1089::99;5", Key::Ctrl('c')),
         ("1103::122;69", Key::Ctrl('z')),
-        ("1079:1047:112;6:2", Key::CtrlShift('p')),
+        ("1079:1047:112;6:1", Key::CtrlShift('p')),
         ("107::118;5", Key::Ctrl('k')),
         ("47::91;5", Key::Ctrl('/')),
         ("1089::99;1", Key::Char('с')),
@@ -166,6 +172,10 @@ fn kitty_shortcuts_use_layout_fallback_without_remapping_text_or_ascii() {
         let events = dec.feed(format!("\x1b[{seq}u").as_bytes());
         assert_eq!(events, [TermEvent::Key(key)], "{seq}");
     }
+    assert_eq!(
+        dec.feed(b"\x1b[1089::99;5:2u"),
+        [TermEvent::Repeat(Key::Ctrl('c'))]
+    );
     assert!(dec.feed(b"\x1b[1089::99;5:3u").is_empty());
 }
 

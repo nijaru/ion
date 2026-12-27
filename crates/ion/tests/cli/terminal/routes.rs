@@ -530,11 +530,12 @@ async fn selected_models_keep_dynamic_groups_across_edits_and_new_routes() {
     tty.until_visible("saved to config.json").await;
     let reordered = ["local/b", "local/*", "offline/*", "lab/extra"];
     assert_eq!(home.load().unwrap().enabled_models, reordered);
-    tty.send("\r\x13").await;
+    tty.send("\r\x1b[115;5:1u\x1b[115;5:2u\x1b[115;5:2u").await;
     tty.until_visible("Ctrl+S again").await;
     // Paste bypasses the picker key handler but still cancels confirmation.
     tty.send("\x1b[200~x\x1b[201~").await;
     tty.until_visible("local/bx").await;
+    assert_eq!(home.load().unwrap().enabled_models, reordered);
     tty.send("\x13").await;
     tty.until_visible("Ctrl+S again").await;
     assert_eq!(home.load().unwrap().enabled_models, reordered);

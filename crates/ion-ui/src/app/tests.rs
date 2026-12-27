@@ -343,7 +343,7 @@ fn clearing_an_oversized_draft_does_not_offer_undo() {
 fn idle_ctrl_c_clears_draft_before_exit() {
     let mut app = TuiApp::new(80, 24);
     app.composer.insert("draft");
-    key(&mut app, Key::Ctrl('c'));
+    burst(&mut app, b"\x1b[99;5:1u\x1b[99;5:2u\x1b[99;5:2u");
     assert!(app.composer.text().is_empty());
     assert_eq!(
         app.status.as_deref(),
