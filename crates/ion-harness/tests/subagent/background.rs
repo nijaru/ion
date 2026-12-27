@@ -1,5 +1,5 @@
 use super::*;
-use ion_agent::{Notice, ResolvedModel};
+use ion_agent::Notice;
 use std::time::Duration;
 use tokio::{sync::Semaphore, time::timeout};
 
@@ -53,10 +53,7 @@ impl Trial {
             calls(vec![call("effect", "gate", json!({}))]),
             say("findings"),
         ]));
-        let tool = SubagentTool::with_resolver(Arc::new({
-            let child = child.clone();
-            move |_| Ok(ResolvedModel::new(child.clone(), model("other", "model")))
-        }));
+        let tool = routed(child.clone(), model("other", "model"));
         let runtime = rt(parent.clone())
             .tools(vec![Arc::new(tool), gate])
             .build()

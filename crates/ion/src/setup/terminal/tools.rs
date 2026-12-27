@@ -128,7 +128,7 @@ impl Host<'_> {
                 .prepare(
                     &setup.cfg.compaction,
                     route.as_ref().and_then(Route::effective_context_window),
-                    setup.resolver(!settings.model_available),
+                    setup.routes(!settings.model_available),
                 )
                 .map_err(|err| err.to_string())?;
             let ((rt, workspace), setup) = tokio::task::spawn_blocking(move || {

@@ -22,7 +22,7 @@ use ion_ai::{ModelId, ModelRef, ProviderId};
 use ion_harness::prompt::WorkspaceResources;
 use ion_harness::routes::unavailable_route;
 use ion_harness::{
-    ChildEnv, RouteResolver,
+    ChildEnv, SubagentModelInfo, SubagentRoutes,
     config::{Config, IonHome, Route},
     mcp::{McpConfig, McpManager},
     resources::{ToolScope, credential_names, manager},
@@ -195,7 +195,7 @@ impl LaunchPolicy {
         setup.opts.prepare(
             &setup.cfg.compaction,
             route_window,
-            setup.resolver(mode != startup::Mode::Headless),
+            setup.routes(mode != startup::Mode::Headless),
         )?;
         if let Some(route) = route
             && setup
@@ -512,43 +512,74 @@ impl Setup {
         manager(&self.mcp_cfg, &self.env)
     }
 
-    fn resolver(&self, allow_unavailable: bool) -> RouteResolver {
-        let window = self.opts.tuning.context_window;
-        let max_output = self.opts.tuning.max_output;
-        let (home, cfg) = (self.home.clone(), self.cfg.clone());
-        Arc::new(move |spec| {
-            // Background requests must never fall through to a different provider's raw ID.
-            let (provider, model) = spec
-                .split_once('/')
-                .filter(|(p, m)| !p.is_empty() && !m.is_empty())
-                .ok_or("model route must be PROVIDER/MODEL")?;
-            let route = match qualified_route(&cfg, provider, model) {
-                Ok(route) => route,
-                Err(_) if allow_unavailable => {
-                    let (client, model) = unavailable_route(Some(ModelRef {
-                        provider: ProviderId(provider.into()),
-                        model: ModelId(model.into()),
-                    }));
-                    return Ok(ion_agent::ResolvedModel::new(client, model));
-                }
-                Err(err) => return Err(err.to_string()),
-            };
-            let (provider, model) = match routes::bind(&home, &route) {
-                Ok(client) => client,
-                Err(_) if allow_unavailable => unavailable_route(Some(model_ref(&route))),
-                Err(err) => return Err(err.to_string()),
-            };
-            Ok(ion_agent::ResolvedModel {
-                provider,
-                model,
-                effort: route.supported_default_effort(),
-                // A primary window override cannot enlarge a separate route.
-                context_window: route
-                    .effective_context_window()
-                    .or(window)
-                    .or(cfg.compaction.context_window),
-                max_output,
+    fn routes(&self, allow_unavailable: bool) -> Arc<dyn SubagentRoutes> {
+        Arc::new(ConfiguredRoutes {
+            home: self.home.clone(),
+            cfg: self.cfg.clone(),
+            active: self.model.clone(),
+            window: self.opts.tuning.context_window,
+            max_output: self.opts.tuning.max_output,
+            allow_unavailable,
+        })
+    }
+}
+
+struct ConfiguredRoutes {
+    home: IonHome,
+    cfg: Arc<Config>,
+    active: ModelRef,
+    window: Option<u64>,
+    max_output: Option<u32>,
+    allow_unavailable: bool,
+}
+
+impl SubagentRoutes for ConfiguredRoutes {
+    fn list(&self) -> Vec<SubagentModelInfo> {
+        // Only saved bindings, never catalog guesses, discovered endpoints or credentials.
+        self.cfg
+            .routes()
+            .map(|route| SubagentModelInfo {
+                id: format!("{}/{}", route.provider, route.model),
+                efforts: route.efforts().levels().collect(),
+                default_effort: route.supported_default_effort(),
+                active: model_ref(&route) == self.active,
             })
+            .collect()
+    }
+
+    fn resolve(&self, spec: &str) -> std::result::Result<ion_agent::ResolvedModel, String> {
+        let allow_unavailable = self.allow_unavailable;
+        // Background requests must never fall through to a different provider's raw ID.
+        let (provider, model) = spec
+            .split_once('/')
+            .filter(|(p, m)| !p.is_empty() && !m.is_empty())
+            .ok_or("model route must be PROVIDER/MODEL")?;
+        let route = match qualified_route(&self.cfg, provider, model) {
+            Ok(route) => route,
+            Err(_) if allow_unavailable => {
+                let (client, model) = unavailable_route(Some(ModelRef {
+                    provider: ProviderId(provider.into()),
+                    model: ModelId(model.into()),
+                }));
+                return Ok(ion_agent::ResolvedModel::new(client, model));
+            }
+            Err(err) => return Err(err.to_string()),
+        };
+        let (provider, model) = match routes::bind(&self.home, &route) {
+            Ok(client) => client,
+            Err(_) if allow_unavailable => unavailable_route(Some(model_ref(&route))),
+            Err(err) => return Err(err.to_string()),
+        };
+        Ok(ion_agent::ResolvedModel {
+            provider,
+            model,
+            effort: route.supported_default_effort(),
+            // A primary window override cannot enlarge a separate route.
+            context_window: route
+                .effective_context_window()
+                .or(self.window)
+                .or(self.cfg.compaction.context_window),
+            max_output: self.max_output,
         })
     }
 }

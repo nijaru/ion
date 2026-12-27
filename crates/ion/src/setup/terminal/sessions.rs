@@ -180,7 +180,7 @@ impl Host<'_> {
         setup.cfg = scope.current().cfg.clone();
         setup
             .opts
-            .prepare_compaction(&setup.cfg.compaction, window, setup.resolver(true))?;
+            .prepare_compaction(&setup.cfg.compaction, window, setup.routes(true))?;
         let (session, workspace) = setup.open_scoped(Open { cwd, target }, &scope).await?;
         let host = Self::new(self.setup, scope, self.cli, workspace);
         host.tuning.replace(setup.opts.tuning);

@@ -8,7 +8,7 @@ use std::{
 use ion_agent::{CompactionPolicy, Runtime, RuntimeError};
 use ion_harness::prompt::WorkspaceResources;
 use ion_harness::{
-    CodingHarness, RouteResolver, SubagentTool, ToolSelection, config::CompactionSettings,
+    CodingHarness, SubagentRoutes, SubagentTool, ToolSelection, config::CompactionSettings,
     mcp::McpManager, prompt::WorkspacePrompt,
 };
 
@@ -88,19 +88,19 @@ impl Options {
         &mut self,
         cfg: &CompactionSettings,
         route_window: Option<u64>,
-        resolve: RouteResolver,
+        routes: Arc<dyn SubagentRoutes>,
     ) -> io::Result<()> {
         let t = &mut self.tuning;
         t.system_prompt = t.system_prompt.take().map(prompt_text).transpose()?;
         t.append_system_prompt = t.append_system_prompt.take().map(prompt_text).transpose()?;
-        self.prepare_compaction(cfg, route_window, resolve)
+        self.prepare_compaction(cfg, route_window, routes)
     }
 
     pub(super) fn prepare_compaction(
         &mut self,
         cfg: &CompactionSettings,
         route_window: Option<u64>,
-        resolve: RouteResolver,
+        routes: Arc<dyn SubagentRoutes>,
     ) -> io::Result<()> {
         let window = context_window(self.tuning.context_window, route_window, cfg);
         let t = &self.tuning;
@@ -123,7 +123,9 @@ impl Options {
             keep_recent_tokens: cfg.keep_recent_tokens,
             summarizer: model
                 .map(|spec| {
-                    resolve(spec).map_err(|err| input(format!("{source}: {spec:?}: {err}")))
+                    routes
+                        .resolve(spec)
+                        .map_err(|err| input(format!("{source}: {spec:?}: {err}")))
                 })
                 .transpose()?,
         };
@@ -155,7 +157,7 @@ impl Setup {
     }
 
     pub(super) fn subagent(&self) -> Arc<dyn ion_agent::Tool> {
-        Arc::new(SubagentTool::with_resolver(self.resolver(false)))
+        Arc::new(SubagentTool::with_routes(self.routes(false)))
     }
 
     pub(super) fn harness(
@@ -167,7 +169,7 @@ impl Setup {
             self.opts
                 .tool_selection((!self.cfg.default_tools.is_empty()).then_some(defaults.as_str())),
             self.env.clone(),
-            SubagentTool::with_resolver(self.resolver(false)),
+            SubagentTool::with_routes(self.routes(false)),
             self.opts
                 .inbox
                 .as_ref()
@@ -274,19 +276,25 @@ mod tests {
             model: Some("local/default".into()),
             ..Default::default()
         };
-        let resolve: RouteResolver = Arc::new(|spec| {
-            let (provider, model) = spec.split_once('/').unwrap();
-            Ok(ion_agent::ResolvedModel {
-                provider: Arc::new(ScriptedProvider::new([])),
-                model: ModelRef {
-                    provider: ProviderId(provider.into()),
-                    model: ModelId(model.into()),
-                },
-                effort: Some(ion_ai::Effort::Low),
-                context_window: Some(8192),
-                max_output: Some(1024),
-            })
-        });
+        struct Routes;
+        impl SubagentRoutes for Routes {
+            fn list(&self) -> Vec<ion_agent::SubagentModelInfo> {
+                vec![]
+            }
+            fn resolve(&self, spec: &str) -> Result<ion_agent::ResolvedModel, String> {
+                let (provider, model) = spec.split_once('/').unwrap();
+                Ok(ion_agent::ResolvedModel {
+                    provider: Arc::new(ScriptedProvider::new([])),
+                    model: ModelRef {
+                        provider: ProviderId(provider.into()),
+                        model: ModelId(model.into()),
+                    },
+                    effort: Some(ion_ai::Effort::Low),
+                    context_window: Some(8192),
+                    max_output: Some(1024),
+                })
+            }
+        }
         for (args, route_window, window, model, enabled, hints) in [
             (&["ion"][..], None, 300, "default", true, true),
             (&["ion"], Some(350), 350, "default", true, true),
@@ -317,7 +325,7 @@ mod tests {
         ] {
             let cli = Cli::try_parse_from(args).unwrap();
             let mut opts = Options::new(&cli, Default::default());
-            opts.prepare(&cfg, route_window, resolve.clone()).unwrap();
+            opts.prepare(&cfg, route_window, Arc::new(Routes)).unwrap();
             let p = opts.compaction;
             assert_eq!(p.context_window, Some(window));
             assert_eq!(
@@ -386,7 +394,7 @@ mod tests {
         };
         setup
             .opts
-            .prepare(&setup.cfg.compaction, None, setup.resolver(false))
+            .prepare(&setup.cfg.compaction, None, setup.routes(false))
             .unwrap();
         let (rt, _) = setup.runtime(cwd.clone(), None).unwrap();
         let p = rt.profile();

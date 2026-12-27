@@ -53,9 +53,9 @@ mod native {
         Runtime, Session, SessionClient, SessionSettings, SessionStatus, ToolUpdate, TurnSummary,
     };
     pub use crate::tool::{
-        CatalogHandle, ChildCompletion, ChildOutcome, ChildSession, ResolvedModel, Tool,
-        ToolCapture, ToolCatalog, ToolContext, ToolFuture, ToolOutcome, ToolOutput, ToolSurface,
-        TypedTool, capture_limit, fn_tool, spawn_blocking,
+        CatalogHandle, ChildCompletion, ChildOutcome, ChildSession, ResolvedModel,
+        SubagentModelInfo, SubagentRoutes, Tool, ToolCapture, ToolCatalog, ToolContext, ToolFuture,
+        ToolOutcome, ToolOutput, ToolSurface, TypedTool, capture_limit, fn_tool, spawn_blocking,
     };
     pub use ion_ai::http::{Endpoint, HttpClient, HttpTimeouts, WireFormat};
     pub use ion_ai::{

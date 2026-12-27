@@ -25,6 +25,61 @@ fn model(provider: &str, name: &str) -> ModelRef {
     }
 }
 
+struct TestRoutes(Vec<ion_agent::ResolvedModel>);
+
+impl ion_harness::SubagentRoutes for TestRoutes {
+    fn resolve(&self, id: &str) -> Result<ion_agent::ResolvedModel, String> {
+        self.0
+            .iter()
+            .find(|r| format!("{}/{}", r.model.provider.0, r.model.model.0) == id)
+            .cloned()
+            .ok_or_else(|| "unknown route".into())
+    }
+    fn list(&self) -> Vec<ion_harness::SubagentModelInfo> {
+        self.0
+            .iter()
+            .map(|r| ion_harness::SubagentModelInfo {
+                id: format!("{}/{}", r.model.provider.0, r.model.model.0),
+                efforts: vec![ion_ai::Effort::Low, ion_ai::Effort::XHigh],
+                default_effort: r.effort,
+                active: false,
+            })
+            .collect()
+    }
+}
+
+fn routed(provider: Arc<ScriptedProvider>, model: ModelRef) -> SubagentTool {
+    SubagentTool::with_routes(Arc::new(TestRoutes(vec![ion_agent::ResolvedModel::new(
+        provider, model,
+    )])))
+}
+
+#[tokio::test]
+async fn models_lists_only_route_metadata_without_launching_a_child() {
+    let p = Arc::new(ScriptedProvider::new([
+        delegate(json!({"action":"models"})),
+        say("done"),
+    ]));
+    let mut route = ion_agent::ResolvedModel::new(p.clone(), model("script", "test"));
+    route.effort = Some(ion_ai::Effort::Low);
+    let tool = SubagentTool::with_routes(Arc::new(TestRoutes(vec![route])));
+    let s = rt(p.clone())
+        .tools(vec![Arc::new(tool)])
+        .build()
+        .unwrap()
+        .open_memory()
+        .await
+        .unwrap();
+    s.prompt("list").await.unwrap();
+    assert_eq!(p.requests().len(), 2);
+    let view: Value = serde_json::from_str(&results(&s).await[0].1).unwrap();
+    assert_eq!(
+        view,
+        json!({"models":[{"id":"script/test","active":true,"efforts":["low","xhigh"],"default_effort":"low"}]})
+    );
+    s.close().await.unwrap();
+}
+
 fn say(s: &str) -> Response {
     Response {
         parts: vec![ContentPart::Text(s.into())],
@@ -465,16 +520,7 @@ async fn model_override_dispatches_with_child_workspace_and_parent_instructions(
         calls(vec![call("r", "read", json!({"path":"input"}))]),
         say("reviewed"),
     ]));
-    let subagent = SubagentTool::with_resolver(Arc::new({
-        let p = alternate.clone();
-        move |route| match route {
-            "oracle/m2" => Ok(ion_agent::ResolvedModel::new(
-                p.clone(),
-                model("oracle", "m2"),
-            )),
-            _ => Err("unknown route".into()),
-        }
-    }));
+    let subagent = routed(alternate.clone(), model("oracle", "m2"));
     let mut ts = tools();
     ts.push(Arc::new(subagent));
     let prompt = ion_harness::prompt::WorkspacePrompt {

@@ -11,15 +11,7 @@ async fn resume_does_not_silently_change_model_workspace_or_expand_tools() {
         say("continued"),
         say("explicit"),
     ]));
-    let tool = Arc::new(SubagentTool::with_resolver(Arc::new({
-        let p = alternate.clone();
-        move |_| {
-            Ok(ion_agent::ResolvedModel::new(
-                p.clone(),
-                model("other", "child"),
-            ))
-        }
-    })));
+    let tool = Arc::new(routed(alternate.clone(), model("other", "child")));
     let run = |args| {
         let tool = tool.clone();
         let db = &db;

@@ -701,13 +701,21 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
             Ok(())
         })
         .unwrap();
-    let resolver = setup.resolver(false);
-    let child = resolver("desktop/alt-model").unwrap();
+    let routes = setup.routes(false);
+    let listed = routes.list();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed.iter().filter(|m| m.active).count(), 1);
+    let other = listed.iter().find(|m| !m.active).unwrap();
+    assert_eq!(other.id, "desktop/alt-model");
+    assert_eq!(other.default_effort, Some(Effort::Low));
+    assert!(other.efforts.contains(&Effort::Low));
+    assert!(routes.resolve("desktop/unconfigured").is_err());
+    let child = routes.resolve("desktop/alt-model").unwrap();
     assert_eq!(child.context_window, Some(128_000));
     assert_eq!(child.effort, Some(Effort::Low));
     setup
         .opts
-        .prepare(&setup.cfg.compaction, route.context_window, resolver)
+        .prepare(&setup.cfg.compaction, route.context_window, routes)
         .unwrap();
     let host = Host::new(&setup, setup.tool_scope(), &cli, Default::default());
     assert!(host.read_only());

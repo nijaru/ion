@@ -1,5 +1,5 @@
 use super::*;
-use ion_agent::{AgentGroup, MailKind, ReplyWait, ResolvedModel};
+use ion_agent::{AgentGroup, MailKind, ReplyWait};
 use ion_harness::MessageTool;
 use std::time::Duration;
 use tokio::{
@@ -51,7 +51,7 @@ async fn siblings_exchange_questions_without_supervision_or_cyclic_waits() {
                 id,
                 "subagent",
                 json!({
-                    "prompt":"review","model":"worker","tools":["hold","message"],"background":true
+                    "prompt":"review","model":"other/worker","tools":["hold","message"],"background":true
                 }),
             )
         };
@@ -68,9 +68,7 @@ async fn siblings_exchange_questions_without_supervision_or_cyclic_waits() {
             say("B"),
         ]));
         let child = worker.clone();
-        let tool = SubagentTool::with_resolver(Arc::new(move |_| {
-            Ok(ResolvedModel::new(child.clone(), model("other", "worker")))
-        }));
+        let tool = routed(child, model("other", "worker"));
         let runtime = rt(parent)
             .tools(vec![Arc::new(tool), hold, Arc::new(MessageTool)])
             .build()
@@ -311,9 +309,7 @@ async fn cancelling_an_ask_preserves_confirmed_delivery() {
         let worker = Arc::new(ScriptedProvider::new([
             calls(vec![call("q","message",json!({"action":"ask","to":"parent","message":"why?"}))]),
         ]));
-        let tool = SubagentTool::with_resolver(Arc::new(move |_| {
-            Ok(ResolvedModel::new(worker.clone(), model("test", "child")))
-        }));
+        let tool = routed(worker, model("test", "child"));
         let script = Arc::new(ScriptedProvider::new([
             delegate(json!({"prompt":"ask","tools":["message"],"model":"test/child","background":true})),
             pause(),say("done")

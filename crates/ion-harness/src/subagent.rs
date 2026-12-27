@@ -2,8 +2,8 @@ use std::{path::PathBuf, sync::Arc};
 
 use ion_agent::{
     ChildCompletion, ChildOutcome, ChildSession, CommandDisposition, CommandSettlement,
-    ResolvedModel, RuntimeError, Tool, ToolContext, ToolError, ToolFuture, ToolOutcome, ToolOutput,
-    ToolSpec, TurnOutcome,
+    RuntimeError, SubagentRoutes, Tool, ToolContext, ToolError, ToolFuture, ToolOutcome,
+    ToolOutput, ToolSpec, TurnOutcome,
 };
 use ion_session::JournalError;
 use serde::Deserialize;
@@ -11,11 +11,9 @@ use serde_json::{Value, json};
 
 use crate::{args, spec};
 
-pub type RouteResolver = Arc<dyn Fn(&str) -> Result<ResolvedModel, String> + Send + Sync>;
-
 #[derive(Clone, Default)]
 pub struct SubagentTool {
-    resolve: Option<RouteResolver>,
+    routes: Option<Arc<dyn SubagentRoutes>>,
 }
 
 #[derive(Deserialize)]
@@ -35,13 +33,18 @@ struct Args {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
 enum Control {
+    Models {},
     Status {},
     Steer { run: String, message: String },
     Stop { run: String },
 }
 
 impl Control {
-    async fn execute(self, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+    async fn execute(
+        self,
+        ctx: &ToolContext,
+        routes: Option<&dyn SubagentRoutes>,
+    ) -> Result<ToolOutput, ToolError> {
         let active = ctx.delegations()?;
         let target = |id: &str| {
             active
@@ -51,6 +54,17 @@ impl Control {
         };
         let mut out = ToolOutput::default();
         out.model_view = match self {
+            Self::Models {} => {
+                let models = routes.map(SubagentRoutes::list).unwrap_or_default();
+                // A session can switch models without rebuilding the tool.
+                let current = ctx.active_model().map(|m| format!("{}/{}", m.provider.0, m.model.0));
+                let models: Vec<_> = models.into_iter().map(|m| json!({
+                    "id": m.id, "active": current.as_ref().map_or(m.active, |id| id == &m.id),
+                    "efforts": m.efforts.into_iter().map(ion_ai::Effort::label).collect::<Vec<_>>(),
+                    "default_effort": m.default_effort.map(ion_ai::Effort::label),
+                })).collect();
+                json!({"models": models})
+            }
             Self::Status {} => Value::Array(active.iter().map(|a| json!({
                 "run": a.id().to_string(), "session": a.session().0, "stopping": a.stopping(),
                 "label": a.label(), "background": a.background(),
@@ -78,9 +92,9 @@ impl SubagentTool {
         Self::default()
     }
 
-    pub fn with_resolver(resolve: RouteResolver) -> Self {
+    pub fn with_routes(routes: Arc<dyn SubagentRoutes>) -> Self {
         Self {
-            resolve: Some(resolve),
+            routes: Some(routes),
         }
     }
 
@@ -152,10 +166,10 @@ impl SubagentTool {
             }
         }
         if let Some(route) = a.model {
-            let resolve = self.resolve.as_ref().ok_or_else(|| {
+            let routes = self.routes.as_ref().ok_or_else(|| {
                 ToolError::InvalidArgs(format!("no model route resolver for {route:?}"))
             })?;
-            child.model = Some(resolve(&route).map_err(|err| {
+            child.model = Some(routes.resolve(&route).map_err(|err| {
                 ToolError::InvalidArgs(format!("could not resolve model route {route:?}: {err}"))
             })?);
         }
@@ -171,9 +185,9 @@ impl Tool for SubagentTool {
     fn spec(&self) -> ToolSpec {
         spec(
             "subagent",
-            "Provide prompt to delegate one task. Wait by default; background returns a run ID and delivers the report automatically. A new child has its own context, cannot delegate, and inherits model and cwd. Or use action alone for status, with run for stop, or with run and message for steer. Controls never start work.",
+            "Provide prompt to delegate one task. Wait by default; background returns a run ID and delivers the report automatically. A new child has its own context, cannot delegate, and inherits model and cwd. Use action alone to list configured models and thinking levels (models) or live runs (status). Use stop with run, or steer with run and message.",
             json!({
-                "action": {"type":"string","enum":["status","steer","stop"],"description":"Only for controlling live runs. Omit when delegating."},
+                "action": {"type":"string","enum":["models","status","steer","stop"],"description":"Discovery or control only. Omit when delegating."},
                 "run": {"type":"string","description":"Live run ID, not a saved resume ID."},
                 "message": {"type":"string","description":"Correction for a running agent."},
                 "background": {"type":"boolean","description":"Continue working while the child runs. Reports arrive automatically; do not poll."},
@@ -197,7 +211,7 @@ impl Tool for SubagentTool {
         Box::pin(async move {
             if value.get("action").is_some() {
                 let control: Control = args(value)?;
-                return control.execute(&ctx).await;
+                return control.execute(&ctx, self.routes.as_deref()).await;
             }
             let a: Args = args(value)?;
             let background = a.background;

@@ -73,6 +73,19 @@ pub struct ToolContext {
     pub(crate) progress: Option<crate::actor::Progress>,
 }
 
+/// A host's configured routes. Discovery exposes only model-facing metadata.
+pub trait SubagentRoutes: Send + Sync {
+    fn resolve(&self, id: &str) -> Result<ResolvedModel, String>;
+    fn list(&self) -> Vec<SubagentModelInfo>;
+}
+
+pub struct SubagentModelInfo {
+    pub id: String,
+    pub efforts: Vec<ion_ai::Effort>,
+    pub default_effort: Option<ion_ai::Effort>,
+    pub active: bool,
+}
+
 /// An explicit model selection replaces the parent’s route-specific settings.
 #[derive(Clone)]
 pub struct ResolvedModel {
@@ -194,6 +207,10 @@ impl ToolContext {
     /// Clones keep the frozen view, not permission to write after the call ends.
     pub fn catalog(&self) -> Option<&crate::CatalogHandle> {
         self.scope.as_ref().map(crate::actor::Scope::catalog)
+    }
+
+    pub fn active_model(&self) -> Option<&ModelRef> {
+        self.scope.as_ref().map(|s| &s.profile().model)
     }
 
     pub fn active_tools(&self) -> Option<ToolSurface<'_>> {
