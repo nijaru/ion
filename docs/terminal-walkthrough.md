@@ -46,11 +46,15 @@ For a longer run, use `/compact` before that last question. To check queueing, s
 | --- | --- |
 | Steer and fork | During a model-run command, send a correction with Enter. Once idle, clear the draft, press Esc twice and select the correction. Only that draft returns. Earlier settled turns remain, no part of the selected turn is replayed, and files stay as they were. Check the original session separately. |
 | Live task switch | While a shell command runs, type a draft, press Ctrl+N and start another task. Return with Ctrl+N. Check the original result, draft and workspace. Quit only after checking both tasks. |
-| Human decisions | With `--tools +ask`, leave a reply draft in Alt+R and answer another task first. With `--review-bash`, deny an agent invocation and verify no effect. A direct `!` command should not prompt. A typed reply must not approve it. |
-| Managed command | Ask for `sleep 3; echo collected` with `yield_ms: 0`, then collection. Expect one launch and a matching handle, followed by a terminal result. A successful poll alone isn't a successful exit. |
-| Model and effort | Filter the picker by family and version, dismiss and reopen. Check the active route and draft before and after selection. Use only approved routes. |
+| Managed command | Ask Ion to start a slow check in the background and leave it running. Open `/commands` to check its output. When idle, collect the finished result and verify the exit status. Reopening the result must not rerun it. |
+| Model and effort | Filter the picker by family and version, dismiss and reopen. Check the selected model and draft before and after selection. Use only approved routes. |
 | Long context | Carry an early requirement through several repairs and a natural auto-compaction. Check the next request, tool output and final files. Manual compaction alone doesn't cover this. |
 | Slow or failed request | While waiting, type a draft. Observe retry or stop, then reopen. Compare committed tool intents and outcomes before retrying anything. Never infer that an uncertain operation didn't run. |
+
+The walkthrough disables questions and Bash review. Check them separately
+with `cargo test --locked -p ion --test cli -- terminal::inbox`. These
+loopback terminal tests cover cross-session replies, denial without side
+effects, and one-shot approval. They don't contact a model.
 
 ## Record the result
 

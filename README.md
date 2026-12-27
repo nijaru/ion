@@ -47,21 +47,31 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 | `Ctrl+-` | Undo a draft edit. |
 | `Ctrl+G` | Inspect or edit the full draft in an external editor. |
 | `Ctrl+N`, `/tasks` | Switch open sessions or start another without stopping work. |
+| `/resume` | Browse saved sessions. |
+| `/agents` | Inspect, correct or stop a worker in this session. |
 | `Alt+R`, `/inbox` | Read notes, answer questions and review pending actions across tasks without replacing your draft. |
 | `Alt+I` | Attach or remove a local image. `Alt+S` sends the reviewed image and text together. |
-| `Alt+E`, `/commands` | Manage live commands or inspect earlier results without rerunning them. |
+| `Alt+E`, `/commands` | Manage this session’s live commands or inspect earlier results without rerunning them. |
 | `Alt+C` | Filter recorded edits and writes. `Enter` opens the result in History. `Ctrl+R` drafts a revision without sending it. |
 | `Ctrl+R` | Search recent prompts and shell commands. Type to filter, press `Ctrl+R` again for an older match, then `Enter` to edit without sending. |
 | `Ctrl+Y`, `Alt+Y` | Restore cut text, then cycle through earlier cuts. |
 | `Ctrl+Z` | Suspend Ion in a Unix shell with job control. Run `fg` to resume. |
 | `Ctrl+L`, `/model` | Open the model picker. Press `Ctrl+L` again to manage providers without losing your draft. |
-| `Ctrl+P` | Cycle model routes. |
+| `Ctrl+P` | Cycle models. |
 | `Shift+Tab` | Choose thinking effort. Press again to cycle and close, or navigate and press `Shift+Tab` or `Enter` to select. `Esc` closes. |
 | `Ctrl+O` | Expand or collapse tool output without leaving the composer. |
 | `Ctrl+T` | Show or hide reasoning without changing the model’s effort. |
 | `Ctrl+X`, `/copy` | Request a clipboard copy of the latest committed assistant text via OSC 52. |
 | `/settings` | Change display options, tools and compaction preferences. |
 | `/help` | Search commands and shortcuts. |
+
+**Keep work running.** Start a build, press `Ctrl+N` and choose **New task**.
+Return with `Ctrl+N`. Your draft stays in the original session. Use
+`/commands` there to check the build. If you [enable delegation](#delegation),
+use `/agents` to check its workers. [Questions and approvals](#questions-and-approvals)
+from any open session appear in `/inbox`.
+
+`/quit` stops **all** open sessions. Saved history survives; unsent drafts do not.
 
 **Attach an image.** With the session idle, press `Alt+I` before or after
 typing your prompt. Enter a local path (relative to the session workspace or
@@ -188,17 +198,6 @@ The next prompt can use the result. `!!git diff` excludes both command and outpu
 from model context. History records both forms. Neither works in read-only mode
 or with `bash` disabled. Ion shows the tail of the output while the command runs.
 
-The model’s `bash` tool normally waits for exit. Set `yield_ms` to limit the wait
-(capped at 60 seconds per call), not the runtime. If work continues, Ion returns
-a command ID and the latest output. The model can use
-that ID across turns to poll, wait, write to stdin, close stdin or request a
-stop. `Yielded` and `StopRequested` describe what happened at the time of
-the call, not how the command exited. Collect the final result to see the
-exit status. Interrupting a launch requests cancellation and waits for cleanup;
-interrupting a later wait leaves the command running. The original `timeout_secs`
-still applies. If Ion reports an unknown outcome, check for surviving processes
-and partial changes before retrying.
-
 Open `/commands` or press `Alt+E`. Select a live command to inspect output
 or request a stop, even during another turn. When idle, you can also send
 one line, close stdin or collect a finished result. Collection consumes the
@@ -206,20 +205,15 @@ handle. Like `!!`, these controls are local: the journal records the input
 and the process can echo it. Don't send secrets. Recorded results are
 read-only and never restore a handle.
 
-Each open session allows eight active commands and retains up to sixteen handles
-in total. Finished commands awaiting collection use a handle but not an active
-slot. At capacity, Ion lists eligible model command IDs, finished first. Poll
-with `command_id` to collect the result. Commands use pipes, not a terminal.
-When a script yields a command, Ion can remind the model of its ID even if
-the script fails, without including computed arguments or output in the reminder.
-After compaction, Ion reminds the model of uncollected IDs from direct
-`bash` calls, pairing each ID with a
-short command preview when space permits. If context is tight, Ion sends
-just the IDs or omits the reminder to preserve room for the reply.
-Closing the session stops and joins managed commands. Reopening restores
-recorded results, not live processes. Use `yield_ms` instead of shell `&` for
-a build you want Ion to monitor. Run servers that need to outlive the session
-under a separate process supervisor.
+A stop request doesn't prove the command exited. Collect its result to check.
+If the outcome is unknown, check for surviving processes and partial changes
+before retrying. Each session supports up to eight running commands. Running commands and
+uncollected results together count toward a limit of sixteen. Commands use pipes, not
+a terminal.
+
+Closing a session stops its managed commands. Reopening restores recorded
+results, not live processes. Run servers that must outlive the session under
+a separate process supervisor.
 
 ### History, search, and copy
 
@@ -255,7 +249,7 @@ recalling or changing your draft. `Ctrl+Home` goes to the top; `Ctrl+End` follow
 
 ## Models and configuration
 
-`ion models` lists providers, saved routes, and built-in models offline. The TUI
+`ion models` lists providers, saved models and built-in models offline. The TUI
 picker can also discover models from configured endpoints. `ion use PROVIDER MODEL`
 saves and selects a route. `ion config` shows saved settings and the effective
 compaction context window with its source, without credentials.
@@ -410,16 +404,14 @@ An explicit `/model provider/model` still selects a route outside the scope.
 
 ## Sessions and branching
 
-**Keep work running.** Start a build, press `Ctrl+N` and choose **New task**.
-Use `Ctrl+N` again to return. Each task keeps its own workspace, tools,
-model, commands, draft and fullscreen reading position in committed history.
-`/tasks` includes in-memory sessions. `/resume` reuses an already open journal
-in this terminal. A failed switch leaves buffered text for review rather
-than executing it in the wrong workspace.
+Use `/tasks` for sessions open in this terminal, including in-memory ones.
+Each keeps its workspace, tools, model, commands, draft and fullscreen
+reading position in committed history. `/resume` reuses a session if it's
+already open. A failed switch leaves buffered text for review rather than
+executing it in the wrong workspace.
 
-Open tasks keep their resources and writer leases until exit. `/quit` stops
-and joins **all** tasks. `Ctrl+D` won't abandon a draft or running work in
-another task. Saved history survives shutdown; unsent drafts do not.
+Open sessions retain their resources until exit. `Ctrl+D` won't abandon a
+draft or running work in another session.
 
 | Command | Action |
 | --- | --- |
@@ -429,9 +421,7 @@ another task. Saved history survives shutdown; unsent drafts do not.
 | `ion --session ID`, `ion inspect ID` | Reopen or inspect a saved session by ID. |
 | `/session` | Show identity, recovery state, model, and usage. |
 | `/name <name>`, `/name --clear` | Name a saved session or remove its name. |
-| `/commands` | Manage live commands, open a saved log or jump to the result in History. |
 | `/changes` | List published paths, including nested calls and partial batches, newest first. These are session records, not a working-tree diff. In History, press `r` to revise the top visible change. |
-| `/agents` | Inspect, steer or request a stop for a live worker of this session. |
 | `/fork`, `/tree`, `/clone` | Branch from an earlier user message, navigate branches, or duplicate the current session. |
 | `/compact` | Summarize older context without removing it from History. |
 | `/recover` | Recover an interrupted turn. In print mode use `ion -p --recover-turn --session PATH`. |
@@ -487,9 +477,11 @@ without `--worktree` to use that checkout again.
 
 Full-access sessions start with `read`, `bash`, `edit`, `write`, `web_search` and `web_fetch`. The model can search with shell commands. Enable **File search tools** for dedicated `grep`, `find` and `ls` calls.
 
-Independent file reads and searches can run together in groups of up to 16. Shell commands, edits and writes run separately. `find` matches paths by glob. `grep` returns matching lines by default, paths with `mode: "files"`, or matching-line counts per file with `mode: "count"`. To continue either search, pass `next_offset` as `offset` with the same query. Each page searches the current files again.
+Independent reads and searches can run together. Shell commands, edits and
+writes run separately. A multi-file edit can publish some files before
+failing. Check the reported paths and reread those files before retrying.
 
-For a coordinated change, `edit` accepts up to 15 `additional_files` alongside the first file. Each entry has its own `path`, `edits` and optional `base_digest` from `read`. Ion checks and stages all replacements before publishing them in request order. Each file replacement is atomic, but the group is not. If publication stops partway through, check the reported paths and reread the files before retrying. Ion does not roll back over someone else’s edits.
+For tool arguments, limits and examples, see the [model tool reference](docs/model-tools.md).
 
 Web tools require full access. Turn either off in `/settings` or use
 `ion --exclude-tools web_search,web_fetch` to disable both for one launch.
@@ -502,26 +494,14 @@ Web tools require full access. Turn either off in `/settings` or use
   reports the final URL and converts HTML to text. It prefers the main content,
   omits hidden elements and navigation, and resolves relative links against
   the document base or final URL. Responses are limited to
-  1 MiB and requests to 20 seconds. Set `limit` to cap the number of text
-  characters returned. To continue, pass `next_offset` as `offset` (in bytes).
-  This fetches the page again, so the content may change.
+  1 MiB and requests to 20 seconds.
 
 Use only public queries and URLs. Disabling these tools does not restrict network
 access through an unsandboxed shell.
 
-`codemode` runs bounded Python (Monty). Scripts use `call_tool("read", {"path": "README.md"})` for
-workspace access, not Python's `open()`. `list_tools()` shows what the script can
-call and `api(name)` returns the argument schema. For a managed Bash call,
-`result["ok"]` describes the call. If `result["command_id"]` is not `None`,
-pass it back to Bash to collect the job before using its exit status.
-
-In a direct `codemode` call, `store("paths", paths)` saves a small JSON value
-for later scripts in the same session. `load("paths")` returns a copy or
-`None` if absent. Store `None` to delete a key. The limit is 128 keys and
-128 KiB total. A failed script discards its scratchpad changes, **not** any
-tool effects. Saved sessions keep the values across reopen and compaction.
-Forks inherit the values at the cut. New sessions and children start empty.
-Values are in the journal; don't use this for secrets.
+Code Mode lets the model combine enabled tools in bounded Python scripts.
+A failed script can still change files or start commands. Scratchpad values
+are recorded in the session. Don't store secrets there.
 
 Set `default_tools` in `config.json` or pass `--tools` with a comma-separated allowlist or
 signed changes (`+ls,-bash`). An allowlist replaces the previous selection; signed
@@ -554,7 +534,9 @@ Enabled built-ins are called directly, including `subagent`. Ion uses native
 tool controls where supported. On other routes, changing the tool list can
 invalidate the provider's prompt cache.
 
-**Questions and approvals.** Both options are off by default and independent.
+### Questions and approvals
+
+Both options are off by default and independent.
 Try `ion --tools +ask --review-bash`. Open `/inbox` with `Alt+R` and select a
 request. New arrivals don't take focus.
 
@@ -570,13 +552,12 @@ request. New arrivals don't take focus.
 - Review doesn't enable Bash, relax the sandbox, or cover other tools such
   as `edit` or `write`. Use workspace permissions to limit access.
 
-**Delegation.** Enable `subagent` in `/settings` or with `--tools +subagent`.
-Each call waits by default. Independent calls in the same batch can run
-in parallel. With `"background":true`, the parent gets a run ID and can keep
-working. Reports arrive automatically. If the parent finishes first, Ion
-waits without polling or spending another model step. A report or a user
-correction wakes it. This also works in print mode: the command doesn't exit
-while a child is still running.
+### Delegation
+
+Enable subagents in `/settings` or launch with `ion --tools +subagent`.
+Ask Ion to delegate a specific task, such as reviewing the tests while it
+works on a fix. Workers can run in parallel, including in the background.
+Ion waits for their reports before finishing, even in print mode.
 
 Use `/agents` to find a worker by task or model. Select it to see current
 activity, send a correction or request a stop. The list includes foreground
@@ -584,66 +565,29 @@ and background workers in this session, not independent messaging peers.
 A correction goes only to the selected worker. Wait for a result or report
 before assuming a worker has exited.
 
-The model can use the same tool to list live runs (`{"action":"status"}`),
-correct a run (`{"action":"steer","run":"…","message":"…"}`) or request
-cancellation (`{"action":"stop","run":"…"}`). A run ID never starts new work.
-Stopping the parent cancels and joins its outstanding children. It doesn't
-undo edits.
-
-Children start with their own conversation and cannot delegate.
-They inherit the parent's step limit. They use the parent's model and workspace
-unless a configured model or existing directory is selected. Use separate
-worktrees for concurrent edits; children share the filesystem.
-
-- Use `thinking` (for example, `"thinking":"low"`) to override effort for one
-  call. Otherwise the same route inherits the parent's active effort and a
-  different route uses its own default. Repeat overrides on resume.
-- A new child gets active read-only tools and `message` if enabled. If none
-  are active, specify tools. An explicit list replaces the defaults; `[]` means reasoning
-  only. Shell and write access always require explicit selection.
-- The parent receives the final answer, not the child's tool-round narration.
-  An incomplete report includes a reason and may contain partial work. Check
-  effects before retrying. A clipped preview is distinct from an unfinished turn.
-- If settlement is uncertain, use the reported session ID for inspection,
-  not as a resume instruction. Check the journal and any external effects
-  before retrying. Use `ion inspect ID` for managed sessions.
-- Other saved reports include a `resume` ID for follow-ups from the same parent.
-  Repeat a different model or directory. Without an explicit tool list,
-  resuming keeps previously selected tools that are still active and in the
-  default child set. In-memory children cannot be resumed.
+Workers start with a separate conversation and read-only tools by default.
+They can't delegate. They normally share the parent's model and workspace.
+Shell and write access require explicit selection. Use separate worktrees
+for concurrent edits. Stopping the parent stops its workers but won't undo
+changes. If a report is incomplete, check the files before retrying.
 
 If Ion exits before the parent receives a report, run
-`ion inspect PARENT --children` with the parent's ID or journal path. It lists
-direct child IDs and journal paths by the tool call that created them. Match
-`seq` and `idx` to the parent intent, then run `ion inspect CHILD_PATH`.
-Add `--json` for scripts. A nonzero `skipped` count means some journals
-couldn't be verified. A listed journal doesn't prove the work finished.
+`ion inspect PARENT --children` with the parent's session ID or file path.
+Use `ion inspect CHILD_PATH` on a listed file to see what the worker did.
+A saved session doesn't prove the work finished. If Ion skipped any files
+it couldn't verify, the list is incomplete.
 
-**Messaging.** Enable `message` with `--tools +subagent,+message`. A child
-with an explicit tool list must include `message` to participate. Use
-`{"action":"list"}` for live peers, not saved sessions. Address a run ID
-or use `"parent"` for the delegating agent. For example, a background child
-can ask `{"action":"ask","to":"parent","message":"Which format?"}`. The
-parent replies with `action: "reply"`, the child's run in `to`, the question
-ID in `question`, and a `message`. A foreground child can't ask the caller
-that's waiting on it. Siblings can talk without gaining control of each other.
+### Messaging
 
-- `send` wakes a waiting parent. Add `"quiet":true` to leave a note for
-  the next request instead. An accepted message need not have been read.
-- `ask` waits up to 30 seconds by default. Set `wait_seconds` to 0 to keep
-  working or up to 120 to wait longer. Other actionable input interrupts
-  the wait. A late reply still reaches the same live run.
-- Messages are limited to 8 KiB each. They never start a session or turn.
-  Without a peer group, the CLI connects only agents in this invocation.
+`ion --tools +subagent,+message` lets the agent and participating workers
+exchange notes and questions. They can communicate without gaining control
+of one another. A message doesn't start an idle session or prove it was read.
 
 To work across terminals on macOS or Linux, launch each with
 `ion --tools +message --peer-group review`. Choose a group name of 1–32
 lowercase ASCII letters, digits, hyphens or underscores. Add `+subagent`
 to the tool list if you also want delegation. Participating children are
-visible to the group. Use `{"action":"list","cwd":"."}` to see peers in
-your workspace, or pass an exact absolute directory. Omitting `cwd` lists
-all live peers, including those in other worktrees. Target one exact run,
-not a directory or session ID.
+visible to the group, including across worktrees.
 
 Only join groups you trust. Members can see run and session IDs and workspace
 paths, and send input that may cause a model request in an active task. A
@@ -652,11 +596,10 @@ it doesn't isolate programs running as your user. Workspace filtering is for
 discovery, not access control. Messaging doesn't grant steering or stop rights.
 Idle sessions don't listen. Use the same group to recover interrupted work.
 
-With MCP servers configured, `mcp_search` loads matching tools for the next
-model request. The model can then call them by name, directly or from
-`codemode`. Search loads up to five new matches by default, subject to a byte
-budget and a session limit of 64 MCP tools. Use `refresh: true` to update
-existing definitions. Searching doesn't run a matching tool.
+### MCP
+
+With MCP servers configured, the model can search for available tools, then
+call them directly or from Code Mode. Searching doesn't run a matching tool.
 
 If recovery refuses a paused turn because the tool set changed, use the
 original build and launch options. Don't repeat an operation whose outcome
