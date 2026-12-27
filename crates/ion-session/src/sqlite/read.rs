@@ -27,6 +27,17 @@ pub struct SessionHeader {
     pub delegation: Option<DelegationOrigin>,
 }
 
+/// Discovery can identify a journal that must not be opened. Its workspace
+/// and activity are hints for reporting a blocked selection, not authority.
+pub struct SessionListing {
+    pub session: SessionId,
+    pub workspace: Option<String>,
+    pub last_activity_ms: Option<WallMs>,
+    pub delegated: bool,
+    pub visible: bool,
+    pub revision: Result<Seq, JournalError>,
+}
+
 pub struct SessionPreview {
     pub name: Option<String>,
     pub prompt: Option<String>,
@@ -147,6 +158,19 @@ impl SqliteHistory {
         binding: Option<&super::HistoryBinding>,
         timeout: Duration,
     ) -> Result<(Self, SessionId), JournalError> {
+        let history = Self::connect(path, binding, timeout)?;
+        let id = session(&history.db)?;
+        if binding.is_some_and(|binding| id != binding.session) {
+            return Err(storage("history source changed"));
+        }
+        Ok((history, id))
+    }
+
+    fn connect(
+        path: &Path,
+        binding: Option<&super::HistoryBinding>,
+        timeout: Duration,
+    ) -> Result<Self, JournalError> {
         let path = super::new_path(path)?;
         let meta = std::fs::symlink_metadata(&path).map_err(storage)?;
         verify_regular(&meta)?;
@@ -161,26 +185,48 @@ impl SqliteHistory {
         {
             super::permissions::verify_path(&path, &meta)?;
             super::permissions::verify_db(&db)?;
+            if binding.is_some_and(|b| b.inode != super::permissions::unix::Inode::from(&meta)) {
+                return Err(storage("history source changed"));
+            }
         }
+        #[cfg(not(unix))]
+        let _ = binding;
         db.busy_timeout(timeout).map_err(sqlite)?;
-        let id = session(&db)?;
-        if let Some(binding) = binding {
-            if id != binding.session {
-                return Err(storage("history source changed"));
-            }
+        Ok(Self {
+            db,
             #[cfg(unix)]
-            if binding.inode != super::permissions::unix::Inode::from(&meta) {
-                return Err(storage("history source changed"));
-            }
-        }
-        Ok((
-            Self {
-                db,
-                #[cfg(unix)]
-                _reader: reader,
-            },
-            id,
-        ))
+            _reader: reader,
+        })
+    }
+
+    /// Invalidate derived listings when the supported journal format changes.
+    pub const FORMAT: i64 = FORMAT;
+
+    /// Read visibility and ordering at one cut. Recognizable but incompatible
+    /// journals can block automatic continuation without yielding a history.
+    pub fn discover(path: &Path) -> Result<SessionListing, JournalError> {
+        let history = Self::connect(path, None, Duration::from_secs(5))?;
+        let tx = history.snapshot()?;
+        let (meta, format) = raw_meta(&tx)?;
+        // The last recorded workspace can differ from the original one. If
+        // we cannot decode that binding, the root is only a refusal hint.
+        let (revision, workspace) = match meta.location(&tx) {
+            Ok((seq, cwd)) => (Ok(seq), cwd),
+            Err(err) => (Err(err), root_workspace(&tx)?),
+        };
+        let origin = delegation(&tx, &meta.session);
+        let visible = match meta.last_turn {
+            0 => name(&tx).map(|name| name.is_some()),
+            turn => uint(turn).map(|_| true),
+        };
+        Ok(SessionListing {
+            session: meta.session,
+            workspace,
+            last_activity_ms: meta.last_activity_ms,
+            delegated: matches!(origin, Ok(Some(_))),
+            visible: !matches!(visible, Ok(false)),
+            revision: check_format(format).and(origin).and(visible).and(revision),
+        })
     }
 
     pub fn name(&self) -> Result<Option<String>, JournalError> {
@@ -201,13 +247,13 @@ impl SqliteHistory {
     pub fn header(&self) -> Result<SessionHeader, JournalError> {
         let tx = self.db.unchecked_transaction().map_err(sqlite)?;
         let meta = meta(&tx)?;
-        let rev = rev(&tx)?;
+        let (rev, workspace) = meta.location(&tx)?;
         let delegation = delegation(&tx, &meta.session)?;
         Ok(SessionHeader {
             session: meta.session,
             rev,
             has_turns: uint(meta.last_turn)? != 0,
-            workspace: last_binding(&tx, meta.last_turn, rev)?.0,
+            workspace,
             last_activity_ms: meta.last_activity_ms,
             delegation,
         })
@@ -369,7 +415,27 @@ struct Meta {
     last_activity_ms: Option<WallMs>,
 }
 
+impl Meta {
+    fn location(&self, db: &Connection) -> Result<(Seq, Option<String>), JournalError> {
+        let rev = rev(db)?;
+        Ok((rev, last_binding(db, self.last_turn, rev)?.0))
+    }
+}
+
+fn check_format(format: i64) -> Result<(), JournalError> {
+    if format != FORMAT {
+        return Err(storage(format!("unsupported journal format {format}")));
+    }
+    Ok(())
+}
+
 fn meta(db: &Connection) -> Result<Meta, JournalError> {
+    let (meta, format) = raw_meta(db)?;
+    check_format(format)?;
+    Ok(meta)
+}
+
+fn raw_meta(db: &Connection) -> Result<(Meta, i64), JournalError> {
     let (id, format, last_turn, ms) = db
         .query_row(
             "SELECT session_id, format_version, last_turn, last_activity_ms FROM meta WHERE id = 1",
@@ -384,14 +450,14 @@ fn meta(db: &Connection) -> Result<Meta, JournalError> {
             },
         )
         .map_err(sqlite)?;
-    if format != FORMAT {
-        return Err(storage(format!("unsupported journal format {format}")));
-    }
-    Ok(Meta {
-        session: SessionId(id),
-        last_turn,
-        last_activity_ms: ms.map(uint).transpose()?.map(WallMs),
-    })
+    Ok((
+        Meta {
+            session: SessionId(id),
+            last_turn,
+            last_activity_ms: ms.map(uint).transpose()?.map(WallMs),
+        },
+        format,
+    ))
 }
 
 pub(super) fn session(db: &Connection) -> Result<SessionId, JournalError> {

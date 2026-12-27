@@ -183,15 +183,9 @@ impl Target {
         cwd: PathBuf,
         interactive: bool,
     ) -> Result<(PathBuf, Self, Option<&'static str>)> {
-        if let Some(row) = recent::list(
-            &home.sessions(),
-            Some(&cwd),
-            &ion_agent::CancellationToken::new(),
-        )?
-        .next()
-        {
-            let (cwd, saved) = Saved::selected(&row.target, cwd)?;
-            return Ok((cwd, Self::Existing(row.target.path, saved), None));
+        if let Some(target) = recent::latest(&home.sessions(), &cwd)? {
+            let (cwd, saved) = Saved::selected(&target, cwd)?;
+            return Ok((cwd, Self::Existing(target.path, saved), None));
         }
         if !interactive {
             return Err(input(format!(
@@ -307,6 +301,7 @@ fn lookup(
             Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
             Err(err) => return Err(err.into()),
         };
+        let mut catalog = deadline.is_none().then(|| recent::Catalog::load(&dir));
         for file in files {
             if deadline.is_some_and(|end| Instant::now() >= end) {
                 return Ok(None);
@@ -316,18 +311,18 @@ fn lookup(
             if path.extension().is_none_or(|ext| ext != "db") || !file.file_type()?.is_file() {
                 continue;
             }
-            let session = if deadline.is_some() {
+            let session = if let Some(catalog) = &mut catalog {
+                let Some(row) = catalog.read(&path) else {
+                    continue;
+                };
+                if scope == LookupScope::Roots && row.delegated {
+                    continue;
+                }
+                row.id
+            } else {
                 // An unreadable journal could be a backup with the same ID.
                 // Don't advertise a bare selector on incomplete evidence.
                 SqliteHistory::try_session_id(&path)?
-            } else {
-                let Ok(hdr) = SqliteHistory::open(&path).and_then(|h| h.header()) else {
-                    continue;
-                };
-                if scope == LookupScope::Roots && hdr.delegation.is_some() {
-                    continue;
-                }
-                hdr.session
             };
             let id = &session.0;
             if id == query {
@@ -335,6 +330,9 @@ fn lookup(
             } else if query.len() >= 8 && (id.starts_with(query) || id.ends_with(query)) {
                 partial.push((path, session));
             }
+        }
+        if let Some(catalog) = catalog {
+            catalog.finish();
         }
     }
     let matches = if exact.is_empty() { partial } else { exact };
