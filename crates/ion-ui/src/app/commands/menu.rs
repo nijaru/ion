@@ -39,6 +39,7 @@ impl Menu {
             MenuKind::Tree => "Search branches and prompts…",
             MenuKind::Question(_) => "Reply · recorded and sent to the model",
             MenuKind::Sessions => "Search sessions…",
+            MenuKind::Help => "Search actions, keys or commands…",
             _ => "Type to filter…",
         }
     }
@@ -62,7 +63,7 @@ impl Menu {
             MenuKind::Providers => "Providers",
             MenuKind::Manage => return self.provider_id().unwrap_or_default(),
             MenuKind::Login => "Sign in to a provider",
-            MenuKind::Help => "Keyboard shortcuts",
+            MenuKind::Help => "Shortcuts and commands",
             MenuKind::SessionInfo => "Session information",
             MenuKind::Logout => "Remove stored credentials",
             MenuKind::Sessions if self.named_only && self.all_folders => "Sessions · all · named",

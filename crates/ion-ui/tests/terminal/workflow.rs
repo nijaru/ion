@@ -231,7 +231,7 @@ fn slash_workflow_uses_live_pickers_and_quits_during_a_turn() {
     pty.send("/recover\r");
     pty.wait_for("turn to recover");
     pty.send("/help\r");
-    pty.wait_for("Keyboard shortcuts");
+    pty.wait_for("Shortcuts and commands");
     pty.send("compact");
     pty.wait_for("/compact");
     pty.send("\x1b[27u/compact keep the seed\r");

@@ -787,7 +787,7 @@ fn output_and_history_return_one_view_at_a_time() {
 }
 
 #[test]
-fn hotkeys_renders_history_and_output_actions() {
+fn help_renders_history_and_output_actions() {
     for (filter, expected) in [
         ("top item", "History: y · Copy top item"),
         ("revision if", "History: r · Draft a revision"),
@@ -798,7 +798,7 @@ fn hotkeys_renders_history_and_output_actions() {
         ),
     ] {
         let mut app = TuiApp::new(96, 16);
-        keys(&mut app, b"/hotkeys\r");
+        keys(&mut app, b"/help\r");
         keys(&mut app, filter.as_bytes());
         let frame = screen(&mut app);
         assert!(frame.contains(expected), "{frame}");

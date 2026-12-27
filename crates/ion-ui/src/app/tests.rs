@@ -801,7 +801,7 @@ fn slash_dispatch_stays_local_even_when_work_is_active() {
                 .as_ref()
                 .unwrap()
                 .title()
-                .starts_with("Keyboard shortcuts")
+                .starts_with("Shortcuts and commands")
         );
         assert!(app.next_action().is_none());
         key(&mut app, Key::Escape);

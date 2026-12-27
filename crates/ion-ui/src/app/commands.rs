@@ -86,8 +86,21 @@ pub(super) struct Command {
 impl Command {
     pub const ALL: &[Self] = &[
         Self::new(Kind::Model, "/model", "Find and switch model routes", true),
-        Self::new(Kind::Thinking, "/thinking", "Set reasoning effort", true),
+        Self::new(
+            Kind::Thinking,
+            "/thinking",
+            "Set reasoning effort (Shift+Tab)",
+            true,
+        ),
         Self::new(Kind::Settings, "/settings", "Change preferences", false),
+        Self::new(
+            Kind::Tasks,
+            "/tasks",
+            "Switch open sessions (Ctrl+N)",
+            false,
+        ),
+        Self::new(Kind::Resume, "/resume", "Browse saved sessions", false),
+        Self::new(Kind::New, "/new", "Start a fresh session", false),
         Self::new(
             Kind::Providers,
             "/providers",
@@ -122,11 +135,9 @@ impl Command {
         Self::new(
             Kind::Inbox,
             "/inbox",
-            "Answer requests across tasks (Alt+R)",
+            "Review pending requests (Alt+R)",
             false,
         ),
-        Self::new(Kind::Tasks, "/tasks", "Switch open tasks (Ctrl+N)", false),
-        Self::new(Kind::Resume, "/resume", "Browse saved sessions", false),
         Self::new(
             Kind::Fork,
             "/fork",
@@ -136,7 +147,7 @@ impl Command {
         Self::new(
             Kind::Changes,
             "/changes",
-            "Review recorded edits and writes",
+            "Review edits and writes (Alt+C)",
             false,
         ),
         Self::new(Kind::Tree, "/tree", "Navigate session branches", false),
@@ -152,12 +163,11 @@ impl Command {
             "Recover the interrupted turn",
             false,
         ),
-        Self::new(Kind::New, "/new", "Start a fresh session", false),
         Self::new(Kind::Compact, "/compact", "Compact older context", true),
         Self::new(
             Kind::Commands,
             "/commands",
-            "Inspect recorded shell commands and output",
+            "Inspect shell commands and output (Alt+E)",
             false,
         ),
         Self::new(
@@ -178,7 +188,7 @@ impl Command {
             "Reload configuration, instructions, skills, and MCP",
             false,
         ),
-        Self::new(Kind::Copy, "/copy", "Copy latest assistant text", false),
+        Self::new(Kind::Copy, "/copy", "Copy the last reply (Ctrl+X)", false),
         Self::new(
             Kind::Skills,
             SKILL,
@@ -186,14 +196,13 @@ impl Command {
             false,
         ),
         Self::new(Kind::Help, "/help", "Show commands and shortcuts", false),
-        Self::new(Kind::Help, "/hotkeys", "Show keyboard shortcuts", false),
         Self::new(
             Kind::ClearHistory,
             "/clear-history",
             "Clear workspace input history",
             false,
         ),
-        Self::new(Kind::Exit, "/quit", "Exit Ion", false),
+        Self::new(Kind::Exit, "/quit", "Stop all sessions and exit", false),
     ];
 
     const fn new(kind: Kind, name: &'static str, description: &'static str, args: bool) -> Self {

@@ -236,7 +236,7 @@ fn held_slash_prompt_is_literal_until_the_first_text_edit() {
             .as_ref()
             .unwrap()
             .title()
-            .starts_with("Keyboard shortcuts")
+            .starts_with("Shortcuts and commands")
     );
 }
 
@@ -407,16 +407,18 @@ fn reasoning_picker_and_direct_input_share_route_efforts() {
 }
 
 #[test]
-fn hotkeys_show_draft_aliases_and_contextual_actions() {
+fn help_shows_draft_aliases_and_contextual_actions() {
     let mut app = TuiApp::new(100, 24);
-    feed(&mut app, b"/hotkeys\r");
+    feed(&mut app, b"/help\r");
     let rows = app.menu.as_ref().unwrap().picker.rows();
     for hint in [
         "Ctrl+Shift+P / Alt+P · Previous model",
-        "Ctrl+L again for providers, Ctrl+E to edit the list",
+        "Ctrl+L again for providers",
         "Alt+I · Attach or remove a local image; Alt+S sends with text",
         "/resume: Ctrl+S · Sort",
-        "Ctrl+S · Pin or unpin",
+        "/model: Ctrl+S · Pin or unpin",
+        "/tasks · Switch open sessions (Ctrl+N)",
+        "/inbox · Review pending requests (Alt+R)",
     ] {
         assert!(rows.iter().any(|row| row.label.contains(hint)), "{hint}");
     }
