@@ -159,8 +159,30 @@ visible. Deleting a key does not erase older journal records.
 
 A journal revision can produce more than one displayed item. For example, a queued correction appears after the last tool result in a batch. The two share a revision, but only the result owns the file paths or command evidence. History actions use the full item identity.
 
+## Design direction
+
+These are planned changes, not available commands. The test case is a
+developer leaving a build running, answering a question in another project
+and returning to the original draft to inspect the result.
+
+- **Sessions and views.** Today the local terminal replaces and closes the
+  previous session on a switch. Move ownership of open sessions and their
+  workspace resources to a host. Give each view independent subscriptions,
+  focus and drafts. Switching views should leave execution alone. A local
+  service can support attachment without becoming a requirement for the CLI.
+- **Human input.** Tie a pending decision to the work that requested it.
+  Changing views must not lose a question or apply an answer to another
+  action. A reply is not an approval. Recheck authority before execution.
+- **Tool evidence.** Preserve observed effects, including partial edits and
+  outstanding commands, independently of the text shown to a model. Use the
+  live owner for control and committed evidence for review after reopening.
+- **Cost.** Use a rebuildable index for session discovery, then validate the
+  selected journal before admission. Bound layout work for long transcript
+  items. Share frozen input across retries without carrying late corrections
+  into an already dispatched request.
+
 ## Not implemented
 
 **Unattended restart.** A saved journal lets a host reopen known work. It does not schedule a wake after a crash. A host promising automatic progress would need to rediscover unfinished work even if it died between admission and scheduling, and handle duplicate wakes safely.
 
-**Shared live terminal attachment.** Independent CLI processes do not discover or attach to a running owner. That requires a transport, an authorized host and a policy for the last client leaving.
+**Shared live terminal attachment.** Peer discovery addresses a run for messages only. Independent CLI processes cannot attach to a running owner. That requires a transport, an authorized host and a policy for the last client leaving.

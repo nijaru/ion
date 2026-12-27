@@ -801,7 +801,7 @@ model attempts and tool groups, committing observations before continuing.
 The shared owner routes committed work and tracks a run through continuations.
 The host joins workers and reports cleanup before the run can settle. The WASI
 tests use an in-memory workspace. The Tokio session actor, SQLite and built-in
-workspace tools require a native host. See the [architecture guide](docs/architecture.md).
+workspace tools require a native host. See the [architecture guide](docs/architecture.md) for current guarantees and [design direction](docs/architecture.md#design-direction) for planned changes.
 
 | Crate | Responsibility |
 | --- | --- |
