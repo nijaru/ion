@@ -210,6 +210,7 @@ impl TuiApp {
         } else {
             return None;
         };
+        self.disarm();
         // The reviewed pair must not replace an earlier task's join or wait
         // in the queue while the user can still edit it.
         if action == Action::SendImage && (!allow_start || self.busy()) {
@@ -489,6 +490,7 @@ impl TuiApp {
             if let Some(old) = self.active {
                 self.settle(old);
             }
+            self.disarm();
             self.active = Some(turn);
             self.activity = super::activity::Activity::default();
             self.scheduler.immediate();

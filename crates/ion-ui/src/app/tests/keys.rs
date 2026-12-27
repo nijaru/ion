@@ -96,7 +96,7 @@ fn history_search_previews_without_dispatch_and_restores_the_parked_draft() {
     assert!(app.composer.literal());
     assert_eq!(app.next_action(), None);
     // After a pause, an intentional Enter still works without editing.
-    app.last_confirmation.as_mut().unwrap().1 -= std::time::Duration::from_secs(1);
+    app.repeat_guard.as_mut().unwrap().1 -= std::time::Duration::from_secs(1);
     feed(&mut app, b"\r");
     assert_eq!(
         app.next_action(),
@@ -369,18 +369,54 @@ fn same_batch_stop_cancels_queued_compaction_without_exiting() {
 }
 
 #[test]
-fn ctrl_c_clears_without_interrupting_and_requires_a_quick_second_press_to_exit() {
+fn ctrl_c_clears_without_interrupting_and_stays_armed_across_idle_time() {
     let mut app = TuiApp::new(80, 24);
     app.activate(ion_session::TurnId(1));
     app.composer.insert("draft");
-    let now = std::time::Instant::now();
-    app.clear_or_exit(now);
+    feed(&mut app, b"\x03");
     assert!(app.composer.text().is_empty());
     assert!(app.busy());
     assert!(app.next_action().is_none());
-    app.clear_or_exit(now + std::time::Duration::from_secs(2));
-    assert!(app.next_action().is_none());
-    app.clear_or_exit(now + std::time::Duration::from_millis(2100));
+    let mut out = crate::ShadowDiff::new(Vec::new());
+    let now = std::time::Instant::now();
+    for secs in [0, 86_400] {
+        app.render(now + std::time::Duration::from_secs(secs), &mut out)
+            .unwrap();
+        let screen: String = out.shadow().unwrap().cells().iter().map(|c| c.ch).collect();
+        assert!(screen.contains("Press Ctrl+C again to quit"));
+    }
+    feed(&mut app, b"\x03");
+    assert_eq!(app.next_action(), Some(Action::Exit));
+}
+
+#[test]
+fn intervening_input_disarms_even_when_the_editor_ignores_it() {
+    for key in [Key::Ctrl('c'), Key::Escape] {
+        for other in [
+            TermEvent::Key(Key::Left),
+            TermEvent::Key(Key::Ctrl('-')),
+            TermEvent::Paste(String::new()),
+            TermEvent::PasteAborted,
+            TermEvent::PasteTooLarge,
+            TermEvent::MouseWheel(1),
+            TermEvent::Resize(22, 18),
+        ] {
+            let mut app = TuiApp::new(80, 24);
+            app.step(TermEvent::Key(key), None).unwrap();
+            assert!(app.armed.is_some());
+            app.step(other, None).unwrap();
+            assert!(app.armed.is_none());
+            app.step(TermEvent::Key(key), None).unwrap();
+            assert!(app.armed.is_some());
+            assert_eq!(app.next_action(), None);
+            app.set_mode(crate::Mode::Viewer);
+            assert!(app.armed.is_none());
+        }
+    }
+    let mut app = TuiApp::new(22, 18);
+    feed(&mut app, b"\x03\x1b[27u\x03");
+    assert_eq!(app.next_action(), None);
+    feed(&mut app, b"\x03");
     assert_eq!(app.next_action(), Some(Action::Exit));
 }
 

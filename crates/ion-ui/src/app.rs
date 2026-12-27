@@ -190,10 +190,9 @@ pub struct TuiApp {
     activity: activity::Activity,
     passive: bool,
     status: Option<String>,
-    last_confirmation: Option<(crate::Key, Instant)>,
+    repeat_guard: Option<(crate::Key, Instant)>,
     discarded_in_overlay: bool,
-    last_clear: Option<Instant>,
-    last_escape: Option<Instant>,
+    armed: Option<controls::Confirmation>,
     workspace_notice: Option<String>,
     startup_notice: Option<String>,
     auto_compact_locked: bool,
@@ -265,10 +264,9 @@ impl TuiApp {
             activity: activity::Activity::default(),
             passive: false,
             status: None,
-            last_confirmation: None,
+            repeat_guard: None,
             discarded_in_overlay: false,
-            last_clear: None,
-            last_escape: None,
+            armed: None,
             workspace_notice: None,
             startup_notice: None,
             auto_compact_locked: false,
@@ -356,6 +354,7 @@ impl TuiApp {
         self.drag = None;
         self.copy_notice = None;
         if mode != self.mode {
+            self.disarm();
             self.invalidate_selection();
             self.search = None;
             self.log = None;

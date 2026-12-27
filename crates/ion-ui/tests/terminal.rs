@@ -453,6 +453,30 @@ impl Drop for Pty {
 }
 
 #[test]
+fn slow_confirmation_keys_survive_separate_terminal_reads() {
+    let mut pty = Pty::open("resize");
+    pty.wait_visible("fixture");
+    pty.send("SEEDWRAP\r");
+    pty.wait_visible("WRAPTAIL");
+    while pty.parser.screen().contents().contains(" Working") {
+        pty.wait_for(END_SYNC);
+    }
+    // Delay the user, not the assertion: start each pause after the prompt
+    // is visible and cross the old 500 ms deadline on the real input clock.
+    pty.send("\x1b[27u");
+    pty.wait_visible("Press Esc again to branch");
+    thread::sleep(Duration::from_millis(600));
+    pty.send("\x1b[27u");
+    pty.wait_visible("Fork session");
+    pty.send("\x1b[27u\x03");
+    pty.wait_visible("Press Ctrl+C again to quit");
+    thread::sleep(Duration::from_millis(600));
+    pty.send("\x03");
+    pty.wait_for("ION_FIXTURE_OK");
+    pty.finish();
+}
+
+#[test]
 fn picker_claims_input_before_an_inflight_admission_completes() {
     for (request, title, draft) in [
         ("/resume\r", "Sessions · folder (loading)", ""),

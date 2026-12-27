@@ -562,6 +562,7 @@ impl TuiApp {
         rows: Vec<PickerRow<Choice>>,
         active: Option<Choice>,
     ) {
+        self.disarm();
         self.menu_token += 1;
         let mut picker = Picker::default();
         if kind == MenuKind::Fork {

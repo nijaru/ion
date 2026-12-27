@@ -486,6 +486,10 @@ impl TuiApp {
         } else if !framed && let Some(row) = self.activity_row(w) {
             rows.push(row);
         }
+        if let Some(armed) = self.armed {
+            let prompt = armed.prompt();
+            rows.extend(flow(prompt, w).map(|r| Row::plain(&prompt[r], BOLD)));
+        }
         rows.drain(..rows.len().saturating_sub(usize::from(cap)));
         let room = usize::from(cap) - rows.len();
         if room == 0 || !framed || self.size.1 < 9 {

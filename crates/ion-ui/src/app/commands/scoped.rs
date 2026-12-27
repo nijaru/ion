@@ -298,6 +298,16 @@ impl Menu {
         self.filter(selected);
     }
 
+    pub(in crate::app) fn cancel_scope_save(&mut self) -> bool {
+        if let Some(draft) = &mut self.scope
+            && std::mem::take(&mut draft.confirm)
+        {
+            self.warning = None;
+            return true;
+        }
+        false
+    }
+
     pub(in crate::app) fn edits_scope(&self, key: &Key) -> bool {
         self.scope.is_some()
             && matches!(

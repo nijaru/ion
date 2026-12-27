@@ -533,9 +533,11 @@ fn double_escape_only_arms_on_an_idle_empty_draft() {
     key(&mut app, Key::Left);
     key(&mut app, Key::Escape);
     assert!(app.menu.is_none());
-    app.last_escape = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
-    key(&mut app, Key::Escape);
-    assert!(app.menu.is_none());
+    let mut out = crate::ShadowDiff::new(Vec::new());
+    let later = std::time::Instant::now() + std::time::Duration::from_secs(86_400);
+    app.render(later, &mut out).unwrap();
+    let screen: String = out.shadow().unwrap().cells().iter().map(|c| c.ch).collect();
+    assert!(screen.contains("Press Esc again to branch"));
     key(&mut app, Key::Escape);
     assert_eq!(app.menu.as_ref().unwrap().title(), "Fork session (2/2)");
     assert_eq!(app.next_action(), None);
@@ -547,7 +549,7 @@ fn double_escape_only_arms_on_an_idle_empty_draft() {
     app.admitted(ion_session::TurnId(3));
     key(&mut app, Key::Escape);
     assert_eq!(app.next_action(), Some(Action::Interrupt));
-    assert!(app.last_escape.is_none());
+    assert!(app.armed.is_none());
 }
 
 #[test]

@@ -15,7 +15,21 @@ use crate::{FrameScheduler, Key, TermEvent};
 
 const CLEARED: &str = "Draft cleared · Ctrl+- to undo";
 const NOT_UNDOABLE: &str = "Draft cleared · too large to undo";
-const EXIT_HINT: &str = "Press Ctrl-C twice to exit";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Confirmation {
+    Quit,
+    Branch,
+}
+
+impl Confirmation {
+    pub(super) fn prompt(self) -> &'static str {
+        match self {
+            Self::Quit => "Press Ctrl+C again to quit",
+            Self::Branch => "Press Esc again to branch",
+        }
+    }
+}
 
 #[cfg(test)]
 #[path = "tests/keys.rs"]
@@ -78,11 +92,20 @@ impl TuiApp {
             self.notice(notice)?;
         }
         let surface = self.surface();
+        // Paste, pointer input and global shortcuts bypass the picker key handler.
+        if !matches!(event, TermEvent::Key(SAVE) if surface == Surface::Picker)
+            && self
+                .menu
+                .as_mut()
+                .is_some_and(super::commands::Menu::cancel_scope_save)
+        {
+            self.scheduler.immediate();
+        }
         if matches!(
             event,
             TermEvent::Paste(_) | TermEvent::PasteAborted | TermEvent::PasteTooLarge
         ) {
-            self.last_confirmation = None;
+            self.repeat_guard = None;
             let discarded = !matches!(event, TermEvent::Paste(_));
             self.discarded_in_overlay = discarded && surface != Surface::Draft;
             if discarded && surface == Surface::Draft {
@@ -92,11 +115,10 @@ impl TuiApp {
                     self.composer.discard_paste();
                 }
             }
-            self.cancel_clear();
             self.composer.cancel_jump();
         }
         if !matches!(event, TermEvent::Key(_)) {
-            self.last_escape = None;
+            self.disarm();
             self.dismiss_feedback();
         }
         if !matches!(event, TermEvent::Pointer { .. }) {
@@ -267,7 +289,7 @@ impl TuiApp {
                 // A refresh can remove the popup entirely. Never reinterpret
                 // its Enter as permission to submit the underlying draft.
                 input.pop_front();
-                self.last_confirmation = Some((key, Instant::now()));
+                self.repeat_guard = Some((key, Instant::now()));
             } else if out.has_pending_output() && !self.selection_visible() {
                 // A screen switch can block before the first selection frame.
                 // Let an adjacent cancellation withdraw the unseen confirmation,
@@ -313,7 +335,7 @@ impl TuiApp {
                 ) || !self.inline() && matches!(event, TermEvent::MouseWheel(_)));
             let pressed = matches!(event, TermEvent::Key(SEND | QUEUE));
             self.step(event, None)?;
-            if pressed && let Some((key, _)) = self.last_confirmation {
+            if pressed && let Some((key, _)) = self.repeat_guard {
                 while input.pop_front_if(|e| *e == TermEvent::Key(key)).is_some() {}
             }
             // Let the renderer acknowledge locally filtered or navigated rows
@@ -340,11 +362,13 @@ impl TuiApp {
     }
 
     pub(super) fn key(&mut self, key: Key) -> bool {
+        // Consume the arm before any early return, even for an ignored key.
+        let armed = self.disarm();
         // Legacy terminals send plain CR for both a press and auto-repeat.
         // Treat a rapid succession across reads as one confirmation when
         // the previous selection just exposed a draft.
         let surface = self.surface();
-        let previous = self.last_confirmation.take();
+        let previous = self.repeat_guard.take();
         if matches!(key, SEND | QUEUE) {
             let now = Instant::now();
             let repeated = surface == Surface::Draft
@@ -356,7 +380,7 @@ impl TuiApp {
                 || (surface == Surface::Draft
                     && (self.composer.browsing() || self.complete.selected_file().is_some()))
             {
-                self.last_confirmation = Some((key, now));
+                self.repeat_guard = Some((key, now));
             }
             if repeated {
                 return true;
@@ -372,13 +396,9 @@ impl TuiApp {
             return true;
         }
         self.discarded_in_overlay = false;
-        let previous_escape = self.last_escape.take();
         self.dismiss_feedback();
         if !matches!(key, Key::Char(_) | Key::Ctrl(']') | Key::JumpBack) {
             self.composer.cancel_jump();
-        }
-        if key != CANCEL {
-            self.cancel_clear();
         }
         if surface == Surface::Draft && self.attachment.is_some() {
             self.image_key(key);
@@ -400,12 +420,12 @@ impl TuiApp {
         match surface {
             Surface::Picker => self.menu_key(key),
             Surface::Viewer => self.viewer_key(key),
-            Surface::Draft => self.draft_key(key, previous_escape),
+            Surface::Draft => self.draft_key(key, armed),
             Surface::Log => self.log_key(key),
         }
     }
 
-    fn draft_key(&mut self, key: Key, previous_escape: Option<Instant>) -> bool {
+    fn draft_key(&mut self, key: Key, armed: Option<Confirmation>) -> bool {
         if key == BACK && self.cancel_skill() {
             return true;
         }
@@ -434,16 +454,25 @@ impl TuiApp {
             BACK if self.busy() => self.request_stop(),
             BACK if self.composer.cancel_preview() => {}
             BACK if self.composer.text().is_empty() => {
-                let now = Instant::now();
-                if previous_escape
-                    .is_some_and(|then| now.duration_since(then) < Duration::from_millis(500))
-                {
+                if armed == Some(Confirmation::Branch) {
                     self.fork_menu();
                 } else {
-                    self.last_escape = Some(now);
+                    self.armed = Some(Confirmation::Branch);
                 }
             }
-            CANCEL => self.clear_or_exit(Instant::now()),
+            CANCEL if armed == Some(Confirmation::Quit) => self.actions.push_front(Action::Exit),
+            CANCEL => {
+                self.armed = Some(Confirmation::Quit);
+                if !self.composer.text().is_empty() {
+                    self.composer.clear();
+                    let hint = if self.composer.can_undo() {
+                        CLEARED
+                    } else {
+                        NOT_UNDOABLE
+                    };
+                    self.status = Some(hint.into());
+                }
+            }
             #[cfg(unix)]
             SUSPEND => self.actions.push_back(Action::Suspend),
             Key::Ctrl('-') => {
@@ -554,35 +583,15 @@ impl TuiApp {
         true
     }
 
-    fn cancel_clear(&mut self) {
-        if self.last_clear.take().is_some()
-            && matches!(
-                self.status.as_deref(),
-                Some(CLEARED | NOT_UNDOABLE | EXIT_HINT)
-            )
+    pub(super) fn disarm(&mut self) -> Option<Confirmation> {
+        let armed = self.armed.take()?;
+        if armed == Confirmation::Quit
+            && matches!(self.status.as_deref(), Some(CLEARED | NOT_UNDOABLE))
         {
             self.status = None;
         }
-    }
-
-    fn clear_or_exit(&mut self, now: Instant) {
-        if self
-            .last_clear
-            .replace(now)
-            .is_some_and(|then| now.duration_since(then) < Duration::from_millis(500))
-        {
-            self.actions.push_front(Action::Exit);
-        } else if self.composer.text().is_empty() {
-            self.status = Some(EXIT_HINT.into());
-        } else {
-            self.composer.clear();
-            let hint = if self.composer.can_undo() {
-                CLEARED
-            } else {
-                NOT_UNDOABLE
-            };
-            self.status = Some(hint.into());
-        }
+        self.scheduler.immediate();
+        Some(armed)
     }
 
     pub(super) fn scroll(&mut self, by: isize) {
