@@ -17,7 +17,6 @@ use serde_json::Value;
 mod disk;
 
 const BODY_LIMIT: usize = 256 * 1024;
-const MODEL_LIMIT: usize = 200;
 
 type Key = (String, Url);
 type Snapshots = BTreeMap<Key, Snapshot>;
@@ -322,11 +321,10 @@ async fn probe(client: &Client, ep: Endpoint, url: Url, route: &Route) -> Option
             continue;
         };
         let window = row["meta"]["n_ctx"].as_u64().filter(|&n| n != 0);
-        if let Some(previous) = models.get_mut(id) {
-            *previous = previous.or(window);
-        } else if models.len() < MODEL_LIMIT {
-            models.insert(id, window);
-        }
+        models
+            .entry(id)
+            .and_modify(|previous| *previous = previous.or(window))
+            .or_insert(window);
     }
     // Only an explicitly empty catalog may clear the previous snapshot.
     if models.is_empty() && lists.into_iter().flatten().any(|rows| !rows.is_empty()) {
@@ -338,6 +336,70 @@ async fn probe(client: &Client, ep: Endpoint, url: Url, route: &Route) -> Option
             .map(|(id, window)| route.for_model(id, window))
             .collect(),
     )
+}
+
+#[tokio::test]
+async fn large_catalog_survives_oversized_chunked_refresh_and_offline_restart() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let dir = tempfile::tempdir().unwrap();
+    let home = IonHome::new(dir.path().into());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let seed = Route::new(
+        "lab",
+        "base",
+        format!("http://{}/v1", listener.local_addr().unwrap()),
+    );
+    home.update_config::<_, ion_harness::config::ConfigError>(|cfg| {
+        cfg.select_route(seed.clone());
+        Ok(())
+    })
+    .unwrap();
+    let mut rows: Vec<_> = (1..1000)
+        .rev()
+        .map(|i| serde_json::json!({"id": format!("model-{i:03}")}))
+        .collect();
+    rows.push(serde_json::json!({"id":"base:high"}));
+    rows.push(serde_json::json!({"id":"model-999","meta":{"n_ctx":8192}}));
+    let body = serde_json::json!({"data":rows}).to_string();
+    assert!(body.len() < BODY_LIMIT);
+    let server = tokio::spawn(async move {
+        for data in [body, format!("{{\"data\":[]}}{}", " ".repeat(BODY_LIMIT))] {
+            let (mut conn, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(conn.read_u8().await.unwrap());
+            }
+            conn.write_all(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+            for chunk in data.as_bytes().chunks(16384) {
+                conn.write_all(format!("{:x}\r\n", chunk.len()).as_bytes())
+                    .await
+                    .unwrap();
+                conn.write_all(chunk).await.unwrap();
+                conn.write_all(b"\r\n").await.unwrap();
+            }
+            let _ = conn.write_all(b"0\r\n\r\n").await;
+        }
+    });
+    let cfg = home.load().unwrap();
+    let cache = Mutex::new(Cache::default());
+    refresh(&home, &cache, None).await.unwrap();
+    assert_eq!(cache.lock().unwrap().routes(&cfg).count(), 1000);
+    assert!(refresh(&home, &cache, None).await.is_err());
+    assert_eq!(cache.lock().unwrap().routes(&cfg).count(), 1000);
+    server.await.unwrap();
+    let mut restarted = Cache::default();
+    restarted.restore(&home, &cfg);
+    let routes: Vec<_> = restarted.routes(&cfg).collect();
+    assert_eq!(routes.len(), 1000);
+    assert_eq!(routes[999], &seed.for_model("model-999", Some(8192)));
+    assert_eq!(
+        super::routes::select(&home, &cfg, Some("lab/base:high")).unwrap(),
+        (seed.for_model("base:high", None), None)
+    );
 }
 
 #[cfg(test)]

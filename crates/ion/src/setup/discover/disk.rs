@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 use ion_harness::config::ConnectionKey;
 
-use super::{BODY_LIMIT, IonHome, MODEL_LIMIT, Route, Snapshot};
+use super::{BODY_LIMIT, IonHome, Route, Snapshot};
 
 // The cache supplies only IDs and windows. Rebuild routes from current config,
 // never from a stored URL, credential or protocol.
@@ -32,8 +32,11 @@ pub(super) fn load(home: &IonHome, key: ConnectionKey<'_>) -> Option<Vec<Route>>
         .take(BODY_LIMIT as u64 + 1)
         .read_to_end(&mut buf)
         .ok()?;
+    if buf.len() > BODY_LIMIT {
+        return None;
+    }
     let entries: Vec<(String, Option<u64>)> = serde_json::from_slice(&buf).ok()?;
-    if entries.len() > MODEL_LIMIT || entries.windows(2).any(|pair| pair[0].0 >= pair[1].0) {
+    if entries.windows(2).any(|pair| pair[0].0 >= pair[1].0) {
         return None;
     }
     entries
@@ -63,6 +66,12 @@ pub(super) fn save(home: &IonHome, snapshot: &Snapshot) -> io::Result<()> {
         .map(|r| (&r.model, r.reported_context_window))
         .collect();
     serde_json::to_writer(&mut tmp, &entries)?;
+    if tmp.as_file().metadata()?.len() > BODY_LIMIT as u64 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "model cache exceeds byte limit",
+        ));
+    }
     tmp.persist(path)?;
     Ok(())
 }
