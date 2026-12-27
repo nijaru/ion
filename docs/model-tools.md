@@ -27,7 +27,9 @@ the script fails, without including computed arguments or output in the reminder
 After compaction, Ion reminds the model of uncollected IDs from direct
 `bash` calls, pairing each ID with a
 short command preview when space permits. If context is tight, Ion sends
-just the IDs or omits the reminder to preserve room for the reply.
+just the IDs or omits the reminder to preserve room for the reply. A retry
+that prunes history after a context overflow skips optional reminders so
+they can't consume the space it just saved.
 
 Use `yield_ms` rather than shell `&` to keep supervision. Closing the session
 stops managed commands. Reopening restores results, not handles.

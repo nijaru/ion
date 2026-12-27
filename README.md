@@ -413,8 +413,9 @@ A successful switch releases the previous journal. If the new session can't
 open, buffered text stays editable instead of running in the wrong workspace.
 
 Drafts and unsent follow-ups stay in memory with their saved journal until
-you return or quit. If the picker can't list the journal, finish or clear
-the draft first. Empty journals need a name to appear in the picker.
+you return or quit. Finish or clear the draft before switching if the picker
+can't list the journal or its saved workspace is unavailable, even if you
+opened it with `--cwd`. Empty journals need a name to appear in the picker.
 Ion asks before discarding a memory-only conversation.
 
 | Command | Action |

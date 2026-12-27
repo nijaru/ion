@@ -60,7 +60,7 @@ execution, storage and control servicing; it needs no native session handle.
 
 A request to fix a failing test follows the same decision path during normal execution and after reopening at a committed revision:
 
-1. **Accept the input.** Commit it before acknowledging acceptance. For keyed submissions, the same key and content return the original receipt; conflicting reuse fails.
+1. **Accept the input.** Commit it before acknowledging acceptance. For keyed submissions, the same key and content return the original receipt; conflicting reuse fails. Cancelling a queued follow-up rechecks its key because another caller may have committed it while it waited.
 2. **Request a response.** Assemble instructions, available tools and relevant history. Streaming progress is provisional until the response commits.
 3. **Authorize each call.** Validate the proposed call against current authority and record the authorized attempt before dispatch. Only a newly applied commit releases work. An existing receipt or a no-op cannot do so.
 4. **Record the outcome.** Publish observed results after commit. Independent operations can finish out of order; the model receives results in call order. A passing check before an edit says nothing about the edited file.
@@ -166,7 +166,8 @@ A journal revision can produce more than one displayed item. For example, a queu
 An observation carries model text, optional captured output and bounded
 `ToolEvidence`. Only a publication receipt adds paths to the changes list.
 A failed batch can publish a prefix, and a script can fail after its child
-published an edit. The child's result owns its diff. A process receipt can
+published an edit. The child's result owns its diff. Only the published prefix
+counts toward the retained diff and its truncation marker. A process receipt can
 carry a command ID, exit code and diagnostic independently of the model's
 output budget. Only the open session's command table accepts controls.
 Stopping does not consume the result or prove that the process exited.
@@ -212,10 +213,11 @@ environment, including in noninteractive modes. Only the terminal gets the
 [reporter](../crates/ion-tui/src/screen/output/resume.rs). The host
 [builds an argument list](../crates/ion/src/setup/terminal/resume.rs) from
 a verified journal and a small set of switches, never from raw launch arguments.
-Switching withdraws the old report before checking the next journal.
-Verification runs alongside input and rendering. Only a complete, unique
-lookup can publish a new command. Losing the terminal doesn't clear it. A terminal's decision to restart Ion grants no authority to recover
-a turn or repeat a tool call.
+Switching withdraws the old report before handling buffered input, including
+an editor shortcut. Verification runs alongside input and rendering. Only
+a complete, unique lookup can publish a new command. Losing the terminal
+doesn't clear it. Restarting Ion grants no authority to recover a turn or
+repeat a tool call.
 
 ## Human decisions
 
