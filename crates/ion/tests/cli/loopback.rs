@@ -192,6 +192,41 @@ async fn killed_during_summary_leaves_one_recoverable_continuation() {
 }
 
 #[tokio::test]
+async fn output_limit_during_write_ends_after_one_request() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
+        .await;
+    let args = json!({"path":"answer.txt", "content":"fixture"});
+    let events = [
+        json!({"choices":[{"delta":{"content":"partial","tool_calls":[
+            {"index":0,"id":"w","function":{"name":"write","arguments":args.to_string()}}
+        ]}}]}),
+        json!({"choices":[{"finish_reason":"length"}]}),
+    ];
+    let out = timeout(WAIT, async {
+        let mut run = std::pin::pin!(cli.run(&["-p", "write"]));
+        tokio::select! {
+            _ = request(&sock, &events) => {},
+            out = &mut run => panic!("exited before request: {out:?}"),
+        }
+        tokio::select! {
+            _ = sock.accept() => panic!("retried after explicit output limit"),
+            out = run => out,
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!cli.path().join("answer.txt").exists());
+    assert!(!out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "partial");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("output token limit"),
+        "{out:?}"
+    );
+}
+
+#[tokio::test]
 async fn refusal_after_a_streamed_write_prevents_the_file_effect() {
     let sock = listen().await;
     let cli = Cli::new();

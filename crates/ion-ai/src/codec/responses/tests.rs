@@ -905,7 +905,8 @@ fn token_limit_keeps_only_public_text() {
     let out = dec.feed(&fixture::event(json!({"type":"response.incomplete","response":{
         "output":[{"type":"message","content":[{"type":"output_text","text":"partial"}]},
             {"type":"reasoning","summary":[{"text":"private"}]},
-            {"type":"function_call","call_id":"a","name":"run","arguments":"{","status":"incomplete"}],
+            {"type":"function_call","call_id":"a","name":"run","arguments":"{","status":"incomplete"},
+            {"type":"function_call","call_id":"b","name":"run","arguments":"{}","status":"completed"}],
         "incomplete_details":{"reason":"max_output_tokens"}
     }}))).unwrap();
     let resp = fixture::done(out);

@@ -447,14 +447,13 @@ impl ChatDecoder {
                 "OpenRouter returned no visible output (MALFORMED_RESPONSE)",
             ));
         }
-        if !self.calls.is_empty() && stop == StopReason::MaxTokens {
-            return Err(truncated(
-                "Chat Completions stopped at the token limit during a tool call",
-            ));
-        }
-        for call in self.calls.values() {
-            self.parts
-                .push(tool(&call.id, &call.name, args(&call.raw)?)?);
+        if stop == StopReason::MaxTokens {
+            self.parts.retain(|part| part.text().is_some());
+        } else {
+            for call in self.calls.values() {
+                self.parts
+                    .push(tool(&call.id, &call.name, args(&call.raw)?)?);
+            }
         }
         if unique(&self.parts)? {
             if stop == StopReason::EndTurn {

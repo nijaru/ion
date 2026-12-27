@@ -319,22 +319,39 @@ fn rejects_missing_signature_even_if_thinking_arrives_late() {
 }
 
 #[test]
-fn rejects_duplicate_malformed_and_partial_calls() {
-    for (parts, truncated) in [
-        (
-            json!([{"functionCall":{"id":"a","name":"one","args":{}}},{"functionCall":{"id":"a","name":"two","args":{}}}]),
-            false,
-        ),
-        (json!([{"functionCall":{"name":"one","args":"{"}}]), false),
-        (
-            json!([{"functionCall":{"name":"one","args":{},"willContinue":true}}]),
-            true,
-        ),
+fn rejects_duplicate_and_malformed_calls() {
+    for parts in [
+        json!([{"functionCall":{"id":"a","name":"one","args":{}}},{"functionCall":{"id":"a","name":"two","args":{}}}]),
+        json!([{"functionCall":{"name":"one","args":"{"}}]),
     ] {
         let mut dec = GeminiDecoder::default();
         let err = dec.feed(&fixture::event(frame(parts))).unwrap_err();
-        assert_eq!(matches!(err, WireError::TruncatedStream(_)), truncated);
+        assert!(matches!(err, WireError::Protocol(_)));
         assert_eq!(dec.finish(), Err(err));
+    }
+}
+
+#[test]
+fn token_limit_discards_signed_and_partial_calls_but_eof_is_truncated() {
+    for reason in [None, Some("STOP"), Some("MAX_TOKENS"), Some("CONTINUATION")] {
+        let mut dec = GeminiDecoder::default();
+        dec.feed(&fixture::event(frame(json!([
+            {"text":"partial"},
+            {"thoughtSignature":"sig","functionCall":{"name":"one","args":{}}},
+            {"functionCall":{"name":"two","willContinue":true}}
+        ]))))
+        .unwrap();
+        if let Some(s) = reason {
+            dec.feed(&fixture::event(json!({"candidates":[{"finishReason":s}]})))
+                .unwrap();
+        }
+        if matches!(reason, None | Some("STOP")) {
+            assert!(matches!(dec.finish(), Err(WireError::TruncatedStream(_))));
+        } else {
+            let resp = dec.finish().unwrap();
+            assert_eq!(resp.stop, StopReason::MaxTokens);
+            assert_eq!(resp.parts, vec![ContentPart::Text("partial".into())]);
+        }
     }
 }
 

@@ -158,15 +158,14 @@ impl AnthropicDecoder {
                     .clone()
                     .ok_or_else(|| truncated("missing Claude stop reason"))?;
                 let blocks = std::mem::take(&mut self.blocks);
-                if stop == StopReason::MaxTokens && !self.ids.is_empty() {
-                    return Err(truncated(
-                        "Claude stopped at the token limit during a tool call",
-                    ));
-                }
                 let mut parts = Vec::new();
                 for block in blocks.into_values() {
                     match block {
-                        Block::Ready(part) => parts.extend(part),
+                        Block::Ready(part) => parts.extend(
+                            part.filter(|p| stop != StopReason::MaxTokens || p.text().is_some()),
+                        ),
+                        Block::Tool { .. } | Block::TruncatedTool(_)
+                            if stop == StopReason::MaxTokens => {}
                         Block::TruncatedTool(err) => return Err(protocol(err)),
                         _ => return Err(truncated("unclosed Claude content block")),
                     }

@@ -60,6 +60,7 @@ pub struct GeminiDecoder {
     ids: HashSet<String>,
     require_signature: bool,
     first_signed: Option<bool>,
+    partial_call: bool,
     thinking: bool,
     unsigned_text: bool,
     stop: Option<StopReason>,
@@ -86,6 +87,7 @@ impl GeminiDecoder {
             ids: HashSet::new(),
             require_signature: true,
             first_signed: None,
+            partial_call: false,
             thinking: false,
             unsigned_text: false,
             stop: None,
@@ -184,16 +186,22 @@ impl GeminiDecoder {
         })
     }
 
-    pub fn finish(self) -> Result<Response, WireError> {
-        match (self.terminal, self.stop) {
-            (Terminal::Open, Some(stop)) => Ok(Response {
-                parts: self.parts,
-                stop,
-                usage: self.usage,
-                response_id: self.id,
-            }),
-            (terminal, _) => terminal.finish("missing Gemini finishReason"),
+    pub fn finish(mut self) -> Result<Response, WireError> {
+        let stop = match (self.terminal, self.stop) {
+            (Terminal::Open, Some(stop)) => stop,
+            (terminal, _) => return terminal.finish("missing Gemini finishReason"),
+        };
+        if stop == StopReason::MaxTokens {
+            self.parts.retain(|part| part.text().is_some());
+        } else if self.partial_call {
+            return Err(truncated("Gemini returned partial function arguments"));
         }
+        Ok(Response {
+            parts: self.parts,
+            stop,
+            usage: self.usage,
+            response_id: self.id,
+        })
     }
 
     fn part(&mut self, part: &Value, out: &mut Vec<StreamEvent>) -> Result<(), WireError> {
@@ -234,7 +242,10 @@ impl GeminiDecoder {
                 || call.get("partialArgs").is_some()
                 || part["willContinue"] == true
             {
-                return Err(truncated("Gemini returned partial function arguments"));
+                // The finishReason may arrive in a later frame.
+                self.budget.add(1, serialized_len(call)?)?;
+                self.partial_call = true;
+                return Ok(());
             }
             let id = match call.get("id") {
                 Some(_) => field(call, "id")?.to_owned(),
@@ -331,11 +342,6 @@ impl GeminiDecoder {
         Ok(match s {
             "STOP" if !self.ids.is_empty() => StopReason::ToolUse,
             "STOP" => StopReason::EndTurn,
-            "MAX_TOKENS" | "CONTINUATION" if !self.ids.is_empty() => {
-                return Err(truncated(
-                    "Gemini stopped at the token limit during a tool call",
-                ));
-            }
             "MAX_TOKENS" | "CONTINUATION" => StopReason::MaxTokens,
             "SAFETY" | "RECITATION" | "BLOCKLIST" | "PROHIBITED_CONTENT" | "SPII"
             | "IMAGE_SAFETY" => StopReason::ContentFilter,

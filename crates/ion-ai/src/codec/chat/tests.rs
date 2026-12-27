@@ -382,14 +382,26 @@ fn refuses_malformed_duplicate_and_truncated_calls() {
         dec.feed(&stop("tool_calls")).unwrap();
         assert!(matches!(dec.feed(&end()), Err(WireError::Protocol(_))));
     }
-    for finish in [None, Some("length")] {
+    let mut dec = ChatDecoder::new();
+    dec.feed(&chunk(json!({"tool_calls":[call(0, "{}")]})))
+        .unwrap();
+    assert!(matches!(dec.finish(), Err(WireError::TruncatedStream(_))));
+}
+
+#[test]
+fn token_limit_keeps_only_public_text() {
+    for raw in ["{", "{}"] {
         let mut dec = ChatDecoder::new();
-        dec.feed(&chunk(json!({"tool_calls":[call(0, "{}")]})))
-            .unwrap();
-        if let Some(s) = finish {
-            dec.feed(&stop(s)).unwrap();
-        }
-        assert!(matches!(dec.finish(), Err(WireError::TruncatedStream(_))));
+        dec.feed(&chunk(
+            json!({"content":"partial","reasoning":"private","tool_calls":[
+                {"index":0,"id":"a","function":{"name":"write","arguments":raw}}
+            ]}),
+        ))
+        .unwrap();
+        dec.feed(&stop("length")).unwrap();
+        let resp = dec.finish().unwrap();
+        assert_eq!(resp.stop, StopReason::MaxTokens);
+        assert_eq!(resp.parts, vec![ContentPart::Text("partial".into())]);
     }
 }
 

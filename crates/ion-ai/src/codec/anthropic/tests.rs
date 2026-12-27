@@ -271,6 +271,23 @@ fn rejects_malformed_duplicate_and_unclosed_calls() {
         ))),
         Err(WireError::Protocol(_))
     ));
+    for terminal in [false, true] {
+        let mut dec = make();
+        dec.feed(&fixture::event(
+            json!({"type":"message_delta","delta":{"stop_reason":"max_tokens"}}),
+        ))
+        .unwrap();
+        if terminal {
+            let out = dec
+                .feed(&fixture::event(json!({"type":"message_stop"})))
+                .unwrap();
+            let resp = fixture::done(out);
+            assert_eq!(resp.stop, StopReason::MaxTokens);
+            assert!(resp.parts.is_empty());
+        } else {
+            assert!(matches!(dec.finish(), Err(WireError::TruncatedStream(_))));
+        }
+    }
     let mut dec = make();
     dec.feed(&fixture::event(
         json!({"type":"message_delta","delta":{"stop_reason":"tool_use"}}),
@@ -492,7 +509,7 @@ fn maps_model_context_window_stop_to_context_overflow() {
 
 #[test]
 fn truncated_tool_json_distinguishes_max_tokens_from_protocol_error() {
-    for (reason, retryable) in [("max_tokens", true), ("tool_use", false)] {
+    for reason in ["max_tokens", "tool_use"] {
         let mut dec = AnthropicDecoder::default();
         for ev in [
             json!({"type":"message_start"}),
@@ -505,17 +522,24 @@ fn truncated_tool_json_distinguishes_max_tokens_from_protocol_error() {
                 json!({"type":"input_json_delta","partial_json":"{\"path\":"}),
             ),
             close(0),
+            start(1, json!({"type":"text","text":"partial"})),
+            close(1),
+            start(
+                2,
+                json!({"type":"tool_use","id":"b","name":"write","input":{}}),
+            ),
+            close(2),
             json!({"type":"message_delta","delta":{"stop_reason":reason}}),
         ] {
             dec.feed(&fixture::event(ev)).unwrap();
         }
-        let err = dec
-            .feed(&fixture::event(json!({"type":"message_stop"})))
-            .unwrap_err();
-        if retryable {
-            assert!(matches!(err, WireError::TruncatedStream(_)), "{err:?}");
+        let out = dec.feed(&fixture::event(json!({"type":"message_stop"})));
+        if reason == "max_tokens" {
+            let resp = fixture::done(out.unwrap());
+            assert_eq!(resp.stop, StopReason::MaxTokens);
+            assert_eq!(resp.parts, vec![ContentPart::Text("partial".into())]);
         } else {
-            assert!(matches!(err, WireError::Protocol(_)), "{err:?}");
+            assert!(matches!(out, Err(WireError::Protocol(_))), "{out:?}");
         }
     }
 }
