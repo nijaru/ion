@@ -34,7 +34,7 @@ impl Action {
                 | Self::Tree(_)
                 | Self::Fork(_)
                 | Self::CloneSession
-        ) || matches!(self, Self::Interact { input: Some(s), .. } if !s.is_empty())
+        )
     }
 
     pub(super) fn admits(&self) -> bool {

@@ -192,9 +192,15 @@ async fn supervise_three_workers_then_interrupt_and_reopen_without_repeating_eff
     .await;
     let (mut a, ack) = request(&schema).await;
     assert_eq!(result(&ack, "share")["accepted"], true);
+    manage(&mut tty, "Check columns", &first).await;
+    tty.send("\r").await;
+    tty.until_visible("Steer agent").await;
+    tty.send("Too late").await;
     say(&mut a, "Shared the header").await;
     let (mut lead, report) = request(&parent).await;
     assert!(report["messages"].to_string().contains("Shared the header"));
+    tty.send("\r").await;
+    tty.until_visible("Agent is no longer active").await;
     say(&mut lead, "Header confirmed").await;
     tty.until_frame("two remaining", |frame| {
         frame.contains("Header confirmed") && frame.contains("2 agents · /agents")
@@ -203,9 +209,13 @@ async fn supervise_three_workers_then_interrupt_and_reopen_without_repeating_eff
 
     manage(&mut tty, "Build table", &second).await;
     tty.send("\r").await;
-    tty.until_visible(&format!("/agents steer {second}")).await;
+    tty.until_visible(&format!("Steer agent {}", &second[second.len() - 8..]))
+        .await;
     tty.send("Include only pear\r").await;
     tty.until_visible("Agent accepted correction").await;
+    tty.send("\x12Include only pear").await;
+    tty.until_visible("No matches").await;
+    tty.send("\x1b[27u").await;
     say(&mut b, "Ready to write").await;
     let (mut b, redirect) = request(&export).await;
     let view = redirect["messages"].to_string();
@@ -285,9 +295,7 @@ async fn supervise_three_workers_then_interrupt_and_reopen_without_repeating_eff
     tty.ready().await;
     tty.send("/agents\r").await;
     tty.until_visible("No active agents").await;
-    tty.send(&format!("\x1b[27u/agents stop {second}\r")).await;
-    tty.until_visible("Agent is no longer active").await;
-    tty.send("Check saved work\r").await;
+    tty.send("\x1b[27uCheck saved work\r").await;
     let (mut lead, reopened) = request(&parent).await;
     let history = reopened["messages"].to_string();
     assert!(history.contains("Check saved work") && !history.contains("/agents"));

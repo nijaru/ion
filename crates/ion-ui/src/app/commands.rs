@@ -124,13 +124,13 @@ impl Command {
             Kind::Agents,
             "/agents",
             "Steer or stop a live delegated run",
-            true,
+            false,
         ),
         Self::new(
             Kind::Jobs,
             "/jobs",
             "Inspect, stop or collect managed commands",
-            true,
+            false,
         ),
         Self::new(
             Kind::Inbox,
@@ -278,6 +278,7 @@ pub(super) enum MenuKind {
     Job(uuid::Uuid),
     Agents,
     Agent,
+    ControlInput,
     Help,
     SessionInfo,
 }
@@ -328,12 +329,7 @@ impl TuiApp {
             ));
             return;
         };
-        // Trailing spaces can be significant on a process's stdin.
-        let args = if matches!(cmd.kind, Kind::Jobs) {
-            args.trim_start()
-        } else {
-            args.trim()
-        };
+        let args = args.trim();
         if !cmd.args && !args.is_empty() {
             self.status = Some(format!(
                 "{name} takes no arguments · Use // to send as text"
@@ -349,14 +345,6 @@ impl TuiApp {
             Kind::Fork | Kind::Copy | Kind::Changes | Kind::Commands
         ) && !self.history_ready()
         {
-            return;
-        }
-        if matches!(cmd.kind, Kind::Jobs) && !args.is_empty() {
-            self.send_job_line(&args);
-            return;
-        }
-        if matches!(cmd.kind, Kind::Agents) && !args.is_empty() {
-            self.agent_command(&args);
             return;
         }
         self.composer.take();
@@ -585,6 +573,7 @@ impl TuiApp {
                         MenuKind::Question(_) | MenuKind::Review(_) | MenuKind::Note(_)
                     ) | (MenuKind::Jobs, MenuKind::Job(_))
                         | (MenuKind::Agents, MenuKind::Agent)
+                        | (MenuKind::Agent | MenuKind::Job(_), MenuKind::ControlInput)
                         | (MenuKind::Model, MenuKind::Scoped)
                         | (MenuKind::Model, MenuKind::Providers)
                         | (MenuKind::Providers, MenuKind::Manage)
@@ -784,11 +773,30 @@ impl TuiApp {
                     self.open_menu(MenuKind::Job(id), vec![], None);
                     return true;
                 }
-                Choice::SendLine(id) => {
-                    self.menu = None;
-                    self.compose_job_line(id);
+                Choice::SendLine(id) | Choice::SteerAgent(id)
+                    if menu.kind != MenuKind::ControlInput =>
+                {
+                    // Keep the typed target on the confirmation row, separate from
+                    // the prompt and its recall, even if the roster changes.
+                    let target = id.to_string();
+                    let short = &target[target.len() - 8..];
+                    let label = if matches!(choice, Choice::SendLine(_)) {
+                        format!("Job {short} · recorded locally · not for secrets")
+                    } else {
+                        format!("Steer agent {short}")
+                    };
+                    let row = PickerRow {
+                        id: choice,
+                        label,
+                        available: true,
+                    };
+                    self.open_menu(MenuKind::ControlInput, vec![row], None);
                     return true;
                 }
+                Choice::SendLine(id) => Action::Interact {
+                    id,
+                    input: Some(format!("{}\n", menu.query)),
+                },
                 Choice::CloseInput(id) => Action::Interact {
                     id,
                     input: Some(String::new()),
@@ -799,16 +807,10 @@ impl TuiApp {
                     self.agent_actions(run);
                     return true;
                 }
-                Choice::SteerAgent(run) => {
-                    if !self.composer.text().is_empty() {
-                        self.status = Some("Finish your draft before steering an agent".into());
-                        return true;
-                    }
-                    self.menu = None;
-                    self.composer.insert(&format!("/agents steer {run} "));
-                    self.status = Some("Type a correction · Enter to steer only this agent".into());
-                    return true;
-                }
+                Choice::SteerAgent(run) => Action::SteerAgent {
+                    run,
+                    text: menu.query.trim().into(),
+                },
                 Choice::StopAgent(run) => Action::StopAgent(run),
                 Choice::Command(id) => {
                     self.menu = None;

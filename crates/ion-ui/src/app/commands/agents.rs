@@ -1,6 +1,6 @@
 use ion_agent::SessionClient;
 
-use super::{Action, Choice, MenuKind, PickerRow, TuiApp};
+use super::{Choice, MenuKind, PickerRow, TuiApp};
 
 fn agents(session: &SessionClient) -> Vec<PickerRow<Choice>> {
     session
@@ -107,29 +107,5 @@ impl TuiApp {
         if let Some(menu) = &mut self.menu {
             menu.detail = Some(format!("Run {run}"));
         }
-    }
-
-    pub(super) fn agent_command(&mut self, args: &str) {
-        let (verb, args) = args.split_once(char::is_whitespace).unwrap_or((args, ""));
-        let args = args.trim_start();
-        let (id, text) = args.split_once(char::is_whitespace).unwrap_or((args, ""));
-        let text = text.trim();
-        let action = match (verb, id.parse()) {
-            ("stop", Ok(run)) if text.is_empty() => Action::StopAgent(run),
-            ("steer", Ok(run)) if !text.is_empty() && text.len() <= 100 * 1024 => {
-                Action::SteerAgent {
-                    run,
-                    text: text.into(),
-                }
-            }
-            _ => {
-                self.status =
-                    Some("Use /agents, /agents steer RUN MESSAGE or /agents stop RUN".into());
-                return;
-            }
-        };
-        self.composer.take();
-        self.status = None;
-        self.actions.push_back(action);
     }
 }

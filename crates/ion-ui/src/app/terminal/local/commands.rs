@@ -198,10 +198,6 @@ pub(super) fn completed(
                 }
             }
             Action::Shell(text) => app.remember_input(text.clone(), false),
-            Action::Interact { input: Some(s), .. } if !s.is_empty() => {
-                app.status = None;
-                app.composer.take();
-            }
             Action::SendImage => {
                 app.status = None;
                 app.attachment = None;
@@ -234,9 +230,7 @@ pub(super) fn completed(
         app.admission_failed();
     }
     match (action, res) {
-        (Action::SteerAgent { run, text }, result) => {
-            let command = format!("/agents steer {run} {text}");
-            app.remember_input(command, false);
+        (Action::SteerAgent { .. }, result) => {
             app.status = Some(match result {
                 Ok(_) => "Agent accepted correction".into(),
                 Err(err) => format!("Agent correction not confirmed: {err}"),

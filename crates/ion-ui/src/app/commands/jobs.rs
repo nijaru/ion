@@ -1,7 +1,6 @@
 use ion_agent::{CommandState, ManagedCommand, SessionClient};
-use uuid::Uuid;
 
-use super::{Action, Choice, MenuKind, PickerRow, TuiApp, prompts::preview};
+use super::{Choice, MenuKind, PickerRow, TuiApp, prompts::preview};
 
 fn state(job: &ManagedCommand) -> &'static str {
     match job.state {
@@ -87,32 +86,5 @@ impl TuiApp {
             menu.filter(selected);
             self.scheduler.immediate();
         }
-    }
-
-    pub(super) fn compose_job_line(&mut self, id: Uuid) {
-        if !self.composer.text().is_empty() {
-            self.status = Some("Finish your draft before sending input".into());
-            return;
-        }
-        self.composer.insert(&format!("/jobs send {id} "));
-        self.status = Some("Enter sends a line · recorded locally · not for secrets".into());
-    }
-
-    pub(super) fn send_job_line(&mut self, args: &str) {
-        let Some((id, line)) = args
-            .strip_prefix("send ")
-            .and_then(|s| s.split_once(' '))
-            .and_then(|(id, line)| Some((id.parse::<Uuid>().ok()?, line)))
-            .filter(|(_, line)| {
-                !line.is_empty() && line.len() < 65536 && !line.contains(['\r', '\n'])
-            })
-        else {
-            self.status = Some("Use /jobs or /jobs send ID LINE (one line under 64 KiB)".into());
-            return;
-        };
-        self.actions.push_back(Action::Interact {
-            id,
-            input: Some(format!("{line}\n")),
-        });
     }
 }

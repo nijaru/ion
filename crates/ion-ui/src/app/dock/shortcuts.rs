@@ -35,6 +35,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
         matches!(selected.map(|r| &r.id), Some(Choice::Model(id)) if menu.models.conflict(id));
     let choice = selected.filter(|row| row.available).map(|row| &row.id);
     let verb = match choice {
+        _ if menu.kind == MenuKind::ControlInput => "send",
         Some(Choice::Pick(pick)) => pick.enter_label(),
         Some(Choice::Session(_)) if choice == menu.active.as_ref() => "return",
         Some(Choice::Session(_)) => "resume",
@@ -43,7 +44,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
         Some(Choice::Recall(_)) => "recall",
         Some(Choice::Command(_) | Choice::Change(_)) => "inspect",
         Some(Choice::Agent(_) | Choice::Job(_)) => "manage",
-        Some(Choice::SteerAgent(_)) => "compose",
+        Some(Choice::SteerAgent(_) | Choice::SendLine(_)) => "compose",
         Some(Choice::StopAgent(_)) => "request stop",
         Some(Choice::Login(_)) => "sign in",
         Some(Choice::Logout(_)) => "remove",
@@ -77,6 +78,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
         _ if saving => &[select, exit],
         MenuKind::Inbox => &["↑↓ navigate", "Enter open", exit],
         MenuKind::Question(_) => &["Enter send", "Ctrl+D decline", exit],
+        MenuKind::ControlInput => &[select, exit],
         MenuKind::Note(_) => &["Enter dismiss", exit],
         MenuKind::Review(_) => &["↓ review", "Ctrl+S on Allow once", "Ctrl+D deny", exit],
         MenuKind::Settings if selected.is_none() => &[exit],

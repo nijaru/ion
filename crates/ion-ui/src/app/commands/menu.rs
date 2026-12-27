@@ -38,6 +38,7 @@ impl Menu {
             MenuKind::Fork | MenuKind::Prompts => "Search prompts…",
             MenuKind::Tree => "Search branches and prompts…",
             MenuKind::Question(_) => "Reply · recorded and sent to the model",
+            MenuKind::ControlInput => "Type one line…",
             MenuKind::Sessions => "Search sessions…",
             MenuKind::Help => "Search actions, keys or commands…",
             _ => "Type to filter…",
@@ -82,6 +83,7 @@ impl Menu {
             MenuKind::Job(_) => "Command controls",
             MenuKind::Agents => "Active agents",
             MenuKind::Agent => "Agent controls",
+            MenuKind::ControlInput => return "Send input".into(),
             MenuKind::Changes => "Recorded edits and writes",
             MenuKind::Prompts => "Prompt history",
         };
@@ -263,7 +265,7 @@ impl Menu {
     }
 
     pub(super) fn query_changed(&mut self) {
-        if matches!(self.kind, MenuKind::Question(_)) {
+        if matches!(self.kind, MenuKind::Question(_) | MenuKind::ControlInput) {
             self.warning = None;
             self.picker.invalidate_paint();
             return;
@@ -294,6 +296,19 @@ impl Menu {
 
     pub fn paste(&mut self, text: &str) {
         if !self.filterable() {
+            return;
+        }
+        if self.kind == MenuKind::ControlInput {
+            let max = match self.picker.selected().map(|row| &row.id) {
+                Some(Choice::SendLine(_)) => 65535, // reserve a byte for the newline
+                _ => 100 * 1024,
+            };
+            if text.chars().any(char::is_control) || self.query.len() + text.len() > max {
+                self.warning = Some(format!("Enter one line up to {max} bytes"));
+                return;
+            }
+            self.query.push_str(text);
+            self.query_changed();
             return;
         }
         const MAX: usize = 4096;
@@ -367,6 +382,14 @@ impl Menu {
             return result;
         }
         if self.confirms(key) {
+            if self.kind == MenuKind::ControlInput
+                && (self.warning.is_some()
+                    || self.query.is_empty()
+                    || (matches!(self.picker.selected()?.id, Choice::SteerAgent(_))
+                        && self.query.trim().is_empty()))
+            {
+                return None;
+            }
             return self.picker.key(Key::Enter);
         }
         if self.filterable() {
