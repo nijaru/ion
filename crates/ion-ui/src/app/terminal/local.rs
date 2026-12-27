@@ -383,6 +383,9 @@ pub(super) async fn drive<W: Write, H: TuiHost>(
                 crate::app::session::branch(&cwd)
             }));
         }
+        // Sample input before publishing the refusal, not after: a user
+        // responding to the visible frame can already have pressed Enter.
+        let burst_drained = review_typeahead && events.is_empty() && !tty.has_typeahead()?;
         match app.render_with_cursor(now, out, || tty.recover_cursor()) {
             Ok(_) => {}
             Err(TuiError::Io(err)) if tty::disconnected(&err) => return Ok(None),
@@ -391,11 +394,7 @@ pub(super) async fn drive<W: Write, H: TuiHost>(
 
         // Don't rearm shortcuts until the failure frame and the entire
         // input burst (including a split bracketed paste) have drained.
-        if review_typeahead
-            && events.is_empty()
-            && !out.has_pending_output()
-            && !tty.has_typeahead()?
-        {
+        if burst_drained && !out.has_pending_output() {
             review_typeahead = false;
         }
         readers.sync(app, session);

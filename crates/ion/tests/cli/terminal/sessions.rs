@@ -135,7 +135,9 @@ async fn failed_creation_preflights_before_publishing_a_branch_or_worktree() {
     .unwrap();
     fs::remove_dir(home.sessions()).unwrap(); // The failed clone must leave it empty.
     fs::write(home.sessions(), "keep").unwrap();
-    tty.send("/new\r/quit\r").await;
+    tty.send("/new\r").await;
+    tty.until_visible("File exists").await;
+    tty.send("/quit\r").await;
     tty.done().await;
     assert!(!home.path().join("worktrees").exists());
     assert_eq!(fs::read(home.sessions()).unwrap(), b"keep");
@@ -1334,7 +1336,7 @@ async fn fork_checks_the_prefix_workspace_before_publication() {
     tty.until("Fork session").await;
     tty.until("\x1b[?2026l").await;
     tty.send("\r\x1b[27u").await;
-    tty.until("Saved workspace").await;
+    tty.until_visible("Saved workspace").await;
     tty.send("/quit\r").await;
     tty.done().await;
     assert_eq!(fs::read_dir(home.sessions()).unwrap().count(), 0);
