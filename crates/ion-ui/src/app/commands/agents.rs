@@ -19,10 +19,10 @@ fn agents(session: &SessionClient) -> Vec<PickerRow<Choice>> {
             let model = agent.model();
             PickerRow {
                 label: format!(
-                    "{}  {label} · {state} · {}/{}",
-                    &run[run.len() - 8..],
+                    "{label} · {state} · {}/{} · {}",
                     model.provider.0,
-                    model.model.0
+                    model.model.0,
+                    &run[run.len() - 8..]
                 ),
                 id: Choice::Agent(agent.id()),
                 available: !agent.stopping(),
@@ -80,10 +80,13 @@ impl TuiApp {
     }
 
     pub(in crate::app) fn agent_activity(&mut self, run: &uuid::Uuid, activity: &str) {
+        if self.selected_agent() != Some(run) {
+            return;
+        }
         let Some(menu) = &mut self.menu else {
             return;
         };
-        let detail = super::prompts::preview(format!("Run {run} · "), activity, 0);
+        let detail = super::prompts::preview(String::new(), activity, 0);
         if menu.detail.as_ref() != Some(&detail) {
             menu.detail = Some(detail);
             self.scheduler.immediate();
@@ -104,8 +107,5 @@ impl TuiApp {
             },
         ];
         self.open_menu(MenuKind::Agent, rows, None);
-        if let Some(menu) = &mut self.menu {
-            menu.detail = Some(format!("Run {run}"));
-        }
     }
 }

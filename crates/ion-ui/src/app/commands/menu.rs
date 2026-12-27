@@ -53,6 +53,11 @@ impl Menu {
         scope.heading(title, width, self.loading)
     }
 
+    // Control menus keep the source row frozen while the live roster changes.
+    pub(super) fn target_label(&self) -> Option<&str> {
+        Some(&self.parent.as_ref()?.picker.selected()?.label)
+    }
+
     pub fn title(&self) -> String {
         let title = match self.kind {
             MenuKind::Model => "Model",
@@ -82,7 +87,7 @@ impl Menu {
             MenuKind::Note(_) => "Note",
             MenuKind::Job(_) => "Command controls",
             MenuKind::Agents => "Active agents",
-            MenuKind::Agent => "Agent controls",
+            MenuKind::Agent => self.target_label().unwrap_or("Agent controls"),
             MenuKind::ControlInput => return "Send input".into(),
             MenuKind::Changes => "Recorded edits and writes",
             MenuKind::Prompts => "Prompt history",

@@ -687,9 +687,7 @@ async fn jobs_stop_one_reader_and_send_a_line_only_to_the_other() {
     .await;
     tty.send("\r").await;
     tty.until_frame("targeted input", |frame| {
-        frame.contains(&format!("Job {}", &ids[0][ids[0].len() - 8..]))
-            && frame.contains("Enter send")
-            && frame.contains("not for secrets")
+        frame.contains("alpha") && frame.contains("Enter send") && frame.contains("not for secrets")
     })
     .await;
     tty.send("\x1b[200~first\nsecond\x1b[201~\r").await;

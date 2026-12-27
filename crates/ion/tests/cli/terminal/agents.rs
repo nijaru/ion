@@ -45,7 +45,10 @@ async fn manage(tty: &mut Pty, label: &str, run: &str) {
     })
     .await;
     tty.send("\r").await;
-    tty.until_visible(&format!("Run {run}")).await;
+    tty.until_frame("selected agent", |s| {
+        s.contains(label) && s.contains("Steer with a correction")
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -209,8 +212,7 @@ async fn supervise_three_workers_then_interrupt_and_reopen_without_repeating_eff
 
     manage(&mut tty, "Build table", &second).await;
     tty.send("\r").await;
-    tty.until_visible(&format!("Steer agent {}", &second[second.len() - 8..]))
-        .await;
+    tty.until_visible("Steer agent · Build table").await;
     tty.send("Include only pear\r").await;
     tty.until_visible("Agent accepted correction").await;
     tty.send("\x12Include only pear").await;

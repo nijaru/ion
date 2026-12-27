@@ -773,17 +773,16 @@ impl TuiApp {
                     self.open_menu(MenuKind::Job(id), vec![], None);
                     return true;
                 }
-                Choice::SendLine(id) | Choice::SteerAgent(id)
+                Choice::SendLine(_) | Choice::SteerAgent(_)
                     if menu.kind != MenuKind::ControlInput =>
                 {
                     // Keep the typed target on the confirmation row, separate from
                     // the prompt and its recall, even if the roster changes.
-                    let target = id.to_string();
-                    let short = &target[target.len() - 8..];
+                    let target = menu.target_label().unwrap_or("Unavailable");
                     let label = if matches!(choice, Choice::SendLine(_)) {
-                        format!("Job {short} · recorded locally · not for secrets")
+                        format!("Recorded locally · not for secrets · {target}")
                     } else {
-                        format!("Steer agent {short}")
+                        format!("Steer agent · {target}")
                     };
                     let row = PickerRow {
                         id: choice,
