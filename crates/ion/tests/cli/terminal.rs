@@ -13,6 +13,8 @@ use rustix::{
 
 use super::*;
 
+#[path = "terminal/agents.rs"]
+mod agents;
 #[path = "terminal/auth.rs"]
 mod auth;
 #[path = "terminal/compaction.rs"]

@@ -575,7 +575,11 @@ impl Transcript {
                     call_id: run.clone(),
                     tool: "subagent".into(),
                     operator: false,
-                    target: Some(format!("Report · {}", session.short())),
+                    target: Some(format!(
+                        "Report · run {} · session {}",
+                        &run[run.floor_char_boundary(run.len().saturating_sub(8))..],
+                        session.short()
+                    )),
                     status: *status,
                     preview: tool_preview("subagent", view),
                     artifact: None,

@@ -111,6 +111,12 @@ pub enum Action {
     SaveThinking(Option<Effort>),
     SaveUiPrefs(UiPrefs),
     SetTool(ToolSetting, bool),
+    Agents,
+    SteerAgent {
+        run: uuid::Uuid,
+        text: String,
+    },
+    StopAgent(uuid::Uuid),
     SessionInfo,
     SessionName(String),
     Reload,

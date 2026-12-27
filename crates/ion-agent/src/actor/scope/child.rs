@@ -385,6 +385,9 @@ impl Scope {
             joined: receipt,
             id: Uuid::now_v7(),
             session: session.clone(),
+            label: spec.label.map(Arc::from),
+            model: profile.model.clone(),
+            background: render.is_some(),
             cancel: signal.clone(),
             client: client.clone(),
         };

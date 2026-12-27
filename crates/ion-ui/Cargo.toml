@@ -16,6 +16,7 @@ base64.workspace = true
 ion-ai.workspace = true
 ion-session.workspace = true
 ion-agent.workspace = true
+uuid.workspace = true
 ion-harness.workspace = true
 unicode-segmentation = "1.13.3"
 linkify = "0.12"

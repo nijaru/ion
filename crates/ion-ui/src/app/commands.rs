@@ -4,6 +4,7 @@ use ion_ai::Effort;
 use super::{Action, TuiApp};
 use crate::{Key, Picker, PickerRow};
 
+mod agents;
 mod changes;
 mod executions;
 pub(super) use executions::bash_result;
@@ -52,6 +53,7 @@ enum Kind {
     Resume,
     Changes,
     Commands,
+    Agents,
     Fork,
     Tree,
     Clone,
@@ -99,6 +101,12 @@ impl Command {
             true,
         ),
         Self::new(Kind::Logout, "/logout", "Remove stored credentials", true),
+        Self::new(
+            Kind::Agents,
+            "/agents",
+            "Steer or stop a live delegated run",
+            true,
+        ),
         Self::new(Kind::Resume, "/resume", "Browse saved sessions", false),
         Self::new(
             Kind::Fork,
@@ -197,6 +205,9 @@ pub(super) enum Choice {
     Shortcut(usize),
     Change(ion_session::ItemId),
     Command(ion_session::ItemId),
+    Agent(uuid::Uuid),
+    SteerAgent(uuid::Uuid),
+    StopAgent(uuid::Uuid),
     Recall(ion_tui::composer::HistoryEntry),
     Setting(Setting),
 }
@@ -219,6 +230,8 @@ pub(super) enum MenuKind {
     Prompts,
     Changes,
     Commands,
+    Agents,
+    Agent,
     Help,
     SessionInfo,
 }
@@ -287,6 +300,10 @@ impl TuiApp {
         {
             return;
         }
+        if matches!(cmd.kind, Kind::Agents) && !args.is_empty() {
+            self.agent_command(&args);
+            return;
+        }
         self.composer.take();
         let command = if args.is_empty() {
             cmd.name.to_owned()
@@ -303,6 +320,7 @@ impl TuiApp {
             _ => self.remember_input(command, false),
         }
         let action = match cmd.kind {
+            Kind::Agents => Action::Agents,
             Kind::Commands => {
                 self.review_commands();
                 return;
@@ -501,7 +519,8 @@ impl TuiApp {
             .filter(|menu| {
                 matches!(
                     (menu.kind, kind),
-                    (MenuKind::Model, MenuKind::Scoped)
+                    (MenuKind::Agents, MenuKind::Agent)
+                        | (MenuKind::Model, MenuKind::Scoped)
                         | (MenuKind::Model, MenuKind::Providers)
                         | (MenuKind::Providers, MenuKind::Manage)
                         | (MenuKind::Manage, MenuKind::Model)
@@ -682,6 +701,21 @@ impl TuiApp {
                     browse: false,
                 },
                 Choice::Logout(id) => Action::Logout(id),
+                Choice::Agent(run) => {
+                    self.agent_actions(run);
+                    return true;
+                }
+                Choice::SteerAgent(run) => {
+                    if !self.composer.text().is_empty() {
+                        self.status = Some("Finish your draft before steering an agent".into());
+                        return true;
+                    }
+                    self.menu = None;
+                    self.composer.insert(&format!("/agents steer {run} "));
+                    self.status = Some("Type a correction · Enter to steer only this agent".into());
+                    return true;
+                }
+                Choice::StopAgent(run) => Action::StopAgent(run),
                 Choice::Command(id) => {
                     self.menu = None;
                     self.set_mode(crate::Mode::Viewer);

@@ -32,6 +32,17 @@ pub struct SessionClient {
 }
 
 impl SessionClient {
+    /// Resolve only a current, directly supervised run. A session ID, old
+    /// launch or messaging peer cannot confer control over another run.
+    pub fn delegation(&self, run: uuid::Uuid) -> Option<crate::Delegation> {
+        self.roster.get(run)
+    }
+
+    /// Includes runs still stopping or awaiting a report commit.
+    pub fn delegation_count(&self) -> usize {
+        self.roster.len()
+    }
+
     /// Snapshot the live runs owned directly by this session.
     pub fn delegations(&self) -> Vec<crate::Delegation> {
         self.roster.list()

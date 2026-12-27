@@ -20,7 +20,7 @@ impl Menu {
     pub fn filterable(&self) -> bool {
         !matches!(
             self.kind,
-            MenuKind::Thinking | MenuKind::Speed | MenuKind::Manage
+            MenuKind::Thinking | MenuKind::Speed | MenuKind::Manage | MenuKind::Agent
         )
     }
 
@@ -64,6 +64,8 @@ impl Menu {
             MenuKind::Fork => "Fork session",
             MenuKind::Tree => "Session tree",
             MenuKind::Commands => "Command history",
+            MenuKind::Agents => "Active agents",
+            MenuKind::Agent => "Agent controls",
             MenuKind::Changes => "Recorded edits and writes",
             MenuKind::Prompts => "Prompt history",
         };
@@ -134,6 +136,10 @@ impl Menu {
             "No models configured · Use /providers"
         } else if self.named_only && self.query.trim().is_empty() {
             "No named sessions · Ctrl+N to show all"
+        } else if self.kind == MenuKind::Agent {
+            "Agent unavailable"
+        } else if self.kind == MenuKind::Agents && self.all_rows.is_empty() {
+            "No active agents"
         } else if self.kind == MenuKind::Prompts && self.all_rows.is_empty() {
             "No prompts yet"
         } else if self.kind == MenuKind::Sessions && self.all_rows.is_empty() {
@@ -242,7 +248,8 @@ impl Menu {
             | MenuKind::Prompts
             | MenuKind::Fork
             | MenuKind::Changes
-            | MenuKind::Commands => None,
+            | MenuKind::Commands
+            | MenuKind::Agents => None,
             MenuKind::ModelProvider
             | MenuKind::Providers
             | MenuKind::Sessions

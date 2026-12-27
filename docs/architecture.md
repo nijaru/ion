@@ -89,6 +89,10 @@ parent turn: commit `Delegated` against the originating tool before opening
 the child. A successful launch receipt means accepted, not started. A live
 `Delegation` targets one run and supports observation, steering, a stop
 request and repeatable waits. It grants no authority over a later resume.
+The terminal's `/agents` picker reads the actor's direct roster. It attaches
+a disposable observer to the selected run and resolves its full ID again
+when dispatching a correction or stop. A worker finishing while the picker
+is open can invalidate that selection but cannot transfer it to another run.
 
 The driver can continue the parent's work during a delegation. A report is
 a separate journal observation, not a second result for the launching tool.

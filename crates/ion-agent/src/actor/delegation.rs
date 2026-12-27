@@ -22,6 +22,9 @@ use crate::{ChildOutcome, RuntimeError, SessionClient, ToolError, ToolOutput};
 pub struct Delegation {
     pub(super) id: Uuid,
     pub(super) session: SessionId,
+    pub(super) label: Option<Arc<str>>,
+    pub(super) model: ion_ai::ModelRef,
+    pub(super) background: bool,
     pub(super) cancel: CancellationToken,
     pub(super) client: Arc<OnceLock<Arc<SessionClient>>>,
     pub(super) joined: Settlement<ChildOutcome>,
@@ -33,6 +36,15 @@ impl Delegation {
     }
     pub fn session(&self) -> &SessionId {
         &self.session
+    }
+    pub fn label(&self) -> Option<&str> {
+        self.label.as_deref()
+    }
+    pub fn model(&self) -> &ion_ai::ModelRef {
+        &self.model
+    }
+    pub fn background(&self) -> bool {
+        self.background
     }
     /// Await this particular run, including child shutdown and, for background
     /// work, acknowledgement of the report. Waiting never takes ownership.
@@ -55,6 +67,17 @@ impl Delegation {
     pub fn observe(&self) -> Option<crate::Observer> {
         self.client.get().map(|c| c.observe())
     }
+    /// Attach to current work without missing a change between reading the
+    /// snapshot and subscribing. None while the child is still opening.
+    pub fn observe_with_status(
+        &self,
+    ) -> Option<
+        impl Future<Output = Result<(crate::Observer, crate::SessionStatus), RuntimeError>> + use<>,
+    > {
+        let client = self.client.get()?.clone();
+        Some(async move { client.observe_with_status().await })
+    }
+
     /// Never start another turn when a correction loses the race with completion.
     pub async fn steer(&self, text: String) -> Result<(), RuntimeError> {
         let client = self
@@ -84,6 +107,14 @@ impl Delegation {
 pub(crate) struct Roster(watch::Receiver<BTreeMap<Uuid, Delegation>>);
 
 impl Roster {
+    pub(crate) fn len(&self) -> usize {
+        self.0.borrow().len()
+    }
+
+    pub(crate) fn get(&self, run: Uuid) -> Option<Delegation> {
+        self.0.borrow().get(&run).cloned()
+    }
+
     pub(crate) fn list(&self) -> Vec<Delegation> {
         self.0.borrow().values().cloned().collect()
     }

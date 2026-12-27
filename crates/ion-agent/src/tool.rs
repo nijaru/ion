@@ -95,6 +95,8 @@ impl ResolvedModel {
 #[derive(Clone, Default)]
 pub struct ChildSession {
     pub prompt: String,
+    /// Optional display name. Never used to address the run.
+    pub label: Option<String>,
     pub cwd: Option<PathBuf>,
     pub memory: bool,
     /// Explicit subset of the parent's tools. When omitted, a new child inherits
@@ -124,6 +126,7 @@ impl fmt::Debug for ChildSession {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ChildSession")
             .field("prompt", &self.prompt)
+            .field("label", &self.label)
             .field("cwd", &self.cwd)
             .field("memory", &self.memory)
             .field("tools", &self.tools)

@@ -13,6 +13,7 @@ const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "�
 pub(super) struct Activity {
     start: Option<Instant>,
     tick: u128,
+    pub agents: usize,
 }
 
 impl Activity {
@@ -41,6 +42,13 @@ impl Activity {
             let seconds = self.tick * STEP.as_millis() / 1000;
             if seconds >= 5 && w >= 28 {
                 row.push(&format!(" · {seconds}s"), DIM);
+            }
+        }
+        if self.agents != 0 && w >= 38 {
+            let unit = if self.agents == 1 { "agent" } else { "agents" };
+            row.push(&format!(" · {} {unit}", self.agents), DIM);
+            if w >= 50 {
+                row.push(" · /agents", DIM);
             }
         }
         row

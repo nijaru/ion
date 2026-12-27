@@ -1,12 +1,49 @@
 use super::super::{Job, sessions};
 use crate::{PickerRow, SessionRows, SessionTarget, TreeTarget, TuiApp, TuiError, TuiHost};
-use ion_agent::SessionClient;
+use ion_agent::{Notice, Observer, SessionClient};
 use std::{io, time::Duration};
+
+fn activity(tail: &ion_session::LiveTail) -> String {
+    if let Some(tool) = tail.active_tools.first() {
+        tool.label.clone()
+    } else if tail.retry.is_some() {
+        "Retrying".into()
+    } else if !tail.text.is_empty() {
+        "Responding".into()
+    } else if !tail.reasoning.is_empty() {
+        "Thinking".into()
+    } else {
+        "Working".into()
+    }
+}
+
+async fn next_activity(mut observer: Observer) -> Option<(Observer, String)> {
+    use ion_session::Entry;
+    while let Some(notice) = observer.recv().await {
+        let label = match notice {
+            Notice::Live { tail, .. } => activity(&tail),
+            Notice::Compacting(true) => "Compacting".into(),
+            Notice::Lagged { .. } | Notice::Compacting(false) => "Working".into(),
+            Notice::Committed(rec)
+                if matches!(
+                    rec.entry,
+                    Entry::AssistantCommitted { .. } | Entry::ModelAborted { .. }
+                ) =>
+            {
+                "Working".into()
+            }
+            _ => continue,
+        };
+        return Some((observer, label));
+    }
+    None
+}
 
 type Page = (Vec<PickerRow<SessionTarget>>, Option<SessionRows>);
 
 #[derive(Default)]
 pub(super) struct Jobs<'a> {
+    agent: Job<'a, Option<(Observer, String)>, uuid::Uuid>,
     files: Job<'a, Vec<String>>,
     models: Job<'a, Result<(), String>>,
     sessions: Job<'a, Result<Page, String>>,
@@ -22,6 +59,13 @@ impl<'a> Jobs<'a> {
         session: &SessionClient,
     ) {
         app.sync_arguments(host);
+        self.agent.sync(app.selected_agent(), |run| {
+            let attach = session.delegation(*run)?.observe_with_status()?;
+            Some(async move {
+                let (observer, status) = attach.await.ok()?;
+                Some((observer, activity(&status.live)))
+            })
+        });
         self.models.sync(app.models_request().as_ref(), |&id| {
             // Cached rows can satisfy a restore or close the menu on error.
             app.load_models(id, host, None);
@@ -76,6 +120,15 @@ impl<'a> Jobs<'a> {
         picking: bool,
     ) -> Result<(), TuiError> {
         tokio::select! {
+            (run,update) = self.agent.wait() => {
+                if let Some((observer,label)) = update {
+                    app.agent_activity(&run,&label);
+                    self.agent.sync(Some(&run),|_|Some(next_activity(observer)));
+                } else {
+                    app.agent_activity(&run,"Closing");
+                    self.agent.sync(Some(&run),|_|Some(std::future::pending()));
+                }
+            }
             (id, paths) = self.files.wait() => {
                 app.files_loaded(id, paths);
             }

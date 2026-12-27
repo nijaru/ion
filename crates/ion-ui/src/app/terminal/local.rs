@@ -120,6 +120,9 @@ pub(super) async fn drive<W: Write>(
         app.poll_input_history();
         let before = app.ui_prefs();
         let confirming = app.pump_input(events, out)?;
+        if !confirming {
+            app.refresh_agents(session);
+        }
         if picking && app.menu.is_none() && !matches!(app.actions.front(), Some(Action::Switch(_)))
         {
             clear_dock(app, out, false).await?;
@@ -191,7 +194,13 @@ pub(super) async fn drive<W: Write>(
             // Host actions may await while newer keystrokes accumulate.
             drained = false;
             match action {
-                Action::Submit { .. } | Action::Shell(_) | Action::Interrupt | Action::Resume => {
+                Action::Agents => app.show_agents(session),
+                Action::SteerAgent { .. }
+                | Action::StopAgent(_)
+                | Action::Submit { .. }
+                | Action::Shell(_)
+                | Action::Interrupt
+                | Action::Resume => {
                     app.scheduler.immediate();
                     let cancel = CancellationToken::new();
                     let result = execute(session, host, action, cancel.clone());

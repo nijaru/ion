@@ -408,6 +408,7 @@ An explicit `/model provider/model` still selects a route outside the scope.
 | `/name <name>`, `/name --clear` | Name a saved session or remove its name. |
 | `/commands` | Inspect recorded shell commands, newest first. Open the saved log when available, otherwise jump to the result in History. |
 | `/changes` | List successful direct `edit` and `write` calls, newest first. These are session records, not a working-tree diff. In History, press `r` to revise the top visible change. |
+| `/agents` | Inspect, steer or request a stop for a live worker of this session. |
 | `/fork`, `/tree`, `/clone` | Branch from an earlier user message, navigate branches, or duplicate the current session. |
 | `/compact` | Summarize older context without removing it from History. |
 | `/recover` | Recover an interrupted turn. In print mode use `ion -p --recover-turn --session PATH`. |
@@ -530,6 +531,16 @@ working. Reports arrive automatically. If the parent finishes first, Ion
 waits without polling or spending another model step. A report or a user
 correction wakes it. This also works in print mode: the command doesn't exit
 while a child is still running.
+
+While a task runs, use `/agents` to filter workers by label or model. Select
+one to see its run ID and current activity. Choose **Steer** to compose a
+correction or **Request stop** to cancel only that worker. The picker includes
+both foreground and background work, not independent messaging peers. The
+active count includes workers still stopping. Wait for the result or report
+before assuming a worker has exited.
+
+You can also use `/agents steer RUN MESSAGE` or `/agents stop RUN` with
+the full run ID. The short suffix shown in the list is for display only.
 
 The model can use the same tool to list live runs (`{"action":"status"}`),
 correct a run (`{"action":"steer","run":"…","message":"…"}`) or request

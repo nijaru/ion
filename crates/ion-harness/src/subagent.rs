@@ -53,6 +53,7 @@ impl Control {
         out.model_view = match self {
             Self::Status {} => Value::Array(active.iter().map(|a| json!({
                 "run": a.id().to_string(), "session": a.session().0, "stopping": a.stopping(),
+                "label": a.label(), "background": a.background(),
             })).collect()),
             Self::Stop { run } => {
                 let agent = target(&run)?;
@@ -99,6 +100,15 @@ impl SubagentTool {
             ));
         }
         let mut child = ChildSession::new(a.prompt);
+        child.label = Some(a.label.unwrap_or_else(|| {
+            child
+                .prompt
+                .trim()
+                .chars()
+                .take(80)
+                .map(|ch| if ch.is_control() { ' ' } else { ch })
+                .collect()
+        }));
         if let Some(label) = a.thinking {
             let level = ion_ai::Effort::levels()
                 .find(|e| e.label() == label)
