@@ -255,13 +255,8 @@ impl SessionActor {
                             .compaction
                             .summarizer
                             .as_ref()
-                            .map(|(_, m)| m.clone()),
-                        compaction_available: self
-                            .profile
-                            .compaction
-                            .summarizer
-                            .as_ref()
-                            .is_none_or(|(p, _)| p.available()),
+                            .map(|route| route.model.clone()),
+                        compaction_available: self.profile.summarizer_available(),
                         effort: self.profile.effort,
                         cwd: self.profile.cwd.clone(),
                         context_window: self.profile.compaction.context_window,

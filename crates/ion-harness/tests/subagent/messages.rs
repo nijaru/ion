@@ -225,7 +225,7 @@ async fn late_reply_survives_compact_and_continue_and_membership_tracks_active_t
         let runtime = rt(script.clone())
             .compaction(ion_agent::CompactionPolicy {
                 enabled: false,
-                summarizer: Some((
+                summarizer: Some(ion_agent::ResolvedModel::new(
                     Arc::new(ScriptedProvider::new([say("keep the task")])),
                     model("script", "test"),
                 )),

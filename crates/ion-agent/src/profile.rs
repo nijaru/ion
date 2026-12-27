@@ -17,7 +17,7 @@ pub struct CompactionPolicy {
     pub context_window: Option<u64>,
     pub reserve_tokens: u64,
     pub keep_recent_tokens: u64,
-    pub summarizer: Option<(Arc<dyn ModelProvider>, ModelRef)>,
+    pub summarizer: Option<crate::ResolvedModel>,
 }
 
 impl CompactionPolicy {
@@ -86,7 +86,7 @@ impl RuntimeProfile {
         self.compaction
             .summarizer
             .as_ref()
-            .map_or(&self.provider, |(client, _)| client)
+            .map_or(&self.provider, |route| &route.provider)
             .available()
     }
 
@@ -177,10 +177,13 @@ impl RuntimeProfile {
         {
             scope.push(serde_json::json!({"peer_group":group.name()}));
         }
-        if let Some((provider, model)) = &self.compaction.summarizer
+        if let Some(route) = &self.compaction.summarizer
             && let Some(scope) = scope.as_array_mut()
         {
-            scope.push(serde_json::json!([provider.execution_identity(), model]));
+            scope.push(serde_json::json!([
+                route.provider.execution_identity(),
+                route.model
+            ]));
         }
         let auth =
             tools.scoped_authority(self.model.clone(), Sha256::digest(scope.to_string()).into());
@@ -208,6 +211,9 @@ impl RuntimeProfile {
 
     pub(crate) fn validate(&self) -> Result<(), RuntimeError> {
         Self::validate_effort(self.provider.as_ref(), &self.model, self.effort)?;
+        if let Some(route) = &self.compaction.summarizer {
+            Self::validate_effort(route.provider.as_ref(), &route.model, route.effort)?;
+        }
         if self.reserved.contains_key("") {
             return Err(RuntimeError::InvalidConfig(
                 "empty reserved tool name".into(),
@@ -217,11 +223,12 @@ impl RuntimeProfile {
             || self.model.provider.0.is_empty()
             || self.max_output == 0
             || self.compaction.context_window == Some(0)
-            || self
-                .compaction
-                .summarizer
-                .as_ref()
-                .is_some_and(|(_, model)| model.model.0.is_empty() || model.provider.0.is_empty())
+            || self.compaction.summarizer.as_ref().is_some_and(|route| {
+                route.model.model.0.is_empty()
+                    || route.model.provider.0.is_empty()
+                    || route.context_window == Some(0)
+                    || route.max_output == Some(0)
+            })
             || self.context.max_input_bytes <= self.context.reply_reserve_bytes
         {
             return Err(RuntimeError::InvalidConfig(

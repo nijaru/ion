@@ -79,6 +79,7 @@ pub struct ResolvedModel {
     pub model: ModelRef,
     pub effort: Option<ion_ai::Effort>,
     pub context_window: Option<u64>,
+    pub max_output: Option<u32>,
 }
 
 impl ResolvedModel {
@@ -88,6 +89,7 @@ impl ResolvedModel {
             model,
             effort: None,
             context_window: None,
+            max_output: None,
         }
     }
 }

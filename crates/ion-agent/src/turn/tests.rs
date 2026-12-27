@@ -629,7 +629,7 @@ impl Host for Activation<'_> {
             panic!("unexpected summary")
         };
         self.local.summaries.push(instructions);
-        Ok(driver::SummaryResult::Unavailable)
+        Ok(driver::SummaryResult::Skipped)
     }
     async fn project(&mut self) -> Result<Projection, JournalError> {
         let head = self.local.journal.head().unwrap();

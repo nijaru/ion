@@ -63,7 +63,7 @@ async fn active(overflow: bool) {
             keep_recent_turns: 0,
         })
         .compaction(CompactionPolicy {
-            summarizer: Some((summaries.clone(), model())),
+            summarizer: Some(ion_agent::ResolvedModel::new(summaries.clone(), model())),
             ..Default::default()
         })
         .build()

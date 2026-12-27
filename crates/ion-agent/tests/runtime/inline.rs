@@ -455,7 +455,7 @@ async fn inline_tool_changes_replay_at_the_original_answer_boundaries() {
         .reserve_tool(tool.spec())
         .compaction(CompactionPolicy {
             context_window: Some(100_000),
-            summarizer: Some((
+            summarizer: Some(ion_agent::ResolvedModel::new(
                 Arc::new(ScriptedProvider::new([super::say("summary")])),
                 super::model(),
             )),

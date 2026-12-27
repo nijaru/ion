@@ -28,7 +28,10 @@ async fn model_dispatch_compacts_saved_turns_and_keeps_recent_context() {
     let rt = Runtime::builder(script.clone(), model())
         .context(cfg.clone())
         .compaction(CompactionPolicy {
-            summarizer: Some((Arc::new(ScriptedProvider::default()), model())),
+            summarizer: Some(ion_agent::ResolvedModel::new(
+                Arc::new(ScriptedProvider::default()),
+                model(),
+            )),
             ..CompactionPolicy::default()
         })
         .build()
@@ -105,7 +108,7 @@ async fn automatic_cut_yields_recent_turn_preferences_to_the_actual_window() {
     let rt = Runtime::builder(script.clone(), model())
         .compaction(CompactionPolicy {
             context_window: Some(1000),
-            summarizer: Some((summaries.clone(), model())),
+            summarizer: Some(ion_agent::ResolvedModel::new(summaries.clone(), model())),
             ..CompactionPolicy::default()
         })
         .build()
@@ -239,7 +242,7 @@ async fn automatic_summary_must_leave_room_for_the_retained_request() {
         .compaction(CompactionPolicy {
             context_window: Some(1000),
             keep_recent_tokens: 0,
-            summarizer: Some((summaries.clone(), model())),
+            summarizer: Some(ion_agent::ResolvedModel::new(summaries.clone(), model())),
             ..CompactionPolicy::default()
         })
         .build()
@@ -273,7 +276,7 @@ async fn measured_history_above_the_byte_fallback_stays_in_the_model_window() {
     let rt = Runtime::builder(script.clone(), model())
         .compaction(CompactionPolicy {
             context_window: Some(272_000),
-            summarizer: Some((summaries.clone(), model())),
+            summarizer: Some(ion_agent::ResolvedModel::new(summaries.clone(), model())),
             ..CompactionPolicy::default()
         })
         .build()
@@ -307,7 +310,10 @@ async fn reported_token_threshold_uses_the_summary_model_and_preserves_the_activ
         })
         .compaction(CompactionPolicy {
             keep_recent_tokens: 0,
-            summarizer: Some((summarizer.clone(), summary_model.clone())),
+            summarizer: Some(ion_agent::ResolvedModel::new(
+                summarizer.clone(),
+                summary_model.clone(),
+            )),
             ..CompactionPolicy::default()
         })
         .context_window(100_000)
@@ -336,6 +342,48 @@ async fn reported_token_threshold_uses_the_summary_model_and_preserves_the_activ
 }
 
 #[tokio::test]
+async fn summary_route_keeps_its_window_effort_and_output_across_provider_refresh() {
+    let primary = ScriptedProvider::new([say("small"), say(&"log ".repeat(10_000))]);
+    let summary = Arc::new(ScriptedProvider::new([say("checkpoint")]));
+    let mut route = ResolvedModel::new(Arc::new(ScriptedProvider::default()), model());
+    route.model.model = ModelId("summary".into());
+    route.context_window = Some(8192);
+    route.effort = Some(Effort::Low);
+    route.max_output = Some(1024);
+    let id = route.model.clone();
+    let rt = Runtime::builder(primary, model())
+        .effort(Effort::High)
+        .compaction(CompactionPolicy {
+            context_window: Some(262_144),
+            summarizer: Some(route),
+            ..Default::default()
+        })
+        .build()
+        .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    s.refresh_providers(None, Some((summary.clone(), id.clone())))
+        .await
+        .unwrap();
+    s.prompt("first").await.unwrap();
+    assert_eq!(s.compact(None).await.unwrap(), CompactOutcome::Compacted);
+    s.prompt("second").await.unwrap();
+    assert_eq!(
+        s.compact(None).await.unwrap(),
+        CompactOutcome::LocalFallback
+    );
+    let calls = summary.requests();
+    assert_eq!(
+        calls.len(),
+        1,
+        "an oversized transcript must not be dispatched"
+    );
+    assert_eq!(calls[0].model, id);
+    assert_eq!(calls[0].effort, Some(Effort::Low));
+    assert_eq!(calls[0].max_output, 1024);
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn compact_tool_waits_for_settlement_and_continues_once() {
     use super::{call, calls};
     use serde_json::json;
@@ -354,7 +402,7 @@ async fn compact_tool_waits_for_settlement_and_continues_once() {
     let rt = Runtime::builder(script.clone(), model())
         .compaction(CompactionPolicy {
             enabled: false,
-            summarizer: Some((summarizer.clone(), model())),
+            summarizer: Some(ion_agent::ResolvedModel::new(summarizer.clone(), model())),
             ..CompactionPolicy::default()
         })
         .tools(vec![Arc::new(CompactTool)])
@@ -492,7 +540,10 @@ async fn recovering_a_continuation_does_not_reenable_recursive_compaction() {
             .tools(vec![Arc::new(CompactTool)])
             .compaction(CompactionPolicy {
                 enabled: false,
-                summarizer: Some((Arc::new(ScriptedProvider::new([say("summary")])), model())),
+                summarizer: Some(ion_agent::ResolvedModel::new(
+                    Arc::new(ScriptedProvider::new([say("summary")])),
+                    model(),
+                )),
                 ..CompactionPolicy::default()
             })
             .build()
@@ -615,7 +666,7 @@ async fn accepted_steering_supersedes_the_compact_tools_finish_decision() {
         let rt = Runtime::builder(task.clone(), model())
             .tools(vec![Arc::new(gate), Arc::new(CompactTool)])
             .compaction(CompactionPolicy {
-                summarizer: Some((summaries.clone(), model())),
+                summarizer: Some(ion_agent::ResolvedModel::new(summaries.clone(), model())),
                 ..Default::default()
             })
             .build()
@@ -789,7 +840,7 @@ async fn refreshing_credentials_validates_both_routes_before_replacing_either() 
     let summary = Arc::new(ScriptedProvider::new([say("summary")]));
     let rt = Runtime::builder(active.clone(), model())
         .compaction(CompactionPolicy {
-            summarizer: Some((summary.clone(), model())),
+            summarizer: Some(ion_agent::ResolvedModel::new(summary.clone(), model())),
             ..Default::default()
         })
         .build()
@@ -829,7 +880,7 @@ async fn in_flight_manual_compaction_cancels_before_cut_and_allows_route_replace
     let old = Arc::new(Block::default());
     let rt = Runtime::builder(ScriptedProvider::new([say("answer")]), model())
         .compaction(CompactionPolicy {
-            summarizer: Some((old.clone(), model())),
+            summarizer: Some(ion_agent::ResolvedModel::new(old.clone(), model())),
             ..Default::default()
         })
         .build()

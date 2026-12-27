@@ -101,7 +101,7 @@ async fn recorded_paths_survive_reopen_and_fallback_without_trusting_summary_lis
     let rt = Runtime::builder(task.clone(), model())
         .tools(vec![Arc::new(edit)])
         .compaction(CompactionPolicy {
-            summarizer: Some((summaries.clone(), model())),
+            summarizer: Some(ion_agent::ResolvedModel::new(summaries.clone(), model())),
             ..Default::default()
         })
         .build()
@@ -223,7 +223,10 @@ async fn repeated_cuts(first_model: bool) {
             keep_recent_turns: 0,
         })
         .compaction(CompactionPolicy {
-            summarizer: Some((summary.clone(), summary_model)),
+            summarizer: Some(ion_agent::ResolvedModel::new(
+                summary.clone(),
+                summary_model,
+            )),
             ..Default::default()
         })
         .build()

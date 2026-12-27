@@ -162,7 +162,7 @@ async fn run_batch(batch: usize) {
         .compaction(CompactionPolicy {
             enabled: false,
             keep_recent_tokens: 0,
-            summarizer: Some((summaries.clone(), model())),
+            summarizer: Some(ion_agent::ResolvedModel::new(summaries.clone(), model())),
             ..Default::default()
         })
         .build()

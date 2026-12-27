@@ -144,7 +144,10 @@ async fn responses_replay_reloads_and_effort_before_the_original_follow_up() {
         .system(vec!["original".into()])
         .effort(Effort::Low)
         .compaction(CompactionPolicy {
-            summarizer: Some((Arc::new(ScriptedProvider::new([say("summary")])), model())),
+            summarizer: Some(ion_agent::ResolvedModel::new(
+                Arc::new(ScriptedProvider::new([say("summary")])),
+                model(),
+            )),
             ..CompactionPolicy::default()
         })
         .build()
@@ -391,7 +394,7 @@ async fn compaction_drops_continuation_and_sends_a_full_projection() {
             keep_recent_turns: 0,
         })
         .compaction(CompactionPolicy {
-            summarizer: Some((summarizer, model())),
+            summarizer: Some(ion_agent::ResolvedModel::new(summarizer, model())),
             ..CompactionPolicy::default()
         })
         .build()
@@ -763,7 +766,7 @@ async fn overflow_prune_retry_drops_the_pre_prune_continuation() {
     let rt = Runtime::builder(p.clone(), model())
         .tools(vec![Arc::new(tool)])
         .compaction(CompactionPolicy {
-            summarizer: Some((Arc::new(Down), model())),
+            summarizer: Some(ion_agent::ResolvedModel::new(Arc::new(Down), model())),
             ..CompactionPolicy::default()
         })
         .build()

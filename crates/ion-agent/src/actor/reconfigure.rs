@@ -69,7 +69,7 @@ impl SessionActor {
                             .compaction
                             .summarizer
                             .as_ref()
-                            .is_none_or(|(_, current)| current != m)
+                            .is_none_or(|route| route.model != *m)
                     })
                 {
                     return Err(RuntimeError::InvalidConfig(
@@ -84,8 +84,11 @@ impl SessionActor {
                     RuntimeProfile::validate_effort(provider.as_ref(), model, self.profile.effort)?;
                 }
                 let profile = Arc::make_mut(&mut self.profile);
-                if summary.is_some() {
-                    profile.compaction.summarizer = summary;
+                if let Some((provider, model)) = summary
+                    && let Some(route) = &mut profile.compaction.summarizer
+                {
+                    RuntimeProfile::validate_effort(provider.as_ref(), &model, route.effort)?;
+                    route.provider = provider;
                 }
                 if let Some((provider, _)) = active {
                     profile.provider = provider;

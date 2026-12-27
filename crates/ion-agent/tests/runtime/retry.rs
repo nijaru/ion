@@ -388,6 +388,60 @@ async fn retry_limits_and_permanent_errors_are_respected() {
 }
 
 #[tokio::test]
+async fn logged_out_summarizer_allows_automatic_local_cuts_but_reports_manual_error() {
+    struct LoggedOut;
+    impl ModelProvider for LoggedOut {
+        fn available(&self) -> bool {
+            false
+        }
+        fn stream(&self, _: Arc<Request>) -> StreamFuture<'_> {
+            panic!("logged-out summarizer must not be dispatched")
+        }
+    }
+    for threshold in [true, false] {
+        let mut first = say(&"old log ".repeat(2000));
+        first.usage = None;
+        let mut responses = vec![Ok(
+            Box::pin(stream::iter([Ok(StreamEvent::Done(first))])) as EventStream
+        )];
+        if !threshold {
+            responses.push(Err(overflow()));
+        }
+        responses.push(done("done"));
+        let task = Arc::new(ScriptedProvider::from_streams(responses));
+        let rt = Runtime::builder(task.clone(), model())
+            .compaction(CompactionPolicy {
+                context_window: threshold.then_some(4096),
+                keep_recent_tokens: 0,
+                summarizer: Some(ResolvedModel::new(Arc::new(LoggedOut), model())),
+                ..Default::default()
+            })
+            .build()
+            .unwrap();
+        let s = rt.open_memory().await.unwrap();
+        s.prompt("build").await.unwrap();
+        assert!(
+            matches!(s.compact(None).await, Err(RuntimeError::Wire(WireError::Auth(msg))) if msg == "Compaction model unavailable; run /login")
+        );
+        assert_eq!(s.prompt("fix").await.unwrap().text, "done");
+        let requests = task.requests();
+        assert_eq!(requests.len(), if threshold { 2 } else { 3 });
+        assert_eq!(
+            requests.last().unwrap().messages.last(),
+            Some(&input("fix"))
+        );
+        assert!(s.page(Seq(0), 64).await.unwrap().iter().any(|r| matches!(
+            r.entry,
+            Entry::Compaction {
+                local_fallback: true,
+                ..
+            }
+        )));
+        s.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn failed_overflow_summary_does_not_disappear_when_fallback_cannot_fit() {
     check_failed_summary("", "protocol error: summarizer returned no text").await;
     check_failed_summary(
@@ -405,7 +459,7 @@ async fn check_failed_summary(text: &str, expected: &str) {
     let summaries = Arc::new(ScriptedProvider::new([say(text)]));
     let rt = Runtime::builder(task.clone(), model())
         .compaction(CompactionPolicy {
-            summarizer: Some((summaries.clone(), model())),
+            summarizer: Some(ion_agent::ResolvedModel::new(summaries.clone(), model())),
             ..Default::default()
         })
         .context(ContextConfig {
@@ -454,7 +508,10 @@ async fn overflow_does_not_install_an_oversized_summary_on_disk() {
     let too_big = "inflated summary".repeat(200);
     let rt = Runtime::builder(task.clone(), model())
         .compaction(CompactionPolicy {
-            summarizer: Some((Arc::new(ScriptedProvider::new([say(&too_big)])), model())),
+            summarizer: Some(ion_agent::ResolvedModel::new(
+                Arc::new(ScriptedProvider::new([say(&too_big)])),
+                model(),
+            )),
             ..Default::default()
         })
         .context(ContextConfig {
@@ -512,7 +569,7 @@ async fn task_retries_the_same_attempt_once_without_replaying_a_tool() {
     let rt = Runtime::builder(script.clone(), model())
         .tools(vec![Arc::new(tool)])
         .compaction(CompactionPolicy {
-            summarizer: Some((summaries.clone(), model())),
+            summarizer: Some(ion_agent::ResolvedModel::new(summaries.clone(), model())),
             ..Default::default()
         })
         .build()
@@ -564,7 +621,7 @@ async fn overflow_retries_once_and_resets_for_the_next_turn() {
     ]));
     let rt = Runtime::builder(script.clone(), model())
         .compaction(CompactionPolicy {
-            summarizer: Some((summaries.clone(), model())),
+            summarizer: Some(ion_agent::ResolvedModel::new(summaries.clone(), model())),
             ..CompactionPolicy::default()
         })
         .build()
@@ -624,7 +681,7 @@ async fn silent_overflow_with_prompt_only_requires_a_settled_cut() {
             .compaction(CompactionPolicy {
                 enabled,
                 context_window: Some(100_000),
-                summarizer: Some((summaries.clone(), model())),
+                summarizer: Some(ion_agent::ResolvedModel::new(summaries.clone(), model())),
                 ..CompactionPolicy::default()
             })
             .build()
@@ -941,7 +998,7 @@ async fn overflow_prunes_active_tools_only_when_settled_compaction_is_insufficie
                 keep_recent_turns: 1,
             })
             .compaction(CompactionPolicy {
-                summarizer: Some((summaries.clone(), model())),
+                summarizer: Some(ion_agent::ResolvedModel::new(summaries.clone(), model())),
                 ..CompactionPolicy::default()
             })
             .build()
@@ -1037,7 +1094,7 @@ async fn overflow_retry_keeps_later_steering_out_of_the_frozen_attempt() {
             ..RetryPolicy::default()
         })
         .compaction(CompactionPolicy {
-            summarizer: Some((summaries.clone(), model())),
+            summarizer: Some(ion_agent::ResolvedModel::new(summaries.clone(), model())),
             ..CompactionPolicy::default()
         })
         .build()
@@ -1116,7 +1173,7 @@ fn summarizing(summary: EventStream) -> (Runtime, Arc<ScriptedProvider>) {
         })
         .compaction(CompactionPolicy {
             context_window: Some(100_000),
-            summarizer: Some((summaries, model())),
+            summarizer: Some(ion_agent::ResolvedModel::new(summaries, model())),
             ..CompactionPolicy::default()
         })
         .build()

@@ -123,9 +123,7 @@ impl Options {
             keep_recent_tokens: cfg.keep_recent_tokens,
             summarizer: model
                 .map(|spec| {
-                    resolve(spec)
-                        .map(|route| (route.provider, route.model))
-                        .map_err(|err| input(format!("{source}: {spec:?}: {err}")))
+                    resolve(spec).map_err(|err| input(format!("{source}: {spec:?}: {err}")))
                 })
                 .transpose()?,
         };
@@ -278,13 +276,16 @@ mod tests {
         };
         let resolve: RouteResolver = Arc::new(|spec| {
             let (provider, model) = spec.split_once('/').unwrap();
-            Ok(ion_agent::ResolvedModel::new(
-                Arc::new(ScriptedProvider::new([])),
-                ModelRef {
+            Ok(ion_agent::ResolvedModel {
+                provider: Arc::new(ScriptedProvider::new([])),
+                model: ModelRef {
                     provider: ProviderId(provider.into()),
                     model: ModelId(model.into()),
                 },
-            ))
+                effort: Some(ion_ai::Effort::Low),
+                context_window: Some(8192),
+                max_output: Some(1024),
+            })
         });
         for (args, route_window, window, model, enabled, hints) in [
             (&["ion"][..], None, 300, "default", true, true),
@@ -320,9 +321,14 @@ mod tests {
             let p = opts.compaction;
             assert_eq!(p.context_window, Some(window));
             assert_eq!(
-                p.summarizer.as_ref().map(|s| s.1.model.0.as_str()),
+                p.summarizer.as_ref().map(|s| s.model.model.0.as_str()),
                 enabled.then_some(model)
             );
+            if let Some(route) = p.summarizer {
+                assert_eq!(route.effort, Some(ion_ai::Effort::Low));
+                assert_eq!(route.context_window, Some(8192));
+                assert_eq!(route.max_output, Some(1024));
+            }
             assert_eq!(p.reserve_tokens, 100);
             assert_eq!(p.keep_recent_tokens, 200);
             assert_eq!(p.enabled, enabled);

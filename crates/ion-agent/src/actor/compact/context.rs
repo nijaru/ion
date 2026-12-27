@@ -79,7 +79,8 @@ impl Context<'_> {
         let forced = instructions.is_some() || !matches!(mode, Mode::BeforeModel);
         self.port
             .call(move |s| {
-                // Plan against the same frozen input and reset envelope as commit.
+                // Retain a tail that fits the destination after reset. The summary
+                // request has its own budget, independent of the retained tail.
                 let budget = Budget::new(s, cfg.model_context(), &cfg, mode_overflow)?;
                 let records = &budget.records;
                 let mut context = cfg.context.clone();

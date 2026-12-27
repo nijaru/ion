@@ -356,7 +356,7 @@ async fn settlement_identifies_the_interruptible_continuation_during_summary() {
     let rt = Runtime::builder(script, model())
         .tools(vec![Arc::new(ion_agent::CompactTool)])
         .compaction(ion_agent::CompactionPolicy {
-            summarizer: Some((Arc::new(summary), model())),
+            summarizer: Some(ion_agent::ResolvedModel::new(Arc::new(summary), model())),
             ..Default::default()
         })
         .build()

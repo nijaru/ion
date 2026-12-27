@@ -485,7 +485,7 @@ fn edit_runtime(
         .cwd(root.join("workspace"))
         .compaction(ion_agent::CompactionPolicy {
             enabled: false,
-            summarizer: Some((
+            summarizer: Some(ion_agent::ResolvedModel::new(
                 Arc::new(ScriptedProvider::new([say("Check the file.")])),
                 model(),
             )),

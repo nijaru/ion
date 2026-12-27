@@ -83,12 +83,14 @@ impl SessionActor {
         mode: Mode,
         instructions: Option<String>,
     ) -> Result<bool, RuntimeError> {
-        let plan = if self.profile.summarizer_available() {
-            self.context().plan(&mode, instructions).await
-        } else if matches!(mode, Mode::Manual { .. }) {
-            Err(WireError::Auth("Compaction model unavailable; run /login".into()).into())
+        let remote = self.profile.summarizer_available();
+        let unavailable = || WireError::Auth("Compaction model unavailable; run /login".into());
+        // Manual requests need an actionable diagnostic. Automatic requests
+        // still plan the cut and try the same local fallback as a wire failure.
+        let plan = if !remote && matches!(mode, Mode::Manual { .. }) {
+            Err(unavailable().into())
         } else {
-            return Ok(false);
+            self.context().plan(&mode, instructions).await
         };
         let context::Prepared {
             plan,
@@ -117,7 +119,11 @@ impl SessionActor {
         let p = self.profile.clone();
         let id = self.id.0.clone();
         self.work = Work::Compact(tokio::spawn(async move {
-            let summary = summarize(&p, plan, native, id, &cancel).await;
+            let summary = if remote {
+                summarize(&p, plan, native, id, &cancel).await
+            } else {
+                Err(unavailable())
+            };
             Next::Compacted(Box::new(Compacted {
                 mode,
                 summary,
@@ -227,13 +233,11 @@ pub(super) async fn summarize(
             files: plan.files,
         }));
     }
-    let (provider, model) = p
-        .compaction
-        .summarizer
-        .as_ref()
-        .map_or((&p.provider, &p.model), |(provider, model)| {
-            (provider, model)
-        });
+    let route = p.compaction.summarizer.as_ref();
+    let (provider, model, window) = match route {
+        Some(r) => (&r.provider, &r.model, r.context_window),
+        None => (&p.provider, &p.model, p.compaction.context_window),
+    };
     // Serialize directly and release the settled transcript before waiting on the provider.
     #[derive(serde::Serialize)]
     struct Prompt<'a> {
@@ -261,19 +265,20 @@ pub(super) async fn summarize(
             Update the prior summary rather than appending to it. Drop superseded details. Skip logs, repeated facts and file inventories. Keep relevant paths exact; the host supplies file lists separately.".into()],
         messages: vec![message(prompt)],
         tools: Vec::new(),
-        max_output: p.max_output.min(4096),
-        effort: None,
+        max_output: route.and_then(|r| r.max_output).unwrap_or(p.max_output).min(4096),
+        effort: route.and_then(|r| r.effort),
         inactive_tools: Vec::new(),
         tool_history: None,
         settings_history: None,
         validated_tools: false,
         store_responses: false,
         continuation: None,
-            native_summary: None,
+        native_summary: None,
         session_id: Some(id),
         cache_retention: p.cache_retention,
     };
     p.identify(&req.model, &mut req.system);
+    budget::check_summary(&req, window)?;
     model::check_request(p, &req, cancel).await?;
     let resp = model::summarize(p, provider.as_ref(), req, cancel).await?;
     if resp.stop != StopReason::EndTurn {

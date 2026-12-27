@@ -313,7 +313,7 @@ async fn stop_effect(drop_owner: bool) {
         .cwd(dir.path())
         .tools(vec![Arc::new(tool)])
         .compaction(CompactionPolicy {
-            summarizer: Some((
+            summarizer: Some(ion_agent::ResolvedModel::new(
                 Arc::new(ScriptedProvider::new([say("Work paused.")])),
                 model(),
             )),

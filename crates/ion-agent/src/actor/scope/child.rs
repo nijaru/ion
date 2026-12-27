@@ -323,6 +323,7 @@ impl Scope {
             profile.provider = route.provider;
             profile.model = route.model;
             profile.compaction.context_window = route.context_window;
+            profile.max_output = route.max_output.unwrap_or(profile.max_output);
         }
         profile.effort = spec.effort.or(profile.effort);
         RuntimeProfile::validate_effort(profile.provider.as_ref(), &profile.model, profile.effort)?;

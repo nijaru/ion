@@ -115,7 +115,7 @@ impl Host for Native<'_> {
             Summary::Overflow(id) => (Mode::Overflow(id), None),
         };
         if !self.actor.start_compaction(mode, instructions).await? {
-            return Ok(SummaryResult::Unavailable);
+            return Ok(SummaryResult::Skipped);
         }
         let Some(Next::Compacted(out)) = self.actor.next_work(self.inbox).await? else {
             return Err(MachineError::InvalidEvent("missing summary".into()).into());

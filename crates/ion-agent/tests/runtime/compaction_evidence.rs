@@ -363,7 +363,7 @@ async fn evidence_at_two_cuts_is_historical_scoped_and_read_only() {
             Arc::new(hidden),
         ])
         .compaction(CompactionPolicy {
-            summarizer: Some((summary.clone(), model())),
+            summarizer: Some(ion_agent::ResolvedModel::new(summary.clone(), model())),
             ..Default::default()
         })
         .build()
@@ -522,7 +522,10 @@ async fn a_tight_budget_keeps_the_explicit_task_and_an_unobserved_effect() {
         .context(cfg.clone())
         .tools(vec![Arc::new(send), Arc::new(dump)])
         .compaction(CompactionPolicy {
-            summarizer: Some((Arc::new(ScriptedProvider::new([])), model())),
+            summarizer: Some(ion_agent::ResolvedModel::new(
+                Arc::new(ScriptedProvider::new([])),
+                model(),
+            )),
             ..Default::default()
         })
         .build()

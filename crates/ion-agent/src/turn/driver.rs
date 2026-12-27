@@ -13,7 +13,8 @@ pub enum Summary {
 }
 
 pub enum SummaryResult {
-    Unavailable,
+    /// No checkpoint work started; the original projection is still current.
+    Skipped,
     Unchanged,
     Saved,
 }
@@ -78,7 +79,7 @@ pub trait Host {
         Ok(None)
     }
     async fn summarize(&mut self, _mode: Summary) -> Result<SummaryResult, Self::Error> {
-        Ok(SummaryResult::Unavailable)
+        Ok(SummaryResult::Skipped)
     }
     async fn check(&mut self, req: Review) -> Result<Result<Review, WireError>, Self::Error>;
     /// Deliver the request and use its matching snapshot to preflight the reply.
@@ -182,7 +183,7 @@ async fn prepare<H: Host>(
         None
     };
     match host.summarize(Summary::BeforeModel(instructions)).await? {
-        SummaryResult::Unavailable => {
+        SummaryResult::Skipped => {
             if original.as_ref().is_some_and(|ctx| ctx.split)
                 && let Some(pruned) = host.prune(attempt.id).await?
             {
