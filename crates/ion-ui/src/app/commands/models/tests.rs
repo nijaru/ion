@@ -378,8 +378,11 @@ fn unavailable_favorites_do_not_steal_focus_or_promote_offline_models() {
     let token = app.models_request().unwrap();
     app.load_models(token, &Offline, Some(Ok(())));
     let menu = app.menu.as_ref().unwrap();
-    assert_eq!(menu.picker.len(), 2);
+    assert_eq!(menu.picker.len(), 1);
     assert_eq!(menu.picker.selected().unwrap().label, "local/ready");
+    app.menu.as_mut().unwrap().paste("missing");
+    assert_eq!(app.menu.as_ref().unwrap().picker.len(), 0);
+    app.menu.as_mut().unwrap().query.clear();
     app.menu.as_mut().unwrap().paste("off");
     let menu = app.menu.as_ref().unwrap();
     assert_eq!(menu.picker.len(), 1);

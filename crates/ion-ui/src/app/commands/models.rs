@@ -383,12 +383,12 @@ impl TuiApp {
         };
         menu.loading = !restore && refresh.is_none();
         menu.warning = refresh.and_then(Result::err);
-        // Cycle order can include placeholders for unresolved patterns. Never
-        // let one promote an offline catalog entry into the browse list.
-        let offline: std::collections::HashSet<_> =
-            snapshot.offline.iter().map(|r| &r.id).collect();
+        // Cycle order can include placeholders for unresolved patterns. Only
+        // promote real catalog rows into the favorites prefix.
+        let catalog_ids: std::collections::HashSet<_> =
+            snapshot.rows.iter().map(|r| &r.id).collect();
         let mut seen = std::collections::HashSet::new();
-        scoped.retain(|r| !offline.contains(&r.id) && seen.insert(r.id.clone()));
+        scoped.retain(|r| catalog_ids.contains(&r.id) && seen.insert(r.id.clone()));
         snapshot.rows.retain(|r| seen.insert(r.id.clone()));
         snapshot.offline.retain(|r| seen.insert(r.id.clone()));
         let browse_len = scoped.len() + snapshot.rows.len();
