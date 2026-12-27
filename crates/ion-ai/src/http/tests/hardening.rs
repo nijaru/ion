@@ -6,8 +6,98 @@ fn timeouts() -> HttpTimeouts {
     HttpTimeouts {
         headers: Duration::from_millis(40),
         diagnostic: Duration::from_millis(40),
-        sse_idle: Duration::from_millis(40),
+        sse_idle: Some(Duration::from_millis(40)),
         ..HttpTimeouts::default()
+    }
+}
+
+fn incoming(body: reqwest::Body) -> Incoming {
+    Incoming::new(
+        ::http::Response::new(body).into(),
+        WireFormat::Responses,
+        ProviderId("openai".into()),
+        "model",
+        Secrets::default(),
+        HttpTimeouts::default().sse_idle,
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn default_stream_waits_fifteen_minutes_with_or_without_comments() {
+    for intervals in [1, 90] {
+        let requests = std::cell::Cell::new(0);
+        let rx = exchange::stream(
+            request("openai").into(),
+            Url::parse("https://example.com/v1/responses").unwrap(),
+            json!({}),
+            HttpRetryConfig::default(),
+            WireFormat::Responses,
+            |_, _| {
+                requests.set(requests.get() + 1);
+                let chunks = stream::iter(1..=intervals).then(move |i| async move {
+                    tokio::time::sleep(Duration::from_secs(900 / intervals)).await;
+                    let data = if i == intervals {
+                        "data: {\"type\":\"response.completed\",\"response\":{}}\n\n"
+                    } else {
+                        ": heartbeat\n\n"
+                    };
+                    Ok::<_, std::io::Error>(Bytes::from_static(data.as_bytes()))
+                });
+                std::future::ready(Ok(incoming(reqwest::Body::wrap_stream(chunks))))
+            },
+        )
+        .await
+        .unwrap();
+        pin_mut!(rx);
+        assert!(matches!(rx.next().await, Some(Ok(StreamEvent::Done(_)))));
+        assert_eq!(requests.get(), 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancellation_wins_against_silence_and_always_ready_ignored_frames() {
+    for body in [
+        reqwest::Body::wrap_stream(stream::pending::<std::io::Result<Bytes>>()),
+        reqwest::Body::wrap_stream(
+            stream::repeat_with(|| {
+                Ok::<_, std::io::Error>(Bytes::from_static(b"data: {\"type\":\"unknown\"}\n\n"))
+            })
+            .take(100_000),
+        ),
+    ] {
+        let mut rx = incoming(body);
+        let task = tokio::spawn(async move { rx.next().await });
+        tokio::task::yield_now().await;
+        task.abort();
+        let result = tokio::time::timeout(Duration::from_millis(10), task)
+            .await
+            .unwrap();
+        assert!(result.unwrap_err().is_cancelled());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn compaction_has_its_own_chunk_watchdog() {
+    for compact_body in [None, Some(Duration::from_secs(120))] {
+        let client = HttpClient::with_timeouts(
+            endpoint("https://example.com", WireFormat::Responses),
+            HttpTimeouts {
+                compact_body,
+                ..timeouts()
+            },
+        )
+        .unwrap();
+        let chunks = stream::iter(["{", "}"]).then(|data| async move {
+            tokio::time::sleep(Duration::from_secs(121)).await;
+            Ok::<_, std::io::Error>(Bytes::from_static(data.as_bytes()))
+        });
+        let resp = ::http::Response::new(reqwest::Body::wrap_stream(chunks));
+        let result = client.compact_body(resp.into()).await;
+        if compact_body.is_some() {
+            assert!(matches!(result, Err(WireError::Transport(_))));
+        } else {
+            assert_eq!(result.unwrap(), b"{}");
+        }
     }
 }
 
@@ -65,6 +155,7 @@ fn stalled_response_headers_time_out() {
 #[test]
 fn stalled_diagnostics_and_comment_only_streams_time_out() {
     runtime().block_on(async {
+        tokio::time::pause();
         let chunks = stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(
             b"provider said",
         ))])
@@ -99,10 +190,13 @@ fn stalled_diagnostics_and_comment_only_streams_time_out() {
             Secrets::default(),
             timeouts().sse_idle,
         );
+        let start = tokio::time::Instant::now();
         let err = tokio::time::timeout(Duration::from_secs(1), rx.next())
             .await
             .unwrap()
             .unwrap_err();
+        // Tokio may round the deadline up to the next timer tick.
+        assert!((40..=41).contains(&start.elapsed().as_millis()));
         assert!(matches!(err, WireError::Transport(s) if s.contains("without progress")));
     });
 }
@@ -173,7 +267,7 @@ fn redacts_all_needles_before_shortening_http_and_sse_errors() {
                     ProviderId("openai".into()),
                     "model",
                     secrets.clone(),
-                    Duration::from_secs(1),
+                    None,
                 );
                 assert_redacted(rx.next().await.unwrap_err(), secret, n);
             }
@@ -201,7 +295,7 @@ fn gemini_http_done_includes_trailing_usage() {
         ProviderId("gemini".into()),
         "model",
         Secrets::default(),
-        Duration::from_secs(1),
+        None,
     );
     runtime().block_on(async {
         let Some(StreamEvent::Done(resp)) = rx.next().await.unwrap() else {
@@ -224,7 +318,7 @@ fn buffered_heartbeats_yield_before_consuming_the_entire_body() {
             ProviderId("openai".into()),
             "model",
             Secrets::default(),
-            Duration::from_secs(10),
+            None,
         );
         tokio::spawn(async move {
             tokio::select! {

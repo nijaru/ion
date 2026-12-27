@@ -43,7 +43,10 @@ pub struct HttpTimeouts {
     pub connect: Duration,
     pub headers: Duration,
     pub diagnostic: Duration,
-    pub sse_idle: Duration,
+    /// Maximum time without protocol progress. SSE comments do not count.
+    pub sse_idle: Option<Duration>,
+    /// Maximum wait for each non-streaming compaction body chunk.
+    pub compact_body: Option<Duration>,
 }
 
 impl Default for HttpTimeouts {
@@ -52,7 +55,8 @@ impl Default for HttpTimeouts {
             connect: Duration::from_secs(15),
             headers: Duration::from_secs(60),
             diagnostic: Duration::from_secs(10),
-            sse_idle: Duration::from_secs(120),
+            sse_idle: None,
+            compact_body: None,
         }
     }
 }

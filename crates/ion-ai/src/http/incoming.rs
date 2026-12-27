@@ -12,7 +12,7 @@ use crate::{
 pub(super) struct Incoming {
     secrets: Secrets,
     id: String,
-    idle: Duration,
+    idle: Option<Duration>,
     active: Option<(reqwest::Response, Decoder)>,
     eof: bool,
     chunk: Bytes,
@@ -28,7 +28,7 @@ impl Incoming {
         provider: ProviderId,
         model: &str,
         secrets: Secrets,
-        idle: Duration,
+        idle: Option<Duration>,
     ) -> Self {
         Self {
             id: request_id(body.headers(), &secrets),
@@ -52,7 +52,7 @@ impl Incoming {
     }
 
     async fn receive(&mut self) -> Result<Option<StreamEvent>, WireError> {
-        let mut deadline = Instant::now() + self.idle;
+        let mut deadline = self.idle.map(|idle| Instant::now() + idle);
         loop {
             if let Some(ev) = self.out.pop_front() {
                 return Ok(Some(ev));
@@ -63,7 +63,7 @@ impl Incoming {
             // Buffered comments and silent frames may never return an event
             // to the caller's cancellation loop or wait for socket readiness.
             tokio::task::consume_budget().await;
-            if Instant::now() >= deadline {
+            if deadline.is_some_and(|at| Instant::now() >= at) {
                 return Err(idle_timeout());
             }
             if let Some((ev, from_eof)) = self.frames.pop_front() {
@@ -84,7 +84,7 @@ impl Incoming {
                 };
                 let done = frame.done();
                 if let Frame::Progress(out) = frame {
-                    deadline = Instant::now() + self.idle;
+                    deadline = self.idle.map(|idle| Instant::now() + idle);
                     if done && let Some((body, _)) = self.active.take() {
                         self.frames.clear();
                         if !self.eof {
@@ -106,11 +106,13 @@ impl Incoming {
                     .transpose();
             }
             if self.chunk.is_empty() {
-                match timeout_at(deadline, body.chunk())
-                    .await
-                    .map_err(|_| idle_timeout())?
-                    .map_err(transport)?
-                {
+                let chunk = match deadline {
+                    Some(at) => timeout_at(at, body.chunk())
+                        .await
+                        .map_err(|_| idle_timeout())?,
+                    None => body.chunk().await,
+                };
+                match chunk.map_err(transport)? {
                     Some(chunk) => self.chunk = chunk,
                     None => {
                         self.eof = true;

@@ -65,22 +65,37 @@ impl HttpClient {
             _ => return Err(invalid("unsupported native compaction route")),
         };
         let body = serde_json::to_vec(&body).map_err(|_| invalid("invalid compaction request"))?;
-        let mut response = self.post(url, body.into(), headers, &secrets).await?;
-        let mut data = Vec::new();
-        while let Some(chunk) = tokio::time::timeout(self.timeouts.sse_idle, response.chunk())
+        let response = self.post(url, body.into(), headers, &secrets).await?;
+        let data = self
+            .compact_body(response)
             .await
-            .map_err(|_| WireError::Transport("compaction response timed out".into()))?
-            .map_err(|err| secrets.error(transport(err)))?
-        {
-            if data.len().saturating_add(chunk.len()) > 1024 * 1024 {
-                return Err(WireError::Protocol("oversized compaction response".into()));
-            }
-            data.extend_from_slice(&chunk);
-        }
+            .map_err(|err| secrets.error(err))?;
         if self.wire == WireFormat::Responses {
             decode_window(&data, source, req.envelope_hash()).map(NativeSummary::Window)
         } else {
             decode(&data, source).map(NativeSummary::Signed)
+        }
+    }
+
+    pub(super) async fn compact_body(
+        &self,
+        mut response: reqwest::Response,
+    ) -> Result<Vec<u8>, WireError> {
+        let mut data = Vec::new();
+        loop {
+            let chunk = match self.timeouts.compact_body {
+                Some(wait) => tokio::time::timeout(wait, response.chunk())
+                    .await
+                    .map_err(|_| WireError::Transport("compaction response timed out".into()))?,
+                None => response.chunk().await,
+            };
+            let Some(chunk) = chunk.map_err(transport)? else {
+                return Ok(data);
+            };
+            if data.len().saturating_add(chunk.len()) > 1024 * 1024 {
+                return Err(WireError::Protocol("oversized compaction response".into()));
+            }
+            data.extend_from_slice(&chunk);
         }
     }
 }

@@ -570,7 +570,7 @@ data: {"type":"response.completed","response":{"id":"r"}}
         ProviderId("openai".into()),
         "model",
         Secrets::default(),
-        Duration::from_secs(1),
+        None,
     );
     runtime().block_on(async {
         assert_eq!(rx.next().await.unwrap(), Some(StreamEvent::TextDelta("héllo 🦀".into())));

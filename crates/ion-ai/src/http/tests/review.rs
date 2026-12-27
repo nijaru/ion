@@ -45,7 +45,7 @@ fn line_terminated_claude_stop_is_dispatched_at_eof() {
                 ProviderId("anthropic".into()),
                 "model",
                 Secrets::default(),
-                Duration::from_secs(1),
+                None,
             );
             let ev = rx.next().await;
             if tail == stop {
@@ -241,7 +241,7 @@ async fn stream_errors_keep_the_redacted_upstream_request_id() {
             ProviderId("openai".into()),
             "model",
             Secrets::new(&ep),
-            Duration::from_secs(1),
+            None,
         );
         let msg = rx.next().await.unwrap_err().to_string();
         assert!(msg.starts_with(expected), "{msg}");
@@ -259,7 +259,7 @@ async fn synthetic_response(code: u16, body: String) -> Result<Incoming, WireErr
             ProviderId("openai".into()),
             "model",
             Secrets::default(),
-            Duration::from_secs(1),
+            None,
         ))
     } else {
         Err(status(resp.into(), &Secrets::default(), Duration::from_secs(1)).await)
@@ -377,7 +377,7 @@ fn inline_image_error_is_classified_and_redacted() {
         ProviderId("openai".into()),
         "model",
         Secrets::new(&ep),
-        Duration::from_secs(1),
+        None,
     );
     assert_eq!(
         runtime().block_on(rx.next()),
@@ -412,7 +412,7 @@ fn clean_chat_eof_and_partial_done_are_distinct_without_sockets() {
                 ProviderId("openai".into()),
                 "model",
                 Secrets::default(),
-                Duration::from_secs(1),
+                None,
             );
             let ev = rx.next().await;
             if tail.is_empty() {
@@ -457,7 +457,7 @@ fn http_200_stream_errors_redact_the_key() {
                             api_key: Some(key.into()),
                             ..endpoint("https://example.com", WireFormat::Responses)
                         }),
-                        Duration::from_secs(1),
+                        None,
                     )))
                 },
             )
@@ -488,7 +488,7 @@ fn eof_during_multiline_sse_json_is_truncated_stream_and_stream_status_codes_mat
                 "https://example.com",
                 WireFormat::ChatCompletions,
             )),
-            Duration::from_secs(1),
+            None,
         );
         let err = incoming.next().await.unwrap_err();
         assert!(matches!(err, WireError::TruncatedStream(_)), "{err:?}");
@@ -506,7 +506,7 @@ fn eof_during_multiline_sse_json_is_truncated_stream_and_stream_status_codes_mat
                     "https://example.com",
                     WireFormat::ChatCompletions,
                 )),
-                Duration::from_secs(1),
+                None,
             );
             let err = incoming.next().await.unwrap_err();
             assert!(matches!(err, WireError::Transport(_)), "{code}: {err:?}");
