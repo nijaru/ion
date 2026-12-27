@@ -29,7 +29,7 @@ impl<H: TuiHost> Task<H> {
         }
     }
 
-    pub(in crate::app) async fn close(mut self, mode: CloseMode) -> Result<(), String> {
+    pub(in crate::app) async fn close(self, mode: CloseMode) -> Result<(), String> {
         let mut errors = Vec::new();
         let label = format!(
             "{} ({})",
@@ -52,7 +52,7 @@ impl<H: TuiHost> Task<H> {
                 }
             }
         }
-        if let Some(job) = &mut self.waits.compact
+        if let Some(job) = self.waits.compact
             && let Err(err) = job.wait().await
         {
             errors.push(err.to_string());

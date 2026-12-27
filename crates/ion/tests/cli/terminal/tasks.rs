@@ -250,14 +250,23 @@ async fn open_tasks_keeps_the_filtered_selection_when_a_parked_run_finishes() {
     })
     .await;
     let screen = tty.parser.screen().contents();
-    assert!(screen.contains("#1") && screen.contains("#2"), "{screen}");
+    let labels: Vec<_> = screen
+        .lines()
+        .filter_map(|s| {
+            s.split_once(" · review change")
+                .map(|(prefix, _)| prefix.trim().to_owned())
+        })
+        .collect();
+    assert_eq!(labels.len(), 2, "{screen}");
+    assert_ne!(labels[0], labels[1].trim_start_matches("› "));
+    assert!(labels[1].starts_with("› "));
     say(&mut alpha, "alpha complete").await;
     tty.until_frame("same selection after background completion", |s| {
         s.contains("Open tasks (2/2)")
             && s.lines()
-                .any(|l| l.contains("review") && l.contains("#1 · finished"))
+                .any(|l| l.contains(&labels[1]) && l.contains(" · finished"))
             && s.lines()
-                .any(|l| l.contains("review") && l.contains("#2 · running"))
+                .any(|l| l.contains(&labels[0]) && l.contains(" · running"))
     })
     .await;
     tty.send("\r").await;

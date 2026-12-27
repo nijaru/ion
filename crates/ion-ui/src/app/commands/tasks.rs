@@ -2,7 +2,7 @@ use super::{Choice, MenuKind, PickerRow, TuiApp, prompts::preview};
 use crate::{Task, display::clip};
 use futures_util::{FutureExt, stream::FuturesUnordered};
 use ion_session::{ItemKind, TurnOutcome};
-use std::{collections::HashMap, time::Duration};
+use std::collections::HashMap;
 
 impl TuiApp {
     pub(in crate::app) fn task_label(&self) -> String {
@@ -49,9 +49,18 @@ impl TuiApp {
                 available: task.session.terminal_error().is_none(),
             })
             .collect();
-        distinguish(&mut rows);
+        // Use a stable suffix only when the visible labels collide. A task's
+        // position in the switcher changes every time another view opens.
+        let mut counts = HashMap::new();
+        for row in &rows {
+            *counts.entry(row.label.clone()).or_insert(0) += 1;
+        }
         let updates = FuturesUnordered::new();
         for (row, task) in rows.iter_mut().zip(parked.iter().rev()) {
+            if counts[&row.label] > 1 {
+                row.label
+                    .insert_str(0, &format!("{:06x} · ", task.id.as_u128() & 0xffffff));
+            }
             if !row.available {
                 row.label.push_str(" · unavailable");
                 continue;
@@ -117,35 +126,10 @@ async fn finished<H>(task: &Task<H>, mut row: PickerRow<Choice>) -> PickerRow<Ch
                 TurnOutcome::Completed => " · finished",
             },
         });
-    } else if task.waits.compact.is_some() {
-        // Manual compaction has a single-consumer result. Leave it for reattach.
-        loop {
-            match task.session.status_detail().await {
-                Ok(status) if status.compacting => {
-                    tokio::time::sleep(Duration::from_millis(500)).await
-                }
-                Ok(_) => break,
-                Err(_) => {
-                    row.available = false;
-                    row.label.push_str(" · unavailable");
-                    break;
-                }
-            }
-        }
+    } else if let Some(job) = &task.waits.compact
+        && job.wait().await.is_err()
+    {
+        row.label.push_str(" · failed");
     }
     row
-}
-
-fn distinguish(rows: &mut [PickerRow<Choice>]) {
-    let mut counts = HashMap::new();
-    for row in rows.iter() {
-        *counts.entry(row.label.clone()).or_insert(0) += 1;
-    }
-    counts.retain(|_, n| *n > 1);
-    for row in rows {
-        if let Some(n) = counts.get_mut(&row.label) {
-            row.label.push_str(&format!(" #{n}"));
-            *n -= 1;
-        }
-    }
 }

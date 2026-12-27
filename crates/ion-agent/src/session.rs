@@ -107,7 +107,7 @@ impl Runtime {
 
 pub struct Compaction {
     cancel: tokio_util::sync::CancellationToken,
-    rx: oneshot::Receiver<Result<CompactOutcome, RuntimeError>>,
+    rx: futures_util::future::Shared<oneshot::Receiver<Result<CompactOutcome, RuntimeError>>>,
 }
 
 impl Compaction {
@@ -115,8 +115,9 @@ impl Compaction {
         self.cancel.cancel();
     }
 
-    pub async fn wait(&mut self) -> Result<CompactOutcome, RuntimeError> {
-        (&mut self.rx).await.map_err(|_| RuntimeError::Closed)?
+    /// Observing completion in one view leaves the same receipt for other waiters.
+    pub async fn wait(&self) -> Result<CompactOutcome, RuntimeError> {
+        self.rx.clone().await.map_err(|_| RuntimeError::Closed)?
     }
 }
 

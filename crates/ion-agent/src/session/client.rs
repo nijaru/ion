@@ -1,3 +1,4 @@
+use futures_util::FutureExt;
 use ion_ai::{ContentPart, Effort, Message, ModelRef, Role};
 use ion_session::{ExecutionId, Record, RequestKey, Seq, SessionId, SqliteHistory, TurnId};
 use std::{path::Path, sync::Arc};
@@ -270,7 +271,10 @@ impl SessionClient {
             })
             .await
             .map_err(|_| self.closed())?;
-        Ok(Compaction { cancel, rx })
+        Ok(Compaction {
+            cancel,
+            rx: rx.shared(),
+        })
     }
 
     pub fn terminal_error(&self) -> Option<RuntimeError> {

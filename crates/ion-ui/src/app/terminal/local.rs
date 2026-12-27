@@ -192,7 +192,11 @@ pub(super) async fn drive<W: Write, H: TuiHost>(
                         .run
                         .as_ref()
                         .is_some_and(|run| run.wait().now_or_never().is_none())
-                        || task.waits.compact.is_some()
+                        || task
+                            .waits
+                            .compact
+                            .as_ref()
+                            .is_some_and(|job| job.wait().now_or_never().is_none())
                         || !task.session.commands().is_empty()
                 })
             {
@@ -477,7 +481,7 @@ pub(super) async fn drive<W: Write, H: TuiHost>(
                 waits.run = None;
                 commands::joined(app, end)?;
             }
-            out = optional(waits.compact.as_mut().map(|job| job.wait())) => {
+            out = optional(waits.compact.as_ref().map(|job| job.wait())) => {
                 waits.compact = None;
                 waits.cancelling = false;
                 finish_compaction(app, out);

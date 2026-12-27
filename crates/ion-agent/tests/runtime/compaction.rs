@@ -837,7 +837,7 @@ async fn in_flight_manual_compaction_cancels_before_cut_and_allows_route_replace
     let s = rt.open_memory().await.unwrap();
     s.prompt("preserve this").await.unwrap();
     let rev = s.status().await.unwrap().0;
-    let mut job = s.start_compact(None).await.unwrap();
+    let job = s.start_compact(None).await.unwrap();
     old.0.notified().await;
     let new = Arc::new(ScriptedProvider::new([say("replacement summary")]));
     assert!(matches!(
@@ -846,6 +846,9 @@ async fn in_flight_manual_compaction_cancels_before_cut_and_allows_route_replace
         Err(RuntimeError::Compacting)
     ));
     job.cancel();
+    let (first, second) = tokio::join!(job.wait(), job.wait());
+    assert_eq!(first.unwrap(), CompactOutcome::Cancelled);
+    assert_eq!(second.unwrap(), CompactOutcome::Cancelled);
     assert_eq!(job.wait().await.unwrap(), CompactOutcome::Cancelled);
     assert_eq!(s.status().await.unwrap().0, rev);
     assert!(new.requests().is_empty());
