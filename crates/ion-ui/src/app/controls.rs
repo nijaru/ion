@@ -8,7 +8,7 @@ use ion_agent::Notice;
 
 use super::{
     Action, Mode, TuiApp, TuiError,
-    commands::{Preference, SKILL, Setting},
+    commands::{MenuKind, Preference, SKILL, Setting},
     history::shortcuts::Shortcut,
 };
 use crate::{FrameScheduler, Key, TermEvent};
@@ -139,7 +139,7 @@ impl TuiApp {
             TermEvent::PasteAborted | TermEvent::PasteTooLarge
                 if surface == Surface::Picker
                     && let Some(menu) = &mut self.menu
-                    && menu.request.len() > 0 =>
+                    && (menu.kind == MenuKind::ControlInput || menu.kind.request().is_some()) =>
             {
                 menu.picker.clear_selection();
                 menu.warning = Some("Paste discarded".into());
@@ -159,6 +159,9 @@ impl TuiApp {
                     && let Some(menu) = &mut self.menu =>
             {
                 if menu.request.len() > 0 {
+                    if matches!(menu.kind, MenuKind::Review(_)) {
+                        menu.picker.clear_selection();
+                    }
                     menu.request.scroll(isize::from(n));
                 } else {
                     let before = menu.picker.position();
@@ -296,7 +299,22 @@ impl TuiApp {
                     event,
                     TermEvent::Key(Key::Up | Key::Down | Key::PageUp | Key::PageDown)
                 ) || !self.inline() && matches!(event, TermEvent::MouseWheel(_)));
+            let confirming_control = event == TermEvent::Key(ACCEPT)
+                && self.menu.as_ref().is_some_and(|m| {
+                    m.kind.request().is_some()
+                        || matches!(
+                            m.kind,
+                            MenuKind::ControlInput | MenuKind::Job(_) | MenuKind::Agent
+                        )
+                });
             self.step(event, None)?;
+            if confirming_control {
+                // Key repeat from a control must not submit the draft beneath it.
+                while input
+                    .pop_front_if(|e| *e == TermEvent::Key(ACCEPT))
+                    .is_some()
+                {}
+            }
             // Let the renderer acknowledge locally filtered or navigated rows
             // before consuming a bundled confirmation. Async replacements still
             // invalidate that acknowledgement.

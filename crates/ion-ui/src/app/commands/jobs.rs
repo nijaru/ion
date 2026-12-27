@@ -13,6 +13,10 @@ fn state(job: &ManagedCommand) -> &'static str {
     }
 }
 
+fn summary(job: &ManagedCommand) -> String {
+    format!("{:08x}  {} · ", job.id.as_u128() as u32, state(job))
+}
+
 fn jobs(session: &SessionClient, idle: bool) -> Vec<PickerRow<Choice>> {
     let mut commands = session.commands();
     // Keep pending stops and results that can't yet be collected behind usable controls.
@@ -23,14 +27,10 @@ fn jobs(session: &SessionClient, idle: bool) -> Vec<PickerRow<Choice>> {
     });
     commands
         .into_iter()
-        .map(|job| {
-            let id = job.id.to_string();
-            let label = format!("{}  {} · ", &id[id.len() - 8..], state(&job));
-            PickerRow {
-                id: Choice::Job(job.id),
-                label: preview(label, job.label.as_deref().unwrap_or("via tool"), 0),
-                available: true,
-            }
+        .map(|job| PickerRow {
+            id: Choice::Job(job.id),
+            label: preview(summary(&job), job.label.as_deref().unwrap_or("via tool"), 0),
+            available: true,
         })
         .collect()
 }
@@ -48,7 +48,7 @@ fn controls(job: &ManagedCommand, idle: bool) -> Vec<PickerRow<Choice>> {
     if job.state == CommandState::Finished {
         add(Choice::Collect(id), "Collect result locally");
     }
-    if idle && job.state == CommandState::Running {
+    if job.state == CommandState::Running {
         add(Choice::SendLine(id), "Send a line of input");
         add(Choice::CloseInput(id), "Close stdin");
     }
@@ -101,7 +101,7 @@ impl TuiApp {
             Some(job) => {
                 let tail = job.tail.trim_end();
                 let start = tail.char_indices().rev().nth(42).map_or(0, |(i, _)| i);
-                let detail = preview(format!("{id} · {}  ", state(&job)), &tail[start..], 0);
+                let detail = preview(summary(&job), &tail[start..], 0);
                 (controls(&job, idle), Some(detail))
             }
         };
@@ -112,9 +112,34 @@ impl TuiApp {
         if menu.all_rows != rows {
             menu.all_rows = rows;
             menu.picker.replace(menu.all_rows.clone());
+            if matches!(
+                menu.picker.selected().map(|row| &row.id),
+                Some(Choice::StopJob(_))
+            ) {
+                menu.picker.clear_selection();
+            }
             self.scheduler.immediate();
         }
     }
+}
+
+#[test]
+fn discarded_stdin_paste_cannot_send_the_prefix() {
+    let mut app = TuiApp::new(80, 24);
+    app.open_menu(
+        MenuKind::ControlInput,
+        vec![PickerRow {
+            id: Choice::SendLine(Uuid::nil()),
+            label: "reader".into(),
+            available: true,
+        }],
+        None,
+    );
+    app.key(crate::Key::Char('x'));
+    app.step(crate::TermEvent::PasteTooLarge, None).unwrap();
+    app.key(crate::Key::Enter);
+    assert_eq!(app.next_action(), None);
+    assert_eq!(app.menu.as_ref().unwrap().query, "x");
 }
 
 #[test]

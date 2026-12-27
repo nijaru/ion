@@ -774,8 +774,9 @@ impl TuiApp {
                     // Keep the typed target on the confirmation row, separate from
                     // the prompt and its recall, even if the roster changes.
                     let target = menu.target_label().unwrap_or("Unavailable");
-                    let label = if matches!(choice, Choice::SendLine(_)) {
-                        format!("Recorded locally · not for secrets · {target}")
+                    let stdin = matches!(choice, Choice::SendLine(_));
+                    let label = if stdin {
+                        target.to_owned()
                     } else {
                         format!("Steer agent · {target}")
                     };
@@ -784,7 +785,11 @@ impl TuiApp {
                         label,
                         available: true,
                     };
+                    self.status = None;
                     self.open_menu(MenuKind::ControlInput, vec![row], None);
+                    if stdin && let Some(menu) = &mut self.menu {
+                        menu.detail = Some("Recorded locally · not for secrets".into());
+                    }
                     return true;
                 }
                 Choice::SendLine(id) => Action::Interact {
@@ -840,7 +845,10 @@ impl TuiApp {
                     return true;
                 }
             };
-            self.menu = None;
+            // Keep the line in its own editor until admission, never the prompt.
+            if !action.sends_line() {
+                self.menu = None;
+            }
             self.actions.push_back(action);
         }
         true

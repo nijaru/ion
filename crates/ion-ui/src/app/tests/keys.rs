@@ -314,7 +314,7 @@ fn unexpected_arguments_never_execute_a_command_or_discard_the_draft() {
         "/copy last",
         "/agents steer 00000000-0000-0000-0000-000000000000 correction",
         "/agents stop 00000000-0000-0000-0000-000000000000",
-        "/jobs send 00000000-0000-0000-0000-000000000000 line",
+        "/commands send 00000000-0000-0000-0000-000000000000 line",
     ] {
         let mut app = TuiApp::new(80, 24);
         app.composer.insert(draft);

@@ -665,6 +665,33 @@ fn uncertain_admission_does_not_offer_input_for_resubmission() {
 }
 
 #[test]
+fn busy_stdin_preserves_the_line_but_a_lost_receipt_does_not() {
+    use crate::{PickerRow, app::commands::Choice};
+    let mut app = TuiApp::new(80, 24);
+    let id = uuid::Uuid::nil();
+    app.open_menu(
+        MenuKind::ControlInput,
+        vec![PickerRow {
+            id: Choice::SendLine(id),
+            label: "reader".into(),
+            available: true,
+        }],
+        None,
+    );
+    app.key(crate::Key::Char('x'));
+    let action = || Action::Interact {
+        id,
+        input: Some("x\n".into()),
+    };
+    let busy = ion_session::JournalError::Busy("busy".into());
+    completed(&mut app, action(), Err(busy.into())).unwrap();
+    assert_eq!(app.menu.as_ref().unwrap().query, "x");
+    let lost = ion_session::JournalError::CommitUncertain("lost".into());
+    assert!(completed(&mut app, action(), Err(lost.into())).is_err());
+    assert!(app.menu.is_none() && app.composer.text().is_empty());
+}
+
+#[test]
 fn busy_shell_restores_the_command_without_releasing_dependent_work() {
     for draft in ["", "new draft"] {
         let mut app = TuiApp::new(80, 24);

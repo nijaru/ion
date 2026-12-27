@@ -21,20 +21,26 @@ pub(super) enum Stop {
 }
 
 impl Action {
+    pub(super) fn sends_line(&self) -> bool {
+        matches!(self, Self::SteerAgent { .. })
+            || matches!(self, Self::Interact { input: Some(line), .. } if !line.is_empty())
+    }
+
     fn holds_draft(&self) -> bool {
         // Once navigation has been requested, buffered edits belong after
         // the switch, even if it must wait for an admission or interrupt.
-        matches!(
-            self,
-            Self::SendImage
-                | Self::New
-                | Self::Switch(_)
-                | Self::Tasks
-                | Self::Attach(_)
-                | Self::Tree(_)
-                | Self::Fork(_)
-                | Self::CloneSession
-        )
+        self.sends_line()
+            || matches!(
+                self,
+                Self::SendImage
+                    | Self::New
+                    | Self::Switch(_)
+                    | Self::Tasks
+                    | Self::Attach(_)
+                    | Self::Tree(_)
+                    | Self::Fork(_)
+                    | Self::CloneSession
+            )
     }
 
     pub(super) fn admits(&self) -> bool {

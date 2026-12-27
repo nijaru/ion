@@ -162,6 +162,10 @@ impl RequestView {
         self.lines.len()
     }
 
+    fn at_end(&self) -> bool {
+        self.page > 0 && self.top + self.page >= self.len()
+    }
+
     pub(in crate::app) fn scroll(&mut self, delta: isize) {
         self.top = self
             .top
@@ -180,7 +184,7 @@ impl RequestView {
             if self.top > 0 {
                 frame.put_str(x, area.start, "↑", DIM);
             }
-            if self.top + self.page < self.len() {
+            if !self.at_end() {
                 frame.put_str(x, area.end - 1, "↓", DIM);
             }
         }
@@ -288,7 +292,8 @@ impl TuiApp {
             return true;
         }
         let page = menu.request.page as isize;
-        if matches!(menu.kind, MenuKind::Review(_)) && key != ACCEPT {
+        let review = matches!(menu.kind, MenuKind::Review(_));
+        if review && key != ACCEPT {
             menu.picker.clear_selection();
         }
         match key {
@@ -296,6 +301,8 @@ impl TuiApp {
             Key::PageDown => menu.request.scroll(page),
             Key::Home => menu.request.scroll(-isize::MAX),
             Key::End => menu.request.scroll(isize::MAX),
+            // Never arm Allow while part of the command is below the fold.
+            Key::Down if review && !menu.request.at_end() => menu.request.scroll(page),
             Key::Up | Key::Down => {
                 menu.picker.scroll_by(if key == Key::Up { -1 } else { 1 });
             }
@@ -317,7 +324,7 @@ impl TuiApp {
             Choice::Decline => Decision::Decline,
             Choice::Dismiss => Decision::Dismiss,
             Choice::Deny => Decision::Deny,
-            Choice::Allow if self.size.0 >= 24 && self.size.1 >= 6 && page > 0 => {
+            Choice::Allow if self.size.0 >= 24 && self.size.1 >= 6 && menu.request.at_end() => {
                 Decision::AllowOnce
             }
             _ => return true,
@@ -328,7 +335,6 @@ impl TuiApp {
         match host.respond(id, decision) {
             Ok(()) => {
                 self.menu = None;
-                self.status = Some("Inbox updated".into());
                 self.refresh_inbox(Some(&host));
             }
             Err(err) => menu.warning = Some(err.into()),

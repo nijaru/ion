@@ -14,7 +14,7 @@ use super::{
     actions::{compact_status, host_action, save_prefs},
     artifacts, auth, editor, replay,
 };
-use crate::app::{session::Snapshot, skill, turns::ManualCompact};
+use crate::app::{commands::MenuKind, session::Snapshot, skill, turns::ManualCompact};
 use crate::{Action, ShadowDiff, Task, TuiApp, TuiError, TuiHost, app::host::tasks::Waits};
 
 mod commands;
@@ -152,7 +152,12 @@ pub(super) async fn drive<W: Write, H: TuiHost>(
         app.poll_input_history();
         let before = app.ui_prefs();
         let opening = app.menu.is_none();
-        let confirming = !review_typeahead && app.pump_input(events, out)?;
+        let sending = command.is_some()
+            && app
+                .menu
+                .as_ref()
+                .is_some_and(|m| m.kind == MenuKind::ControlInput);
+        let confirming = !sending && !review_typeahead && app.pump_input(events, out)?;
         if !confirming {
             app.refresh_agents(session);
             if !task_updates.is_empty() && !app.tasks_open() {
@@ -436,7 +441,7 @@ pub(super) async fn drive<W: Write, H: TuiHost>(
         tokio::select! {
             // Buffered edits wait for the admission receipt. A full input batch
             // leaves the descriptor readable, so don't spin on readiness.
-            ready = input, if !app.holds_draft() || events.is_empty() => ready?,
+            ready = input, if (!sending && !app.holds_draft()) || events.is_empty() => ready?,
             res = signal.recv(false) => return Err(TuiError::Signal(res?)),
             result = optional(branch.as_mut()) => {
                 branch = None;

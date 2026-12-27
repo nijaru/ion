@@ -664,13 +664,15 @@ async fn jobs_stop_one_reader_and_send_a_line_only_to_the_other() {
     .await;
     tty.send("beta\r").await;
     tty.until_frame("live job controls", |frame| {
-        frame.contains(&ids[1])
+        frame.contains(&ids[1][ids[1].len() - 8..])
             && frame.contains("Request stop")
-            && !frame.contains("Send a line of input")
-            && !frame.contains("Close stdin")
+            && !frame.contains("› Request stop")
             && frame.contains("waiting-beta")
     })
     .await;
+    // Enter on the disabled input row must not default to a destructive stop.
+    tty.send("\r\x1b[F").await;
+    tty.until_visible("› Request stop").await;
     tty.send("\r").await;
     tty.until_visible("Command stop requested").await;
     say(&mut conn, "Both launched").await;
@@ -690,7 +692,7 @@ async fn jobs_stop_one_reader_and_send_a_line_only_to_the_other() {
     .await;
     tty.send("\r").await;
     tty.until_frame("live job controls", |frame| {
-        frame.contains(&ids[0])
+        frame.contains(&ids[0][ids[0].len() - 8..])
             && frame.contains("Send a line of input")
             && frame.contains("waiting-alpha")
     })
@@ -702,7 +704,7 @@ async fn jobs_stop_one_reader_and_send_a_line_only_to_the_other() {
     .await;
     tty.send("\x1b[200~first\nsecond\x1b[201~\r").await;
     tty.until_visible("Enter one line").await;
-    tty.send("/quit local-value\r").await;
+    tty.send("/quit local-value\r\r").await;
     tty.until_idle("RECEIVED").await;
     super::shell::ended(&history, 3).await;
     assert_eq!(

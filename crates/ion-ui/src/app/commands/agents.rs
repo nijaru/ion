@@ -19,10 +19,10 @@ fn agents(session: &SessionClient) -> Vec<PickerRow<Choice>> {
             let model = agent.model();
             PickerRow {
                 label: format!(
-                    "{label} · {state} · {}/{} · {}",
+                    "{} · {label} · {state} · {}/{}",
+                    &run[run.len() - 6..],
                     model.provider.0,
-                    model.model.0,
-                    &run[run.len() - 8..]
+                    model.model.0
                 ),
                 id: Choice::Agent(agent.id()),
                 available: !agent.stopping(),
@@ -61,9 +61,8 @@ impl TuiApp {
         };
         let rows = agents(session);
         if rows != menu.all_rows {
-            let selected = menu.picker.selected().map(|row| row.id.clone());
             menu.all_rows = rows;
-            menu.filter(selected);
+            menu.picker.replace(menu.matching_rows());
             self.scheduler.immediate();
         }
     }

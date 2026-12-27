@@ -22,18 +22,20 @@ fn narrow_review_preserves_each_argument_and_distinguishes_literal_escapes() {
     let command = format!("printf \\u{{202e}}\u{202e}\n\x1b{spaces}tail");
     let request = request(RequestKind::Approval {
         reason: "Review Bash invocation".into(),
-        call: PreToolCall::new(
-            TurnId(1),
-            0,
-            "a".into(),
-            None,
-            "bash".into(),
-            json!({
+        call: PreToolCall {
+            origin: ion_agent::ToolOrigin::Proposed,
+            turn: TurnId(1),
+            idx: 0,
+            call_id: "a".into(),
+            parent: None,
+            tool: "bash".into(),
+            args: json!({
                 "command": command, "stdin": "\u{202e}\\u{202e}", "stop": false
             }),
-        ),
+        },
     });
     let mut app = TuiApp::new(24, 8);
+    app.set_mode(crate::Mode::Fullscreen);
     app.inbox.pending.push(request.clone());
     app.show_request(request.id);
     let mut shown = String::new();
@@ -54,9 +56,17 @@ fn narrow_review_preserves_each_argument_and_distinguishes_literal_escapes() {
             break;
         }
         let top = view.top;
-        app.key(Key::PageDown);
+        app.key(Key::Down);
+        assert!(app.menu.as_ref().unwrap().picker.selected().is_none());
         assert!(app.menu.as_ref().unwrap().request.top > top);
     }
+    app.key(Key::Down);
+    assert_eq!(
+        app.menu.as_ref().unwrap().picker.selected().unwrap().id,
+        Choice::Allow
+    );
+    app.step(crate::TermEvent::MouseWheel(-1), None).unwrap();
+    assert!(app.menu.as_ref().unwrap().picker.selected().is_none());
     assert!(shown.contains(r#"Workspace: "/workspace/with spaces/\u{202e}end""#));
     assert!(shown.contains(&format!("Command: {command:?}")));
     assert!(shown.contains(r#"Arg "stdin": "\u{202e}\\u{202e}""#));

@@ -99,7 +99,10 @@ async fn two_waiters() {
     tty.send(OPEN).await;
     tty.until_visible("Color applied").await;
     tty.send("\r\r").await;
-    tty.until_visible("Inbox updated").await;
+    tty.until_frame("note dismissed", |s| {
+        s.contains("alpha done") && !s.contains("FYI") && !s.contains("Inbox · all tasks")
+    })
+    .await;
     tty.send("/quit\r").await;
     tty.done().await;
 }

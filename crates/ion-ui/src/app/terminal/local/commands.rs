@@ -188,6 +188,20 @@ pub(super) fn completed(
     res: Result<Option<Run>, RuntimeError>,
 ) -> Result<Option<Run>, TuiError> {
     app.scheduler.immediate();
+    // Retain control input only on a definite refusal, never an uncertain receipt.
+    if action.sends_line()
+        && !matches!(
+            &res,
+            Err(RuntimeError::InvalidConfig(_)
+                | RuntimeError::AdmissionCancelled
+                | RuntimeError::Journal(JournalError::Busy(_))
+                | RuntimeError::Machine(_)
+                | RuntimeError::Compacting
+                | RuntimeError::PassiveTurn(_))
+        )
+    {
+        app.menu = None;
+    }
     if res.is_ok() {
         match &action {
             Action::Submit { text, .. } => {
