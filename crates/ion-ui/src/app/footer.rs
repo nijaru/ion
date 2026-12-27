@@ -15,6 +15,8 @@ use ion_ai::QuotaWindow;
 use ion_harness::routes::is_unconfigured;
 use std::{path::Path, sync::Arc};
 
+pub(super) const PHONE: u16 = 42;
+
 pub(super) fn workspace(cwd: &Path, branch: Option<String>) -> String {
     let dir = cwd.file_name().unwrap_or(cwd.as_os_str());
     let suffix = branch.map_or_else(String::new, |b| format!(" ({b})"));
@@ -31,6 +33,7 @@ impl Snapshot {
         (queued, editable): (usize, usize),
     ) -> Vec<Row> {
         let queue = (queued > 0).then(|| format!("{queued} queued"));
+        let unsent = (editable > 0).then(|| format!("{editable} unsent"));
         let ctx = self.context(usage);
         let (model, right, qualified) = self.model();
         let full = qualified.as_deref().unwrap_or(&right);
@@ -124,7 +127,7 @@ impl Snapshot {
             + context_room.max(width(&context, w) + 3 * usize::from(!context.is_empty()));
         let mut status = Row::default();
         append(&mut status, &context, style);
-        if budget <= usize::from(w) {
+        if budget <= usize::from(w) && (w > PHONE || editable == 0) {
             append(&mut status, full, DIM);
             let hint = restore(&mut workspace, &status);
             add_fitting(&mut workspace, metrics, cols(&status, w), w);
@@ -133,28 +136,43 @@ impl Snapshot {
                 .chain([align(workspace, status, w)])
                 .collect();
         }
+        // Compact layout allocates the operating state and model first. The
+        // queue includes accepted steers; only unsent entries can be restored.
+        let mut details = badges(
+            w,
+            self.read_only,
+            unsent.as_deref().or(queue.as_deref()),
+            if h < 8 { width(&model, w).min(6) } else { 0 },
+        );
         if h < 8 {
-            let (left, label) = priority(w, &right, &model, &context, style, cost.as_deref());
-            return vec![align(left, Row::plain(label, DIM), w)];
+            if details.spans.is_empty() {
+                let (left, label) = priority(w, &right, &model, &context, style, cost.as_deref());
+                return vec![align(left, Row::plain(label, DIM), w)];
+            }
+            let room = w.saturating_sub(cols(&details, w) as u16 + 2);
+            let label = clip_model(&model, &right, room);
+            return vec![align(details, Row::plain(label, DIM), w)];
         }
-        let mut details = Row::default();
+        if !fits(&details, &context, w) {
+            status = Row::default();
+        }
         let mut label = full.to_owned();
-        if !fits(&workspace, full, w) {
+        if !details.spans.is_empty() || !fits(&workspace, full, w) {
             workspace = Row::plain(clip(&self.dir, w), DIM);
             if !fits(&workspace, full, w) {
                 label = right.clone();
             }
             if !fits(&workspace, &label, w) {
-                let room = w.saturating_sub(2 + (w / 3).min(10)).max(w.min(22));
-                label = clip_model(&model, &right, room);
+                label = clip_model(&model, &right, w);
                 workspace = Row::plain(
                     clip(&self.dir, w.saturating_sub(width(&label, w) as u16 + 2)),
                     DIM,
                 );
             }
+            let mixed = editable > 0 && editable < queued;
             add_fitting(
                 &mut details,
-                [queue.as_deref(), read_only, ephemeral],
+                [queue.as_deref().filter(|_| mixed), ephemeral],
                 cols(&status, w),
                 w,
             );
@@ -302,7 +320,8 @@ impl Context {
 fn add_fitting<const N: usize>(row: &mut Row, fields: [Option<&str>; N], reserved: usize, w: u16) {
     for field in fields.into_iter().flatten() {
         let separator = if row.spans.is_empty() { 0 } else { 3 };
-        if cols(row, w) + separator + width(field, w) + reserved + 2 <= usize::from(w) {
+        let gap = if reserved == 0 { 0 } else { 2 };
+        if cols(row, w) + separator + width(field, w) + reserved + gap <= usize::from(w) {
             append(row, field, DIM);
         }
     }
@@ -311,6 +330,9 @@ fn add_fitting<const N: usize>(row: &mut Row, fields: [Option<&str>; N], reserve
 fn clip_model(model: &str, right: &str, w: u16) -> String {
     if width(right, w) <= usize::from(w) {
         return right.into();
+    }
+    if width(model, w) <= usize::from(w) {
+        return model.into();
     }
     let suffix = &right[model.len()..];
     let room = usize::from(w).saturating_sub(width(suffix, w));
@@ -413,6 +435,25 @@ fn quota_label(quota: &[QuotaWindow], now: u64) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
+fn badges(w: u16, read_only: bool, count: Option<&str>, model: usize) -> Row {
+    if !read_only && count.is_none() {
+        return Row::default();
+    }
+    let count = count.unwrap_or_default();
+    let room = usize::from(w).saturating_sub(model + 2 * usize::from(model != 0));
+    if !read_only {
+        return Row::plain(clip(count, room as u16), DIM);
+    }
+    for (label, gap) in [("read-only", " · "), ("read-only", " "), ("RO", " ")] {
+        let gap = if count.is_empty() { "" } else { gap };
+        let text = format!("{label}{gap}{count}");
+        if width(&text, w) <= room {
+            return Row::plain(text, DIM);
+        }
+    }
+    Row::plain(clip(&format!("RO {count}"), room as u16), DIM)
+}
+
 fn priority(
     w: u16,
     right: &str,
@@ -421,27 +462,20 @@ fn priority(
     style: Style,
     cost: Option<&str>,
 ) -> (Row, String) {
-    let min_model = 8 + width(&right[model.len()..], w);
-    for cost in cost.into_iter().chain([""]) {
-        let mut row = Row::default();
-        append(&mut row, text, style);
-        append(&mut row, cost, DIM);
-        if fits(&row, right, w) {
-            return (row, right.into());
-        }
-        let room = usize::from(w).saturating_sub(cols(&row, w) + 2);
-        if !model.is_empty() && (room >= min_model || (cost.is_empty() && room >= 8)) {
-            return (row, clip_model(model, right, room as u16));
-        }
+    let mut row = Row::default();
+    append(&mut row, text, style);
+    if fits(&row, right, w) {
+        add_fitting(&mut row, [cost], width(right, w), w);
+        return (row, right.into());
     }
-    (
-        Row::default(),
-        if model.is_empty() {
-            clip(text, w)
-        } else {
-            clip_model(model, right, w)
-        },
-    )
+    if model.is_empty() {
+        return (row.clipped(w), String::new());
+    }
+    let label = clip_model(model, right, w);
+    if !fits(&row, &label, w) {
+        row = Row::default();
+    }
+    (row, label)
 }
 
 fn append(row: &mut Row, text: &str, style: Style) {

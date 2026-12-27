@@ -19,9 +19,12 @@ impl Space {
             end: mut y,
             reserve,
         } = self;
-        let framed = h >= 4;
+        // Never spend the last warning or selected-choice row on chrome.
+        let warning = u16::from(menu.warning.is_some() || has_status);
+        let request = u16::from(menu.request.len() > 0);
+        let framed = h >= 4 && y > reserve + 1 + warning + request;
         let room = y.saturating_sub(reserve + 1 + u16::from(framed));
-        let filter = menu.filterable() && room >= 1;
+        let filter = menu.filterable() && room > warning + request;
         let room = room.saturating_sub(u16::from(filter));
         let describe = (matches!(
             menu.kind,
@@ -48,7 +51,7 @@ impl Space {
         } else {
             1
         };
-        let bottom = (framed && room > description_rows).then(|| take(&mut y, 1).start);
+        let bottom = (framed && room > description_rows + request).then(|| take(&mut y, 1).start);
         let description = take(&mut y, description_rows);
         let cap = y - u16::from(framed) - u16::from(filter);
         let detail_lines = detail_lines(menu, detail_room.max(1));
@@ -105,31 +108,32 @@ impl Space {
         }
     }
 
-    pub fn draft(self, rows: usize, suggestions: usize, active: bool) -> BottomDock {
+    pub fn draft(self, rows: usize, suggestions: usize, active: bool, notices: u16) -> BottomDock {
         let Self {
             width: w,
             height: h,
             end: mut y,
             reserve,
         } = self;
-        let framed = h >= 4;
-        // Protect the active tool and an inline publication row before
-        // allocating more editing context, suggestions or queue previews.
-        let keep = reserve + u16::from(active);
-        let gap = u16::from(framed && active);
+        // Protect the caret, warnings and selected completion before rules,
+        // extra draft context, more suggestions or queue previews.
+        let phone = w <= crate::app::footer::PHONE;
+        let selected = u16::from(phone && suggestions != 0 && w > 2);
+        let required = reserve + notices + selected + 1;
+        let framed = h >= 4 && y >= 3 && (!phone || y >= required + 2);
+        let keep = reserve + u16::from(active && (!phone || y > required + 2 * u16::from(framed)));
         let rule = u16::from(framed);
         let body = y - 2 * rule;
-        // Keep two lines of editing context on tiny idle terminals before
-        // reserving a decorative gap. A running tool takes priority.
-        let draft = body.saturating_sub(keep);
+        let draft = body.saturating_sub(keep + notices + selected);
         let max = (h.saturating_mul(3) / 10)
             .max(5)
             .min(if draft > 2 { draft - rule } else { draft })
             .max(1);
         let n = rows.min(usize::from(max)) as u16;
-        let room = y - n - 2 * rule;
+        let room = body - n;
+        let gap = u16::from(framed && active && (!phone || room > keep + notices + selected));
         let cap = if w > 2 {
-            room.saturating_sub(keep + gap)
+            room.saturating_sub(keep + gap + notices)
         } else {
             0
         };

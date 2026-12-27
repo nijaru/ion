@@ -306,10 +306,11 @@ fn visible_reasoning_never_implies_an_effort_setting() {
 }
 
 #[test]
-fn phone_footer_wraps_badges_and_keeps_effort_on_long_models() {
+fn phone_footer_prioritizes_badges_and_model_identity_before_context_and_effort() {
     let mut f = footer();
     f.dir = "猫の作業場所 (feature/very-long-branch-name)".into();
-    f.settings.as_mut().unwrap().model.model.0 = "very-long-model-name-with-a-version".into();
+    let model = "very-long-model-name-with-a-version";
+    f.settings.as_mut().unwrap().model.model.0 = model.into();
     f.meta.context_window = Some(262_144);
     f.read_only = true;
     f.ephemeral = true;
@@ -318,14 +319,70 @@ fn phone_footer_wraps_badges_and_keeps_effort_on_long_models() {
         let rows = f.lines(w, 48, &usage, StatusOptions::default(), (2, 0));
         assert_eq!(rows.len(), 2);
         let lines: Vec<_> = rows.iter().map(Row::text).collect();
-        assert!(lines[1].ends_with("0.0%/262k"));
-        if w >= 24 {
-            assert!(lines[0].ends_with(" · high"), "{lines:?}");
+        assert!(
+            lines[1].contains("read-only") && lines[1].contains("2 queued"),
+            "{lines:?}"
+        );
+        if width(model, w) <= usize::from(w) {
+            assert!(lines[0].contains(model), "{lines:?}");
+        } else {
+            assert!(
+                lines[0].contains('…') && lines[0].ends_with(" · high"),
+                "{lines:?}"
+            );
         }
-        if w >= 40 {
-            assert!(lines[1].contains("read-only"));
+        if w >= 31 {
+            assert!(lines[1].ends_with("0.0%/262k"), "{lines:?}");
         }
         assert!(lines.iter().all(|l| width(l, w) <= usize::from(w)));
+    }
+}
+
+#[test]
+fn phone_operations_survive_a_full_telemetry_feed() {
+    let mut f = footer();
+    f.read_only = true;
+    f.ephemeral = true;
+    f.meta.context_window = Some(262_144);
+    let mut u = SessionUsage::default();
+    u.totals.input = 10000;
+    u.totals.cache_read = 8000;
+    u.last = Some(u.totals);
+    u.cost_usd = 1.25;
+    u.ttft = Some(std::time::Duration::from_secs(3));
+    u.tps = Some(48.0);
+    let opts = StatusOptions {
+        show_tokens: true,
+        show_cache_hit: true,
+        show_ttft: true,
+        show_tps: true,
+    };
+    for w in 20..=42 {
+        for h in [6, 7, 8, 10, 18] {
+            let rows = f.lines(w, h, &u, opts, (14, 12));
+            let text = rows.iter().map(Row::text).collect::<Vec<_>>().join("\n");
+            assert!(
+                rows.iter().all(|row| cols(row, w) <= usize::from(w)),
+                "{w}×{h}: {text}"
+            );
+            assert!(
+                text.contains("qwen") && text.contains("12 unsent"),
+                "{w}×{h}: {text}"
+            );
+            assert!(
+                text.contains("read-only") || (h < 8 && text.starts_with("RO ")),
+                "{w}×{h}: {text}"
+            );
+            if h < 8 {
+                assert!(
+                    !text.contains(['$', '↑'])
+                        && !text.contains("CH")
+                        && !text.contains("tok/s")
+                        && !text.contains("3.00s"),
+                    "{text}"
+                );
+            }
+        }
     }
 }
 
@@ -351,7 +408,7 @@ fn footer_uses_display_width_and_keeps_the_model_visible() {
 }
 
 #[test]
-fn short_height_footer_keeps_effort_fast_and_distinguishing_model_suffix() {
+fn short_height_footer_keeps_distinguishing_model_suffix_before_effort_and_speed() {
     let mut f1 = footer();
     f1.settings.as_mut().unwrap().model.model.0 = "vendor/very-long-model-name-v1".into();
     f1.meta.fast = true;
@@ -367,8 +424,19 @@ fn short_height_footer_keeps_effort_fast_and_distinguishing_model_suffix() {
         for h in [7, 8, 11, 24] {
             let l1 = f1.lines(w, h, &u, opts, (0, 0)).first().unwrap().text();
             let l2 = f2.lines(w, h, &u, opts, (0, 0)).first().unwrap().text();
-            assert!(l1.contains(" · high · Fast"), "{w}x{h}: {l1}");
-            assert!(l2.contains(" · high · Fast"), "{w}x{h}: {l2}");
+            if w < 44 {
+                assert!(
+                    l1.ends_with("vendor/very-long-model-name-v1"),
+                    "{w}x{h}: {l1}"
+                );
+                assert!(
+                    l2.ends_with("vendor/very-long-model-name-v2"),
+                    "{w}x{h}: {l2}"
+                );
+            } else {
+                assert!(l1.contains(" · high · Fast"), "{w}x{h}: {l1}");
+                assert!(l2.contains(" · high · Fast"), "{w}x{h}: {l2}");
+            }
             assert!(
                 l1.contains("v1") && l2.contains("v2"),
                 "{w}x{h}: {l1} vs {l2}"

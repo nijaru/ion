@@ -74,3 +74,22 @@ Settings 22×18 cursor=Some((1, 1))
 │   Use Python to com…
 │──────────────────────
 │ Enter toggle    Esc
+Read-only with unsent work 22×18 cursor=Some((17, 13))
+│ ├ Read cart.py
+│ ├ Edit cart.py
+│ └ Bash python -m un…
+│
+│ Clamped the total in
+│ cart.py. Both tests
+│ passed.
+│
+│ Write failed: read-
+│ only
+│ Next: Keep the tests
+│
+│─── ⠋ Working ────────
+│ Check edge cases
+│──────────────────────
+│ Alt+↑ restore unsent
+│ qwen4-35b-a3b · high
+│ read-only · 1 unsent

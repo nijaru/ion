@@ -221,17 +221,14 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
     };
     let compact: &[&str] = match menu.kind {
         _ if saving || level => actions,
-        MenuKind::Question(_) | MenuKind::Review(_) if !scroll.is_empty() => {
-            &["↑↓", "PgUp/PgDn", "↵", esc]
-        }
-        MenuKind::Question(_) | MenuKind::Review(_) => &["↑↓ choose", "Enter", esc],
+        MenuKind::Question(_) | MenuKind::Review(_) => &["Enter confirm", scroll, "Esc park"],
         MenuKind::Settings if choice.is_some() => &["↑↓ move", &hint(ACCEPT, "toggle"), exit],
         MenuKind::Model if conflict => &["Conflict: ion use", exit],
         MenuKind::Model if choice.is_some() => &[
             scope,
             provider_filter,
             favorite,
-            &label(ACCEPT),
+            select,
             &hint(SAVE, pin),
             &hint(EDIT_LIST, "edit list"),
             &hint(PROVIDERS, "providers"),
@@ -257,19 +254,31 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
         _ if level => &[select, preference, esc],
         MenuKind::Model if conflict => &["ion use", esc],
         MenuKind::Model if choice.is_some() && !favorite.is_empty() && h >= 10 => {
-            &[scope, favorite, &label(ACCEPT), &label(SAVE), esc]
+            &[select, favorite, &label(SAVE), esc]
         }
         MenuKind::Model | MenuKind::Thinking | MenuKind::Speed if choice.is_some() => {
             &[select, &hint(SAVE, pin.trim_end_matches(" default")), esc]
         }
+        MenuKind::Model if selected.is_some() => &["Unavailable", esc],
         MenuKind::Model => &[scope, esc],
+        MenuKind::Scoped if selected.is_some() => &[&hint(ACCEPT, "toggle"), esc],
         MenuKind::Scoped => &[&hint(SAVE, "save"), esc],
+        MenuKind::Question(_) | MenuKind::Review(_) => &["Enter confirm", esc],
+        MenuKind::Settings if selected.is_some() && choice.is_none() => &["Locked", esc],
         MenuKind::Settings if choice.is_some() => &[&hint(ACCEPT, "toggle"), esc],
         MenuKind::Help | MenuKind::SessionInfo if choice.is_some() => &[esc],
         _ if choice.is_some() => &[&hint(ACCEPT, verb.trim_end_matches(" and edit")), esc],
         _ if filtered => &[clear, esc],
         MenuKind::Sessions => &[&hint(SCOPE, "scope"), esc],
         _ => &[esc],
+    };
+    // Preserve the selected action's verb before falling back to bare keys.
+    // A disabled row must never advertise confirmation.
+    let primary: &[&str] = match menu.kind {
+        MenuKind::Help | MenuKind::SessionInfo => &[esc],
+        MenuKind::ControlInput => &[select, esc],
+        _ if choice.is_some() => &[select, esc],
+        _ => minimal,
     };
     let tiny: &[&str] = match menu.kind {
         _ if saving || level => &[&label(ACCEPT), esc],
@@ -297,6 +306,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
                 1
             },
         ),
+        (primary, lines),
         (tiny, 1),
     ] {
         // Tighten spacing before dropping actions or wrapping the footer.

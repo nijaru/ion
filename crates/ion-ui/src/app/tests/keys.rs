@@ -572,7 +572,7 @@ fn help_shows_draft_aliases_and_contextual_actions() {
 #[test]
 fn image_keys_own_the_draft_until_removal_and_require_visible_review() {
     use crate::app::attachment::Attachment;
-    let mut app = TuiApp::new(24, 12);
+    let mut app = TuiApp::new(20, 12);
     feed(&mut app, b"draft\x1biwrong\x15photo.png\r");
     assert_eq!(app.next_action(), Some(Action::AttachImage));
     assert!(matches!(&app.attachment, Some(Attachment::Path(p)) if p == "photo.png"));
@@ -600,8 +600,9 @@ fn image_keys_own_the_draft_until_removal_and_require_visible_review() {
         app.render(std::time::Instant::now(), &mut out).unwrap();
         let frame = out.shadow().unwrap();
         let screen: String = frame.cells().iter().map(|cell| cell.ch).collect();
-        let reviewed = screen.contains("photo.png · Alt+S");
-        assert_eq!(reviewed, w >= 34, "{w}: {screen}");
+        let reviewed =
+            screen.contains("photo.png · Alt+S") || screen.contains("photo.png Alt+S send");
+        assert!(reviewed, "{w}: {screen}");
         assert_eq!(screen.contains("widen"), !reviewed, "{w}: {screen}");
         feed(&mut app, b"\x1bs");
         assert_eq!(

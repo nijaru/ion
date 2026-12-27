@@ -166,6 +166,18 @@ fn workflow(w: u16, h: u16, session: &ion_agent::Session) -> String {
     app.composer.take();
     burst(&mut app, b"/settings\r");
     capture(&mut app, &mut frames, "Settings");
+    if w <= 42 {
+        key(&mut app, Key::Escape);
+        app.session.read_only = true;
+        app.activate(TurnId(2));
+        app.queue_prompt("Keep the tests".into(), true);
+        app.composer.insert("Check edge cases");
+        app.status = Some("Write failed: read-only".into());
+        app.usage.cost_usd = 0.25;
+        app.usage.tps = Some(110.0);
+        app.status_options.show_tps = true;
+        capture(&mut app, &mut frames, "Read-only with unsent work");
+    }
     frames
 }
 

@@ -96,31 +96,46 @@ impl TuiApp {
     fn measure_dock(&mut self) -> (BottomDock, Vec<Row>, Option<u16>) {
         let (w, h) = self.size;
         let w = content_width(w);
+        let notices = if w <= super::footer::PHONE {
+            u16::from(self.workspace_notice.is_some())
+                + u16::from(
+                    self.status.is_some() || self.passive || self.stopping() || self.compacting,
+                )
+                + 2 * u16::from(self.armed.is_some())
+        } else {
+            0
+        };
+        let reserve = u16::from(self.inline());
+        let image = h > 1 && self.menu.is_none() && self.attachment.is_some();
+        let decision = self
+            .decision
+            .as_ref()
+            .filter(|_| self.menu.is_none() && h > 2 + u16::from(image));
+        // Allocate decisions and attachment review before budgeting the footer.
+        // Never truncate a two-row footer after it has split model and badges.
+        let available = h.saturating_sub(u16::from(image) + u16::from(decision.is_some()));
+        let room = available.saturating_sub(reserve + notices + 1);
         let mut footer_rows = match &self.menu {
             _ if h <= 1 => Vec::new(),
             Some(menu) => shortcuts::rows(menu, w, h, self.session.meta),
-            None => self
-                .session
-                .lines(w, h, &self.usage, self.status_options, self.queue_counts()),
+            None if room == 0 => Vec::new(),
+            None => self.session.lines(
+                w,
+                available,
+                &self.usage,
+                self.status_options,
+                self.queue_counts(),
+            ),
         };
-        let image = (h > 1 && self.menu.is_none() && self.attachment.is_some()).then(|| {
-            footer_rows.truncate(usize::from(h.saturating_sub(5)));
-            h - footer_rows.len() as u16 - 1
-        });
-
-        if self.menu.is_none()
-            && self.attachment.is_none()
-            && h >= 6
-            && let Some(prompt) = &self.decision
-        {
-            footer_rows.truncate(usize::from(h - 6));
+        if let Some(prompt) = decision {
             footer_rows.insert(0, Row::plain(clip(&prompt.preview(), w), BOLD));
         }
+        let image = image.then(|| h - footer_rows.len() as u16 - 1);
         let space = plan::Space {
             width: w,
             height: h,
             end: image.unwrap_or(h - footer_rows.len() as u16),
-            reserve: u16::from(self.inline()),
+            reserve,
         };
         let dock = match &self.menu {
             Some(menu) => space.picker(menu, self.status.is_some()),
@@ -128,6 +143,7 @@ impl TuiApp {
                 self.composer.visible_rows(usize::from(h)),
                 self.complete.len(),
                 self.live_rows.tool_height() != 0,
+                notices,
             ),
         };
         (dock, footer_rows, image)
@@ -162,7 +178,7 @@ impl TuiApp {
         let footer = h - footer_rows.len() as u16..h;
         let mut y = dock.remaining;
         let keep = dock.keep;
-        let framed = h >= 4;
+        let framed = dock.top.is_some();
         let status = match &dock.body {
             Body::Composer {
                 input,
@@ -415,14 +431,27 @@ impl TuiApp {
             return Vec::new();
         }
         let w = content_width(self.size.0);
+        // Reserve the confirmation that owns the next key. A long workspace
+        // warning must still leave the first line of any failure visible.
+        let confirm: Vec<_> = self
+            .armed
+            .into_iter()
+            .flat_map(|armed| {
+                let prompt = armed.prompt();
+                flow(prompt, w).map(move |r| Row::plain(&prompt[r], BOLD))
+            })
+            .take(usize::from(cap))
+            .collect();
+        let limit = usize::from(cap) - confirm.len();
         let mut rows = Vec::new();
-        for (s, style) in [
-            (self.workspace_notice.as_deref(), WARN),
-            (self.status.as_deref(), DIM),
-        ] {
-            if let Some(s) = s {
-                rows.extend(flow(s, w).take(6).map(|r| Row::plain(&s[r], style)));
-            }
+        if let Some(s) = &self.workspace_notice {
+            let lines = limit
+                .saturating_sub(usize::from(self.status.is_some()))
+                .max(1);
+            rows.extend(flow(s, w).take(lines).map(|r| Row::plain(&s[r], WARN)));
+        }
+        if let Some(s) = &self.status {
+            rows.extend(flow(s, w).take(limit).map(|r| Row::plain(&s[r], DIM)));
         }
         let queued = self.queued();
         if self.passive {
@@ -451,11 +480,8 @@ impl TuiApp {
         } else if !framed && let Some(row) = self.activity_row(w) {
             rows.push(row);
         }
-        if let Some(armed) = self.armed {
-            let prompt = armed.prompt();
-            rows.extend(flow(prompt, w).map(|r| Row::plain(&prompt[r], BOLD)));
-        }
-        rows.drain(..rows.len().saturating_sub(usize::from(cap)));
+        rows.truncate(limit);
+        rows.extend(confirm);
         let room = usize::from(cap) - rows.len();
         if room == 0 || !framed || self.size.1 < 9 {
             return rows;

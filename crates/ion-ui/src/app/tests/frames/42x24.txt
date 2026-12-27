@@ -98,3 +98,28 @@ Settings 42×24 cursor=Some((1, 3))
 │   Use Python to combine tool calls
 │──────────────────────────────────────────
 │ ↑↓ move    Enter toggle    Esc close
+Read-only with unsent work 42×24 cursor=Some((17, 19))
+│ ┃ Keep cart totals nonnegative after
+│ ┃ discounts.
+│
+│ • 1 read · 1 edit · 1 command
+│ ├ Read cart.py
+│ ├ Edit cart.py
+│ └ Bash python -m unittest
+│
+│ Clamped the total in cart.py. Both tests
+│ passed.
+│
+│
+│
+│
+│
+│ Write failed: read-only
+│ Follow-up: Keep the tests
+│
+│─── ⠋ Working ────────────────────────────
+│ Check edge cases
+│──────────────────────────────────────────
+│ Alt+↑ restore unsent
+│ cart (main)   local/qwen4-35b-a3b · high
+│ read-only · 1 unsent · $0.250  1.6%/262k

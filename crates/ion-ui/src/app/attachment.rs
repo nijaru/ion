@@ -49,6 +49,11 @@ impl Attachment {
                 if room(&tail) < 9 {
                     tail = format!(" · {} · {} remove", label(SEND_IMAGE), label(IMAGE));
                 }
+                if room(&tail) < 9 {
+                    // Keep the reviewed identity and the explicit send action
+                    // together even at 22 columns. Removal is also in Help.
+                    tail = format!(" {} send", label(SEND_IMAGE));
+                }
                 let detail = format!(" · {}{tail}", image.media_type);
                 let name = room(&detail).saturating_sub("Attached: ".len() as u16);
                 let (prefix, space, suffix) = if name >= 9 {

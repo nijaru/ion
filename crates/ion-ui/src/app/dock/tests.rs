@@ -208,6 +208,44 @@ fn phone_picker_shortcuts_wrap_without_cutting_off_actions() {
 }
 
 #[test]
+fn phone_docks_reserve_the_caret_failure_and_primary_action_before_chrome() {
+    for w in 22..=42 {
+        for mode in [Mode::Inline, Mode::Fullscreen] {
+            let mut app = TuiApp::new(w, 6);
+            app.set_mode(mode);
+            app.composer.insert(&"many lines\n".repeat(20));
+            app.status = Some("Failed to save the current session in this folder".into());
+            let layout = app.dock_layout();
+            let frame = app.frame(&layout);
+            assert!(frame.cursor().is_some());
+            assert!((0..6).any(|y| row(&frame, y).contains("Failed to save")));
+            app.open_menu(
+                MenuKind::Model,
+                vec![crate::PickerRow {
+                    id: Choice::Model("local/test".into()),
+                    label: "local/test".into(),
+                    available: true,
+                }],
+                None,
+            );
+            app.menu.as_mut().unwrap().warning = Some("Save failed".into());
+            let layout = app.dock_layout();
+            let frame = app.frame(&layout);
+            let screen = (0..6)
+                .map(|y| row(&frame, y))
+                .collect::<Vec<_>>()
+                .join("\n");
+            for required in ["test", "Save failed", "Enter select", "Esc"] {
+                assert!(
+                    screen.contains(required),
+                    "{w}: missing {required}:\n{screen}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn model_save_requires_a_painted_enabled_match_and_hints_follow_the_filter() {
     let mut app = TuiApp::new(24, 40);
     let mut out = ShadowDiff::new(Vec::new());
@@ -657,7 +695,7 @@ async fn footer_reserves_adaptive_and_cramped_rows_on_both_surfaces() {
                         "{bottom}"
                     );
                 }
-                _ => assert!(bottom.contains("$0.039") && bottom.contains(" · high")),
+                _ => assert!(!bottom.contains('$') && bottom.contains("qwen4-35b-a3b · high")),
             }
             let text = row(&frame, h - 1);
             let (before, _) = text.split_once("80.2%/262k").unwrap();
@@ -952,9 +990,9 @@ fn narrow_activity_keeps_the_queue_count_in_the_footer() {
     app.queue_prompt("follow up".into(), true);
     let layout = app.dock_layout();
     let frame = app.frame(&layout);
-    assert!(row(&frame, 7).contains("1 queued"));
+    assert!(row(&frame, 7).contains("1 unsent"));
     let all: String = frame.cells().iter().map(|c| c.ch).collect();
-    assert_eq!(all.matches("1 queued").count(), 1);
+    assert_eq!(all.matches("1 unsent").count(), 1);
 }
 
 #[test]
