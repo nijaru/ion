@@ -263,6 +263,7 @@ impl Menu {
 
     pub(super) fn query_changed(&mut self) {
         if matches!(self.kind, MenuKind::Question(_)) {
+            self.warning = None;
             self.picker.invalidate_paint();
             return;
         }
@@ -296,6 +297,10 @@ impl Menu {
         }
         const MAX: usize = 4096;
         let before = self.query.len();
+        if matches!(self.kind, MenuKind::Question(_)) && text.len() > MAX - before {
+            self.warning = Some("Reply exceeds 4096 bytes · edit before sending".into());
+            return;
+        }
         let mut chars = text.chars().peekable();
         while let Some(c) = chars.next() {
             if c == '\r' {

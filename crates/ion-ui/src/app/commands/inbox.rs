@@ -83,7 +83,7 @@ fn content(request: &HumanRequest, width: u16) -> Vec<PickerRow<Choice>> {
         })
     };
     let header = format!(
-        "{} · turn {} · {:?}",
+        "{} / turn {} / {:?}",
         request.session.short(),
         request.turn.0,
         request.cwd
@@ -101,7 +101,7 @@ fn content(request: &HumanRequest, width: u16) -> Vec<PickerRow<Choice>> {
             // control or bidi character change the meaning of an action.
             for line in [
                 header,
-                format!("{reason:?} · {:?}", call.tool),
+                format!("{reason:?} / {:?}", call.tool),
                 call.args.to_string(),
             ] {
                 let mut ascii = String::new();
@@ -139,13 +139,11 @@ impl TuiApp {
                 menu.picker.replace(menu.all_rows.clone());
             } else if let Some(id) = menu.kind.request() {
                 menu.detail = self.inbox.badge();
-                if self.inbox.find(id).is_some() {
-                    self.scheduler.immediate();
-                    return;
+                if self.inbox.find(id).is_none() {
+                    // Keep a cancelled editor in place until explicitly closed.
+                    // Never route a buffered reply into a different request or draft.
+                    menu.warning = Some("Request closed · Esc to return".into());
                 }
-                // Keep a cancelled editor in place until explicitly closed.
-                // Never route a buffered reply into a different request or draft.
-                menu.warning = Some("Request closed · Esc to return".into());
             }
         }
         self.scheduler.immediate();
@@ -213,7 +211,9 @@ impl TuiApp {
             return true;
         };
         let decision = match (menu.kind, key) {
-            (MenuKind::Question(_), ACCEPT) if !menu.query.trim().is_empty() => {
+            (MenuKind::Question(_), ACCEPT)
+                if menu.warning.is_none() && !menu.query.trim().is_empty() =>
+            {
                 Decision::Answer(menu.query.clone())
             }
             (MenuKind::Question(_), EXIT) => Decision::Decline,

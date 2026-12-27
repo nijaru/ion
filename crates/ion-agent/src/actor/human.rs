@@ -115,13 +115,16 @@ fn valid(text: &str) -> bool {
     text.len() <= TEXT && !text.trim().is_empty()
 }
 
-struct Registration<'a>(&'a Human, Uuid);
+struct Registration<'a> {
+    state: &'a Weak<State>,
+    id: Uuid,
+}
 
 impl Drop for Registration<'_> {
     fn drop(&mut self) {
-        if let Some(state) = self.0.0.upgrade() {
+        if let Some(state) = self.state.upgrade() {
             let mut entries = state.lock();
-            if let Some(index) = entries.iter().position(|e| e.request.id == self.1) {
+            if let Some(index) = entries.iter().position(|e| e.request.id == self.id) {
                 entries.remove(index);
                 drop(entries);
                 state.changed.send_replace(());
@@ -155,7 +158,12 @@ impl Human {
             {
                 return Err(ToolError::Failed("Human inbox full".into()));
             }
-            let (tx, rx) = oneshot::channel();
+            let (wait, rx) = if note {
+                (None, None)
+            } else {
+                let (tx, rx) = oneshot::channel();
+                (Some((cancel.clone(), tx)), Some(rx))
+            };
             entries.push(Entry {
                 request: Arc::new(HumanRequest {
                     id,
@@ -164,17 +172,15 @@ impl Human {
                     turn,
                     kind,
                 }),
-                wait: (!note).then(|| (cancel.clone(), tx)),
+                wait,
             });
             drop(entries);
             state.changed.send_replace(());
             rx
         };
-        if note {
-            return Ok(None);
-        }
+        let Some(rx) = rx else { return Ok(None) };
         // Do not retain the inbox across this wait. Closing the host drops tx.
-        let _registration = Registration(self, id);
+        let _registration = Registration { state: &self.0, id };
         tokio::select! {
             biased;
             () = cancel.cancelled() => Err(ToolError::Cancelled),
