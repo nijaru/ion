@@ -271,8 +271,7 @@ pub(super) struct Menu {
 }
 
 impl Choice {
-    // Long commands may differ only beyond the visible
-    // prefix. Disambiguate lookalikes without asking people to type IDs.
+    // Long commands may differ only beyond the visible prefix.
     fn distinguish(rows: &mut [PickerRow<Self>]) {
         if rows.len() < 2 {
             return;

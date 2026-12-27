@@ -178,7 +178,7 @@ impl RequestView {
 }
 
 impl TuiApp {
-    pub(in crate::app) fn refresh_inbox(&mut self, host: Option<&DecisionInbox>) {
+    pub(in crate::app) fn refresh_decision(&mut self, host: Option<&DecisionInbox>) {
         self.set_prompt(host.and_then(|host| {
             Some(Prompt {
                 host: host.clone(),
@@ -189,10 +189,10 @@ impl TuiApp {
     }
 
     fn set_prompt(&mut self, next: Option<Prompt>) {
-        if self.inbox.as_ref().map(Prompt::id) == next.as_ref().map(Prompt::id) {
+        if self.decision.as_ref().map(Prompt::id) == next.as_ref().map(Prompt::id) {
             return;
         }
-        self.inbox = next;
+        self.decision = next;
         if let Some(menu) = &mut self.menu
             && menu.kind.request().is_some()
         {
@@ -205,7 +205,7 @@ impl TuiApp {
     }
 
     pub(in crate::app) fn show_request(&mut self) {
-        let Some(prompt) = &mut self.inbox else {
+        let Some(prompt) = &mut self.decision else {
             return;
         };
         let id = prompt.id();
@@ -233,7 +233,7 @@ impl TuiApp {
     pub(in crate::app) fn reflow_request(&mut self) {
         if let Some(menu) = &mut self.menu
             && let Some(id) = menu.kind.request()
-            && let Some(prompt) = self.inbox.as_ref().filter(|p| p.id() == id)
+            && let Some(prompt) = self.decision.as_ref().filter(|p| p.id() == id)
         {
             menu.request = RequestView::new(&prompt.request, self.size.0);
             if matches!(menu.kind, MenuKind::Review(_)) {
@@ -261,7 +261,7 @@ impl TuiApp {
         let Some(id) = menu.kind.request() else {
             return false;
         };
-        let prompt = self.inbox.as_mut().filter(|p| p.id() == id);
+        let prompt = self.decision.as_mut().filter(|p| p.id() == id);
         if matches!(key, BACK | CANCEL) {
             if let Some(prompt) = prompt {
                 prompt.draft = std::mem::take(&mut menu.query);
@@ -313,7 +313,7 @@ impl TuiApp {
             Ok(()) => {
                 let host = prompt.host.clone();
                 self.menu = None;
-                self.refresh_inbox(Some(&host));
+                self.refresh_decision(Some(&host));
             }
             Err(err) => menu.warning = Some(err.into()),
         }

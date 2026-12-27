@@ -19,14 +19,14 @@ mod agents;
 mod auth;
 #[path = "terminal/compaction.rs"]
 mod compaction;
+#[path = "terminal/decisions.rs"]
+mod decisions;
 #[path = "terminal/editor.rs"]
 mod editor;
 #[path = "terminal/find.rs"]
 mod find;
 #[path = "terminal/images.rs"]
 mod images;
-#[path = "terminal/inbox.rs"]
-mod inbox;
 #[path = "terminal/mcp.rs"]
 mod mcp;
 #[path = "terminal/progress.rs"]

@@ -17,7 +17,8 @@ async fn program_status_tracks_the_task_not_individual_tool_rounds() {
 
     let sock = listen().await;
     let cli = Cli::new();
-    let mut tty = Pty::open(fullscreen(&cli, &sock).args(["--tools", "+ask"]));
+    save(&cli, vec![route("local", sock.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd(["--fullscreen", "--tools", "+ask"]));
     tty.reply_cursor().await;
     expect(&mut tty, "idle:app=ion").await;
     tty.send("private prompt\r").await;
@@ -25,9 +26,14 @@ async fn program_status_tracks_the_task_not_individual_tool_rounds() {
     let (mut first, _) = request(&sock).await;
     super::agents::calls(
         &mut first,
-        &[("note", "ask", json!({"text":"private FYI","notify":true}))],
+        &[("question", "ask", json!({"text":"private question"}))],
     )
     .await;
+    expect(&mut tty, "blocked:kind=question:app=ion").await;
+    tty.send("\x1br").await;
+    tty.until_visible("Send reply").await;
+    tty.send("private response\r").await;
+    expect(&mut tty, "working:app=ion").await;
     let (mut second, _) = request(&sock).await;
     say(&mut second, "private answer").await;
     expect(&mut tty, "done:app=ion").await;

@@ -321,7 +321,10 @@ async fn history_distinguishes_a_skill_from_the_same_text_sent_literally() {
     tty.until_idle("literal").await;
     tty.send("\x12private-report").await;
     tty.until_frame("literal and command", |frame| {
-        frame.contains(&format!("› Literal · {SKILL}"))
+        // Both entries are already visible before the filter is applied.
+        // Confirm only once the complete query and selection have painted.
+        frame.lines().any(|line| line.trim() == "private-report")
+            && frame.contains(&format!("› Literal · {SKILL}"))
             && frame.lines().any(|line| line.trim() == SKILL)
     })
     .await;

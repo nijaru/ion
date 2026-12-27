@@ -305,8 +305,10 @@ fn ctrl_c_clears_without_interrupting_and_requires_a_quick_second_press_to_exit(
 }
 
 #[test]
-fn worker_controls_are_not_terminal_commands() {
+fn orchestration_controls_are_not_terminal_commands() {
     for draft in [
+        "/inbox",
+        "/tasks",
         "/agents",
         "/agents steer run correction",
         "/agents stop run",

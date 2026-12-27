@@ -83,7 +83,7 @@ async fn interact<W: Write, H: TuiHost>(
     } = view;
     let quit = || host.on_quit(session);
     let mut changes = host.inbox().map(ion_agent::DecisionInbox::subscribe);
-    app.refresh_inbox(host.inbox());
+    app.refresh_decision(host.inbox());
     app.refresh_workspace_notice(host, session).await;
     // Detached read-only snapshot for full-content transcript Find; never
     // takes the writer lease, so it cannot block close or handoff.
@@ -394,7 +394,7 @@ async fn interact<W: Write, H: TuiHost>(
         reporter.sync(
             out,
             working,
-            app.inbox.as_ref().map(|request| request.kind()),
+            app.decision.as_ref().map(|request| request.kind()),
         )?;
         match app.render_with_cursor(now, out, || tty.recover_cursor()) {
             Ok(_) => {}
@@ -492,7 +492,7 @@ async fn interact<W: Write, H: TuiHost>(
             }
             // Keep a local navigation + confirmation pair on the same snapshot.
             result = discovery.wait(app, host, session, picking), if !confirming => result?,
-            _ = optional(changes.as_mut().map(|rx| rx.changed())), if !confirming => app.refresh_inbox(host.inbox()),
+            _ = optional(changes.as_mut().map(|rx| rx.changed())), if !confirming => app.refresh_decision(host.inbox()),
             loaded = readers.wait() => loaded.apply(app),
             _ = tokio::time::sleep_until((now + tick).into()) => {}
         }

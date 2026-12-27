@@ -105,7 +105,7 @@ impl TuiApp {
                         && menu
                             .kind
                             .request()
-                            .is_none_or(|id| self.inbox.as_ref().is_some_and(|p| p.id() == id))
+                            .is_none_or(|id| self.decision.as_ref().is_some_and(|p| p.id() == id))
                     {
                         menu.paste(&text);
                     }
@@ -302,7 +302,10 @@ impl TuiApp {
             let confirming_control = event == TermEvent::Key(ACCEPT)
                 && self.menu.as_ref().is_some_and(|m| {
                     m.kind.request().is_some()
-                        || matches!(m.kind, MenuKind::ControlInput | MenuKind::Job(_))
+                        || matches!(
+                            m.kind,
+                            MenuKind::ControlInput | MenuKind::Job(_) | MenuKind::Discard
+                        )
                 });
             self.step(event, None)?;
             if confirming_control {

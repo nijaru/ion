@@ -112,7 +112,7 @@ impl TuiApp {
         if self.menu.is_none()
             && self.attachment.is_none()
             && h >= 6
-            && let Some(prompt) = &self.inbox
+            && let Some(prompt) = &self.decision
         {
             footer_rows.truncate(usize::from(h - 6));
             footer_rows.insert(0, Row::plain(clip(&prompt.preview(), w), BOLD));

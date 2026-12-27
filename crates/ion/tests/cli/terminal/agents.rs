@@ -125,7 +125,7 @@ async fn supervise_three_workers_then_interrupt_and_reopen_without_repeating_eff
         "--session",
         db.to_str().unwrap(),
         "--tools",
-        "+subagent,+message",
+        "+subagent,+message,+ask",
     ];
     fs::write(cli.path().join("data"), "apple 3\npear 5\n").unwrap();
     let mut tty = Pty::open(&mut cli.cmd(flags));
@@ -188,12 +188,30 @@ async fn supervise_three_workers_then_interrupt_and_reopen_without_repeating_eff
         .split_once(" from run ")
         .unwrap();
     assert!(from.starts_with(&first));
+    // The worker can ask the parent; only the parent can bring the
+    // unresolved decision to the human. Its reply isn't broadcast.
+    calls(
+        &mut lead,
+        &[("columns", "ask", json!({"text":"Which column names?"}))],
+    )
+    .await;
+    tty.until_visible("Alt+R reply · Which column names?").await;
+    tty.send("\x1br").await;
+    tty.until_visible("Send reply").await;
+    tty.send("fruit and count\r").await;
+    let (mut lead, choice) = request(&parent).await;
+    assert!(
+        choice["messages"]
+            .to_string()
+            .contains("Human reply: fruit and count")
+    );
     let reply = json!({"action":"reply","to":first,"question":id,
         "message":format!("Tell {second} to use fruit and count")});
     calls(&mut lead, &[("answer", "message", reply)]).await;
     let (mut a, answer) = request(&schema).await;
     assert_eq!(result(&answer, "clarify")["wait"], "answered");
     assert!(answer["messages"].to_string().contains(&second));
+    assert!(!answer["messages"].to_string().contains("Human reply:"));
     let (mut lead, _) = request(&parent).await;
     say(&mut lead, "Sent column names").await;
     tty.until_visible("Sent column names").await;
