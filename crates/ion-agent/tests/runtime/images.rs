@@ -8,11 +8,11 @@ use super::{call, calls, model, say};
 
 #[derive(Default)]
 struct Models {
-    requests: Mutex<Vec<Request>>,
+    requests: Mutex<Vec<Arc<Request>>>,
 }
 
 impl ModelProvider for Models {
-    fn stream(&self, req: Request) -> StreamFuture<'_> {
+    fn stream(&self, req: Arc<Request>) -> StreamFuture<'_> {
         let mut tool = false;
         let mut image = false;
         for part in req.messages.iter().flat_map(|msg| &msg.parts) {

@@ -183,7 +183,7 @@ async fn tier2() -> Result<(), RuntimeError> {
 
 struct Waiting;
 impl ModelProvider for Waiting {
-    fn stream(&self, _: Request) -> StreamFuture<'_> {
+    fn stream(&self, _: std::sync::Arc<Request>) -> StreamFuture<'_> {
         Box::pin(std::future::pending())
     }
 }

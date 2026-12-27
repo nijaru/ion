@@ -72,7 +72,7 @@ fn retries_transients_and_falls_back_with_full_input() {
         req.continuation.as_mut().unwrap().scope = client.replay_scope(None);
         runtime().block_on(async {
             tokio::time::timeout(Duration::from_secs(2), async {
-                let rx = client.stream(&req).await.unwrap();
+                let rx = client.stream(Arc::new(req.clone())).await.unwrap();
                 pin_mut!(rx);
                 assert!(matches!(rx.next().await, Some(Ok(StreamEvent::Done(_)))));
                 assert!(rx.next().await.is_none());
@@ -125,7 +125,7 @@ fn fallback_401_is_not_a_pre_stream_rejection() {
         });
     req.continuation.as_mut().unwrap().scope = client.replay_scope(None);
     runtime().block_on(async {
-        let rx = client.stream(&req).await.unwrap();
+        let rx = client.stream(req.into()).await.unwrap();
         pin_mut!(rx);
         let err = rx.next().await.unwrap().unwrap_err();
         assert!(!err.is_unauthorized());
@@ -233,11 +233,14 @@ fn respects_retry_budget_and_stops_on_terminal_errors() {
                 ..HttpRetryConfig::default()
             });
         let err = runtime().block_on(async {
-            tokio::time::timeout(Duration::from_secs(2), client.stream(&request("openai")))
-                .await
-                .unwrap()
-                .err()
-                .unwrap()
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                client.stream(request("openai").into()),
+            )
+            .await
+            .unwrap()
+            .err()
+            .unwrap()
         });
         assert_eq!(err.retry_after_ms(), expected);
         assert_eq!(err.is_retryable(), expected.is_some());
@@ -270,8 +273,8 @@ fn error_request_ids_are_bounded_and_redacted() {
         let sock = listener();
         let (url, join) = server(sock, reply("400 Bad Request", &hdr, "denied"));
         let client = HttpClient::new(endpoint(url.as_str(), WireFormat::Responses)).unwrap();
-        let err =
-            runtime().block_on(async { client.stream(&request("openai")).await.err().unwrap() });
+        let err = runtime()
+            .block_on(async { client.stream(request("openai").into()).await.err().unwrap() });
         assert_eq!(
             err,
             WireError::InvalidRequest(format!("HTTP 400 Bad Request: denied (request ID: {id})"))
@@ -302,7 +305,7 @@ fn unsupported_image_requests_are_sent_once() {
                 data_b64: "AA==".into(),
             }));
         let err = runtime().block_on(async {
-            tokio::time::timeout(Duration::from_secs(2), client.stream(&req))
+            tokio::time::timeout(Duration::from_secs(2), client.stream(req.into()))
                 .await
                 .unwrap()
                 .err()
@@ -332,7 +335,8 @@ fn classifies_a_long_body_and_redacts_across_the_display_window() {
     let mut ep = endpoint(&url, WireFormat::Responses);
     ep.api_key = Some(key.into());
     let client = HttpClient::new(ep).unwrap();
-    let err = runtime().block_on(async { client.stream(&request("openai")).await.err().unwrap() });
+    let err =
+        runtime().block_on(async { client.stream(request("openai").into()).await.err().unwrap() });
     assert!(matches!(err, WireError::InvalidRequest(s) if s.ends_with("diagnostic [redacted]")));
     join.join().unwrap();
 }
@@ -357,7 +361,7 @@ fn gemini_sends_native_xhigh_only_for_supported_models() {
         req.model.model.0 = model.into();
         req.effort = Some(crate::Effort::XHigh);
         runtime().block_on(async {
-            let rx = client.stream(&req).await.unwrap();
+            let rx = client.stream(req.into()).await.unwrap();
             pin_mut!(rx);
             while let Some(event) = rx.next().await {
                 event.unwrap();
@@ -388,7 +392,7 @@ fn gemini_model_selects_signature_validation_over_http() {
         let mut req = request("gemini");
         req.model.model.0 = model.into();
         runtime().block_on(async {
-            let rx = client.stream(&req).await.unwrap();
+            let rx = client.stream(req.into()).await.unwrap();
             pin_mut!(rx);
             if legacy {
                 assert!(matches!(rx.next().await, Some(Ok(StreamEvent::ReasoningDelta(_)))));

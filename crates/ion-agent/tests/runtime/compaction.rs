@@ -821,7 +821,7 @@ async fn in_flight_manual_compaction_cancels_before_cut_and_allows_route_replace
     #[derive(Default)]
     struct Block(tokio::sync::Notify);
     impl ModelProvider for Block {
-        fn stream(&self, _: Request) -> StreamFuture<'_> {
+        fn stream(&self, _: Arc<Request>) -> StreamFuture<'_> {
             self.0.notify_one();
             Box::pin(std::future::pending())
         }

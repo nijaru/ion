@@ -17,7 +17,7 @@ impl ModelProvider for UnconfiguredProvider {
         false
     }
 
-    fn stream(&self, _req: Request) -> StreamFuture<'_> {
+    fn stream(&self, _req: Arc<Request>) -> StreamFuture<'_> {
         Box::pin(std::future::ready(Err(WireError::Auth(
             "No model configured; run /providers".into(),
         ))))

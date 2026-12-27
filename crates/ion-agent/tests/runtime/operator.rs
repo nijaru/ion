@@ -35,7 +35,7 @@ impl ModelProvider for Offline {
     fn available(&self) -> bool {
         false
     }
-    fn stream(&self, _: Request) -> StreamFuture<'_> {
+    fn stream(&self, _: Arc<Request>) -> StreamFuture<'_> {
         panic!("no provider request expected")
     }
 }

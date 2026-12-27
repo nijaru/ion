@@ -13,7 +13,7 @@ use crate::{
 };
 
 use super::store::Port;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 const CAP: usize = 50 * 1024;
 use super::execution::authorize;
@@ -87,7 +87,7 @@ pub(super) async fn summarize(
 
 async fn stream(
     provider: &dyn ModelProvider,
-    req: Request,
+    req: Arc<Request>,
     sink: Option<(&Port, TurnId)>,
     cancel: &CancellationToken,
     timing: Option<&OnceLock<crate::Notice>>,

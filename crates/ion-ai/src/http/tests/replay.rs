@@ -21,7 +21,10 @@ fn send_auth(
     let (url, join) = server(sock.try_clone().unwrap(), reply);
     let client = HttpClient::new(endpoint(url.as_str(), WireFormat::Responses)).unwrap();
     let resp = runtime().block_on(async {
-        let stream = client.stream_with_auth(req, auth).await.unwrap();
+        let stream = client
+            .stream_with_auth(Arc::new(req.clone()), auth)
+            .await
+            .unwrap();
         pin_mut!(stream);
         while let Some(ev) = stream.next().await {
             if let StreamEvent::Done(resp) = ev.unwrap() {

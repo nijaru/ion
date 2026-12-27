@@ -1,4 +1,4 @@
-use std::future::Future;
+use std::{future::Future, sync::Arc};
 
 use bytes::Bytes;
 use futures_core::Stream;
@@ -10,7 +10,7 @@ use super::{HttpRetryConfig, Incoming, retry::Retries};
 use crate::{Request, StreamEvent, WireError, WireFormat, codec::responses};
 
 pub(super) async fn stream<F, Fut>(
-    req: &Request,
+    req: Arc<Request>,
     url: Url,
     body: Value,
     cfg: HttpRetryConfig,
@@ -27,13 +27,13 @@ where
         .send(&mut send, url.clone(), bytes_of(wire, &url, body)?)
         .await
     {
-        Ok(rx) => (rx, stateful.then(|| (url, req.clone()))),
+        Ok(rx) => (rx, stateful.then_some((url, req))),
         Err(WireError::PreviousResponseNotFound(_)) if stateful => (
             retries
                 .send(
                     &mut send,
                     url.clone(),
-                    bytes_of(wire, &url, responses::encode_full(req)?)?,
+                    bytes_of(wire, &url, responses::encode_full(&req)?)?,
                 )
                 .await?,
             None,

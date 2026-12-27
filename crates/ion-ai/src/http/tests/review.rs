@@ -72,7 +72,7 @@ fn partial_terminal_lines_are_discarded_at_eof() {
         let (url, join) = server(sock, reply("200 OK", raw));
         let client = HttpClient::new(endpoint(url.as_str(), wire)).unwrap();
         runtime().block_on(async {
-            let rx = client.stream(&request("openai")).await.unwrap();
+            let rx = client.stream(request("openai").into()).await.unwrap();
             pin_mut!(rx);
             assert!(matches!(
                 rx.next().await,
@@ -92,7 +92,7 @@ fn sse_invalid_request_context_errors_use_the_http_classification() {
         let (url, join) = server(sock, reply("200 OK", &format!("data: {err}\n\n")));
         let client = HttpClient::new(endpoint(url.as_str(), WireFormat::Responses)).unwrap();
         runtime().block_on(async {
-            let rx = client.stream(&request("openai")).await.unwrap();
+            let rx = client.stream(request("openai").into()).await.unwrap();
             pin_mut!(rx);
             assert_eq!(
                 rx.next().await,
@@ -102,6 +102,31 @@ fn sse_invalid_request_context_errors_use_the_http_classification() {
         });
         join.join().unwrap();
     }
+}
+
+#[test]
+fn provider_storage_requires_opt_in_even_with_a_valid_frozen_continuation() {
+    use crate::{HttpProvider, ModelProvider};
+
+    let (url, join) = server(listener(), reply("200 OK", DONE));
+    let provider = HttpProvider::new(endpoint(url.as_str(), WireFormat::Responses)).unwrap();
+    let req = Arc::new(stateful_request(provider.replay_scope()));
+    assert!(
+        responses::encode_request(&req)
+            .unwrap()
+            .get("previous_response_id")
+            .is_some()
+    );
+    runtime().block_on(async {
+        let mut rx = provider.stream(req.clone()).await.unwrap();
+        assert!(matches!(rx.next().await, Some(Ok(StreamEvent::Done(_)))));
+    });
+    let (_, body) = join.join().unwrap();
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(body["store"], false);
+    assert!(body.get("previous_response_id").is_none());
+    assert_eq!(body["input"].as_array().unwrap().len(), 2);
+    assert!(req.store_responses);
 }
 
 #[test]
@@ -126,7 +151,7 @@ fn stale_continuations_retry_with_full_input_for_http_and_early_sse_errors() {
         runtime().block_on(async {
             tokio::time::timeout(Duration::from_secs(4), async {
                 let rx = client
-                    .stream(&stateful_request(client.replay_scope(None)))
+                    .stream(stateful_request(client.replay_scope(None)).into())
                     .await
                     .unwrap();
                 pin_mut!(rx);
@@ -157,15 +182,15 @@ fn stale_continuation_fails_without_a_retry_after_a_delta() {
     let client = HttpClient::new(endpoint(url.as_str(), WireFormat::Responses)).unwrap();
     runtime().block_on(async {
         tokio::time::timeout(Duration::from_secs(4), async {
-            let rx = client
-                .stream(&stateful_request(client.replay_scope(None)))
-                .await
-                .unwrap();
-            pin_mut!(rx);
+            let req = Arc::new(stateful_request(client.replay_scope(None)));
+            let frozen = Arc::downgrade(&req);
+            let mut rx = client.stream(req).await.unwrap();
+            assert!(frozen.upgrade().is_some());
             assert_eq!(
                 rx.next().await,
                 Some(Ok(StreamEvent::TextDelta("hi".into())))
             );
+            assert!(frozen.upgrade().is_none());
             assert!(matches!(
                 rx.next().await,
                 Some(Err(WireError::PreviousResponseNotFound(_)))
@@ -270,7 +295,7 @@ fn synthetic_responses_cover_retry_boundaries_without_sockets() {
         let mut bodies = Vec::new();
         runtime().block_on(async {
             let rx = exchange::stream(
-                &req,
+                req.into(),
                 url,
                 first_body,
                 HttpRetryConfig::default(),
@@ -322,7 +347,7 @@ fn synthetic_unsupported_images_do_not_retry() {
         let mut n = 0;
         let err = runtime()
             .block_on(exchange::stream(
-                &req,
+                req.into(),
                 Url::parse("http://127.0.0.1").unwrap(),
                 json!({}),
                 HttpRetryConfig::default(),
@@ -413,7 +438,7 @@ fn http_200_stream_errors_redact_the_key() {
             let body = responses::encode_request(&req).unwrap();
             let url = Url::parse("https://example.com/v1/responses").unwrap();
             let rx = exchange::stream(
-                &req,
+                req.into(),
                 url,
                 body,
                 HttpRetryConfig::default(),

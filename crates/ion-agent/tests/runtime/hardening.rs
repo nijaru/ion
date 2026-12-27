@@ -98,7 +98,7 @@ async fn unsupported_effort_cannot_change_a_profile_or_commit_a_model_switch() {
         fn supports_effort(&self, _: &str, level: Effort) -> bool {
             level == Effort::High
         }
-        fn stream(&self, _: Request) -> StreamFuture<'_> {
+        fn stream(&self, _: Arc<Request>) -> StreamFuture<'_> {
             panic!("no inference expected")
         }
     }
@@ -559,7 +559,7 @@ async fn keyed_retry_reports_active_then_settled_receipt_status() {
 async fn passive_keyed_retry_resolves_receipt_without_a_provider() {
     struct Down;
     impl ModelProvider for Down {
-        fn stream(&self, _: Request) -> StreamFuture<'_> {
+        fn stream(&self, _: Arc<Request>) -> StreamFuture<'_> {
             Box::pin(std::future::pending())
         }
         fn available(&self) -> bool {

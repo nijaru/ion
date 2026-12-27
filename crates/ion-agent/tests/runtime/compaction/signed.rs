@@ -34,7 +34,7 @@ impl ModelProvider for Provider {
     fn supports_native_compaction(&self, _: &str) -> bool {
         true
     }
-    fn stream(&self, req: Request) -> StreamFuture<'_> {
+    fn stream(&self, req: Arc<Request>) -> StreamFuture<'_> {
         self.chat.stream(req)
     }
     fn compact(&self, req: Request) -> CompactFuture<'_> {

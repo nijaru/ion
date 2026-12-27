@@ -34,7 +34,7 @@ fn cannot_add_request_credentials_to_plain_http_lan_route() {
         ..RequestAuth::default()
     };
     let err = runtime()
-        .block_on(client.stream_with_auth(&request("openai"), &auth))
+        .block_on(client.stream_with_auth(request("openai").into(), &auth))
         .err()
         .unwrap();
     assert!(matches!(err, WireError::InvalidRequest(s) if s.contains("HTTPS")));
@@ -88,7 +88,7 @@ fn sends_request_auth_and_redacts_http_and_sse_errors() {
         let mut req = request("codex");
         req.session_id = Some("session-a".into());
         let err = rt.block_on(async {
-            let res = client.stream_with_auth(&req, &auth).await;
+            let res = client.stream_with_auth(req.into(), &auth).await;
             if status == "200 OK" {
                 let mut rx = res.unwrap();
                 assert_eq!(

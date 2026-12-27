@@ -198,6 +198,7 @@ async fn dropped_stream_retries_without_committing_or_repeating_live_text() {
     assert_eq!(*s.status_detail().await.unwrap().live, LiveTail::default());
     let req = script.requests();
     assert_eq!(req.len(), 2);
+    assert!(Arc::ptr_eq(&req[0], &req[1]));
     assert!(req.iter().all(|req| req.effort.is_none()));
     assert_eq!(s.settings().await.unwrap().effort, Some(Effort::High));
     assert!(

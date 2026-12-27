@@ -14,6 +14,7 @@ use std::{
     future::poll_fn,
     pin::pin,
     rc::Rc,
+    sync::Arc,
     task::{Context, Poll, Waker},
 };
 
@@ -28,8 +29,8 @@ struct Local {
     executed: Vec<String>,
     admissions: Vec<Admission>,
     approvals: Vec<Vec<Message>>,
-    sends: Vec<Request>,
-    trace: Vec<(Request, Response)>,
+    sends: Vec<Arc<Request>>,
+    trace: Vec<(Arc<Request>, Response)>,
     pending: Rc<Cell<bool>>,
 }
 
@@ -1575,7 +1576,7 @@ fn run_with_cleanup(writable: bool, cleanup_failed: bool) -> Local {
 fn preflight(attempt: &Attempt) -> Model {
     let (req, response) = run_local(true).trace.remove(0);
     let model = async {
-        driver::Delivery::new(attempt, req, Room::new(512))
+        driver::Delivery::new(attempt, (*req).clone(), Room::new(512))
             .execute(
                 |_| std::future::ready(Ok(response.clone())),
                 |_, _| std::future::ready(Ok(())),
@@ -1691,7 +1692,6 @@ fn local_driver_checks_the_changed_file_and_respects_missing_authority() {
 #[cfg(feature = "native")]
 #[tokio::test]
 async fn native_session_matches_local_requests_and_tool_evidence() {
-    use std::sync::Arc;
     struct FileTool(ToolSpec, std::path::PathBuf);
     impl crate::Tool for FileTool {
         fn spec(&self) -> ToolSpec {

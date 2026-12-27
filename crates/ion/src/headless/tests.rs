@@ -153,7 +153,7 @@ async fn interruption_finishes_a_partial_frame_after_releasing_the_writer() {
 
     struct Waiting;
     impl ModelProvider for Waiting {
-        fn stream(&self, _: Request) -> StreamFuture<'_> {
+        fn stream(&self, _: std::sync::Arc<Request>) -> StreamFuture<'_> {
             Box::pin(std::future::pending())
         }
     }

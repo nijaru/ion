@@ -20,8 +20,8 @@ fn endpoint(server: &Server) -> Endpoint {
     }
 }
 
-fn request() -> Request {
-    Request {
+fn request() -> std::sync::Arc<Request> {
+    std::sync::Arc::new(Request {
         model: ModelRef {
             provider: ProviderId("openai-codex".into()),
             model: ModelId("gpt-6.2-sol".into()),
@@ -40,7 +40,7 @@ fn request() -> Request {
         native_summary: None,
         session_id: None,
         cache_retention: Default::default(),
-    }
+    })
 }
 
 fn assert_auth(req: &HttpRequest, token: &str) {

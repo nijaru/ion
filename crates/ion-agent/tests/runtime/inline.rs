@@ -27,7 +27,7 @@ impl ModelProvider for Masked {
     fn replay_scope(&self) -> Option<ion_ai::ReplayScope> {
         Some(ion_ai::ReplayScope::new("native", None))
     }
-    fn stream(&self, req: Request) -> StreamFuture<'_> {
+    fn stream(&self, req: Arc<Request>) -> StreamFuture<'_> {
         self.1.stream(req)
     }
 }
@@ -208,7 +208,7 @@ async fn anthropic_waits_for_an_active_declaration_to_anchor_updates() {
             .collect();
         assert!(bodies[0].get("tools").is_none());
         assert!(reqs[0].tool_history.is_none());
-        let mut fresh = reqs[3].clone();
+        let mut fresh = (*reqs[3]).clone();
         fresh.messages.clear();
         assert!(fresh.reset_history(Some(WireFormat::Anthropic)));
         assert!(fresh.tool_history.is_none() && fresh.inactive_tools.is_empty());
@@ -474,7 +474,7 @@ async fn inline_tool_changes_replay_at_the_original_answer_boundaries() {
     s.set_tool_enabled(tool.clone(), false).await.unwrap();
     s.prompt("off again").await.unwrap();
     // With no provider usage, settings should size the same envelope as dispatch.
-    let mut projected = p.1.requests().pop().unwrap();
+    let mut projected = Arc::unwrap_or_clone(p.1.requests().pop().unwrap());
     projected.messages.push(ion_ai::Message {
         role: ion_ai::Role::Assistant,
         parts: say("four").parts,

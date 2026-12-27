@@ -175,7 +175,7 @@ async fn durable_stop_settles_offline_without_replaying_a_tool() {
         fn available(&self) -> bool {
             false
         }
-        fn stream(&self, _: Request) -> StreamFuture<'_> {
+        fn stream(&self, _: Arc<Request>) -> StreamFuture<'_> {
             panic!("stopped turn cannot infer")
         }
     }

@@ -115,7 +115,7 @@ impl ModelProvider for CodexProvider {
         &self.identity
     }
 
-    fn stream(&self, req: Request) -> StreamFuture<'_> {
+    fn stream(&self, req: std::sync::Arc<Request>) -> StreamFuture<'_> {
         Box::pin(async move {
             let tok = self
                 .store
@@ -124,7 +124,7 @@ impl ModelProvider for CodexProvider {
                 .map_err(auth_error)?;
             let out = self
                 .client
-                .stream_with_auth(&req, &Self::request_auth(&tok))
+                .stream_with_auth(req.clone(), &Self::request_auth(&tok))
                 .await;
             if !matches!(&out, Err(err) if err.is_unauthorized()) {
                 return out;
@@ -135,7 +135,7 @@ impl ModelProvider for CodexProvider {
                 .await
                 .map_err(auth_error)?;
             self.client
-                .stream_with_auth(&req, &Self::request_auth(&tok))
+                .stream_with_auth(req, &Self::request_auth(&tok))
                 .await
         })
     }

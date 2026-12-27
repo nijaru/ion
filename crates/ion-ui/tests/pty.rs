@@ -55,7 +55,7 @@ fn fixture() {
 struct Stalled;
 
 impl ion_agent::ModelProvider for Stalled {
-    fn stream(&self, _: ion_ai::Request) -> ion_agent::StreamFuture<'_> {
+    fn stream(&self, _: Arc<ion_ai::Request>) -> ion_agent::StreamFuture<'_> {
         use futures_util::{StreamExt, stream};
         let head = ion_ai::StreamEvent::TextDelta("LIVE_HEAD".into());
         let events: ion_agent::EventStream =

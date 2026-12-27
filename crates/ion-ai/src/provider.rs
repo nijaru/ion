@@ -1,4 +1,9 @@
-use std::{collections::VecDeque, future::Future, pin::Pin, sync::Mutex};
+use std::{
+    collections::VecDeque,
+    future::Future,
+    pin::Pin,
+    sync::{Arc, Mutex},
+};
 
 use crate::{
     Request, Response, StreamEvent, WireError, WireFormat,
@@ -39,7 +44,9 @@ pub trait ModelProvider: Send + Sync {
         })
     }
 
-    fn stream(&self, req: Request) -> StreamFuture<'_>;
+    /// Each transport attempt shares the same frozen input. Retain it only
+    /// while needed, e.g. for a possible full replay before the first event.
+    fn stream(&self, req: Arc<Request>) -> StreamFuture<'_>;
 
     /// Allow remote Responses storage and continuation on a known replay scope.
     fn store_responses(&self) -> bool {
@@ -77,7 +84,7 @@ pub trait ModelProvider: Send + Sync {
     }
 }
 
-impl<P: ModelProvider + ?Sized> ModelProvider for std::sync::Arc<P> {
+impl<P: ModelProvider + ?Sized> ModelProvider for Arc<P> {
     fn supports_effort(&self, model: &str, level: crate::Effort) -> bool {
         (**self).supports_effort(model, level)
     }
@@ -94,7 +101,7 @@ impl<P: ModelProvider + ?Sized> ModelProvider for std::sync::Arc<P> {
         (**self).compact(req)
     }
 
-    fn stream(&self, req: Request) -> StreamFuture<'_> {
+    fn stream(&self, req: Arc<Request>) -> StreamFuture<'_> {
         (**self).stream(req)
     }
 
@@ -258,9 +265,12 @@ impl ModelProvider for HttpProvider {
         &self.route
     }
 
-    fn stream(&self, mut req: Request) -> StreamFuture<'_> {
-        req.store_responses &= self.store_responses;
-        Box::pin(async move { Ok(Box::pin(self.client.stream(&req).await?) as EventStream) })
+    fn stream(&self, req: Arc<Request>) -> StreamFuture<'_> {
+        Box::pin(async move {
+            self.client
+                .stream_inner(req, &Default::default(), self.store_responses)
+                .await
+        })
     }
 }
 
@@ -272,7 +282,7 @@ pub struct ScriptedProvider {
 #[derive(Default)]
 struct Script {
     streams: VecDeque<Result<EventStream, WireError>>,
-    requests: Vec<Request>,
+    requests: Vec<Arc<Request>>,
 }
 
 impl ScriptedProvider {
@@ -309,7 +319,7 @@ impl ScriptedProvider {
         )
     }
 
-    pub fn requests(&self) -> Vec<Request> {
+    pub fn requests(&self) -> Vec<Arc<Request>> {
         self.script
             .lock()
             .unwrap_or_else(|err| err.into_inner())
@@ -319,7 +329,7 @@ impl ScriptedProvider {
 }
 
 impl ModelProvider for ScriptedProvider {
-    fn stream(&self, req: Request) -> StreamFuture<'_> {
+    fn stream(&self, req: Arc<Request>) -> StreamFuture<'_> {
         let mut s = self.script.lock().unwrap_or_else(|err| err.into_inner());
         s.requests.push(req);
         let out = s.streams.pop_front().unwrap_or_else(|| {

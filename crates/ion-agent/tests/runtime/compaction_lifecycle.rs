@@ -28,11 +28,11 @@ const ACTIVE: &str = "Continue with the next authorized check.";
 
 struct Summarizer {
     first_model: bool,
-    requests: Mutex<Vec<Request>>,
+    requests: Mutex<Vec<Arc<Request>>>,
 }
 
 impl ModelProvider for Summarizer {
-    fn stream(&self, req: Request) -> StreamFuture<'_> {
+    fn stream(&self, req: Arc<Request>) -> StreamFuture<'_> {
         let prompt = summary_prompt(&req);
         self.requests.lock().unwrap().push(req);
         Box::pin(async move {

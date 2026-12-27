@@ -17,10 +17,10 @@ use incoming::Incoming;
 
 use std::{
     net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+    sync::Arc,
     time::Duration,
 };
 
-use futures_core::Stream;
 use futures_util::{StreamExt, stream::BoxStream};
 use reqwest::{
     Client,
@@ -136,26 +136,39 @@ impl HttpClient {
 
     pub async fn stream(
         &self,
-        req: &Request,
-    ) -> Result<impl Stream<Item = Result<StreamEvent, WireError>> + use<>, WireError> {
+        req: Arc<Request>,
+    ) -> Result<BoxStream<'static, Result<StreamEvent, WireError>>, WireError> {
         self.stream_with_auth(req, &RequestAuth::default()).await
     }
 
     pub async fn stream_with_auth(
         &self,
-        req: &Request,
+        req: Arc<Request>,
         auth: &RequestAuth,
     ) -> Result<BoxStream<'static, Result<StreamEvent, WireError>>, WireError> {
-        let (headers, secrets) = self.transport_headers(req, auth)?;
+        self.stream_inner(req, auth, true).await
+    }
+
+    pub(crate) async fn stream_inner(
+        &self,
+        req: Arc<Request>,
+        auth: &RequestAuth,
+        allow_storage: bool,
+    ) -> Result<BoxStream<'static, Result<StreamEvent, WireError>>, WireError> {
+        let (headers, secrets) = self.transport_headers(&req, auth)?;
         let source = crate::ReplaySource {
             model: req.model.clone(),
             api: Some(self.wire),
             scope: self.scope(None, &headers),
         };
-        let projected = req.for_transport(&source);
+        let projected = match req.for_transport(&source) {
+            std::borrow::Cow::Borrowed(_) => req,
+            std::borrow::Cow::Owned(filtered) => Arc::new(filtered),
+        };
         let req = projected.as_ref();
         let url = self.url(&req.model.model.0)?;
         let body = match self.wire {
+            WireFormat::Responses if !allow_storage => responses::encode_stateless(req)?,
             WireFormat::Responses => responses::encode_request(req)?,
             WireFormat::CodexResponses => {
                 let mut body = responses::encode_codex_request(req);
@@ -177,13 +190,20 @@ impl HttpClient {
         };
         let client = self.clone();
         let model = req.model.clone();
-        exchange::stream(req, url, body, self.retry, self.wire, move |url, body| {
-            let client = client.clone();
-            let model = model.clone();
-            let headers = headers.clone();
-            let secrets = secrets.clone();
-            async move { client.send(url, body, &model, headers, secrets).await }
-        })
+        exchange::stream(
+            projected,
+            url,
+            body,
+            self.retry,
+            self.wire,
+            move |url, body| {
+                let client = client.clone();
+                let model = model.clone();
+                let headers = headers.clone();
+                let secrets = secrets.clone();
+                async move { client.send(url, body, &model, headers, secrets).await }
+            },
+        )
         .await
         .map(|stream| {
             stream

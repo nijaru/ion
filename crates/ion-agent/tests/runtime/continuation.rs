@@ -32,7 +32,7 @@ struct Scoped {
 }
 
 impl Scoped {
-    fn requests(&self) -> Vec<Request> {
+    fn requests(&self) -> Vec<Arc<Request>> {
         self.inner.requests()
     }
 }
@@ -42,7 +42,7 @@ impl ModelProvider for Scoped {
         true
     }
 
-    fn stream(&self, req: Request) -> StreamFuture<'_> {
+    fn stream(&self, req: Arc<Request>) -> StreamFuture<'_> {
         self.inner.stream(req)
     }
 
@@ -361,7 +361,7 @@ async fn second_turn_carries_previous_response_id_and_verified_prefix() {
     assert_eq!(c.response_id, "resp_1");
     assert_eq!(c.scope, Some(scope));
     assert!(reqs.iter().all(|r| r.store_responses));
-    let mut held = reqs[0].clone();
+    let mut held = (*reqs[0]).clone();
     held.messages.push(Message {
         role: Role::Assistant,
         parts: say("first").parts,
@@ -716,7 +716,7 @@ async fn overflow_prune_retry_drops_the_pre_prune_continuation() {
     // still live.
     struct Down;
     impl ModelProvider for Down {
-        fn stream(&self, _: Request) -> StreamFuture<'_> {
+        fn stream(&self, _: Arc<Request>) -> StreamFuture<'_> {
             Box::pin(std::future::pending())
         }
         fn available(&self) -> bool {
@@ -794,7 +794,7 @@ async fn stop_during_model_dispatch_leaves_no_continuation_anchor() {
         scope: ReplayScope,
     }
     impl ModelProvider for Gate {
-        fn stream(&self, req: Request) -> StreamFuture<'_> {
+        fn stream(&self, req: Arc<Request>) -> StreamFuture<'_> {
             if !self.blocked.swap(true, Ordering::SeqCst) {
                 self.entered.notify_one();
                 return Box::pin(std::future::pending());

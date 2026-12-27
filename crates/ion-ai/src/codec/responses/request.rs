@@ -10,12 +10,17 @@ use crate::codec::{
 use crate::{CacheRetention, Request, prefix_hash_of};
 
 pub fn encode_request(req: &Request) -> Result<Value, WireError> {
-    encode(req, req.continuation.as_ref())
+    encode(req, req.store_responses, req.continuation.as_ref())
 }
 
 #[cfg(feature = "http")]
 pub(crate) fn encode_full(req: &Request) -> Result<Value, WireError> {
-    encode(req, None)
+    encode(req, req.store_responses, None)
+}
+
+#[cfg(feature = "http")]
+pub(crate) fn encode_stateless(req: &Request) -> Result<Value, WireError> {
+    encode(req, false, None)
 }
 
 #[cfg(feature = "http")]
@@ -87,7 +92,11 @@ pub fn encode_codex_request(req: &Request) -> Value {
     out
 }
 
-fn encode(req: &Request, continuation: Option<&crate::Continuation>) -> Result<Value, WireError> {
+fn encode(
+    req: &Request,
+    store: bool,
+    continuation: Option<&crate::Continuation>,
+) -> Result<Value, WireError> {
     let mut changes = Vec::new();
     let mut out = tools::encode(req, &mut changes)?;
     if req.cache_retention == CacheRetention::Long {
@@ -103,8 +112,8 @@ fn encode(req: &Request, continuation: Option<&crate::Continuation>) -> Result<V
     }
     let ids = Ids::new(&req.messages, IdFormat::Responses);
     let mut start = 0;
-    out["store"] = json!(req.store_responses);
-    if let Some(c) = continuation.filter(|_| req.store_responses)
+    out["store"] = json!(store);
+    if let Some(c) = continuation.filter(|_| store)
         && !c.response_id.is_empty()
         && prefix_hash_of(req, c.prefix_len) == Some(c.prefix_hash)
         // The server retained provider-generated IDs verbatim.

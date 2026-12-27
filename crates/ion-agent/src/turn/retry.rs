@@ -2,6 +2,7 @@ use ion_ai::{Request, Response, WireError};
 use ion_session::transcript::RetryProgress;
 use std::{
     hash::{BuildHasher, RandomState},
+    sync::Arc,
     time::Duration,
 };
 
@@ -26,7 +27,7 @@ impl RetryPolicy {
     pub async fn request<S, W>(
         self,
         req: Request,
-        mut send: impl FnMut(Request) -> S,
+        mut send: impl FnMut(Arc<Request>) -> S,
         mut wait: impl FnMut(RetryProgress, Duration) -> W,
         cancelled: impl Fn() -> bool,
     ) -> Result<Response, WireError>
@@ -34,6 +35,7 @@ impl RetryPolicy {
         S: Future<Output = Result<Response, WireError>>,
         W: Future<Output = Result<(), WireError>>,
     {
+        let req = Arc::new(req);
         let mut retry = 0;
         loop {
             if cancelled() {
@@ -42,7 +44,7 @@ impl RetryPolicy {
             if retry == self.max_retries {
                 return send(req).await;
             }
-            let out = send(req.clone()).await;
+            let out = send(Arc::clone(&req)).await;
             let Err(err) = out else { return out };
             if !err.is_retryable() || cancelled() {
                 return Err(err);

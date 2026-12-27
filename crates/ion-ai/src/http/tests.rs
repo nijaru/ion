@@ -439,7 +439,7 @@ fn refuses_redirect_without_forwarding_headers() {
     let req = request("openai");
     let rt = runtime();
     rt.block_on(async {
-        assert!(matches!(client.stream(&req).await, Err(WireError::InvalidRequest(s)) if s.contains("redirect refused")));
+        assert!(matches!(client.stream(req.into()).await, Err(WireError::InvalidRequest(s)) if s.contains("redirect refused")));
     });
     let (hdr, _) = join.join().unwrap();
     assert!(
@@ -472,7 +472,7 @@ fn streams_sse_through_the_http_entry_point() {
     let client = HttpClient::new(ep).unwrap();
     let rt = runtime();
     rt.block_on(async {
-        let rx = client.stream(&request("openai")).await.unwrap();
+        let rx = client.stream(request("openai").into()).await.unwrap();
         pin_mut!(rx);
         assert_eq!(
             rx.next().await.unwrap().unwrap(),
@@ -652,7 +652,7 @@ fn two_streams(delay_eof: bool) {
     runtime().block_on(async {
         tokio::time::timeout(Duration::from_secs(4), async {
             for _ in 0..2 {
-                let rx = client.stream(&request("openai")).await.unwrap();
+                let rx = client.stream(request("openai").into()).await.unwrap();
                 pin_mut!(rx);
                 assert!(matches!(
                     rx.next().await.unwrap().unwrap(),

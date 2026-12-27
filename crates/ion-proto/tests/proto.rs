@@ -140,7 +140,7 @@ struct Gated {
 }
 
 impl ModelProvider for Gated {
-    fn stream(&self, req: Request) -> StreamFuture<'_> {
+    fn stream(&self, req: Arc<Request>) -> StreamFuture<'_> {
         Box::pin(async move {
             self.start.add_permits(1);
             self.go.acquire().await.unwrap().forget();

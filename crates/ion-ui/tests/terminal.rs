@@ -39,7 +39,7 @@ mod workflow;
 struct Provider(ScriptedProvider);
 
 impl ModelProvider for Provider {
-    fn stream(&self, req: Request) -> StreamFuture<'_> {
+    fn stream(&self, req: Arc<Request>) -> StreamFuture<'_> {
         let prompt = match req.messages.last().map(|m| m.parts.as_slice()) {
             Some([ContentPart::Text(text)]) => text.as_str(),
             _ => "",

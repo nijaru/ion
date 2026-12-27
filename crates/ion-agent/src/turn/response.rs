@@ -98,7 +98,7 @@ impl Delivery {
 
     pub async fn execute<S, W>(
         self,
-        send: impl FnMut(Request) -> S,
+        send: impl FnMut(Arc<Request>) -> S,
         wait: impl FnMut(ion_session::transcript::RetryProgress, std::time::Duration) -> W,
         cancelled: impl Fn() -> bool,
     ) -> Result<Delivered, WireError>

@@ -56,7 +56,7 @@ fn stalled_response_headers_time_out() {
             ..HttpRetryConfig::default()
         });
     runtime().block_on(async {
-        let err = client.stream(&request("openai")).await.err().unwrap();
+        let err = client.stream(request("openai").into()).await.err().unwrap();
         assert!(matches!(err, WireError::Transport(s) if s.contains("headers timed out")));
     });
     join.join().unwrap();
