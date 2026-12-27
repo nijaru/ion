@@ -292,14 +292,7 @@ fn replacement(
         .unified_diff()
         .header(&label, &label)
         .to_writer(&mut *diff);
-    if diff.raw_truncated {
-        const NOTE: &[u8] = b"\n[diff truncated at 256 KiB]\n";
-        let n = (DIFF_CAP - NOTE.len()).min(diff.bytes.len());
-        let n =
-            std::str::from_utf8(&diff.bytes[..n]).map_or_else(|err| err.valid_up_to(), str::len);
-        diff.bytes.truncate(n);
-        diff.bytes.extend_from_slice(NOTE);
-    } else {
+    if !diff.raw_truncated {
         rendered?;
     }
     Ok((out, digest))
@@ -355,6 +348,42 @@ fn concurrent_change_after_staging_preserves_the_external_edit_and_reports_the_p
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 3);
 }
 
+#[cfg(test)]
+#[test]
+#[allow(clippy::unwrap_used)]
+fn unpublished_overflow_preserves_the_complete_published_diff() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ToolContext::new(dir.path().into(), ion_agent::CancellationToken::new(), 4096);
+    let path = dir.path().join("b");
+    std::fs::write(&path, "old").unwrap();
+    let target = Target::new(&path, false, &ctx.cancel).unwrap();
+    let first = vec![b'a'; DIFF_CAP - 1];
+    let mut diff = Diff {
+        bytes: first.clone(),
+        ..Default::default()
+    };
+    let second = Args {
+        path: "b".into(),
+        base_digest: None,
+        edits: vec![Edit {
+            old_text: "old".into(),
+            new_text: "new".into(),
+        }],
+    };
+    replacement(&target, second, &ctx, &mut diff, PREVIEW_CAP).unwrap();
+    assert!(diff.raw_truncated);
+    let cuts = [(first.len(), false), (diff.bytes.len(), true)];
+    let out = diff
+        .observed(
+            vec!["a".into(), "b".into()],
+            &cuts,
+            Err((1, ToolError::Failed("stopped before b".into()))),
+        )
+        .unwrap();
+    assert!(!out.raw_truncated);
+    assert!(out.raw.as_deref() == Some(first.as_slice()));
+}
+
 #[derive(Default)]
 struct Diff {
     feedback: String,
@@ -389,6 +418,16 @@ impl Diff {
             self.feedback = err.to_string();
             self.preview_truncated = false;
             outcome = ion_agent::ToolOutcome::Failure;
+        }
+        // The marker can overwrite an earlier file's tail. Wait until we know
+        // which prefix was published before making room for it.
+        if self.raw_truncated {
+            const NOTE: &[u8] = b"\n[diff truncated at 256 KiB]\n";
+            let n = (DIFF_CAP - NOTE.len()).min(self.bytes.len());
+            let n = std::str::from_utf8(&self.bytes[..n])
+                .map_or_else(|err| err.valid_up_to(), str::len);
+            self.bytes.truncate(n);
+            self.bytes.extend_from_slice(NOTE);
         }
         Ok(ToolOutput {
             outcome,
