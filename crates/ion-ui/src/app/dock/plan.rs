@@ -71,21 +71,31 @@ impl Space {
         } else {
             // Give the filter breathing room only after reserving a full page
             // and some transcript. Filtering must not change this decision.
-            let spacious = filter && available >= limit as u16 + 6;
+            let spacious = filter && menu.request.len() == 0 && available >= limit as u16 + 6;
             (false, spacious, spacious)
         };
         let gaps = u16::from(help_gap) + u16::from(list_gap) + u16::from(title_gap);
         y -= u16::from(help_gap);
-        let list = take(&mut y, n.min(available - gaps));
+        let room = available - gaps;
+        let reserve_context = u16::from(menu.request.len() > 0 && room > 1);
+        let list = take(&mut y, n.min(room - reserve_context));
         y -= u16::from(list_gap);
         let filter = filter.then(|| take(&mut y, 1).start);
         y -= u16::from(title_gap);
+        let context = take(
+            &mut y,
+            menu.request
+                .len()
+                .min(limit)
+                .min(usize::from(room) - list.len()) as u16,
+        );
         let top = framed.then(|| take(&mut y, 1).start);
 
         BottomDock {
             top,
             bottom,
             body: Body::Picker {
+                context,
                 filter,
                 list,
                 description,

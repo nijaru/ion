@@ -82,9 +82,9 @@ impl Menu {
             MenuKind::Commands => "Command history",
             MenuKind::Tasks => "Open tasks",
             MenuKind::Inbox => "Inbox · all tasks",
-            MenuKind::Question(_) => "Human question",
-            MenuKind::Review(_) => "Approval required",
-            MenuKind::Note(_) => "Note",
+            MenuKind::Question(_) => return "Question".into(),
+            MenuKind::Review(_) => return "Review".into(),
+            MenuKind::Note(_) => return "FYI".into(),
             MenuKind::Job(_) => "Command controls",
             MenuKind::Agents => "Active agents",
             MenuKind::Agent => self.target_label().unwrap_or("Agent controls"),
@@ -276,6 +276,7 @@ impl Menu {
     pub(super) fn query_changed(&mut self) {
         if matches!(self.kind, MenuKind::Question(_) | MenuKind::ControlInput) {
             self.warning = None;
+            self.picker.key(Key::Home);
             self.picker.invalidate_paint();
             return;
         }
@@ -303,6 +304,9 @@ impl Menu {
     }
 
     pub fn paste(&mut self, text: &str) {
+        if matches!(self.kind, MenuKind::Review(_)) {
+            self.picker.clear_selection();
+        }
         if !self.filterable() {
             return;
         }
@@ -322,6 +326,7 @@ impl Menu {
         const MAX: usize = 4096;
         let before = self.query.len();
         if matches!(self.kind, MenuKind::Question(_)) && text.len() > MAX - before {
+            self.picker.key(Key::Home);
             self.warning = Some("Reply exceeds 4096 bytes · edit before sending".into());
             return;
         }
@@ -352,8 +357,6 @@ impl Menu {
             || matches!(
                 (self.kind, key),
                 (_, ACCEPT)
-                    | (MenuKind::Question(_) | MenuKind::Review(_), EXIT)
-                    | (MenuKind::Review(_), SAVE)
                     | (MenuKind::Model | MenuKind::Thinking | MenuKind::Speed, SAVE)
                     | (MenuKind::Changes, REVISE)
             )

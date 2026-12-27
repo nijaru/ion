@@ -392,6 +392,11 @@ pub(super) async fn drive<W: Write, H: TuiHost>(
         // Sample input before publishing the refusal, not after: a user
         // responding to the visible frame can already have pressed Enter.
         let burst_drained = review_typeahead && events.is_empty() && !tty.has_typeahead()?;
+        if let Some(menu) = app.pending_review()
+            && tty.has_typeahead()?
+        {
+            menu.picker.clear_selection();
+        }
         match app.render_with_cursor(now, out, || tty.recover_cursor()) {
             Ok(_) => {}
             Err(TuiError::Io(err)) if tty::disconnected(&err) => return Ok(None),

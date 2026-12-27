@@ -74,13 +74,21 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
         },
         |pick| pick.save_label(),
     );
+    let scroll = if menu.request.len()
+        > usize::from(h.saturating_sub(8)).min(crate::Picker::<Choice>::MAX_VISIBLE)
+    {
+        "PgUp/PgDn scroll"
+    } else {
+        ""
+    };
     let actions: &[&str] = match menu.kind {
         _ if saving => &[select, exit],
         MenuKind::Inbox => &["↑↓ navigate", "Enter open", exit],
-        MenuKind::Question(_) => &["Enter send", "Ctrl+D decline", exit],
         MenuKind::ControlInput => &[select, exit],
-        MenuKind::Note(_) => &["Enter dismiss", exit],
-        MenuKind::Review(_) => &["↓ review", "Ctrl+S on Allow once", "Ctrl+D deny", exit],
+        MenuKind::Question(_) | MenuKind::Review(_) => {
+            &["↑↓ choose", "Enter confirm", scroll, exit]
+        }
+        MenuKind::Note(_) => &["Enter dismiss", scroll, exit],
         MenuKind::Settings if selected.is_none() => &[exit],
         MenuKind::Settings if selected.is_some_and(|r| !r.available) => {
             &["↑↓ move", "Locked", exit]
@@ -183,6 +191,10 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
     };
     let compact: &[&str] = match menu.kind {
         _ if saving || level => actions,
+        MenuKind::Question(_) | MenuKind::Review(_) if !scroll.is_empty() => {
+            &["↑↓", "PgUp/PgDn", "↵", esc]
+        }
+        MenuKind::Question(_) | MenuKind::Review(_) => &["↑↓ choose", "Enter", esc],
         MenuKind::Settings if choice.is_some() => &["↑↓ move", &hint(ACCEPT, "toggle"), exit],
         MenuKind::Model if conflict => &["Conflict: ion use", exit],
         MenuKind::Model if choice.is_some() => &[

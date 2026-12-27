@@ -16,7 +16,7 @@ pub struct Picker<Id> {
     rows: Vec<PickerRow<Id>>,
     // Only progressive results can temporarily lose the focused row.
     missing: Option<Id>,
-    index: usize,
+    index: Option<usize>,
     window: Window,
     limit: usize,
     choice: crate::screen::Presentation<usize>,
@@ -27,7 +27,7 @@ impl<Id: Eq + Clone> Default for Picker<Id> {
         Self {
             rows: Vec::new(),
             missing: None,
-            index: 0,
+            index: None,
             window: Window::default(),
             limit: Self::MAX_VISIBLE,
             choice: Default::default(),
@@ -79,17 +79,24 @@ impl<Id: Eq + Clone> Picker<Id> {
     fn focus(&mut self, index: usize, missing: Option<Id>) {
         // Even the same index needs a fresh paint after the rows change.
         self.invalidate_paint();
-        self.index = index;
+        self.index = (missing.is_none() && index < self.rows.len()).then_some(index);
         self.missing = missing;
         self.window.reveal(index, self.rows.len(), self.limit);
     }
 
+    /// Require an explicit choice before accepting Enter.
+    pub fn clear_selection(&mut self) {
+        self.invalidate_paint();
+        self.index = None;
+        self.missing = None;
+    }
+
     pub fn selected(&self) -> Option<&PickerRow<Id>> {
-        self.rows.get(self.index).filter(|_| self.missing.is_none())
+        self.rows.get(self.index?)
     }
 
     pub fn position(&self) -> Option<(usize, usize)> {
-        self.selected().map(|_| (self.index + 1, self.rows.len()))
+        self.index.map(|i| (i + 1, self.rows.len()))
     }
 
     pub fn visible(&self) -> &[PickerRow<Id>] {
@@ -100,8 +107,12 @@ impl<Id: Eq + Clone> Picker<Id> {
         let Some(last) = self.rows.len().checked_sub(1) else {
             return;
         };
-        let i = self.index.saturating_add_signed(delta).min(last);
-        if i == self.index && self.selected().is_some() {
+        let i = self
+            .index
+            .unwrap_or(0)
+            .saturating_add_signed(delta)
+            .min(last);
+        if Some(i) == self.index {
             return;
         }
         self.focus(i, None);
@@ -109,7 +120,7 @@ impl<Id: Eq + Clone> Picker<Id> {
 
     pub fn painted_selection(&self) -> Option<&PickerRow<Id>> {
         self.selected()
-            .filter(|_| self.choice.visible() == Some(&self.index))
+            .filter(|_| self.choice.visible() == self.index.as_ref())
     }
 
     pub fn key(&mut self, key: Key) -> Option<Id> {
@@ -124,7 +135,7 @@ impl<Id: Eq + Clone> Picker<Id> {
             Key::Home => self.scroll_by(-isize::MAX),
             Key::End => self.scroll_by(isize::MAX),
             _ => {
-                let selected = self.selected().map(|_| self.index);
+                let selected = self.index;
                 let index = crate::list::navigate(key, selected, self.len(), self.limit)?;
                 if selected != Some(index) {
                     self.focus(index, None);
@@ -140,7 +151,9 @@ impl<Id: Eq + Clone> Picker<Id> {
 
     pub fn reveal(&mut self, height: usize) -> &[PickerRow<Id>] {
         self.limit = height;
-        let range = self.window.reveal(self.index, self.rows.len(), self.limit);
+        let range = self
+            .window
+            .reveal(self.index.unwrap_or(0), self.rows.len(), self.limit);
         &self.rows[range]
     }
 
@@ -201,10 +214,10 @@ impl<Id: Eq + Clone> Picker<Id> {
             self.reveal(limit);
         }
         let range = self.window.range(self.rows.len(), limit);
-        let selected = self.selected().map(|_| self.index - range.start);
+        let selected = self.index.map(|i| i - range.start);
         paint(frame, area, &self.rows[range], selected);
-        if selected.is_some() {
-            self.choice.stage(frame, self.index);
+        if let Some(index) = self.index {
+            self.choice.stage(frame, index);
         } else {
             self.choice.invalidate();
         }

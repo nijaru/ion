@@ -217,7 +217,10 @@ pub(super) enum Choice {
     Session(crate::SessionTarget),
     Task(uuid::Uuid),
     Request(uuid::Uuid),
-    RequestLine(usize),
+    Reply,
+    Decline,
+    Dismiss,
+    Deny,
     Allow,
     NewTask,
     Navigate(std::sync::Arc<navigation::Target>),
@@ -296,6 +299,7 @@ pub(super) struct Menu {
     pub show_path: bool,
     pub warning: Option<String>,
     pub detail: Option<String>,
+    pub request: inbox::RequestView,
 }
 
 impl Choice {
@@ -596,6 +600,7 @@ impl TuiApp {
             show_path: false,
             warning: None,
             detail: None,
+            request: Default::default(),
         });
         self.scheduler.immediate();
     }
@@ -729,7 +734,11 @@ impl TuiApp {
                     self.show_request(id);
                     return true;
                 }
-                Choice::RequestLine(_) | Choice::Allow => return true,
+                Choice::Reply
+                | Choice::Decline
+                | Choice::Dismiss
+                | Choice::Deny
+                | Choice::Allow => return true,
                 Choice::Task(id) => Action::Attach(id),
                 Choice::NewTask => Action::New,
                 Choice::Navigate(target) => std::sync::Arc::unwrap_or_clone(target).select(),

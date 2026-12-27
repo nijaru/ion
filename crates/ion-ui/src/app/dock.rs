@@ -42,6 +42,7 @@ enum Body {
         status_cap: u16,
     },
     Picker {
+        context: Range<u16>,
         filter: Option<u16>,
         list: Range<u16>,
         description: Range<u16>,
@@ -280,6 +281,7 @@ impl TuiApp {
                 }
             }
             Body::Picker {
+                context,
                 filter,
                 list,
                 description,
@@ -302,6 +304,7 @@ impl TuiApp {
                         Some(Row::plain(clip(&menu.heading(w), w), BOLD)),
                     );
                 }
+                menu.request.paint(frame, context.clone());
                 if let Some(y) = filter {
                     paint_filter(frame, *y, menu);
                 }
@@ -590,9 +593,20 @@ fn paint_details(frame: &mut Frame, menu: &super::commands::Menu, area: Range<u1
 }
 
 fn paint_filter(frame: &mut Frame, y: u16, menu: &super::commands::Menu) {
-    let query = &menu.query;
     let w = frame.size().0;
-    let x = margin(w);
+    let mut x = margin(w);
+    let reply;
+    let query = if matches!(menu.kind, MenuKind::Question(_)) {
+        x += 2;
+        if !menu.query.is_empty() && w >= 20 {
+            frame.put_str(x, y, "Reply: ", DIM);
+            x += 7;
+        }
+        reply = super::commands::inbox::prose(&menu.query);
+        &reply
+    } else {
+        &menu.query
+    };
     let room = w.saturating_sub(x + 1);
     let text = clip_left(query, room);
     if query.is_empty() {

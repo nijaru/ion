@@ -101,7 +101,12 @@ impl TuiApp {
                 Surface::Log => self.paste_log(&text),
                 Surface::Viewer => self.paste_search(&text),
                 Surface::Picker => {
-                    if let Some(menu) = &mut self.menu {
+                    if let Some(menu) = &mut self.menu
+                        && menu
+                            .kind
+                            .request()
+                            .is_none_or(|id| self.inbox.find(id).is_some())
+                    {
                         menu.paste(&text);
                     }
                     true
@@ -131,6 +136,15 @@ impl TuiApp {
                 );
                 true
             }
+            TermEvent::PasteAborted | TermEvent::PasteTooLarge
+                if surface == Surface::Picker
+                    && let Some(menu) = &mut self.menu
+                    && menu.request.len() > 0 =>
+            {
+                menu.picker.clear_selection();
+                menu.warning = Some("Paste discarded".into());
+                true
+            }
             TermEvent::PasteAborted => {
                 self.status = Some("Paste discarded".into());
                 true
@@ -144,9 +158,13 @@ impl TuiApp {
                     && !self.inline()
                     && let Some(menu) = &mut self.menu =>
             {
-                let before = menu.picker.position();
-                menu.picker.scroll_by(isize::from(n));
-                menu.models.navigated |= before != menu.picker.position();
+                if menu.request.len() > 0 {
+                    menu.request.scroll(isize::from(n));
+                } else {
+                    let before = menu.picker.position();
+                    menu.picker.scroll_by(isize::from(n));
+                    menu.models.navigated |= before != menu.picker.position();
+                }
                 true
             }
             TermEvent::MouseWheel(n) if !self.inline() => {
@@ -248,6 +266,11 @@ impl TuiApp {
             }
         }
         self.input(input)?;
+        if !input.is_empty()
+            && let Some(menu) = self.pending_review()
+        {
+            menu.picker.clear_selection();
+        }
         if self.confirming(input)
             && let Some(TermEvent::Key(key)) = input.front()
             && let Some(id) = self.confirmation_id()
