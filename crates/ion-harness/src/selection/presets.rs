@@ -40,11 +40,11 @@ const STOCK: &[Builtin] = &[
     BASH,
     tool("web_search", |_| Arc::new(WebTool::Search)),
     tool("web_fetch", |_| Arc::new(WebTool::Fetch)),
+    tool("compact", |_| Arc::new(CompactTool)),
 ];
 const SEARCH: &[Builtin] = &[GREP, FIND, LS];
 const EXTRA: &[Builtin] = &[
     tool("message", |_| Arc::new(crate::MessageTool)),
-    tool("compact", |_| Arc::new(CompactTool)),
     #[cfg(feature = "code-mode")]
     CODE,
 ];

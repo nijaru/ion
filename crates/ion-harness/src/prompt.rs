@@ -174,15 +174,15 @@ fn preamble(active_tools: &[&str]) -> String {
         ),
         (
             "bash",
-            "Each command starts in a fresh shell. Use yield_ms instead of & for long jobs. Collect the final result by command_id before starting dependent work.",
+            "Each command starts in a fresh shell. Filter noisy output at the source; command output stays in context. Use yield_ms instead of & for long jobs. Collect the final result by command_id before starting dependent work.",
         ),
         (
             "codemode",
-            "Combine tool results in Python. Use print(list_tools()) to discover tools and api(name) for arguments. Check ok and truncated before using output.",
+            "Batch related lookups and filter large results in Python. Only print the evidence you need. Use print(list_tools()) to discover tools and api(name) for arguments. Check ok and truncated.",
         ),
         (
             "compact",
-            "Preserve goals, constraints, decisions and unfinished work when summarizing.",
+            "Compact at task or phase boundaries when earlier details are stale and work remains. Preserve decisions, constraints, files, checks and the next step. If ready to answer, reply instead.",
         ),
         (
             "edit",
@@ -239,7 +239,7 @@ fn preamble(active_tools: &[&str]) -> String {
         text.push_str("\n</tools>");
     }
     if has("read") && has("edit") {
-        text.push_str("\nRead a file before editing it.");
+        text.push_str("\nRead a file before editing it. Prefer read for targeted excerpts and edit for changes over shell scripts.");
     }
     if has("bash") && !["grep", "find", "ls"].into_iter().any(has) {
         text.push_str("\nUse bash for file operations like ls, rg, find.");

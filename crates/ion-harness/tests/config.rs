@@ -330,7 +330,8 @@ fn codemode_is_selectable_and_an_explicit_empty_preset_stays_empty() {
             "-edit",
             "-bash",
             "-web_search",
-            "-web_fetch"
+            "-web_fetch",
+            "-compact"
         ]
     );
     let defaults = cfg.default_tools.join(",");

@@ -7,6 +7,11 @@ enable and restrict tools.
 
 ## Managed Bash commands
 
+For successful commands run without `yield_ms`, Ion returns up to 16 KiB
+of output to the model when a complete log is available. Larger results
+include a path to the full log when space permits. Read the relevant
+lines there rather than repeating the command.
+
 The model’s `bash` tool normally waits for exit. Set `yield_ms` to limit the wait
 (capped at 60 seconds per call), not the runtime. If work continues, Ion returns
 a command ID and the latest output. The model can use

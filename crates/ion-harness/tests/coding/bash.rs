@@ -405,9 +405,9 @@ async fn bash_spills_full_output_on_line_or_byte_truncation() {
 }
 
 #[tokio::test]
-async fn successful_checks_only_shrink_when_the_full_output_already_spills() {
+async fn successful_checks_use_one_preview_budget_and_preserve_the_full_log() {
     let dir = tempdir().unwrap();
-    for count in [700, 9000] {
+    for count in [100, 700, 9000] {
         let line = "allocation: checked all service levels";
         let command =
             format!("awk 'BEGIN {{ for(i=0;i<{count};i++) print \"{line}\"; print \"PASS\" }}'");
@@ -416,7 +416,7 @@ async fn successful_checks_only_shrink_when_the_full_output_already_spills() {
             .await
             .unwrap();
         let full = format!("{}PASS\n", format!("{line}\n").repeat(count));
-        if count == 700 {
+        if full.len() <= 16 * 1024 {
             assert_eq!(out.model_view, full);
             assert!(!out.truncated);
         } else {

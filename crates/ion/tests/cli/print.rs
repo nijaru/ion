@@ -454,18 +454,35 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
     let cli = Cli::new();
     cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
         .await;
-    let core = &["bash", "edit", "read", "web_fetch", "web_search", "write"][..];
+    let without_compact = &["bash", "edit", "read", "web_fetch", "web_search", "write"][..];
+    let core = &[
+        "bash",
+        "compact",
+        "edit",
+        "read",
+        "web_fetch",
+        "web_search",
+        "write",
+    ][..];
     let read_only = &["find", "grep", "ls", "read"][..];
     for (extra, names) in [
         (&[][..], core),
         (&["--read-only"], read_only),
         (
             &["--exclude-tools", "web_search,web_fetch"],
-            &["bash", "edit", "read", "write"],
+            &["bash", "compact", "edit", "read", "write"],
         ),
         (
             &["-t", "+grep,-bash"],
-            &["edit", "grep", "read", "web_fetch", "web_search", "write"],
+            &[
+                "compact",
+                "edit",
+                "grep",
+                "read",
+                "web_fetch",
+                "web_search",
+                "write",
+            ],
         ),
         (
             &["--tools", "grep,read,ls", "--exclude-tools", "grep"],
@@ -475,6 +492,7 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
             &["--tools", "+subagent"],
             &[
                 "bash",
+                "compact",
                 "edit",
                 "read",
                 "subagent",
@@ -487,25 +505,14 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
             &["--tools", "read,subagent", "--exclude-tools", "subagent"],
             &["read"],
         ),
-        (
-            &["--tools", "+compact"],
-            &[
-                "bash",
-                "compact",
-                "edit",
-                "read",
-                "web_fetch",
-                "web_search",
-                "write",
-            ],
-        ),
+        (&["--tools", "+compact"], core),
         (
             &["--read-only", "--tools", "+compact"],
             &["compact", "find", "grep", "ls", "read"],
         ),
         (&["--no-tools"], &[]),
-        (&["--no-compaction"], core),
-        (&["--tools", "-compact"], core),
+        (&["--no-compaction"], without_compact),
+        (&["--tools", "-compact"], without_compact),
         (&["--tools", "-codemode"], core),
         (&["--tools", "read,codemode"], &["codemode", "read"]),
         (
@@ -581,6 +588,7 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
             &[][..],
             &[
                 "bash",
+                "compact",
                 "edit",
                 "read",
                 "subagent",
@@ -882,7 +890,7 @@ async fn compaction_uses_the_cli_context_window_and_summary_route() {
                 }
                 let req = request(&sock, &reply).await;
                 assert_eq!(req["model"], "test");
-                assert!(!tools(&req).contains(&"compact"));
+                assert_eq!(tools(&req).contains(&"compact"), !disabled);
             }
             if !disabled {
                 let req = request(&sock, &answer("retained alpha", "stop")).await;

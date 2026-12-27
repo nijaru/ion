@@ -503,7 +503,7 @@ replaying work. Quitting explicitly clears the record.
 
 ### Tool selection
 
-Full-access sessions start with `read`, `bash`, `edit`, `write`, `web_search` and `web_fetch`. The model can search with shell commands. Enable **File search tools** for dedicated `grep`, `find` and `ls` calls.
+Full-access sessions start with `read`, `bash`, `edit`, `write`, `web_search`, `web_fetch` and `compact`. The model can search with shell commands. Enable **File search tools** for dedicated `grep`, `find` and `ls` calls.
 
 Independent reads and searches can run together. Shell commands, edits and
 writes run separately. A multi-file edit can publish some files before
@@ -676,7 +676,7 @@ Checkpoints retain recent shell, edit and write outcomes separately from the gen
 
 Automatic compaction is on by default. When the model window and token estimate are available, Ion uses the remaining token budget for both automatic compaction and tool results. Otherwise it falls back to a byte budget. If no text fits, Ion marks the result as omitted rather than presenting it as empty.
 
-Use `--tools +compact` to let the model request compaction too. The model calls `compact` directly, not through `codemode`. SDK callers must add `CompactTool` to their tool catalog.
+The default tool set lets the model request compaction at a task boundary before automatic compaction is needed. The model calls `compact` directly, not through `codemode`. SDK callers must add `CompactTool` to their tool catalog.
 
 During `/compact`, Esc cancels compaction and restores queued input for review.
 During automatic compaction, Esc stops the turn. If Ion uses local excerpts

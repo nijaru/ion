@@ -61,16 +61,17 @@ impl Capture {
         self.preview.end();
         let complete = complete && self.seen <= self.limit;
         let cap = self.preview.budget(self.cap, is_error);
-        let room = cap.saturating_sub(label.len());
-        let spill =
-            self.seen > self.limit || self.seen > room || self.preview.truncated(room, is_error);
-        // Only shorten output that already needs a retrievable spill.
-        // Keep complete answers intact and don't discard partial evidence.
-        let cap = if spill && allow_spill && complete && !is_error {
+        // Decide the preview size before testing for overflow. Otherwise a
+        // successful command just below the capture threshold can cost more
+        // context than a much larger one. Only do this with a full log to read.
+        let cap = if allow_spill && complete && !is_error {
             cap.min(16 * 1024)
         } else {
             cap
         };
+        let room = cap.saturating_sub(label.len());
+        let spill =
+            self.seen > self.limit || self.seen > room || self.preview.truncated(room, is_error);
         let path = self.path.to_string_lossy();
         let (view, kept) = self.preview.render(
             cap,
