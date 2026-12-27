@@ -648,13 +648,7 @@ impl<W: Write> ShadowDiff<W> {
             // Printed spaces can wrap on resize. Erase the blank suffix instead
             // so the terminal reflows exactly the width tracked by the dock.
             let painted = if dock.is_some() {
-                frame.cells[row..row + usize::from(w)]
-                    .iter()
-                    .enumerate()
-                    .rposition(|(x, cell)| {
-                        *cell != super::Cell::default() || frame.extra.contains_key(&(row + x))
-                    })
-                    .map_or(0, |x| x as u16 + 1)
+                frame.painted_width(y)
             } else {
                 w
             };

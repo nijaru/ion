@@ -108,7 +108,14 @@ impl Space {
         }
     }
 
-    pub fn draft(self, rows: usize, suggestions: usize, active: bool, notices: u16) -> BottomDock {
+    pub fn draft(
+        self,
+        rows: usize,
+        suggestions: usize,
+        active: bool,
+        notices: u16,
+        compact: bool,
+    ) -> BottomDock {
         let Self {
             width: w,
             height: h,
@@ -120,7 +127,7 @@ impl Space {
         let phone = w <= crate::app::footer::PHONE;
         let selected = u16::from(phone && suggestions != 0 && w > 2);
         let required = reserve + notices + selected + 1;
-        let framed = h >= 4 && y >= 3 && (!phone || y >= required + 2);
+        let framed = !compact && h >= 4 && y >= 3 && (!phone || y >= required + 2);
         let keep = reserve + u16::from(active && (!phone || y > required + 2 * u16::from(framed)));
         let rule = u16::from(framed);
         let body = y - 2 * rule;
@@ -129,11 +136,14 @@ impl Space {
             .max(5)
             .min(if draft > 2 { draft - rule } else { draft })
             .max(1);
-        let n = rows.min(usize::from(max)) as u16;
+        let n = rows.min(usize::from(if compact { max.min(2) } else { max })) as u16;
         let room = body - n;
-        let gap = u16::from(framed && active && (!phone || room > keep + notices + selected));
+        // Removing the rules and gap buys reflow room, not more completions.
+        let gap = u16::from(
+            (framed || compact) && active && (!phone || room > keep + notices + selected),
+        );
         let cap = if w > 2 {
-            room.saturating_sub(keep + gap + notices)
+            room.saturating_sub(keep + gap + notices + 2 * u16::from(compact))
         } else {
             0
         };

@@ -93,7 +93,7 @@ impl BottomDock {
 }
 
 impl TuiApp {
-    fn measure_dock(&mut self) -> (BottomDock, Vec<Row>, Option<u16>) {
+    fn measure_dock(&mut self, compact: bool) -> (BottomDock, Vec<Row>, Option<u16>) {
         let (w, h) = self.size;
         let w = content_width(w);
         let notices = if w <= super::footer::PHONE {
@@ -144,23 +144,65 @@ impl TuiApp {
                 self.complete.len(),
                 self.live_rows.tool_height() != 0,
                 notices,
+                compact,
             ),
         };
         (dock, footer_rows, image)
     }
 
     pub(super) fn draft_page(&mut self) -> (usize, usize) {
-        self.measure_dock().0.draft_page()
+        self.measure_dock(false).0.draft_page()
     }
 
     pub(super) fn prepare_picker_page(&mut self) {
-        let page = self.measure_dock().0.choices();
+        let page = self.measure_dock(false).0.choices();
         if let Some(menu) = &mut self.menu {
             menu.picker.reveal(page);
         }
     }
 
     pub(super) fn dock_layout(&mut self) -> DockLayout {
+        let (w, h) = self.size;
+        let mut layout = self.plan_dock(None);
+        // Reflow happens *before* SIGWINCH. Once a live result crosses the top
+        // of the primary screen neither ED nor reclaim can take it back. Budget
+        // the whole suffix, including rules, the draft and the footer, for a
+        // narrow pane. Keep the caret and latest output ahead of draft context.
+        const NARROW: u16 = 32;
+        if !self.inline()
+            || self.live_rows.tool_height() == 0
+            || w <= NARROW
+            || (h - layout.live.start) * w.div_ceil(NARROW) <= h
+        {
+            return layout;
+        }
+        let mut frame = Frame::new(w, h);
+        let mut compact = false;
+        while !layout.live.is_empty() {
+            frame = self.frame_into(&layout, frame);
+            let cost = frame.reflow_rows(layout.live.start..h, NARROW);
+            if cost <= usize::from(h) {
+                break;
+            }
+            let mut cap = layout.live.len();
+            if compact {
+                let mut remaining = cost;
+                for y in layout.live.clone() {
+                    remaining -= frame.reflow_rows(y..y + 1, NARROW);
+                    cap -= 1;
+                    if remaining <= usize::from(h) {
+                        break;
+                    }
+                }
+            }
+            compact = true;
+            layout = self.plan_dock(Some(cap));
+            frame.clear();
+        }
+        layout
+    }
+
+    fn plan_dock(&mut self, preview_limit: Option<usize>) -> DockLayout {
         let h = self.size.1;
         if matches!(self.surface(), Surface::Viewer | Surface::Log) {
             return DockLayout {
@@ -174,7 +216,7 @@ impl TuiApp {
                 status_top: h,
             };
         }
-        let (dock, footer_rows, image) = self.measure_dock();
+        let (dock, footer_rows, image) = self.measure_dock(preview_limit.is_some());
         let footer = h - footer_rows.len() as u16..h;
         let mut y = dock.remaining;
         let keep = dock.keep;
@@ -215,7 +257,7 @@ impl TuiApp {
             y -= 1;
         }
         let (live, preview) = if self.inline() {
-            let cap = usize::from(y.saturating_sub(1));
+            let cap = usize::from(y.saturating_sub(1)).min(preview_limit.unwrap_or(usize::MAX));
             let mut preview = self.inline_window(cap);
             if !self.recent.releasing
                 && (self.expanded || self.next_item < self.transcript.items().len())

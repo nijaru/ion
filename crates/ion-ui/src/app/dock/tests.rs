@@ -1145,6 +1145,111 @@ fn grouped_results_leave_room_for_the_next_tool_preview() {
 }
 
 #[test]
+fn narrow_resize_keeps_the_live_bash_block_out_of_scrollback() {
+    use ion_session::{ActiveTool, LiveTail, Seq};
+    use ion_tui::screen::PublicationUnit;
+
+    let mut app = TuiApp::new(110, 26);
+    app.activate(TurnId(1));
+    app.composer.insert(&"x".repeat(400));
+    #[derive(Default)]
+    struct Sink(std::cell::RefCell<Vec<u8>>);
+    impl std::io::Write for &Sink {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.borrow_mut().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let sink = Sink::default();
+    let mut out = ShadowDiff::new(&sink);
+    out.set_geometry((110, 26));
+    let mut preview = String::new();
+    for i in 1..=3 {
+        preview.push_str(&format!("STREAM_{i}\n"));
+        app.live(
+            TurnId(1),
+            Seq(0),
+            LiveTail {
+                active_tools: vec![ActiveTool {
+                    output: preview.clone(),
+                    ..ActiveTool::new(format!("bash: {}", "command ".repeat(13)))
+                }],
+                ..Default::default()
+            },
+        );
+        app.update_live(Paint::Stream);
+        let layout = app.dock_layout();
+        out.enter_inline(26 - layout.live.start).unwrap();
+        out.paint(app.frame(&layout)).unwrap();
+    }
+    let wide = out.shadow().unwrap();
+    let (x, y) = wide.cursor().unwrap();
+    // vt100 crops on resize. Replay each hard line at the new width instead,
+    // retaining any rows that escaped above the viewport before SIGWINCH.
+    let mut term = vt100::Parser::new(26, 32, 128);
+    let mut below = 0;
+    for r in 0..26 {
+        if r != 0 {
+            term.process(b"\r\n");
+        }
+        let line = row(wide, r);
+        term.process(line.trim_end().as_bytes());
+        if r >= y {
+            below += (width(line.trim_end(), 110).max(1).div_ceil(32)) as u16;
+        }
+    }
+    let caret = (x % 32, 26 - below + x / 32);
+    assert!(
+        wide.cells()
+            .iter()
+            .map(|c| c.ch)
+            .collect::<String>()
+            .contains("STREAM_3")
+    );
+    sink.0.take();
+    term.process(format!("\x1b[{};{}H", caret.1 + 1, caret.0 + 1).as_bytes());
+    app.resize(32, 26);
+    app.update_live(Paint::Stream);
+    let layout = app.dock_layout();
+    out.set_geometry((32, 26));
+    out.enter_inline(26 - layout.live.start).unwrap();
+    out.clear_resized_dock(|| Some(caret)).unwrap();
+    out.paint(app.frame(&layout)).unwrap();
+    term.process(&sink.0.take());
+    assert!(term.screen().contents().contains("STREAM_3"));
+    out.enter_inline(4).unwrap();
+    for line in ["• Bash", "STREAM_1", "STREAM_2", "STREAM_3", "STREAM_4"] {
+        out.publish(
+            PublicationUnit::Fixed(&[ion_tui::screen::Span::new(line, Style::default())]),
+            0,
+        )
+        .unwrap()
+        .unwrap();
+    }
+    out.paint(Frame::new(32, 26)).unwrap();
+    term.process(&sink.0.take());
+    term.screen_mut().set_size(26, 110);
+    out.set_geometry((110, 26));
+    out.clear_resized_dock(|| None).unwrap();
+    out.paint(Frame::new(110, 26)).unwrap();
+    term.process(&sink.0.take());
+    let mut text = term.screen().contents();
+    for i in 1..=128 {
+        term.screen_mut().set_scrollback(i);
+        if term.screen().scrollback() < i {
+            break;
+        }
+        text.push_str(&term.screen().rows(0, 110).next().unwrap());
+    }
+    for marker in ["Bash", "STREAM_1", "STREAM_2", "STREAM_3", "STREAM_4"] {
+        assert_eq!(text.matches(marker).count(), 1, "{text}");
+    }
+}
+
+#[test]
 fn following_a_running_tool_keeps_its_label_before_the_latest_output() {
     use ion_session::{ActiveTool, LiveTail, Seq};
     for mode in [Mode::Inline, Mode::Fullscreen] {

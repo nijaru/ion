@@ -166,6 +166,27 @@ impl Frame {
         &self.cells
     }
 
+    pub(super) fn painted_width(&self, y: u16) -> u16 {
+        let row = usize::from(y) * usize::from(self.w);
+        self.cells[row..row + usize::from(self.w)]
+            .iter()
+            .enumerate()
+            .rposition(|(x, cell)| *cell != Cell::default() || self.extra.contains_key(&(row + x)))
+            .map_or(0, |x| x as u16 + 1)
+    }
+
+    /// Physical rows occupied by a hard-lined frame after a width shrink.
+    pub fn reflow_rows(&self, rows: std::ops::Range<u16>, width: u16) -> usize {
+        rows.map(|y| {
+            let caret = self
+                .cursor
+                .filter(|&(_, row)| row == y)
+                .map_or(1, |(x, _)| x + 1);
+            usize::from(self.painted_width(y).max(caret).div_ceil(width.max(1)))
+        })
+        .sum()
+    }
+
     pub fn same_rows(&self, other: &Self, rows: std::ops::Range<u16>) -> bool {
         let w = usize::from(self.w);
         let r = usize::from(rows.start) * w..usize::from(rows.end) * w;
