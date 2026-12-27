@@ -45,6 +45,9 @@ For a longer run, use `/compact` before that last question. To check queueing, s
 | Exercise | What to verify |
 | --- | --- |
 | Steer and fork | During a model-run command, send a correction with Enter. Once idle, clear the draft, press Esc twice and select the correction. Only that draft returns. Earlier settled turns remain, no part of the selected turn is replayed, and files stay as they were. Check the original session separately. |
+| Live task switch | While a shell command runs, type a draft, press Ctrl+N and start another task. Return with Ctrl+N. Check the original result, draft and workspace. Quit only after checking both tasks. |
+| Human decisions | With `--tools +ask`, leave a reply draft in Alt+R and answer another task first. With `--review-bash`, deny an invocation and verify no effect. A typed reply must not approve it. |
+| Local view (Unix) | In a disposable session run `/share on`, follow the printed command in another terminal, disconnect and rejoin during work. Verify `/share off` disconnects readers without stopping work. |
 | Managed command | Ask for `sleep 3; echo collected` with `yield_ms: 0`, then collection. Expect one launch and a matching handle, followed by a terminal result. A successful poll alone isn't a successful exit. |
 | Model and effort | Filter the picker by family and version, dismiss and reopen. Check the active route and draft before and after selection. Use only approved routes. |
 | Long context | Carry an early requirement through several repairs and a natural auto-compaction. Check the next request, tool output and final files. Manual compaction alone doesn't cover this. |

@@ -15,7 +15,7 @@ The shared driver runs in native and scripted WASI tests. A constrained host sup
 
 ## Native session ownership
 
-A host opens one [Session](../crates/ion-agent/src/session.rs). It owns the
+Each [Session](../crates/ion-agent/src/session.rs) opened by a host owns its
 actor task, runtime configuration and shutdown decision. The actor alone
 holds the journal writer lease. The host gives [clients](../crates/ion-agent/src/session/client.rs)
 access to the same command queue, interrupt settlement and revision history.
@@ -176,23 +176,50 @@ by source offset and stages inline rows individually. A new width still
 requires a scan. Transport attempts share the same frozen request, so late
 steering waits for the next model step.
 
-## Design direction
+## Tasks and views
 
-These are planned changes, not available commands. The test case is a
-developer leaving a build running, answering a question in another project
-and returning to the original draft to inspect the result.
+The [terminal host](../crates/ion-ui/src/app/host/tasks.rs) owns each open
+session, its environment, tool resources and outstanding run and compaction
+receipts. A switch changes the subscription, not the lifetime of the task.
+Each view keeps its draft and committed source anchor by live owner ID.
+Journal IDs alone don't distinguish copies. On return, subscribe with a
+snapshot, replay to its revision and then follow the live tail. A failed
+switch must not submit buffered input in the old task.
 
-- **Sessions and views.** Today the local terminal replaces and closes the
-  previous session on a switch. Move ownership of open sessions and their
-  workspace resources to a host. Give each view independent subscriptions,
-  focus and drafts. Switching views should leave execution alone. A local
-  service can support attachment without becoming a requirement for the CLI.
-- **Human input.** Tie a pending decision to the work that requested it.
-  Changing views must not lose a question or apply an answer to another
-  action. A reply is not an approval. Recheck authority before execution.
+On exit the CLI requests stop everywhere before joining any one session.
+Child process credential exclusions only grow across the host, including
+when a proposed configuration fails validation after loading. Already running
+processes can't be scrubbed retroactively. Each task has its own provider and
+summarizer; account changes require a single open task.
+
+The optional [Unix attachment](../crates/ion-proto/src/attach.rs) serves
+up to eight read-only followers per shared task. Both ends verify the OS user.
+Each new share gets its own socket and starting revision. A follower uses
+the session feed to replay from that cut and resynchronize after lag. Only a
+bounded projection crosses the socket, never a client handle or a whole
+journal entry. Provisional text can change. Losing every reader has no effect
+on execution. Disabling sharing joins readers and retires the address.
+Messaging groups neither enable nor authorize this path.
+
+## Human decisions
+
+A [decision inbox](../crates/ion-agent/src/actor/human.rs) belongs to the
+trusted host. Tools have a weak sender, not the authority to answer. A note
+doesn't wait. A question belongs to an executing tool occurrence; its answer
+is ordinary tool output and follows the same commit and recovery rules.
+Delivery to a waiter does not prove that a result committed.
+
+An approval instead reviews a single normalized call before execution.
+The callback receives the session, workspace, turn, call and any parent
+occurrence. The waiting future owns the registration. Answering consumes
+its ID once; cancellation removes it. A reply, old grant or peer message
+cannot release a different call. After approval, hooks recheck the frozen
+action before admission. Actual dispatch still requires the active policy,
+the corresponding committed intent and a cancellation check. Reopening a
+journal restores no live request or approval.
 
 ## Not implemented
 
 **Unattended restart.** A saved journal lets a host reopen known work. It does not schedule a wake after a crash. A host promising automatic progress would need to rediscover unfinished work even if it died between admission and scheduling, and handle duplicate wakes safely.
 
-**Shared live terminal attachment.** Peer discovery addresses a run for messages only. Independent CLI processes cannot attach to a running owner. That requires a transport, an authorized host and a policy for the last client leaving.
+**Remote control.** A local viewer cannot take over the writer, submit work or change permissions. The CLI does not run a detached execution service.

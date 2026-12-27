@@ -46,6 +46,8 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 | `Ctrl+C` | Clear the draft. Press twice quickly to quit. |
 | `Ctrl+-` | Undo a draft edit. |
 | `Ctrl+G` | Inspect or edit the full draft in an external editor. |
+| `Ctrl+N`, `/tasks` | Switch between open tasks or start another. Other tasks keep running. |
+| `Alt+R`, `/inbox` | Read notes, answer questions and review pending actions across tasks without replacing your draft. |
 | `Alt+I` | Attach or remove a local image. `Alt+S` sends the reviewed image and text together. |
 | `Alt+E` | Filter shell commands by status, command or output preview. `Enter` inspects the result without rerunning it. |
 | `Alt+C` | Filter recorded edits and writes. `Enter` opens the result in History. `Ctrl+R` drafts a revision without sending it. |
@@ -344,8 +346,9 @@ Built-in API-key providers read `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
 `META_API_KEY`. Meta uses an API key, not a Muse subscription. OpenRouter lists a
 curated subset; use `ion use openrouter vendor/model` for other chat models.
 `ion logout PROVIDER` removes stored credentials, not environment variables.
-`/login` and `/logout` also
-refresh the running TUI. Ion reports invalid routes and missing credentials at startup.
+`/login` and `/logout` refresh the current session. With several tasks open,
+quit Ion before changing credentials. Other open sessions can still hold
+authenticated clients. Ion reports invalid routes and missing credentials at startup.
 If `--model` needs credentials, print mode fails. The TUI keeps the initial prompt
 in the editor. Sign in or switch models, then press `Enter` to send it.
 
@@ -407,6 +410,30 @@ An explicit `/model provider/model` still selects a route outside the scope.
 
 ## Sessions and branching
 
+**Keep work running.** Start a build, press `Ctrl+N` and choose **New task**.
+Use `Ctrl+N` again to return. Each task keeps its own workspace, tools,
+model, commands, draft and fullscreen reading position in committed history.
+`/tasks` includes in-memory sessions. `/resume` reuses an already open journal
+in this terminal. A failed switch leaves buffered text for review rather
+than executing it in the wrong workspace.
+
+Open tasks keep their resources and writer leases until exit. `/quit` stops
+and joins **all** tasks. `Ctrl+D` won't abandon a draft or running work in
+another task. Saved history survives shutdown; unsent drafts do not.
+
+**Watch from another terminal (Unix).** In the task you want to share, run
+`/share on`. Run the displayed `ion attach ID` command in another terminal
+under the same OS account. It shows activity and assistant replies from
+when sharing began. Add `--json` for JSONL including provisional text.
+`Ctrl+C` detaches the reader; reattaching replays from the same starting
+revision. Use `/share` to check the current task or `/share off` to disconnect
+readers and retire its address.
+
+Only enable sharing if you trust **all processes under your OS account**.
+Replies can contain sensitive information. The feed doesn't include separate
+prompt, reasoning, argument or tool-output fields. Readers can't send input,
+approve actions or keep the owning process alive. No service runs by default.
+
 | Command | Action |
 | --- | --- |
 | `ion -c` | Reopen the latest saved session in this folder. |
@@ -440,12 +467,12 @@ The picker shows the 50 most recent sessions first. Choose **Load more sessionsâ
 `Tab` switches between this folder and all folders. `Ctrl+N` filters to named sessions.
 `Ctrl+S` sorts by recent activity or newest creation time. `Ctrl+P` shows the selected journal path.
 
-**Model on resume.** A settled session uses its last explicit selection or model
+**Model on cold resume.** A settled session uses its last explicit selection or model
 turn, whichever came later. Shell commands don't change it. Ion resolves the route
 exactly against current settings, never by fuzzy search. If two local endpoints
 advertise the same provider/model ID, select the intended endpoint with `ion use` first.
 `--model` overrides the choice for a settled session, not an interrupted turn's authority.
-`/resume` resolves thinking effort like a fresh launch: `--thinking`, then an explicit
+When opening a journal that isnâ€™t already running, `/resume` resolves thinking effort like a fresh launch: `--thinking`, then an explicit
 model suffix, then the model's saved default. It doesn't carry over a session-only
 thinking level from the conversation you leave.
 
@@ -517,6 +544,8 @@ changes modify it. Ion applies saved settings first, then CLI options.
 
 | Option | Effect |
 | --- | --- |
+| `--tools +ask` | Let the model ask a blocking question or post an informational note (terminal only). |
+| `--review-bash` | Require a separate approval for each Bash tool invocation (terminal only). |
 | `--tools +subagent` | Enable delegation for this launch. |
 | `--tools +subagent,+message` | Let the parent and participating children exchange messages. |
 | `--tools +message --peer-group review` | Connect active runs in independent Ion processes in the same trusted local group. |
@@ -538,6 +567,21 @@ externally, use `/reload`.
 Enabled built-ins are called directly, including `subagent`. Ion uses native
 tool controls where supported. On other routes, changing the tool list can
 invalidate the provider's prompt cache.
+
+**Questions and approvals.** Both options are off by default and independent.
+Try `ion --tools +ask --review-bash`. Open `/inbox` with `Alt+R` and select a
+request. New arrivals don't take focus.
+
+- A **question** waits for an answer. Type a single line and press `Enter`
+  to send it, `Esc` to save it as a draft for that question, or `Ctrl+D` to
+  decline. Replies are recorded as tool results and sent to the model.
+  Don't include secrets. An **FYI** doesn't block work. Press `Enter` to dismiss it.
+- A **review** shows the workspace and exact Bash arguments, including calls
+  from other tools and operator commands. Select **Allow once** and press
+  `Ctrl+S`, or press `Ctrl+D` to deny. Ordinary text and agent messages
+  cannot approve anything. A new call needs a new decision.
+- Review doesn't enable Bash, relax the sandbox, or cover other tools such
+  as `edit` or `write`. Use workspace permissions to limit access.
 
 **Delegation.** Enable `subagent` in `/settings` or with `--tools +subagent`.
 Each call waits by default. Independent calls in the same batch can run
@@ -816,13 +860,13 @@ model attempts and tool groups, committing observations before continuing.
 The shared owner routes committed work and tracks a run through continuations.
 The host joins workers and reports cleanup before the run can settle. The WASI
 tests use an in-memory workspace. The Tokio session actor, SQLite and built-in
-workspace tools require a native host. See the [architecture guide](docs/architecture.md) for current guarantees and [design direction](docs/architecture.md#design-direction) for planned changes.
+workspace tools require a native host. See the [architecture guide](docs/architecture.md) for current guarantees and [how sessions and views interact](docs/architecture.md#tasks-and-views).
 
 | Crate | Responsibility |
 | --- | --- |
 | [ion](crates/ion/src) | CLI startup, host policy, terminal wiring and headless output. |
 | [ion-ui](crates/ion-ui/src) | Embeddable terminal client, interactive workflows and transcript views. |
-| [ion-proto](crates/ion-proto/src) | JSONL RPC and ACP adapters over the native SDK. No terminal or coding harness required. |
+| [ion-proto](crates/ion-proto/src) | JSONL RPC, ACP and local read-only attachment over the native SDK. No terminal or coding harness required. |
 | [ion-harness](crates/ion-harness/src) | Model selection rules, saved session targets and the `CodingHarness` that binds tools, instructions, skills and MCP recovery to a runtime. |
 | [ion-agent](crates/ion-agent/src) | Async execution, tool scheduling, cancellation, session ownership and the Rust SDK. |
 | [ion-ai](crates/ion-ai/src) | Model providers, requests, streaming, codecs and provider-specific continuation data. Disable `http` for a transport-free build. |
