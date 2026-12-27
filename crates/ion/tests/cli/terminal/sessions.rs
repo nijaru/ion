@@ -1226,12 +1226,15 @@ async fn resume_active_row_is_a_no_op_but_same_id_backup_switches() {
     tty.send("\x13").await;
     tty.until("activity").await;
     tty.send("\x0e").await;
-    tty.until("Sessions · folder · named (1/1)").await;
-    tty.until("active branch").await;
-    tty.until("\x1b[?2026l").await;
+    tty.until_frame("named session", |s| {
+        s.contains("Sessions · folder · named (1/1)") && s.contains("active branch")
+    })
+    .await;
     tty.send("\x0e").await;
-    tty.until("Sessions · folder (").await;
-    tty.until("/2)").await;
+    tty.until_frame("all sessions", |s| {
+        s.contains("Sessions · folder (") && s.contains("/2)")
+    })
+    .await;
     tty.send("original.db").await;
     tty.until_frame("current journal", |s| {
         s.contains("Sessions · folder (1/1)") && s.contains("Enter return") && s.contains('✓')

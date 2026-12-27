@@ -435,8 +435,7 @@ async fn first_run_opens_providers_and_direct_login_selects_the_default() {
     tty.until("Sign in to a provider").await;
     tty.until(FRAME_END).await;
     tty.send("anthropic").await;
-    tty.until("(1/1)").await;
-    tty.until(FRAME_END).await;
+    tty.until_visible("Sign in to a provider (1/1)").await;
     tty.send("\r").await;
     tty.until("API key for anthropic (input hidden): ").await;
     assert!(
@@ -891,8 +890,7 @@ async fn tui_login_suspends_and_resumes_then_logout_removes_the_key() {
     tty.until("google").await;
     tty.until("\x1b[?2026l").await;
     tty.send("anthropic").await;
-    tty.until("(1/1)").await;
-    tty.until("\x1b[?2026l").await;
+    tty.until_visible("Sign in to a provider (1/1)").await;
     tty.send("\r").await;
     tty.until("API key for anthropic (input hidden): ").await;
     let mode = tcgetattr(&tty.slave).unwrap().local_modes;

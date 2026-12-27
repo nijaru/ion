@@ -29,15 +29,14 @@ impl<Id: Eq + Clone> Default for Picker<Id> {
             missing: None,
             index: None,
             window: Window::default(),
-            limit: Self::MAX_VISIBLE,
+            // Until measured, the window is the full result set.
+            limit: usize::MAX,
             choice: Default::default(),
         }
     }
 }
 
 impl<Id: Eq + Clone> Picker<Id> {
-    pub const MAX_VISIBLE: usize = 10;
-
     pub fn rows(&self) -> &[PickerRow<Id>] {
         &self.rows
     }
@@ -209,7 +208,7 @@ impl<Id: Eq + Clone> Picker<Id> {
             return paint_list(frame, area, x, &[], empty_text);
         }
         // Standalone callers can paint without measuring a page first.
-        let limit = area.len().min(Self::MAX_VISIBLE);
+        let limit = area.len();
         if self.limit != limit {
             self.reveal(limit);
         }

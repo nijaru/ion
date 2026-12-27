@@ -421,11 +421,12 @@ fn progressive_picker_anchors_the_selection_and_accepts_only_a_painted_row() {
     let mut frame = Frame::new(40, 24);
     let mut out = ShadowDiff::new(ShortWrite::default());
     p.replace((1..=12).map(|id| row(id, id != 3)).collect());
-    assert_eq!(p.visible().len(), 10);
+    assert_eq!(p.reveal(11).len(), 11);
     assert_eq!(p.key(Key::Enter), None);
     p.replace((0..=12).map(|id| row(id, id != 3)).collect());
     assert_eq!(p.selected().unwrap().id, 1);
     p.paint(&mut frame, 0, 0);
+    assert_eq!(p.visible().len(), 13);
     assert_eq!(out.paint(frame.clone()).unwrap(), WriteStatus::Accepted);
     p.acknowledge(&out);
     assert_eq!(p.key(Key::Enter), None);

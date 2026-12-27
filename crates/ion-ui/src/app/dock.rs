@@ -10,7 +10,7 @@ use super::{
     commands::{Choice, MenuKind},
 };
 use crate::{
-    Frame, Picker, Style,
+    Frame, Style,
     display::{clip, clip_left, content_width, margin, width},
     list::{SettingValue, SettingsRow, paint_settings},
     view::{

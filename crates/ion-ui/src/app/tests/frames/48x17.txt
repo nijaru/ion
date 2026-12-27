@@ -52,11 +52,9 @@ Recall 48×17 cursor=Some((1, 12))
 │   /settings
 │────────────────────────────────────────────────
 │ Ctrl+R older    Enter recall    Esc cancel
-Settings 48×17 cursor=Some((1, 2))
+Settings 48×17 cursor=Some((1, 1))
 │─── Settings (1/15) ────────────────────────────
-│
 │ Type to filter · tools display status context
-│
 │ › Code Mode            [off]  on
 │   Subagents            [off]  on
 │   File search tools     off  [on]
@@ -66,7 +64,9 @@ Settings 48×17 cursor=Some((1, 2))
 │   Inline diffs         [off]  on
 │   Show thinking        [off]  on
 │   Fullscreen default   [off]  on
-│
+│   Show tokens          [off]  on
+│   Cache hit rate       [off]  on
+│   TTFT                 [off]  on
 │   Use Python to combine tool calls
 │────────────────────────────────────────────────
 │ ↑↓ move  ← off  → on  Enter toggle  Esc close

@@ -1,4 +1,4 @@
-use super::{Body, BottomDock, Choice, MenuKind, Picker, Range};
+use super::{Body, BottomDock, MenuKind, Range, shortcuts};
 use crate::app::commands::Menu;
 
 // Input can arrive after a resize but before the next paint. Resolve the
@@ -34,7 +34,7 @@ impl Space {
             || menu.warning.is_some()
             || has_status)
             && room > 0;
-        let detail_room = crate::display::content_width(w).saturating_sub(2);
+        let detail_room = w.saturating_sub(2);
         let description_rows: u16 = if !describe {
             0
         } else if menu.warning.is_none()
@@ -51,43 +51,42 @@ impl Space {
         let bottom = (framed && room > description_rows).then(|| take(&mut y, 1).start);
         let description = take(&mut y, description_rows);
         let cap = y - u16::from(framed) - u16::from(filter);
-        let detail_lines = detail_lines(menu, w.saturating_sub(2).max(1));
-        let extra = detail_lines.saturating_sub(1);
-        let limit = Picker::<Choice>::MAX_VISIBLE;
-        // Keep the filter, list origin and help stationary while typing.
-        // Settings has a fixed catalog, even when the filter matches nothing.
-        let count = match menu.kind {
-            MenuKind::Settings => menu.all_rows.len(),
-            MenuKind::Model => menu.browse_len.max(menu.picker.len()),
-            _ => menu.picker.len(),
-        };
-        let n = (count + extra).clamp(1, limit) as u16;
+        let detail_lines = detail_lines(menu, detail_room.max(1));
         let available = cap.saturating_sub(reserve).max(1);
-        // The list scrolls independently of its filter and help. Keep three
-        // choices on short screens before spending rows on separators.
-        let (help_gap, list_gap, title_gap) = if menu.kind == MenuKind::Settings {
-            let gaps = available.saturating_sub(3);
-            (gaps >= 1, gaps >= 2, gaps >= 3)
-        } else {
-            // Give the filter breathing room only after reserving a full page
-            // and some transcript. Filtering must not change this decision.
-            let spacious = filter && menu.request.len() == 0 && available >= limit as u16 + 6;
-            (false, spacious, spacious)
+        // Anchor the filter to the unfiltered catalog, not today's match count.
+        // A shorter shortcut legend gives its rows back to the list above it.
+        let catalog = match menu.kind {
+            MenuKind::Model if menu.browse_len != 0 => menu.browse_len,
+            _ => menu.all_rows.len(),
         };
-        let gaps = u16::from(help_gap) + u16::from(list_gap) + u16::from(title_gap);
-        y -= u16::from(help_gap);
-        let room = available - gaps;
-        let reserve_context = u16::from(menu.request.len() > 0 && room > 1);
-        let list = take(&mut y, n.min(room - reserve_context));
-        y -= u16::from(list_gap);
+        let extra = if matches!(menu.kind, MenuKind::Help | MenuKind::SessionInfo) {
+            MAX_DETAIL - 1
+        } else {
+            0
+        };
+        let spare = if filter && menu.request.len() == 0 {
+            shortcuts::line_limit(menu.kind, w, h).saturating_sub(h - self.end)
+        } else {
+            0
+        };
+        let choices =
+            (catalog.max(menu.picker.len()).max(1) + extra).min(usize::from(available)) as u16;
+        let reserve_context = u16::from(menu.request.len() > 0 && available > 1);
+        let rows = (choices + spare).min(available - reserve_context);
+        // Separators are optional. Never trade a choice for whitespace.
+        let gaps = if menu.kind == MenuKind::Settings {
+            available - rows
+        } else {
+            0
+        };
+        y -= u16::from(gaps >= 1);
+        let list = take(&mut y, rows);
+        y -= u16::from(gaps >= 2);
         let filter = filter.then(|| take(&mut y, 1).start);
-        y -= u16::from(title_gap);
+        y -= u16::from(gaps >= 3);
         let context = take(
             &mut y,
-            menu.request
-                .len()
-                .min(limit)
-                .min(usize::from(room) - list.len()) as u16,
+            menu.request.len().min(usize::from(available - rows)) as u16,
         );
         let top = framed.then(|| take(&mut y, 1).start);
 
@@ -159,11 +158,13 @@ fn take(y: &mut u16, n: u16) -> Range<u16> {
     *y..end
 }
 
+const MAX_DETAIL: usize = 4;
+
 fn detail_lines(menu: &Menu, w: u16) -> usize {
     if matches!(menu.kind, MenuKind::Help | MenuKind::SessionInfo)
         && let Some(row) = menu.picker.selected()
     {
-        return crate::view::flow(&row.label, w).take(4).count();
+        return crate::view::flow(&row.label, w).take(MAX_DETAIL).count();
     }
     1
 }

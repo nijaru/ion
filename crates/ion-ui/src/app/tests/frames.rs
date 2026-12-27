@@ -189,6 +189,8 @@ async fn search_session() -> ion_agent::Session {
 async fn coding_workflow_frames() {
     let session = search_session().await;
     for (w, h, expected) in [
+        (22, 18, include_str!("frames/22x18.txt")),
+        (42, 24, include_str!("frames/42x24.txt")),
         (48, 17, include_str!("frames/48x17.txt")),
         (100, 30, include_str!("frames/100x30.txt")),
         (120, 36, include_str!("frames/120x36.txt")),

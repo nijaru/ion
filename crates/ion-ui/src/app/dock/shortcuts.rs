@@ -5,6 +5,21 @@ use crate::{
     view::style::{BOLD, DIM},
 };
 
+pub(super) fn line_limit(kind: MenuKind, w: u16, h: u16) -> u16 {
+    let limit = (h / 5).max(1);
+    match kind {
+        MenuKind::Settings => 1,
+        MenuKind::Model | MenuKind::Scoped | MenuKind::Sessions => match w {
+            0..36 => limit,
+            36..72 => limit.min(3),
+            _ => limit.min(2),
+        },
+        MenuKind::Prompts if w >= 38 => 1,
+        _ if w >= 44 => 1,
+        _ => limit.min(3),
+    }
+}
+
 // Prefer one line. On phones, wrap whole actions rather than clipping the
 // action or hiding the way out. A short terminal needs the rows for choices.
 pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<Row> {
@@ -90,9 +105,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
         },
         |pick| pick.save_label(),
     );
-    let scroll = if menu.request.len()
-        > usize::from(h.saturating_sub(8)).min(crate::Picker::<Choice>::MAX_VISIBLE)
-    {
+    let scroll = if menu.request.len() > usize::from(h.saturating_sub(8)) {
         "PgUp/PgDn scroll"
     } else {
         ""
@@ -270,12 +283,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
         _ if choice.is_some() => &[&label(ACCEPT), esc],
         _ => &[esc],
     };
-    // A changing hint must not move the Settings filter or the focused row.
-    let lines = if menu.kind == MenuKind::Settings {
-        1
-    } else {
-        (h / 5).max(1)
-    };
+    let lines = line_limit(menu.kind, w, h);
     for (fields, limit) in [
         (actions, 1),
         (compact, 1),

@@ -501,7 +501,7 @@ fn settings_scroll_between_filter_and_help_and_keep_options_aligned() {
     for i in [filter - 1, filter + 1, help - 1] {
         assert!(rows[i].trim().is_empty(), "{rows:?}");
     }
-    assert_eq!(help - filter - 3, crate::Picker::<usize>::MAX_VISIBLE);
+    assert_eq!(help - filter - 3, 15);
     let grouping = rows
         .iter()
         .position(|s| s.contains("Group tool calls"))
@@ -1409,7 +1409,9 @@ fn modal_picker_filters_isolates_paste_and_wheel_and_invalidates_paint_on_resize
 
 #[test]
 fn narrow_model_and_staged_pickers_keep_default_persistence_and_primary_shortcuts() {
-    for (w, h) in [(40, 12), (40, 17), (48, 17), (55, 17)] {
+    let exact = "openai-codex/gpt-6.3-astra · unpin default";
+    let exact_width = width(exact, 100) as u16 + 4; // margins and marker
+    for (w, h) in [(40, 12), (40, 17), (exact_width, 17), (48, 17), (55, 17)] {
         let mut app = TuiApp::new(w, h);
         app.start_models("");
         let mut catalog = crate::ModelCatalog::from(vec![
@@ -1494,6 +1496,14 @@ fn narrow_model_and_staged_pickers_keep_default_persistence_and_primary_shortcut
         // Thinking advances to Speed; only the final confirmation persists the choice.
         app.step(TermEvent::Key(Key::Ctrl('s')), None).unwrap();
         app.render(Instant::now(), &mut out).unwrap();
+        if w == exact_width {
+            let layout = app.dock_layout();
+            let Body::Picker { description, .. } = layout.dock.unwrap().body else {
+                panic!()
+            };
+            assert_eq!(description.len(), 1);
+            assert_eq!(row(out.shadow().unwrap(), description.start).trim(), exact);
+        }
         assert!(
             app.dock_layout()
                 .footer
