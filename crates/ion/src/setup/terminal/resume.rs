@@ -131,7 +131,7 @@ mod tests {
             vec!["--exclude-tools", "bash"],
             vec!["--model", "provider/custom"],
             vec!["--peer-group", "private"],
-            vec!["--max-steps", "1"],
+            vec!["--max-output", "128"],
         ] {
             let cli = Cli::parse_from(std::iter::once("ion").chain(args));
             assert!(launch_flags(&cli, Access::FullAccess).is_none());

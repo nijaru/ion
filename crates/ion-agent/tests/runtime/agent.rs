@@ -689,7 +689,6 @@ async fn one_join_follows_a_committed_continuation_without_a_synthetic_model_ste
         say("unrelated"),
     ]));
     let rt = Runtime::builder(script.clone(), model())
-        .max_steps(1)
         .tools(vec![Arc::new(CompactTool)])
         .build()
         .unwrap();

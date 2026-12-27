@@ -326,13 +326,6 @@ impl Scope {
         }
         profile.effort = spec.effort.or(profile.effort);
         RuntimeProfile::validate_effort(profile.provider.as_ref(), &profile.model, profile.effort)?;
-        let max = spec.max_steps.map(u64::from).unwrap_or(profile.max_steps);
-        if max == 0 {
-            return Err(RuntimeError::InvalidConfig(
-                "child max_steps must be positive".into(),
-            ));
-        }
-        profile.max_steps = max.min(profile.max_steps);
         let path = children_dir
             .as_ref()
             .map(|dir| {

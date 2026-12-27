@@ -322,7 +322,7 @@ async fn four_rounds_of_discovery_leave_room_for_the_final_report() {
         .find(|t| t.name == "subagent")
         .unwrap()
         .schema;
-    for name in ["max_steps", "read_only", "role"] {
+    for name in ["read_only", "role"] {
         assert!(schema["properties"].get(name).is_none());
     }
     let report: Value = serde_json::from_str(text_parts(&requests[6], Role::Tool)[0]).unwrap();
@@ -352,9 +352,9 @@ async fn explicit_subset_rejects_absent_tools_and_invalid_overrides() {
                 json!({"prompt":"inspect", "model":"oracle/m2"}),
             ),
             call(
-                "zero",
+                "override",
                 "subagent",
-                json!({"prompt":"inspect", "max_steps":4}),
+                json!({"prompt":"inspect", "read_only":false}),
             ),
             call(
                 "e",
@@ -382,7 +382,6 @@ async fn explicit_subset_rejects_absent_tools_and_invalid_overrides() {
     let s = rt(p.clone())
         .cwd(dir.path())
         .tools(ts)
-        .max_steps(4)
         .build()
         .unwrap()
         .open_memory()
@@ -408,7 +407,7 @@ async fn explicit_subset_rejects_absent_tools_and_invalid_overrides() {
     for want in [
         "unlisted",
         "no model route resolver",
-        "max_steps",
+        "read_only",
         "requires a persisted parent",
     ] {
         assert!(

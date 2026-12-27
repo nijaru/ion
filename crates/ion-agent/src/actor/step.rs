@@ -47,7 +47,6 @@ impl Host for Native<'_> {
             store: p.provider.store_responses(),
             compact: p.compaction.enabled,
             hooks: !p.hooks.is_empty(),
-            max_steps: p.max_steps,
         })
     }
     async fn estimate(&mut self) -> Result<turn::Room, RuntimeError> {

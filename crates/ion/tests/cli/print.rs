@@ -759,43 +759,37 @@ async fn system_prompt_uses_files_literal_addenda_and_discovered_skills() {
 }
 
 #[tokio::test]
-async fn print_enforces_step_limit_before_admitting_the_next_prompt() {
+async fn print_finishes_a_long_tool_loop_in_one_turn() {
     let sock = listen().await;
     let cli = Cli::new();
     cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
         .await;
     fs::write(cli.path().join("file.txt"), "contents").unwrap();
-    let args = [
-        "-p",
-        "first",
-        "second",
-        "--session",
-        "steps.db",
-        "--max-steps",
-        "1",
-    ];
-    let events = [
-        json!({"choices":[{"index":0,"delta":{"tool_calls":[
-            {"index":0,"id":"call","function":{"name":"read","arguments":"{\"path\":\"file.txt\"}"}}
-        ]}}]}),
-        json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
-    ];
-    let (out, _) = timeout(WAIT, async {
-        tokio::join!(invoke(&cli, &args, ""), request(&sock, &events))
-    })
-    .await
-    .unwrap();
-    assert!(!out.status.success());
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains("step limit"),
-        "{out:?}"
-    );
-    let db = decode(&success(cli.run(&["inspect", "steps.db", "--json"]).await));
-    assert_eq!(db["turns"], 1);
-    assert_eq!(
-        db["entries"].as_array().unwrap().last().unwrap()["entry"]["kind"],
-        "turn_ended"
-    );
+    let server = async {
+        for i in 0..65 {
+            let events = [
+                json!({"choices":[{"index":0,"delta":{"tool_calls":[
+                    {"index":0,"id":format!("read{i}"),"function":{"name":"read","arguments":r#"{"path":"file.txt"}"#}}
+                ]}}]}),
+                json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
+            ];
+            request(&sock, &events).await;
+        }
+        request(&sock, &answer("finished", "stop")).await
+    };
+    let run = async {
+        success(
+            cli.run(&["-p", "--no-session", "--tools", "read", "read the file"])
+                .await,
+        )
+    };
+    let (out, req) = timeout(WAIT, async { tokio::join!(run, server) })
+        .await
+        .unwrap();
+    assert_eq!(out.trim(), "finished");
+    let result = msgs(&req).last().unwrap();
+    assert_eq!(result["tool_call_id"], "read64");
+    assert!(result["content"].as_str().unwrap().contains("contents"));
 }
 
 #[tokio::test]

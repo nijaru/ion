@@ -139,8 +139,7 @@ async fn open_validates_mutated_profile_before_creating_a_journal() {
         .profile())
     .clone();
     for change in [
-        (|p: &mut RuntimeProfile| p.max_steps = 0) as fn(&mut RuntimeProfile),
-        |p| p.max_output = 0,
+        (|p: &mut RuntimeProfile| p.max_output = 0) as fn(&mut RuntimeProfile),
         |p| p.model.provider.0.clear(),
         |p| p.context.reply_reserve_bytes = p.context.max_input_bytes,
     ] {
@@ -461,40 +460,27 @@ async fn rejected_child_workspace_never_loads_resources() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn child_cwd_and_step_limits_follow_the_parent() {
+async fn child_keeps_its_workspace_through_a_long_tool_loop() {
+    const ROUNDS: usize = 256;
     let dir = tempfile::tempdir().unwrap();
     let sub = dir.path().join("sub");
     std::fs::create_dir(&sub).unwrap();
-    let cwd = sub.canonicalize().unwrap();
+    let (tx, workspaces) = std::sync::mpsc::channel();
     let child_tool = fn_tool(spec("leaf"), move |_: Value, ctx: ToolContext| {
-        let cwd = cwd.clone();
-        async move {
-            assert_eq!(ctx.cwd, cwd);
-            Ok(ToolOutput::default())
-        }
+        tx.send(ctx.cwd).unwrap();
+        async { Ok(ToolOutput::default()) }
     });
     let probe = fn_tool(spec("child"), |_: Value, ctx: ToolContext| async move {
-        for max_steps in [None, Some(64)] {
-            let provider = Arc::new(ScriptedProvider::new([
-                calls(vec![call("leaf", "leaf", json!({}))]),
-                say("step two"),
-            ]));
-            let mut child = ChildSession::new("child");
-            child.cwd = Some("sub/../sub".into());
-            child.model = Some(ion_agent::ResolvedModel::new(provider.clone(), model()));
-            child.max_steps = max_steps;
-            let out = ctx.spawn_child(child).await.unwrap();
-            assert!(matches!(&out.summary().unwrap().outcome,
-                TurnOutcome::Failed(reason) if reason.contains("turn step limit reached")));
-            assert_eq!(provider.requests().len(), 1);
-        }
-
+        let rounds = (0..ROUNDS).map(|i| calls(vec![call(&format!("leaf{i}"), "leaf", json!({}))]));
+        let provider = ScriptedProvider::new(rounds.chain([say("finished")]));
         let mut child = ChildSession::new("child");
-        child.max_steps = Some(0);
-        assert!(matches!(
-            ctx.spawn_child(child).await,
-            Err(RuntimeError::InvalidConfig(_))
-        ));
+        child.cwd = Some("sub/../sub".into());
+        child.model = Some(ion_agent::ResolvedModel::new(Arc::new(provider), model()));
+        let out = ctx.spawn_child(child).await.unwrap();
+        let summary = out.summary().unwrap();
+        assert_eq!(summary.outcome, TurnOutcome::Completed);
+        assert_eq!(summary.text, "finished");
+
         let mut child = ChildSession::new("child");
         child.cwd = Some("missing".into());
         assert!(matches!(
@@ -507,19 +493,20 @@ async fn child_cwd_and_step_limits_follow_the_parent() {
         })
     });
     let rt = Runtime::builder(
-        ScriptedProvider::new([calls(vec![call("child", "child", json!({}))])]),
+        ScriptedProvider::new([calls(vec![call("child", "child", json!({}))]), say("done")]),
         model(),
     )
     .cwd(dir.path())
-    .max_steps(1)
     .tools(vec![Arc::new(probe), Arc::new(child_tool)])
     .build()
     .unwrap();
     let s = rt.open_memory().await.unwrap();
-    s.prompt("child").await.unwrap();
+    assert_eq!(s.prompt("child").await.unwrap().text, "done");
     assert!(s.page(Seq(0), 32).await.unwrap().iter().any(
         |r| matches!(&r.entry, Entry::ToolResult { model_view, .. } if model_view == "checked")
     ));
+    let cwd = sub.canonicalize().unwrap();
+    assert!(workspaces.try_iter().eq(std::iter::repeat_n(cwd, ROUNDS)));
     s.close().await.unwrap();
 }
 

@@ -136,8 +136,6 @@ async fn killed_during_summary_leaves_one_recoverable_continuation() {
             "cut.db",
             "--tools",
             "+compact",
-            "--max-steps",
-            "1",
             "finish task",
         ])
         .stdin(Stdio::null())

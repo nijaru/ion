@@ -238,7 +238,7 @@ impl Update<Event> {
     pub(super) fn model(
         attempt: &super::driver::Attempt,
         wall_ms: WallMs,
-        result: Result<super::Model, String>,
+        result: Result<super::Model, ion_ai::WireError>,
     ) -> Self {
         match result {
             // Let the machine check the original attempt against the journal,

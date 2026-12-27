@@ -578,8 +578,6 @@ impl Host for Activation<'_> {
                 self.cut,
                 Some(Cut::DuringApproval | Cut::LostSteeringAck | Cut::Backoff)
             ),
-            // Recovery can consume an attempt without committing a response.
-            max_steps: 5,
         })
     }
     async fn estimate(&mut self) -> Result<Room, JournalError> {

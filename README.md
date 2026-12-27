@@ -707,15 +707,14 @@ and pending inline configuration changes use portable compaction.
 
 ## Automation and Rust SDK
 
-`--max-steps` limits model steps per turn (256 in the terminal, 64 in print
-mode and the Rust SDK). If a turn reaches the limit, send another message to
-continue in the same session. `--max-output` sets the output token
-budget per request. Responses and Codex require at least 16 tokens. For Claude models
-with a fixed thinking budget, Ion raises the limit if needed to leave 1,024 tokens
-for the answer after thinking.
+Ion doesn't limit the number of tool rounds in a turn. Press `Esc` in the
+terminal to stop a turn. In print mode, `--timeout SECS` requests cancellation.
+Ion waits for work to stop and cleanup to finish, so it may exit later.
 
-In print mode, `--timeout SECS` requests cancellation. Ion waits for work to stop
-and cleanup to finish, so it may exit later.
+`--max-output` sets the output token budget per request. Responses and Codex
+require at least 16 tokens. For Claude models with a fixed thinking budget,
+Ion raises the limit if needed to leave 1,024 tokens for the answer after
+thinking.
 
 - `ion -p --json` streams JSONL. Each turn ends with `turn_settled`: `session_id`, outcome, committed token usage, and `final_text` (the final answer, if present).
 - `ion rpc` serves JSONL over stdio. `status` returns `session_id`, `model`, `effort`, and `name`. `follow_up` queues a prompt, `compact` summarizes older context while idle, and `set_thinking` and `set_name` update session effort and name.

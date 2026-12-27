@@ -72,7 +72,6 @@ pub struct RuntimeProfile {
     pub(crate) peer_group: Option<crate::AgentGroup>,
     pub(crate) cwd: PathBuf,
     pub clock: Arc<dyn Clock>,
-    pub max_steps: u64,
     pub approval: Option<Arc<dyn crate::Approval>>,
     pub policy: Policy,
 }
@@ -217,7 +216,6 @@ impl RuntimeProfile {
         if self.model.model.0.is_empty()
             || self.model.provider.0.is_empty()
             || self.max_output == 0
-            || self.max_steps == 0
             || self.compaction.context_window == Some(0)
             || self
                 .compaction
@@ -365,7 +363,6 @@ impl RuntimeBuilder {
                 peer_group: None,
                 cwd: PathBuf::new(),
                 clock: Arc::new(SystemClock::default()),
-                max_steps: 64,
                 approval: None,
                 policy: Policy::default(),
             },
@@ -455,11 +452,6 @@ impl RuntimeBuilder {
 
     pub fn clock(mut self, clock: impl Clock + 'static) -> Self {
         self.profile.clock = Arc::new(clock);
-        self
-    }
-
-    pub fn max_steps(mut self, max: u64) -> Self {
-        self.profile.max_steps = max;
         self
     }
 

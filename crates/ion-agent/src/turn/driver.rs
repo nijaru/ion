@@ -32,7 +32,6 @@ pub struct AttemptConfig {
     pub store: bool,
     pub compact: bool,
     pub hooks: bool,
-    pub max_steps: u64,
 }
 
 pub use super::response::Delivery;
@@ -119,16 +118,7 @@ pub async fn run<H: Host>(mut host: H) -> Result<(), H::Error> {
                     id,
                     config: host.attempt_config(turn)?,
                 };
-                let limit = attempt.config.max_steps;
-                let out = if id.0 > limit && !host.cancelled() {
-                    Err(format!(
-                        "Ion turn step limit reached ({limit}). Send another message to continue."
-                    ))
-                } else {
-                    infer(&mut host, &attempt, instructions)
-                        .await?
-                        .map_err(|err| err.to_string())
-                };
+                let out = infer(&mut host, &attempt, instructions).await?;
                 host.advance(Update::model(&attempt, host.now(), out))
                     .await?;
             }

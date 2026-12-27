@@ -307,9 +307,6 @@ pub struct Tuning {
     /// Set provider prompt cache retention (default: short).
     #[arg(help_heading = "Model and context", long, value_name = "none|short|long", value_parser = cache_retention)]
     pub cache_retention: Option<ion_ai::CacheRetention>,
-    /// Limit model steps per turn.
-    #[arg(help_heading = "Model and context", long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
-    pub max_steps: Option<u64>,
     /// Limit output tokens per model request.
     #[arg(help_heading = "Model and context", long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
     pub max_output: Option<u32>,
@@ -347,14 +344,13 @@ pub struct Tuning {
 }
 
 impl Tuning {
-    pub(crate) fn flags(&self) -> [(bool, &'static str); 16] {
+    pub(crate) fn flags(&self) -> impl IntoIterator<Item = (bool, &'static str)> {
         [
             (self.tools.is_some(), "--tools"),
             (self.exclude_tools.is_some(), "--exclude-tools"),
             (self.no_tools, "--no-tools"),
             (self.thinking.is_some(), "--thinking"),
             (self.cache_retention.is_some(), "--cache-retention"),
-            (self.max_steps.is_some(), "--max-steps"),
             (self.max_output.is_some(), "--max-output"),
             (self.system_prompt.is_some(), "--system-prompt"),
             (

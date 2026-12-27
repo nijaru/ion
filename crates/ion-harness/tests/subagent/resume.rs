@@ -76,17 +76,23 @@ async fn resume_does_not_silently_change_model_workspace_or_expand_tools() {
 }
 
 #[tokio::test]
-async fn step_limited_child_resumes_with_the_observed_result_not_the_effect() {
+async fn failed_child_resumes_with_the_observed_result_not_the_effect() {
     let dir = tempdir().unwrap();
     let db = dir.path().join("parent.db");
-    let first = Arc::new(ScriptedProvider::new([
-        delegate(json!({"prompt":"record the marker", "tools":["read", "write"]})),
-        calls(vec![
+    let done = |response| vec![Ok(ion_agent::StreamEvent::Done(response))];
+    let first = Arc::new(ScriptedProvider::from_events([
+        done(delegate(
+            json!({"prompt":"record the marker", "tools":["read", "write"]}),
+        )),
+        done(calls(vec![
             ContentPart::Text("Writing marker".into()),
             call("w", "write", json!({"path":"marker", "content":"once"})),
-        ]),
-        calls(vec![call("r", "read", json!({"path":"marker"}))]),
-        say("parent paused"),
+        ])),
+        done(calls(vec![call("r", "read", json!({"path":"marker"}))])),
+        vec![Err(ion_agent::WireError::Protocol(
+            "malformed reply".into(),
+        ))],
+        done(say("parent paused")),
     ]));
     let child_tools = || {
         let mut t = tools();
@@ -96,7 +102,6 @@ async fn step_limited_child_resumes_with_the_observed_result_not_the_effect() {
     let s = rt(first.clone())
         .cwd(dir.path())
         .tools(child_tools())
-        .max_steps(2)
         .build()
         .unwrap()
         .open_or_create(&db)
@@ -108,9 +113,9 @@ async fn step_limited_child_resumes_with_the_observed_result_not_the_effect() {
     let report: Value = serde_json::from_str(&result).unwrap();
     assert_eq!(report["outcome"], "incomplete");
     assert_eq!(report["text"], "Writing marker");
-    assert!(report["error"].as_str().unwrap().contains("step limit"));
+    assert_eq!(report["error"], "protocol error: malformed reply");
     let id = report["resume"].as_str().unwrap();
-    assert_eq!(first.requests().len(), 4);
+    assert_eq!(first.requests().len(), 5);
     s.close().await.unwrap();
     let marker = dir.path().join("marker");
     assert_eq!(std::fs::read_to_string(&marker).unwrap(), "once");
@@ -124,7 +129,6 @@ async fn step_limited_child_resumes_with_the_observed_result_not_the_effect() {
     let s = rt(next.clone())
         .cwd(dir.path())
         .tools(child_tools())
-        .max_steps(2)
         .build()
         .unwrap()
         .open_existing(&db)

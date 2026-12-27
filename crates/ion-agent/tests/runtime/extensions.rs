@@ -670,29 +670,36 @@ async fn nested_call_uses_frozen_schema_final_authorization_and_committed_custod
 }
 
 #[tokio::test]
-async fn denied_approval_stops_at_step_limit_without_intent() {
-    let script = Arc::new(ScriptedProvider::new(
-        (0..3).map(|_| calls(vec![call("same", "inner", json!({"n":1}))])),
-    ));
-    let rt = Runtime::builder(script.clone(), model())
+async fn repeated_approval_denials_return_errors_without_intent() {
+    let denied = || calls(vec![call("same", "inner", json!({"n":1}))]);
+    let script = ScriptedProvider::new([denied(), denied(), say("blocked")]);
+    let rt = Runtime::builder(script, model())
         .tools(vec![unit("inner")])
         .hooks(HookPipeline::new(vec![
             Arc::new(Authorize),
             Arc::new(Normalize),
         ]))
-        .max_steps(2)
         .build()
         .unwrap();
     let s = rt.open_memory().await.unwrap();
     let out = s.prompt("run").await.unwrap();
-    assert!(
-        matches!(out.outcome, TurnOutcome::Failed(err) if err.contains("turn step limit reached"))
+    assert_eq!(out.outcome, TurnOutcome::Completed);
+    assert_eq!(out.text, "blocked");
+    let rows = s.page(Seq(0), 64).await.unwrap();
+    assert_eq!(
+        rows.iter()
+            .filter(|r| matches!(
+                r.entry,
+                Entry::ToolResult {
+                    status: ToolStatus::Error,
+                    ..
+                }
+            ))
+            .count(),
+        2
     );
-    assert_eq!(script.requests().len(), 2);
     assert!(
-        !s.page(Seq(0), 64)
-            .await
-            .unwrap()
+        !rows
             .iter()
             .any(|r| matches!(r.entry, Entry::ToolIntent { .. }))
     );

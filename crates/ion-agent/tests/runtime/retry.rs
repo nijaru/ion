@@ -511,7 +511,6 @@ async fn task_retries_the_same_attempt_once_without_replaying_a_tool() {
     );
     let rt = Runtime::builder(script.clone(), model())
         .tools(vec![Arc::new(tool)])
-        .max_steps(2)
         .compaction(CompactionPolicy {
             summarizer: Some((summaries.clone(), model())),
             ..Default::default()
@@ -520,8 +519,13 @@ async fn task_retries_the_same_attempt_once_without_replaying_a_tool() {
         .unwrap();
     let s = rt.open_memory().await.unwrap();
     s.prompt("settled").await.unwrap();
-    assert_eq!(s.prompt("tool").await.unwrap().text, "recovered");
+    let end = s.prompt("tool").await.unwrap();
+    assert_eq!(end.text, "recovered");
     let rows = s.page(Seq(0), 64).await.unwrap();
+    assert!(rows.iter().any(|row| matches!(row.entry,
+        Entry::AssistantCommitted { turn, attempt, stop: StopReason::EndTurn, .. }
+            if turn == end.turn && attempt.0 == 2
+    )));
     assert_eq!(
         rows.iter()
             .filter(|row| matches!(row.entry, Entry::ToolResult { .. }))

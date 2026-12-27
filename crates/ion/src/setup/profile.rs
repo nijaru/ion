@@ -210,9 +210,6 @@ impl Setup {
         if let Some(level) = opts.effort {
             builder = builder.effort(level);
         }
-        if let Some(n) = t.max_steps {
-            builder = builder.max_steps(n);
-        }
         if let Some(n) = t.max_output {
             builder = builder.max_output(n);
         }
@@ -363,8 +360,6 @@ mod tests {
             "high",
             "--max-output",
             "123",
-            "--max-steps",
-            "4",
             "--append-system-prompt",
             "Preserve the tests",
         ])
@@ -394,7 +389,6 @@ mod tests {
         assert_eq!(p.cache_retention, ion_ai::CacheRetention::Long);
         assert_eq!(p.effort, Some(ion_ai::Effort::High));
         assert_eq!(p.max_output, 123);
-        assert_eq!(p.max_steps, 4);
         assert_eq!(p.cwd(), cwd);
         let systems: Vec<_> = p.system().collect();
         let [system] = systems.as_slice() else {

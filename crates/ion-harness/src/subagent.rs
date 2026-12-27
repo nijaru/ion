@@ -522,11 +522,11 @@ fn partial_children_and_tight_failures_are_explicit() {
         }),
     };
     for budget in [96, 128, 512] {
-        let out = output(&persisted(TurnOutcome::Failed("step limit".into())), budget);
+        let out = output(&persisted(TurnOutcome::Failed("offline".into())), budget);
         assert!(out.model_view.len() <= budget);
         let view: Value = serde_json::from_str(&out.model_view).unwrap();
         assert_eq!(view["resume"], "0194f2a0-0000-7000-8000-000000000001");
-        assert!(view["error"].as_str().unwrap().contains("step limit"));
+        assert_eq!(view["error"], "offline");
     }
     let out = output(&persisted(TurnOutcome::Completed), 100);
     assert!(out.model_view.len() <= 100);

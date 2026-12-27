@@ -80,7 +80,7 @@ undo edits.
 Children start with their own conversation. They cannot delegate or use
 the human `ask` tool. Return blockers in the report or use [messaging](#messaging)
 to ask the parent from a background run.
-They inherit the parent's step limit. They use the parent's model and workspace
+They use the parent's model and workspace
 unless a configured model or existing directory is selected. Use separate
 worktrees for concurrent edits; children share the filesystem.
 
