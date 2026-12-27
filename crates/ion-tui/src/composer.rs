@@ -2,7 +2,7 @@ use std::{collections::VecDeque, ops::Range, sync::Arc};
 
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::{Key, input::PASTE_LIMIT};
+use crate::Key;
 
 mod layout;
 mod paste;
@@ -43,7 +43,6 @@ pub struct Composer {
     layout: Layout,
     affinity: RowAffinity,
     history: VecDeque<(HistoryEntry, Origin)>,
-    history_bytes: usize,
     browsing: Option<Browse>,
     literal: Literal,
     rev: u64,
@@ -184,7 +183,7 @@ impl Composer {
     }
 
     fn remember_as(&mut self, text: String, literal: bool, origin: Origin) -> Result<(), String> {
-        if text.len() > PASTE_LIMIT || text.trim().is_empty() {
+        if text.trim().is_empty() {
             return Err(text);
         }
         let entry = HistoryEntry {
@@ -196,9 +195,7 @@ impl Composer {
                 return Ok(());
             }
             self.history.remove(old);
-            self.history_bytes -= entry.text.len();
         }
-        self.history_bytes += entry.text.len();
         if origin == Origin::Replay {
             // Transcript pages arrive oldest first, interleaved with newer local input.
             let end = self
@@ -208,11 +205,10 @@ impl Composer {
         } else {
             self.history.push_back((entry, origin));
         }
-        while self.history.len() > Self::HISTORY_LIMIT || self.history_bytes > PASTE_LIMIT {
-            let Some((old, _)) = self.history.pop_front() else {
+        while self.history.len() > Self::HISTORY_LIMIT {
+            if self.history.pop_front().is_none() {
                 break;
-            };
-            self.history_bytes -= old.text.len();
+            }
         }
         self.reindex_preview();
         Ok(())
@@ -608,7 +604,6 @@ impl Composer {
 
     pub fn clear_history(&mut self) {
         self.history.clear();
-        self.history_bytes = 0;
         self.reindex_preview();
     }
 
@@ -616,7 +611,6 @@ impl Composer {
     pub fn park_history(&mut self) {
         self.history
             .retain(|(_, source)| *source == Origin::Refused);
-        self.history_bytes = self.history.iter().map(|(entry, _)| entry.text.len()).sum();
         self.reindex_preview();
     }
 

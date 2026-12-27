@@ -9,7 +9,7 @@ pub mod view;
 
 use ion_tui::{
     Composer, Decoder, Frame, FrameScheduler, Key, Paint, Picker, PickerRow, Pointer, ShadowDiff,
-    Span, Style, TermEvent, WriteStatus, display, input, list, screen,
+    Span, Style, TermEvent, WriteStatus, display, list, screen,
 };
 
 pub use app::{

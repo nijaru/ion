@@ -11,7 +11,9 @@ use super::{
     local::{resume, suspend},
     tty::{Shutdown, Terminal},
 };
-use crate::{ShadowDiff, TuiApp, TuiError, input::PASTE_LIMIT};
+use crate::{ShadowDiff, TuiApp, TuiError};
+
+const EDITOR_DRAFT_LIMIT: usize = 8 * 1024 * 1024;
 
 pub(super) async fn edit<W: Write>(
     app: &mut TuiApp,
@@ -106,8 +108,8 @@ pub(super) async fn edit<W: Write>(
 }
 
 fn prepare(text: &str, editor: &str, tty: &Terminal) -> io::Result<(tempfile::TempDir, Command)> {
-    if text.len() > PASTE_LIMIT {
-        return Err(io::Error::other("draft exceeded 1 MiB"));
+    if text.len() > EDITOR_DRAFT_LIMIT {
+        return Err(io::Error::other("draft exceeded 8 MiB"));
     }
     let mut dir = tempfile::Builder::new();
     let mut file = OpenOptions::new();
@@ -161,10 +163,10 @@ fn read(path: &Path) -> io::Result<String> {
         return Err(io::Error::other("edited draft is not a regular file"));
     }
     let mut text = String::new();
-    file.take(PASTE_LIMIT as u64 + 1)
+    file.take(EDITOR_DRAFT_LIMIT as u64 + 1)
         .read_to_string(&mut text)?;
-    if text.len() > PASTE_LIMIT {
-        return Err(io::Error::other("edited draft exceeded 1 MiB"));
+    if text.len() > EDITOR_DRAFT_LIMIT {
+        return Err(io::Error::other("edited draft exceeded 8 MiB"));
     }
     Ok(text)
 }

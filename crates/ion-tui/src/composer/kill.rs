@@ -1,4 +1,6 @@
-use super::{Composer, Edit, Fold, PASTE_LIMIT, Range, VecDeque, paste};
+use super::{Composer, Edit, Fold, Range, VecDeque, paste};
+
+pub(super) const KILL_BYTES: usize = 1024 * 1024;
 
 struct Cut {
     text: String,
@@ -43,11 +45,11 @@ impl Ring {
             cut.append(last);
         }
         let size = cut.bytes();
-        if size > PASTE_LIMIT {
+        if size > KILL_BYTES {
             *self = Self::default();
             return;
         }
-        while self.bytes + size > PASTE_LIMIT || self.entries.len() == ENTRIES {
+        while self.bytes + size > KILL_BYTES || self.entries.len() == ENTRIES {
             if let Some(old) = self.entries.pop_front() {
                 self.bytes -= old.bytes();
             }

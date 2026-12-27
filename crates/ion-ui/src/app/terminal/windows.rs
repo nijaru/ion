@@ -13,9 +13,9 @@ use crossterm_winapi::ConsoleMode;
 
 use crate::{
     FrameScheduler, Key, TermEvent,
-    input::PASTE_LIMIT,
     screen::{Modes, terminal_size},
 };
+use ion_tui::input::PASTE_LIMIT;
 
 pub(super) struct Terminal {
     modes: Modes,
@@ -148,8 +148,9 @@ impl ConsoleInput {
 
 impl Drop for ConsoleInput {
     fn drop(&mut self) {
+        const CONSOLE_DRAIN_LIMIT: usize = 65_536;
         // A cooked prompt or resumed TUI must not receive typeahead from the hidden input.
-        for _ in 0..crate::input::PASTE_LIMIT {
+        for _ in 0..CONSOLE_DRAIN_LIMIT {
             if !event::poll(Duration::ZERO).unwrap_or(false) || event::read().is_err() {
                 break;
             }

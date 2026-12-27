@@ -292,7 +292,7 @@ fn tabs_render_as_spaces_not_replacement() {
 }
 
 #[test]
-fn draft_recall_is_bounded_by_count_and_bytes() {
+fn draft_recall_is_bounded_by_count_not_paste_bytes() {
     let mut c = Composer::default();
     c.set_wrap_width(512);
     for i in 0..205 {
@@ -308,15 +308,19 @@ fn draft_recall_is_bounded_by_count_and_bytes() {
     c.remember("old".into()).unwrap();
     c.remember("a".repeat(512 * 1024)).unwrap();
     c.remember("b".repeat(512 * 1024)).unwrap();
-    assert!(c.remember("z".repeat(1024 * 1024 + 1)).is_err());
+    c.remember("z".repeat(1024 * 1024 + 1)).unwrap();
+    c.key(Key::Up);
+    assert!(c.text().starts_with('z'));
     c.key(Key::Up);
     assert!(c.text().starts_with('b'));
     c.key(Key::Up);
     assert!(c.text().starts_with('a'));
-    c.remember("new".into()).unwrap();
-    assert!(c.text().starts_with('a'));
     c.key(Key::Up);
-    assert_eq!(c.text(), "new");
+    assert_eq!(c.text(), "old");
+    c.remember("new".into()).unwrap();
+    assert_eq!(c.text(), "old");
+    c.key(Key::Up);
+    assert_eq!(c.text(), "old");
 }
 
 #[test]

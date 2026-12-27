@@ -1,7 +1,7 @@
 //! Editor recall is local to the workspace, not part of the conversation.
 use std::{path::PathBuf, time::Duration};
 
-use ion_tui::{composer::HistoryEntry, input::PASTE_LIMIT};
+use ion_tui::composer::HistoryEntry;
 use rusqlite::{Connection, OpenFlags, params};
 use tokio::sync::mpsc;
 
@@ -53,17 +53,12 @@ impl Workspace {
             "SELECT text, literal FROM inputs WHERE workspace=?1 ORDER BY id DESC LIMIT ?2",
         )?;
         let mut entries = Vec::new();
-        let mut remaining = PASTE_LIMIT;
         let mut rows = query.query(params![
             self.cwd.as_os_str().as_encoded_bytes(),
             Composer::HISTORY_LIMIT as i64
         ])?;
         while let Some(row) = rows.next()? {
             let text = row.get_ref(0)?.as_str()?;
-            let Some(bytes) = remaining.checked_sub(text.len()) else {
-                break;
-            };
-            remaining = bytes;
             entries.push((text.to_owned(), row.get(1)?));
         }
         Ok(entries)
@@ -91,11 +86,10 @@ impl Workspace {
                 // Keep the newest contiguous suffix, including after concurrent submissions.
                 tx.execute(
                     "DELETE FROM inputs WHERE id IN (
-                SELECT id FROM (SELECT id, row_number() OVER recent AS n,
-                    sum(length(CAST(text AS BLOB))) OVER recent AS bytes
+                SELECT id FROM (SELECT id, row_number() OVER recent AS n
                     FROM inputs WHERE workspace=?1 WINDOW recent AS (ORDER BY id DESC))
-                WHERE n>?2 OR bytes>?3)",
-                    params![key, Composer::HISTORY_LIMIT as i64, PASTE_LIMIT as i64],
+                WHERE n>?2)",
+                    params![key, Composer::HISTORY_LIMIT as i64],
                 )?;
             }
         }
@@ -278,9 +272,19 @@ mod tests {
             }
         });
         assert_eq!(a.load().unwrap().len(), 20);
-        let large = "界".repeat(PASTE_LIMIT / 3);
+        let large = "界".repeat(ion_tui::input::PASTE_LIMIT / 3);
         a.apply(add(large.clone(), false)).unwrap();
-        assert_eq!(a.load().unwrap(), vec![(large, false)]);
+        let after_large = a.load().unwrap();
+        assert_eq!(after_large.len(), 21);
+        assert_eq!(after_large[0], (large, false));
+        let medium_a = "a".repeat(600 * 1024);
+        let medium_b = "b".repeat(600 * 1024);
+        a.apply(add(medium_a.clone(), false)).unwrap();
+        a.apply(add(medium_b.clone(), false)).unwrap();
+        let after_pair = a.load().unwrap();
+        assert_eq!(after_pair.len(), 23);
+        assert_eq!(after_pair[0].0, medium_b);
+        assert_eq!(after_pair[1].0, medium_a);
         for i in 0..=Composer::HISTORY_LIMIT {
             a.apply(add(format!("input {i}"), false)).unwrap();
         }

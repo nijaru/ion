@@ -480,7 +480,7 @@ fn oversized_kill_sequences_never_yank_a_partial_or_stale_entry() {
     let mut c = Composer::default();
     c.insert("older");
     c.key(Key::Ctrl('u'));
-    c.insert(&"x".repeat(super::PASTE_LIMIT));
+    c.insert(&"x".repeat(super::kill::KILL_BYTES));
     c.insert("\ny");
     for _ in 0..3 {
         c.key(Key::Ctrl('u'));
@@ -488,7 +488,21 @@ fn oversized_kill_sequences_never_yank_a_partial_or_stale_entry() {
     c.key(Key::Ctrl('y'));
     assert_eq!(c.text(), "");
     c.key(Key::Ctrl('z'));
-    assert_eq!(c.text().len(), super::PASTE_LIMIT);
+    assert_eq!(c.text().len(), super::kill::KILL_BYTES);
+}
+
+#[test]
+fn large_submissions_do_not_evict_prior_recall_entries() {
+    let mut c = Composer::default();
+    for i in 0..150 {
+        c.remember(format!("cmd {i}")).unwrap();
+    }
+    let big = "a".repeat(crate::input::PASTE_LIMIT + 1024);
+    c.remember(big.clone()).unwrap();
+    let entries: Vec<_> = c.history().map(|e| e.text()).collect();
+    assert_eq!(entries.len(), 151);
+    assert_eq!(entries[0], big.as_str());
+    assert_eq!(entries[150], "cmd 0");
 }
 
 #[test]
