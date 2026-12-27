@@ -50,9 +50,41 @@ async fn list_tools_fits_the_conversion_budget_with_a_large_catalog() {
     let (status, view) = result(&page);
     assert_eq!(status, ToolStatus::Ok, "{view}");
     let value = read_result(view);
-    assert!((1..=128).contains(&value[0].as_u64().unwrap()));
+    assert!((1..=200).contains(&value[0].as_u64().unwrap()));
     assert_eq!(value[1], 256);
     assert_eq!(value[2], "tool_000");
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn list_tools_returns_all_short_tools_past_128() {
+    let mut tools: Vec<Arc<dyn Tool>> = (0..200)
+        .map(|i| {
+            Arc::new(fn_tool(
+                ToolSpec {
+                    description: format!("short {i}"),
+                    ..spec(&format!("tool_{i:03}"))
+                },
+                |_: Value, _| async { Ok(ToolOutput::default()) },
+            )) as Arc<dyn Tool>
+        })
+        .collect();
+    tools.push(Arc::new(CodeExecTool::new(
+        CodeLimits::default().allow_untracked_memory(),
+    )));
+    let p = provider(json!({
+        "code":"tools = list_tools()\n[len(tools), tools[0]['name'], tools[-1]['name']]"
+    }));
+    let rt = Runtime::builder(p, model()).tools(tools).build().unwrap();
+    let s = rt.open_memory().await.unwrap();
+    s.prompt("list tools").await.unwrap();
+    let page = s.page(Seq(0), 32).await.unwrap();
+    let (status, view) = result(&page);
+    assert_eq!(status, ToolStatus::Ok, "{view}");
+    let value = read_result(view);
+    assert_eq!(value[0], 200);
+    assert_eq!(value[1], "tool_000");
+    assert_eq!(value[2], "tool_199");
     s.close().await.unwrap();
 }
 

@@ -135,14 +135,10 @@ fn callable(tools: &ToolCatalog, name: &str) -> bool {
 fn list(tools: &ToolCatalog, query: Option<&str>, cap: usize) -> Value {
     let mut out = Vec::new();
     let mut room = cap.saturating_sub(2);
-    for spec in tools
-        .specs()
-        .filter(|spec| {
-            callable(tools, &spec.name)
-                && query.is_none_or(|q| matches(&spec.name, q) || matches(&spec.description, q))
-        })
-        .take(128)
-    {
+    for spec in tools.specs().filter(|spec| {
+        callable(tools, &spec.name)
+            && query.is_none_or(|q| matches(&spec.name, q) || matches(&spec.description, q))
+    }) {
         let name = &spec.name;
         let desc = &spec.description;
         if name.len() > room {
@@ -177,7 +173,7 @@ impl Tool for CodeExecTool {
             NAME,
             "Combine tool results in sandboxed Python. Use call_tool for workspace access, not open() or subprocess. A script error does not undo earlier calls.",
             json!({
-                "code": {"type": "string", "description": "Python script, no code fences. Built-ins (no imports): print(list_tools()) shows callable tools (up to 128; optional query; excludes compact and codemode). api(name) gives the schema. call_tool(name, args) takes a dict and returns {ok, output, omitted_images, truncated, command_id}. A non-null command_id means the job still needs collection, even if ok. store(key, value) saves small JSON values for later direct codemode calls in this session only on script success. load(key) returns None if missing. Store None to delete. Use print(...) or a final expression, not a top-level return."},
+                "code": {"type": "string", "description": "Python script, no code fences. Built-ins (no imports): print(list_tools()) shows callable tools (optional query; bounded by host result bytes; excludes compact and codemode). api(name) gives the schema. call_tool(name, args) takes a dict and returns {ok, output, omitted_images, truncated, command_id}. A non-null command_id means the job still needs collection, even if ok. store(key, value) saves small JSON values for later direct codemode calls in this session only on script success. load(key) returns None if missing. Store None to delete. Use print(...) or a final expression, not a top-level return."},
                 "input": {"type": "object", "description": "Values available to the script as INPUT."}
             }),
             &["code"],
