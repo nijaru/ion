@@ -363,7 +363,7 @@ async fn lag_replays_commits_and_restores_stalled_live_text() {
     assert_eq!(app.transcript.rev(), rev);
     assert_eq!(app.observed.rev, rev);
     assert_eq!(app.transcript.live().text, "stalled stream");
-    assert!(frame.contains("Steering: steer while stalled"));
+    assert!(frame.contains("Steering accepted: steer while stalled"));
     assert_eq!(app.transcript.items().len(), 133);
     assert_eq!(app.composer.text(), "draft");
     assert_eq!(app.active, Some(turn));

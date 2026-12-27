@@ -75,6 +75,12 @@ pub(super) enum Delivery {
     FollowUp,
 }
 
+pub(super) enum Queued<'a> {
+    Accepted(&'a ion_ai::Message),
+    Steer(&'a str),
+    FollowUp(&'a str),
+}
+
 struct Prompt {
     text: String,
     invocation: Option<String>,
@@ -121,14 +127,18 @@ impl Pending {
     }
 
     pub(super) fn len(&self) -> usize {
-        self.steers.len() + self.follow_ups.len()
+        self.entries().count()
     }
 
-    pub(super) fn previews(&self) -> impl Iterator<Item = (&'static str, &str)> {
+    pub(super) fn entries(&self) -> impl Iterator<Item = Queued<'_>> {
         self.steers
             .iter()
-            .map(|s| ("Steering: ", s.preview()))
-            .chain(self.follow_ups.iter().map(|s| ("Follow-up: ", s.preview())))
+            .map(|s| Queued::Steer(s.preview()))
+            .chain(
+                self.follow_ups
+                    .iter()
+                    .map(|s| Queued::FollowUp(s.preview())),
+            )
     }
 
     fn defer_steers(&mut self) {
@@ -399,9 +409,7 @@ impl TuiApp {
     pub(super) fn dequeue(&mut self) {
         self.status = Some(
             match self.recall_queue() {
-                0 if self.transcript.queued_steers().len() != 0 => {
-                    "Steering is already part of this turn"
-                }
+                0 if self.accepted_steers().len() != 0 => "Steering is already part of this turn",
                 0 => "No queued prompts to restore",
                 1 => "Queued prompt restored",
                 _ => "Queued prompts restored",

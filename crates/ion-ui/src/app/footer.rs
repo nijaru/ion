@@ -62,26 +62,31 @@ impl Snapshot {
             .tps
             .filter(|_| opts.show_tps)
             .map(|n| format!("{n:.1} tok/s"));
-        let edit = (editable > 0).then(|| {
-            if editable == queued {
-                "Alt+↑ edit unsent".to_owned()
-            } else {
-                format!("Alt+↑ edit {editable} unsent")
+        // Give unsent input priority over optional telemetry. On phones the
+        // action can need its own row; don't displace the editor on tiny screens.
+        let restore = |left: &mut Row, right: &Row| {
+            let hint = "Alt+↑ restore unsent";
+            if editable == 0 || width(hint, w) > usize::from(w) {
+                return None;
             }
-        });
+            let mut combined = left.clone();
+            append(&mut combined, hint, DIM);
+            if fits(&combined, &right.text(), w) {
+                *left = combined;
+                None
+            } else {
+                (h >= 10).then(|| Row::plain(hint, DIM))
+            }
+        };
         let metrics = [
             cost.as_deref(),
             tokens.as_deref(),
             cache.as_deref(),
             ttft.as_deref(),
             tps.as_deref(),
-            edit.as_deref(),
         ];
-        let badges = [
-            self.read_only.then_some("read-only"),
-            self.ephemeral.then_some("ephemeral"),
-            queue.as_deref(),
-        ];
+        let read_only = self.read_only.then_some("read-only");
+        let ephemeral = self.ephemeral.then_some("ephemeral");
         let name = self
             .name
             .as_deref()
@@ -90,7 +95,7 @@ impl Snapshot {
         let mut workspace = Row::default();
         for field in [Some(self.dir.as_str()), name.as_deref()]
             .into_iter()
-            .chain(badges)
+            .chain([read_only, ephemeral, queue.as_deref()])
             .flatten()
         {
             append(&mut workspace, field, DIM);
@@ -121,8 +126,12 @@ impl Snapshot {
         append(&mut status, &context, style);
         if budget <= usize::from(w) {
             append(&mut status, full, DIM);
+            let hint = restore(&mut workspace, &status);
             add_fitting(&mut workspace, metrics, cols(&status, w), w);
-            return vec![align(workspace, status, w)];
+            return hint
+                .into_iter()
+                .chain([align(workspace, status, w)])
+                .collect();
         }
         if h < 8 {
             let (left, label) = priority(w, &right, &model, &context, style, cost.as_deref());
@@ -143,8 +152,14 @@ impl Snapshot {
                     DIM,
                 );
             }
-            add_fitting(&mut details, badges, cols(&status, w), w);
+            add_fitting(
+                &mut details,
+                [queue.as_deref(), read_only, ephemeral],
+                cols(&status, w),
+                w,
+            );
         }
+        let hint = restore(&mut details, &status);
         add_fitting(&mut details, metrics, cols(&status, w), w);
         if details.spans.is_empty() && status.spans.is_empty() {
             // Unknown window before the first usage report: keep the reserved
@@ -160,7 +175,9 @@ impl Snapshot {
             return vec![align(workspace, Row::plain(label, DIM), w)];
         }
         let top = align(workspace, Row::plain(label, DIM), w);
-        vec![top, align(details, status, w)]
+        hint.into_iter()
+            .chain([top, align(details, status, w)])
+            .collect()
     }
 
     pub fn stats(&self, u: &SessionUsage) -> String {

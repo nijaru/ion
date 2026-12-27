@@ -439,7 +439,9 @@ fn mixed_input_is_dispatched_or_recalled_once_across_turn_boundaries() {
                     .map(|&i| inputs[i])
                     .collect();
                 assert_eq!(
-                    app.previews().map(|(_, text)| text).collect::<Vec<_>>(),
+                    app.queue()
+                        .map(|entry| entry.preview(80).1)
+                        .collect::<Vec<_>>(),
                     remaining
                 );
                 app.settle(turn);

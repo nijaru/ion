@@ -1018,7 +1018,7 @@ async fn queue_recall_and_branch_refresh_follow_the_turn() {
     tty.until_visible("Working").await;
     tty.send("next task\x1b[13;3u").await;
     tty.until_frame("queued preview", |frame| {
-        frame.contains("Alt+↑ edit unsent") && frame.contains("Follow-up: next task")
+        frame.contains("Alt+↑ restore unsent") && frame.contains("Follow-up: next task")
     })
     .await;
     tty.send("\x1b[1;3A").await;
@@ -1937,7 +1937,8 @@ async fn fork_from_a_steer_restores_only_its_draft_at_the_previous_settled_turn(
     .await;
     tty.until_visible("waiting").await;
     tty.send("change direction\r").await;
-    tty.until_visible("Steering: change direction").await;
+    tty.until_visible("Steering accepted: change direction")
+        .await;
     fs::write(cli.path().join("release"), "").unwrap();
     let (mut conn, _) = request(&sock).await;
     say(&mut conn, "later answer").await;
@@ -1984,7 +1985,8 @@ async fn stopping_a_build_restores_only_unsent_work_above_the_current_draft() {
         // A steer in flight is neither editable nor admitted. Wait for both
         // accepted steers as well as the unsent follow-up before reading WAL.
         frame.contains("3 queued")
-            && frame.contains("edit 1 unsent")
+            && frame.matches("Steering accepted:").count() == 2
+            && frame.contains("Alt+↑ restore unsent")
             && frame.contains("Follow-up: review changes")
             && frame.contains("keep draft")
     })
@@ -2044,7 +2046,7 @@ async fn running_command_keeps_its_place_until_the_queued_steer_is_delivered() {
     tty.until_visible("stageone").await;
     tty.send("check again\r").await;
     tty.until_frame("queued preview", |frame| {
-        frame.contains("Steering: check again")
+        frame.contains("Steering accepted: check again")
     })
     .await;
     let row = |frame: &str| frame.lines().position(|line| line.contains("Bash printf"));
@@ -2059,7 +2061,7 @@ async fn running_command_keeps_its_place_until_the_queued_steer_is_delivered() {
         assert_eq!(row(frame), Some(before), "{frame}");
         assert_eq!(frame.matches("Bash printf").count(), 1, "{frame}");
         frame.lines().any(|line| line.trim() == "┃ check again")
-            && !frame.contains("Steering: check again")
+            && !frame.contains("Steering accepted: check again")
     })
     .await;
     say(&mut conn, "verified").await;

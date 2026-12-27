@@ -99,13 +99,9 @@ impl TuiApp {
         let mut footer_rows = match &self.menu {
             _ if h <= 1 => Vec::new(),
             Some(menu) => shortcuts::rows(menu, w, h, self.session.meta),
-            None => self.session.lines(
-                w,
-                h,
-                &self.usage,
-                self.status_options,
-                (self.queued(), self.pending.len()),
-            ),
+            None => self
+                .session
+                .lines(w, h, &self.usage, self.status_options, self.queue_counts()),
         };
         if h > 1
             && self.menu.is_none()
@@ -507,7 +503,8 @@ impl TuiApp {
         // Give a single pending message two lines. With multiple messages
         // prioritize seeing each one over wrapping the first.
         let lines = if queued == 1 { slots.min(2) } else { 1 };
-        for (prefix, text) in self.previews().take(n) {
+        for entry in self.queue().take(n) {
+            let (prefix, text) = entry.preview(self.size.0);
             let w = w.saturating_sub(prefix.len() as u16);
             // Bound the preview without cutting a combining sequence or
             // treating every scalar of a joined emoji as a separate cell.

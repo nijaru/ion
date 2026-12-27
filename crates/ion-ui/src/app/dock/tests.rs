@@ -811,7 +811,7 @@ fn queue_previews_are_bounded_and_do_not_edit_recalled_drafts() {
     let rows = app.status_rows(6, true);
     assert_eq!(rows.len(), 4);
     assert_eq!(rows[3].text(), "+3 more");
-    assert_eq!(rows[0].text(), "Steering: one two");
+    assert_eq!(rows[0].text(), "Steer: one two");
     assert!(
         rows.iter()
             .flat_map(|row| &row.spans)
@@ -847,8 +847,8 @@ fn pending_message_wraps_once_and_leaves_the_composer_separate() {
     let frame = app.frame(&layout);
     let top = layout.dock.unwrap().top.unwrap();
     assert!(!row(&frame, top - 4).contains("Queued:"));
-    assert_eq!(row(&frame, top - 3).trim_end(), " Steering: First line");
-    assert_eq!(row(&frame, top - 2).trim_end(), "           Second line…");
+    assert_eq!(row(&frame, top - 3).trim_end(), " Steer: First line");
+    assert_eq!(row(&frame, top - 2).trim_end(), "        Second line…");
     assert!(row(&frame, top - 1).trim().is_empty());
     assert!(row(&frame, top).contains("Working"));
 }
@@ -865,8 +865,8 @@ fn phone_previews_and_status_wrap_at_word_boundaries() {
         [
             "The selected model is",
             "currently unavailable",
-            "Steering: Keep these words",
-            "          together"
+            "Steer: Keep these words",
+            "       together"
         ]
     );
 }
@@ -881,8 +881,67 @@ fn phone_queue_preview_counts_graphemes_not_scalars() {
         app.resize(w, 24);
         let rows = app.status_rows(4, true);
         let text = rows.iter().map(Row::text).collect::<String>();
-        assert!(text.starts_with(&format!("Steering: {word}")), "{text}");
+        assert!(text.starts_with(&format!("Steer: {word}")), "{text}");
         assert!(text.ends_with("tail"), "{text}");
+    }
+}
+
+#[test]
+fn mixed_queue_only_offers_to_restore_unsent_entries() {
+    use ion_session::{Entry, Record, Seq, WallMs};
+    for w in [100, 22] {
+        let mut app = TuiApp::new(w, 18);
+        let turn = TurnId(1);
+        app.activate(turn);
+        app.committed(
+            &Record {
+                seq: Seq(1),
+                entry: Entry::SteerAdmitted {
+                    turn,
+                    key: None,
+                    wall_ms: WallMs(0),
+                    input: ion_ai::Message {
+                        role: ion_ai::Role::User,
+                        parts: vec![ion_ai::ContentPart::Text("first".into())],
+                    },
+                },
+            },
+            false,
+            &(),
+        );
+        app.queue_prompt("second".into(), false);
+        app.queue_prompt("third".into(), true);
+        let capture = |app: &mut TuiApp| {
+            let layout = app.dock_layout();
+            let frame = app.frame(&layout);
+            (0..18)
+                .map(|y| row(&frame, y))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let screen = capture(&mut app);
+        let (accepted, next) = if w == 22 {
+            ("Accepted: first", "Next: third")
+        } else {
+            ("Steering accepted: first", "Follow-up: third")
+        };
+        for label in [
+            accepted,
+            "Steer: second",
+            next,
+            "3 queued",
+            "Alt+↑ restore unsent",
+        ] {
+            assert!(screen.contains(label), "missing {label}:\n{screen}");
+        }
+        app.dequeue();
+        assert_eq!(app.composer.text(), "second\n\nthird");
+        let screen = capture(&mut app);
+        assert!(
+            screen.contains(accepted) && screen.contains("1 queued"),
+            "{screen}"
+        );
+        assert!(!screen.contains("Alt+↑"), "{screen}");
     }
 }
 

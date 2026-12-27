@@ -224,26 +224,26 @@ async fn fullscreen_steers_the_active_turn_and_holds_follow_up_until_settlement(
     tty.send("correction\r").await;
     tty.send("later\x1b\r").await;
     tty.until_frame("both messages queued", |frame| {
-        frame.contains("Alt+↑ edit 1 unsent")
+        frame.contains("Alt+↑ restore unsent")
             && frame.contains("Follow-up: later")
             && frame
                 .lines()
-                .any(|line| line.trim() == "Steering: correction")
+                .any(|line| line.trim() == "Steering accepted: correction")
     })
     .await;
     let frame = tty.parser.screen().contents();
     assert!(frame.contains("2 queued"), "{frame}");
-    assert!(!frame.contains("Accepted:"), "{frame}");
+    assert!(!frame.contains("Steer: correction"), "{frame}");
 
     // Recall must leave the admitted steer alone and return only the editable follow-up.
     tty.send("\x1b[1;3A").await;
     tty.until_frame("only unsent text restored", |frame| {
         frame
             .lines()
-            .any(|line| line.trim() == "Steering: correction")
+            .any(|line| line.trim() == "Steering accepted: correction")
             && !frame.contains("Follow-up: later")
             && frame.lines().any(|line| line.trim() == "later")
-            && !frame.contains("Alt+↑ edit")
+            && !frame.contains("Alt+↑ restore")
     })
     .await;
     tty.send("\x1b\r").await;
@@ -274,7 +274,7 @@ async fn fullscreen_steers_the_active_turn_and_holds_follow_up_until_settlement(
     assert!(
         !frame
             .lines()
-            .any(|line| line.trim() == "Steering: correction"),
+            .any(|line| line.trim() == "Steering accepted: correction"),
         "{frame}"
     );
     assert!(frame.contains("Follow-up: later"), "{frame}");

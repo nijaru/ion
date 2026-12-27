@@ -287,11 +287,10 @@ async fn killed_while_streaming_recovers_committed_steering_but_not_an_unsent_fo
     pending.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {delta}\n\n").as_bytes()).await.unwrap();
     tty.until_visible("unfinished reply").await;
 
-    // The edit count changes only once the steer has left the local queue.
     tty.send("correction\rlater task\x1b\r").await;
     tty.until_frame("one committed steer and one editable follow-up", |s| {
-        s.contains("edit 1 unsent")
-            && s.contains("correction")
+        s.contains("Alt+↑ restore unsent")
+            && s.contains("Steering accepted: correction")
             && s.contains("Follow-up: later task")
     })
     .await;

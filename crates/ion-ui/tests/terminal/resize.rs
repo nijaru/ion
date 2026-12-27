@@ -87,7 +87,13 @@ fn resize_workload_100_42_22_80() {
     pty.send("stream-run\r");
     pty.wait_visible("pipe-head");
     pty.send("steer-now\rnext-run\x1b[13;3u");
-    pty.wait_visible("edit 1 unsent");
+    pty.wait_visible("Steering accepted: steer-now");
+    assert!(
+        pty.parser
+            .screen()
+            .contents()
+            .contains("Alt+↑ restore unsent")
+    );
     pty.send("\x1b[200~draft-one\ndraft-two\nlast-end\x1b[201~\x1b[D\x1b[D\x1b[D!");
     pty.wait_visible("last-!end");
     check_workload(&mut pty);
