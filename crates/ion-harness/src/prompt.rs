@@ -169,6 +169,10 @@ fn preamble(active_tools: &[&str]) -> String {
     let mut listed = false;
     for (name, advice) in [
         (
+            "ask",
+            "Ask the human only when blocked on a decision. Use notify for an important update that needs no reply. Neither replaces action approval.",
+        ),
+        (
             "bash",
             "Each command starts in a fresh shell. Use yield_ms instead of & for long jobs. Collect the final result by command_id before starting dependent work.",
         ),

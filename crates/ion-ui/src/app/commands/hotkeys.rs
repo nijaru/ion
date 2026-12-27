@@ -4,6 +4,7 @@ use crate::app::keys::*;
 pub(super) fn rows() -> Vec<PickerRow<Choice>> {
     let help = |key, description: &str| format!("{} · {description}", label(key));
     [
+        help(INBOX, "Answer questions and review actions across tasks"),
         help(TOOLS, "Expand/collapse tools"),
         help(FULLSCREEN, "Toggle Fullscreen"),
         format!(

@@ -75,6 +75,10 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
     );
     let actions: &[&str] = match menu.kind {
         _ if saving => &[select, exit],
+        MenuKind::Inbox => &["↑↓ navigate", "Enter open", exit],
+        MenuKind::Question(_) => &["Enter send", "Ctrl+D decline", exit],
+        MenuKind::Note(_) => &["Enter dismiss", exit],
+        MenuKind::Review(_) => &["↓ review", "Ctrl+S on Allow once", "Ctrl+D deny", exit],
         MenuKind::Settings if selected.is_none() => &[exit],
         MenuKind::Settings if selected.is_some_and(|r| !r.available) => {
             &["↑↓ move", "Locked", exit]

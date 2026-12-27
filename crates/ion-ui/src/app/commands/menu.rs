@@ -24,6 +24,9 @@ impl Menu {
                 | MenuKind::Speed
                 | MenuKind::Manage
                 | MenuKind::Agent
+                | MenuKind::Inbox
+                | MenuKind::Note(_)
+                | MenuKind::Review(_)
                 | MenuKind::Job(_)
         )
     }
@@ -34,6 +37,7 @@ impl Menu {
             MenuKind::Settings => "Type to filter · tools display status context",
             MenuKind::Fork | MenuKind::Prompts => "Search prompts…",
             MenuKind::Tree => "Search branches and prompts…",
+            MenuKind::Question(_) => "Reply · recorded and sent to the model",
             MenuKind::Sessions => "Search sessions…",
             _ => "Type to filter…",
         }
@@ -70,6 +74,10 @@ impl Menu {
             MenuKind::Commands => "Command history",
             MenuKind::Jobs => "Managed commands",
             MenuKind::Tasks => "Open tasks",
+            MenuKind::Inbox => "Inbox · all tasks",
+            MenuKind::Question(_) => "Human question",
+            MenuKind::Review(_) => "Approval required",
+            MenuKind::Note(_) => "Note",
             MenuKind::Job(_) => "Command controls",
             MenuKind::Agents => "Active agents",
             MenuKind::Agent => "Agent controls",
@@ -145,6 +153,8 @@ impl Menu {
             "No named sessions · Ctrl+N to show all"
         } else if matches!(self.kind, MenuKind::Job(_)) {
             "Command unavailable"
+        } else if self.kind == MenuKind::Inbox {
+            "No pending requests"
         } else if self.kind == MenuKind::Jobs && self.all_rows.is_empty() {
             "No managed commands"
         } else if self.kind == MenuKind::Agent {
@@ -252,6 +262,10 @@ impl Menu {
     }
 
     pub(super) fn query_changed(&mut self) {
+        if matches!(self.kind, MenuKind::Question(_)) {
+            self.picker.invalidate_paint();
+            return;
+        }
         self.models.navigated = false;
         let preferred = match self.kind {
             MenuKind::Model
@@ -309,6 +323,8 @@ impl Menu {
             || matches!(
                 (self.kind, key),
                 (_, ACCEPT)
+                    | (MenuKind::Question(_) | MenuKind::Review(_), EXIT)
+                    | (MenuKind::Review(_), SAVE)
                     | (MenuKind::Model | MenuKind::Thinking | MenuKind::Speed, SAVE)
                     | (MenuKind::Changes, REVISE)
             )

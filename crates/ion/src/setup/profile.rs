@@ -25,6 +25,8 @@ pub(super) struct Options {
     pub(super) access: ion_harness::Access,
     pub(super) effort: Option<ion_ai::Effort>,
     peer_group: Option<String>,
+    pub(super) inbox: Option<ion_agent::DecisionInbox>,
+    review_bash: bool,
     no_instructions: bool,
     pub(super) warn_instructions: bool,
     compaction: CompactionPolicy,
@@ -54,6 +56,8 @@ impl Options {
             },
             effort: cli.tuning.thinking.map(crate::args::Thinking::effort),
             peer_group: cli.peer_group.clone(),
+            inbox: None,
+            review_bash: cli.review_bash,
             no_instructions: cli.no_instructions,
             warn_instructions: !cli.json,
             compaction: CompactionPolicy::default(),
@@ -166,6 +170,10 @@ impl Setup {
                 .tool_selection((!self.cfg.default_tools.is_empty()).then_some(defaults.as_str())),
             self.env.clone(),
             SubagentTool::with_resolver(self.resolver(false)),
+            self.opts
+                .inbox
+                .as_ref()
+                .map(ion_agent::DecisionInbox::sender),
             mcp.cloned(),
         )
     }
@@ -189,6 +197,16 @@ impl Setup {
             .cwd(cwd)
             .cache_retention(t.cache_retention.unwrap_or(self.cfg.cache_retention))
             .compaction(opts.compaction.clone());
+        if opts.review_bash {
+            let inbox = opts.inbox.as_ref().ok_or_else(|| {
+                RuntimeError::InvalidConfig("--review-bash requires a human inbox".into())
+            })?;
+            builder = builder
+                .hooks(ion_agent::HookPipeline::new(vec![Arc::new(
+                    ion_harness::ReviewBash,
+                )]))
+                .approval(inbox.sender());
+        }
         if let Some(level) = opts.effort {
             builder = builder.effort(level);
         }

@@ -31,6 +31,7 @@ fn restricted_workspaces_keep_discovery_and_recovery_under_the_same_authority()
                 },
                 Default::default(),
                 SubagentTool::default(),
+                None,
                 Some(manager.clone()),
             )
         };

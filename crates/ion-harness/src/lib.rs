@@ -28,6 +28,8 @@ mod search;
 mod selection;
 mod session_target;
 pub use session_target::SessionTarget;
+mod ask;
+pub use ask::{AskTool, ReviewBash};
 mod message;
 pub mod skills;
 pub use message::MessageTool;

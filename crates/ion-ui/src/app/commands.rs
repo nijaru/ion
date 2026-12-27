@@ -7,6 +7,7 @@ use crate::{Key, Picker, PickerRow};
 mod agents;
 mod changes;
 mod executions;
+pub(super) mod inbox;
 mod jobs;
 pub(super) use executions::bash_result;
 mod hotkeys;
@@ -54,6 +55,7 @@ enum Kind {
     Logout,
     Resume,
     Tasks,
+    Inbox,
     Changes,
     Commands,
     Agents,
@@ -116,6 +118,12 @@ impl Command {
             "/jobs",
             "Inspect, stop or collect managed commands",
             true,
+        ),
+        Self::new(
+            Kind::Inbox,
+            "/inbox",
+            "Answer requests across tasks (Alt+R)",
+            false,
         ),
         Self::new(Kind::Tasks, "/tasks", "Switch open tasks (Ctrl+N)", false),
         Self::new(Kind::Resume, "/resume", "Browse saved sessions", false),
@@ -206,6 +214,9 @@ pub(super) enum Choice {
     Thinking(Option<Effort>),
     Session(crate::SessionTarget),
     Task(uuid::Uuid),
+    Request(uuid::Uuid),
+    RequestLine(usize),
+    Allow,
     CurrentTask,
     NewTask,
     Navigate(std::sync::Arc<navigation::Target>),
@@ -245,6 +256,10 @@ pub(super) enum MenuKind {
     Logout,
     Sessions,
     Tasks,
+    Inbox,
+    Note(uuid::Uuid),
+    Question(uuid::Uuid),
+    Review(uuid::Uuid),
     Fork,
     Tree,
     Prompts,
@@ -351,6 +366,10 @@ impl TuiApp {
             _ => self.remember_input(command, false),
         }
         let action = match cmd.kind {
+            Kind::Inbox => {
+                self.show_inbox();
+                return;
+            }
             Kind::Jobs => Action::Jobs,
             Kind::Agents => Action::Agents,
             Kind::Commands => {
@@ -552,7 +571,10 @@ impl TuiApp {
             .filter(|menu| {
                 matches!(
                     (menu.kind, kind),
-                    (MenuKind::Jobs, MenuKind::Job(_))
+                    (
+                        MenuKind::Inbox,
+                        MenuKind::Question(_) | MenuKind::Review(_) | MenuKind::Note(_)
+                    ) | (MenuKind::Jobs, MenuKind::Job(_))
                         | (MenuKind::Agents, MenuKind::Agent)
                         | (MenuKind::Model, MenuKind::Scoped)
                         | (MenuKind::Model, MenuKind::Providers)
@@ -593,6 +615,9 @@ impl TuiApp {
     pub(super) fn menu_key(&mut self, key: Key) -> bool {
         if matches!(key, Key::PageUp | Key::PageDown) {
             self.prepare_picker_page();
+        }
+        if self.request_key(key) {
+            return true;
         }
         let Some(menu) = &mut self.menu else {
             return false;
@@ -712,6 +737,11 @@ impl TuiApp {
                 }
                 Choice::Thinking(level) => Action::Think(level),
                 Choice::Session(id) => Action::Switch(id),
+                Choice::Request(id) => {
+                    self.show_request(id);
+                    return true;
+                }
+                Choice::RequestLine(_) | Choice::Allow => return true,
                 Choice::Task(id) => Action::Attach(id),
                 Choice::CurrentTask => {
                     self.menu = None;

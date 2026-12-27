@@ -311,6 +311,11 @@ pub trait TuiHost: Sized {
         Ok(())
     }
 
+    /// One inbox across all tasks belonging to the same trusted host.
+    fn inbox(&self) -> Option<&ion_agent::DecisionInbox> {
+        None
+    }
+
     /// Explicit quit, before the final redraw. Embedded views detach by default.
     /// A host that owns execution can request shutdown here and join on return.
     fn on_quit(&self, _session: &Session) {}

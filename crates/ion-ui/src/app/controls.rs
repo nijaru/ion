@@ -347,6 +347,7 @@ impl TuiApp {
             CHANGES => self.review_changes(),
             COMMANDS => self.review_commands(),
             PROMPTS => self.search_prompts(),
+            INBOX => self.show_inbox(),
             TASKS => self.actions.push_back(Action::Tasks),
             MODELS => self.start_models(""),
             NEXT_MODEL | PREV_MODEL | ALT_PREV_MODEL => {

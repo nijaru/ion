@@ -256,6 +256,7 @@ pub async fn run_terminal_with_host(
         app.composer.set_wrap_width(next.composer.wrap_width());
         next.composer = std::mem::take(&mut app.composer);
         next.parked = std::mem::take(&mut app.parked);
+        next.inbox = std::mem::take(&mut app.inbox);
         next.status = app.status.take();
         app = next;
     }

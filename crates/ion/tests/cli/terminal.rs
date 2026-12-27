@@ -25,6 +25,8 @@ mod editor;
 mod find;
 #[path = "terminal/images.rs"]
 mod images;
+#[path = "terminal/inbox.rs"]
+mod inbox;
 #[path = "terminal/mcp.rs"]
 mod mcp;
 #[path = "terminal/progress.rs"]

@@ -23,13 +23,18 @@ impl CodingHarness {
         selection: ToolSelection<'_>,
         env: ChildEnv,
         subagent: SubagentTool,
+        human: Option<ion_agent::Human>,
         mcp: Option<Arc<McpManager>>,
     ) -> Result<Self, RuntimeError> {
         let permissions = selection.access.sandbox()?;
         let external = selection.allows_external();
         let reserved = (external && selection.tools.is_none() && selection.exclude_tools.is_none())
             .then(|| subagent.spec());
-        let mut tools = select_tools(env, selection, vec![Arc::new(subagent)])?;
+        let mut optional: Vec<Arc<dyn Tool>> = vec![Arc::new(subagent)];
+        if let Some(human) = human {
+            optional.push(Arc::new(crate::AskTool(human)));
+        }
+        let mut tools = select_tools(env, selection, optional)?;
         let mcp = mcp.filter(|_| external);
         if let Some(manager) = &mcp {
             tools.push(manager.search_tool());

@@ -6,7 +6,7 @@ use super::{
     *,
 };
 
-async fn calls(conn: &mut TcpStream, tools: &[(&str, &str, Value)]) {
+pub(super) async fn calls(conn: &mut TcpStream, tools: &[(&str, &str, Value)]) {
     let calls: Vec<_> = tools
         .iter()
         .enumerate()

@@ -73,6 +73,10 @@ impl<'a> Host<'a> {
 }
 
 impl TuiHost for Host<'_> {
+    fn inbox(&self) -> Option<&ion_agent::DecisionInbox> {
+        self.setup.opts.inbox.as_ref()
+    }
+
     async fn close_resources(self) -> Result<(), String> {
         if let Some(mcp) = self.scope.into_inner().current().mcp() {
             mcp.close().await.map_err(|err| err.to_string())?;

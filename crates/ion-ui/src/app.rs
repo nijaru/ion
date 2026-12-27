@@ -160,6 +160,7 @@ pub struct TuiApp {
     composer: Composer,
     attachment: Option<attachment::Attachment>,
     parked: HashMap<uuid::Uuid, Parked>,
+    inbox: commands::inbox::Inbox,
     recall: Option<recall::Store>,
     recall_through: Option<Seq>,
     draft_window: crate::list::Window,
@@ -231,6 +232,7 @@ impl TuiApp {
             composer: Composer::default(),
             attachment: None,
             parked: HashMap::new(),
+            inbox: Default::default(),
             recall: None,
             recall_through: None,
             draft_window: crate::list::Window::default(),
@@ -454,6 +456,7 @@ impl TuiApp {
         }
         self.terminal_size = size;
         self.size = geometry(w, h);
+        self.reflow_request();
         let w = self.size.0;
         // Leave one cell for the caret even after a full row or wide glyph.
         self.composer

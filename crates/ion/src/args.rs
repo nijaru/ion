@@ -17,6 +17,9 @@ pub struct Cli {
     /// Connect live message tools in this trusted local group (same OS user).
     #[arg(long, value_name = "NAME")]
     pub peer_group: Option<String>,
+    /// Require one-time human approval for each Bash tool call in this terminal.
+    #[arg(long)]
+    pub review_bash: bool,
     /// Open or create a journal path, or reopen an existing session by ID.
     #[arg(long, value_name = "PATH_OR_ID")]
     pub session: Option<PathBuf>,
@@ -97,7 +100,8 @@ fn scope_options(cmd: clap::Command) -> clap::Command {
                     "use" | "config" | "access" | "models" | "inspect" | "acp"
                 ),
                 "context_window" => matches!(name, "use" | "rpc" | "acp"),
-                "print" | "prompts" | "timeout" | "fullscreen" | "inline" | "models" => false,
+                "print" | "prompts" | "timeout" | "fullscreen" | "inline" | "review_bash"
+                | "models" => false,
                 _ => matches!(name, "rpc" | "acp"),
             };
             if !shared {
@@ -121,6 +125,11 @@ fn scope_options(cmd: clap::Command) -> clap::Command {
 impl Cli {
     pub fn validate(&self, headless: bool) -> Result<(), clap::Error> {
         let conflict = |msg| Cli::command().error(ErrorKind::ArgumentConflict, msg);
+        if self.review_bash && (headless || self.cmd.is_some()) {
+            return Err(conflict(
+                "--review-bash requires an interactive terminal session",
+            ));
+        }
         if self.session.is_some() && self.no_session {
             return Err(conflict("--session cannot be used with --no-session"));
         }

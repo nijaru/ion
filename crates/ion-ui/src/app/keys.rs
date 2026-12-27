@@ -27,6 +27,7 @@ pub(super) const SAVE: Key = Key::Ctrl('s');
 pub(super) const EDIT_LIST: Key = Key::Ctrl('e');
 pub(super) const COMPLETE: Key = Key::Tab;
 pub(super) const SCOPE: Key = COMPLETE;
+pub(super) const INBOX: Key = Key::AltChar('r');
 pub(super) const TASKS: Key = Key::Ctrl('n');
 pub(super) const NAMED: Key = Key::Ctrl('n');
 pub(super) const ALL: Key = Key::Ctrl('a');

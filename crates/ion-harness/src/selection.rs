@@ -223,7 +223,10 @@ fn apply<'a>(
         check(name)?;
         if op == b'-' {
             selected.retain(|&n| n != name);
-        } else if read_only && name != "compact" && !read_only_names().any(|n| n == name) {
+        } else if read_only
+            && !matches!(name, "compact" | "ask")
+            && !read_only_names().any(|n| n == name)
+        {
             return Err(ToolError::InvalidArgs(format!(
                 "tool unavailable in read-only mode: {name}"
             )));

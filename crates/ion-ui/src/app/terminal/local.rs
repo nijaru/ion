@@ -60,6 +60,8 @@ pub(super) async fn drive<W: Write, H: TuiHost>(
             task.host.on_quit(&task.session);
         }
     };
+    let mut changes = host.inbox().map(ion_agent::DecisionInbox::subscribe);
+    app.refresh_inbox(host.inbox());
     app.refresh_workspace_notice(host, session).await;
     // Detached read-only snapshot for full-content transcript Find; never
     // takes the writer lease, so it cannot block close or handoff.
@@ -451,6 +453,7 @@ pub(super) async fn drive<W: Write, H: TuiHost>(
             }
             // Keep a local navigation + confirmation pair on the same snapshot.
             result = discovery.wait(app, host, session, picking), if !confirming => result?,
+            _ = optional(changes.as_mut().map(|rx| rx.changed())), if !confirming => app.refresh_inbox(host.inbox()),
             loaded = readers.wait() => loaded.apply(app),
             _ = tokio::time::sleep_until((now + tick).into()) => {}
         }
