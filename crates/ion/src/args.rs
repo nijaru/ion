@@ -14,47 +14,38 @@ pub struct Cli {
     /// Set the working directory for instructions and coding tools.
     #[arg(long, value_name = "DIR")]
     pub cwd: Option<PathBuf>,
-    /// Connect live message tools in this trusted local group (same OS user).
-    #[arg(long, value_name = "NAME")]
-    pub peer_group: Option<String>,
-    /// Require one-time human approval for each Bash tool call in this terminal.
-    #[arg(long)]
-    pub review_bash: bool,
     /// Open or create a journal path, or reopen an existing session by ID.
-    #[arg(long, value_name = "PATH_OR_ID")]
+    #[arg(help_heading = "Sessions", long, value_name = "PATH_OR_ID")]
     pub session: Option<PathBuf>,
     /// Keep the session in memory.
-    #[arg(long, conflicts_with = "session")]
+    #[arg(help_heading = "Sessions", long, conflicts_with = "session")]
     pub no_session: bool,
     /// Reopen the most recent saved session for this folder without recovering its turn.
-    #[arg(short = 'c', long = "continue", conflicts_with_all = ["session", "no_session", "resume"])]
+    #[arg(help_heading = "Sessions", short = 'c', long = "continue", conflicts_with_all = ["session", "no_session", "resume"])]
     pub continue_session: bool,
     /// Open the terminal session picker.
-    #[arg(short, long, conflicts_with_all = ["session", "no_session"])]
+    #[arg(help_heading = "Sessions", short, long, conflicts_with_all = ["session", "no_session"])]
     pub resume: bool,
     /// Explicitly recover an interrupted turn before running a print-mode prompt.
-    #[arg(long)]
+    #[arg(help_heading = "Sessions", long)]
     pub recover_turn: bool,
-    /// Skip workspace and agent-home instructions.
-    #[arg(long)]
-    pub no_instructions: bool,
     /// Select read-only tools. This does not enforce OS isolation.
-    #[arg(long)]
+    #[arg(help_heading = "Workspace", long)]
     pub read_only: bool,
     /// Scope writes to the workspace and sandbox shell commands. Native reads retain host access.
-    #[arg(long, conflicts_with_all = ["read_only", "no_tools"])]
+    #[arg(help_heading = "Workspace", long, conflicts_with_all = ["read_only", "no_tools"])]
     pub workspace_write: bool,
     /// Run enabled tools with host permissions for this launch, overriding saved access.
-    #[arg(long, conflicts_with_all = ["read_only", "workspace_write", "no_tools"])]
+    #[arg(help_heading = "Workspace", long, conflicts_with_all = ["read_only", "workspace_write", "no_tools"])]
     pub full_access: bool,
     /// Start a new session in a managed git worktree (not available for ACP).
-    #[arg(long, conflicts_with = "no_worktree")]
+    #[arg(help_heading = "Workspace", long, conflicts_with = "no_worktree")]
     pub worktree: bool,
     /// Do not use a managed git worktree for this launch, overriding saved settings.
-    #[arg(long)]
+    #[arg(help_heading = "Workspace", long)]
     pub no_worktree: bool,
     /// Parent directory for --worktree (default: ION_HOME/worktrees).
-    #[arg(long, value_name = "DIR")]
+    #[arg(help_heading = "Workspace", long, value_name = "DIR")]
     pub worktree_dir: Option<PathBuf>,
     /// Emit JSON for local commands and JSONL in print mode or ACP connect.
     #[arg(long)]
@@ -70,17 +61,31 @@ pub struct Cli {
     pub timeout: Option<u64>,
     #[command(flatten)]
     pub tuning: Tuning,
+    /// Connect --tools +message to a trusted local group (same OS user).
+    #[arg(help_heading = "Tools", long, value_name = "NAME")]
+    pub peer_group: Option<String>,
+    /// Ask before each agent Bash call, not commands you type with !.
+    #[arg(help_heading = "Tools", long)]
+    pub review_bash: bool,
+    /// Skip workspace and agent-home instructions.
+    #[arg(help_heading = "Instructions", long)]
+    pub no_instructions: bool,
     /// Select a route, unique model ID, or substring. Optional :effort yields to --thinking.
     #[arg(id = "route_override", long = "model", value_name = "MODEL")]
     pub model: Option<String>,
     /// Start the terminal in fullscreen mode.
-    #[arg(long, conflicts_with = "inline")]
+    #[arg(help_heading = "Terminal", long, conflicts_with = "inline")]
     pub fullscreen: bool,
     /// Start the terminal with native scrollback, overriding saved preferences.
-    #[arg(long)]
+    #[arg(help_heading = "Terminal", long)]
     pub inline: bool,
     /// Scope model cycling to comma-separated model IDs or '*' patterns.
-    #[arg(long, value_delimiter = ',', value_name = "LIST")]
+    #[arg(
+        help_heading = "Terminal",
+        long,
+        value_delimiter = ',',
+        value_name = "LIST"
+    )]
     pub models: Vec<String>,
     #[command(subcommand)]
     pub cmd: Option<Command>,
@@ -276,52 +281,68 @@ impl Cli {
 #[derive(Args, Clone, Default)]
 pub struct Tuning {
     /// Built-in tool allowlist or signed changes (e.g. +subagent,-codemode).
-    #[arg(short, long, value_name = "LIST", allow_hyphen_values = true)]
+    #[arg(
+        help_heading = "Tools",
+        short,
+        long,
+        value_name = "LIST",
+        allow_hyphen_values = true
+    )]
     pub tools: Option<String>,
     /// Built-in tool denylist, separated by commas.
-    #[arg(long, value_name = "LIST")]
+    #[arg(help_heading = "Tools", long, value_name = "LIST")]
     pub exclude_tools: Option<String>,
     /// Disable all model-callable tools.
-    #[arg(long, conflicts_with_all = ["tools", "exclude_tools", "read_only", "compaction_hints"])]
+    #[arg(help_heading = "Tools", long, conflicts_with_all = ["tools", "exclude_tools", "read_only", "compaction_hints"])]
     pub no_tools: bool,
     /// Set model reasoning effort.
-    #[arg(long, visible_alias = "effort", value_enum, value_name = "LEVEL")]
+    #[arg(
+        help_heading = "Model and context",
+        long,
+        visible_alias = "effort",
+        value_enum,
+        value_name = "LEVEL"
+    )]
     pub thinking: Option<Thinking>,
     /// Set provider prompt cache retention (default: short).
-    #[arg(long, value_name = "none|short|long", value_parser = cache_retention)]
+    #[arg(help_heading = "Model and context", long, value_name = "none|short|long", value_parser = cache_retention)]
     pub cache_retention: Option<ion_ai::CacheRetention>,
     /// Limit model steps per turn.
-    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
+    #[arg(help_heading = "Model and context", long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
     pub max_steps: Option<u64>,
     /// Limit output tokens per model request.
-    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+    #[arg(help_heading = "Model and context", long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
     pub max_output: Option<u32>,
     /// Replace the built-in system prompt with text or a file.
-    #[arg(long, value_name = "TEXT_OR_PATH")]
+    #[arg(help_heading = "Instructions", long, value_name = "TEXT_OR_PATH")]
     pub system_prompt: Option<String>,
     /// Append text or file contents to the system prompt.
-    #[arg(long, value_name = "TEXT_OR_PATH")]
+    #[arg(help_heading = "Instructions", long, value_name = "TEXT_OR_PATH")]
     pub append_system_prompt: Option<String>,
     /// Discover a skill from this file or directory.
-    #[arg(long, value_name = "PATH")]
+    #[arg(help_heading = "Instructions", long, value_name = "PATH")]
     pub skill: Vec<PathBuf>,
     /// Skip automatic discovery; still load explicit --skill paths.
-    #[arg(long)]
+    #[arg(help_heading = "Instructions", long)]
     pub no_skills: bool,
     /// Include informational context usage reminders.
-    #[arg(long, conflicts_with_all = ["no_compaction_hints", "no_compaction"])]
+    #[arg(help_heading = "Model and context", long, conflicts_with_all = ["no_compaction_hints", "no_compaction"])]
     pub compaction_hints: bool,
     /// Suppress context usage reminders.
-    #[arg(long)]
+    #[arg(help_heading = "Model and context", long)]
     pub no_compaction_hints: bool,
     /// Disable automatic compaction and the compact tool.
-    #[arg(long)]
+    #[arg(help_heading = "Model and context", long)]
     pub no_compaction: bool,
     /// Use this route to summarize old conversation context.
-    #[arg(long, value_name = "PROVIDER/MODEL")]
+    #[arg(
+        help_heading = "Model and context",
+        long,
+        value_name = "PROVIDER/MODEL"
+    )]
     pub compaction_model: Option<String>,
     /// Set the context window used for compaction, or save it with `ion use`.
-    #[arg(long, value_name = "TOKENS", value_parser = clap::value_parser!(u64).range(1..))]
+    #[arg(help_heading = "Model and context", long, value_name = "TOKENS", value_parser = clap::value_parser!(u64).range(1..))]
     pub context_window: Option<u64>,
 }
 
@@ -381,10 +402,6 @@ impl Thinking {
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Serve JSONL RPC over stdio.
-    Rpc,
-    /// Serve ACP v1 over stdio, or connect to an ACP agent.
-    Acp(AcpArgs),
     /// Read a saved session by journal path or ID.
     Inspect {
         #[arg(value_name = "PATH_OR_ID")]
@@ -409,6 +426,10 @@ pub enum Command {
     Login(LoginArgs),
     /// Remove stored credentials from auth.json.
     Logout(LogoutArgs),
+    /// Serve JSONL RPC over stdio.
+    Rpc,
+    /// Serve ACP v1 over stdio, or connect to an ACP agent.
+    Acp(AcpArgs),
 }
 
 #[derive(Args)]
@@ -630,6 +651,7 @@ mod tests {
             "--recover-turn",
             "--models",
             "--fullscreen",
+            "--review-bash",
         ] {
             for text in [&rpc, &acp, &connect] {
                 assert!(!advertises(text, flag), "{flag}: {text}");
