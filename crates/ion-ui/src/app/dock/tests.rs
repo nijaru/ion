@@ -1324,7 +1324,7 @@ fn live_tail_and_notices_take_only_the_room_above_the_chrome() {
             text: (0..20)
                 .map(|i| format!("line {i}"))
                 .collect::<Vec<_>>()
-                .join("\n"),
+                .join("  \n"),
             ..LiveTail::default()
         },
     );

@@ -241,7 +241,7 @@ fn disclosure_preserves_source_position_after_reasoning_is_hidden() {
                     sig: None,
                     source: None,
                 },
-                ContentPart::Text("keep this line\nand this one\nfollowing line".into()),
+                ContentPart::Text("keep this line  \nand this one  \nfollowing line".into()),
             ],
         }),
     };

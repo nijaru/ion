@@ -40,13 +40,14 @@ pub(super) fn render(text: &str, w: u16) -> Rows {
 }
 
 // Only the last top-level block can still grow (including lazy continuations).
-pub(super) fn append(
-    out: &mut Rows,
-    text: &str,
-    base: usize,
-    w: u16,
-    blank: bool,
-) -> (usize, usize) {
+#[derive(Default)]
+pub(super) struct OpenBlock {
+    pub base: usize,
+    pub rows: usize,
+    pub paragraph: bool,
+}
+
+pub(super) fn append(out: &mut Rows, text: &str, base: usize, w: u16, blank: bool) -> OpenBlock {
     let mut md = Markdown {
         w,
         blank,
@@ -83,7 +84,11 @@ pub(super) fn append(
             };
             last = (!closed).then(|| {
                 let start = text[..at.start].rfind('\n').map_or(0, |i| i + 1);
-                (base + start, md.out.rows.len())
+                OpenBlock {
+                    base: base + start,
+                    rows: md.out.rows.len(),
+                    paragraph: matches!(event, Event::Start(Tag::Paragraph)),
+                }
             });
         }
         match event {
@@ -95,7 +100,11 @@ pub(super) fn append(
     }
     md.flush();
     *out = md.out;
-    last.unwrap_or((base + text.len(), out.rows.len()))
+    last.unwrap_or(OpenBlock {
+        base: base + text.len(),
+        rows: out.rows.len(),
+        paragraph: false,
+    })
 }
 
 #[derive(Default)]
@@ -109,6 +118,7 @@ struct Markdown {
     table: Option<Table>,
     lists: Vec<List>,
     quotes: usize,
+    paragraph: bool,
     code: bool,
     syntax: Option<Syntax>,
     html: bool,
@@ -192,6 +202,7 @@ impl Markdown {
                 },
                 at,
             ),
+            Event::SoftBreak if self.paragraph => self.add(" ", self.style(), at),
             Event::SoftBreak | Event::HardBreak => {
                 if let Some(link) = self.links.last_mut() {
                     link.text.push(' ');
@@ -234,6 +245,7 @@ impl Markdown {
     fn start(&mut self, tag: Tag<'_>, at: Range<usize>) {
         let style = self.style();
         match tag {
+            Tag::Paragraph => self.paragraph = self.quotes == 0 && self.lists.is_empty(),
             Tag::Heading { level, .. } => {
                 let style = Style {
                     bold: true,
@@ -338,7 +350,10 @@ impl Markdown {
             TagEnd::Strong | TagEnd::Emphasis | TagEnd::Strikethrough => {
                 self.styles.pop();
             }
-            TagEnd::Paragraph => self.break_block(),
+            TagEnd::Paragraph => {
+                self.break_block();
+                self.paragraph = false;
+            }
             TagEnd::HtmlBlock => {
                 self.break_block();
                 self.html = false;

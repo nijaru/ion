@@ -597,7 +597,7 @@ fn first_stream_frame_highlights_the_match_after_the_separator() {
         rev: Seq(1),
         turn: Some(TurnId(1)),
         tail: LiveTail {
-            text: "first line wraps when the window narrows\nneedle here\nneedle next".into(),
+            text: "first line wraps when the window narrows  \nneedle here  \nneedle next".into(),
             ..Default::default()
         }
         .into(),

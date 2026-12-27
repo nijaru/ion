@@ -80,15 +80,16 @@ impl MarkdownCut {
     }
 }
 
-// Soft breaks flush a row, and flat bullets have no numbering state. Keep
-// the block checkpoint in case later syntax (e.g. a setext underline) changes it.
+// A flat bullet starts a fresh row. Simple prose can resume at a visual
+// word boundary, but not at a source newline. Keep the block checkpoint
+// for later syntax (e.g. a setext underline) that changes the entire block.
 #[derive(Clone, Copy, PartialEq)]
 pub(in crate::view) enum Line {
     Prose,
     Bullet(char),
 }
 
-pub(in crate::view) fn independent(text: &str) -> Option<Line> {
+pub(in crate::view) fn resumable(text: &str) -> Option<Line> {
     let kind = match text.chars().next()? {
         mark @ ('-' | '+' | '*') => Line::Bullet(mark),
         _ => Line::Prose,
@@ -97,7 +98,8 @@ pub(in crate::view) fn independent(text: &str) -> Option<Line> {
         match kind {
             Line::Prose => {
                 if !line.starts_with(char::is_alphabetic)
-                    || line.contains(['*', '_', '~', '`', '[', ']', '<', '\\', '|', '&'])
+                    || line.ends_with(' ')
+                    || !line.bytes().all(|b| b.is_ascii_alphabetic() || b == b' ')
                 {
                     return None;
                 }

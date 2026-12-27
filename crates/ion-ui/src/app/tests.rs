@@ -168,7 +168,7 @@ fn live_scroll_anchor_survives_commit_and_ctrl_end_resumes_following() {
         let text = (0..20)
             .map(|i| format!("stream row {i}"))
             .collect::<Vec<_>>()
-            .join("\n");
+            .join("  \n");
         app.notice(Notice::Live {
             rev: Seq(1),
             turn: Some(turn),
@@ -284,7 +284,7 @@ fn an_aborted_stream_keeps_a_committed_anchor() {
     app.notice(Notice::Live {
         rev: Seq(1),
         turn: Some(turn),
-        tail: tail(&"row\n".repeat(20)).into(),
+        tail: tail(&"row  \n".repeat(20)).into(),
     })
     .unwrap();
     app.update_live(crate::Paint::Stream);
