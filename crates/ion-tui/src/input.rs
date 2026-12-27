@@ -56,12 +56,14 @@ pub enum TermEvent {
 
 pub const PASTE_LIMIT: usize = 1024 * 1024;
 const SEQUENCE_LIMIT: usize = 64;
+const PASTE_START: &[u8] = b"\x1b[200~";
 const PASTE_END: &[u8] = b"\x1b[201~";
 
 #[derive(Default)]
 pub struct Decoder {
     buf: Vec<u8>,
     paste: Option<Paste>,
+    expired_escape: bool,
     discarding_csi: bool,
     colors: Option<crate::palette::Reports>,
 }
@@ -87,8 +89,31 @@ impl Decoder {
         self.colors.is_some() && self.buf.starts_with(b"\x1b]")
     }
 
+    pub fn input_pending(&self) -> bool {
+        self.paste.is_some() || !self.buf.is_empty() || self.discarding_csi
+    }
+
+    /// A cursor probe must leave possible paste payloads entirely to the decoder.
+    pub fn may_contain_paste(&self, bytes: &[u8]) -> bool {
+        self.input_pending()
+            || (self.expired_escape && bytes.starts_with(&PASTE_START[1..]))
+            || bytes.windows(PASTE_START.len()).any(|s| s == PASTE_START)
+    }
+
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<TermEvent> {
         self.buf.extend_from_slice(bytes);
+        // A lone ESC has to be delivered on timeout. Still recognize a delayed
+        // paste suffix; on mismatch decode the bytes literally, not as Alt/CSI.
+        if self.expired_escape {
+            let suffix = &PASTE_START[1..];
+            if self.buf.starts_with(suffix) {
+                self.buf.drain(..suffix.len());
+                self.paste = Some(Paste::default());
+            } else if suffix.starts_with(&self.buf) {
+                return Vec::new();
+            }
+            self.expired_escape = false;
+        }
         let mut events = Vec::new();
         let mut i = 0;
         while i < self.buf.len() {
@@ -135,7 +160,7 @@ impl Decoder {
             let Some((n, event)) = decode(s) else {
                 break;
             };
-            if &s[..n] == b"\x1b[200~" {
+            if &s[..n] == PASTE_START {
                 self.paste = Some(Paste::default());
             } else if let Some(event) = event {
                 events.push(event);
@@ -151,6 +176,7 @@ impl Decoder {
         // deliver both presses rather than treating them as one dismissal.
         if matches!(self.buf.as_slice(), [27] | [27, 27]) {
             let count = self.buf.len();
+            self.expired_escape = true;
             self.buf.clear();
             return vec![TermEvent::Key(Key::Escape); count];
         }
@@ -161,7 +187,11 @@ impl Decoder {
     }
 
     pub fn awaiting_escape(&self) -> bool {
-        !self.partial_color() && self.buf.starts_with(b"\x1b") && !self.buf.starts_with(b"\x1b[<")
+        !self.partial_color()
+            && self.buf.starts_with(b"\x1b")
+            && !self.buf.starts_with(b"\x1b[<")
+            && (self.buf.len() == 1
+                || !(PASTE_START.starts_with(&self.buf) || PASTE_END.starts_with(&self.buf)))
     }
 
     #[cfg(unix)]

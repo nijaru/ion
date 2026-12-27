@@ -22,7 +22,7 @@ mod job;
 pub(super) use job::Job;
 mod restore;
 
-use cursor::{Paste, Reply};
+use cursor::Reply;
 use restore::Guard;
 
 pub(super) struct Terminal {
@@ -32,7 +32,6 @@ pub(super) struct Terminal {
     modes: Modes,
     size: (u16, u16),
     decoder: Decoder,
-    paste: Paste,
     initial_cursor: Option<(u16, u16)>,
     probe_failed: bool,
     early: VecDeque<TermEvent>,
@@ -65,7 +64,6 @@ impl Terminal {
             size,
             modes,
             decoder: Decoder::default(),
-            paste: Paste::default(),
             initial_cursor: None,
             probe_failed: false,
             early: VecDeque::new(),
@@ -141,7 +139,7 @@ impl Terminal {
 
     fn probe_cursor(&mut self, query: &[u8]) -> Option<(u16, u16)> {
         const TIMEOUT: Duration = Duration::from_millis(100);
-        if self.probe_failed || self.paste.active || self.paste.matched != 0 {
+        if self.probe_failed || self.decoder.input_pending() {
             return None;
         }
         let geometry = size(self.fd.get_ref()).ok()?;
@@ -177,7 +175,7 @@ impl Terminal {
                 Ok(0) => break,
                 Ok(n) => {
                     input.extend_from_slice(&buf[..n]);
-                    match cursor::take(&mut input, geometry) {
+                    match cursor::take(&self.decoder, &mut input, geometry) {
                         Reply::Pending => {}
                         Reply::Ambiguous => break,
                         Reply::Cursor(x, y) => {
@@ -191,7 +189,6 @@ impl Terminal {
                 Err(_) => break,
             }
         }
-        self.paste.feed(&input);
         // Disable future probing only when the terminal stayed silent; interleaved user input
         // can interrupt a single probe without meaning DSR is unsupported.
         self.probe_failed = cursor.is_none() && input.is_empty();
@@ -253,16 +250,12 @@ impl Terminal {
             {
                 Ok(0) => return Ok(self.finish(events)),
                 Ok(n) => {
-                    self.paste.feed(&buf[..n]);
                     events.extend(self.decoder.feed(&buf[..n]));
                     self.deadline = self.decoder.awaiting_escape().then_some(now + Self::ESCAPE);
                 }
                 Err(e) if disconnected(&e) => return Ok(self.finish(events)),
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                     if self.deadline.is_some_and(|at| now >= at) {
-                        if !self.paste.active {
-                            self.paste.matched = 0;
-                        }
                         events.extend(self.decoder.expire_escape());
                         self.deadline = None;
                     }
@@ -291,7 +284,7 @@ impl Terminal {
     }
 
     pub fn input_pending(&self) -> bool {
-        !self.early.is_empty() || self.deadline.is_some() || self.paste.active
+        !self.early.is_empty() || self.decoder.input_pending()
     }
 
     fn finish(&mut self, events: &mut VecDeque<TermEvent>) -> bool {
@@ -346,13 +339,25 @@ fn write(mut fd: &File, mut buf: &[u8], timeout: Duration) -> io::Result<()> {
 #[cfg(test)]
 #[test]
 fn input_tracks_paste_across_reads() {
-    let mut paste = Paste::default();
-    paste.feed(b"\x1b[2");
-    assert_eq!(paste.matched, 3);
-    paste.feed(b"00~a\x1b[8;1R\x1b[201");
-    assert!(paste.active);
-    paste.feed(b"~");
-    assert!(!paste.active);
+    let mut decoder = Decoder::default();
+    let now = Instant::now();
+    for byte in b"\x1b[200~a\r\x1b[8;1R\x1b[201" {
+        assert!(decoder.feed(&[*byte]).is_empty());
+        let deadline = decoder.awaiting_escape().then_some(now + Terminal::ESCAPE);
+        if deadline.is_some_and(|at| now + Duration::from_millis(100) >= at) {
+            assert_eq!(
+                decoder.expire_escape(),
+                [TermEvent::Key(crate::Key::Escape)]
+            );
+        } else {
+            assert!(decoder.input_pending());
+        }
+    }
+    assert_eq!(
+        decoder.feed(b"~"),
+        [TermEvent::Paste("a\r\x1b[8;1R".into())]
+    );
+    assert!(!decoder.input_pending());
 }
 
 pub(super) struct Shutdown {

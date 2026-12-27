@@ -1,33 +1,4 @@
-#[derive(Default)]
-pub(super) struct Paste {
-    pub active: bool,
-    pub matched: usize,
-}
-
-impl Paste {
-    pub fn feed(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.push(b);
-        }
-    }
-
-    fn push(&mut self, b: u8) {
-        let marker = if self.active {
-            b"\x1b[201~"
-        } else {
-            b"\x1b[200~"
-        };
-        if b == marker[self.matched] {
-            self.matched += 1;
-            if self.matched == marker.len() {
-                self.active = !self.active;
-                self.matched = 0;
-            }
-        } else {
-            self.matched = usize::from(b == 27);
-        }
-    }
-}
+use crate::Decoder;
 
 // Confirm the actual cursor with two same-row reports at known columns. A lone
 // ANSI CPR is indistinguishable from some modified F3 keys and late reports.
@@ -62,21 +33,18 @@ fn confirmed(s: &[u8], (w, h): (u16, u16)) -> Option<(u16, u16, usize)> {
         .then(|| (x - 1, y - 1, s.len() - tail.len()))
 }
 
-pub(super) fn take(buf: &mut Vec<u8>, size: (u16, u16)) -> Reply {
-    let mut paste = Paste::default();
+pub(super) fn take(decoder: &Decoder, buf: &mut Vec<u8>, size: (u16, u16)) -> Reply {
+    if decoder.may_contain_paste(buf) {
+        return Reply::Ambiguous;
+    }
     let mut found = None;
     for (i, &b) in buf.iter().enumerate() {
-        if !paste.active
-            && b == 27
+        if b == 27
             && let Some((x, y, n)) = confirmed(&buf[i..], size)
             && found.replace((i..i + n, x, y)).is_some()
         {
             return Reply::Ambiguous;
         }
-        paste.push(b);
-    }
-    if paste.active {
-        return Reply::Ambiguous;
     }
     if let Some((range, x, y)) = found {
         buf.drain(range);
@@ -89,7 +57,11 @@ pub(super) fn take(buf: &mut Vec<u8>, size: (u16, u16)) -> Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Decoder, Key, TermEvent};
+    use crate::{Key, TermEvent};
+
+    fn take(buf: &mut Vec<u8>, size: (u16, u16)) -> Reply {
+        super::take(&Decoder::default(), buf, size)
+    }
 
     #[test]
     fn split_confirmation_preserves_keys_and_ignores_stray_reports() {
@@ -109,7 +81,9 @@ mod tests {
         let bytes = b"\x1b[200~\x1b[8;1R\x1b[8;1R\x1b[8;2R";
         let mut buf = bytes.to_vec();
         assert_eq!(take(&mut buf, (80, 24)), Reply::Ambiguous);
-        buf.extend_from_slice(b"\x1b[201~\x1b[25;1R\x1b[25;1R\x1b[25;2R");
+        buf.extend_from_slice(b"\x1b[201~");
+        assert_eq!(take(&mut buf, (80, 24)), Reply::Ambiguous);
+        let mut buf = b"\x1b[25;1R\x1b[25;1R\x1b[25;2R".to_vec();
         let original = buf.clone();
         assert_eq!(take(&mut buf, (80, 24)), Reply::Pending);
         assert_eq!(buf, original);

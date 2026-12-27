@@ -25,6 +25,36 @@ fn double_escape_waits_for_alt_arrows_before_emitting_both_keys() {
 }
 
 #[test]
+fn delayed_paste_delimiters_never_dispatch_embedded_returns() {
+    let start = b"\x1b[200~";
+    let end = b"\x1b[201~";
+    for i in 1..start.len() {
+        for j in 1..end.len() {
+            let mut dec = Decoder::default();
+            let mut app = TuiApp::new(80, 24);
+            for chunk in [
+                &start[..i],
+                &start[i..],
+                b"hello\rworld",
+                &end[..j],
+                &end[j..],
+            ] {
+                for event in dec.feed(chunk).into_iter().chain(dec.expire_escape()) {
+                    assert!(matches!(
+                        event,
+                        TermEvent::Paste(_) | TermEvent::Key(Key::Escape)
+                    ));
+                    app.step(event, None).unwrap();
+                    assert_eq!(app.next_action(), None);
+                }
+            }
+            assert_eq!(app.composer().text(), "hello\nworld");
+            assert!(!dec.input_pending());
+        }
+    }
+}
+
+#[test]
 fn incomplete_and_oversized_csi_recover_without_inserting_parameters() {
     let mut dec = Decoder::default();
     assert!(dec.feed(b"\x1b").is_empty());
