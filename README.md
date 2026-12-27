@@ -44,6 +44,7 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 | `Esc` | Dismiss suggestions first, then stop the current turn or shell command. |
 | `Esc` twice | When idle with an empty draft, choose a prompt or steering message to edit in a new branch. Prompts run oldest to newest with the latest selected. The branch starts before the selected turn and opens the prompt in the editor. File changes aren’t undone. |
 | `Ctrl+C` | Clear the draft. Press twice quickly to quit. |
+| `Ctrl+D` | Delete ahead. On an empty recall, return to the draft. On an empty, idle prompt, exit unless another session has an unsent draft. |
 | `Ctrl+-` | Undo a draft edit. |
 | `Ctrl+G` | Inspect or edit the full draft in an external editor. |
 | `/new`, `/resume` | Start fresh or switch to a saved conversation. |
@@ -62,6 +63,10 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 | `Ctrl+X`, `/copy` | Request a clipboard copy of the latest committed assistant text via OSC 52. |
 | `/settings` | Change display options, tools and compaction preferences. |
 | `/help` | Search commands and shortcuts. |
+
+If you cancel a paste or it exceeds 1 MiB, Ion discards it. A trailing
+Enter won't send the old draft or run a partial shell command. Edit the
+draft or paste again before submitting.
 
 **Work in parallel.** Ask Ion to [delegate](#delegation) part of the work.
 The main agent coordinates its workers and reports back here. For independent

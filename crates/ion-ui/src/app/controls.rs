@@ -80,6 +80,7 @@ impl TuiApp {
             event,
             TermEvent::Paste(_) | TermEvent::PasteAborted | TermEvent::PasteTooLarge
         ) {
+            self.paste_discarded = !matches!(event, TermEvent::Paste(_));
             self.cancel_clear();
             self.composer.cancel_jump();
         }
@@ -299,21 +300,19 @@ impl TuiApp {
                     event,
                     TermEvent::Key(Key::Up | Key::Down | Key::PageUp | Key::PageDown)
                 ) || !self.inline() && matches!(event, TermEvent::MouseWheel(_)));
-            let confirming_control = event == TermEvent::Key(ACCEPT)
-                && self.menu.as_ref().is_some_and(|m| {
-                    m.kind.request().is_some()
-                        || matches!(
-                            m.kind,
-                            MenuKind::ControlInput | MenuKind::Job(_) | MenuKind::Discard
-                        )
-                });
+            let confirmation = match event {
+                TermEvent::Key(key @ (SEND | QUEUE))
+                    if picker || (surface == Surface::Draft && self.composer.browsing()) =>
+                {
+                    Some(key)
+                }
+                _ => None,
+            };
             self.step(event, None)?;
-            if confirming_control {
-                // Key repeat from a control must not submit the draft beneath it.
-                while input
-                    .pop_front_if(|e| *e == TermEvent::Key(ACCEPT))
-                    .is_some()
-                {}
+            if let Some(key) = confirmation {
+                // A repeated confirmation in this burst belongs to the old
+                // picker or recall, never the draft it just uncovered.
+                while input.pop_front_if(|e| *e == TermEvent::Key(key)).is_some() {}
             }
             // Let the renderer acknowledge locally filtered or navigated rows
             // before consuming a bundled confirmation. Async replacements still
@@ -339,6 +338,15 @@ impl TuiApp {
     }
 
     pub(super) fn key(&mut self, key: Key) -> bool {
+        // A failed paste leaves the old buffer intact. The trailing Enter can
+        // arrive in another read, even after a resize. Wait for fresh input.
+        if self.paste_discarded && matches!(key, SEND | QUEUE | SEND_IMAGE | SAVE) {
+            if self.surface() == Surface::Draft {
+                self.status = Some("Paste discarded · edit before sending".into());
+            }
+            return true;
+        }
+        self.paste_discarded = false;
         let previous_escape = self.last_escape.take();
         self.dismiss_feedback();
         if !matches!(key, Key::Char(_) | Key::Ctrl(']') | Key::JumpBack) {
@@ -421,7 +429,7 @@ impl TuiApp {
                 self.status = None;
             }
             EXIT if self.composer.text().is_empty() => {
-                if !self.busy() {
+                if !self.composer.cancel_preview() && !self.busy() {
                     if self.drafts.values().any(|draft| draft.has_draft()) {
                         self.status =
                             Some("Unsent drafts · /resume to edit or /quit to discard".into());

@@ -260,6 +260,63 @@ fn held_slash_prompt_stays_literal_after_cut_or_history_recall() {
 }
 
 #[test]
+fn discarded_paste_never_confirms_the_previous_draft() {
+    for failure in [TermEvent::PasteAborted, TermEvent::PasteTooLarge] {
+        for draft in ["!!echo partial", "/quit", "incomplete prompt"] {
+            let mut app = TuiApp::new(80, 24);
+            app.composer.insert(draft);
+            app.step(failure.clone(), None).unwrap();
+            app.step(TermEvent::Resize(100, 30), None).unwrap();
+            feed(&mut app, b"\r\r\x1b[13;3u");
+            assert_eq!(app.next_action(), None, "{draft}");
+            assert_eq!(app.composer.text(), draft);
+            app.step(TermEvent::Paste(" fixed".into()), None).unwrap();
+            feed(&mut app, b"\r");
+            if draft != "/quit" {
+                assert!(app.next_action().is_some());
+            }
+        }
+    }
+}
+
+#[test]
+fn repeated_enter_in_history_only_recalls_the_command() {
+    let mut app = TuiApp::new(80, 24);
+    app.composer.remember("!!echo previous".into()).unwrap();
+    feed(&mut app, b"unsent\x12");
+    let mut out = crate::ShadowDiff::new(Vec::new());
+    app.render(std::time::Instant::now(), &mut out).unwrap();
+    let mut events = Decoder::default().feed(b"\r\r").into();
+    app.input(&mut events).unwrap();
+    assert!(events.is_empty());
+    assert_eq!(app.composer.text(), "!!echo previous");
+    assert_eq!(app.next_action(), None);
+}
+
+#[test]
+fn repeated_enter_on_a_recall_never_submits_the_parked_draft() {
+    let mut app = TuiApp::new(80, 24);
+    app.composer.remember("previous".into()).unwrap();
+    feed(&mut app, b"unsent\x1b[A\x1b[A");
+    let mut events = Decoder::default().feed(b"\r\r").into();
+    app.input(&mut events).unwrap();
+    assert_eq!(app.composer.text(), "unsent");
+    assert!(matches!(app.next_action(), Some(Action::Submit { text, .. }) if text == "previous"));
+    assert_eq!(app.pending.len(), 0);
+}
+
+#[test]
+fn empty_recall_cannot_exit_over_a_hidden_draft() {
+    let mut app = TuiApp::new(80, 24);
+    app.composer.remember("previous".into()).unwrap();
+    feed(&mut app, b"unsent\x1b[A\x1b[A");
+    assert_eq!(app.composer.text(), "previous");
+    feed(&mut app, b"\x03\x04");
+    assert_eq!(app.next_action(), None);
+    assert_eq!(app.composer.text(), "unsent");
+}
+
+#[test]
 fn buffered_escape_cancels_enter_at_the_input_batch_boundary() {
     for prefix in ["!", ""] {
         let mut app = TuiApp::new(80, 24);

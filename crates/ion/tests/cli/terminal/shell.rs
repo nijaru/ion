@@ -51,6 +51,26 @@ async fn ephemeral_and_disabled_recall_leave_no_input_store() {
 }
 
 #[tokio::test]
+async fn interrupted_paste_does_not_launch_a_partial_shell_command() {
+    let cli = Cli::new();
+    save(&cli, vec![route("shell", "127.0.0.1:1")]);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    tty.send("!!touch prefix\x1b[200~-lost\x03\x1b[201~\r")
+        .await;
+    tty.until_frame("paste rejected without dispatch", |s| {
+        s.contains("Paste discarded") && s.contains("!!touch prefix")
+    })
+    .await;
+    tty.send("-edited; echo RET'RIED'\r").await;
+    tty.until_visible("RETRIED").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+    assert!(!cli.path().join("prefix").exists());
+    assert!(cli.path().join("prefix-edited").exists());
+}
+
+#[tokio::test]
 async fn escape_at_input_batch_boundary_prevents_shell_launch() {
     let sock = listen().await;
     let cli = Cli::new();

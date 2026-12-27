@@ -9,7 +9,7 @@ pub(super) fn rows() -> Vec<PickerRow<Choice>> {
         help(DEQUEUE, "Recall queued drafts"),
         help(TOOLS, "Expand/collapse tools"),
         help(BACK, "Dismiss suggestions or stop work"),
-        help(CANCEL, "Clear draft; press twice to quit all sessions"),
+        help(CANCEL, "Clear draft; press twice to quit"),
         help(EXIT, "Delete ahead or exit if idle and empty"),
         help(PROMPTS, "Search input history without sending"),
         help(RESPOND, "Answer a pending question or review an action"),

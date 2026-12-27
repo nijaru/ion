@@ -172,7 +172,7 @@ impl Command {
             "Clear workspace input history",
             false,
         ),
-        Self::new(Kind::Exit, "/quit", "Stop all sessions and exit", false),
+        Self::new(Kind::Exit, "/quit", "Stop work and exit", false),
     ];
 
     const fn new(kind: Kind, name: &'static str, description: &'static str, args: bool) -> Self {
