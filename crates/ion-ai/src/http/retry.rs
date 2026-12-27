@@ -56,13 +56,16 @@ impl Retries {
                 {
                     let delay = err
                         .retry_after_ms()
-                        .unwrap_or_else(|| 500 << self.used.min(4));
-                    if delay > self.cfg.max_retry_delay_ms {
+                        .map(Duration::from_millis)
+                        .unwrap_or_else(|| {
+                            crate::retry_backoff(Duration::from_millis(500), self.used, 0)
+                        });
+                    if delay > Duration::from_millis(self.cfg.max_retry_delay_ms) {
                         return Err(err);
                     }
                     self.used += 1;
-                    if delay > 0 {
-                        tokio::time::sleep(Duration::from_millis(delay)).await;
+                    if !delay.is_zero() {
+                        tokio::time::sleep(delay).await;
                     }
                 }
                 out => return out,

@@ -6,7 +6,7 @@ use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 #[cfg(unix)]
 use rustix::{
     io::Errno,
-    process::{Pid, Signal, getpgid, kill_process_group, test_kill_process_group},
+    process::{Pid, Signal, getpgrp, getpid, kill_process_group, test_kill_process_group},
 };
 
 /// Owns the only handle that can reap the leader. Pipes can move to independent
@@ -28,24 +28,32 @@ pub struct Settlement {
 
 impl Process {
     /// On Unix the command must start its own group (`process_group(0)` or `setsid`).
+    /// The host must leave reaping exclusively to this owner: no competing waits,
+    /// ignored SIGCHLD or SA_NOCLDWAIT. A non-reaping probe can detect lost
+    /// custody, but cannot prevent another reaper racing the following signal.
     pub fn spawn(cmd: &mut Command) -> io::Result<Self> {
+        // Verify after group setup but before exec. On Darwin a fast leader
+        // can already be invisible to a parent's getpgid while descendants live.
+        #[cfg(unix)]
+        #[allow(unsafe_code)]
+        // SAFETY: the hook captures nothing and only calls async-signal-safe
+        // getpgrp/getpid, returning a raw OS error without allocation.
+        unsafe {
+            cmd.pre_exec(|| {
+                if getpgrp() == getpid() {
+                    Ok(())
+                } else {
+                    Err(Errno::INVAL.into())
+                }
+            });
+        }
         // On Unix only this owner may signal, including on a failed wait.
         let mut child = cmd.kill_on_drop(!cfg!(unix)).spawn()?;
         #[cfg(unix)]
         let pid = child
             .id()
             .and_then(group_id)
-            .filter(|&pid| {
-                // A fast exit can make the leader invisible to getpgid on Darwin.
-                match getpgid(Some(pid)) {
-                    Ok(group) => group == pid,
-                    Err(err) => err == Errno::SRCH,
-                }
-            })
-            .ok_or_else(|| {
-                let _ = child.start_kill();
-                io::Error::other("invalid process group leader")
-            })?;
+            .ok_or_else(|| io::Error::other("invalid process group leader"))?;
         Ok(Self {
             stdin: child.stdin.take(),
             stdout: child.stdout.take(),
@@ -75,7 +83,7 @@ impl Process {
             Ok(status) => Ok(status.is_some()),
             Err(Errno::INTR) => Ok(false),
             Err(err) => {
-                if err == Errno::CHILD {
+                if matches!(err, Errno::CHILD | Errno::SRCH) {
                     self.group = None;
                 }
                 Err(err.into())
@@ -109,22 +117,27 @@ impl Process {
 
     /// Offer graceful shutdown. Only delivery warrants a grace period; the
     /// final kill and disappearance check are still required either way.
-    pub fn terminate(&self) -> bool {
+    pub fn terminate(&mut self) -> bool {
         #[cfg(unix)]
-        return self
-            .group
-            .is_some_and(|pid| kill_process_group(pid, Signal::TERM).is_ok());
+        return matches!(self.signal(Signal::TERM), Some((_, Ok(()))));
         #[cfg(not(unix))]
         false
     }
 
     #[cfg(unix)]
-    fn kill(&mut self, pid: Pid) -> rustix::io::Result<()> {
-        let signal = kill_process_group(pid, Signal::KILL);
-        if signal.is_err() {
+    fn signal(&mut self, signal: Signal) -> Option<(Pid, rustix::io::Result<()>)> {
+        // Cancellation and Drop need not have polled exit at all. Check again
+        // here; even a successful observation can reap on hosts without NOWAIT.
+        self.group?;
+        self.exited().ok()?;
+        let pid = self.group?;
+        let result = kill_process_group(pid, signal);
+        if result == Err(Errno::SRCH) {
+            self.group = None;
+        } else if signal == Signal::KILL && result.is_err() {
             let _ = self.child.start_kill();
         }
-        signal
+        Some((pid, result))
     }
 
     #[cfg(unix)]
@@ -132,25 +145,17 @@ impl Process {
         self.stdin.take();
         // Disarm synchronously before the first potentially reaping await.
         // Cancellation during wait or a later probe must never re-arm Drop.
-        let Some(pid) = self.group.take() else {
-            return Settlement {
-                status: self.child.wait().await,
-                cleanup: Err(io::Error::other(
-                    "process group cleanup unconfirmed after early reap",
-                )),
-            };
-        };
-        let signal = self.kill(pid);
+        let signal = self.signal(Signal::KILL);
+        self.group = None;
         let status = self.child.wait().await;
-        let cleanup = if status.is_ok() {
-            confirm(pid, signal).await
-        } else {
-            signal
+        let cleanup = match signal {
+            Some((pid, result)) if status.is_ok() => confirm(pid, result).await,
+            _ => Err(Errno::CHILD),
         };
         Settlement {
             status,
             cleanup: cleanup.map_err(|err| {
-                io::Error::other(format!("process group {pid} cleanup unconfirmed: {err}"))
+                io::Error::other(format!("process group cleanup unconfirmed: {err}"))
             }),
         }
     }
@@ -169,9 +174,7 @@ impl Process {
 #[cfg(unix)]
 impl Drop for Process {
     fn drop(&mut self) {
-        if let Some(pid) = self.group.take() {
-            let _ = self.kill(pid);
-        }
+        let _ = self.signal(Signal::KILL);
     }
 }
 
@@ -218,15 +221,30 @@ mod tests {
         }
     }
 
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     #[tokio::test]
-    async fn observation_reserves_leader_until_final_signal() {
-        let mut process = Process::spawn(
+    async fn rejects_a_shared_group_before_the_program_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cmd = Command::new("/bin/sh");
+        cmd.current_dir(dir.path())
+            .args(["-c", "echo ran > marker"]);
+        assert!(
+            matches!(Process::spawn(&mut cmd), Err(err) if err.kind() == io::ErrorKind::InvalidInput)
+        );
+        assert!(!dir.path().join("marker").exists());
+    }
+
+    fn exiting_leader() -> io::Result<Process> {
+        Process::spawn(
             Command::new("/bin/sh")
                 .args(["-c", "exit 23"])
                 .process_group(0),
         )
-        .unwrap();
+    }
+
+    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+    #[tokio::test]
+    async fn observation_reserves_leader_until_final_signal() {
+        let mut process = exiting_leader().unwrap();
         tokio::time::timeout(Duration::from_secs(5), process.wait_exit())
             .await
             .unwrap()
@@ -240,20 +258,35 @@ mod tests {
         assert!(!process.terminate());
     }
 
+    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+    #[tokio::test]
+    async fn signal_paths_check_custody_without_an_exit_poll() {
+        use rustix::process::{WaitOptions, waitpid};
+        for graceful in [true, false] {
+            let mut process = exiting_leader().unwrap();
+            let pid = process.group.unwrap();
+            // Simulate an embedding host taking the wait behind Tokio's back.
+            waitpid(Some(pid), WaitOptions::empty()).unwrap().unwrap();
+            if graceful {
+                assert!(!process.terminate());
+                assert!(process.group.is_none());
+            }
+            let result = process.finish().await;
+            assert!(result.status.is_err());
+            assert!(result.cleanup.is_err());
+            assert!(process.group.is_none());
+        }
+    }
+
     #[tokio::test]
     async fn early_reap_disarms_signals_and_is_not_confirmation() {
-        let mut process = Process::spawn(
-            Command::new("/bin/sh")
-                .args(["-c", "exit 0"])
-                .process_group(0),
-        )
-        .unwrap();
+        let mut process = exiting_leader().unwrap();
         process.child.wait().await.unwrap();
         let _ = process.exited();
         assert!(process.group.is_none());
         assert!(!process.terminate());
         let result = process.finish().await;
-        assert!(result.status.unwrap().success());
+        assert_eq!(result.status.unwrap().code(), Some(23));
         assert!(
             result
                 .cleanup

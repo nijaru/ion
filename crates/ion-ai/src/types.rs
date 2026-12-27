@@ -2,6 +2,7 @@ use crate::Continuation;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ProviderId(pub String);
@@ -477,6 +478,14 @@ pub enum WireError {
     Transport(String),
 }
 
+/// Fallback delay for a zero-based retry without a provider hint. Callers
+/// choose jitter and enforce their own retry budgets.
+pub fn retry_backoff(base: Duration, retry: u32, jitter_percent: u8) -> Duration {
+    let cap = Duration::from_secs(8);
+    let delay = base.saturating_mul(1 << retry.min(4)).min(cap);
+    (delay + delay * u32::from(jitter_percent) / 100).min(cap)
+}
+
 fn retry_hint(ms: Option<u64>) -> String {
     match ms {
         None | Some(0) => String::new(),
@@ -511,6 +520,22 @@ impl WireError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_backoff_bounds_the_exponent_and_jitter() {
+        let base = Duration::from_millis(500);
+        assert_eq!(retry_backoff(base, 0, 0), base);
+        assert_eq!(retry_backoff(base, 1, 20), Duration::from_millis(1200));
+        assert_eq!(retry_backoff(base, 4, 20), Duration::from_secs(8));
+        assert_eq!(
+            retry_backoff(Duration::MAX, u32::MAX, 20),
+            Duration::from_secs(8)
+        );
+        assert_eq!(
+            retry_backoff(Duration::from_millis(1), 5, 0),
+            Duration::from_millis(16)
+        );
+    }
 
     #[test]
     fn detects_silent_overflow_with_cache_reads_and_stop_specific_boundaries() {

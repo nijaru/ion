@@ -519,6 +519,39 @@ fn openrouter_details_replay_once_in_order_on_the_original_route() {
 }
 
 #[test]
+fn openrouter_replays_standalone_signatures_with_empty_text() {
+    let mut req = fixture::request("openrouter");
+    let mut dec = ChatDecoder::for_model(req.model.provider.clone(), &req.model.model.0);
+    dec.feed(&chunk(json!({"reasoning_details":[
+        {"type":"reasoning.text","signature":"A","index":0},
+        {"type":"reasoning.text","signature":"B","text":null,"index":1},
+        {"type":"reasoning.summary","signature":"invalid"},
+        {"type":"reasoning.encrypted","data":null,"signature":"invalid"}
+    ]})))
+    .unwrap();
+    dec.feed(&chunk(json!({"content":"done"}))).unwrap();
+    dec.feed(&stop("stop")).unwrap();
+    let mut resp = dec.finish().unwrap();
+    resp.bind_replay(&ReplaySource {
+        scope: Some(crate::ReplayScope::new("endpoint", None)),
+        model: req.model.clone(),
+        api: Some(WireFormat::ChatCompletions),
+    });
+    req.messages.push(Message {
+        role: Role::Assistant,
+        parts: resp.parts,
+    });
+    let out = encode_request(&req, "max_tokens").unwrap();
+    assert_eq!(
+        out["messages"][2]["reasoning_details"],
+        json!([
+            {"type":"reasoning.text","text":"","signature":"A","index":0},
+            {"type":"reasoning.text","text":"","signature":"B","index":1}
+        ])
+    );
+}
+
+#[test]
 fn details_are_bounded_and_only_opaque_material_protects_history() {
     let frame = |detail| chunk(json!({"reasoning_details":[detail]}));
     for (detail, protected) in [

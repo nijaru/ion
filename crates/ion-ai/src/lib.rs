@@ -29,5 +29,5 @@ pub use types::{
     ModelRef, NativeSummary, OpaqueSig, ProviderId, ReplaySource, Request, Response, ResponsesCall,
     ResponsesMessage, ResponsesStatus, ResponsesWindow, Role, SettingsHistory, SignedSummary,
     StopReason, StreamEvent, SummarySignature, ToolPeriod, ToolSpec, Usage, WireError, WireFormat,
-    is_silent_overflow,
+    is_silent_overflow, retry_backoff,
 };

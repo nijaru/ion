@@ -52,7 +52,10 @@ impl RetryPolicy {
             let delay = match err.retry_after_ms() {
                 Some(ms @ 0..=60_000) => Duration::from_millis(ms),
                 Some(_) => return Err(err),
-                None => backoff(self.initial_delay, retry),
+                None => {
+                    let jitter = (RandomState::new().hash_one(retry) % 21) as u8;
+                    ion_ai::retry_backoff(self.initial_delay, retry.into(), jitter)
+                }
             };
             wait(
                 RetryProgress {
@@ -66,11 +69,4 @@ impl RetryPolicy {
             retry += 1;
         }
     }
-}
-
-fn backoff(base: Duration, retry: u8) -> Duration {
-    let cap = Duration::from_secs(8);
-    let delay = base.saturating_mul(1 << retry.min(4)).min(cap);
-    let jitter = RandomState::new().hash_one(retry) % 21;
-    (delay + delay * jitter as u32 / 100).min(cap)
 }

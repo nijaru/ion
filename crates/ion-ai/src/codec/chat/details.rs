@@ -25,7 +25,7 @@ impl Details {
             };
             let payload = parse::optional(fragment, field)?;
             let signature = parse::optional(fragment, "signature")?;
-            if payload.is_none() && signature.is_none() {
+            if payload.is_none() && (field != "text" || signature.is_none()) {
                 continue;
             }
             let index = (!fragment["index"].is_null())
@@ -53,6 +53,9 @@ impl Details {
                 && compatible(block["format"].as_str(), format)
             {
                 for (key, value) in fragment.as_object().into_iter().flatten() {
+                    if key == field && payload.is_none() {
+                        continue;
+                    }
                     match (&mut block[key], value) {
                         (Value::String(old), Value::String(s))
                             if key == field || key == "signature" =>
@@ -65,8 +68,15 @@ impl Details {
                 }
                 slot
             } else {
-                budget.add(1, 0)?;
-                self.blocks.push(fragment.clone());
+                // OpenRouter can stream a standalone signature with null or
+                // absent text. Replayed reasoning.text always needs a string.
+                let missing = field == "text" && fragment.get("text").is_none();
+                budget.add(1, if missing { ",\"text\":\"\"".len() } else { 0 })?;
+                let mut block = fragment.clone();
+                if payload.is_none() {
+                    block["text"] = Value::String(String::new());
+                }
+                self.blocks.push(block);
                 self.blocks.len() - 1
             };
             if let Some(index) = index {

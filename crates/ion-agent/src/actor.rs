@@ -178,10 +178,7 @@ impl SessionActor {
         let catalog = if depth == 0 {
             CatalogHandle::new(profile.tools.clone())
         } else {
-            // Neither a new nor a resumed child can advertise inactive reservations.
-            let p = Arc::make_mut(&mut profile);
-            p.reserved.retain(|name, _| p.tools.spec(name).is_some());
-            CatalogHandle::restricted(p.tools.clone())
+            CatalogHandle::restricted(profile.tools.clone())
         };
         let children_dir = children_dir.or_else(|| {
             history

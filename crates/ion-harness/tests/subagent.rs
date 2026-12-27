@@ -79,9 +79,42 @@ async fn models_lists_only_route_metadata_without_launching_a_child() {
     let view: Value = serde_json::from_str(&results(&s).await[0].1).unwrap();
     assert_eq!(
         view,
-        json!({"models":[{"id":"script/test","active":true,"efforts":["low","xhigh"],"default_effort":"low"}]})
+        json!({"models":[{"id":"script/test","active":true,"efforts":["low","xhigh"],"default_effort":"low"}],"truncated":false})
     );
     s.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn models_budget_keeps_whole_entries_and_counts_json_escaping() {
+    let provider = Arc::new(ScriptedProvider::new([]));
+    let routes = ["é\"\n", "second", "third"]
+        .map(|name| ion_agent::ResolvedModel::new(provider.clone(), model("script", name)));
+    let tool = SubagentTool::with_routes(Arc::new(TestRoutes(routes.into())));
+    let list = |budget| {
+        tool.execute(
+            json!({"action":"models"}),
+            ToolContext::new(Default::default(), Default::default(), budget),
+        )
+    };
+    let full = list(1024).await.unwrap();
+    let all: Value = serde_json::from_str(&full.model_view).unwrap();
+    let entries = all["models"].as_array().unwrap();
+    assert_eq!(entries.len(), 3);
+    let pages: Vec<_> = (0..=entries.len())
+        .rev()
+        .map(|n| json!({"models": &entries[..n], "truncated": n < entries.len()}))
+        .collect();
+    for budget in 2..=full.model_view.len() {
+        let out = list(budget).await.unwrap();
+        assert!(out.model_view.len() <= budget);
+        let view: Value = serde_json::from_str(&out.model_view).unwrap();
+        if let Some(expected) = pages.iter().find(|page| page.to_string().len() <= budget) {
+            assert_eq!(&view, expected);
+            assert_eq!(view["truncated"], out.truncated);
+        } else {
+            assert!(out.truncated);
+        }
+    }
 }
 
 fn say(s: &str) -> Response {

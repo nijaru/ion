@@ -42,6 +42,53 @@ enum Control {
     Stop { run: String },
 }
 
+fn models(ctx: &ToolContext, routes: Option<&dyn SubagentRoutes>) -> ToolOutput {
+    let routes = routes.map(SubagentRoutes::list).unwrap_or_default();
+    // A session can switch models without rebuilding the tool.
+    let current = ctx
+        .active_model()
+        .map(|m| format!("{}/{}", m.provider.0, m.model.0));
+    let mut entries = Vec::new();
+    // Reserve the envelope and count escaped strings and separators, not just IDs.
+    let mut used = r#"{"models":[],"truncated":true}"#.len();
+    let total = routes.len();
+    for m in routes {
+        let entry = json!({
+            "id": m.id, "active": current.as_ref().map_or(m.active, |id| id == &m.id),
+            "efforts": m.efforts.into_iter().map(ion_ai::Effort::label).collect::<Vec<_>>(),
+            "default_effort": m.default_effort.map(ion_ai::Effort::label),
+        });
+        let Ok(bytes) = ion_ai::json_len(&entry) else {
+            break;
+        };
+        used += bytes + usize::from(!entries.is_empty());
+        // The final entry changes `true` to `false`, costing one byte.
+        if used + usize::from(entries.len() + 1 == total) > ctx.byte_budget {
+            break;
+        }
+        entries.push(entry);
+    }
+    let truncated = entries.len() < total;
+    let view = json!({"models":entries, "truncated":truncated}).to_string();
+    if view.len() <= ctx.byte_budget {
+        return ToolOutput {
+            model_view: view,
+            truncated,
+            ..Default::default()
+        };
+    }
+    // The budget cannot even hold the empty envelope.
+    ToolOutput {
+        model_view: [r#"{"truncated":true}"#, "{}"]
+            .into_iter()
+            .find(|s| s.len() <= ctx.byte_budget)
+            .unwrap_or_default()
+            .into(),
+        truncated: true,
+        ..Default::default()
+    }
+}
+
 impl Control {
     async fn execute(
         self,
@@ -56,17 +103,7 @@ impl Control {
         };
         let mut out = ToolOutput::default();
         out.model_view = match self {
-            Self::Models {} => {
-                let models = routes.map(SubagentRoutes::list).unwrap_or_default();
-                // A session can switch models without rebuilding the tool.
-                let current = ctx.active_model().map(|m| format!("{}/{}", m.provider.0, m.model.0));
-                let models: Vec<_> = models.into_iter().map(|m| json!({
-                    "id": m.id, "active": current.as_ref().map_or(m.active, |id| id == &m.id),
-                    "efforts": m.efforts.into_iter().map(ion_ai::Effort::label).collect::<Vec<_>>(),
-                    "default_effort": m.default_effort.map(ion_ai::Effort::label),
-                })).collect();
-                json!({"models": models})
-            }
+            Self::Models {} => return Ok(models(ctx, routes)),
             Self::Status {} => Value::Array(ctx.delegations()?.iter().map(|a| json!({
                 "run": a.id().to_string(), "session": a.session().0, "stopping": a.stopping(),
                 "label": a.label(), "background": a.background(),
