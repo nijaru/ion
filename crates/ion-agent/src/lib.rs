@@ -1,7 +1,7 @@
 //! Portable turn decisions and the native Tokio session driver.
 
 pub mod turn;
-pub use turn::{PreToolCall, RetryPolicy, TOOL_IMAGE_BYTES};
+pub use turn::{PreToolCall, RetryPolicy, TOOL_IMAGE_BYTES, ToolOrigin};
 
 #[cfg(feature = "native")]
 mod actor;

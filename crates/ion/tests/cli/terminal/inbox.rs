@@ -113,6 +113,10 @@ async fn review() {
     let cli = Cli::new();
     let mut tty = Pty::open(fullscreen(&cli, &sock).arg("--review-bash"));
     tty.ready().await;
+    // The operator chose this command directly. The next model call still
+    // requires its own grant, even though both use the Bash tool.
+    tty.send("!printf 'operator-%s' ready\r").await;
+    tty.until_idle("operator-ready").await;
     tty.send("run\r").await;
     let command = json!({"command":"printf x >> marker"});
     let marker = cli.path().join("marker");

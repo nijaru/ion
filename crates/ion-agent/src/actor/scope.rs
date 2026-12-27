@@ -242,22 +242,16 @@ impl Scope {
         args: Value,
     ) -> Result<ToolOutput, ToolError> {
         let call_id = format!("{}/{}/{idx}", self.occ.seq.0, self.occ.idx);
-        let call = PreToolCall::new(
-            self.turn,
+        let call = PreToolCall {
+            origin: crate::ToolOrigin::Proposed,
+            turn: self.turn,
             idx,
-            call_id.clone(),
-            Some(self.occ),
-            tool.clone(),
+            call_id: call_id.clone(),
+            parent: Some(self.occ),
+            tool: tool.clone(),
             args,
-        );
-        let args = execution::authorize(
-            &self.profile,
-            &self.session,
-            call,
-            &ctx.cancel,
-            crate::hook::ToolArgs::Fresh,
-        )
-        .await?;
+        };
+        let args = execution::authorize(&self.profile, &self.session, call, &ctx.cancel).await?;
         let replay = self
             .profile
             .tools

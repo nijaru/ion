@@ -19,7 +19,7 @@ pub use batch::{Admission, Call, CallInfo, Completion, Group, Observation, Room}
 pub use context::{ContextPolicy, Projection, attempt_context, native_summary};
 pub use envelope::{Envelope, Timeline};
 pub use hints::{Hint, Receipt as HintReceipt};
-pub use response::{Delivered, Model, PreToolCall, Refusal};
+pub use response::{Delivered, Model, PreToolCall, Refusal, ToolOrigin};
 pub use retry::RetryPolicy;
 
 use ion_ai::{CacheRetention, ModelRef, ReplaySource, Request, StopReason, WireFormat};

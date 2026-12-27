@@ -1,7 +1,7 @@
 pub(super) use crate::turn::{Admission, Call, CallInfo};
 use crate::{
-    PostToolCall, PreToolCall, RuntimeProfile, ToolContext, ToolError, ToolOutcome, ToolOutput,
-    hook::ToolArgs,
+    PostToolCall, PreToolCall, RuntimeProfile, ToolContext, ToolError, ToolOrigin, ToolOutcome,
+    ToolOutput,
 };
 use futures_util::FutureExt;
 use ion_session::{ToolStatus, TurnId};
@@ -20,7 +20,6 @@ pub(super) async fn authorize(
     session: &ion_session::SessionId,
     mut call: PreToolCall,
     cancel: &CancellationToken,
-    mode: ToolArgs,
 ) -> Result<serde_json::Value, ToolError> {
     if let Some(tool) = p.tools.get(&call.tool) {
         if !tool.supports_policy(&p.policy) {
@@ -29,7 +28,7 @@ pub(super) async fn authorize(
                 call.tool
             )));
         }
-        if mode == ToolArgs::Fresh {
+        if call.origin == ToolOrigin::Proposed {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 tool.prepare_args(&mut call.args);
             }))
@@ -39,7 +38,7 @@ pub(super) async fn authorize(
     tokio::select! {
     biased;
     () = cancel.cancelled() => Err(ToolError::Cancelled),
-    out = p.hooks.check_tool(call, p, session, cancel, mode) => out.map_err(|err| match err {
+    out = p.hooks.check_tool(call, p, session, cancel) => out.map_err(|err| match err {
             crate::RuntimeError::Tool(err) => err,
             err => ToolError::Failed(err.to_string()),
         })
@@ -118,24 +117,24 @@ async fn tool(
         let args = if call.admission == Admission::Approved {
             args
         } else {
-            let check = PreToolCall::new(
+            let check = PreToolCall {
+                origin: if call.admission == Admission::Operator {
+                    ToolOrigin::Operator
+                } else {
+                    ToolOrigin::Replay
+                },
                 turn,
-                call.occ.idx,
-                call.call_id.clone(),
-                None,
-                call.tool.clone(),
+                idx: call.occ.idx,
+                call_id: call.call_id.clone(),
+                parent: None,
+                tool: call.tool.clone(),
                 args,
-            );
-            let mode = if call.admission == Admission::Operator {
-                ToolArgs::Operator
-            } else {
-                ToolArgs::Replay
             };
             let scope = ctx
                 .scope
                 .as_ref()
                 .ok_or_else(|| ToolError::Denied("Missing execution owner".into()))?;
-            authorize(p, &scope.session, check, &ctx.cancel, mode).await?
+            authorize(p, &scope.session, check, &ctx.cancel).await?
         };
         if ctx.cancel.is_cancelled() {
             return Err(ToolError::Cancelled);

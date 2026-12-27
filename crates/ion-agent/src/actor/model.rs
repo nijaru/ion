@@ -8,7 +8,6 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     ModelProvider, RuntimeProfile, ToolError,
-    hook::ToolArgs,
     turn::{Model, Refusal, driver::Delivery},
 };
 
@@ -48,7 +47,7 @@ pub(super) async fn attempt(
             cancel.is_cancelled(),
             |name| p.tools.toolbox().is_some() && p.tools.spec(name).is_some(),
             |call| async move {
-                authorize(p, session, call, cancel, ToolArgs::Fresh)
+                authorize(p, session, call, cancel)
                     .await
                     .map_err(|err| match err {
                         ToolError::Cancelled => Refusal::Cancelled,

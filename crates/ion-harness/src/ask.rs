@@ -48,19 +48,22 @@ impl Tool for AskTool {
     }
 }
 
-/// Review Bash starts and controls without changing the host's execution policy.
+/// Review agent calls, including nested invocations. Direct operator actions
+/// still pass through validation and every other policy hook.
 pub struct ReviewBash;
 
 impl Hook for ReviewBash {
     fn pre_tool<'a>(&'a self, call: &'a PreToolCall) -> HookFuture<'a, HookDecision> {
         Box::pin(async move {
-            Ok(if call.tool == "bash" {
-                HookDecision::RequireApproval {
-                    reason: "Review Bash invocation".into(),
-                }
-            } else {
-                HookDecision::Allow
-            })
+            Ok(
+                if call.tool == "bash" && call.origin != ion_agent::ToolOrigin::Operator {
+                    HookDecision::RequireApproval {
+                        reason: "Review Bash invocation".into(),
+                    }
+                } else {
+                    HookDecision::Allow
+                },
+            )
         })
     }
 }

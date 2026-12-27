@@ -22,34 +22,26 @@ impl Origin {
     }
 }
 
+/// Determined by the host, never by a tool name or provider-supplied ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolOrigin {
+    /// A new model call or a nested call from another tool.
+    Proposed,
+    /// A direct operator action with already recorded arguments.
+    Operator,
+    /// Rechecking a recorded tool intent during recovery.
+    Replay,
+}
+
 #[derive(Debug, Clone)]
 pub struct PreToolCall {
+    pub origin: ToolOrigin,
     pub turn: TurnId,
     pub idx: u16,
     pub call_id: String,
     pub parent: Option<OccurrenceId>,
     pub tool: String,
     pub args: Value,
-}
-
-impl PreToolCall {
-    pub fn new(
-        turn: TurnId,
-        idx: u16,
-        call_id: String,
-        parent: Option<OccurrenceId>,
-        tool: String,
-        args: Value,
-    ) -> Self {
-        Self {
-            turn,
-            idx,
-            call_id,
-            parent,
-            tool,
-            args,
-        }
-    }
 }
 
 pub enum Refusal {
@@ -199,14 +191,15 @@ impl Delivered {
                     });
                     continue;
                 }
-                let call = PreToolCall::new(
-                    self.origin.turn,
+                let call = PreToolCall {
+                    origin: ToolOrigin::Proposed,
+                    turn: self.origin.turn,
                     idx,
-                    id.clone(),
-                    None,
-                    name.clone(),
-                    args.clone(),
-                );
+                    call_id: id.clone(),
+                    parent: None,
+                    tool: name.clone(),
+                    args: args.clone(),
+                };
                 match authorize(call).await {
                     Err(Refusal::Cancelled) => {
                         return Err(WireError::Transport("model work cancelled".into()));

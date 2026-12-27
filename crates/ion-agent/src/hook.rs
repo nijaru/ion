@@ -9,7 +9,7 @@ use ion_ai::Request;
 use ion_session::{OccurrenceId, ToolStatus, TurnId};
 use serde_json::Value;
 
-use crate::{HookError, RuntimeError, ToolError};
+use crate::{HookError, PreToolCall, RuntimeError, ToolError, ToolOrigin};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HookDecision {
@@ -17,8 +17,6 @@ pub enum HookDecision {
     Deny(String),
     RequireApproval { reason: String },
 }
-
-use crate::PreToolCall;
 
 #[derive(Debug, Clone)]
 pub struct PostToolCall {
@@ -75,13 +73,6 @@ pub trait Hook: Send + Sync {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ToolArgs {
-    Fresh,
-    Replay,
-    Operator,
-}
-
 #[derive(Clone, Default)]
 pub struct HookPipeline(Arc<[Arc<dyn Hook>]>);
 
@@ -123,16 +114,15 @@ impl HookPipeline {
         profile: &crate::RuntimeProfile,
         session: &ion_session::SessionId,
         cancel: &crate::CancellationToken,
-        mode: ToolArgs,
     ) -> Result<Value, RuntimeError> {
         let tools = &profile.tools;
         tools.validate(&call.tool, &call.args)?;
-        if mode != ToolArgs::Replay {
+        if call.origin != ToolOrigin::Replay {
             for hook in self.0.iter() {
                 if let Some(args) =
                     invoke("tool normalization hook", || hook.normalize_tool(&call)).await?
                 {
-                    if mode == ToolArgs::Operator && args != call.args {
+                    if call.origin == ToolOrigin::Operator && args != call.args {
                         return Err(ToolError::Denied(
                             "Hook would change the recorded operator arguments".into(),
                         )
