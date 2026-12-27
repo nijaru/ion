@@ -192,14 +192,9 @@ when a proposed configuration fails validation after loading. Already running
 processes can't be scrubbed retroactively. Each task has its own provider and
 summarizer; account changes require a single open task.
 
-The optional [Unix attachment](../crates/ion-proto/src/attach.rs) serves
-up to eight read-only followers per shared task. Both ends verify the OS user.
-Each new share gets its own socket and starting revision. A follower uses
-the session feed to replay from that cut and resynchronize after lag. Only a
-bounded projection crosses the socket, never a client handle or a whole
-journal entry. Provisional text can change. Losing every reader has no effect
-on execution. Disabling sharing joins readers and retires the address.
-Messaging groups neither enable nor authorize this path.
+Use the [session feed](../crates/ion-agent/src/actor/feed.rs) to follow
+committed work and recover after lag. The CLI exposes no separate viewer
+socket. A messaging group grants neither session access nor supervision.
 
 ## Human decisions
 
@@ -210,6 +205,9 @@ is ordinary tool output and follows the same commit and recovery rules.
 Delivery to a waiter does not prove that a result committed.
 
 An approval instead reviews a single normalized call before execution.
+The host identifies new calls, recorded actions and direct operator input
+before hooks run. The terminal’s Bash reviewer checks agent calls, including
+nested calls; explicit operator actions still pass through workspace policy.
 The callback receives the session, workspace, turn, call and any parent
 occurrence. The waiting future owns the registration. Answering consumes
 its ID once; cancellation removes it. A reply, old grant or peer message
@@ -222,4 +220,4 @@ journal restores no live request or approval.
 
 **Unattended restart.** A saved journal lets a host reopen known work. It does not schedule a wake after a crash. A host promising automatic progress would need to rediscover unfinished work even if it died between admission and scheduling, and handle duplicate wakes safely.
 
-**Remote control.** A local viewer cannot take over the writer, submit work or change permissions. The CLI does not run a detached execution service.
+**Remote control.** The CLI does not run a detached execution service or transfer writer custody between terminals.

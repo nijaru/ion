@@ -46,10 +46,10 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 | `Ctrl+C` | Clear the draft. Press twice quickly to quit. |
 | `Ctrl+-` | Undo a draft edit. |
 | `Ctrl+G` | Inspect or edit the full draft in an external editor. |
-| `Ctrl+N`, `/tasks` | Switch between open tasks or start another. Other tasks keep running. |
+| `Ctrl+N`, `/tasks` | Switch open sessions or start another without stopping work. |
 | `Alt+R`, `/inbox` | Read notes, answer questions and review pending actions across tasks without replacing your draft. |
 | `Alt+I` | Attach or remove a local image. `Alt+S` sends the reviewed image and text together. |
-| `Alt+E` | Filter shell commands by status, command or output preview. `Enter` inspects the result without rerunning it. |
+| `Alt+E`, `/commands` | Manage live commands or inspect earlier results without rerunning them. |
 | `Alt+C` | Filter recorded edits and writes. `Enter` opens the result in History. `Ctrl+R` drafts a revision without sending it. |
 | `Ctrl+R` | Search recent prompts and shell commands. Type to filter, press `Ctrl+R` again for an older match, then `Enter` to edit without sending. |
 | `Ctrl+Y`, `Alt+Y` | Restore cut text, then cycle through earlier cuts. |
@@ -61,7 +61,7 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 | `Ctrl+T` | Show or hide reasoning without changing the model’s effort. |
 | `Ctrl+X`, `/copy` | Request a clipboard copy of the latest committed assistant text via OSC 52. |
 | `/settings` | Change display options, tools and compaction preferences. |
-| `/hotkeys`, `/help` | List shortcuts. |
+| `/help` | Search commands and shortcuts. |
 
 **Attach an image.** With the session idle, press `Alt+I` before or after
 typing your prompt. Enter a local path (relative to the session workspace or
@@ -199,12 +199,12 @@ interrupting a later wait leaves the command running. The original `timeout_secs
 still applies. If Ion reports an unknown outcome, check for surviving processes
 and partial changes before retrying.
 
-Use `/jobs` to inspect a managed command’s latest output or request a stop,
-even during another turn. When idle, you can send one line, close stdin or
-collect a finished result. Collection consumes the handle. These operator
-calls are local, like `!!`: the journal records the input, and the process
-can echo it. Don't send secrets. `/commands` and `Alt+E` inspect history;
-neither controls a process.
+Open `/commands` or press `Alt+E`. Select a live command to inspect output
+or request a stop, even during another turn. When idle, you can also send
+one line, close stdin or collect a finished result. Collection consumes the
+handle. Like `!!`, these controls are local: the journal records the input
+and the process can echo it. Don't send secrets. Recorded results are
+read-only and never restore a handle.
 
 Each open session allows eight active commands and retains up to sixteen handles
 in total. Finished commands awaiting collection use a handle but not an active
@@ -421,19 +421,6 @@ Open tasks keep their resources and writer leases until exit. `/quit` stops
 and joins **all** tasks. `Ctrl+D` won't abandon a draft or running work in
 another task. Saved history survives shutdown; unsent drafts do not.
 
-**Watch from another terminal (Unix).** In the task you want to share, run
-`/share on`. Run the displayed `ion attach ID` command in another terminal
-under the same OS account. It shows activity and assistant replies from
-when sharing began. Add `--json` for JSONL including provisional text.
-`Ctrl+C` detaches the reader; reattaching replays from the same starting
-revision. Use `/share` to check the current task or `/share off` to disconnect
-readers and retire its address.
-
-Only enable sharing if you trust **all processes under your OS account**.
-Replies can contain sensitive information. The feed doesn't include separate
-prompt, reasoning, argument or tool-output fields. Readers can't send input,
-approve actions or keep the owning process alive. No service runs by default.
-
 | Command | Action |
 | --- | --- |
 | `ion -c` | Reopen the latest saved session in this folder. |
@@ -442,8 +429,7 @@ approve actions or keep the owning process alive. No service runs by default.
 | `ion --session ID`, `ion inspect ID` | Reopen or inspect a saved session by ID. |
 | `/session` | Show identity, recovery state, model, and usage. |
 | `/name <name>`, `/name --clear` | Name a saved session or remove its name. |
-| `/jobs` | Inspect live commands, request a stop, send input or collect a result in the current session. |
-| `/commands` | Inspect recorded shell commands, newest first. Open the saved log when available, otherwise jump to the result in History. |
+| `/commands` | Manage live commands, open a saved log or jump to the result in History. |
 | `/changes` | List published paths, including nested calls and partial batches, newest first. These are session records, not a working-tree diff. In History, press `r` to revise the top visible change. |
 | `/agents` | Inspect, steer or request a stop for a live worker of this session. |
 | `/fork`, `/tree`, `/clone` | Branch from an earlier user message, navigate branches, or duplicate the current session. |
@@ -545,7 +531,7 @@ changes modify it. Ion applies saved settings first, then CLI options.
 | Option | Effect |
 | --- | --- |
 | `--tools +ask` | Let the model ask a blocking question or post an informational note (terminal only). |
-| `--review-bash` | Require a separate approval for each Bash tool invocation (terminal only). |
+| `--review-bash` | Review each agent Bash call, including nested calls (terminal only). |
 | `--tools +subagent` | Enable delegation for this launch. |
 | `--tools +subagent,+message` | Let the parent and participating children exchange messages. |
 | `--tools +message --peer-group review` | Connect active runs in independent Ion processes in the same trusted local group. |
@@ -573,13 +559,14 @@ Try `ion --tools +ask --review-bash`. Open `/inbox` with `Alt+R` and select a
 request. New arrivals don't take focus.
 
 - A **question** waits for an answer. Type a single line and press `Enter`
-  to send it, `Esc` to save it as a draft for that question, or `Ctrl+D` to
-  decline. Replies are recorded as tool results and sent to the model.
+  to send it. Press `Esc` to park the reply, or select **Decline** and press
+  `Enter`. Replies are recorded as tool results and sent to the model.
   Don't include secrets. An **FYI** doesn't block work. Press `Enter` to dismiss it.
-- A **review** shows the workspace and exact Bash arguments, including calls
-  from other tools and operator commands. Select **Allow once** and press
-  `Ctrl+S`, or press `Ctrl+D` to deny. Ordinary text and agent messages
-  cannot approve anything. A new call needs a new decision.
+- A **review** shows the workspace and Bash arguments. Use `PgDn` for a
+  long command. Choose **Deny** or **Allow once** with the arrows, then
+  press `Enter`. Nothing is selected by default. Approval applies to that
+  call only. Your own `!` and `!!` commands and direct command controls
+  don't prompt.
 - Review doesn't enable Bash, relax the sandbox, or cover other tools such
   as `edit` or `write`. Use workspace permissions to limit access.
 
@@ -591,15 +578,11 @@ waits without polling or spending another model step. A report or a user
 correction wakes it. This also works in print mode: the command doesn't exit
 while a child is still running.
 
-While a task runs, use `/agents` to filter workers by label or model. Select
-one to see its run ID and current activity. Choose **Steer** to compose a
-correction or **Request stop** to cancel only that worker. The picker includes
-both foreground and background work, not independent messaging peers. The
-active count includes workers still stopping. Wait for the result or report
+Use `/agents` to find a worker by task or model. Select it to see current
+activity, send a correction or request a stop. The list includes foreground
+and background workers in this session, not independent messaging peers.
+A correction goes only to the selected worker. Wait for a result or report
 before assuming a worker has exited.
-
-You can also use `/agents steer RUN MESSAGE` or `/agents stop RUN` with
-the full run ID. The short suffix shown in the list is for display only.
 
 The model can use the same tool to list live runs (`{"action":"status"}`),
 correct a run (`{"action":"steer","run":"…","message":"…"}`) or request
@@ -866,7 +849,7 @@ workspace tools require a native host. See the [architecture guide](docs/archite
 | --- | --- |
 | [ion](crates/ion/src) | CLI startup, host policy, terminal wiring and headless output. |
 | [ion-ui](crates/ion-ui/src) | Embeddable terminal client, interactive workflows and transcript views. |
-| [ion-proto](crates/ion-proto/src) | JSONL RPC, ACP and local read-only attachment over the native SDK. No terminal or coding harness required. |
+| [ion-proto](crates/ion-proto/src) | JSONL RPC and ACP adapters over the native SDK. No terminal or coding harness required. |
 | [ion-harness](crates/ion-harness/src) | Model selection rules, saved session targets and the `CodingHarness` that binds tools, instructions, skills and MCP recovery to a runtime. |
 | [ion-agent](crates/ion-agent/src) | Async execution, tool scheduling, cancellation, session ownership and the Rust SDK. |
 | [ion-ai](crates/ion-ai/src) | Model providers, requests, streaming, codecs and provider-specific continuation data. Disable `http` for a transport-free build. |
