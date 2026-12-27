@@ -15,6 +15,8 @@ use super::{
     style::{ADD, BOLD, BORDER, DIM, ERR, OK, REMOVE, WARN},
 };
 
+mod diff;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ToolDisplay {
     pub grouped: bool,
@@ -216,7 +218,7 @@ pub(super) fn render_into(
         }
     } else if detail.expanded() {
         let prose = prose_output(tool, *status);
-        let mut hunk = false;
+        let mut parser = diff::Parser::default();
         let header_rows = out.rows.len();
         let mut at = 1;
         if error
@@ -237,22 +239,26 @@ pub(super) fn render_into(
         } else {
             text
         };
-        for line in text.lines() {
-            // This is unified-diff metadata, not a line of file content.
-            // Keep the original byte positions for History and the raw capture.
-            if diff && hunk && line == r"\ No newline at end of file" {
-                at += line.len() + 1;
-                continue;
-            }
+        for raw in text.split_inclusive('\n') {
+            // History anchors use original byte positions, including CRLFs and
+            // hidden diff metadata. Strip terminators only for presentation.
+            let start = at;
+            at += raw.len();
+            let line = raw
+                .strip_suffix("\r\n")
+                .or_else(|| raw.strip_suffix('\n'))
+                .unwrap_or(raw);
             let style = if error {
                 ERR
             } else if diff {
-                diff_style(line, &mut hunk)
+                match parser.parse(line) {
+                    diff::Line::NoNewline => continue,
+                    kind => kind.style(),
+                }
             } else {
                 Style::default()
             };
-            output_line(out, prose, line, style, &rail, w, at);
-            at += line.len() + 1;
+            output_line(out, prose, line, style, &rail, w, start);
         }
         if let Some(tail) = tail {
             out.literal("…", DIM, &rail, &rail, w, at);
@@ -323,12 +329,14 @@ pub(super) fn render_into(
     } else if diff && (tool == "edit" || !changes.is_empty()) {
         // A one-line preview should show an actual change, not just its coordinates.
         let preview = match changes.as_slice() {
-            [(_, DIM), rest @ ..] if !rest.is_empty() && cap == out.rows.len() + 1 => rest,
+            [(_, diff::Line::Hunk), rest @ ..] if !rest.is_empty() && cap == out.rows.len() + 1 => {
+                rest
+            }
             all => all,
         };
         let mut line_clipped = false;
-        for &(line, style) in preview {
-            line_clipped |= line_row(out, line, style, &rail, w);
+        for &(line, kind) in preview {
+            line_clipped |= line_row(out, line, kind.style(), &rail, w);
         }
         if extra > 0 {
             let more = if partial || clipped { "≥" } else { "" };
@@ -763,21 +771,22 @@ fn summarize_diff<'a>(
     text: &'a str,
     clipped: bool,
     preview: bool,
-) -> (Vec<(&'a str, Style)>, usize) {
+) -> (Vec<(&'a str, diff::Line)>, usize) {
     let mut rows = Vec::new();
-    let mut hunk = false;
+    let mut parser = diff::Parser::default();
     let (mut n, mut add, mut del) = (0, 0, 0);
     for line in text.lines() {
-        let style = diff_style(line, &mut hunk);
-        if style == Style::default() {
-            continue;
+        let kind = parser.parse(line);
+        match kind {
+            diff::Line::Addition => add += 1,
+            diff::Line::Removal => del += 1,
+            diff::Line::Hunk => {}
+            _ => continue,
         }
         if preview && n < 8 {
-            rows.push((line, style));
+            rows.push((line, kind));
         }
         n += 1;
-        add += usize::from(style == ADD);
-        del += usize::from(style == REMOVE);
     }
     if n > 0 {
         head.push(" (", DIM);
@@ -1030,16 +1039,6 @@ fn rail(w: u16, style: Style) -> Row {
         0..=8 => Row::default(),
         9..=16 => Row::plain("│ ", style),
         _ => Row::plain("  │ ", style),
-    }
-}
-
-fn diff_style(line: &str, hunk: &mut bool) -> Style {
-    *hunk = !line.is_empty() && (*hunk || line.starts_with("@@"));
-    match line.as_bytes().first() {
-        Some(b'@') if line.starts_with("@@") => DIM,
-        Some(b'+') if *hunk => ADD,
-        Some(b'-') if *hunk => REMOVE,
-        _ => Style::default(),
     }
 }
 

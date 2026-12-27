@@ -299,6 +299,56 @@ fn tool_display_options_are_independent_and_history_is_always_expanded() {
 }
 
 #[test]
+fn multi_file_diff_distinguishes_headers_from_header_shaped_changes() {
+    use ion_tui::style::{ADD, REMOVE};
+    let text = concat!(
+        "--- a/first\n+++ b/first\n@@ -1,2 +1,2 @@ section\n context\n",
+        "--- removed\n+++ added\n",
+        "--- a/second\n+++ b/second\n@@ -0,0 +1 @@\n+new\n",
+        "@@ -4 +5,0 @@\n-old\n",
+    );
+    let edit = kind("edit", ToolStatus::Ok, text);
+    let compact = tool::render(&edit, 80, tool::Detail::Inline(true), None).rows;
+    assert!(compact[0].text().ends_with("(+2 -2)"));
+    assert_eq!(compact.len(), 8);
+    assert!(!compact.iter().any(|r| r.text().contains("second")));
+    for rows in [
+        compact,
+        tool::render(&edit, 80, tool::Detail::Expanded, None).rows,
+    ] {
+        for (text, style) in [
+            ("--- removed", REMOVE),
+            ("+++ added", ADD),
+            ("+new", ADD),
+            ("-old", REMOVE),
+        ] {
+            assert_eq!(line(&rows, &format!("  │ {text}")).spans[1].style, style);
+        }
+        for row in rows.iter().filter(|row| row.text().contains("second")) {
+            assert_eq!(row.spans[1].style, crate::Style::default());
+        }
+    }
+}
+
+#[test]
+fn history_offsets_include_crlf_and_hidden_no_newline_markers() {
+    let text = "@@ -1 +1 @@\r\n-βefore\r\n\\ No newline at end of file\r\n+after\r\n\\ No newline at end of file\r\n--- next\n+++ next";
+    let rows = tool::render(
+        &kind("edit", ToolStatus::Ok, text),
+        80,
+        tool::Detail::History,
+        None,
+    );
+    // Position zero belongs to the tool heading.
+    let visible = ["@@ -1 +1 @@", "-βefore", "+after", "--- next", "+++ next"];
+    assert_eq!(rows.rows.len(), visible.len() + 1);
+    for (i, label) in visible.into_iter().enumerate() {
+        assert_eq!(rows.rows[i + 1].text(), format!("  │ {label}"));
+        assert_eq!(rows.starts[i + 1], 1 + text.find(label).unwrap());
+    }
+}
+
+#[test]
 fn expanded_diffs_hide_missing_newline_metadata_but_not_literal_output() {
     let marker = r"\ No newline at end of file";
     let text = format!("@@ -1 +1 @@\n-old\n{marker}\n+new\n{marker}");

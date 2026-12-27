@@ -224,7 +224,7 @@ fn tools_publish_capped_changes_and_keep_literal_full_detail() {
     let tool_kind = kind("edit", ToolStatus::Ok, "Edited");
     let capture = Preview {
         text: format!(
-            "--- before\n+++ after\n@@ -1 +1,10 @@\n old context\n-**before**\n{}",
+            "--- before\n+++ after\n@@ -1,2 +1,11 @@\n old context\n-**before**\n{}",
             (0..10)
                 .map(|i| format!("+**line {i}**\n"))
                 .collect::<String>()
