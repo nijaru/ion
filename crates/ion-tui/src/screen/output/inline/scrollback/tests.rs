@@ -45,7 +45,7 @@ fn only_complete_visible_suffixes_can_return_to_the_dock() {
         ["shell", "first", "second", "third", "fourth", "new result"]
     );
     assert!(!term.lines().any(|s| s.contains("old")));
-    out.invalidate_geometry(9);
+    out.invalidate_geometry((32, 9));
     assert!(!out.reclaim_inline(visible));
 }
 
@@ -71,7 +71,7 @@ fn reclaiming_a_partial_block_preserves_shell_and_frozen_rows() {
         ["shell", "frozen", "Thinking…", "reply"]
     );
     assert!(!term.lines().any(|s| s.contains("old")));
-    out.invalidate_geometry(9);
+    out.invalidate_geometry((32, 9));
     assert_eq!(out.reclaim_visible(mark, 6), None);
 }
 
@@ -398,7 +398,7 @@ fn coalesced_resize_recovers_primary_dock_on_both_surfaces() {
         term.resize(20, 12);
         term.resize(24, 16);
         out.set_geometry((24, 16));
-        out.invalidate_geometry(12);
+        out.invalidate_geometry((20, 12));
         if alt {
             out.paint(Frame::new(24, 16)).unwrap();
             out.leave_alt(Some(4)).unwrap();
@@ -595,7 +595,37 @@ fn width_shrink_before_scroll_retries_without_leaking_a_partial_line() {
 }
 
 #[test]
-fn slack_row_retries_when_shrink_interrupts_publication() {
+fn height_shrink_before_lf_can_publish_a_prefix_without_an_advance() {
+    for w in [16, 8] {
+        let mut term = Terminal::new(32, 12);
+        let mut out = ShadowDiff::new(Cut::default());
+        out.set_geometry((32, 12));
+        out.set_inline_origin(Some((0, 8)));
+        out.enter_inline(4).unwrap();
+        repaint(&mut out, 4);
+        out.out.block = true;
+        let text = "abcdefghijklmnopqrstuv";
+        assert_eq!(
+            out.commit_row(&[Span::new(text, Style::default())], 0)
+                .unwrap(),
+            Some(WriteStatus::Accepted)
+        );
+        term.feed(&std::mem::take(&mut out.out.buf));
+        term.resize(w, 4);
+        assert!(
+            term.history
+                .iter()
+                .any(|row| line(row).starts_with("abcdefgh"))
+        );
+        out.set_geometry((w, 4));
+        out.out.block = false;
+        out.drain().unwrap();
+        assert!(matches!(out.take_row(), Some(RowStatus::Uncertain)));
+    }
+}
+
+#[test]
+fn slack_row_is_uncertain_when_height_shrinks_before_ind() {
     let rows = [
         "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11",
     ];
@@ -619,17 +649,14 @@ fn slack_row_retries_when_shrink_interrupts_publication() {
         out.set_geometry((24, 8));
         out.out.block = false;
         assert_eq!(out.drain().unwrap(), WriteStatus::Drained);
-        assert!(matches!(out.take_row(), Some(RowStatus::Cancelled)));
+        assert!(matches!(out.take_row(), Some(RowStatus::Uncertain)));
         term.feed(&std::mem::take(&mut out.out.buf));
         out.clear_resized_dock(|| dsr.then(|| term.cursor()))
             .unwrap();
-        publish(&mut out, &["tentative"]);
+        publish(&mut out, &["next"]);
         repaint(&mut out, 4);
         term.feed(&out.into_inner().buf);
-        term.expect(
-            &rows[..8],
-            &[&rows[8..], &["tentative"], &["dock"; 4]].concat(),
-        );
+        term.expect(&rows[..8], &[&rows[8..], &["next"], &["dock"; 4]].concat());
     }
 }
 

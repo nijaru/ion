@@ -372,6 +372,7 @@ impl<W: Write> ShadowDiff<W> {
         let mut style = reset;
         position(&mut buf, pad, top)?;
         let anchor = anchor.unwrap_or(buf.len());
+        let mut text = usize::MAX;
         glyphs(line, padded_width(w, pad), |x, g, n, next| {
             let x = x + pad;
             if at != Some(x) {
@@ -381,6 +382,7 @@ impl<W: Write> ShadowDiff<W> {
                 style = Some(next);
                 attributes(&mut buf, next, self.palette.as_ref())?;
             }
+            text = text.min(buf.len());
             buf.extend_from_slice(g.as_bytes());
             width = x + n as u16;
             at = g.is_ascii().then_some(width);
@@ -390,21 +392,25 @@ impl<W: Write> ShadowDiff<W> {
             buf.extend_from_slice(b"\x1b[0m");
         }
         dock.x = 0;
-        let row = if top < h.saturating_sub(dock.rows) {
+        let slack = top < h.saturating_sub(dock.rows);
+        if slack {
             dock.cursor = top;
             buf.push(b'\r');
             // A relative advance stays below the row even if slack disappears during resize.
-            let ind = buf.len();
-            buf.extend_from_slice(b"\x1bD");
-            RowWrite::Slack { ind, anchor, width }
         } else {
             dock.cursor = h - 1;
             position(&mut buf, 0, dock.cursor)?;
             // Only LF at the physical bottom publishes one row above the inline dock.
-            let lf = buf.len();
-            buf.push(b'\n');
-            RowWrite::Scroll { lf, anchor, width }
+        }
+        let row = RowWrite {
+            advance: buf.len(),
+            slack,
+            anchor,
+            text,
+            width,
+            progress: super::RowProgress::Writing,
         };
+        buf.extend_from_slice(if slack { b"\x1bD" } else { b"\n" });
         buf.extend_from_slice(b"\x1b[?7h");
         if self.row_bytes != ROW_BYTES && buf.len() > self.row_bytes {
             buf.clear();

@@ -156,7 +156,7 @@ pub struct TuiApp {
     queued_confirmation: Option<(crate::Key, u64)>,
     size: (u16, u16),
     terminal_size: (u16, u16),
-    min_height: Option<u16>,
+    min_size: Option<(u16, u16)>,
     mode: Mode,
     previous: Mode,
     expanded: bool,
@@ -230,7 +230,7 @@ impl TuiApp {
             queued_confirmation: None,
             size: geometry(w, h),
             terminal_size: terminal_size(w, h),
-            min_height: None,
+            min_size: None,
             mode: Mode::Inline,
             previous: Mode::Inline,
             expanded: false,
@@ -442,7 +442,8 @@ impl TuiApp {
         self.invalidate_selection();
         let size = terminal_size(w, h);
         if self.terminal_size != size {
-            self.min_height = Some(self.min_height.unwrap_or(size.1).min(size.1));
+            let (w, h) = self.min_size.unwrap_or(size);
+            self.min_size = Some((w.min(size.0), h.min(size.1)));
         }
         self.terminal_size = size;
         self.size = geometry(w, h);
@@ -480,8 +481,8 @@ impl TuiApp {
     ) -> Result<Option<Paint>, TuiError> {
         out.begin_tick();
         out.set_geometry(self.terminal_size);
-        if let Some(h) = self.min_height.take() {
-            out.invalidate_geometry(h);
+        if let Some(size) = self.min_size.take() {
+            out.invalidate_geometry(size);
         }
         if out.drain()? == WriteStatus::Accepted {
             return Ok(None);

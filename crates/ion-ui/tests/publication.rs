@@ -169,7 +169,31 @@ fn resize_resumes_a_blocked_styled_list_at_the_acknowledged_source_byte() {
 }
 
 #[test]
-fn resize_retries_a_slack_row_before_consuming_the_next_row() {
+fn height_shrink_before_lf_never_replays_the_tentative_source_row() {
+    for w in [16, 8] {
+        let mut app = TuiApp::new(32, 12);
+        let writer = Rc::new(RefCell::new(Out::default()));
+        let mut out = ShadowDiff::new(Writer(writer.clone()));
+        let now = Instant::now();
+        let mut events = VecDeque::new();
+        app.pump(&mut events, now, &mut out).unwrap();
+        writer.borrow_mut().armed = true;
+        writer.borrow_mut().arm_after = Some("FIRST");
+        add(&mut app, "FIRSTabcdefghijklmnop\nNEXT");
+        assert_eq!(app.pump(&mut events, now, &mut out).unwrap(), None);
+        let cut = writer.borrow().at.unwrap();
+        events.push_back(TermEvent::Resize(w, 4));
+        writer.borrow_mut().blocked = false;
+        app.pump(&mut events, now, &mut out).unwrap();
+        let writer = writer.borrow();
+        let rest = std::str::from_utf8(&writer.buf[cut..]).unwrap();
+        assert!(!rest.contains("FIR"), "{rest:?}");
+        assert_eq!(rest.matches("NEXT").count(), 1, "{rest:?}");
+    }
+}
+
+#[test]
+fn height_shrink_before_ind_consumes_the_uncertain_slack_row() {
     let mut app = TuiApp::new(40, 16);
     let writer = Rc::new(RefCell::new(Out::default()));
     let mut out = ShadowDiff::new(Writer(writer.clone()));
@@ -195,10 +219,8 @@ fn resize_retries_a_slack_row_before_consuming_the_next_row() {
     );
     let writer = writer.borrow();
     let rest = std::str::from_utf8(&writer.buf[writer.at.unwrap()..]).unwrap();
-    let first = rest.find("FIRSTROW").unwrap();
-    assert!(rest.find("\x1b[J").unwrap() < first);
-    assert!(first < rest.find("SECONDROW").unwrap());
-    assert_eq!(rest.matches("FIRSTROW").count(), 1);
+    assert!(rest.find("\x1b[J").unwrap() < rest.find("SECONDROW").unwrap());
+    assert!(!rest.contains("FIRSTROW"));
     assert_eq!(rest.matches("SECONDROW").count(), 1);
 }
 

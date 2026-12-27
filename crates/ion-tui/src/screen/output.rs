@@ -143,18 +143,55 @@ impl Dock {
 }
 
 #[derive(Clone, Copy)]
-enum RowWrite {
-    Scroll {
-        lf: usize,
-        anchor: usize,
-        width: u16,
-    },
-    Slack {
-        width: u16,
-        ind: usize,
-        anchor: usize,
-    },
-    Cancelled,
+struct RowWrite {
+    anchor: usize,
+    text: usize,
+    width: u16,
+    advance: usize,
+    slack: bool,
+    progress: RowProgress,
+}
+
+#[derive(Clone, Copy)]
+enum RowProgress {
+    Writing,
+    Aborted { written: usize },
+    Advanced,
+}
+
+impl RowWrite {
+    fn end(self) -> usize {
+        self.advance + if self.slack { 2 } else { 1 }
+    }
+
+    fn status(self, dock: Option<&Dock>, min_width: u16, min_height: Option<u16>) -> RowStatus {
+        match self.progress {
+            RowProgress::Advanced if min_height.is_none() => RowStatus::Published,
+            RowProgress::Aborted { written } if written <= self.text => RowStatus::Cancelled,
+            RowProgress::Aborted { .. } => {
+                // Resize itself can scroll a tentative prefix into immutable history,
+                // even without LF/IND. Require the whole reflowed suffix to fit.
+                if let (Some(dock), Some(h)) = (dock, min_height)
+                    && h >= dock.size.1
+                    && min_width != 0
+                {
+                    let rows = |w: u16| usize::from(w.max(1).div_ceil(min_width));
+                    let suffix = dock
+                        .lines
+                        .iter()
+                        .map(|line| rows(line.width))
+                        .sum::<usize>();
+                    if rows(self.width) + suffix.max(usize::from(dock.rows.saturating_sub(1)))
+                        <= usize::from(h)
+                    {
+                        return RowStatus::Cancelled;
+                    }
+                }
+                RowStatus::Uncertain
+            }
+            _ => RowStatus::Uncertain,
+        }
+    }
 }
 
 fn note_resize(min_height: &mut Option<u16>, h: u16) {
@@ -181,7 +218,7 @@ struct Pending {
     marks: Vec<(usize, u8)>,
     row: Option<RowWrite>,
     park: Option<(usize, usize)>,
-    advanced: bool,
+    min_width: u16,
     osc: bool,
 }
 
@@ -251,6 +288,7 @@ impl Pending {
                 .and_then(|probe| probe(out))
                 .filter(|&size| size != self.geometry)
         {
+            self.min_width = self.min_width.min(size.0);
             note_resize(&mut self.min_height, size.1);
         }
     }
@@ -360,11 +398,11 @@ impl<W: Write> ShadowDiff<W> {
     pub fn set_geometry(&mut self, size: (u16, u16)) {
         if self.geometry != size {
             self.geometry = size;
-            self.invalidate_geometry(size.1);
+            self.invalidate_geometry(size);
         }
     }
 
-    pub fn invalidate_geometry(&mut self, h: u16) {
+    pub fn invalidate_geometry(&mut self, (w, h): (u16, u16)) {
         #[cfg(feature = "frame-observer")]
         {
             self.epoch += 1;
@@ -373,6 +411,7 @@ impl<W: Write> ShadowDiff<W> {
         self.shadow = None;
         note_resize(&mut self.min_height, h);
         if let Some(p) = self.pending.as_mut().filter(|p| !p.osc) {
+            p.min_width = p.min_width.min(w);
             note_resize(&mut p.min_height, h);
         }
     }
@@ -422,38 +461,7 @@ impl<W: Write> ShadowDiff<W> {
                 self.phase != Phase::Presented,
             );
         }
-        let advance = match p.row {
-            Some(
-                RowWrite::Scroll { lf: at, anchor, .. }
-                | RowWrite::Slack {
-                    ind: at, anchor, ..
-                },
-            ) if p.min_height.is_some() && p.off < at => {
-                // Before the first completed cursor move the old dock is still
-                // the anchor. Until the final advance, text is on its top row.
-                if p.off < anchor {
-                    p.dock.clone_from(&self.dock);
-                } else if let Some(dock) = &mut p.dock {
-                    dock.cursor = dock.top;
-                    // A width shrink can reflow the written prefix above the
-                    // cursor. Include those fragments when erasing for retry.
-                    dock.x = ansi::interrupted_column(&p.buf[..p.off], anchor, dock.size.0);
-                }
-                p.abandon_paint(self.phase != Phase::Presented);
-                p.row = Some(RowWrite::Cancelled);
-                None
-            }
-            Some(RowWrite::Slack { ind, .. }) if p.min_height.is_some() && p.off == ind + 1 => {
-                // Only ESC was written. Completing IND after reflow could land
-                // inside the result, so cancel it at the preceding CR instead.
-                p.abandon_paint(self.phase != Phase::Presented);
-                p.row = Some(RowWrite::Cancelled);
-                None
-            }
-            Some(RowWrite::Scroll { lf, .. }) => Some((lf, 1)),
-            Some(RowWrite::Slack { ind, .. }) => Some((ind, 2)),
-            Some(RowWrite::Cancelled) | None => None,
-        };
+
         while p.off < p.buf.len() {
             if let Some((start, end)) = p.park {
                 p.check_geometry(&self.out, self.probe);
@@ -475,11 +483,24 @@ impl<W: Write> ShadowDiff<W> {
                     }
                 }
             }
-            if let Some((at, n)) = advance.filter(|&(at, _)| at == p.off) {
+            if let Some(row) = p.row.filter(|r| matches!(r.progress, RowProgress::Writing)) {
                 p.check_geometry(&self.out, self.probe);
                 if p.min_height.is_some() {
-                    // Recovery must erase the tentative row before publication is retried.
-                    p.off = at + n;
+                    if p.off < row.anchor {
+                        p.dock.clone_from(&self.dock);
+                    } else if p.off < row.advance
+                        && let Some(dock) = &mut p.dock
+                    {
+                        dock.cursor = dock.top;
+                        dock.x = ansi::interrupted_column(&p.buf[..p.off], row.anchor, dock.size.0);
+                    }
+                    // Freeze exposure before cleanup bytes (including CAN for a
+                    // split IND) can advance the write offset across another cut.
+                    p.row = Some(RowWrite {
+                        progress: RowProgress::Aborted { written: p.off },
+                        ..row
+                    });
+                    p.abandon_paint(self.phase != Phase::Presented);
                 }
             }
             let mut end = p.buf.len();
@@ -488,10 +509,11 @@ impl<W: Write> ShadowDiff<W> {
                     return Ok(WriteStatus::Accepted);
                 }
                 end = end.min(p.off + self.row_bytes);
-                if let Some((at, _)) = advance
-                    && p.off < at
+                if let Some(row) = p.row
+                    && matches!(row.progress, RowProgress::Writing)
+                    && p.off < row.advance
                 {
-                    end = end.min(at);
+                    end = end.min(row.advance);
                 }
             }
             if let Some((start, after)) = p.park {
@@ -508,9 +530,13 @@ impl<W: Write> ShadowDiff<W> {
             match self.out.write(&p.buf[p.off..end]) {
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                 Ok(n) => {
-                    p.advanced |=
-                        advance.is_some_and(|(at, len)| p.off < at + len && at + len <= p.off + n);
                     p.off += n;
+                    if let Some(row) = &mut p.row
+                        && matches!(row.progress, RowProgress::Writing)
+                        && p.off >= row.end()
+                    {
+                        row.progress = RowProgress::Advanced;
+                    }
                     if p.row.is_some() {
                         self.row_bytes -= n;
                     }
@@ -607,37 +633,32 @@ impl<W: Write> ShadowDiff<W> {
                 self.surface = surface;
             }
             if let Some(row) = p.row {
-                if matches!(row, RowWrite::Slack { .. })
-                    && p.advanced
+                let status = row.status(p.dock.as_ref(), p.min_width, p.min_height);
+                if matches!(row.progress, RowProgress::Aborted { written } if written >= row.advance)
                     && let Some(dock) = &mut p.dock
                 {
-                    dock.top += 1;
-                    dock.cursor = dock.top;
-                }
-                // A blocked advance leaves the painted row inside the dock. If it
-                // reflowed above the bottom cursor, erase every fragment before retrying.
-                if !p.advanced
-                    && let RowWrite::Scroll { width, .. } | RowWrite::Slack { width, .. } = row
-                    && let Some(dock) = &mut p.dock
-                {
+                    // The tentative line still occupies the top of the dock.
                     dock.lines.insert(
                         0,
                         DockRow {
-                            width,
+                            width: row.width,
                             prior_width: 0,
                             entered: 0,
                         },
                     );
                 }
-                self.rows_left -= u16::from(p.advanced);
-                self.row = Some(match (p.min_height, p.advanced) {
-                    (None, true) => {
-                        self.inline_mark.row += 1;
-                        RowStatus::Published
-                    }
-                    (_, false) => RowStatus::Cancelled,
-                    (Some(_), true) => RowStatus::Uncertain,
-                });
+                if row.slack
+                    && matches!(row.progress, RowProgress::Advanced)
+                    && let Some(dock) = &mut p.dock
+                {
+                    dock.top += 1;
+                    dock.cursor = dock.top;
+                }
+                if matches!(status, RowStatus::Published) {
+                    self.inline_mark.row += 1;
+                }
+                self.rows_left -= u16::from(!matches!(status, RowStatus::Cancelled));
+                self.row = Some(status);
             }
             self.dock = p.dock;
         }
@@ -885,7 +906,7 @@ impl<W: Write> ShadowDiff<W> {
             marks,
             row,
             park: None,
-            advanced: false,
+            min_width: self.geometry.0,
             osc: false,
         };
         if pending.presents() {

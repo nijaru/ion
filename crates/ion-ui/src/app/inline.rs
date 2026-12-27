@@ -134,10 +134,13 @@ impl TuiApp {
         let Some(status) = out.take_row() else {
             return true;
         };
-        if let Some(kind) = self.pending_row.take()
-            && !matches!(status, RowStatus::Cancelled)
-        {
-            // A row may already be in history even if the terminal resized during the write.
+        let kind = self.pending_row.take();
+        // Only a proven cancellation authorizes replay. Even a partial row can
+        // enter history on resize without the final LF or IND reaching the tty.
+        if matches!(status, RowStatus::Cancelled) {
+            return false;
+        }
+        if let Some(kind) = kind {
             match kind {
                 PendingRow::LeadBlank => self.inline_start = Start::Header,
                 PendingRow::Header => self.inline_start = Start::HeaderOnly,
