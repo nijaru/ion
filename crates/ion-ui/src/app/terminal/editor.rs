@@ -95,16 +95,42 @@ pub(super) async fn edit<W: Write>(
         read(&dir.path().join("draft.md"))
     });
     match text {
-        Ok(text) => {
-            if text != app.composer.text() {
-                app.composer.replace(0..app.composer.text().len(), &text);
-                app.dismiss_complete();
-            }
-            app.status = None;
-        }
+        Ok(text) => apply(app, &text),
         Err(err) => app.status = Some(format!("Editor failed; draft unchanged: {err}")),
     }
     Ok(())
+}
+
+fn apply(app: &mut TuiApp, text: &str) {
+    app.status = None;
+    if text != app.composer.text() {
+        app.composer.replace(0..app.composer.text().len(), text);
+        app.dismiss_complete();
+        // The composer budgets the displaced draft and its paste folds, not
+        // the size of the file returned by the editor.
+        if !app.composer.can_undo() {
+            app.status = Some("Draft updated from editor · too large to undo".into());
+        }
+    }
+}
+
+#[test]
+fn editor_discloses_only_a_replacement_without_an_undo_record() {
+    let mut app = TuiApp::new(80, 24);
+    app.composer.insert("small");
+    let large = "x".repeat(3 * 1024 * 1024);
+    apply(&mut app, &large);
+    assert!(app.composer.can_undo());
+    assert!(app.status.is_none());
+    apply(&mut app, "edited");
+    assert_eq!(app.composer.text(), "edited");
+    assert!(!app.composer.can_undo());
+    assert_eq!(
+        app.status.as_deref(),
+        Some("Draft updated from editor · too large to undo")
+    );
+    apply(&mut app, "edited");
+    assert!(app.status.is_none());
 }
 
 fn prepare(text: &str, editor: &str, tty: &Terminal) -> io::Result<(tempfile::TempDir, Command)> {

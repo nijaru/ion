@@ -1,6 +1,22 @@
+use std::sync::{Arc, OnceLock};
+
 use ion_tui::composer::HistoryEntry;
 
 use super::{Choice, MenuKind, PickerRow, TuiApp, navigation::Target};
+
+// Filtered rows share the picker's immutable entry. Opening the picker or
+// browsing without typing never allocates a second copy of a large draft.
+#[derive(Debug, Eq)]
+pub(in crate::app) struct Recall {
+    pub(super) entry: HistoryEntry,
+    folded: OnceLock<String>,
+}
+
+impl PartialEq for Recall {
+    fn eq(&self, other: &Self) -> bool {
+        self.entry == other.entry
+    }
+}
 
 impl TuiApp {
     pub(in crate::app) fn search_prompts(&mut self) {
@@ -9,7 +25,15 @@ impl TuiApp {
         let rows = self
             .composer
             .history()
-            .map(|entry| recall(entry, 0))
+            .map(|entry| {
+                recall(
+                    Arc::new(Recall {
+                        entry: entry.clone(),
+                        folded: OnceLock::new(),
+                    }),
+                    0,
+                )
+            })
             .collect();
         self.open_menu(MenuKind::Prompts, rows, None);
     }
@@ -28,13 +52,19 @@ pub(super) fn filter(rows: &[PickerRow<Choice>], query: &str) -> Vec<PickerRow<C
             {
                 return Some(item.clone());
             }
-            let text = match &item.id {
-                Choice::Recall(entry) => entry.text(),
-                Choice::Navigate(target) => target.text(),
+            let navigation;
+            let (text, folded) = match &item.id {
+                Choice::Recall(recall) => {
+                    let text = recall.entry.text().trim();
+                    (text, recall.folded.get_or_init(|| text.to_lowercase()))
+                }
+                Choice::Navigate(target) => {
+                    let text = target.text().trim();
+                    navigation = text.to_lowercase();
+                    (text, &navigation)
+                }
                 _ => return None,
-            }
-            .trim();
-            let folded = text.to_lowercase();
+            };
             let mut tail = folded.as_str();
             let mut start = 0;
             // Match words in order, including across hard line breaks. Never scan
@@ -46,7 +76,7 @@ pub(super) fn filter(rows: &[PickerRow<Choice>], query: &str) -> Vec<PickerRow<C
             }
             // Case mapping need not preserve byte offsets. Walk original scalars
             // only for non-ASCII matches that need a shifted preview.
-            if !text.is_ascii() && start != 0 {
+            if start != 0 && !text.as_bytes()[..start.min(text.len())].is_ascii() {
                 let mut bytes = 0;
                 start = text
                     .char_indices()
@@ -57,7 +87,7 @@ pub(super) fn filter(rows: &[PickerRow<Choice>], query: &str) -> Vec<PickerRow<C
                     .unwrap_or(0);
             }
             match &item.id {
-                Choice::Recall(entry) => Some(recall(entry, start)),
+                Choice::Recall(entry) => Some(recall(entry.clone(), start)),
                 Choice::Navigate(target) => Some(PickerRow {
                     label: target.preview(start),
                     id: item.id.clone(),
@@ -69,7 +99,8 @@ pub(super) fn filter(rows: &[PickerRow<Choice>], query: &str) -> Vec<PickerRow<C
         .collect()
 }
 
-fn recall(entry: &HistoryEntry, start: usize) -> PickerRow<Choice> {
+fn recall(recall: Arc<Recall>, start: usize) -> PickerRow<Choice> {
+    let entry = &recall.entry;
     let text = entry.text().trim();
     let prefix = if entry.literal() {
         "Literal · "
@@ -80,8 +111,31 @@ fn recall(entry: &HistoryEntry, start: usize) -> PickerRow<Choice> {
     };
     PickerRow {
         label: preview(prefix.into(), text, start),
-        id: Choice::Recall(entry.clone()),
+        id: Choice::Recall(recall),
         available: true,
+    }
+}
+
+#[test]
+fn recall_folds_once_and_keeps_the_original_preview_and_identity() {
+    let mut app = TuiApp::new(40, 12);
+    let text = format!("  {}\nBOOKMARK original", "İ".repeat(1000));
+    app.composer.remember(text.clone()).unwrap();
+    app.search_prompts();
+    let rows = &app.menu.as_ref().unwrap().all_rows;
+    let Choice::Recall(initial) = &rows[0].id else {
+        panic!()
+    };
+    assert!(initial.folded.get().is_none());
+    for query in ["boo", "bookmark", "BOOK original"] {
+        let result = filter(rows, query);
+        let Choice::Recall(found) = &result[0].id else {
+            panic!()
+        };
+        assert!(Arc::ptr_eq(initial, found));
+        assert!(found.folded.get().is_some());
+        assert_eq!(found.entry.text(), text);
+        assert!(result[0].label.contains("BOOKMARK original"));
     }
 }
 

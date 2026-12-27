@@ -214,7 +214,7 @@ pub(super) enum Choice {
     CloseInput(uuid::Uuid),
     Collect(uuid::Uuid),
     StopJob(uuid::Uuid),
-    Recall(ion_tui::composer::HistoryEntry),
+    Recall(std::sync::Arc<prompts::Recall>),
     Setting(Setting),
 }
 
@@ -824,9 +824,9 @@ impl TuiApp {
                     self.open_change(id, key == REVISE);
                     return true;
                 }
-                Choice::Recall(entry) => {
+                Choice::Recall(recall) => {
                     self.menu = None;
-                    if !self.composer.recall_entry(entry) {
+                    if !self.composer.recall_entry(recall.entry.clone()) {
                         self.status = Some(
                             "Send or undo the edited recall (Ctrl+-) before choosing another"
                                 .into(),
