@@ -45,8 +45,7 @@ impl TuiApp {
     pub(in crate::app) fn scope_saved(&mut self, host: &impl TuiHost, models: Vec<String>) {
         self.model_scope = Some(models.clone());
         if let Some(menu) = self.menu.as_mut().filter(|m| m.kind == MenuKind::Model) {
-            // Keep browsing after the first favorite, and don't interrupt discovery.
-            menu.show_all_models |= menu.scoped_rows.is_none();
+            // Follow the toggled model across reordering without interrupting discovery.
             menu.models.navigated = true;
             menu.restore_models = !menu.loading;
             let token = menu.token;

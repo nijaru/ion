@@ -113,13 +113,6 @@ impl Menu {
             title.push_str(" · ");
             title.push_str(provider);
         }
-        if self.scoped_rows.is_some() {
-            title.push_str(if self.show_all_models {
-                " · All"
-            } else {
-                " · Selected"
-            });
-        }
         title
     }
 
@@ -145,8 +138,6 @@ impl Menu {
             } else {
                 "Loading sessions…"
             }
-        } else if self.scoped_rows.is_some() && !self.show_all_models {
-            "No matches in selection"
         } else if self.kind == MenuKind::Model && self.query.trim().is_empty() {
             "No models configured"
         } else if self.kind == MenuKind::Scoped && self.all_rows.is_empty() {
@@ -188,8 +179,7 @@ impl Menu {
             super::prompts::filter(&self.all_rows, &self.query)
         } else if self.kind == MenuKind::Model {
             let source = self.model_source();
-            if self.query.trim().is_empty() && (self.show_all_models || self.scoped_rows.is_none())
-            {
+            if self.query.trim().is_empty() {
                 source.to_vec()
             } else {
                 models::rank_in(source, &self.all_rows, &self.query)
@@ -234,30 +224,27 @@ impl Menu {
         } else if self.kind == MenuKind::Scoped {
             self.models.measure_rows(&rows);
         }
-        let mut preferred = preferred.as_ref();
+        let mut preferred = preferred;
         if self.kind == MenuKind::Model && self.query.trim().is_empty() {
             preferred = preferred
-                .filter(|id| rows.iter().any(|row| &row.id == *id))
+                .filter(|id| rows.iter().any(|row| &row.id == id))
                 .or_else(|| {
                     [self.active.as_ref(), self.default_model.as_ref()]
                         .into_iter()
                         .flatten()
                         .find(|id| rows.iter().any(|r| r.available && &r.id == *id))
+                        .cloned()
+                })
+                .or_else(|| {
+                    rows.iter()
+                        .find(|row| row.available)
+                        .map(|row| row.id.clone())
                 });
         }
         if self.kind == MenuKind::Fork {
             self.picker.reset_last(rows);
         } else {
-            self.picker.reset(rows, preferred);
-        }
-    }
-
-    pub(super) fn toggle_model_scope(&mut self) {
-        if self.scoped_rows.is_some() {
-            self.show_all_models = !self.show_all_models;
-            self.models.filter = None;
-            let selected = self.picker.selected().map(|row| row.id.clone());
-            self.filter(selected);
+            self.picker.reset(rows, preferred.as_ref());
         }
     }
 

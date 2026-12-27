@@ -112,6 +112,40 @@ fn prompt_hints_follow_the_filtered_history_and_navigation_bounds() {
 }
 
 #[test]
+fn model_hints_offer_provider_cycling_only_when_it_can_change_the_filter() {
+    let mut app = TuiApp::new(40, 17);
+    for ids in [&["lab/a", "lab/b"][..], &["lab/a", "peer/b"]] {
+        let rows = ids
+            .iter()
+            .map(|&id| crate::PickerRow {
+                id: Choice::Model(id.into()),
+                label: id.into(),
+                available: true,
+            })
+            .collect();
+        app.open_menu(MenuKind::Model, rows, None);
+        app.menu.as_mut().unwrap().paste("missing");
+        let layout = app.dock_layout();
+        let frame = app.frame(&layout);
+        let hints = layout
+            .footer
+            .map(|y| row(&frame, y))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(
+            hints.contains("Tab provider"),
+            ids[1] == "peer/b",
+            "{hints}"
+        );
+        assert!(
+            hints.contains("Ctrl+P") && hints.contains("Ctrl+U clear"),
+            "{hints}"
+        );
+        assert!(!hints.contains("Enter"), "{hints}");
+    }
+}
+
+#[test]
 fn phone_picker_shortcuts_wrap_without_cutting_off_actions() {
     let mut app = TuiApp::new(24, 40);
     for (kind, hints) in [
@@ -1673,9 +1707,17 @@ fn narrow_model_and_staged_pickers_keep_default_persistence_and_primary_shortcut
         let screen = (0..h).map(|y| row(frame, y)).collect::<Vec<_>>().join("\n");
         // Current + default model keeps both active checkmark and default indicator.
         assert!(
-            screen.contains("✓") && (screen.contains("default") || screen.contains("★")),
+            screen.contains("› ✓ gpt-") && (screen.contains("default") || screen.contains("★")),
             "{w}x{h}:\n{screen}"
         );
+        let current = screen
+            .lines()
+            .find(|line| line.contains("› ✓ gpt-"))
+            .unwrap();
+        let other = screen.lines().find(|line| line.contains("muse-")).unwrap();
+        let column = |line: &str, name: &str| width(line.split_once(name).unwrap().0, w);
+        assert_eq!(column(current, "gpt-"), column(other, "muse-"));
+        assert_eq!(column(current, "openai"), column(other, "desktop"));
         // Primary confirmation shortcuts stay visible even at 40x12.
         let layout = app.dock_layout();
         let hints = layout
@@ -1691,7 +1733,7 @@ fn narrow_model_and_staged_pickers_keep_default_persistence_and_primary_shortcut
         assert!(hints.contains("Ctrl+F unfavorite"), "{w}x{h}: {hints}");
         if w >= 48 && h >= 17 {
             assert!(
-                hints.contains("Tab all") && hints.contains("Ctrl+P provider"),
+                hints.contains("Tab provider") && hints.contains("Ctrl+P filter"),
                 "{w}x{h}: {hints}"
             );
         }

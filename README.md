@@ -352,7 +352,7 @@ in the editor. Sign in or switch models, then press `Enter` to send it.
 ### Select a model
 
 - **TUI:** Use `/model provider/model` or a unique catalog ID. Partial, ambiguous, or unavailable names search across providers, including unconfigured catalog entries. Try `astra openai`.
-- **Picker:** Open with `Ctrl+L`. Press `Ctrl+P` to choose a provider or return to **All providers**. `Tab` also opens this filter when there’s no selected list. Choose a model, then a thinking level and speed when offered. `Esc` goes back. The active model changes only on final confirmation.
+- **Picker:** Open with `Ctrl+L`. Use `Tab` and `Shift+Tab` to cycle through providers and **All providers**, or press `Ctrl+P` to search for a provider. Changing providers keeps your model query. Choose a model, then a thinking level and speed when offered. `Esc` goes back. The active model changes only on final confirmation.
 - **Startup model:** Without a pin, new sessions use your last confirmed picker choice or direct `/model` selection. `Ctrl+S` pins a model as the default; use it again on the pinned model to unpin. With a pin, `Enter` switches only the current session. `Ctrl+P` cycling never changes the startup model. Resuming uses the session's own model.
 - **Speed:** Ion remembers speed per model. On supported Codex models, `standard` uses regular service and `fast` requests priority service, which may increase usage on future runs too.
 - **CLI:** `--model PROVIDER/MODEL` and `--thinking LEVEL` apply at launch and again on `/new` without changing saved preferences. Unique substrings and unqualified IDs (even `vendor/model`) work. Known provider prefixes take precedence. Qualify ambiguous names.
@@ -376,7 +376,7 @@ level prevents a reload, switch to a permitted level first.
 
 ### Selected models
 
-In `Ctrl+L`, press `Ctrl+F` to favorite or unfavorite the highlighted model. Each change saves immediately without switching models. The first favorite starts a list and leaves the full catalog open so you can add more. A `♥` marks list members. Remove the last favorite to show and cycle through all models again.
+In `Ctrl+L`, press `Ctrl+F` to favorite or unfavorite the highlighted model. Each change saves immediately without switching models. Favorites appear first in cycle order, followed by the rest of the catalog. Remove the last favorite to cycle through all models again.
 
 For ordering, bulk changes, patterns, or a `--models` or session-only override, press `Ctrl+E` in the picker or run `/selected-models`. Direct favoriting won’t overwrite patterns or overrides. `Esc` returns to the previous menu with its filter intact. The editor
 shows saved and cached models immediately, then refreshes configured endpoints
@@ -394,8 +394,8 @@ If you deselect part of a saved group, the editor asks you to press `Ctrl+S` aga
 before replacing that pattern with individual models.
 
 `Ctrl+P` follows pattern order. Each route appears under its first matching pattern,
-sorted by `provider/model` within that group. `/model` and `Ctrl+L` open the picker
-on your selected models by default; `Tab` switches between Selected and All.
+sorted by `provider/model` within that group. `/model` and `Ctrl+L` search the
+whole catalog, including offline models, as soon as you type.
 Rows show the model and provider. The highlighted model’s details include the
 context window and release date when known.
 Search by model or provider. For a family and version, try `opus56` or `56opus`.

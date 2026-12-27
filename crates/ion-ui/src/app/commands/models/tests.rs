@@ -163,7 +163,7 @@ fn staged_selection_keeps_the_draft_and_commits_only_on_final_confirmation() {
     app.model_rows(&(), token, Ok(catalog), Some(Ok(())));
     let mut out = crate::ShadowDiff::new(Vec::new());
     for key in [
-        Key::Tab,
+        Key::Ctrl('p'),
         Key::End,
         Key::Enter,
         Key::Enter,
@@ -280,7 +280,6 @@ fn discovery_prefers_active_over_default_unless_the_user_moved() {
         app.menu.as_mut().unwrap().active = Some(Choice::Model("local/c".into()));
         let token = app.models_request().unwrap();
         let mut cached = vec![row("local/a"), row("local/b")];
-        app.menu.as_mut().unwrap().show_all_models = true;
         app.model_rows(&ScopedHost, token, Ok(cached.clone().into()), None);
         assert_eq!(
             app.menu.as_ref().unwrap().picker.selected().unwrap().label,
@@ -299,7 +298,7 @@ fn discovery_prefers_active_over_default_unless_the_user_moved() {
 }
 
 #[test]
-fn model_picker_defaults_to_the_configured_scope_and_tab_switches_to_all() {
+fn favorites_lead_in_cycle_order_and_search_is_not_scoped() {
     let mut app = TuiApp::new(80, 24);
     app.composer.insert("draft");
     app.start_models("");
@@ -307,69 +306,161 @@ fn model_picker_defaults_to_the_configured_scope_and_tab_switches_to_all() {
     let token = app.models_request().unwrap();
     app.load_models(token, &ScopedHost, Some(Ok(())));
     let menu = app.menu.as_ref().unwrap();
-    assert_eq!(menu.title(), "Model (1/2) · Selected");
+    assert_eq!(menu.title(), "Model (2/4)");
     assert_eq!(
         menu.picker
-            .visible()
+            .rows()
             .iter()
-            .map(|row| row.id.clone())
+            .map(|r| r.label.as_str())
             .collect::<Vec<_>>(),
-        [
-            Choice::Model("local/a".into()),
-            Choice::Model("local/c".into())
-        ]
+        ["local/c", "local/a", "local/b", "local/off"]
     );
-    app.key(Key::Ctrl('p'));
-    assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::ModelProvider);
-    app.key(Key::Escape);
-    app.key(Key::Tab);
-    let menu = app.menu.as_ref().unwrap();
-    assert_eq!(menu.title(), "Model (1/4) · All");
+    app.key(Key::Char('b'));
     assert_eq!(
-        menu.picker
-            .visible()
-            .iter()
-            .map(|row| row.id.clone())
-            .collect::<Vec<_>>(),
-        [
-            Choice::Model("local/a".into()),
-            Choice::Model("local/b".into()),
-            Choice::Model("local/c".into()),
-            Choice::Model("local/off".into()),
-        ]
+        app.menu.as_ref().unwrap().picker.selected().unwrap().label,
+        "local/b"
     );
-    assert_eq!(app.composer.text(), "draft");
-    app.menu.as_mut().unwrap().paste("c");
-    app.key(Key::Tab);
-    assert!(app.menu.as_ref().unwrap().title().ends_with(" · Selected"));
-    assert_eq!(app.menu.as_ref().unwrap().query, "c");
+    app.key(Key::Ctrl('u'));
+    assert_eq!(app.menu.as_ref().unwrap().title(), "Model (2/4)");
     assert_eq!(app.composer.text(), "draft");
 }
 
 #[test]
-fn scoped_picker_never_selects_an_unavailable_or_offline_route() {
+fn unavailable_favorites_do_not_steal_focus_or_promote_offline_models() {
     struct Offline;
     impl crate::TuiHost for Offline {
         fn models(&self) -> Result<crate::ModelCatalog, String> {
-            Ok(vec![PickerRow {
-                id: "local/off".into(),
-                label: "local/off".into(),
+            let mut catalog =
+                crate::ModelCatalog::from(vec![row("local/ready"), row("local/ready")]);
+            catalog.offline.push(PickerRow {
                 available: false,
-            }]
-            .into())
+                ..row("local/off")
+            });
+            Ok(catalog)
         }
 
         fn saved_models(&self) -> Result<Vec<String>, String> {
-            Ok(vec!["local/off".into()])
+            Ok(vec!["local/missing".into(), "local/off".into()])
+        }
+
+        fn cycle_order(
+            &self,
+            _: Vec<PickerRow<String>>,
+            patterns: &[String],
+        ) -> Vec<PickerRow<String>> {
+            // The CLI emits unavailable placeholders for unresolved choices.
+            patterns
+                .iter()
+                .map(|id| PickerRow {
+                    available: false,
+                    ..row(id)
+                })
+                .collect()
         }
     }
     let mut app = TuiApp::new(80, 24);
+    app.session.settings = Some(ion_agent::SessionSettings {
+        model: ion_ai::ModelRef {
+            provider: ion_ai::ProviderId("local".into()),
+            model: ion_ai::ModelId("off".into()),
+        },
+        effort: None,
+        cwd: "/project".into(),
+        context_window: None,
+        context_tokens: None,
+        auto_compact: true,
+        model_available: false,
+        quota: None,
+        compaction_model: None,
+        compaction_available: true,
+    });
     app.start_models("");
     let token = app.models_request().unwrap();
     app.load_models(token, &Offline, Some(Ok(())));
+    let menu = app.menu.as_ref().unwrap();
+    assert_eq!(menu.picker.len(), 2);
+    assert_eq!(menu.picker.selected().unwrap().label, "local/ready");
+    app.menu.as_mut().unwrap().paste("off");
+    let menu = app.menu.as_ref().unwrap();
+    assert_eq!(menu.picker.len(), 1);
+    assert_eq!(menu.picker.selected().unwrap().label, "local/off");
+    app.render(
+        std::time::Instant::now(),
+        &mut crate::ShadowDiff::new(Vec::new()),
+    )
+    .unwrap();
     app.key(Key::Enter);
+    app.key(Key::Ctrl('s'));
     assert_eq!(app.next_action(), None);
-    assert!(app.menu.is_some());
+    app.key(Key::Ctrl('f'));
+    assert!(
+        matches!(app.next_action(), Some(crate::Action::SaveModels {models, ..}) if models == ["local/missing"])
+    );
+}
+
+#[test]
+fn provider_cycle_wraps_over_the_whole_catalog_even_with_no_matches() {
+    let mut app = TuiApp::new(80, 24);
+    app.start_models("beta");
+    app.key(Key::Tab);
+    let token = app.models_request().unwrap();
+    app.model_rows(
+        &(),
+        token,
+        Ok(vec![row("peer/beta"), row("lab/alpha")].into()),
+        Some(Ok(())),
+    );
+    for (key, provider, count) in [
+        (Key::Tab, Some("lab"), 0),
+        (Key::Tab, Some("peer"), 1),
+        (Key::Tab, None, 1),
+        (Key::ShiftTab, Some("peer"), 1),
+        (Key::ShiftTab, Some("lab"), 0),
+        (Key::ShiftTab, None, 1),
+    ] {
+        app.key(key);
+        let menu = app.menu.as_ref().unwrap();
+        assert_eq!(menu.kind, MenuKind::Model);
+        assert_eq!(menu.models.filter.as_deref(), provider);
+        assert_eq!(menu.query, "beta");
+        assert_eq!(menu.picker.len(), count);
+    }
+}
+
+#[test]
+fn toggling_a_favorite_follows_the_row_through_filtered_reordering() {
+    struct Host(Vec<String>);
+    impl crate::TuiHost for Host {
+        fn saved_models(&self) -> Result<Vec<String>, String> {
+            Ok(self.0.clone())
+        }
+        fn models(&self) -> Result<crate::ModelCatalog, String> {
+            Ok(["lab/a", "lab/b", "peer/b"].map(row).to_vec().into())
+        }
+    }
+    let mut app = TuiApp::new(80, 24);
+    app.start_models("lab");
+    let token = app.models_request().unwrap();
+    app.load_models(token, &Host(vec![]), Some(Ok(())));
+    app.key(Key::Tab);
+    app.key(Key::End);
+    for position in [1, 2] {
+        app.render(
+            std::time::Instant::now(),
+            &mut crate::ShadowDiff::new(Vec::new()),
+        )
+        .unwrap();
+        app.key(Key::Ctrl('f'));
+        let Some(crate::Action::SaveModels { models, .. }) = app.next_action() else {
+            panic!()
+        };
+        app.scope_saved(&Host(models.clone()), models);
+        let menu = app.menu.as_ref().unwrap();
+        assert_eq!(menu.models.filter.as_deref(), Some("lab"));
+        assert_eq!(menu.query, "lab");
+        assert_eq!(menu.picker.selected().unwrap().label, "lab/b");
+        assert_eq!(menu.picker.position(), Some((position, 2)));
+    }
 }
 
 #[test]
@@ -396,7 +487,7 @@ fn provider_menu_preserves_search_and_requires_confirmation() {
 }
 
 fn choose_provider(app: &mut TuiApp, name: &str) {
-    app.key(Key::Tab);
+    app.key(Key::Ctrl('p'));
     app.menu.as_mut().unwrap().paste(name);
     app.key(Key::Enter);
     assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::ModelProvider);
@@ -536,10 +627,12 @@ fn cancelling_provider_selection_keeps_highlight_and_offline_filter_clears_on_em
         app.menu.as_ref().unwrap().picker.selected().unwrap().label,
         "local/b"
     );
-    for key in [Key::Ctrl('p'), Key::Tab, Key::ShiftTab] {
+    app.key(Key::Ctrl('p'));
+    assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::ModelProvider);
+    app.key(Key::Escape);
+    for key in [Key::Tab, Key::ShiftTab] {
         app.key(key);
-        assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::ModelProvider);
-        app.key(Key::Escape);
+        assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::Model);
         assert_eq!(
             app.menu.as_ref().unwrap().picker.selected().unwrap().label,
             "local/b",

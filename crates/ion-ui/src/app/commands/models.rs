@@ -101,17 +101,44 @@ impl super::Menu {
     }
 
     pub(super) fn model_source(&self) -> &[PickerRow<Choice>] {
-        if let Some(scoped) = self
-            .scoped_rows
-            .as_deref()
-            .filter(|_| !self.show_all_models)
-        {
-            scoped
-        } else if self.query.trim().is_empty() {
+        if self.query.trim().is_empty() {
             &self.all_rows[..self.browse_len]
         } else {
             &self.all_rows
         }
+    }
+
+    pub(in crate::app) fn multiple_providers(&self) -> bool {
+        let mut providers = self.providers();
+        providers
+            .next()
+            .is_some_and(|first| providers.any(|p| p != first))
+    }
+
+    fn provider_options(&self) -> Vec<Option<&str>> {
+        let providers = self.providers().collect::<std::collections::BTreeSet<_>>();
+        std::iter::once(None)
+            .chain(providers.into_iter().map(Some))
+            .collect()
+    }
+
+    pub(super) fn cycle_provider(&mut self, backwards: bool) {
+        let options = self.provider_options();
+        let n = options.len();
+        if n <= 2 {
+            return;
+        }
+        let current = options
+            .iter()
+            .position(|p| *p == self.models.filter.as_deref())
+            .unwrap_or(0);
+        let next = if backwards {
+            current + n - 1
+        } else {
+            current + 1
+        };
+        self.models.filter = options[next % n].map(str::to_owned);
+        self.query_changed();
     }
 
     pub(super) fn providers(&self) -> impl Iterator<Item = &str> {
@@ -127,9 +154,9 @@ impl TuiApp {
         let Some(menu) = self.menu.as_ref() else {
             return;
         };
-        let providers = menu.providers().collect::<std::collections::BTreeSet<_>>();
-        let rows = std::iter::once(None)
-            .chain(providers.into_iter().map(Some))
+        let rows = menu
+            .provider_options()
+            .into_iter()
             .map(|provider| PickerRow {
                 label: provider.unwrap_or("All providers").to_owned(),
                 id: Choice::ModelProvider(provider.map(str::to_owned)),
@@ -255,7 +282,6 @@ impl TuiApp {
         self.status = None;
         self.open_menu(MenuKind::Model, Vec::new(), active);
         if let Some(menu) = &mut self.menu {
-            menu.show_all_models = !query.is_empty();
             menu.paste(query);
         }
     }
@@ -306,9 +332,8 @@ impl TuiApp {
         let mut catalog = host.models()?;
         let rows = &mut catalog.rows;
         if let Some(Choice::Model(id)) = self.current_model()
-            && !rows.iter().any(|r| r.id == id)
+            && !rows.iter().chain(&catalog.offline).any(|r| r.id == id)
         {
-            catalog.offline.retain(|r| r.id != id);
             rows.push(PickerRow {
                 label: id.clone(),
                 id,
@@ -331,14 +356,15 @@ impl TuiApp {
         let rows = rows.and_then(|catalog| {
             let saved = host.saved_models()?;
             let patterns = self.cycling(host, &saved);
-            let scoped =
-                (!patterns.is_empty()).then(|| host.cycle_order(catalog.rows.clone(), patterns));
+            let scoped = if patterns.is_empty() {
+                Vec::new()
+            } else {
+                host.cycle_order(catalog.rows.clone(), patterns)
+            };
             let editable = host.cli_models().is_empty()
                 && patterns == saved
                 && saved.iter().all(|id| id.contains('/') && !id.contains('*'))
-                && scoped
-                    .as_ref()
-                    .is_none_or(|rows| rows.iter().map(|r| &r.id).eq(&saved));
+                && scoped.iter().map(|r| &r.id).eq(&saved);
             Ok((catalog, scoped, editable.then_some(saved)))
         });
         let Some(menu) = self.menu.as_mut() else {
@@ -346,7 +372,7 @@ impl TuiApp {
         };
         self.scheduler.immediate();
         let restore = std::mem::take(&mut menu.restore_models);
-        let (snapshot, scoped, favorites) = match rows {
+        let (mut snapshot, mut scoped, favorites) = match rows {
             Ok(rows) => rows,
             Err(err) => {
                 self.menu = None;
@@ -357,35 +383,30 @@ impl TuiApp {
         };
         menu.loading = !restore && refresh.is_none();
         menu.warning = refresh.and_then(Result::err);
-        let browse_len = snapshot.rows.len();
+        // Cycle order can include placeholders for unresolved patterns. Never
+        // let one promote an offline catalog entry into the browse list.
+        let offline: std::collections::HashSet<_> =
+            snapshot.offline.iter().map(|r| &r.id).collect();
+        let mut seen = std::collections::HashSet::new();
+        scoped.retain(|r| !offline.contains(&r.id) && seen.insert(r.id.clone()));
+        snapshot.rows.retain(|r| seen.insert(r.id.clone()));
+        snapshot.offline.retain(|r| seen.insert(r.id.clone()));
+        let browse_len = scoped.len() + snapshot.rows.len();
         let default = host.default_model().map(Choice::Model);
-        let (rows, facts) = catalog(snapshot, menu.active.as_ref(), default.as_ref());
-        // Saved order controls cycling, not how the picker groups providers.
-        let scoped = scoped.map(|mut rows| {
-            sort_models(&mut rows, menu.active.as_ref(), default.as_ref(), &facts);
-            Choice::rows(rows, Choice::Model)
-        });
+        let (rest, facts) = catalog(snapshot, menu.active.as_ref(), default.as_ref());
+        let mut rows = Choice::rows(scoped, Choice::Model);
+        rows.extend(rest);
         menu.favorites = favorites;
         menu.default_model = default;
         menu.models.facts = facts;
-        if rows != menu.all_rows || scoped != menu.scoped_rows || menu.browse_len != browse_len {
+        if rows != menu.all_rows || menu.browse_len != browse_len {
             menu.browse_len = browse_len;
-            menu.scoped_rows = scoped;
             let selected = menu
                 .picker
                 .selected()
-                .filter(|row| {
-                    row.available && (menu.models.navigated || !menu.query.trim().is_empty())
-                })
+                .filter(|_| menu.models.navigated || !menu.query.trim().is_empty())
                 .map(|row| row.id.clone());
             menu.all_rows = rows;
-            // A scope edit or discovery refresh can remove the entire provider.
-            // Validate against the list before search, not just its current matches.
-            if let Some(provider) = &menu.models.filter
-                && !menu.providers().any(|p| p == provider)
-            {
-                menu.models.filter = None;
-            }
             if let Some(id) = selected {
                 menu.filter(Some(id));
             } else {

@@ -40,21 +40,19 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
     } else {
         &hint(BACK, "close")
     };
-    let (scope, provider_filter): (&str, &str) = if menu.scoped_rows.is_some() {
-        (
-            &hint(
-                SCOPE,
-                if menu.show_all_models {
-                    "selected"
-                } else {
-                    "all"
-                },
-            ),
-            &hint(PROVIDER, "provider"),
-        )
+    let cycle: &str = if menu.kind == MenuKind::Model && menu.multiple_providers() {
+        &hint(SCOPE, "provider")
     } else {
-        (&hint(SCOPE, "provider"), "")
+        ""
     };
+    let provider_filter: &str = &hint(
+        PROVIDER,
+        if cycle.is_empty() {
+            "provider"
+        } else {
+            "filter"
+        },
+    );
     let favorite: &str = match selected.map(|r| &r.id) {
         Some(Choice::Model(id)) => match menu.favorite_list(id) {
             Some(list) if list.contains(id) => &hint(FAVORITE, "unfavorite"),
@@ -129,7 +127,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
         ],
         MenuKind::Model => match selected.map(|r| r.available) {
             Some(true) => &[
-                scope,
+                cycle,
                 provider_filter,
                 favorite,
                 select,
@@ -139,12 +137,12 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
                 exit,
             ],
             Some(false) if conflict => &[
-                scope,
+                cycle,
                 "Connection conflict: ion use PROVIDER MODEL --endpoint URL",
                 exit,
             ],
             Some(false) if w >= 48 => &[
-                scope,
+                cycle,
                 provider_filter,
                 favorite,
                 "Unavailable: check /login or /providers",
@@ -153,7 +151,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
                 exit,
             ],
             Some(false) => &[
-                scope,
+                cycle,
                 provider_filter,
                 favorite,
                 "Unavailable",
@@ -162,7 +160,8 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
                 exit,
             ],
             None => &[
-                scope,
+                clear,
+                cycle,
                 provider_filter,
                 &hint(EDIT_LIST, "edit list"),
                 &hint(PROVIDERS, "providers"),
@@ -224,14 +223,12 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
         MenuKind::Question(_) | MenuKind::Review(_) => &["Enter confirm", scroll, "Esc park"],
         MenuKind::Settings if choice.is_some() => &["↑↓ move", &hint(ACCEPT, "toggle"), exit],
         MenuKind::Model if conflict => &["Conflict: ion use", exit],
-        MenuKind::Model if choice.is_some() => &[
-            scope,
+        MenuKind::Model if choice.is_some() && w < 46 => &[
+            cycle,
             provider_filter,
             favorite,
             select,
             &hint(SAVE, pin),
-            &hint(EDIT_LIST, "edit list"),
-            &hint(PROVIDERS, "providers"),
             exit,
         ],
         MenuKind::Scoped if selected.is_some() => {
@@ -260,7 +257,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
             &[select, &hint(SAVE, pin.trim_end_matches(" default")), esc]
         }
         MenuKind::Model if selected.is_some() => &["Unavailable", esc],
-        MenuKind::Model => &[scope, esc],
+        MenuKind::Model => &[clear, cycle, provider_filter, esc],
         MenuKind::Scoped if selected.is_some() => &[&hint(ACCEPT, "toggle"), esc],
         MenuKind::Scoped => &[&hint(SAVE, "save"), esc],
         MenuKind::Question(_) | MenuKind::Review(_) => &["Enter confirm", esc],

@@ -146,13 +146,6 @@ pub(super) fn paint(frame: &mut Frame, menu: &mut Menu, list: Range<u16>) {
                 let default = menu.default_model.as_ref() == Some(&row.id);
                 let mark = if menu.kind == MenuKind::Scoped {
                     &row.label
-                } else if let Some(scope) = &menu.scoped_rows {
-                    match (current, scope.iter().any(|r| r.id == row.id)) {
-                        (true, true) => "✓♥ ",
-                        (true, false) => "✓  ",
-                        (false, true) => " ♥ ",
-                        (false, false) => "   ",
-                    }
                 } else if current {
                     "✓ "
                 } else {
