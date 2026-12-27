@@ -91,8 +91,7 @@ fn skill_enter_keeps_the_terminal_responsive_during_discovery_and_read() {
     pty.wait_for("ION_SKILLS_DISCOVERING");
     pty.send("\x1b");
     pty.wait_for("Skill invocation cancelled");
-    pty.resize(80, 20);
-    pty.wait_for("/skill:review task");
+    assert!(pty.resize(80, 20).contains("/skill:review task"));
 
     pty.send("\r");
     pty.wait_for("ION_SKILL_READING");

@@ -2,6 +2,152 @@ use super::*;
 
 // Scrollback-preservation matrix across terminal resize.
 
+pub(super) async fn fixture(dir: &std::path::Path) {
+    use serde_json::json;
+    std::fs::write(dir.join("seed.txt"), "seed-data\n").unwrap();
+    std::fs::write(dir.join("edit.txt"), "old-value\n").unwrap();
+    std::fs::write(
+        dir.join("stream.sh"),
+        "echo pipe-head\nwhile [ -f stream.sh ] && [ ! -f release ] && (( SECONDS < 20 )); do sleep 0.05; done\necho pipe-tail\n",
+    )
+    .unwrap();
+    let call = |id: &str, name: &str, args| ContentPart::ToolCall {
+        id: id.into(),
+        name: name.into(),
+        args,
+        replay: None,
+    };
+    let batch = |parts| Response {
+        parts,
+        stop: StopReason::ToolUse,
+        usage: None,
+        response_id: None,
+    };
+    let text = |s: &str| Response {
+        parts: vec![ContentPart::Text(s.into())],
+        stop: StopReason::EndTurn,
+        usage: None,
+        response_id: None,
+    };
+    let provider = Arc::new(ScriptedProvider::new([
+        batch(vec![
+            call("seed", "read", json!({"path":"seed.txt"})),
+            call("inspect", "read", json!({"path":"edit.txt"})),
+        ]),
+        text("Seed prose here.\n\n```rs\nlet seed = 42;\n```"),
+        batch(vec![call(
+            "fix",
+            "edit",
+            json!({"path":"edit.txt", "edits":[{"old_text":"old-value", "new_text":"new-value"}]}),
+        )]),
+        batch(vec![call(
+            "pipe",
+            "bash",
+            json!({"command":"bash stream.sh", "timeout_secs":25}),
+        )]),
+        text("Stream settled"),
+        text("Queue settled"),
+    ]));
+    let runtime = Runtime::builder(
+        provider,
+        ModelRef {
+            provider: ProviderId("offline".into()),
+            model: ModelId("workload".into()),
+        },
+    )
+    .cwd(dir)
+    .tools(ion_harness::tools())
+    .build()
+    .unwrap();
+    let session = runtime.open_or_create(dir.join("work.db")).await.unwrap();
+    run_terminal_with_mode(&session, Mode::Inline)
+        .await
+        .unwrap();
+    session.close().await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.join("edit.txt")).unwrap(),
+        "new-value\n"
+    );
+    println!("ION_FIXTURE_OK");
+}
+
+#[test]
+fn resize_workload_100_42_22_80() {
+    let mut pty = Pty::at_height("workload", 30);
+    pty.parser = vt100::Parser::new(30, 100, 512);
+    pty.parser
+        .process(format!("SHELL-SEED{}", "\r\n".repeat(30)).as_bytes());
+    pty.wait_visible("workload");
+    pty.send("seed-run\r");
+    pty.wait_visible("let seed = 42;");
+    // vt100 crops the bottom instead of reflowing. Scroll displaced rows
+    // into history: six lost rows plus two extra for each rule and footer.
+    // The caret moves with the top rule, above the lower rule and footer.
+    pty.parser.process(b"\x1b[12S\x1b[18;2H");
+    pty.resize(42, 24);
+    pty.send("stream-run\r");
+    pty.wait_visible("pipe-head");
+    pty.send("steer-now\rnext-run\x1b[13;3u");
+    pty.wait_visible("2 queued");
+    pty.send("\x1b[200~draft-one\ndraft-two\nlast-end\x1b[201~\x1b[D\x1b[D\x1b[D!");
+    pty.wait_visible("last-!end");
+    check_workload(&mut pty);
+    pty.send("\x1bc");
+    pty.wait_visible("Recorded edits");
+    pty.send("\r");
+    pty.wait_visible("History · Esc back");
+    pty.resize(22, 18);
+    let history = pty.parser.screen().contents();
+    assert!(
+        history.contains("old-value") && history.contains("new-value"),
+        "{history}"
+    );
+    assert!(!history.contains("draft-one"));
+    pty.send("\x1b[102;6useed-run");
+    pty.wait_visible("1/1");
+    pty.send("\x1b[27u\x1b[27u");
+    pty.wait_visible("last-!end");
+    pty.resize(80, 28);
+    check_workload(&mut pty);
+    std::fs::write(pty.home.path().join("release"), "").unwrap();
+    pty.wait_visible("Queue settled");
+    pty.send("? ");
+    pty.wait_visible("last-!? end");
+    pty.send("\x03/quit\r");
+    pty.wait_for("ION_FIXTURE_OK");
+    pty.finish();
+}
+
+fn check_workload(pty: &mut Pty) {
+    let screen = pty.parser.screen();
+    let (y, x) = screen.cursor_position();
+    let mut lines = screen.rows(0, screen.size().1).collect::<Vec<_>>();
+    assert_eq!(
+        (x, lines[usize::from(y)].trim()),
+        (7, "last-!end"),
+        "{lines:?}"
+    );
+    lines.extend(scrollback(pty));
+    let text = lines.join("\n");
+    for token in [
+        "SHELL-SEED",
+        "seed-run",
+        "2 reads",
+        "Seed prose",
+        "let seed = 42;",
+        "stream-run",
+        "Edit edit.txt",
+        "pipe-head",
+        "steer-now",
+        "next-run",
+        "draft-one",
+        "draft-two",
+        "last-!end",
+    ] {
+        assert_eq!(text.matches(token).count(), 1, "{token}: {text}");
+    }
+}
+
 #[test]
 fn narrow_inspection_preserves_draft_and_evidence() {
     let mut pty = Pty::open("shipping");
@@ -44,7 +190,12 @@ fn narrow_inspection_preserves_draft_and_evidence() {
     // A match near EOF is shown with preceding context. That context
     // wraps on narrow screens and must not push the match out of view.
     pty.resize(80, 24);
-    pty.wait_visible("pricing: checked subtotal 0023 USD");
+    assert!(
+        pty.parser
+            .screen()
+            .contents()
+            .contains("pricing: checked subtotal 0023 USD")
+    );
     pty.send("\x1b[102;6u1800");
     pty.wait_visible("1800 USD");
     inspect_sizes(&mut pty, |frame| {
@@ -89,8 +240,7 @@ fn narrow_inspection_preserves_draft_and_evidence() {
 fn inspect_sizes(pty: &mut Pty, check: impl Fn(&str)) {
     for (w, h) in [(26, 18), (80, 24), (32, 28)] {
         pty.resize(w, h);
-        // Inspect the first synchronized paint, not merely a later recovery.
-        pty.wait_for("\x1b[?2026l");
+        // resize stops at the first completed paint for this geometry.
         let s = pty.parser.screen();
         assert!(s.alternate_screen() && s.hide_cursor());
         let frame = s.contents();
@@ -110,8 +260,12 @@ fn return_and_disclose(pty: &mut Pty) {
     pty.wait_visible("Tool output expanded");
     check_primary(pty);
     pty.resize(100, 24);
-    // Inline resize clears the old dock before painting its replacement.
-    pty.wait_visible("Tool output expanded");
+    assert!(
+        pty.parser
+            .screen()
+            .contents()
+            .contains("Tool output expanded")
+    );
     check_primary(pty);
     pty.send("\x0f");
     pty.wait_visible("Tool output collapsed");
@@ -167,6 +321,11 @@ fn scrollback(pty: &mut Pty) -> Vec<String> {
     rows
 }
 
+fn check_resize(out: &str, marker: &str) {
+    untouched(out);
+    assert!(out.contains("\x1b[J") && out.contains(marker), "{out:?}");
+}
+
 const SEED: &str = "WRAPHEAD";
 const SEED_TAIL: &str = "WRAPTAIL";
 
@@ -195,9 +354,7 @@ fn capped_stream_resizes_without_publishing_the_preview_or_draft() {
         (32, 12, Some("Preview limited")),
         (100, 24, None),
     ] {
-        pty.resize(w, h);
-        untouched(&pty.wait_for("\x1b[J"));
-        untouched(&pty.wait_visible("KEEPDRAFT"));
+        check_resize(&pty.resize(w, h), "KEEPDRAFT");
         if let Some(marker) = next {
             pty.signal("-USR2");
             untouched(&pty.wait_visible(marker));
@@ -240,20 +397,15 @@ fn resize_matrix_keeps_native_scrollback_draft_and_live_tail() {
     pty.wait_for("KEEPDRAFT");
 
     // Width shrink: the dock repositions, scrollback rows stay untouched.
-    pty.resize(60, 24);
-    untouched(&pty.wait_for("\x1b[J"));
-    untouched(&pty.wait_for("KEEPDRAFT"));
+    check_resize(&pty.resize(60, 24), "KEEPDRAFT");
 
     // Width grow: same guarantee.
-    pty.resize(100, 24);
-    untouched(&pty.wait_for("\x1b[J"));
-    untouched(&pty.wait_for("KEEPDRAFT"));
+    check_resize(&pty.resize(100, 24), "KEEPDRAFT");
 
     // Disclosure never switches buffers or reprints unrelated prompts.
     pty.send("\x0f");
     untouched(&pty.wait_for("Tool output expanded"));
-    pty.resize(64, 20);
-    untouched(&pty.wait_for("KEEPDRAFT"));
+    check_resize(&pty.resize(64, 20), "KEEPDRAFT");
     pty.send("\x0f");
     pty.wait_visible("Tool output collapsed");
 
@@ -263,11 +415,7 @@ fn resize_matrix_keeps_native_scrollback_draft_and_live_tail() {
     pty.wait_for("HEAD-LIVE");
     pty.send("MIDRAFT");
     pty.wait_for("MIDRAFT");
-    pty.resize(44, 24);
-    untouched(&pty.wait_for("\x1b[J"));
-    let out = pty.wait_for("\x1b[?25h");
-    untouched(&out);
-    assert!(out.contains("MIDRAFT"));
+    check_resize(&pty.resize(44, 24), "MIDRAFT");
     pty.signal("-USR2");
     pty.wait_for("TAIL-LIVE");
     pty.signal("-USR2");
@@ -280,8 +428,7 @@ fn resize_matrix_keeps_native_scrollback_draft_and_live_tail() {
     pty.wait_for("HEAD-LIVE");
     pty.send("\x0f");
     untouched(&pty.wait_for("Tool output expanded"));
-    pty.resize(48, 22);
-    untouched(&pty.wait_for("HEAD-LIVE"));
+    check_resize(&pty.resize(48, 22), "HEAD-LIVE");
     pty.send("\x0f");
     pty.wait_visible("Tool output collapsed");
     pty.send("KEPT2");

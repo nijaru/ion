@@ -12,8 +12,8 @@ mod shipping;
 use std::{
     collections::VecDeque,
     fs::File,
-    io::{Read, Write},
-    process::{Child, Command},
+    io::{BufRead, BufReader, Read, Write},
+    process::{Child, Command, Stdio},
     sync::{Arc, mpsc},
     thread,
     time::{Duration, Instant},
@@ -99,10 +99,19 @@ async fn fixture() {
     let Ok(scenario) = std::env::var("ION_TUI_PTY_FIXTURE") else {
         return;
     };
+    // Stderr is a private pipe, never the PTY. One record per flushed END_SYNC.
+    ion_tui::screen::observe_frames(|stamp, outcome| {
+        let (w, h) = stamp.size;
+        eprintln!(
+            "frame {} {} {w} {h} {outcome:?}",
+            stamp.sequence, stamp.epoch
+        );
+    });
     let dir = std::env::current_dir().unwrap();
     match scenario.as_str() {
         "shipping" | "sdk" | "review" => return repair::fixture(&scenario).await,
         "workflow" => return workflow::fixture(&dir).await,
+        "workload" => return resize::fixture(&dir).await,
         "skills" => return skills::fixture().await,
         _ => {}
     }
@@ -247,6 +256,15 @@ fn seed_paused(path: &std::path::Path) {
     db.commit(step.into_plan().unwrap()).unwrap();
 }
 
+const END_SYNC: &str = "\x1b[?2026l";
+
+struct Completion {
+    sequence: u64,
+    epoch: u64,
+    size: (u16, u16),
+    painted: bool,
+}
+
 struct Pty {
     home: tempfile::TempDir,
     child: Child,
@@ -254,15 +272,22 @@ struct Pty {
     slave: File,
     saved: LocalModes,
     rx: mpsc::Receiver<Vec<u8>>,
+    frames: mpsc::Receiver<Completion>,
+    consumed: u64,
+    epoch: u64,
     buf: Vec<u8>,
     parser: vt100::Parser,
 }
 
 impl Pty {
     fn open(scenario: &str) -> Self {
+        Self::at_height(scenario, 24)
+    }
+
+    fn at_height(scenario: &str, height: u16) -> Self {
         // Keep the workspace alive until after the child and its SQLite readers exit.
         let home = tempfile::tempdir().unwrap();
-        let (master, slave) = crate::pty::pair(100, 24).unwrap();
+        let (master, slave) = crate::pty::pair(100, height).unwrap();
         let saved = tcgetattr(&slave).unwrap().local_modes;
         let mut cmd = Command::new(std::env::current_exe().unwrap());
         cmd.env_clear()
@@ -270,14 +295,36 @@ impl Pty {
             .env("TMPDIR", home.path())
             .env("PATH", "/usr/bin:/bin")
             .current_dir(home.path());
-        let child = cmd
+        let mut child = cmd
             .args(["--exact", "fixture", "--nocapture"])
             .env("ION_TUI_PTY_FIXTURE", scenario)
             .stdin(slave.try_clone().unwrap())
             .stdout(slave.try_clone().unwrap())
-            .stderr(slave.try_clone().unwrap())
+            .stderr(Stdio::piped())
             .spawn()
             .unwrap();
+        let pipe = child.stderr.take().unwrap();
+        let (report, frames) = mpsc::channel();
+        thread::spawn(move || {
+            for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+                let parts = line.split_whitespace().collect::<Vec<_>>();
+                let ["frame", seq, epoch, w, h, outcome] = parts.as_slice() else {
+                    eprintln!("{line}");
+                    continue;
+                };
+                if report
+                    .send(Completion {
+                        sequence: seq.parse().unwrap(),
+                        epoch: epoch.parse().unwrap(),
+                        size: (w.parse().unwrap(), h.parse().unwrap()),
+                        painted: *outcome == "Painted",
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
         let mut reader = master.try_clone().unwrap();
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
@@ -296,7 +343,10 @@ impl Pty {
             saved,
             rx,
             buf: Vec::new(),
-            parser: vt100::Parser::new(24, 100, 0),
+            frames,
+            epoch: 0,
+            consumed: 0,
+            parser: vt100::Parser::new(height, 100, 0),
         }
     }
 
@@ -304,8 +354,8 @@ impl Pty {
         self.master.write_all(s.as_bytes()).unwrap();
     }
 
-    fn resize(&mut self, cols: u16, rows: u16) {
-        self.parser.screen_mut().set_size(rows, cols);
+    fn resize(&mut self, cols: u16, rows: u16) -> String {
+        assert_ne!(self.parser.screen().size(), (rows, cols));
         tcsetwinsize(
             &self.slave,
             Winsize {
@@ -317,6 +367,30 @@ impl Pty {
         )
         .unwrap();
         self.signal("-WINCH");
+        // Pair the two streams by sequence, not arrival time. Parse buffered
+        // old paints at their original size, including a partially read frame.
+        let end = Instant::now() + Duration::from_secs(10);
+        let mut output = String::new();
+        loop {
+            let frame = self
+                .frames
+                .recv_timeout(end.saturating_duration_since(Instant::now()))
+                .unwrap();
+            if frame.sequence <= self.consumed {
+                self.epoch = frame.epoch;
+                continue;
+            }
+            assert_eq!(frame.sequence, self.consumed + 1);
+            let requested = frame.size == (cols, rows) && frame.epoch > self.epoch;
+            if requested && self.parser.screen().size() != (rows, cols) {
+                self.parser.screen_mut().set_size(rows, cols);
+            }
+            output.push_str(&self.wait_for(END_SYNC));
+            if requested && frame.painted {
+                self.epoch = frame.epoch;
+                return output;
+            }
+        }
     }
 
     fn signal(&self, sig: &str) {
@@ -348,7 +422,9 @@ impl Pty {
             if let Some(i) = self.buf.windows(s.len()).position(|v| v == s.as_bytes()) {
                 let bytes = self.buf.drain(..i + s.len()).collect::<Vec<_>>();
                 self.parser.process(&bytes);
-                return String::from_utf8_lossy(&bytes).into_owned();
+                let output = String::from_utf8_lossy(&bytes).into_owned();
+                self.consumed += output.matches(END_SYNC).count() as u64;
+                return output;
             }
             match self
                 .rx
@@ -479,7 +555,7 @@ fn typing_with_a_large_live_answer() {
         samples[29], samples[56], samples[59]
     );
     pty.resize(80, 20);
-    pty.wait_visible(&draft);
+    assert!(pty.parser.screen().contents().contains(&draft));
     pty.send("\x1b[27u");
     pty.wait_visible("Turn stopped");
     assert!(pty.parser.screen().contents().contains(&draft));
@@ -505,13 +581,11 @@ fn phone_resize_preserves_draft_context_and_effort() {
     pty.wait_for("fixture · high");
     pty.send("draft");
     pty.wait_for("draft");
-    pty.resize(22, 44);
-    pty.wait_for("draft");
-    pty.wait_visible("0.0%/262k");
+    let out = pty.resize(22, 44);
+    assert!(out.contains("draft") && out.contains("0.0%/262k"));
     assert!(pty.parser.screen().contents().contains("fixture · high"));
-    pty.resize(100, 24);
-    pty.wait_for("draft");
-    pty.wait_for("fixture · high");
+    let out = pty.resize(100, 24);
+    assert!(out.contains("draft") && out.contains("fixture · high"));
     pty.send("\x03/quit\r");
     pty.wait_for("ION_FIXTURE_OK");
     pty.finish();
@@ -534,7 +608,7 @@ fn phone_reflows_a_submitted_prompt_and_keeps_draft_lines_adjacent() {
         } else {
             "┃ GATE abcdefgh\u{2003}bravo"
         };
-        pty.wait_visible(prompt);
+        assert!(pty.parser.screen().contents().contains(prompt));
         let screen = pty.parser.screen();
         let frame = screen.contents();
         assert!(frame.contains("HEAD-LIVE"), "{frame}");

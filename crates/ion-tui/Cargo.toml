@@ -11,6 +11,9 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[features]
+frame-observer = []
+
 [dependencies]
 base64.workspace = true
 sha2.workspace = true

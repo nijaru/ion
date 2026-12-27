@@ -34,8 +34,35 @@ pub enum RowStatus {
     Cancelled,
 }
 
-#[derive(Clone, Copy, Default, Eq, PartialEq)]
-enum Surface {
+#[cfg(feature = "frame-observer")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FrameStamp {
+    pub epoch: u64,
+    pub size: (u16, u16),
+    pub surface: Surface,
+    pub sequence: u64,
+}
+
+#[cfg(feature = "frame-observer")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PresentationOutcome {
+    Painted,
+    Transition,
+    Invalidated,
+}
+
+#[cfg(feature = "frame-observer")]
+static OBSERVER: std::sync::OnceLock<fn(FrameStamp, PresentationOutcome)> =
+    std::sync::OnceLock::new();
+
+/// Test fixture side channel. Never add instrumentation to the terminal stream.
+#[cfg(feature = "frame-observer")]
+pub fn observe_frames(observer: fn(FrameStamp, PresentationOutcome)) {
+    assert!(OBSERVER.set(observer).is_ok());
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Surface {
     #[default]
     Screen,
     Inline(u16),
@@ -135,6 +162,8 @@ fn note_resize(min_height: &mut Option<u16>, h: u16) {
 }
 
 struct Pending {
+    #[cfg(feature = "frame-observer")]
+    epoch: u64,
     buf: Vec<u8>,
     off: usize,
     geometry: (u16, u16),
@@ -212,6 +241,10 @@ impl Pending {
 }
 
 pub struct ShadowDiff<W> {
+    #[cfg(feature = "frame-observer")]
+    epoch: u64,
+    #[cfg(feature = "frame-observer")]
+    sequence: u64,
     palette: Option<crate::palette::Palette>,
     inline_mark: InlineMark,
     out: W,
@@ -246,6 +279,10 @@ impl<W: Write> ShadowDiff<W> {
     pub fn with_modes(out: W, modes: Modes) -> Self {
         Self {
             out,
+            #[cfg(feature = "frame-observer")]
+            epoch: 0,
+            #[cfg(feature = "frame-observer")]
+            sequence: 0,
             palette: None,
             modes,
             dock: None,
@@ -310,6 +347,10 @@ impl<W: Write> ShadowDiff<W> {
     }
 
     pub fn invalidate_geometry(&mut self, h: u16) {
+        #[cfg(feature = "frame-observer")]
+        {
+            self.epoch += 1;
+        }
         self.inline_mark = InlineMark::fresh();
         self.shadow = None;
         note_resize(&mut self.min_height, h);
@@ -479,6 +520,30 @@ impl<W: Write> ShadowDiff<W> {
             }
             self.publishing = p.row.is_some();
             p.check_geometry(&self.out, self.probe);
+            // A row write leaves synchronization open. Only a flushed END
+            // advances the sequence, including clears and abandoned paints.
+            #[cfg(feature = "frame-observer")]
+            if p.row.is_none()
+                && let Some(report) = OBSERVER.get()
+            {
+                self.sequence += 1;
+                let outcome = if p.min_height.is_some() {
+                    PresentationOutcome::Invalidated
+                } else if p.frame.is_some() {
+                    PresentationOutcome::Painted
+                } else {
+                    PresentationOutcome::Transition
+                };
+                report(
+                    FrameStamp {
+                        epoch: p.epoch,
+                        size: p.geometry,
+                        surface: p.surface.unwrap_or(self.surface),
+                        sequence: self.sequence,
+                    },
+                    outcome,
+                );
+            }
             if p.min_height.is_some() || matches!(p.surface, Some(Surface::Screen)) {
                 self.inline_mark = InlineMark::fresh();
             }
@@ -781,6 +846,8 @@ impl<W: Write> ShadowDiff<W> {
         row: Option<RowWrite>,
     ) {
         self.pending = Some(Pending {
+            #[cfg(feature = "frame-observer")]
+            epoch: self.epoch,
             buf,
             off: 0,
             geometry: self.geometry,
