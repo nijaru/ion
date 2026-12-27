@@ -1831,7 +1831,7 @@ async fn exhausted_retries_identify_the_server_without_the_request_path() {
     tty.ready().await;
     tty.send("offline check\r").await;
     tty.until_visible("Retrying 3/3").await;
-    tty.until_visible(&format!("{addr} refused the connection."))
+    tty.until_idle(&format!("{addr} refused the connection."))
         .await;
     let screen = tty.parser.screen().contents();
     assert!(!screen.contains("private-route") && !screen.contains("transport error"));
