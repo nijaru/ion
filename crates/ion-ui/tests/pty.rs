@@ -359,7 +359,7 @@ fn inline_resize_clears_old_dock() {
     let out = pty.until("\x1b[34;11H\x1b[?25h");
     assert!(out.contains("\x1b[3A\r\x1b[J\x1b[32;1H"));
     pty.send("\x03");
-    pty.until("Cleared draft (Ctrl-C again to exit)");
+    pty.until("Draft cleared · Ctrl+- to undo");
     pty.send("\x03");
     pty.done();
 }
@@ -376,7 +376,7 @@ fn system_colors_share_the_cursor_probe_and_preserve_typing() {
         pty.send("\x1b]4;1;rgb:f/0/0\x07!");
         assert!(!pty.until("!").contains("rgb:"));
         pty.send("\x03");
-        pty.until("Cleared draft (Ctrl-C again to exit)");
+        pty.until("Draft cleared · Ctrl+- to undo");
         pty.send("\x03");
         pty.done();
     }
@@ -424,7 +424,7 @@ fn missing_or_disabled_colors_leave_the_terminal_in_control() {
         let out = pty.until("draft");
         assert!(!out.contains("38;2;") && out.contains("\x1b[2m"), "{out:?}");
         pty.send("\x03");
-        pty.until("Cleared draft (Ctrl-C again to exit)");
+        pty.until("Draft cleared · Ctrl+- to undo");
         pty.send("\x03");
         pty.done();
     }
@@ -449,7 +449,7 @@ fn cursor_report_preserves_early_input_and_starts_inline_without_scrolling() {
     assert!(out.contains("earlykeys"));
     assert!(!out.contains('\n'));
     pty.send("\x03");
-    pty.until("Cleared draft (Ctrl-C again to exit)");
+    pty.until("Draft cleared · Ctrl+- to undo");
     pty.send("\x03");
     pty.done();
 }
@@ -468,7 +468,7 @@ fn resize_can_recover_after_paste_interrupted_the_startup_probe() {
     let out = pty.until("\x1b[11;7H\x1b[?25h");
     assert!(out.contains("draft"));
     pty.send("\x03");
-    pty.until("Cleared draft (Ctrl-C again to exit)");
+    pty.until("Draft cleared · Ctrl+- to undo");
     pty.send("\x03");
     pty.done();
 }
@@ -487,7 +487,7 @@ fn resize_probe_leaves_cursor_shaped_paste_intact() {
     pty.send("tail\x1b[201~");
     pty.until("[1;1Rtail");
     pty.send("\x03");
-    pty.until("Cleared draft (Ctrl-C again to exit)");
+    pty.until("Draft cleared · Ctrl+- to undo");
     pty.send("\x03");
     pty.done();
 }
@@ -573,7 +573,7 @@ fn aborted_paste_drains_slash_quit_then_accepts_live_keys() {
     pty.until("Paste discarded");
     pty.until("live");
     pty.send("\x03");
-    pty.until("(Ctrl-C again to exit)");
+    pty.until("Ctrl+- to undo");
     pty.send("/quit\r");
     pty.done();
 }

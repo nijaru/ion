@@ -595,7 +595,7 @@ fn compaction_accepts_input_holds_the_queue_and_can_be_stopped() {
     // The footer can wrap to two rows depending on the workspace path.
     pty.wait_for(";15H\x1b[?25h");
     pty.send("\x03");
-    pty.wait_for("(Ctrl-C again to exit)");
+    pty.wait_visible("Draft cleared · Ctrl+- to undo");
     pty.send("/quit\r");
     pty.wait_for("ION_FIXTURE_OK");
     pty.finish();

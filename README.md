@@ -43,7 +43,7 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 | `Alt+↑` | Restore unsent messages to the draft (`Option+↑` on macOS). In saved sessions, committed steering survives a crash and cannot be withdrawn. Unsent messages stay in memory only. |
 | `Esc` | Dismiss suggestions first, then stop the current turn or shell command. |
 | `Esc` twice | When idle with an empty draft, choose a prompt or steering message to edit in a new branch. Prompts run oldest to newest with the latest selected. The branch starts before the selected turn and opens the prompt in the editor. File changes aren’t undone. |
-| `Ctrl+C` | Clear the draft. Press twice quickly to quit. |
+| `Ctrl+C` | Clear the draft. Use `Ctrl+-` to undo when offered. Press `Ctrl+C` twice quickly to quit. |
 | `Ctrl+D` | Delete ahead. On an empty recall, return to the draft. On an empty, idle prompt, exit unless another session has an unsent draft. |
 | `Ctrl+-` | Undo a draft edit. |
 | `Ctrl+G` | Inspect or edit the full draft in an external editor. |

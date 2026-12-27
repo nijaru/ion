@@ -13,7 +13,8 @@ use super::{
 };
 use crate::{FrameScheduler, Key, TermEvent};
 
-const CLEARED: &str = "Cleared draft (Ctrl-C again to exit)";
+const CLEARED: &str = "Draft cleared · Ctrl+- to undo";
+const NOT_UNDOABLE: &str = "Draft cleared · too large to undo";
 const EXIT_HINT: &str = "Press Ctrl-C twice to exit";
 
 #[cfg(test)]
@@ -555,7 +556,10 @@ impl TuiApp {
 
     fn cancel_clear(&mut self) {
         if self.last_clear.take().is_some()
-            && matches!(self.status.as_deref(), Some(CLEARED | EXIT_HINT))
+            && matches!(
+                self.status.as_deref(),
+                Some(CLEARED | NOT_UNDOABLE | EXIT_HINT)
+            )
         {
             self.status = None;
         }
@@ -572,7 +576,12 @@ impl TuiApp {
             self.status = Some(EXIT_HINT.into());
         } else {
             self.composer.clear();
-            self.status = Some(CLEARED.into());
+            let hint = if self.composer.can_undo() {
+                CLEARED
+            } else {
+                NOT_UNDOABLE
+            };
+            self.status = Some(hint.into());
         }
     }
 

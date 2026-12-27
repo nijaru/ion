@@ -227,9 +227,9 @@ fn slash_workflow_uses_live_pickers_and_quits_during_a_turn() {
     pty.send("@old");
     pty.wait_for("@old");
     pty.send("\x03");
-    pty.wait_for("Ctrl-C again to exit");
+    pty.wait_visible("Draft cleared · Ctrl+- to undo");
     pty.send("/recover\r");
-    pty.wait_for("turn to recover");
+    pty.wait_visible("turn to recover");
     pty.send("/help\r");
     pty.wait_for("Shortcuts and commands");
     pty.send("compact");
@@ -241,7 +241,7 @@ fn slash_workflow_uses_live_pickers_and_quits_during_a_turn() {
     pty.send("\x1b");
     pty.wait_for("prompt restored");
     pty.send("\x03");
-    pty.wait_for("Ctrl-C again to exit");
+    pty.wait_visible("Draft cleared · Ctrl+- to undo");
     pty.send("/m");
     pty.wait_for("Choose a model (Ctrl+L)");
     pty.send("\t\r");

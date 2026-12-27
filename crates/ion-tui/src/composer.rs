@@ -111,7 +111,11 @@ impl Composer {
 
     /// Even an empty editor can have a parked draft or an undoable deletion.
     pub fn has_draft(&self) -> bool {
-        !self.text.is_empty() || self.browsing.is_some() || !self.undo.is_empty()
+        !self.text.is_empty() || self.browsing.is_some() || self.can_undo()
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
     }
 
     /// A rejected paste leaves the buffer intact, but unsafe to submit.

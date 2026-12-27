@@ -326,6 +326,20 @@ fn reentering_history_disarms_exit_and_removes_the_clear_notice() {
 }
 
 #[test]
+fn clearing_an_oversized_draft_does_not_offer_undo() {
+    let mut app = TuiApp::new(80, 24);
+    app.composer.insert("prefix");
+    app.composer.insert(&"x".repeat(2 * 1024 * 1024));
+    key(&mut app, Key::Ctrl('c'));
+    assert_eq!(
+        app.status.as_deref(),
+        Some("Draft cleared · too large to undo")
+    );
+    key(&mut app, Key::Ctrl('-'));
+    assert!(app.composer.text().is_empty());
+}
+
+#[test]
 fn idle_ctrl_c_clears_draft_before_exit() {
     let mut app = TuiApp::new(80, 24);
     app.composer.insert("draft");
@@ -333,7 +347,7 @@ fn idle_ctrl_c_clears_draft_before_exit() {
     assert!(app.composer.text().is_empty());
     assert_eq!(
         app.status.as_deref(),
-        Some("Cleared draft (Ctrl-C again to exit)")
+        Some("Draft cleared · Ctrl+- to undo")
     );
     assert_eq!(app.next_action(), None);
     key(&mut app, Key::Ctrl('c'));
