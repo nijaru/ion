@@ -123,6 +123,8 @@ pub struct ChildSession {
     pub max_tools: Option<Vec<String>>,
     pub system_prefix: Option<String>,
     pub model: Option<ResolvedModel>,
+    /// Rebind a saved model only after verifying the child's journal and parent.
+    pub routes: Option<Arc<dyn SubagentRoutes>>,
     /// Overrides the inherited or resolved effort for this invocation only.
     pub effort: Option<ion_ai::Effort>,
     pub resume: Option<String>,

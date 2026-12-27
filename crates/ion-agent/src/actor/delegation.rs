@@ -23,7 +23,7 @@ pub struct Delegation {
     pub(super) id: Uuid,
     pub(super) session: SessionId,
     pub(super) label: Option<Arc<str>>,
-    pub(super) model: ion_ai::ModelRef,
+    pub(super) model: Arc<OnceLock<ion_ai::ModelRef>>,
     pub(super) background: bool,
     pub(super) cancel: CancellationToken,
     pub(super) client: Arc<OnceLock<Arc<SessionClient>>>,
@@ -40,8 +40,9 @@ impl Delegation {
     pub fn label(&self) -> Option<&str> {
         self.label.as_deref()
     }
-    pub fn model(&self) -> &ion_ai::ModelRef {
-        &self.model
+    /// None until the saved child's identity and route have been verified.
+    pub fn model(&self) -> Option<&ion_ai::ModelRef> {
+        self.model.get()
     }
     pub fn background(&self) -> bool {
         self.background

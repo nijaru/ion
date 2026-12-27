@@ -11,7 +11,12 @@ async fn resume_does_not_silently_change_model_workspace_or_expand_tools() {
         say("continued"),
         say("explicit"),
     ]));
-    let tool = Arc::new(routed(alternate.clone(), model("other", "child")));
+    let mut switched = ion_agent::ResolvedModel::new(alternate.clone(), model("script", "test"));
+    switched.effort = Some(ion_ai::Effort::Low);
+    let tool = Arc::new(SubagentTool::with_routes(Arc::new(TestRoutes(vec![
+        ion_agent::ResolvedModel::new(alternate.clone(), model("other", "child")),
+        switched,
+    ]))));
     let run = |args| {
         let tool = tool.clone();
         let db = &db;
@@ -20,6 +25,7 @@ async fn resume_does_not_silently_change_model_workspace_or_expand_tools() {
             let p = Arc::new(ScriptedProvider::new([delegate(args), say("parent done")]));
             let s = rt(p.clone())
                 .cwd(root)
+                .effort(ion_ai::Effort::High)
                 .tools(vec![tool, Arc::new(WriteTool::default())])
                 .build()
                 .unwrap()
@@ -37,27 +43,29 @@ async fn resume_does_not_silently_change_model_workspace_or_expand_tools() {
         run(json!({"prompt":"start", "model":"other/child", "cwd":"nested", "tools":[]})).await;
     let first: Value = serde_json::from_str(&first).unwrap();
     let id = &first["resume"];
-    let (status, msg) = run(json!({"prompt":"wrong model", "resume":id, "cwd":"nested"})).await;
+    let nested = dir.path().join("nested");
+    std::fs::remove_dir(&nested).unwrap();
+    std::fs::write(&nested, "not a directory").unwrap();
+    let (status, msg) = run(json!({"prompt":"bad cwd", "resume":id})).await;
     assert_eq!(status, ToolStatus::Error);
-    assert!(msg.contains("other/child"), "{msg}");
-    let (status, msg) =
-        run(json!({"prompt":"wrong cwd", "resume":id, "model":"other/child"})).await;
-    assert_eq!(status, ToolStatus::Error);
-    assert!(msg.contains("cwd"), "{msg}");
-    let (status, msg) =
-        run(json!({"prompt":"inherited", "resume":id, "model":"other/child", "cwd":"nested"}))
-            .await;
+    assert!(msg.contains("directory"), "{msg}");
+    std::fs::remove_file(&nested).unwrap();
+    std::fs::create_dir(&nested).unwrap();
+    let (status, msg) = run(json!({"prompt":"inherited", "resume":id})).await;
     assert_eq!(status, ToolStatus::Ok, "{msg}");
     let (status, _) =
-        run(json!({"prompt":"continue", "resume":id, "model":"other/child", "cwd":"nested", "tools":[]})).await;
+        run(json!({"prompt":"continue", "resume":id, "model":"script/test", "tools":[]})).await;
     assert_eq!(status, ToolStatus::Ok);
     let (status, _) = run(json!({
-        "prompt":"explicit", "resume":id, "model":"other/child", "cwd":"nested", "tools":["write"]
+        "prompt":"explicit", "resume":id, "tools":["write"], "thinking":"medium"
     }))
     .await;
     assert_eq!(status, ToolStatus::Ok);
     let requests = alternate.requests();
     assert_eq!(requests.len(), 4);
+    assert_eq!(requests[1].model, model("other", "child"));
+    assert_eq!(requests[2].effort, Some(ion_ai::Effort::Low));
+    assert_eq!(requests[3].effort, Some(ion_ai::Effort::Medium));
     assert!(requests[..3].iter().all(|req| req.tools.is_empty()));
     assert_eq!(requests[3].tools.len(), 1);
     assert_eq!(requests[3].tools[0].name, "write");

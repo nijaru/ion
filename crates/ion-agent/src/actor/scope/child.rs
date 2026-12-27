@@ -85,17 +85,43 @@ fn finish_child(
 pub(in crate::actor) struct Inheritance {
     parent: ion_session::SessionId,
     child: ion_session::SessionId,
-    model: bool,
+    route: Option<crate::ResolvedModel>,
+    routes: Option<Arc<dyn crate::SubagentRoutes>>,
+    effort: Option<ion_ai::Effort>,
+    model: Arc<std::sync::OnceLock<ion_ai::ModelRef>>,
     cwd: bool,
     tools: bool,
+}
+
+fn select_model(
+    profile: &mut RuntimeProfile,
+    route: Option<crate::ResolvedModel>,
+    previous: Option<&ion_ai::ModelRef>,
+    effort: Option<ion_ai::Effort>,
+) -> Result<(), RuntimeError> {
+    if let Some(route) = route {
+        // Even a switch back to the parent's model starts at its configured default.
+        if previous.is_some_and(|model| *model != route.model)
+            || profile.model != route.model
+            || profile.provider.execution_identity() != route.provider.execution_identity()
+        {
+            profile.effort = route.effort;
+        }
+        profile.provider = route.provider;
+        profile.model = route.model;
+        profile.compaction.context_window = route.context_window;
+        profile.max_output = route.max_output.unwrap_or(profile.max_output);
+    }
+    profile.effort = effort.or(profile.effort);
+    profile.validate()
 }
 
 impl Inheritance {
     pub(in crate::actor) fn restore(
         self,
-        profile: &mut RuntimeProfile,
+        mut profile: RuntimeProfile,
         saved: ion_session::sqlite::ReopenState,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<RuntimeProfile, RuntimeError> {
         if saved.head.session != self.child {
             return Err(RuntimeError::InvalidConfig(
                 "child journal session ID does not match resume ID".into(),
@@ -106,31 +132,43 @@ impl Inheritance {
                 "child journal does not belong to this parent session".into(),
             ));
         }
-        if self.model
-            && let Some(model) = saved.model
-            && model != profile.model
+        let mut route = self.route;
+        if route.is_none()
+            && let Some(model) = &saved.model
         {
-            return Err(RuntimeError::InvalidConfig(format!(
-                "child last used {}/{}; specify model explicitly to resume",
-                model.provider.0, model.model.0
-            )));
+            let id = format!("{}/{}", model.provider.0, model.model.0);
+            if let Some(routes) = self.routes {
+                let resolved = routes.resolve(&id).map_err(|err| {
+                    RuntimeError::InvalidConfig(format!("cannot resume model {id}: {err}"))
+                })?;
+                if resolved.model != *model || !resolved.provider.available() {
+                    return Err(RuntimeError::InvalidConfig(format!(
+                        "saved model {id} unavailable"
+                    )));
+                }
+                route = Some(resolved);
+            } else if *model != profile.model || !profile.provider.available() {
+                return Err(RuntimeError::InvalidConfig(format!(
+                    "saved model {id} unavailable"
+                )));
+            }
         }
+        select_model(&mut profile, route, saved.model.as_ref(), self.effort)?;
         if self.cwd
             && let Some(cwd) = saved.workspace
-            && Path::new(&cwd) != profile.cwd()
         {
-            return Err(RuntimeError::InvalidConfig(format!(
-                "child last worked in {cwd}; specify cwd explicitly to resume"
-            )));
+            profile = profile.with_child_cwd(cwd.into())?;
         }
         // Names select current registrations, not historical implementations.
         // Recovery separately checks the entire unfinished turn's authority.
-        if self.tools
-            && let Some(previous) = saved.last_authority
-        {
-            profile.tools.retain_saved(&previous);
+        if self.tools {
+            match saved.last_authority {
+                Some(previous) => profile.tools.retain_saved(&previous),
+                None => profile.tools = Default::default(),
+            }
         }
-        Ok(())
+        let _ = self.model.set(profile.model.clone());
+        Ok(profile)
     }
 }
 
@@ -290,14 +328,24 @@ impl Scope {
             None => (Uuid::now_v7().to_string(), true),
         };
         let session = ion_session::SessionId(id.clone());
-        let inheritance = (!create).then(|| Inheritance {
-            parent: self.session.clone(),
-            child: session.clone(),
-            model: spec.model.is_none(),
-            cwd: spec.cwd.is_none(),
-            tools: spec.tools.is_none(),
-        });
         let mut profile = (*self.profile).clone();
+        let model = Arc::new(std::sync::OnceLock::new());
+        let inheritance = if create {
+            select_model(&mut profile, spec.model, None, spec.effort)?;
+            let _ = model.set(profile.model.clone());
+            None
+        } else {
+            Some(Inheritance {
+                parent: self.session.clone(),
+                child: session.clone(),
+                route: spec.model,
+                routes: spec.routes,
+                effort: spec.effort,
+                model: model.clone(),
+                cwd: spec.cwd.is_none(),
+                tools: spec.tools.is_none(),
+            })
+        };
         profile.restorer = None;
         if let Some(ceiling) = spec.max_tools {
             profile.reserved.clear();
@@ -310,23 +358,6 @@ impl Scope {
         if let Some(prefix) = spec.system_prefix {
             profile.system.insert(0, prefix);
         }
-        if let Some(route) = spec.model {
-            if route.model.provider.0.is_empty() || route.model.model.0.is_empty() {
-                return Err(RuntimeError::InvalidConfig("invalid child model".into()));
-            }
-            // Naming the live route explicitly must not reset a session override.
-            if profile.model != route.model
-                || profile.provider.execution_identity() != route.provider.execution_identity()
-            {
-                profile.effort = route.effort;
-            }
-            profile.provider = route.provider;
-            profile.model = route.model;
-            profile.compaction.context_window = route.context_window;
-            profile.max_output = route.max_output.unwrap_or(profile.max_output);
-        }
-        profile.effort = spec.effort.or(profile.effort);
-        RuntimeProfile::validate_effort(profile.provider.as_ref(), &profile.model, profile.effort)?;
         let path = children_dir
             .as_ref()
             .map(|dir| {
@@ -380,7 +411,7 @@ impl Scope {
             id: Uuid::now_v7(),
             session: session.clone(),
             label: spec.label.map(Arc::from),
-            model: profile.model.clone(),
+            model,
             background: render.is_some(),
             cancel: signal.clone(),
             client: client.clone(),

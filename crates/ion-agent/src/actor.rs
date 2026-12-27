@@ -149,15 +149,21 @@ impl SessionActor {
         // Read under the writer lease, before fixing the child's catalog ceiling.
         if let Some(inheritance) = inheritance {
             let restored = store
-                .call(|s| s.reopen_state())
-                .await
-                .and_then(|saved| inheritance.restore(Arc::make_mut(&mut profile), saved));
-            if let Err(err) = restored {
-                return Err(match store.close().await {
-                    Ok(()) => err,
-                    Err(cleanup) => RuntimeError::with_cleanup(Some(err), cleanup),
-                });
-            }
+                .call(move |s| {
+                    // The snapshot transaction ends before route or workspace I/O.
+                    let saved = s.reopen_state()?;
+                    inheritance.restore(Arc::unwrap_or_clone(profile), saved)
+                })
+                .await;
+            profile = match restored {
+                Ok(restored) => Arc::new(restored),
+                Err(err) => {
+                    return Err(match store.close().await {
+                        Ok(()) => err,
+                        Err(cleanup) => RuntimeError::with_cleanup(Some(err), cleanup),
+                    });
+                }
+            };
         }
 
         let (tx, rx) = mpsc::channel(COMMANDS);
