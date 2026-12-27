@@ -332,6 +332,36 @@ fn buffered_heartbeats_yield_before_consuming_the_entire_body() {
     });
 }
 
+#[tokio::test(start_paused = true)]
+async fn only_nonempty_chat_details_refresh_idle_without_emitting_text() {
+    for data in ["opaque", ""] {
+        let detail = json!({"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.encrypted","data":data}]}}]});
+        let frames = [
+            format!("data: {detail}\n\n"),
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+                .into(),
+        ];
+        let chunks = stream::iter(frames).then(|frame| async move {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            Ok::<_, std::io::Error>(Bytes::from(frame))
+        });
+        let resp = ::http::Response::new(reqwest::Body::wrap_stream(chunks));
+        let mut rx = Incoming::new(
+            resp.into(),
+            WireFormat::ChatCompletions,
+            ProviderId("openrouter".into()),
+            "model",
+            Secrets::default(),
+            timeouts().sse_idle,
+        );
+        if data.is_empty() {
+            assert!(matches!(rx.next().await, Err(WireError::Transport(_))));
+        } else {
+            assert!(matches!(rx.next().await, Ok(Some(StreamEvent::Done(_)))));
+        }
+    }
+}
+
 #[test]
 fn silent_protocol_events_refresh_the_progress_deadline() {
     runtime().block_on(async {

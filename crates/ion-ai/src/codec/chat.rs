@@ -68,15 +68,18 @@ pub(crate) fn encode(
         let mut content = Vec::new();
         let mut calls = Vec::new();
         let mut reasoning = Vec::new();
+        let mut details = Vec::new();
         let api = WireFormat::ChatCompletions;
         for part in &msg.parts {
             match part {
                 ContentPart::Text(s) | ContentPart::ResponsesText { text: s, .. } if !s.is_empty() => content.push(text(s)),
                 ContentPart::Image(img) => content.push(image(img)),
-                ContentPart::Reasoning { text: s, sig, .. }
-                    if replay(part, msg.role, &req.model, api) && sig.as_ref().is_none_or(|sig| sig.payload.is_null()) && !s.trim().is_empty() =>
-                {
-                    reasoning.push(s.as_str());
+                ContentPart::Reasoning { text: s, sig, .. } if replay(part, msg.role, &req.model, api) => {
+                    if let Some(sig) = sig {
+                        details.extend(array(&sig.payload));
+                    } else if !s.trim().is_empty() {
+                        reasoning.push(s.as_str());
+                    }
                 }
                 ContentPart::Text(_) | ContentPart::ResponsesText { .. } | ContentPart::Reasoning { .. } => {}
                 ContentPart::ToolCall { id, name, args, .. } => calls.push(json!({
@@ -123,7 +126,10 @@ pub(crate) fn encode(
             if !calls.is_empty() {
                 val["tool_calls"] = json!(calls);
             }
-            if msg.role == Role::Assistant
+            if !details.is_empty() {
+                // Structured details replace, rather than duplicate, the reasoning stream.
+                val["reasoning_details"] = json!(details);
+            } else if msg.role == Role::Assistant
                 && (!reasoning.is_empty()
                     || matches!(format, Reasoning::DeepSeek | Reasoning::Xiaomi))
             {
@@ -185,6 +191,7 @@ fn image(img: &ImageData) -> Value {
     json!({"type":"image_url","image_url":{"url":data_url(img)}})
 }
 
+mod details;
 mod parse;
 use parse::{CallDelta, Delta, empty_trailer, selected_choice};
 
@@ -193,6 +200,7 @@ pub struct ChatDecoder {
     provider: Option<ProviderId>,
     source: Option<ReplaySource>,
     parts: Vec<ContentPart>,
+    details: details::Details,
     calls: BTreeMap<u64, Call>,
     usage: Option<Usage>,
     id: Option<String>,
@@ -332,6 +340,7 @@ impl ChatDecoder {
         if self.refused && (!self.calls.is_empty() || !delta.calls.is_empty()) {
             return Err(protocol("Chat Completions mixed a refusal with tool calls"));
         }
+        out.buffered |= self.details.append(delta.details, &mut self.budget)?;
         if let Some(s) = delta.reasoning {
             let new = !matches!(self.parts.last(), Some(ContentPart::Reasoning { .. }));
             self.budget.add(usize::from(new), s.len())?;
@@ -339,10 +348,7 @@ impl ChatDecoder {
                 Some(ContentPart::Reasoning { text, .. }) => text.push_str(s),
                 _ => self.parts.push(ContentPart::Reasoning {
                     text: s.into(),
-                    sig: self.provider.clone().map(|provider| OpaqueSig {
-                        provider,
-                        payload: Value::Null,
-                    }),
+                    sig: None,
                     source: self.source.clone(),
                 }),
             }
@@ -450,6 +456,21 @@ impl ChatDecoder {
         if stop == StopReason::MaxTokens {
             self.parts.retain(|part| part.text().is_some());
         } else {
+            if let Some(details) = std::mem::take(&mut self.details).finish(self.provider.take()) {
+                // Details belong to the reply, not to any individual tool call.
+                if let Some(ContentPart::Reasoning { sig, .. }) = self.parts.first_mut() {
+                    *sig = Some(details);
+                } else {
+                    self.parts.insert(
+                        0,
+                        ContentPart::Reasoning {
+                            text: String::new(),
+                            sig: Some(details),
+                            source: self.source.clone(),
+                        },
+                    );
+                }
+            }
             for call in self.calls.values() {
                 self.parts
                     .push(tool(&call.id, &call.name, args(&call.raw)?)?);

@@ -113,6 +113,7 @@ fn decodes_blocks_with_parallel_calls_and_cumulative_usage() {
             cache_write: 9
         }
     );
+    assert!(resp.parts[0].protects_prefix());
     assert!(
         matches!(&resp.parts[2], ContentPart::ToolCall { id, args, .. } if id == "a" && args == &json!({"x":1}))
     );

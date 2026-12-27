@@ -710,6 +710,84 @@ async fn overflow_prune_cannot_spend_the_savings_on_a_command_reminder() {
 }
 
 #[tokio::test]
+async fn chat_reasoning_allows_overflow_recovery_without_repeating_tools() {
+    use ion_ai::{ReplayScope, SseEvent, codec::chat::ChatDecoder};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Chat(ScriptedProvider);
+    impl ModelProvider for Chat {
+        fn stream(&self, req: Arc<Request>) -> StreamFuture<'_> {
+            self.0.stream(req)
+        }
+        fn wire_format(&self) -> Option<WireFormat> {
+            Some(WireFormat::ChatCompletions)
+        }
+        fn replay_scope(&self) -> Option<ReplayScope> {
+            Some(ReplayScope::new("chat", None))
+        }
+    }
+    let round = |id: &str| {
+        let mut dec = ChatDecoder::for_model(model().provider, &model().model.0);
+        dec.feed(&SseEvent {
+            event: None,
+            data: json!({"choices":[{"delta":{"reasoning_content":"plan", "tool_calls":[
+                {"index":0,"id":id,"function":{"name":"large","arguments":"{}"}}
+            ]},"finish_reason":"tool_calls"}]})
+            .to_string(),
+        })
+        .unwrap();
+        vec![Ok(StreamEvent::Done(dec.finish().unwrap()))]
+    };
+    let provider = Arc::new(Chat(ScriptedProvider::from_events([
+        round("a"),
+        round("b"),
+        round("c"),
+        vec![Err(overflow())],
+        vec![Ok(StreamEvent::Done(say("recovered")))],
+    ])));
+    let count = Arc::new(AtomicUsize::new(0));
+    let executed = count.clone();
+    let large = fn_tool(
+        ToolSpec {
+            name: "large".into(),
+            description: String::new(),
+            schema: json!({"type":"object"}),
+        },
+        move |_: Value, _| {
+            executed.fetch_add(1, Ordering::SeqCst);
+            async {
+                Ok(ToolOutput {
+                    model_view: "x".repeat(20_000),
+                    ..Default::default()
+                })
+            }
+        },
+    );
+    let s = Runtime::builder(provider.clone(), model())
+        .tools(vec![Arc::new(large)])
+        .build()
+        .unwrap()
+        .open_memory()
+        .await
+        .unwrap();
+    let result = s.prompt("three rounds").await.unwrap();
+    assert_eq!(result.outcome, TurnOutcome::Completed);
+    assert_eq!(count.load(Ordering::SeqCst), 3);
+    let requests = provider.0.requests();
+    assert_eq!(requests.len(), 5);
+    let before = &requests[3].messages;
+    let retry = &requests[4].messages;
+    assert_eq!(before.len(), 7);
+    assert!(retry.ends_with(&before[5..]));
+    assert!(matches!(&before[5].parts[0], ContentPart::Reasoning { text, .. } if text == "plan"));
+    assert!(
+        matches!(&before[6].parts[0], ContentPart::ToolResult {call_id, text, ..} if call_id == "c" && text.len() == 20_000)
+    );
+    assert!(ion_ai::json_len(retry).unwrap() < ion_ai::json_len(before).unwrap() / 2);
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn overflow_prunes_a_single_turn_and_retries_only_once() {
     for recover in [true, false] {
         let batch = |ids: &[&str]| {

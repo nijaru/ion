@@ -1,6 +1,6 @@
 use super::*;
 
-fn optional<'a>(val: &'a Value, key: &str) -> Result<Option<&'a str>, WireError> {
+pub(super) fn optional<'a>(val: &'a Value, key: &str) -> Result<Option<&'a str>, WireError> {
     match &val[key] {
         Value::Null => Ok(None),
         Value::String(s) if s.is_empty() => Ok(None),
@@ -50,6 +50,7 @@ fn empty_function(v: &Value) -> bool {
 
 pub(super) struct Delta<'a> {
     pub reasoning: Option<&'a str>,
+    pub details: &'a [Value],
     pub content: Option<&'a str>,
     pub refusal: Option<&'a str>,
     pub calls: &'a [Value],
@@ -74,8 +75,14 @@ impl<'a> Delta<'a> {
             Value::Array(calls) => calls.as_slice(),
             _ => return Err(protocol("invalid Chat Completions tool_calls")),
         };
+        let details = match &val["reasoning_details"] {
+            Value::Null => &[][..],
+            Value::Array(details) => details.as_slice(),
+            _ => return Err(protocol("invalid Chat Completions reasoning_details")),
+        };
         Ok(Self {
             reasoning: optional(val, "reasoning_content")?.or(optional(val, "reasoning")?),
+            details,
             content: optional(val, "content")?,
             refusal: optional(val, "refusal")?,
             calls,

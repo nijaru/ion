@@ -43,11 +43,7 @@ impl<'a> Analysis<'a> {
                     local_operator = false;
                 }
                 Entry::AssistantCommitted { msg, .. } if let Destination::Replay(t) = target => {
-                    if msg
-                        .parts
-                        .iter()
-                        .any(|part| matches!(part, ContentPart::Reasoning { sig: Some(_), .. }))
-                    {
+                    if msg.parts.iter().any(ContentPart::protects_prefix) {
                         signed_through = rec.seq;
                     }
                     // Tracked here so projection needs no second reverse scan:
@@ -56,9 +52,11 @@ impl<'a> Analysis<'a> {
                         if has_calls(msg) {
                             latest = Some(rec.seq);
                         }
-                        if msg.parts.iter().any(|part| {
-                            matches!(part, ContentPart::Reasoning { sig: Some(_), .. } if t.accepts(part))
-                        }) {
+                        if msg
+                            .parts
+                            .iter()
+                            .any(|part| part.protects_prefix() && t.accepts(part))
+                        {
                             signed = Some(rec.seq);
                         }
                     }

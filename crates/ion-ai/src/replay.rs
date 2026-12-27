@@ -35,6 +35,32 @@ impl ReplayScope {
     }
 }
 
+impl ContentPart {
+    /// Whether rewriting the preceding history would invalidate native replay.
+    /// Route affinity alone (notably plain Chat reasoning) is not a barrier.
+    pub fn protects_prefix(&self) -> bool {
+        match self {
+            Self::ResponsesText {
+                replay: Some(_), ..
+            }
+            | Self::ToolCall {
+                replay: Some(_), ..
+            } => true,
+            Self::Reasoning { sig: Some(sig), .. } => match &sig.payload {
+                serde_json::Value::Array(details) => details.iter().any(|d| {
+                    d["signature"].as_str().is_some_and(|s| !s.is_empty())
+                        || (d["type"] == "reasoning.encrypted"
+                            && d["data"].as_str().is_some_and(|s| !s.is_empty()))
+                }),
+                serde_json::Value::String(s) => !s.is_empty(),
+                serde_json::Value::Object(_) => true,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+}
+
 impl ReplaySource {
     pub fn accepts(&self, part: &ContentPart) -> bool {
         let scope = match part {

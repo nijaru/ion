@@ -377,12 +377,9 @@ fn responses_replays_full_input_if_retained_ids_would_change() {
 #[test]
 fn chat_drops_unknown_foreign_and_standalone_reasoning() {
     let mut req = request("llama.cpp");
-    let signed = ContentPart::Reasoning {
+    let plan = ContentPart::Reasoning {
         text: "plan".into(),
-        sig: Some(OpaqueSig {
-            provider: req.model.provider.clone(),
-            payload: Value::Null,
-        }),
+        sig: None,
         source: Some(ReplaySource {
             scope: None,
             model: req.model.clone(),
@@ -392,7 +389,7 @@ fn chat_drops_unknown_foreign_and_standalone_reasoning() {
     req.messages = vec![
         msg(
             Role::Assistant,
-            vec![signed.clone(), ContentPart::Text("".into())],
+            vec![plan.clone(), ContentPart::Text("".into())],
         ),
         msg(
             Role::Assistant,
@@ -403,7 +400,7 @@ fn chat_drops_unknown_foreign_and_standalone_reasoning() {
                     source: None,
                 },
                 ContentPart::Text("answer".into()),
-                signed,
+                plan,
                 call("short"),
             ],
         ),

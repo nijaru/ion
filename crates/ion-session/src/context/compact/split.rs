@@ -84,22 +84,7 @@ fn completed(prefix: &[Record]) -> Option<(&[Record], usize)> {
     for (i, rec) in prefix.iter().enumerate() {
         match &rec.entry {
             Entry::AssistantCommitted { msg, .. } => {
-                if !pending.is_empty()
-                    || msg.parts.iter().any(|part| {
-                        matches!(
-                            part,
-                            ContentPart::Reasoning { sig: Some(_), .. }
-                                | ContentPart::ToolCall {
-                                    replay: Some(_),
-                                    ..
-                                }
-                                | ContentPart::ResponsesText {
-                                    replay: Some(_),
-                                    ..
-                                }
-                        )
-                    })
-                {
+                if !pending.is_empty() || msg.parts.iter().any(ContentPart::protects_prefix) {
                     return None;
                 }
                 first.get_or_insert(i);

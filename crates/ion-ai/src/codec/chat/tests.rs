@@ -428,10 +428,7 @@ fn replays_assistant_reasoning_and_ignores_empty_deltas() {
         [
             ContentPart::Reasoning {
                 text: "plan".into(),
-                sig: Some(OpaqueSig {
-                    provider: req.model.provider.clone(),
-                    payload: Value::Null
-                }),
+                sig: None,
                 source: Some(ReplaySource {
                     scope: None,
                     model: req.model.clone(),
@@ -450,6 +447,106 @@ fn replays_assistant_reasoning_and_ignores_empty_deltas() {
         val["messages"][2],
         json!({"role":"assistant","reasoning_content":"plan","content":"answer"})
     );
+}
+
+#[test]
+fn openrouter_details_replay_once_in_order_on_the_original_route() {
+    let mut req = fixture::request("openrouter");
+    let mut dec = ChatDecoder::for_model(req.model.provider.clone(), &req.model.model.0);
+    let encrypted = json!({"type":"reasoning.encrypted","data":"opaque","id":"e","index":5,"extra":{"keep":true}});
+    dec.feed(&chunk(json!({"reasoning":"private", "reasoning_details":[
+        {"type":"reasoning.text","index":2,"id":"a","text":"pl"},
+        {"type":"reasoning.text","index":3,"id":"b","text":"other","signature":"B"}
+    ]})))
+    .unwrap();
+    for fragment in [
+        json!({"type":"reasoning.text","index":2,"text":"an"}),
+        json!({"type":"reasoning.text","index":2,"signature":"A","format":"anthropic-claude-v1"}),
+        encrypted.clone(),
+        json!({"type":"reasoning.summary","summary":"sum","id":"one"}),
+        json!({"type":"reasoning.summary","summary":"mary","id":"one"}),
+        json!({"type":"reasoning.summary","summary":"next","id":"two"}),
+    ] {
+        let event = chunk(json!({"reasoning_details":[fragment]}));
+        assert!(matches!(dec.frame(&event).unwrap(), Frame::Progress(events) if events.is_empty()));
+    }
+    dec.feed(&chunk(
+        json!({"tool_calls":[{"index":0,"id":"c","function":{"name":"read","arguments":"{}"}}]}),
+    ))
+    .unwrap();
+    dec.feed(&stop("tool_calls")).unwrap();
+    let mut resp = dec.finish().unwrap();
+    let source = ReplaySource {
+        scope: Some(crate::ReplayScope::new("endpoint", Some("account"))),
+        model: req.model.clone(),
+        api: Some(WireFormat::ChatCompletions),
+    };
+    resp.bind_replay(&source);
+    assert!(resp.parts[0].protects_prefix());
+    assert!(source.accepts(&resp.parts[0]));
+    req.messages.push(Message {
+        role: Role::Assistant,
+        parts: resp.parts,
+    });
+    let out = encode_request(&req, "max_tokens").unwrap();
+    let msg = &out["messages"][2];
+    assert_eq!(msg["tool_calls"][0]["id"], "c");
+    assert!(msg.get("reasoning").is_none());
+    assert_eq!(
+        msg["reasoning_details"],
+        json!([
+            {"type":"reasoning.text","index":2,"id":"a","text":"plan","signature":"A","format":"anthropic-claude-v1"},
+            {"type":"reasoning.text","index":3,"id":"b","text":"other","signature":"B"},
+            encrypted,
+            {"type":"reasoning.summary","summary":"summary","id":"one"},
+            {"type":"reasoning.summary","summary":"next","id":"two"},
+        ])
+    );
+    #[cfg(feature = "http")]
+    for (route, account) in [("other", "account"), ("endpoint", "other")] {
+        let target = ReplaySource {
+            scope: Some(crate::ReplayScope::new(route, Some(account))),
+            ..source.clone()
+        };
+        let out = encode_request(&req.for_transport(&target), "max_tokens").unwrap();
+        assert_eq!(out["messages"][2]["tool_calls"], msg["tool_calls"]);
+        assert!(out["messages"][2].get("reasoning_details").is_none());
+        assert!(!out.to_string().contains("private"));
+    }
+    req.model.model.0.push_str("-other");
+    let out = encode_request(&req, "max_tokens").unwrap();
+    assert!(out["messages"][2].get("reasoning_details").is_none());
+}
+
+#[test]
+fn details_are_bounded_and_only_opaque_material_protects_history() {
+    let frame = |detail| chunk(json!({"reasoning_details":[detail]}));
+    for (detail, protected) in [
+        (json!({"type":"reasoning.text","text":"plain"}), false),
+        (json!({"type":"reasoning.summary","summary":"plain"}), false),
+        (json!({"type":"reasoning.text","signature":"signed"}), true),
+        (json!({"type":"reasoning.encrypted","data":"opaque"}), true),
+    ] {
+        let mut dec = ChatDecoder::for_model(ProviderId("openrouter".into()), "model");
+        dec.feed(&frame(detail)).unwrap();
+        dec.feed(&stop("stop")).unwrap();
+        assert_eq!(dec.finish().unwrap().parts[0].protects_prefix(), protected);
+    }
+    let mut dec = ChatDecoder::new();
+    for detail in [
+        json!({"type":"reasoning.text","text":""}),
+        json!({"type":"other","data":"ignore"}),
+    ] {
+        assert!(matches!(dec.frame(&frame(detail)).unwrap(), Frame::Ignored));
+    }
+    let event = frame(json!({"type":"reasoning.encrypted","data":"opaque"}));
+    for _ in 0..budget::MAX_PARTS {
+        dec.feed(&event).unwrap();
+    }
+    assert!(matches!(dec.feed(&event), Err(WireError::Protocol(_))));
+    let mut dec = ChatDecoder::new();
+    dec.budget.add(0, budget::MAX_BYTES - 10).unwrap();
+    assert!(matches!(dec.feed(&event), Err(WireError::Protocol(_))));
 }
 
 #[test]

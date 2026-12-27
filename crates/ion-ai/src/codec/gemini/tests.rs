@@ -396,6 +396,7 @@ fn thought_images_round_trip_as_opaque_parts() {
     ))
     .unwrap();
     let resp = dec.finish().unwrap();
+    assert!(resp.parts[0].protects_prefix());
     for (part, want) in resp.parts.iter().zip(images.as_array().unwrap()) {
         assert!(
             matches!(part, ContentPart::Reasoning { text, sig: Some(sig), .. } if text.is_empty() && sig.payload == *want)

@@ -699,6 +699,7 @@ fn decodes_text_parallel_calls_usage_and_signed_replay() {
     assert!(matches!(dec.finish(), Err(WireError::Protocol(_))));
     assert_eq!(resp.stop, StopReason::ToolUse);
     assert_eq!(resp.response_id.as_deref(), Some("resp_1"));
+    assert!(resp.parts[0].protects_prefix());
     assert_eq!(
         resp.usage.unwrap(),
         Usage {
