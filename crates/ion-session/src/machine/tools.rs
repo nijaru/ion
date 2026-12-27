@@ -180,6 +180,7 @@ fn batch_exit(
     } else if active.is_operator() {
         step.end(turn, TurnOutcome::Completed, wall_ms);
     } else {
+        let recovered = matches!(batch, Batch::Recovered { .. });
         let (generation, mut calls, request) = match batch {
             Batch::Observed(request) => (active.generation, Vec::new(), request),
             Batch::Recovered {
@@ -200,6 +201,16 @@ fn batch_exit(
                 calls,
                 operator: false,
             });
+        } else if active.final_reply || step.plan.entries.iter().any(|entry| {
+            matches!(entry, Entry::ToolResult { evidence, .. } if evidence.reply().is_some())
+        }) {
+            // A sibling may have committed the reply before this observation or
+            // before a crash. Recovery has already settled lost delegations.
+            if recovered {
+                step.end(turn, TurnOutcome::Completed, wall_ms);
+            } else {
+                step.finish(active, TurnOutcome::Completed, wall_ms);
+            }
         } else if !active.steer_pending
             && active.delegations.is_empty()
             && let Some(req) = request.or_else(|| active.after_batch())

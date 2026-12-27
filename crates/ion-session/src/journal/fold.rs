@@ -66,7 +66,9 @@ pub(crate) fn validate_cut(head: &JournalHead) -> Result<(), JournalError> {
         if active.batch_empty()
             && active.in_flight_attempt.is_none()
             && (active.delegations.is_empty()
-                || (active.joining.is_none() && (!active.parked() || active.steer_pending)))
+                || (active.joining.is_none()
+                    && !active.final_reply
+                    && (!active.parked() || active.steer_pending)))
         {
             return Err(transition(
                 "turn must settle, dispatch, or wait for delegated work",
@@ -126,6 +128,7 @@ pub(crate) fn apply_entry(
                 steer_pending: false,
                 compact: None,
                 unseen_unknown: false,
+                final_reply: false,
                 last_attempt_input_rev: Seq(0),
                 context_pruned: false,
                 keep_from: None,
@@ -210,7 +213,11 @@ pub(crate) fn apply_entry(
                     if let Some(attempt) = active.in_flight_attempt.take() {
                         active.next_attempt = next_attempt(attempt)?;
                     }
-                    if !active.is_operator() && active.batch_empty() && !active.stopping {
+                    if !active.is_operator()
+                        && active.batch_empty()
+                        && !active.stopping
+                        && !active.final_reply
+                    {
                         active.start_attempt(seq);
                     }
                 }
@@ -480,7 +487,7 @@ impl ActiveTurnSummary {
         }
     }
 
-    fn batch_empty(&self) -> bool {
+    pub(crate) fn batch_empty(&self) -> bool {
         self.unstarted_calls.is_empty()
             && self.pending_intents.is_empty()
             && self.children.is_empty()
@@ -503,6 +510,7 @@ impl ActiveTurnSummary {
 
     pub(crate) fn parked(&self) -> bool {
         !self.stopping
+            && !self.final_reply
             && self.batch_empty()
             && self.in_flight_attempt.is_none()
             && self.assistant_stop == Some(StopReason::EndTurn)
@@ -518,6 +526,7 @@ impl ActiveTurnSummary {
         match (outcome, &self.assistant_stop) {
             (TurnOutcome::Stopped, _) => self.stopping,
             _ if self.stopping => false,
+            (TurnOutcome::Completed, _) if self.final_reply => true,
             (TurnOutcome::Failed(_), _) if self.unseen_unknown && self.after_batch().is_some() => {
                 true
             }

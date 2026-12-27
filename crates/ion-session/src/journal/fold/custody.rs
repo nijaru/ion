@@ -79,6 +79,19 @@ pub(super) fn apply(
             if active.children.values().any(|child| child.root == *occ) {
                 return Err(transition("tool still owns pending child calls"));
             }
+            if let Some(reply) = evidence.reply() {
+                if *status != ToolStatus::Ok
+                    || active.is_operator()
+                    || compact.is_some()
+                    || active
+                        .pending_intents
+                        .get(occ)
+                        .is_none_or(|p| p.args != *reply)
+                {
+                    return Err(transition("invalid final tool reply"));
+                }
+                active.final_reply = true;
+            }
             active.unseen_unknown |= *status == ToolStatus::Unknown;
             if let Some(req) = compact {
                 let intent = active.pending_intents.get(occ);
@@ -127,6 +140,7 @@ pub(super) fn apply(
             if !active.is_operator()
                 && active.batch_empty()
                 && !active.stopping
+                && !active.final_reply
                 && active.after_batch().is_none()
             {
                 // Only a completed batch creates a new keep boundary. Recovery
@@ -189,6 +203,7 @@ pub(super) fn apply(
                 .remove(occ)
                 .ok_or_else(|| transition("child observation requires a pending intent"))?;
             if !evidence.valid()
+                || evidence.reply().is_some()
                 || (!evidence.is_empty()
                     && (*status == ToolStatus::Skipped || child.generation != active.generation))
             {

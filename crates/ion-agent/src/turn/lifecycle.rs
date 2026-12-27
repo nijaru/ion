@@ -10,6 +10,8 @@ pub struct TurnSummary {
     pub text: String,
     /// UTF-8 byte offset of the last assistant message, if it did not call tools.
     pub answer_start: Option<usize>,
+    /// First successful terminal tool result, independent of clipped model text.
+    pub reply: Option<serde_json::Value>,
     pub usage: Usage,
 }
 
@@ -29,6 +31,7 @@ impl TurnSummary {
 pub struct Output {
     text: String,
     answer_start: Option<usize>,
+    reply: Option<serde_json::Value>,
     usage: Usage,
 }
 
@@ -65,12 +68,17 @@ impl Output {
                 }
                 None
             }
+            Entry::ToolResult { evidence, .. } if self.reply.is_none() => {
+                self.reply = evidence.reply().cloned();
+                None
+            }
             Entry::TurnEnded { turn, outcome, .. } => Some(TurnSummary {
                 turn: *turn,
                 rev: rec.seq,
                 outcome: outcome.clone(),
                 text: std::mem::take(&mut self.text),
                 answer_start: self.answer_start.take(),
+                reply: self.reply.take(),
                 usage: std::mem::take(&mut self.usage),
             }),
             _ => None,
@@ -369,6 +377,7 @@ mod tests {
                         outcome: TurnOutcome::Completed,
                         text: String::new(),
                         answer_start: None,
+                        reply: None,
                         usage: Usage::default(),
                     },
                     next: TurnId(id + 1),
@@ -452,6 +461,7 @@ mod tests {
                 outcome: TurnOutcome::Stopped,
                 text: "partial".into(),
                 answer_start: Some(0),
+                reply: None,
                 usage,
             })]
         );

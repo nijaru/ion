@@ -115,6 +115,8 @@ pub struct ChildSession {
     pub label: Option<String>,
     pub cwd: Option<PathBuf>,
     pub memory: bool,
+    /// Require a final object matching this JSON Schema for this invocation.
+    pub schema: Option<Value>,
     /// Explicit subset of the parent's tools. When omitted, a new child inherits
     /// the active tools; a resumed child keeps only previously active names.
     pub tools: Option<Vec<String>>,
@@ -146,6 +148,7 @@ impl fmt::Debug for ChildSession {
             .field("label", &self.label)
             .field("cwd", &self.cwd)
             .field("memory", &self.memory)
+            .field("schema", &self.schema)
             .field("tools", &self.tools)
             .field("max_tools", &self.max_tools)
             .field("system_prefix", &self.system_prefix)

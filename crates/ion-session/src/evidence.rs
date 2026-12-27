@@ -12,6 +12,7 @@ pub struct ToolEvidence(Option<Box<Fact>>);
 enum Fact {
     Published(Vec<String>),
     Command(CommandReceipt),
+    FinalReply(serde_json::Value),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +45,19 @@ impl ToolEvidence {
         }
     }
 
+    /// The successful call's validated arguments settle the turn after its batch.
+    /// Keep them independent of model-view clipping and artifact retention.
+    pub fn final_reply(args: serde_json::Value) -> Self {
+        Self(Some(Box::new(Fact::FinalReply(args))))
+    }
+
+    pub fn reply(&self) -> Option<&serde_json::Value> {
+        match self.0.as_deref()? {
+            Fact::FinalReply(value) => Some(value),
+            _ => None,
+        }
+    }
+
     pub fn command(receipt: CommandReceipt) -> Self {
         Self(Some(Box::new(Fact::Command(receipt))))
     }
@@ -64,13 +78,14 @@ impl ToolEvidence {
                     ..Default::default()
                 })
             }
-            Some(Fact::Published(_)) => {}
+            Some(Fact::Published(_) | Fact::FinalReply(_)) => {}
         }
     }
 
     pub(crate) fn valid(&self) -> bool {
         match self.0.as_deref() {
             None => true,
+            Some(Fact::FinalReply(args)) => args.is_object(),
             Some(Fact::Published(paths)) => {
                 (1..=Self::MAX_FILES).contains(&paths.len())
                     && paths

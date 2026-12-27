@@ -1357,6 +1357,7 @@ fn lost_settlement_ack_replays_the_saved_answer() {
             rev: head.rev,
             text: "verified".into(),
             answer_start: Some(0),
+            reply: None,
             usage: ion_ai::Usage {
                 output: 4,
                 ..Default::default()

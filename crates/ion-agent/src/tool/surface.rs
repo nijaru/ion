@@ -29,7 +29,7 @@ impl<'a> ToolSurface<'a> {
     /// Compaction controls the enclosing turn. This restriction also applies
     /// to callers that invoke by name without consulting discovery.
     pub(crate) fn direct_only(self, name: &str) -> bool {
-        name == "compact"
+        matches!(name, "compact" | "reply")
     }
 
     /// The caller's own name is hidden from discovery, not a blanket ban

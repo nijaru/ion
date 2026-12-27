@@ -28,6 +28,7 @@ struct Args {
     model: Option<String>,
     thinking: Option<String>,
     resume: Option<String>,
+    schema: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -132,6 +133,7 @@ impl SubagentTool {
         child.cwd = a.cwd;
         child.resume = a.resume;
         child.routes = self.routes.clone();
+        child.schema = a.schema;
         match a.tools {
             Some(names) => {
                 if names.iter().any(|name| name == "subagent") {
@@ -157,7 +159,7 @@ impl SubagentTool {
                 let defaults: Vec<_> = crate::selection::child_defaults(|name| active.has(name))
                     .map(str::to_owned)
                     .collect();
-                if defaults.is_empty() && child.resume.is_none() {
+                if defaults.is_empty() && child.resume.is_none() && child.schema.is_none() {
                     return Err(ToolError::InvalidArgs(
                         "no read-only tools are active; specify tools or [] for reasoning only"
                             .into(),
@@ -192,6 +194,7 @@ impl Tool for SubagentTool {
                 "run": {"type":"string","description":"Live run ID, not a saved resume ID."},
                 "message": {"type":"string","description":"Correction for a running agent."},
                 "background": {"type":"boolean","description":"Continue working while the child runs. Reports arrive automatically; do not poll."},
+                "schema": {"type":"object", "description":"Optional JSON Schema with type object, at most 16 KiB. The child must call reply; the result includes reply instead of prose. Repeat on resume. Works with tools: []."},
                 "prompt": {"type": "string", "description": "Self-contained task, constraints, relevant paths and evidence to return, or a follow-up. Up to 100 KiB."},
                 "label": {"type": "string", "description": "Optional short title for the terminal, one line up to 80 characters."},
                 "tools": {"type": "array", "items": {"type": "string"}, "description": "Omit for active read-only tools and message if enabled (on resume, only previously selected ones). Select only active parent tools except ask and subagent. Include message if enabled for background questions. Request bash or editing tools explicitly each time. [] means reasoning only."},
@@ -319,6 +322,38 @@ fn command_summary(commands: &[CommandSettlement]) -> Option<Value> {
 
 fn output(out: &ChildOutcome, budget: usize) -> ToolOutput {
     let commands = command_summary(&out.close.commands);
+    if let Some(summary) = out.summary()
+        && summary.outcome == TurnOutcome::Completed
+        && let Some(reply) = &summary.reply
+    {
+        let mut view = json!({"outcome":"completed", "reply":reply});
+        if out.journal.is_some() {
+            view["resume"] = json!(out.child_id);
+        }
+        if let Some(commands) = commands {
+            view["commands"] = commands;
+        }
+        let model_view = view.to_string();
+        if model_view.len() <= budget {
+            return ToolOutput {
+                model_view,
+                ..Default::default()
+            };
+        }
+        // Never return malformed or silently partial JSON as a successful answer.
+        if let Some(fields) = view.as_object_mut() {
+            fields.remove("reply");
+        }
+        view["outcome"] = json!("incomplete");
+        view["error"] = json!("reply exceeds output budget");
+        return ToolOutput {
+            model_view: view.to_string(),
+            truncated: true,
+            raw: Some(model_view.into_bytes()),
+            outcome: ToolOutcome::Failure,
+            ..Default::default()
+        };
+    }
     let (text, outcome, error, tool_outcome, max_tokens, meta) = match &out.completion {
         ChildCompletion::Finished(s) => {
             // Tool-round narration is useful partial evidence, never a final answer.
@@ -497,6 +532,7 @@ fn partial_children_and_tight_failures_are_explicit() {
             rev: ion_agent::Seq(1),
             outcome,
             text: "x".repeat(9000),
+            reply: None,
             answer_start: Some(0),
             usage: Default::default(),
         }),
@@ -531,6 +567,7 @@ fn partial_children_and_tight_failures_are_explicit() {
             rev: ion_agent::Seq(1),
             outcome,
             text: "é".repeat(500),
+            reply: None,
             answer_start: Some(0),
             usage: Default::default(),
         }),

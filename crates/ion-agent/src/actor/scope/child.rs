@@ -91,6 +91,7 @@ pub(in crate::actor) struct Inheritance {
     model: Arc<std::sync::OnceLock<ion_ai::ModelRef>>,
     cwd: bool,
     tools: bool,
+    local: crate::ToolCatalog,
 }
 
 fn select_model(
@@ -167,6 +168,7 @@ impl Inheritance {
                 None => profile.tools = Default::default(),
             }
         }
+        profile.tools = profile.tools.overlay(self.local);
         let _ = self.model.set(profile.model.clone());
         Ok(profile)
     }
@@ -175,7 +177,7 @@ impl Inheritance {
 async fn recover_child(
     child: &SessionClient,
     cancel: CancellationToken,
-) -> Result<(), RuntimeError> {
+) -> Result<Option<crate::TurnSummary>, RuntimeError> {
     if let Some(proof) = child.recovery().await? {
         let run = child
             .resume(proof, cancel)
@@ -183,7 +185,8 @@ async fn recover_child(
             .ok_or(ion_session::MachineError::NoActiveTurn)?;
         let end = run.wait().await?;
         let reason = match end.outcome {
-            TurnOutcome::Completed => return Ok(()),
+            // Do not spend another model call after recovering a terminal result.
+            TurnOutcome::Completed => return Ok(end.reply.is_some().then_some(end)),
             TurnOutcome::Failed(err) => err,
             TurnOutcome::Stopped => "stopped".into(),
             TurnOutcome::MaxTokens => "token limit reached".into(),
@@ -193,7 +196,7 @@ async fn recover_child(
         ))
         .into());
     }
-    Ok(())
+    Ok(None)
 }
 
 #[test]
@@ -293,6 +296,49 @@ fn forward_progress(mut observer: Observer, progress: Progress) -> tokio::task::
     })
 }
 
+fn reply_tool(
+    profile: &mut RuntimeProfile,
+    schema: serde_json::Value,
+) -> Result<crate::ToolCatalog, RuntimeError> {
+    if schema.get("type").and_then(|v| v.as_str()) != Some("object")
+        || schema.to_string().len() > 16 * 1024
+    {
+        return Err(ToolError::InvalidArgs(
+            "schema must be an object schema (type: object) of at most 16 KiB".into(),
+        )
+        .into());
+    }
+    if profile.tools.spec("reply").is_some() {
+        return Err(ToolError::InvalidArgs("reply conflicts with a selected tool".into()).into());
+    }
+    profile.system.push(
+        "Finish by calling reply once with your structured answer. Do not substitute prose.".into(),
+    );
+    let tool = crate::fn_tool(
+        ion_ai::ToolSpec {
+            name: "reply".into(),
+            description:
+                "Submit your final answer. This ends the turn after all calls in this batch settle."
+                    .into(),
+            schema,
+        },
+        |args: serde_json::Value, _| async move {
+            Ok(crate::ToolOutput {
+                model_view: "Reply accepted.".into(),
+                evidence: ion_session::ToolEvidence::final_reply(args),
+                ..Default::default()
+            })
+        },
+    )
+    .with_execution_identity("ion-agent:reply:v1")
+    .with_execution_policy(profile.policy.clone())
+    .with_replay(ion_session::ReplayPolicy::Idempotent);
+    // Registration compiles the schema before launch; ordinary tool admission
+    // validates both proposed and replayed arguments against that exact schema.
+    crate::ToolCatalog::new([Arc::new(tool) as Arc<dyn crate::Tool>])
+        .map_err(|err| ToolError::InvalidArgs(err.to_string()).into())
+}
+
 impl Scope {
     pub(crate) async fn launch_child(
         &self,
@@ -329,8 +375,24 @@ impl Scope {
         };
         let session = ion_session::SessionId(id.clone());
         let mut profile = (*self.profile).clone();
+        profile.restorer = None;
+        if let Some(ceiling) = spec.max_tools {
+            profile.reserved.clear();
+            profile.tools = profile.tools.subset(ceiling)?;
+        }
+        let inherit_tools = spec.tools.is_none();
+        if let Some(tools) = spec.tools {
+            profile.reserved.clear();
+            profile.tools = profile.tools.subset(tools)?;
+        }
+        let structured = spec.schema.is_some();
+        let local = match spec.schema {
+            Some(schema) => reply_tool(&mut profile, schema)?,
+            None => Default::default(),
+        };
         let model = Arc::new(std::sync::OnceLock::new());
         let inheritance = if create {
+            profile.tools = profile.tools.overlay(local);
             select_model(&mut profile, spec.model, None, spec.effort)?;
             let _ = model.set(profile.model.clone());
             None
@@ -343,18 +405,10 @@ impl Scope {
                 effort: spec.effort,
                 model: model.clone(),
                 cwd: spec.cwd.is_none(),
-                tools: spec.tools.is_none(),
+                tools: inherit_tools,
+                local,
             })
         };
-        profile.restorer = None;
-        if let Some(ceiling) = spec.max_tools {
-            profile.reserved.clear();
-            profile.tools = profile.tools.subset(ceiling)?;
-        }
-        if let Some(tools) = spec.tools {
-            profile.reserved.clear();
-            profile.tools = profile.tools.subset(tools)?;
-        }
         if let Some(prefix) = spec.system_prefix {
             profile.system.insert(0, prefix);
         }
@@ -445,8 +499,8 @@ impl Scope {
                 biased;
                 () = signal.cancelled() => Err(ToolError::Cancelled.into()),
                 result = async {
-                    if !create {
-                        recover_child(&child, signal.clone()).await?;
+                    if !create && let Some(end) = recover_child(&child, signal.clone()).await? {
+                        return Ok(end);
                     }
                     let _ = client.set(child.client());
                     child.prompt(spec.prompt).await
@@ -457,6 +511,16 @@ impl Scope {
             }
             let close = child.close_with(CloseMode::StopAndJoin).await;
             let result = match result {
+                Ok(summary)
+                    if structured
+                        && summary.outcome == TurnOutcome::Completed
+                        && summary.reply.is_none() =>
+                {
+                    Err(ToolError::Failed(
+                        "child completed without calling reply; repeat schema on resume".into(),
+                    )
+                    .into())
+                }
                 Ok(summary) => Ok(ChildCompletion::Finished(summary)),
                 Err(RuntimeError::Tool(ToolError::Cancelled)) if journal.is_some() => {
                     Ok(ChildCompletion::Cancelled)

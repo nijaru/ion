@@ -489,6 +489,112 @@ async fn lost_message_ack_fences_only_the_uncertain_journal() {
 }
 
 #[tokio::test]
+async fn lost_reply_ack_recovers_the_object_without_another_model_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = serde_json::json!({"answer":[1,2,3]});
+    let script = Arc::new(ScriptedProvider::new([Response {
+        parts: vec![ContentPart::ToolCall {
+            id: "a".into(),
+            name: "finish".into(),
+            args: args.clone(),
+            replay: None,
+        }],
+        stop: StopReason::ToolUse,
+        usage: None,
+        response_id: None,
+    }]));
+    let tool = crate::fn_tool(
+        ion_ai::ToolSpec {
+            name: "finish".into(),
+            description: String::new(),
+            schema: serde_json::json!({"type":"object"}),
+        },
+        |args, _| async move {
+            Ok(crate::ToolOutput {
+                evidence: ion_session::ToolEvidence::final_reply(args),
+                ..Default::default()
+            })
+        },
+    )
+    .with_replay(ion_session::ReplayPolicy::Idempotent);
+    let rt = Runtime::builder(script.clone(), model())
+        .tools(vec![Arc::new(tool)])
+        .build()
+        .unwrap();
+    let (session, old) = lose_end_ack(&rt, &dir.path().join("reply.db")).await;
+    assert!(session.recovery().await.unwrap().is_none());
+    let saved = session.wait(old.turn()).await.unwrap();
+    assert_eq!(saved.reply, Some(args));
+    assert_eq!(saved.outcome, TurnOutcome::Completed);
+    assert_eq!(script.requests().len(), 1);
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn reply_before_lost_sibling_survives_batch_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("batch.db");
+    let args = serde_json::json!({"answer":42});
+    let script = Arc::new(ScriptedProvider::new([Response {
+        parts: ["answer", "sibling"]
+            .into_iter()
+            .map(|name| ContentPart::ToolCall {
+                id: name.into(),
+                name: name.into(),
+                args: args.clone(),
+                replay: None,
+            })
+            .collect(),
+        stop: StopReason::ToolUse,
+        usage: None,
+        response_id: None,
+    }]));
+    let spec = |name: &str| ion_ai::ToolSpec {
+        name: name.into(),
+        description: String::new(),
+        schema: serde_json::json!({"type":"object"}),
+    };
+    let reply = crate::fn_tool(spec("answer"), |args, _| async move {
+        Ok(crate::ToolOutput {
+            evidence: ion_session::ToolEvidence::final_reply(args),
+            ..Default::default()
+        })
+    })
+    .with_replay(ion_session::ReplayPolicy::Idempotent);
+    let sibling = crate::fn_tool(spec("sibling"), |_: serde_json::Value, _| async move {
+        panic!("unsafe sibling must not be released or replayed")
+    });
+    let rt = Runtime::builder(script.clone(), model())
+        .tools(vec![Arc::new(reply), Arc::new(sibling)])
+        .build()
+        .unwrap();
+    let s = rt.open_new(&path).await.unwrap();
+    s.port
+        .commit(|s| {
+            s.lose_ack = Some("final_reply");
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        s.prompt("answer").await,
+        Err(RuntimeError::Journal(
+            ion_session::JournalError::CommitUncertain(_)
+        ))
+    ));
+    assert!(s.close().await.is_err());
+    let s = rt.open_existing(path).await.unwrap();
+    let proof = s.recovery().await.unwrap().unwrap();
+    let run = s.resume(proof, Default::default()).await.unwrap().unwrap();
+    let end = run.wait().await.unwrap();
+    assert_eq!(end.reply, Some(args));
+    assert_eq!(end.outcome, TurnOutcome::Completed);
+    assert_eq!(script.requests().len(), 1);
+    assert!(s.page(Seq(0), 64).await.unwrap().iter().any(|rec| matches!(&rec.entry, Entry::ToolResult {tool, status:ion_session::ToolStatus::Unknown, ..} if tool == "sibling")));
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn lost_settlement_ack_returns_saved_answer_without_repeating_effects() {
     struct Append(PathBuf);
     impl crate::Tool for Append {
@@ -564,6 +670,7 @@ async fn lost_settlement_ack_returns_saved_answer_without_repeating_effects() {
         rev: records.last().unwrap().seq,
         text: "saved answer".into(),
         answer_start: Some(0),
+        reply: None,
         usage: Usage {
             input: 10,
             output: 3,

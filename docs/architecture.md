@@ -104,6 +104,13 @@ settles only after they join. Recovery retains committed reports and marks
 unresolved launches unknown even if the child's final answer is visible:
 that answer cannot prove shutdown. Recovery does not start another child.
 
+A structured delegation adds a direct, idempotent `reply` tool after filtering
+parent tools. Its schema is part of the child's execution authority. The first
+successful terminal result records the validated object as evidence, not as a
+possibly clipped preview. Live execution and recovery settle the remaining
+batch before ending the turn, without another model request. A missing reply
+is a failed delegation, not a prose fallback.
+
 [Messaging](../crates/ion-agent/src/actor/mail.rs) is independent of
 supervision. Each root gets a private `AgentGroup` unless the host explicitly
 shares one. Active tools opt into discovery with `Tool::receives_messages`.

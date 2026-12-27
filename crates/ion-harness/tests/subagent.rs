@@ -6,6 +6,8 @@ mod background;
 mod messages;
 #[path = "subagent/parallel.rs"]
 mod parallel;
+#[path = "subagent/structured.rs"]
+mod structured;
 
 use std::sync::Arc;
 
