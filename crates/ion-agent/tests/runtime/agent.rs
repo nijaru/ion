@@ -425,6 +425,35 @@ async fn keyed_follow_up_retries_bypass_a_held_fifo_without_starting_work() {
 }
 
 #[tokio::test]
+async fn cancelling_queued_follow_ups_preserves_an_accepted_key() {
+    let script = Arc::new(ScriptedProvider::new([say("once")]));
+    let rt = Runtime::builder(script.clone(), model()).build().unwrap();
+    let s = rt.open_memory().await.unwrap();
+    let key = RequestKey("accepted".into());
+    let first = s.submit_keyed(key.clone(), input("first")).await.unwrap();
+    s.wait_task(first.turn()).await.unwrap();
+
+    let head = s.enqueue_follow_up(None, input("held")).await;
+    let retry = s.enqueue_follow_up(Some(key), input("first"));
+    let fresh = s.enqueue_follow_up(Some(RequestKey("fresh".into())), input("new"));
+    s.cancel_follow_ups();
+    timeout(Duration::from_secs(2), async {
+        let existing = retry.await.admit().await.unwrap();
+        assert_eq!(existing.turn(), first.turn());
+        assert!(matches!(existing, Admission::Existing { .. }));
+        assert!(matches!(
+            fresh.await.admit().await,
+            Err(RuntimeError::AdmissionCancelled)
+        ));
+    })
+    .await
+    .unwrap();
+    drop(head);
+    s.close().await.unwrap();
+    assert_eq!(script.requests().len(), 1);
+}
+
+#[tokio::test]
 async fn active_retry_bypasses_the_head_while_fresh_work_waits_for_release() {
     let gate = Arc::new(Notify::new());
     let release = gate.clone();

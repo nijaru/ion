@@ -77,14 +77,16 @@ impl SessionClient {
                         return Ok(existing);
                     }
                 }
-                std::future::pending().await
+                // Cancellation withdraws fresh input, not a receipt. Resolve the
+                // key first, just as submit_guarded does at the FIFO head.
+                cancel.cancelled().await;
+                Err(RuntimeError::AdmissionCancelled)
             };
             let slot = tokio::select! {
                 biased;
                 () = self.tx.closed() => return FollowUp(Ready::Recorded(Err(self.closed()))),
                 head = self.follow_ups.fifo.lock() => head,
                 out = lookup => return FollowUp(Ready::Recorded(out)),
-                () = cancel.cancelled() => return FollowUp(Ready::Recorded(Err(RuntimeError::AdmissionCancelled))),
             };
             FollowUp(Ready::Head {
                 session: self,
