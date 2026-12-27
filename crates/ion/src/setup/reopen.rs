@@ -252,17 +252,16 @@ pub(super) fn resume_selector(
     home: &IonHome,
     binding: &HistoryBinding,
     id: &SessionId,
+    cancel: &ion_agent::CancellationToken,
 ) -> Option<String> {
     if !home.path().is_absolute() || !generated_id(&id.0) {
         return None;
     }
     let selector = format!("id:{}", id.0);
-    let deadline = Instant::now() + Duration::from_millis(25);
     let (path, found) = lookup(
         home,
         Path::new(&selector),
-        LookupScope::Roots,
-        Some(deadline),
+        LookupScope::Verify(&|| cancel.is_cancelled()),
     )
     .ok()??;
     if path != binding.path() || found != *id {
@@ -272,30 +271,31 @@ pub(super) fn resume_selector(
     Some(selector)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum LookupScope {
+enum LookupScope<'a> {
     Roots,
     Inspectable,
+    // Before advertising a command, check every identity directly. Stopping
+    // the scan must never turn an incomplete match into a unique one.
+    Verify(&'a dyn Fn() -> bool),
 }
 
 /// A path is still a path, except for an explicit id: selector or a bare session ID fragment.
 /// The latter must refer to an existing journal; it can never create a file.
 pub(crate) fn resolve_arg(home: &IonHome, arg: &Path) -> Result<Option<(PathBuf, SessionId)>> {
-    lookup(home, arg, LookupScope::Roots, None)
+    lookup(home, arg, LookupScope::Roots)
 }
 
 pub(crate) fn resolve_inspect_arg(
     home: &IonHome,
     arg: &Path,
 ) -> Result<Option<(PathBuf, SessionId)>> {
-    lookup(home, arg, LookupScope::Inspectable, None)
+    lookup(home, arg, LookupScope::Inspectable)
 }
 
 fn lookup(
     home: &IonHome,
     arg: &Path,
-    scope: LookupScope,
-    deadline: Option<Instant>,
+    scope: LookupScope<'_>,
 ) -> Result<Option<(PathBuf, SessionId)>> {
     let Some(raw) = arg.to_str() else {
         return Ok(None);
@@ -318,7 +318,7 @@ fn lookup(
         Err(err) => return Err(err.into()),
     };
     let mut dirs = vec![dir.clone()];
-    if scope == LookupScope::Inspectable {
+    if matches!(scope, LookupScope::Inspectable) {
         let children = dir.join(ion_agent::ChildSession::CHILDREN_DIR);
         if fs::symlink_metadata(&children)
             .ok()
@@ -338,9 +338,10 @@ fn lookup(
             Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
             Err(err) => return Err(err.into()),
         };
-        let mut catalog = deadline.is_none().then(|| recent::Catalog::load(&dir));
+        let mut catalog =
+            (!matches!(scope, LookupScope::Verify(_))).then(|| recent::Catalog::load(&dir));
         for file in files {
-            if deadline.is_some_and(|end| Instant::now() >= end) {
+            if matches!(scope, LookupScope::Verify(stop) if stop()) {
                 return Ok(None);
             }
             let file = file?;
@@ -352,7 +353,7 @@ fn lookup(
                 let Some(row) = catalog.read(&path) else {
                     continue;
                 };
-                if scope == LookupScope::Roots && row.delegated {
+                if matches!(scope, LookupScope::Roots) && row.delegated {
                     continue;
                 }
                 row.id
@@ -410,7 +411,7 @@ impl super::Setup {
                 && path.extension().is_some_and(|ext| ext == "db")
                 && path.parent() == home.sessions().canonicalize().ok().as_deref()
                 && matches!(
-                    lookup(&home, Path::new(&id), LookupScope::Roots, Some(deadline)),
+                    lookup(&home, Path::new(&id), LookupScope::Verify(&|| Instant::now() >= deadline)),
                     Ok(Some((p, _))) if p == path
                 )
             {

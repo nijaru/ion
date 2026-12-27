@@ -210,8 +210,9 @@ environment, including in noninteractive modes. Only the terminal gets the
 [reporter](../crates/ion-tui/src/screen/output/resume.rs). The host
 [builds an argument list](../crates/ion/src/setup/terminal/resume.rs) from
 a verified journal and a small set of switches, never from raw launch arguments.
-A session change replaces or withdraws the report. Losing the terminal doesn't
-clear it. A terminal's decision to restart Ion grants no authority to recover
+Switching withdraws the old report before checking the next journal.
+Verification runs alongside input and rendering. Only a complete, unique
+lookup can publish a new command. Losing the terminal doesn't clear it. A terminal's decision to restart Ion grants no authority to recover
 a turn or repeat a tool call.
 
 ## Human decisions

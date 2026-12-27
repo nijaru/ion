@@ -17,10 +17,13 @@ impl Host<'_> {
         let flags = launch_flags(self.cli, self.setup.opts.access)?;
         let home = self.setup.home.clone();
         let id = session.id().clone();
-        let selector =
-            tokio::task::spawn_blocking(move || reopen::resume_selector(&home, &binding, &id))
-                .await
-                .ok()??;
+        let cancel = ion_agent::CancellationToken::new();
+        let _guard = cancel.clone().drop_guard();
+        let selector = tokio::task::spawn_blocking(move || {
+            reopen::resume_selector(&home, &binding, &id, &cancel)
+        })
+        .await
+        .ok()??;
         // Never trust argv[0], repeat a prompt or rely on a new shell's PATH.
         // --cwd overrides a journal's possibly different recorded workspace.
         let exe = std::env::current_exe().ok()?;

@@ -57,6 +57,38 @@ fn id_index_tracks_missing_moved_duplicate_and_replaced_journals() {
 }
 
 #[test]
+fn program_resume_verifies_the_whole_archive_before_advertising_a_journal() {
+    let (_temp, home) = home();
+    let dir = home.sessions();
+    let id = SessionId(uuid::Uuid::now_v7().to_string());
+    let live = SqliteJournal::open_new_in(
+        dir.join(format!("{}.db", id.0)),
+        id.clone(),
+        home.path().to_str(),
+    )
+    .unwrap();
+    let binding = live.history_binding().unwrap();
+    let cancel = CancellationToken::new();
+    let selector = || crate::setup::reopen::resume_selector(&home, &binding, &id, &cancel);
+    let source = dir.join("other.db");
+    named(&source, "other", home.path());
+    // Backups of unrelated journals cannot change this exact selector.
+    for i in 0..256 {
+        fs::copy(&source, dir.join(format!("copy-{i}.db"))).unwrap();
+    }
+    assert_eq!(selector(), Some(format!("id:{}", id.0)));
+    let extra = dir.join("duplicate.db");
+    fs::write(&extra, b"not a journal").unwrap();
+    assert_eq!(selector(), None);
+    fs::remove_file(&extra).unwrap();
+    named(&extra, &id.0, home.path());
+    assert_eq!(selector(), None);
+    fs::remove_file(extra).unwrap();
+    cancel.cancel();
+    assert_eq!(selector(), None);
+}
+
+#[test]
 fn exact_resume_never_substitutes_a_fork_or_creates_a_missing_journal() {
     let (_temp, home) = home();
     let id = uuid::Uuid::now_v7().to_string();

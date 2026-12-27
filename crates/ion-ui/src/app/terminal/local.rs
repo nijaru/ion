@@ -93,13 +93,16 @@ async fn interact<W: Write, H: TuiHost>(
         .and_then(crate::app::history::Reader::start);
     let (mut observer, status) = session.observe_with_status().await?;
     app.session = Snapshot::read(session, host).await?;
-    if let Some(resume) = &mut app.program_resume {
-        let command = match &app.session.settings {
-            Some(settings) => host.program_resume(session, &settings.cwd).await,
-            None => None,
-        };
-        resume.set(command);
-    }
+    // Verifying uniqueness may read the whole archive. Retire the old
+    // command now, but don't block input or first paint on the new one.
+    // This future belongs to this attachment and drops on switch or exit.
+    let mut registration = app.program_resume.as_mut().and_then(|resume| {
+        resume.set(None);
+        let cwd = app.session.settings.as_ref()?.cwd.clone();
+        Some(Box::pin(
+            async move { host.program_resume(session, &cwd).await },
+        ))
+    });
     app.recall_through = Some(status.rev);
     if let Err(err) = app.sync_input_history(host).await {
         app.status = Some(err.into());
@@ -440,6 +443,12 @@ async fn interact<W: Write, H: TuiHost>(
             // leaves the descriptor readable, so don't spin on readiness.
             ready = input, if (!sending && !app.holds_draft()) || events.is_empty() => ready?,
             res = signal.recv(false) => return Err(TuiError::Signal(res?)),
+            command = optional(registration.as_mut()) => {
+                registration = None;
+                if let Some(resume) = &mut app.program_resume {
+                    resume.set(command);
+                }
+            }
             result = optional(branch.as_mut()) => {
                 branch = None;
                 if !app.session.refresh {

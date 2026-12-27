@@ -78,8 +78,8 @@ async fn authenticated_commands_follow_the_attached_journal_and_clear_on_quit() 
     tty.reply_cursor().await;
     let first = command(&mut tty, &cwd).await;
     assert_eq!(first[5..], ["--no-skills", "--read-only"]);
-    tty.until("\x1b[?25h").await;
     tty.send("/new\r").await;
+    assert_eq!(report(&mut tty).await, "clear=1");
     let second = command(&mut tty, &cwd).await;
     assert_ne!(first[2], second[2]);
     for argv in [&first, &second] {
@@ -131,7 +131,6 @@ async fn terminal_shutdown_keeps_the_record_and_restarts_without_replaying_work(
             assert_eq!(args, argv[1..]);
         }
         args = argv[1..].to_vec();
-        tty.until("\x1b[?25h").await;
         kill(Pid::from_raw(tty.child.id().unwrap() as i32), signal).unwrap();
         assert_eq!(
             timeout(WAIT, tty.child.wait())
@@ -165,7 +164,6 @@ async fn editor_cannot_claim_the_terminal_and_unverifiable_switch_retires_the_re
     tty.reply_cursor().await;
     let cwd = cli.path().canonicalize().unwrap();
     let first = command(&mut tty, &cwd).await;
-    tty.until("\x1b[?25h").await;
     tty.send("draft\x07").await;
     tty.reply_cursor().await;
     assert_eq!(command(&mut tty, &cwd).await, first);
@@ -190,8 +188,12 @@ async fn skips_ephemeral_external_and_unsafe_launches() {
     ] {
         let mut tty = Pty::open(cli.cmd(args).env("OSC7577_TOKEN", TOKEN));
         tty.reply_cursor().await;
-        assert!(!String::from_utf8_lossy(&tty.take_until("\x1b[?25h").await).contains(OSC));
-        tty.send("/quit\r").await;
+        let mut output = tty.take_until("\x1b[?25h").await;
+        // Registration is asynchronous. Exercise input after first paint too.
+        tty.send("still editing").await;
+        output.extend(tty.take_until("still editing").await);
+        assert!(!String::from_utf8_lossy(&output).contains(OSC));
+        tty.send("\x15/quit\r").await;
         tty.done().await;
     }
 }
