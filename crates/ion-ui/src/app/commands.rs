@@ -219,7 +219,6 @@ pub(super) enum Choice {
     Request(uuid::Uuid),
     RequestLine(usize),
     Allow,
-    CurrentTask,
     NewTask,
     Navigate(std::sync::Arc<navigation::Target>),
     MoreSessions,
@@ -732,10 +731,6 @@ impl TuiApp {
                 }
                 Choice::RequestLine(_) | Choice::Allow => return true,
                 Choice::Task(id) => Action::Attach(id),
-                Choice::CurrentTask => {
-                    self.menu = None;
-                    return true;
-                }
                 Choice::NewTask => Action::New,
                 Choice::Navigate(target) => std::sync::Arc::unwrap_or_clone(target).select(),
                 Choice::MoreSessions => {

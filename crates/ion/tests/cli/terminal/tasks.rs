@@ -204,6 +204,70 @@ async fn fullscreen_task_returns_to_the_same_prompt_line_after_a_late_answer() {
 }
 
 #[tokio::test]
+async fn parked_shell_finishes_in_the_open_picker_and_restores_its_draft() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    save(&cli, vec![route("test", sock.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--fullscreen"]));
+    tty.ready().await;
+    tty.send("!sleep 0.1; until test -e go; do sleep 0.1; done; echo shell'_done'\r")
+        .await;
+    tty.until_visible("sleep 0.1").await;
+    tty.send("park this\x0e").await;
+    tty.until_visible("Open tasks (1/1)").await;
+    tty.send("\r\x0e").await;
+    tty.until_frame("parked shell", |s| {
+        s.contains("Open tasks (1/2)") && s.contains("draft · running")
+    })
+    .await;
+    fs::write(cli.path().join("go"), "").unwrap();
+    tty.until_visible("draft · finished").await;
+    tty.send("\r").await;
+    tty.until_frame("original shell and draft", |s| {
+        s.contains("shell_done") && s.contains("park this") && !s.contains("Open tasks")
+    })
+    .await;
+    tty.send("\x15/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
+async fn open_tasks_keeps_the_filtered_selection_when_a_parked_run_finishes() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    save(&cli, vec![route("test", sock.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--fullscreen"]));
+    tty.ready().await;
+    tty.send("review change\r").await;
+    let (mut alpha, _) = request(&sock).await;
+    tty.send("/new\rreview change\r").await;
+    let (_beta, _) = request(&sock).await;
+    tty.send("/new\rthird draft\x0e").await;
+    tty.until_visible("+ New task").await;
+    tty.send("review\x1b[B").await;
+    tty.until_frame("second filtered task running", |s| {
+        s.contains("Open tasks (2/2)") && s.matches("running").count() == 2
+    })
+    .await;
+    let screen = tty.parser.screen().contents();
+    assert!(screen.contains("#1") && screen.contains("#2"), "{screen}");
+    say(&mut alpha, "alpha complete").await;
+    tty.until_frame("same selection after background completion", |s| {
+        s.contains("Open tasks (2/2)")
+            && s.lines()
+                .any(|l| l.contains("review") && l.contains("#1 · finished"))
+            && s.lines()
+                .any(|l| l.contains("review") && l.contains("#2 · running"))
+    })
+    .await;
+    tty.send("\r").await;
+    tty.until_idle("alpha complete").await;
+    assert!(!tty.parser.screen().contents().contains("third draft"));
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn new_and_tasks_switch_memory_owners_without_sending_the_draft() {
     timeout(WAIT * 2, memory_tasks()).await.unwrap();
 }
@@ -220,8 +284,8 @@ async fn memory_tasks() {
     let (mut second, req) = request(&sock).await;
     assert_eq!(conversation(&req), [("user", "second request")]);
     tty.send("/tasks\r").await;
-    tty.until_frame("both tasks running", |s| {
-        s.contains("Open tasks") && s.matches("running").count() == 2
+    tty.until_frame("only the parked task and new task are destinations", |s| {
+        s.contains("Open tasks (1/2)") && s.contains("running") && s.contains("+ New task")
     })
     .await;
     tty.send("\r").await;

@@ -29,6 +29,7 @@ pub(super) enum Next<H> {
 
 impl TuiApp {
     fn park_task(&mut self) -> Parked {
+        let label = self.task_label();
         let mut composer = std::mem::take(&mut self.composer);
         composer.park_history();
         // Only committed items have stable identities across replay. A live
@@ -39,7 +40,7 @@ impl TuiApp {
             .filter(|a| self.mode == Mode::Fullscreen && matches!(a, Anchor::Item { .. }));
         Parked {
             composer,
-            prompt: self.task_prompt(),
+            label,
             anchor,
         }
     }

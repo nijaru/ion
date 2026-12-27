@@ -807,14 +807,17 @@ async fn reopen_recovers_with_the_saved_route_and_workspace() {
             tty.until("Moved 1 queued prompt to draft").await;
             let before = SqliteHistory::open(&path).unwrap().header().unwrap().rev;
             tty.send("\x0e").await;
-            tty.until_frame("paused and running tasks", |s| {
-                s.contains("Open tasks") && s.contains("paused") && s.contains("running")
+            tty.until_frame("running task parked", |s| {
+                s.contains("Open tasks (1/2)") && s.contains("running")
             })
             .await;
             tty.send("\r").await;
             tty.until_visible("queued for review").await;
             tty.send("\x0e").await;
-            tty.until_visible("Open tasks").await;
+            tty.until_frame("paused task parked", |s| {
+                s.contains("Open tasks (1/2)") && s.contains("paused")
+            })
+            .await;
             tty.send("\r").await;
             tty.until_frame("still paused", |s| {
                 s.contains("/recover") && !s.contains("Open tasks")

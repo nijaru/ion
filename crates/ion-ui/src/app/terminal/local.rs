@@ -109,7 +109,7 @@ pub(super) async fn drive<W: Write, H: TuiHost>(
     }
     // A physical turn can settle before its task joins. Keep the original
     // run receipt through detach, even if the new snapshot already looks idle.
-    use futures_util::FutureExt;
+    use futures_util::{FutureExt, StreamExt, stream::FuturesUnordered};
     let mut task = match &waits.run {
         Some(run) => Some(run.wait().boxed()),
         None => status
@@ -131,6 +131,7 @@ pub(super) async fn drive<W: Write, H: TuiHost>(
     let mut command: Option<(CancellationToken, _)> = None;
     let mut readers = artifacts::Jobs::default();
     let mut discovery = discovery::Jobs::default();
+    let mut task_updates = FuturesUnordered::new();
     let mut skills = skill::Jobs::default();
     // A startup picker has no underlying conversation to fall back to.
     let picking = app.sessions_scope().is_some();
@@ -154,6 +155,9 @@ pub(super) async fn drive<W: Write, H: TuiHost>(
         let confirming = !review_typeahead && app.pump_input(events, out)?;
         if !confirming {
             app.refresh_agents(session);
+            if !task_updates.is_empty() && !app.tasks_open() {
+                task_updates.clear();
+            }
         }
         if opening || !confirming {
             app.refresh_commands(session, opening, task.is_none());
@@ -341,7 +345,7 @@ pub(super) async fn drive<W: Write, H: TuiHost>(
                 Action::Logout(id) => {
                     auth::logout(session, host, app, &id).await?;
                 }
-                Action::Tasks => app.show_tasks(session, parked).await,
+                Action::Tasks => task_updates = app.show_tasks(parked),
                 Action::New
                 | Action::Attach(_)
                 | Action::Switch(_)
@@ -480,6 +484,7 @@ pub(super) async fn drive<W: Write, H: TuiHost>(
             }
             // Keep a local navigation + confirmation pair on the same snapshot.
             result = discovery.wait(app, host, session, picking), if !confirming => result?,
+            Some(row) = task_updates.next(), if !confirming && !task_updates.is_empty() => app.refresh_task(row),
             _ = optional(changes.as_mut().map(|rx| rx.changed())), if !confirming => app.refresh_inbox(host.inbox()),
             loaded = readers.wait() => loaded.apply(app),
             _ = tokio::time::sleep_until((now + tick).into()) => {}
