@@ -1,5 +1,5 @@
 use super::{ResultSlot, SessionActor, Settlement};
-use crate::turn::lifecycle::{Change, Join, continuation};
+use crate::turn::lifecycle::{Change, Join, Succession, continuation};
 use crate::{RuntimeError, ToolError};
 use ion_session::{MachineError, TurnId};
 use std::sync::Arc;
@@ -27,6 +27,31 @@ pub(super) async fn stop_request(task: &mut Option<Task>) -> Option<Stop> {
 }
 
 impl Task {
+    fn succeed(
+        slot: &mut Option<Self>,
+        succession: Succession,
+        cleanup_start: &mut usize,
+        errors: usize,
+    ) {
+        match succession {
+            Succession::Inherit => {
+                assert!(slot.is_some(), "continuation without run custody");
+            }
+            Succession::Acquire => {
+                // A released task can still be present for late subscribers.
+                *cleanup_start = errors;
+                let (request, stop) = mpsc::channel(1);
+                *slot = Some(Self {
+                    stop_pending: false,
+                    stop_error: None,
+                    request,
+                    stop: Some(stop),
+                    joined: watch::channel(None).0,
+                });
+            }
+        }
+    }
+
     pub(super) fn close_stops(&mut self) {
         self.stop = None;
         self.stop_pending = false;
@@ -65,17 +90,28 @@ impl SessionActor {
     }
 
     pub(super) fn track(&mut self, change: Change) {
-        let (ended, active) = match change {
-            Change::Start(turn) => (None, Some(turn)),
-            Change::Continue { ended, next } => (Some(ended), Some(next)),
+        let (ended, successor) = match change {
+            Change::Start(turn) => (None, Some((turn, Succession::Acquire))),
+            Change::Continue {
+                ended,
+                next,
+                succession,
+            } => (Some(ended), Some((next, succession))),
             Change::End(summary) => (Some(summary), None),
         };
-        self.cancel = active.map(|_| self.root.child_token());
-        let start = ended.is_none();
-        if active.is_some() && (start || self.task.is_none()) {
-            self.membership
-                .start(&self.id, self.profile.tools.receives_messages());
-        } else if active.is_none() {
+        self.cancel = successor.map(|_| self.root.child_token());
+        if let Some((_, succession)) = successor {
+            Task::succeed(
+                &mut self.task,
+                succession,
+                &mut self.cleanup_start,
+                self.report.cleanup_errors.len(),
+            );
+            if succession == Succession::Acquire {
+                self.membership
+                    .start(&self.id, self.profile.tools.receives_messages());
+            }
+        } else {
             self.membership.leave();
         }
         if let Some(summary) = ended {
@@ -83,28 +119,13 @@ impl SessionActor {
                 turn: summary.turn,
                 outcome: summary.outcome.clone(),
                 rev: summary.rev,
-                continuation: active,
+                continuation: successor.map(|(turn, _)| turn),
             };
             self.settled.send_replace(Some(Ok(Arc::new(summary))));
             self.publish(notice);
-            if active.is_none() {
-                return;
-            }
         }
-        self.settled = watch::channel(None).0;
-        // A continuation inherits its predecessor's cleanup, including when
-        // an interrupt arrives after the next physical turn has begun.
-        // Passive recovery can continue without an admitted task to inherit.
-        if start || self.task.is_none() {
-            self.cleanup_start = self.report.cleanup_errors.len();
-            let (request, stop) = mpsc::channel(1);
-            self.task = Some(Task {
-                stop_pending: false,
-                stop_error: None,
-                request,
-                stop: Some(stop),
-                joined: watch::channel(None).0,
-            });
+        if successor.is_some() {
+            self.settled = watch::channel(None).0;
         }
     }
 
@@ -188,5 +209,60 @@ impl SessionActor {
             }
             .into());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::turn::lifecycle::Lifecycle;
+    use ion_session::{Entry, PromptOrigin, Record, Seq, TurnOutcome, WallMs};
+
+    #[test]
+    fn passive_successor_replaces_released_task_and_cleanup_baseline() {
+        let mut runs = Lifecycle::default();
+        let start = |id, origin| Record {
+            seq: Seq(id * 2),
+            entry: Entry::TurnStarted {
+                turn: TurnId(id),
+                origin,
+                key: None,
+                input: ion_ai::Message {
+                    role: ion_ai::Role::User,
+                    parts: vec![],
+                },
+                wall_ms: WallMs(1),
+            },
+        };
+        let end = |id| Record {
+            seq: Seq(id * 2 + 1),
+            entry: Entry::TurnEnded {
+                turn: TurnId(id),
+                outcome: TurnOutcome::Completed,
+                wall_ms: WallMs(2),
+            },
+        };
+        let mut slot = None;
+        let mut baseline = 0;
+        runs.committed(&[start(1, PromptOrigin::User)]);
+        Task::succeed(&mut slot, Succession::Acquire, &mut baseline, 0);
+        let old = slot.as_mut().unwrap();
+        let joined = old.joined.subscribe();
+        let stop = old.request.clone();
+        runs.committed(&[end(1)]);
+        runs.idle(Join::CleanupFailed).unwrap();
+        old.finish(Err(ToolError::Cleanup("old".into()).into()));
+
+        let changes = runs.committed(&[end(2), start(3, PromptOrigin::Continuation)]);
+        let [Change::Continue { succession, .. }] = changes.as_slice() else {
+            panic!("expected a passive successor");
+        };
+        Task::succeed(&mut slot, *succession, &mut baseline, 1);
+        let new = slot.unwrap();
+        assert_eq!(baseline, 1);
+        assert!(joined.borrow().as_ref().unwrap().is_err());
+        assert!(new.joined.borrow().is_none());
+        assert!(stop.is_closed());
+        assert!(!new.request.is_closed());
     }
 }

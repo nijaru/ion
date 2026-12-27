@@ -97,14 +97,24 @@ enum Phase {
     Released,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Succession {
+    Inherit,
+    Acquire,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Change {
     Start(TurnId),
-    Continue { ended: TurnSummary, next: TurnId },
+    Continue {
+        ended: TurnSummary,
+        next: TurnId,
+        succession: Succession,
+    },
     End(TurnSummary),
 }
 
-/// Include cleanup from every physical turn since `Change::Start`.
+/// Include cleanup from every physical turn since acquiring the run.
 pub enum Join {
     Pending,
     Clean,
@@ -150,13 +160,19 @@ impl Lifecycle {
                     .filter(|run| run.last == ended.turn && run.phase == Phase::Active);
                 if let Some(next) = records.peek().and_then(|r| continuation(&ended, &r.entry)) {
                     records.next();
-                    if let Some(run) = active {
+                    let succession = if let Some(run) = active {
                         run.last = next;
+                        Succession::Inherit
                     } else {
                         // Passive recovery owns only the newly admitted work.
                         self.start(next);
-                    }
-                    changes.push(Change::Continue { ended, next });
+                        Succession::Acquire
+                    };
+                    changes.push(Change::Continue {
+                        ended,
+                        next,
+                        succession,
+                    });
                 } else {
                     if let Some(run) = active {
                         run.phase = Phase::Ended {
@@ -323,6 +339,7 @@ mod tests {
             changes.as_slice(),
             [Change::Continue {
                 next: TurnId(8),
+                succession: Succession::Acquire,
                 ..
             }]
         ));
@@ -355,6 +372,7 @@ mod tests {
                         usage: Usage::default(),
                     },
                     next: TurnId(id + 1),
+                    succession: Succession::Inherit,
                 }]
             );
             assert_eq!(runs.idle(Join::Clean), None);
@@ -478,6 +496,7 @@ mod tests {
                 Change::Start(TurnId(7)),
                 Change::Continue {
                     next: TurnId(8),
+                    succession: Succession::Inherit,
                     ..
                 }
             ]
