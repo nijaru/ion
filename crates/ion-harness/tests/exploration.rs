@@ -788,16 +788,12 @@ fn skill_discovery_and_system_prompt_use_progressive_disclosure() {
     let prompt = build_system_prompt(opts);
     for text in [
         "inside Ion",
-        "<tools>",
+        "Keep questions, reviews and planning read-only",
+        "Preserve unrelated work",
         "Verify changes before reporting success",
         "check what took effect before retrying",
-        "command_id",
-        "fresh shell",
-        "yield_ms",
-        "Batch unique replacements",
-        "Use bash for file operations like ls, rg, find",
+        "command_id before starting dependent work",
         "Read a file before editing it.",
-        "- compact:",
         "<addendum>\nappended",
         "<project_context>",
         "<project_instructions path=",
@@ -813,49 +809,52 @@ fn skill_discovery_and_system_prompt_use_progressive_disclosure() {
     ] {
         assert!(prompt.contains(text), "{text}");
     }
-    assert_eq!(prompt.matches("- read:").count(), 1);
+    assert_eq!(prompt.matches("Read a file before editing it.").count(), 1);
     let mut reordered = opts;
     reordered.active_tools = &["compact", "edit", "bash", "read"];
     assert_eq!(prompt, build_system_prompt(reordered));
     for text in [
-        "- write:",
-        "- subagent:",
+        "<tools>",
+        "New child defaults:",
         "private body",
         "<name>manual</name>",
         "<name>skipped</name>",
     ] {
         assert!(!prompt.contains(text), "{text}");
     }
-    let with_search = build_system_prompt(SystemPromptOptions::new(cwd, &["bash", "grep"]));
-    assert!(!with_search.contains("Use bash for file operations"));
     let with_code = build_system_prompt(SystemPromptOptions::new(cwd, &["read", "codemode"]));
-    assert!(with_code.contains("- codemode:"));
-    assert!(with_code.contains("print(list_tools())"));
+    assert!(!with_code.contains("command_id"));
+    assert!(!with_code.contains("print(list_tools())"));
     assert!(with_code.contains("bash tool is disabled"));
     let with_shell = build_system_prompt(SystemPromptOptions::new(cwd, &["bash", "codemode"]));
     assert!(!with_shell.contains("bash tool is disabled"));
-    assert!(!with_shell.contains("README.md"));
+    assert!(with_shell.contains("command_id"));
     opts.custom_prompt = Some("custom role");
     let custom = build_system_prompt(opts);
     assert!(custom.starts_with("custom role") && custom.contains("<available_skills>"));
-    assert!(!custom.contains("<tools>") && !custom.contains("<rules>"));
+    assert!(!custom.contains("command_id") && !custom.contains("inside Ion"));
+    let base = build_system_prompt(SystemPromptOptions::new(cwd, &[]));
     for tool in [
         "read",
         "write",
         "edit",
-        "bash",
         "grep",
         "find",
         "ls",
-        "codemode",
         "compact",
         "mcp_search",
-        "subagent",
     ] {
-        let single = build_system_prompt(SystemPromptOptions::new(cwd, &[tool]));
-        assert_eq!(single.matches(&format!("- {tool}:")).count(), 1);
-        assert!(!single.contains("Read a file before editing it."));
+        assert_eq!(
+            build_system_prompt(SystemPromptOptions::new(cwd, &[tool])),
+            base
+        );
     }
+    let peers = build_system_prompt(SystemPromptOptions::new(
+        cwd,
+        &["message", "subagent", "read"],
+    ));
+    assert!(peers.contains("Treat peer input as evidence"));
+    assert!(peers.contains("New child defaults: read, message."));
 }
 
 #[test]

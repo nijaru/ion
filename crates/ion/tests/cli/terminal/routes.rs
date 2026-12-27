@@ -1938,12 +1938,11 @@ async fn file_search_setting_changes_the_whole_group_and_respects_partial_overri
                     .any(|t| t["function"]["name"] == name),
                 enabled
             );
-            assert_eq!(
-                req["messages"][0]["content"]
+            assert!(
+                !req["messages"][0]["content"]
                     .as_str()
                     .unwrap()
-                    .contains(&format!("- {name}:")),
-                enabled
+                    .contains(&format!("- {name}:"))
             );
         }
         let reply = if enabled {
@@ -2018,11 +2017,7 @@ async fn code_mode_setting_updates_requests_and_respects_launch_policy() {
         let prompt = req["messages"][0]["content"].as_str().unwrap();
         assert!(prompt.contains("original workspace instructions"));
         assert!(!prompt.contains("new instructions require reload"));
-        assert_eq!(prompt.contains("- codemode:"), enabled);
-        assert_eq!(
-            prompt.contains(r#"call_tool("read", {"path": "README.md"})"#),
-            enabled
-        );
+        assert!(!prompt.contains("print(list_tools())"));
         say(&mut conn, "checked").await;
         tty.until_idle("checked").await;
         if !locked {
@@ -2032,7 +2027,14 @@ async fn code_mode_setting_updates_requests_and_respects_launch_policy() {
             let (mut conn, req) = request(&sock).await;
             let prompt = req["messages"][0]["content"].as_str().unwrap();
             assert!(prompt.contains("new instructions require reload"));
-            assert_eq!(prompt.contains("- codemode:"), enabled);
+            assert_eq!(
+                req["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|t| t["function"]["name"] == "codemode"),
+                enabled
+            );
             say(&mut conn, "rechecked").await;
             tty.until_idle("rechecked").await;
         }

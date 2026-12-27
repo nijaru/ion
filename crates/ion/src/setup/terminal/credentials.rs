@@ -116,7 +116,7 @@ impl Host<'_> {
                     },
                 )
                 .await
-                .and_then(|selected| selected.check_saved(&id, true));
+                .and_then(|selected| selected.check(&id));
             match switched {
                 Err(err) => msg = format!("{msg} · {err}"),
                 Ok(()) => {

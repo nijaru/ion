@@ -19,12 +19,14 @@ impl Host<'_> {
         setup
     }
 
-    pub(super) async fn refresh_subagent(&self, session: &Session) {
+    pub(super) async fn refresh_subagent(&self, session: &Session) -> Result<(), String> {
         if session.catalog().active().spec("subagent").is_none() {
-            return;
+            return Ok(());
         }
-        let subagent = self.accepted_setup().subagent();
-        let _ = session.set_tools_enabled(vec![subagent], true).await;
+        session
+            .set_tool_enabled(self.accepted_setup().subagent(), true)
+            .await
+            .map_err(|err| format!("could not refresh subagent routes: {err}; use /reload"))
     }
 
     pub(super) async fn change_tool(

@@ -556,30 +556,24 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
         assert_eq!(req["reasoning_effort"], "high");
         assert_eq!(req["max_completion_tokens"], 321);
         let system = msgs(&req)[0]["content"].as_str().unwrap();
-        assert_eq!(system.contains("fresh shell"), names.contains(&"bash"));
+        assert_eq!(system.contains("command_id"), names.contains(&"bash"));
         assert_eq!(
-            system.contains("Batch unique replacements"),
-            names.contains(&"edit")
+            system.contains("Read a file before editing"),
+            names.contains(&"edit") && names.contains(&"read")
+        );
+        assert_eq!(
+            system.contains("bash tool is disabled"),
+            names.contains(&"codemode") && !names.contains(&"bash")
+        );
+        assert_eq!(
+            system.contains("Delegate independent tasks"),
+            names.contains(&"subagent")
         );
         assert!(system.contains("Verify changes before reporting success"));
         assert!(system.contains("expert coding assistant"));
         assert!(system.contains("<model>"));
         assert!(system.contains(req["model"].as_str().unwrap()));
-        for name in names {
-            assert!(system.contains(&format!("- {name}:")));
-        }
-        for name in ["codemode", "compact", "grep", "find", "ls", "subagent"] {
-            assert_eq!(
-                system.contains(&format!("- {name}:")),
-                names.contains(&name)
-            );
-        }
-        if names == core {
-            assert!(system.contains("Use bash for file operations"));
-        }
-        if names.is_empty() {
-            assert!(!system.contains("<tools>"));
-        }
+        assert!(!system.contains("<tools>"));
     }
 
     let path = cli.home().join("config.json");

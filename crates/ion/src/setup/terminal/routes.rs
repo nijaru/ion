@@ -166,25 +166,38 @@ impl Host<'_> {
             .retire(next, selected.is_ok())
             .await
             .map_err(|e| e.to_string());
-        match selected {
-            Ok(mut selected) => {
-                if persist {
-                    selected.saved = self.remember(route, options);
-                    if selected.saved.is_ok() {
-                        self.refresh_subagent(session).await;
-                        if save != ModelSave::Temporary {
-                            selected.meta.default_effort = effort.or(selected.meta.default_effort);
-                        }
+        let mut selected = selected.map_err(|err| match &retired {
+            Ok(()) => err,
+            Err(cleanup) => format!("{err}; closing unused tools: {cleanup}"),
+        })?;
+        if persist {
+            match self.remember(route, options) {
+                Ok(()) => {
+                    if save != ModelSave::Temporary {
+                        selected.meta.default_effort = effort.or(selected.meta.default_effort);
+                    }
+                    if let Err(err) = self.refresh_subagent(session).await {
+                        selected.warnings.push(err);
                     }
                 }
-                selected.retired = retired;
-                Ok(selected)
+                Err(err) => {
+                    let what = if save == ModelSave::Temporary {
+                        "the model for resume"
+                    } else {
+                        "model preferences"
+                    };
+                    selected
+                        .warnings
+                        .push(format!("could not save {what}: {err}"));
+                }
             }
-            Err(err) => Err(match retired {
-                Ok(()) => err,
-                Err(cleanup) => format!("{err}; closing unused tools: {cleanup}"),
-            }),
         }
+        if let Err(err) = retired {
+            selected
+                .warnings
+                .push(format!("could not retire old tools: {err}"));
+        }
+        Ok(selected)
     }
 
     pub(super) async fn save_effort(
@@ -223,7 +236,8 @@ impl Host<'_> {
             })
             .map_err(|err| err.to_string())?;
         self.scope.borrow_mut().saved_preferences(&saved);
-        self.refresh_subagent(session).await;
-        Ok(())
+        self.refresh_subagent(session)
+            .await
+            .map_err(|err| format!("Thinking preference saved, but {err}"))
     }
 }

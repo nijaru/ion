@@ -402,15 +402,13 @@ mod tests {
         };
         for text in [
             "expert coding assistant",
-            "- codemode:",
-            "- compact:",
-            "- grep:",
+            "bash tool is disabled",
             "Keep public names",
             "Verify the workspace",
             "Preserve the tests",
         ] {
             assert!(system.contains(text), "{system}");
         }
-        assert!(!system.contains("- ls:"));
+        assert!(!system.contains("command_id"));
     }
 }

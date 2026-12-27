@@ -77,8 +77,15 @@ async fn only_parent_can_ask_the_human_even_with_explicit_worker_tools() {
     calls(&mut lead, &[("review", "subagent", job)]).await;
     let (mut child, delegated) = request(&worker).await;
     assert!(!has(&delegated, "ask"));
-    assert!(has(&delegated, "message"));
-    assert!(delegated["messages"].to_string().contains("to=parent"));
+    assert!(
+        delegated["messages"]
+            .to_string()
+            .contains("Only the main agent consults the human")
+    );
+    assert!(delegated["tools"].as_array().unwrap().iter().any(|tool| {
+        let spec = &tool["function"];
+        spec["name"] == "message" && spec["description"].as_str().unwrap().contains("to=parent")
+    }));
     let [delta, finish] = done("Checked the manifest");
     child.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {delta}\n\n").as_bytes()).await.unwrap();
     tty.until_frame("foreground worker progress", |frame| {

@@ -100,35 +100,19 @@ pub struct ModelOptions {
 
 pub struct ModelSwitch {
     pub meta: ModelMeta,
-    /// A save failure does not undo a switch already accepted by the session.
-    pub saved: Result<(), String>,
-    pub retired: Result<(), String>,
+    /// Failures after the session accepted the switch do not undo it.
+    pub warnings: Vec<String>,
 }
 
 impl ModelSwitch {
-    /// The switch already took effect. Surface persistence and cleanup
-    /// failures without implying the old model is still selected.
-    pub fn check_saved(self, id: &str, save: bool) -> Result<(), String> {
-        let errors = [
-            self.saved.err().map(|err| {
-                if save {
-                    format!("could not save model preferences: {err}")
-                } else {
-                    format!("could not save the model for resume: {err}")
-                }
-            }),
-            self.retired
-                .err()
-                .map(|err| format!("could not retire old tools: {err}")),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>();
-
-        if errors.is_empty() {
+    pub fn check(self, id: &str) -> Result<(), String> {
+        if self.warnings.is_empty() {
             Ok(())
         } else {
-            Err(format!("Switched to {id}, but {}", errors.join("; ")))
+            Err(format!(
+                "Switched to {id}, but {}",
+                self.warnings.join("; ")
+            ))
         }
     }
 
@@ -159,8 +143,7 @@ impl ModelSwitch {
             .map_err(notice)?;
         Ok(Self {
             meta,
-            saved: Ok(()),
-            retired: Ok(()),
+            warnings: Vec::new(),
         })
     }
 }

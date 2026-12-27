@@ -138,6 +138,54 @@ async fn model_changes_keep_the_idle_loadout_until_resource_reload() {
 }
 
 #[tokio::test]
+async fn effort_save_reports_a_conflicting_subagent_refresh_after_persistence() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = IonHome::new(dir.path().join("ion"));
+    let route = Route {
+        default_effort: Some(Effort::Low),
+        ..Route::new("local", "first", "http://127.0.0.1:8000/v1")
+    };
+    home.update_config::<_, ConfigError>(|cfg| {
+        cfg.select_route(route.clone());
+        Ok(())
+    })
+    .unwrap();
+    let cli = Cli::try_parse_from(["ion", "--tools", "+subagent"]).unwrap();
+    let (setup, _) = Setup::load(home, &cli, super::super::startup::Mode::Terminal, None).unwrap();
+    let (session, skills) = setup
+        .open(
+            Open {
+                cwd: Some(dir.path().to_owned()),
+                target: Target::Memory,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let host = Host::new(&setup, setup.tool_scope(), &cli, skills);
+    let mut spec = setup.subagent().spec();
+    spec.description = "conflicting registration".into();
+    let conflict = ion_agent::fn_tool(spec, |_: serde_json::Value, _| async { unreachable!() });
+    session.stage_tools(
+        ion_agent::ToolCatalog::new([Arc::new(conflict) as Arc<dyn ion_agent::Tool>]).unwrap(),
+    );
+    let err = host
+        .save_effort(&session, &model_ref(&route), None)
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("saved, but could not refresh subagent routes"),
+        "{err}"
+    );
+    assert_eq!(
+        setup.home.load().unwrap().active().unwrap().default_effort,
+        None
+    );
+    assert_eq!(host.model_meta(&model_ref(&route)).default_effort, None);
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn reload_without_credentials_preserves_the_unavailable_binding() {
     for configured in [false, true] {
         let dir = tempfile::tempdir().unwrap();
@@ -867,7 +915,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     host.switch_model(&reopened, "desktop/alt-model", Default::default())
         .await
         .unwrap()
-        .saved
+        .check("desktop/alt-model")
         .unwrap();
     assert_eq!(
         host.model_meta(&model_ref(&alt)).pricing,

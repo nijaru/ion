@@ -190,12 +190,18 @@ async fn change(
         }
         Action::SaveThinking(effort) => {
             let settings = session.settings().await.map_err(notice)?;
-            host.save_model_effort(session, &settings.model, effort)
-                .await?;
-            app.session.meta.default_effort = effort;
+            let saved = host
+                .save_model_effort(session, &settings.model, effort)
+                .await;
+            // A subagent refresh can fail after the preference was persisted.
+            app.session.meta.default_effort = match &saved {
+                Ok(()) => effort,
+                Err(_) => host.model_meta(&settings.model).default_effort,
+            };
             if let Some(menu) = &mut app.menu {
                 menu.refresh_effort(app.session.meta);
             }
+            saved?;
         }
         _ => {}
     }
@@ -287,7 +293,7 @@ pub(super) async fn select_model(
     let fast = selected.meta.fast;
     let settings = session.settings().await.map_err(notice)?;
     rebind_model(app, settings, selected.meta);
-    selected.check_saved(id, save != crate::ModelSave::Temporary)?;
+    selected.check(id)?;
     let label = match save {
         crate::ModelSave::Pin => "Default model",
         crate::ModelSave::Unpin => "Unpinned model",

@@ -516,11 +516,13 @@ async fn model_override_dispatches_with_child_workspace_and_parent_instructions(
         "Nested rule",
         "<name>child-skill</name>",
         "Keep explicit profile addendum",
-        "- read:",
+        "Use read to load",
     ] {
         assert!(workspace.contains(text), "missing {text}");
     }
-    for text in ["Parent repo rule", "<name>parent-skill</name>", "- write:"] {
+    assert!(reqs[0].tools.iter().any(|tool| tool.name == "read"));
+    assert!(!reqs[0].tools.iter().any(|tool| tool.name == "write"));
+    for text in ["Parent repo rule", "<name>parent-skill</name>"] {
         assert!(!workspace.contains(text), "inherited {text}");
     }
     assert!(p.requests()[0].system[1].contains(&format!("<cwd>{}</cwd>", parent.display())));
@@ -572,15 +574,21 @@ async fn same_cwd_read_only_child_rebuilds_the_workspace_tool_prompt() {
     );
     assert_eq!(child.effort, Some(ion_agent::Effort::High));
     assert!(parent.system[0].contains(&cwd) && child.system[0].contains(&cwd));
+    for rule in [
+        "command_id",
+        "Read a file before editing",
+        "New child defaults:",
+    ] {
+        assert!(parent.system[0].contains(rule));
+        assert!(!child.system[0].contains(rule));
+    }
     for name in ["bash", "edit", "write"] {
-        let line = format!("- {name}:");
-        assert!(parent.system[0].contains(&line));
-        assert!(!child.system[0].contains(&line));
+        assert!(parent.tools.iter().any(|tool| tool.name == name));
         assert!(!child.tools.iter().any(|tool| tool.name == name));
     }
-    assert!(child.system[0].contains("- read:"));
+    assert!(child.tools.iter().any(|tool| tool.name == "read"));
     if cfg!(feature = "code-mode") {
-        assert!(child.system[0].contains("- codemode:"));
+        assert!(child.system[0].contains("bash tool is disabled"));
         assert!(child.tools.iter().any(|tool| tool.name == "codemode"));
     }
     s.close().await.unwrap();
