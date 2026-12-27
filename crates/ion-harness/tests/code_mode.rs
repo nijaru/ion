@@ -316,6 +316,104 @@ assert result["ok"] and result["command_id"] is None
 }
 
 #[tokio::test]
+async fn failed_script_keeps_nested_commands_discoverable_without_exposing_computed_text() {
+    let code = r#"
+for i in range(8):
+    command = "echo private" + "tail; read value; echo private" + "command"
+    job = call_tool("bash", {"command": command, "yield_ms": 0, "timeout_secs": 30})
+    assert job["command_id"]
+1 / 0
+"#;
+    let invoke = |name: &str, args| {
+        response(
+            vec![ContentPart::ToolCall {
+                id: name.into(),
+                name: name.into(),
+                args,
+                replay: None,
+            }],
+            StopReason::ToolUse,
+        )
+    };
+    let provider = Arc::new(ScriptedProvider::new([
+        invoke("codemode", json!({"code":code})),
+        invoke("bash", json!({"command":"echo extra","yield_ms":0})),
+        response(vec![ContentPart::Text("done".into())], StopReason::EndTurn),
+    ]));
+    let rt = Runtime::builder(provider.clone(), model())
+        .tools(vec![
+            Arc::new(ion_harness::BashTool::default()),
+            Arc::new(CodeExecTool::new(
+                CodeLimits::default().allow_untracked_memory(),
+            )),
+        ])
+        .build()
+        .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    s.prompt("run").await.unwrap();
+    let page = s.page(Seq(0), 64).await.unwrap();
+    assert_eq!(result(&page).0, ToolStatus::Error);
+    let ids: Vec<_> = page
+        .iter()
+        .filter_map(|r| match &r.entry {
+            Entry::ChildToolObserved {
+                status: ToolStatus::Yielded,
+                model_view,
+                ..
+            } => model_view
+                .lines()
+                .next()?
+                .strip_prefix("Running: command_id="),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ids.len(), 8);
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 3);
+    for req in &requests[1..] {
+        let text = serde_json::to_string(&req.messages).unwrap();
+        assert!(!text.contains("privatetail") && !text.contains("privatecommand"));
+        for id in &ids {
+            assert!(text.contains(id));
+        }
+    }
+    let full = page
+        .iter()
+        .find_map(|r| match &r.entry {
+            Entry::ToolResult {
+                tool, model_view, ..
+            } if tool == "bash" => Some(model_view),
+            _ => None,
+        })
+        .unwrap();
+    assert!(full.contains("8 active"));
+    for id in &ids {
+        assert!(full.contains(id));
+    }
+    // One explicit collection frees exactly one slot. Shutdown still owns
+    // the rest and must account for them as model-launched.
+    s.run_tool(ion_session::OperatorCall {
+        tool: "bash".into(),
+        args: json!({"command_id":ids[0], "stdin":"ok\n", "yield_ms":5000}),
+        include_in_context: false,
+    })
+    .await
+    .unwrap()
+    .wait()
+    .await
+    .unwrap();
+    let closed = s.close().await.unwrap();
+    assert!(closed.cleanup_errors.is_empty());
+    assert_eq!(closed.commands.len(), 7);
+    assert!(
+        closed
+            .commands
+            .iter()
+            .all(|c| c.model_launched && c.id.to_string() != ids[0])
+    );
+}
+
+#[tokio::test]
 async fn bash_truncation_depends_on_capture_not_stdout() {
     let script = r#"
 literal = call_tool("bash", {"command": "echo '[Truncated]'"})

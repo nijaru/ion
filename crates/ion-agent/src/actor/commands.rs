@@ -44,7 +44,7 @@ impl Table {
             if !finished {
                 live += 1;
             }
-            if cmd.model_launch.is_some() && &cmd.policy == policy {
+            if cmd.origin.model() && &cmd.policy == policy {
                 ids.push((!finished, id));
             }
         }
@@ -77,7 +77,14 @@ async fn command_limits_preserve_finished_results_and_only_expose_model_handles(
         table.entries.insert(
             Uuid::from_u128(i.into()),
             Arc::new(Command {
-                model_launch: (i != 0).then_some((ion_session::Seq(i), String::new())),
+                origin: match i {
+                    0 => Origin::Operator,
+                    2 => Origin::Indirect,
+                    _ => Origin::Direct {
+                        at: ion_session::Seq(i),
+                        label: String::new(),
+                    },
+                },
                 policy: Policy {
                     worktree: i == 1,
                     ..policy.clone()
@@ -96,9 +103,7 @@ async fn command_limits_preserve_finished_results_and_only_expose_model_handles(
     for i in 0..2 {
         assert!(!message.contains(&Uuid::from_u128(i).to_string()));
     }
-    table
-        .entries
-        .retain(|_, cmd| cmd.model_launch.as_ref().is_some_and(|(seq, _)| seq.0 >= 8));
+    table.entries.retain(|id, _| id.as_u128() >= 8);
     let mut collectors = Vec::new();
     for cmd in table.entries.values() {
         collectors.push(cmd.task.lock().await);
@@ -115,8 +120,38 @@ enum Action {
     Stop,
 }
 
+// A script can throw or suppress its result after yielding a command. The
+// session still owes collection, even though the computed arguments and
+// output are private to the script.
+enum Origin {
+    Operator,
+    Direct { at: ion_session::Seq, label: String },
+    Indirect,
+}
+
+impl Origin {
+    fn model(&self) -> bool {
+        !matches!(self, Self::Operator)
+    }
+
+    fn from_scope(scope: &super::Scope) -> Self {
+        if scope.operator {
+            Self::Operator
+        } else if scope.tool_depth == 0
+            && let Some(label) = &scope.model_bash
+        {
+            Self::Direct {
+                at: scope.occ.seq,
+                label: label.clone(),
+            }
+        } else {
+            Self::Indirect
+        }
+    }
+}
+
 struct Command {
-    model_launch: Option<(ion_session::Seq, String)>,
+    origin: Origin,
     policy: Policy,
     stop: CancellationToken,
     tail: Arc<Mutex<String>>,
@@ -248,8 +283,15 @@ impl Commands {
             .entries
             .iter()
             .filter_map(|(id, cmd)| {
-                let (launch, label) = cmd.model_launch.as_ref()?;
-                (&cmd.policy == policy && *launch < first).then_some((id, label))
+                if &cmd.policy != policy {
+                    return None;
+                }
+                match &cmd.origin {
+                    Origin::Direct { at, label } if *at < first => Some((id, label.as_str())),
+                    // There may never have been a model-visible launch receipt.
+                    Origin::Indirect => Some((id, "via tool")),
+                    _ => None,
+                }
             })
             .collect();
         if launches.is_empty() {
@@ -294,7 +336,7 @@ impl Commands {
                 }
                 report.commands.push(crate::CommandSettlement {
                     id,
-                    model_launched: cmd.model_launch.is_some(),
+                    model_launched: cmd.origin.model(),
                     disposition,
                 });
             }
@@ -340,11 +382,7 @@ impl ToolContext {
             };
             let task = tokio::spawn(async move { run(io).await });
             let cmd = Arc::new(Command {
-                model_launch: scope
-                    .model_bash
-                    .as_ref()
-                    .filter(|_| scope.tool_depth == 0)
-                    .map(|label| (scope.occ.seq, label.clone())),
+                origin: Origin::from_scope(scope),
                 policy: self.policy.clone(),
                 stop,
                 tail,
@@ -386,6 +424,9 @@ impl ToolContext {
             .get(&id)
             .cloned()
             .ok_or_else(missing)?;
+        if !scope.operator && !cmd.origin.model() {
+            return Err(missing());
+        }
         if cmd.policy != self.policy {
             return Err(ToolError::Denied("command policy changed".into()));
         }
