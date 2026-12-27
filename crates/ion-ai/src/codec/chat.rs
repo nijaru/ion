@@ -89,9 +89,11 @@ pub(crate) fn encode(
                     call_id,
                     text: s,
                     images,
+                    is_error,
                     ..
                 } => {
-                    let s = if s.is_empty() && images.is_empty() { "(no output)" } else { s };
+                    let s = tool_text(s, *is_error);
+                    let s = if s.is_empty() && images.is_empty() { "(no output)" } else { &s };
                     let id = ids.get(index, call_id);
                     msgs.push(json!({"role":"tool","tool_call_id":id,"content":s}));
                     if !images.is_empty() {

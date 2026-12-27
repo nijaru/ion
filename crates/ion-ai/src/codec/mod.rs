@@ -103,6 +103,16 @@ fn effort(effort: Effort) -> &'static str {
     effort.label()
 }
 
+/// Chat and Responses have no native tool error bit. Keep the diagnostic
+/// verbatim, including any uncertainty about whether the operation took effect.
+fn tool_text(text: &str, is_error: bool) -> std::borrow::Cow<'_, str> {
+    match (is_error, text) {
+        (false, _) => text.into(),
+        (true, "") => "[Tool error]".into(),
+        (true, _) => format!("[Tool error]\n{text}").into(),
+    }
+}
+
 fn data_url(img: &ImageData) -> String {
     format!("data:{};base64,{}", img.media_type, img.data_b64)
 }

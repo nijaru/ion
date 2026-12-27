@@ -355,8 +355,10 @@ fn input(
                     call_id,
                     text,
                     images,
+                    is_error,
                     ..
                 } => {
+                    let text = tool_text(text, *is_error);
                     let output = if images.is_empty() {
                         json!(text)
                     } else {

@@ -48,6 +48,58 @@ fn encode(req: &Request) -> [Value; 4] {
 }
 
 #[test]
+fn tool_errors_are_distinct_even_without_diagnostics() {
+    let wire = |text: &str, is_error: bool, images| {
+        let mut req = request("test");
+        req.system.clear();
+        let mut output = result("call_a", text, images);
+        if let ContentPart::ToolResult { is_error: flag, .. } = &mut output {
+            *flag = is_error;
+        }
+        req.messages = vec![
+            msg(Role::Assistant, vec![call("call_a")]),
+            msg(Role::Tool, vec![output]),
+        ];
+        encode(&req)
+    };
+    for text in ["same output", ""] {
+        let success = wire(text, false, vec![]);
+        let failure = wire(text, true, vec![]);
+        for (ok, err) in success.iter().zip(&failure) {
+            assert_ne!(ok, err);
+        }
+        assert_eq!(success[0]["messages"][1]["content"][0]["is_error"], false);
+        assert_eq!(failure[0]["messages"][1]["content"][0]["is_error"], true);
+        let response =
+            |body: &Value| body["contents"][1]["parts"][0]["functionResponse"]["response"].clone();
+        assert_eq!(response(&success[2]), json!({"output":text}));
+        assert_eq!(response(&failure[2]), json!({"error":text}));
+        assert_eq!(
+            success[1]["messages"][1]["content"],
+            if text.is_empty() { "(no output)" } else { text }
+        );
+        assert_eq!(success[3]["input"][1]["output"], text);
+        let marked = format!("[Tool error]\n{text}");
+        assert_eq!(failure[1]["messages"][1]["content"], marked.trim_end());
+        assert_eq!(failure[3]["input"][1]["output"], marked.trim_end());
+    }
+    let media = wire("", true, vec![png()]);
+    assert_eq!(media[1]["messages"][1]["content"], "[Tool error]");
+    assert_eq!(media[3]["input"][1]["output"][0]["text"], "[Tool error]");
+    assert_eq!(media[3]["input"][1]["output"][1]["type"], "input_image");
+    for out in wire(
+        "Tool outcome unknown; verify before retrying.",
+        true,
+        vec![],
+    ) {
+        assert!(
+            out.to_string()
+                .contains("Tool outcome unknown; verify before retrying.")
+        );
+    }
+}
+
+#[test]
 fn normalizes_links_without_displacing_valid_ids() {
     let long = "call_".to_owned() + &"x".repeat(100);
     let ids = [

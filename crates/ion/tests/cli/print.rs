@@ -80,7 +80,12 @@ async fn headless_sse_repairs_a_failing_check_and_preserves_evidence() {
             .unwrap();
         assert_eq!(msg["role"], "tool");
         assert_eq!(msg["tool_call_id"], id);
-        assert_eq!(msg["content"].as_str().unwrap(), view);
+        let content = msg["content"].as_str().unwrap();
+        if steps[i].3.is_error() {
+            assert_eq!(content, format!("[Tool error]\n{view}"));
+        } else {
+            assert_eq!(content, view);
+        }
     });
 }
 
