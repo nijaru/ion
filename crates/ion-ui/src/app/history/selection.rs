@@ -1,9 +1,23 @@
-use std::ops::Range;
+use std::{
+    ops::Range,
+    sync::{Arc, Weak},
+};
 
-use crate::{Frame, Pointer, app::TuiApp, screen::CLIPBOARD_LIMIT};
+use crate::{
+    Frame, Pointer,
+    app::{Surface, TuiApp},
+    screen::CLIPBOARD_LIMIT,
+};
+
+pub(in crate::app) struct PointerFrame {
+    frame: Weak<Frame>,
+    surface: Surface,
+    live: Range<u16>,
+    log: Option<(super::log::Request, usize)>,
+}
 
 pub(in crate::app) struct Drag {
-    frame: Frame,
+    frame: Arc<Frame>,
     live: Range<u16>,
     anchor: usize,
     focus: usize,
@@ -80,19 +94,60 @@ impl Drag {
 }
 
 impl TuiApp {
-    pub(in crate::app) fn transcript_pointer(&mut self, kind: Pointer, x: u16, y: u16) -> bool {
-        if kind == Pointer::Down {
+    pub(in crate::app) fn stage_pointer(&mut self, live: Range<u16>) {
+        let surface = self.surface();
+        self.pointer_frame = (!self.inline() && surface != Surface::Picker).then(|| PointerFrame {
+            frame: Weak::new(),
+            surface,
+            live,
+            log: self
+                .log
+                .as_ref()
+                .and_then(super::log::Log::source)
+                .map(|(req, top)| (req.clone(), top)),
+        });
+    }
+
+    pub(in crate::app) fn acknowledge_pointer<W: std::io::Write>(
+        &mut self,
+        out: &crate::ShadowDiff<W>,
+    ) {
+        // Until the submitted paint drains, shadow() can still be the previous
+        // frame. Never pair those cells with the new frame's row mapping.
+        if let Some(source) = &mut self.pointer_frame {
+            source.frame = out.snapshot().unwrap_or_default();
+        }
+    }
+
+    pub(in crate::app) fn pointer(&mut self, kind: Pointer, x: u16, y: u16) -> bool {
+        let Some((source, frame)) = self
+            .pointer_frame
+            .as_ref()
+            .filter(|source| source.surface == self.surface() && !self.inline())
+            .and_then(|source| Some((source, source.frame.upgrade()?)))
+            .filter(|(_, frame)| frame.size() == self.size)
+        else {
             self.drag = None;
-            let layout = self.dock_layout();
-            if !layout.live.contains(&y) || x >= self.size.0 {
+            if let Some(log) = &mut self.log {
+                log.cancel_drag();
+            }
+            return false;
+        };
+        if let Some(log) = &mut self.log {
+            if source.log.as_ref().map(|(req, top)| (req, *top)) != log.source() {
+                log.cancel_drag();
                 return false;
             }
-            // Snapshot only on press, not on every streamed frame. A changed
-            // transcript cancels the drag rather than copying different cells.
-            let frame = self.frame_into(&layout, Frame::new(self.size.0, self.size.1));
+            return log.pointer(kind, x, y, frame.size());
+        }
+        if kind == Pointer::Down {
+            self.drag = None;
+            if !source.live.contains(&y) || x >= self.size.0 {
+                return false;
+            }
             let mut drag = Drag {
                 frame,
-                live: layout.live,
+                live: source.live.clone(),
                 anchor: 0,
                 focus: 0,
             };

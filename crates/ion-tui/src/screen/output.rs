@@ -1,4 +1,7 @@
-use std::io::{self, Write};
+use std::{
+    io::{self, Write},
+    sync::{Arc, Weak},
+};
 
 use super::{Frame, Modes, Style, geometry};
 
@@ -302,7 +305,7 @@ pub struct ShadowDiff<W> {
     palette: Option<crate::palette::Palette>,
     inline_mark: InlineMark,
     out: W,
-    shadow: Option<Frame>,
+    shadow: Option<Arc<Frame>>,
     retired: Option<Frame>,
     reuse_frames: bool,
     scratch: Vec<u8>,
@@ -372,8 +375,17 @@ impl<W: Write> ShadowDiff<W> {
 
     pub fn shadow(&self) -> Option<&Frame> {
         self.shadow
+            .as_deref()
+            .filter(|_| self.phase == Phase::Presented)
+    }
+
+    /// A non-owning handle to the last completed paint. Upgrade on pointer-down
+    /// only; retaining this handle does not prevent frame storage reuse.
+    pub fn snapshot(&self) -> Option<Weak<Frame>> {
+        self.shadow
             .as_ref()
             .filter(|_| self.phase == Phase::Presented)
+            .map(Arc::downgrade)
     }
 
     /// Builds a blank frame using retired storage, never the shadow or a pending write.
@@ -604,14 +616,14 @@ impl<W: Write> ShadowDiff<W> {
                 self.inline_mark = InlineMark::fresh();
             }
             let retired = if p.min_height.is_some() {
-                let old = self.shadow.take();
+                let old = self.shadow.take().and_then(Arc::into_inner);
                 p.frame.or(old)
             } else if p.row.is_some() {
                 // The retained dock lines still correspond to the same
                 // bottom-aligned frame indices. Paint ignores displaced rows.
                 None
             } else {
-                std::mem::replace(&mut self.shadow, p.frame)
+                std::mem::replace(&mut self.shadow, p.frame.map(Arc::new)).and_then(Arc::into_inner)
             };
             if self.reuse_frames && retired.is_some() {
                 self.retired = retired;

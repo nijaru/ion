@@ -150,6 +150,7 @@ pub struct TuiApp {
     recall_through: Option<Seq>,
     draft_window: crate::list::Window,
     viewport: Viewport,
+    pointer_frame: Option<history::selection::PointerFrame>,
     drag: Option<history::selection::Drag>,
     copy_notice: Option<&'static str>,
     scheduler: FrameScheduler,
@@ -224,6 +225,7 @@ impl TuiApp {
             recall_through: None,
             draft_window: crate::list::Window::default(),
             viewport: Viewport::default(),
+            pointer_frame: None,
             drag: None,
             copy_notice: None,
             scheduler: FrameScheduler::default(),
@@ -484,8 +486,12 @@ impl TuiApp {
         if let Some(size) = self.min_size.take() {
             out.invalidate_geometry(size);
         }
+        let painting = out.writing_frame();
         if out.drain()? == WriteStatus::Accepted {
             return Ok(None);
+        }
+        if painting {
+            self.acknowledge_pointer(out);
         }
         self.finish_row(out);
         if let Some(resume) = &mut self.program_resume
@@ -543,7 +549,12 @@ impl TuiApp {
             return Ok(None);
         }
         let frame = out.frame(self.size.0, self.size.1);
-        let status = out.paint(self.frame_into(&layout, frame))?;
+        let frame = self.frame_into(&layout, frame);
+        self.stage_pointer(layout.live);
+        let status = out.paint(frame)?;
+        if status == WriteStatus::Drained {
+            self.acknowledge_pointer(out);
+        }
         self.acknowledge_selection(out);
         if status == WriteStatus::Drained && out.shadow().is_none() {
             self.scheduler.immediate();

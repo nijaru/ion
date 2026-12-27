@@ -59,6 +59,8 @@ impl TuiApp {
     }
 
     pub(super) fn invalidate_selection(&mut self) {
+        self.pointer_frame = None;
+        self.drag = None;
         self.complete.invalidate_paint();
         if let Some(super::attachment::Attachment::Ready { review, .. }) = &mut self.attachment {
             review.invalidate();
@@ -201,12 +203,7 @@ impl TuiApp {
                     true
                 }
             },
-            TermEvent::Pointer { kind, x, y } if let Some(log) = &mut self.log => {
-                log.pointer(kind, x, y, self.size)
-            }
-            TermEvent::Pointer { kind, x, y } if !self.inline() && surface != Surface::Picker => {
-                self.transcript_pointer(kind, x, y)
-            }
+            TermEvent::Pointer { kind, x, y } => self.pointer(kind, x, y),
             TermEvent::MouseWheel(n) if let Some(log) = &mut self.log => {
                 log.scroll(
                     isize::from(n) * 3,

@@ -20,6 +20,12 @@ impl Selection {
 }
 
 impl Log {
+    // The cleaned text is immutable for a given artifact and block. Together
+    // with the frame size, the first physical row fixes its cell-to-byte map.
+    pub(in crate::app) fn source(&self) -> Option<(&super::Request, usize)> {
+        matches!(self.page, Page::Text { .. }).then_some((&self.req, self.top))
+    }
+
     pub(in crate::app) fn pointer(
         &mut self,
         kind: Pointer,
@@ -43,7 +49,7 @@ impl Log {
         let row = self.top + usize::from(at - 1);
         if kind == Pointer::Down {
             self.feedback = None;
-            self.selection = if y != at || row >= rows.rows.len() {
+            self.selection = if x >= w || y != at || row >= rows.rows.len() {
                 None
             } else {
                 let point = cell(text, rows, row, x, w);

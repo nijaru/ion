@@ -77,6 +77,13 @@ fn pointer(app: &mut TuiApp, kind: crate::Pointer, x: u16, y: u16) {
         .unwrap();
 }
 
+fn present(app: &mut TuiApp) -> crate::ShadowDiff<Vec<u8>> {
+    let mut out = crate::ShadowDiff::new(Vec::new());
+    app.render(std::time::Instant::now(), &mut out).unwrap();
+    assert!(out.shadow().is_some());
+    out
+}
+
 #[test]
 fn transcript_drag_highlights_and_copies_whole_glyphs_on_release() {
     use crate::Pointer::*;
@@ -88,7 +95,8 @@ fn transcript_drag_highlights_and_copies_whole_glyphs_on_release() {
         }
         app.set_mode(mode);
         let layout = app.dock_layout();
-        let frame = app.frame(&layout);
+        let mut out = present(&mut app);
+        let frame = out.shadow().unwrap();
         let i = frame.cells().iter().position(|c| c.ch == '界').unwrap();
         let (x, y) = ((i % 80) as u16, (i / 80) as u16);
         pointer(&mut app, Down, x + 2, y);
@@ -102,7 +110,6 @@ fn transcript_drag_highlights_and_copies_whole_glyphs_on_release() {
         pointer(&mut app, Up, x + 1, y);
         assert_eq!(app.copy.as_deref(), Some("界e\u{301}"));
         assert!(app.copy_notice.unwrap().contains("requested"));
-        let mut out = crate::ShadowDiff::new(Vec::new());
         app.render(std::time::Instant::now(), &mut out).unwrap();
         assert!(String::from_utf8_lossy(&out.into_inner()).contains("\x1b]52;"));
     }
@@ -118,7 +125,8 @@ fn transcript_drag_across_one_wide_glyph_is_not_a_click() {
     }
     app.set_mode(Mode::Viewer);
     let layout = app.dock_layout();
-    let frame = app.frame(&layout);
+    let out = present(&mut app);
+    let frame = out.shadow().unwrap();
     let i = frame.cells().iter().position(|c| c.ch == '界').unwrap();
     let (x, y) = ((i % 80) as u16, (i / 80) as u16);
     for (a, b) in [(x, x + 1), (x + 1, x)] {
@@ -145,8 +153,8 @@ fn transcript_drag_rejoins_soft_wraps_but_keeps_hard_breaks() {
             app.notice(Notice::Committed(rec.clone())).unwrap();
         }
         app.set_mode(mode);
-        let layout = app.dock_layout();
-        let frame = app.frame(&layout);
+        let out = present(&mut app);
+        let frame = out.shadow().unwrap();
         for (kind, ch) in [(Down, '@'), (Drag, '!'), (Up, '!')] {
             let i = frame.cells().iter().position(|c| c.ch == ch).unwrap();
             pointer(&mut app, kind, (i % 24) as u16, (i / 24) as u16);
@@ -163,6 +171,9 @@ fn transcript_drag_ignores_inline_header_clicks_and_resize() {
     pointer(&mut app, Down, 0, 1);
     assert!(app.drag.is_none());
     app.set_mode(Mode::Viewer);
+    pointer(&mut app, Down, 0, 1);
+    assert!(app.drag.is_none());
+    let _out = present(&mut app);
     pointer(&mut app, Down, 0, 0);
     assert!(app.drag.is_none());
     pointer(&mut app, Down, 0, 1);
@@ -184,10 +195,77 @@ fn transcript_drag_rejects_oversized_selections() {
         app.notice(Notice::Committed(rec)).unwrap();
     }
     app.set_mode(Mode::Viewer);
+    let _out = present(&mut app);
     pointer(&mut app, Down, 0, 1);
     pointer(&mut app, Up, 511, 255);
     assert!(app.copy.is_none());
     assert!(app.copy_notice.unwrap().contains("64 KiB"));
+}
+
+#[test]
+fn blocked_replacement_never_supplies_unseen_transcript_or_log_cells() {
+    use crate::Pointer::*;
+    use std::{cell::Cell, io, time::Instant};
+    struct Gate<'a>(&'a Cell<bool>);
+    impl io::Write for Gate<'_> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.0.get() {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let text = format!("AAAA\nBBBB\n{}", "rest\n".repeat(20));
+    let (_dir, _, records) = text_session(std::slice::from_ref(&text));
+    for log in [false, true] {
+        let mut app = TuiApp::new(40, 8);
+        if log {
+            capture(&mut app, text.len() as u64);
+            app.set_mode(Mode::Viewer);
+            keys(&mut app, b"o");
+            let output = app.log.as_mut().unwrap();
+            output.loaded(&output.request().unwrap().clone(), Ok(text.clone()));
+        } else {
+            for rec in &records {
+                app.notice(Notice::Committed(rec.clone())).unwrap();
+            }
+            app.set_mode(Mode::Viewer);
+            keys(&mut app, b"\x1b[1;5H");
+        }
+        let blocked = Cell::new(false);
+        let mut out = crate::ShadowDiff::new(Gate(&blocked));
+        app.render(Instant::now(), &mut out).unwrap();
+        let i = out
+            .shadow()
+            .unwrap()
+            .cells()
+            .windows(4)
+            .position(|r| r.iter().all(|c| c.ch == 'A'))
+            .unwrap();
+        let (x, y) = ((i % 40) as u16, (i / 40) as u16);
+        keys(&mut app, b"\x1b[B");
+        blocked.set(true);
+        app.render(Instant::now(), &mut out).unwrap();
+        assert!(out.writing_frame());
+        assert_eq!(out.shadow().unwrap().cells()[i].ch, 'A');
+        for expected in [None, Some("BBBB")] {
+            pointer(&mut app, Down, x, y);
+            pointer(&mut app, Drag, x + 3, y);
+            pointer(&mut app, Up, x + 3, y);
+            let copy = if log {
+                app.log.as_mut().unwrap().take_copy()
+            } else {
+                app.copy.take()
+            };
+            assert_eq!(copy.as_deref(), expected);
+            blocked.set(false);
+            app.render(Instant::now(), &mut out).unwrap();
+            assert_eq!(out.shadow().unwrap().cells()[i].ch, 'B');
+        }
+    }
 }
 
 #[test]
