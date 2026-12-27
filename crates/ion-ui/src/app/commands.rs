@@ -55,6 +55,8 @@ enum Kind {
     Logout,
     Resume,
     Tasks,
+    #[cfg(unix)]
+    Share,
     Inbox,
     Changes,
     Commands,
@@ -124,6 +126,13 @@ impl Command {
             "/inbox",
             "Answer requests across tasks (Alt+R)",
             false,
+        ),
+        #[cfg(unix)]
+        Self::new(
+            Kind::Share,
+            "/share",
+            "Share live replies with this OS user (on/off)",
+            true,
         ),
         Self::new(Kind::Tasks, "/tasks", "Switch open tasks (Ctrl+N)", false),
         Self::new(Kind::Resume, "/resume", "Browse saved sessions", false),
@@ -362,6 +371,8 @@ impl TuiApp {
                 // Provider selectors stay local. Credential entry is never a draft.
                 let _ = self.composer.remember(command);
             }
+            #[cfg(unix)]
+            Kind::Share => {}
             Kind::Exit | Kind::ClearHistory => {}
             _ => self.remember_input(command, false),
         }
@@ -370,6 +381,16 @@ impl TuiApp {
                 self.show_inbox();
                 return;
             }
+            #[cfg(unix)]
+            Kind::Share => Action::Share(match args.as_str() {
+                "on" => Some(true),
+                "off" => Some(false),
+                "" => None,
+                _ => {
+                    self.status = Some("Use /share, /share on or /share off".into());
+                    return;
+                }
+            }),
             Kind::Jobs => Action::Jobs,
             Kind::Agents => Action::Agents,
             Kind::Commands => {

@@ -66,6 +66,8 @@ fn diagnostic(msg: impl std::fmt::Display) {
 async fn run(mut cli: Cli, headless: bool) -> Result<u8> {
     match cli.cmd.take() {
         Some(Command::Inspect { path, children }) => local::inspect(&path, children, cli.json)?,
+        #[cfg(unix)]
+        Some(Command::Attach { id }) => local::attach::follow(id, cli.json).await?,
         Some(Command::Models) => local::models(cli.json)?,
         Some(Command::Use(args)) => local::activate(args, cli.tuning.context_window, cli.json)?,
         Some(Command::Config) => local::config(cli.json)?,

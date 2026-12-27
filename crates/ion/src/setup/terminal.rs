@@ -41,6 +41,8 @@ pub struct Host<'a> {
     workspace: RefCell<WorkspaceResources>,
     prefs: Cell<UiPrefs>,
     discovered: Mutex<discover::Cache>,
+    #[cfg(unix)]
+    share: RefCell<Option<ion_proto::attach::Share>>,
 }
 
 fn prefs(cfg: &super::Config) -> UiPrefs {
@@ -75,6 +77,8 @@ impl<'a> Host<'a> {
             workspace: RefCell::new(workspace),
             prefs: Cell::new(prefs),
             discovered: Mutex::default(),
+            #[cfg(unix)]
+            share: RefCell::default(),
         }
     }
 }
@@ -84,10 +88,47 @@ impl TuiHost for Host<'_> {
         self.setup.opts.inbox.as_ref()
     }
 
+    #[cfg(unix)]
+    fn sharing(&self) -> bool {
+        self.share.borrow().is_some()
+    }
+
+    #[cfg(unix)]
+    async fn share(&self, session: &Session, enable: Option<bool>) -> Result<String, String> {
+        use ion_proto::attach::Share;
+        if enable == Some(false) {
+            let share = self.share.take();
+            if let Some(share) = share {
+                share.close().await.map_err(|err| err.to_string())?;
+            }
+            return Ok("Sharing off".into());
+        }
+        if enable == Some(true) && self.share.borrow().is_none() {
+            let share = Share::start(&session.client())
+                .await
+                .map_err(|err| err.to_string())?;
+            self.share.replace(Some(share));
+        }
+        Ok(match &*self.share.borrow() {
+            Some(share) => format!(
+                "ion attach {} · read only · /share off stops sharing",
+                share.id()
+            ),
+            None => "Sharing off · /share on shares replies and activity with this OS user".into(),
+        })
+    }
+
     async fn close_resources(self) -> Result<(), String> {
+        #[cfg(unix)]
+        let closed = match self.share.into_inner() {
+            Some(share) => share.close().await.map_err(|e| e.to_string()),
+            None => Ok(()),
+        };
         if let Some(mcp) = self.scope.into_inner().current().mcp() {
             mcp.close().await.map_err(|err| err.to_string())?;
         }
+        #[cfg(unix)]
+        closed?;
         Ok(())
     }
 

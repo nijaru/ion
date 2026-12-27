@@ -137,6 +137,11 @@ async fn change(
             )
             .await?
         }
+        Action::Share(enable) => {
+            let result = host.share(session, enable).await;
+            app.sharing = host.sharing();
+            app.status = Some(result?);
+        }
         Action::SessionInfo => session_info(session, host, app).await?,
         Action::SessionName(name) => {
             app.status = Some(match name.as_str() {
