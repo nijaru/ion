@@ -539,7 +539,7 @@ fn native_pty_preserves_draft_across_disclosure_and_resize_and_restores_on_sigte
             .contains("\x1b[?1049")
     );
     pty.send("\x1b[21~");
-    pty.wait_for("\x1b[?1049h\x1b[>5u");
+    pty.wait_for("\x1b[?1049h\x1b[>7u");
     pty.send("\x1b[13;2u\x7f\x1b[13;\x1b[21~");
     pty.wait_for("\x1b[<u\x1b[?1049l");
     pty.resize(56, 24);

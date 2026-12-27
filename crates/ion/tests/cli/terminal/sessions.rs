@@ -1358,7 +1358,7 @@ async fn recall_command(tty: &mut Pty, command: &str) {
         s.contains(command) && !s.contains("Enter recall")
     })
     .await;
-    tty.send("\r").await;
+    tty.confirm_draft().await;
 }
 
 async fn select_session(tty: &mut Pty, name: &str) {
@@ -1714,7 +1714,7 @@ async fn branch_search_finds_later_lines_and_restores_the_whole_prompt() {
         }
         tty.send("\r").await;
         tty.until_visible("edit the restored prompt").await;
-        tty.send("\r").await;
+        tty.confirm_draft().await;
         let (mut conn, req) = request(&sock).await;
         assert_eq!(conversation(&req), [("user", prompt.as_str())]);
         say(&mut conn, "Restored").await;
@@ -1866,7 +1866,7 @@ async fn fork_clone_and_tree_switch_branches() {
     tty.send("\r").await;
     tty.until("Navigated session tree").await;
     assert_eq!(db_count(&home.sessions()), before_tree + 1);
-    tty.send("\r").await;
+    tty.confirm_draft().await;
     let (mut conn, req) = request(&sock).await;
     assert_eq!(
         conversation(&req),

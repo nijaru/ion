@@ -9,7 +9,11 @@ pub(super) fn review(app: &mut TuiApp, events: &mut VecDeque<TermEvent>) -> Resu
     for event in events.drain(..events.len().min(FrameScheduler::INPUT_BATCH)) {
         if matches!(
             event,
-            TermEvent::Resize(..) | TermEvent::Key(Key::Char(_)) | TermEvent::Paste(_)
+            TermEvent::Resize(..)
+                | TermEvent::Key(Key::Char(_))
+                | TermEvent::Paste(_)
+                | TermEvent::PasteAborted
+                | TermEvent::PasteTooLarge
         ) {
             // Startup resume reopens its picker; don't edit the CLI prompt underneath.
             app.step(event, None)?;
@@ -17,6 +21,18 @@ pub(super) fn review(app: &mut TuiApp, events: &mut VecDeque<TermEvent>) -> Resu
     }
     app.status = status;
     Ok(())
+}
+
+#[test]
+fn failed_switch_keeps_rejected_paste_protection() {
+    for failure in [TermEvent::PasteTooLarge, TermEvent::PasteAborted] {
+        let mut app = TuiApp::new(80, 24);
+        app.composer.insert("!!echo partial");
+        review(&mut app, &mut VecDeque::from([failure])).unwrap();
+        app.step(TermEvent::Key(Key::Enter), None).unwrap();
+        assert_eq!(app.next_action(), None);
+        assert_eq!(app.composer.text(), "!!echo partial");
+    }
 }
 
 impl TuiApp {

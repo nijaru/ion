@@ -240,6 +240,7 @@ pub async fn run_terminal_with_host(
         next.set_mode(app.mode);
         next.inline_start = app.inline_start.next_session();
         next.program_resume = app.program_resume.take();
+        next.last_confirmation = app.last_confirmation;
         next.apply_ui_prefs(app.ui_prefs());
         // The terminal may have resized while this draft was parked.
         app.composer.set_wrap_width(next.composer.wrap_width());

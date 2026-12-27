@@ -95,6 +95,8 @@ fn history_search_previews_without_dispatch_and_restores_the_parked_draft() {
     assert_eq!(app.composer.text(), prompt);
     assert!(app.composer.literal());
     assert_eq!(app.next_action(), None);
+    // After a pause, an intentional Enter still works without editing.
+    app.last_confirmation.as_mut().unwrap().1 -= std::time::Duration::from_secs(1);
     feed(&mut app, b"\r");
     assert_eq!(
         app.next_action(),
@@ -267,7 +269,7 @@ fn discarded_paste_never_confirms_the_previous_draft() {
             app.composer.insert(draft);
             app.step(failure.clone(), None).unwrap();
             app.step(TermEvent::Resize(100, 30), None).unwrap();
-            feed(&mut app, b"\r\r\x1b[13;3u");
+            feed(&mut app, b"\x1b[C\r\x1b[D\x1b[C\r\x1b[13;3u");
             assert_eq!(app.next_action(), None, "{draft}");
             assert_eq!(app.composer.text(), draft);
             app.step(TermEvent::Paste(" fixed".into()), None).unwrap();
@@ -280,6 +282,24 @@ fn discarded_paste_never_confirms_the_previous_draft() {
 }
 
 #[test]
+fn discarded_paste_stays_with_the_draft_under_history() {
+    let mut app = TuiApp::new(80, 24);
+    app.composer.remember("previous".into()).unwrap();
+    app.composer.insert("!!echo partial");
+    app.step(TermEvent::PasteAborted, None).unwrap();
+    feed(&mut app, b"\x1b[A\x1b[A");
+    assert_eq!(app.composer.text(), "previous");
+    feed(&mut app, b"\x1b[27u\r");
+    assert_eq!(app.next_action(), None);
+    assert_eq!(app.composer.text(), "!!echo partial");
+    feed(&mut app, b"-edited\r");
+    assert_eq!(
+        app.next_action(),
+        Some(Action::Shell("!!echo partial-edited".into()))
+    );
+}
+
+#[test]
 fn repeated_enter_in_history_only_recalls_the_command() {
     let mut app = TuiApp::new(80, 24);
     app.composer.remember("!!echo previous".into()).unwrap();
@@ -289,6 +309,9 @@ fn repeated_enter_in_history_only_recalls_the_command() {
     let mut events = Decoder::default().feed(b"\r\r").into();
     app.input(&mut events).unwrap();
     assert!(events.is_empty());
+    app.step(TermEvent::Resize(90, 28), None).unwrap();
+    app.input(&mut Decoder::default().feed(b"\r").into())
+        .unwrap();
     assert_eq!(app.composer.text(), "!!echo previous");
     assert_eq!(app.next_action(), None);
 }

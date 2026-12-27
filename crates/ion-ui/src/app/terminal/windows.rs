@@ -44,7 +44,7 @@ impl Terminal {
         let mut out = io::stdout().lock();
         out.write_all(b"\x1b[?2004h")?;
         self.modes.set(Modes::PASTE);
-        out.write_all(b"\x1b[>5u")?;
+        out.write_all(b"\x1b[>7u")?;
         self.modes.set(Modes::PASTE | Modes::INLINE_KITTY);
         out.flush()
     }
@@ -240,6 +240,13 @@ fn translate(ev: Event) -> Option<TermEvent> {
             });
         }
         Event::Paste(s) => return Some(TermEvent::Paste(s)),
+        Event::Key(key)
+            if key.kind == KeyEventKind::Repeat
+                && key.code == KeyCode::Enter
+                && !key.modifiers.contains(KeyModifiers::SHIFT) =>
+        {
+            return None;
+        }
         Event::Key(key) if key.kind != KeyEventKind::Release => key,
         _ => return None,
     };

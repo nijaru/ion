@@ -96,7 +96,7 @@ impl Terminal {
             Duration::from_millis(100),
         )?;
         self.modes.set(Modes::PASTE);
-        write(self.fd.get_ref(), b"\x1b[>5u", Duration::from_millis(100))?;
+        write(self.fd.get_ref(), b"\x1b[>7u", Duration::from_millis(100))?;
         self.modes.set(Modes::PASTE | Modes::INLINE_KITTY);
         Ok(())
     }

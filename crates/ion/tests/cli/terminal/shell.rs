@@ -62,7 +62,7 @@ async fn interrupted_paste_does_not_launch_a_partial_shell_command() {
         s.contains("Paste discarded") && s.contains("!!touch prefix")
     })
     .await;
-    tty.send("-edited; echo RET'RIED'\r").await;
+    tty.send("\x1b[C\r-edited; echo RET'RIED'\r").await;
     tty.until_visible("RETRIED").await;
     tty.send("/quit\r").await;
     tty.done().await;
@@ -172,6 +172,14 @@ async fn fresh_session_recalls_workspace_input_without_running_it() {
     tty.until_visible("Shell · !!echo recall-marker").await;
     tty.send("\r").await;
     tty.until_visible("!!echo recall-marker").await;
+    // Split the repeat across reads, after the picker has handed back focus.
+    tty.send("\r revised").await;
+    tty.until_visible("!!echo recall-marker >> effects; echo FIN'ISHED' revised")
+        .await;
+    assert_eq!(
+        fs::read_to_string(cli.path().join("effects")).unwrap(),
+        "recall-marker\n"
+    );
     tty.send("\x03/clear-history\r").await;
     tty.until_visible("Input history cleared").await;
     tty.send("/quit\r").await;

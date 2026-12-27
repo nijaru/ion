@@ -68,6 +68,10 @@ If you cancel a paste or it exceeds 1 MiB, Ion discards it. A trailing
 Enter won't send the old draft or run a partial shell command. Edit the
 draft or paste again before submitting.
 
+Enter selects a history entry or file without sending the resulting draft.
+On terminals that send identical bytes for a press and a repeat, pause for
+half a second before pressing Enter again, or edit the draft first.
+
 **Work in parallel.** Ask Ion to [delegate](#delegation) part of the work.
 The main agent coordinates its workers and reports back here. For independent
 conversations, run Ion in separate terminals. `/quit` stops the current session

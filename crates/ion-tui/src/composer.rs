@@ -47,6 +47,7 @@ pub struct Composer {
     browsing: Option<Browse>,
     literal: Literal,
     rev: u64,
+    paste_discarded: bool,
     before_history: Option<(usize, RowAffinity)>,
     undo: VecDeque<Undo>,
     undo_bytes: usize,
@@ -71,6 +72,7 @@ struct Browse {
     folds: Vec<Fold>,
     index: Option<usize>,
     preview: HistoryEntry,
+    paste_discarded: bool,
     text: String,
     caret: usize,
     affinity: RowAffinity,
@@ -110,6 +112,16 @@ impl Composer {
     /// Even an empty editor can have a parked draft or an undoable deletion.
     pub fn has_draft(&self) -> bool {
         !self.text.is_empty() || self.browsing.is_some() || !self.undo.is_empty()
+    }
+
+    /// A rejected paste leaves the buffer intact, but unsafe to submit.
+    /// This belongs to the draft, including while parked under a recall.
+    pub fn discard_paste(&mut self) {
+        self.paste_discarded = true;
+    }
+
+    pub fn paste_discarded(&self) -> bool {
+        self.paste_discarded
     }
 
     pub fn caret(&self) -> usize {
@@ -224,6 +236,7 @@ impl Composer {
             return text;
         }
         self.clear_undo();
+        self.paste_discarded = false;
         self.caret = 0;
         self.literal = Literal::No;
         self.rev += 1;
@@ -247,6 +260,7 @@ impl Composer {
         if range.is_empty() && text.is_empty() {
             return;
         }
+        self.paste_discarded = false;
         let at = range.start + text.len();
         let bytes = size_of::<Undo>() + range.len() + paste::bytes(&self.folds);
         // A space starts the next undo unit. Never absorb a paste, motion or deletion.
@@ -462,6 +476,7 @@ impl Composer {
                 self.caret = edit.caret;
                 self.affinity = edit.affinity;
                 self.literal = edit.literal;
+                self.paste_discarded = false;
                 self.rev += 1;
             }
             Key::Backspace if self.caret != 0 => self.replace(self.prev()..self.caret, ""),
@@ -664,6 +679,7 @@ impl Composer {
                 folds: std::mem::take(&mut self.folds),
                 index,
                 preview: entry.clone(),
+                paste_discarded: self.paste_discarded,
                 text: std::mem::take(&mut self.text),
                 caret,
                 affinity,
@@ -671,6 +687,7 @@ impl Composer {
                 undo: std::mem::take(&mut self.undo),
             }
         });
+        self.paste_discarded = false;
         browse.index = index;
         browse.preview = entry.clone();
         self.clear_undo();
@@ -698,6 +715,7 @@ impl Composer {
         self.caret = saved.caret;
         self.affinity = saved.affinity;
         self.literal = saved.literal;
+        self.paste_discarded = saved.paste_discarded;
         self.undo = saved.undo;
         self.undo_bytes = self.undo.iter().map(Undo::bytes).sum();
         self.rev += 1;

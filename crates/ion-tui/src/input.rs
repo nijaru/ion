@@ -315,7 +315,8 @@ fn key_sequence(params: &str, end: u8) -> Option<Key> {
     let mut mods = parts.next().unwrap_or("1").split(':');
     // Kitty reports Caps Lock and Num Lock even on otherwise unmodified keys.
     let flags = mods.next()?.parse::<u32>().ok()?.checked_sub(1)? & !(64 | 128);
-    if mods.next() == Some("3") || flags & !7 != 0 {
+    let event = mods.next();
+    if event == Some("3") || flags & !7 != 0 {
         return None;
     }
     if flags & 6 == 6 {
@@ -344,6 +345,9 @@ fn key_sequence(params: &str, end: u8) -> Option<Key> {
                 base
             };
             let key = code(n, flags)?;
+            if event == Some("2") && matches!(key, Key::Enter | Key::AltEnter) {
+                return None;
+            }
             // Preserve text and remapped ASCII shortcuts (e.g. Dvorak).
             if let Key::Ctrl(c) | Key::CtrlShift(c) | Key::AltChar(c) = key
                 && !c.is_ascii()

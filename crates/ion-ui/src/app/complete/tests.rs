@@ -663,6 +663,26 @@ fn blocked_file_navigation_waits_for_paint_but_not_for_a_replacement() {
 }
 
 #[test]
+fn repeated_confirmation_only_inserts_the_selected_path() {
+    for enter in [b"\r".as_slice(), b"\x1b[13;3u"] {
+        let mut app = file_app();
+        let mut out = ShadowDiff::new(Vec::new());
+        feed(&mut app, b"inspect @fix");
+        let (id, ..) = app.file_scan().unwrap();
+        app.files_loaded(id, vec!["fixture.rs".into()]);
+        paint(&mut app, &mut out);
+        feed(&mut app, &enter.repeat(2));
+        feed(&mut app, enter);
+        assert_eq!(app.next_action(), None);
+        assert_eq!(app.composer.text(), "inspect fixture.rs ");
+        feed(&mut app, b"please\r");
+        assert!(
+            matches!(app.next_action(), Some(Action::Submit { text, .. }) if text == "inspect fixture.rs please")
+        );
+    }
+}
+
+#[test]
 fn queued_file_enter_cannot_submit_the_draft_when_results_disappear() {
     for resize in [false, true] {
         let mut app = file_app();
@@ -674,7 +694,7 @@ fn queued_file_enter_cannot_submit_the_draft_when_results_disappear() {
         feed(&mut app, b" \x1b[D");
         let (id, ..) = app.file_scan().unwrap();
         paint(&mut app, &mut out);
-        let mut events = Decoder::default().feed(b"\x1b[B\r").into();
+        let mut events = Decoder::default().feed(b"\x1b[B\r\r").into();
         let now = Instant::now();
         blocked.set(true);
         app.pump(&mut events, now, &mut out).unwrap();

@@ -21,7 +21,7 @@ impl<W: Write> ShadowDiff<W> {
         mode(
             &mut buf,
             &mut marks,
-            b"\x1b[>5u",
+            b"\x1b[>7u",
             flags | Modes::ALT | Modes::ALT_KITTY,
         );
         mode(

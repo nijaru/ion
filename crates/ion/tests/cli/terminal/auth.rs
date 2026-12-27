@@ -228,7 +228,7 @@ async fn first_custom_provider_offers_the_next_step_without_selecting_or_sending
             })
             .await;
             assert_eq!(active(&home).model, "beacon");
-            tty.send("\r").await;
+            tty.confirm_draft().await;
             let (mut conn, req) = super::sessions::request(&sock).await;
             assert_eq!(req["model"], "beacon");
             assert_eq!(
@@ -287,7 +287,7 @@ async fn providers_add_a_route_then_switch_without_changing_the_draft_or_default
     })
     .await;
     let submit = async |tty: &mut Pty, prompt: &str, reply: &str| {
-        tty.send("\r").await;
+        tty.confirm_draft().await;
         let (mut conn, hdr, body) = crate::auth::request(&sock, "/v1/chat/completions").await;
         assert_eq!(hdr["authorization"], "Bearer fixture-key");
         let req = decode(&body);
@@ -583,7 +583,7 @@ async fn explicit_model_login_preserves_the_literal_draft_and_global_default() {
     let sock = sock.into_std().unwrap();
     assert_eq!(sock.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
     let sock = TcpListener::from_std(sock).unwrap();
-    tty.send("\r").await;
+    tty.confirm_draft().await;
     let (mut conn, headers, body) = crate::auth::request(&sock, "/v1/chat/completions").await;
     assert_eq!(headers["authorization"], format!("Bearer {KEY}"));
     let req = decode(&body);

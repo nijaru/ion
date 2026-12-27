@@ -330,7 +330,7 @@ async fn history_distinguishes_a_skill_from_the_same_text_sent_literally() {
     .await;
     tty.send("\r").await;
     tty.until_visible("Literal text").await;
-    tty.send("\r").await;
+    tty.confirm_draft().await;
     let (mut conn, req) = request(&sock).await;
     assert_eq!(
         req["messages"].as_array().unwrap().last().unwrap()["content"],

@@ -377,6 +377,12 @@ impl Pty {
         .unwrap();
     }
 
+    // Legacy CR has no release event. Move to the end of the draft so
+    // this is a distinct gesture, not a repeat of the picker confirmation.
+    async fn confirm_draft(&self) {
+        self.send("\x05\r").await;
+    }
+
     async fn until(&mut self, s: &str) {
         self.until_clean(s, None).await;
     }

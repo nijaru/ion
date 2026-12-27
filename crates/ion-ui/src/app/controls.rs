@@ -76,11 +76,21 @@ impl TuiApp {
         if let Some(notice) = notice {
             self.notice(notice)?;
         }
+        let surface = self.surface();
         if matches!(
             event,
             TermEvent::Paste(_) | TermEvent::PasteAborted | TermEvent::PasteTooLarge
         ) {
-            self.paste_discarded = !matches!(event, TermEvent::Paste(_));
+            self.last_confirmation = None;
+            let discarded = !matches!(event, TermEvent::Paste(_));
+            self.discarded_in_overlay = discarded && surface != Surface::Draft;
+            if discarded && surface == Surface::Draft {
+                if let Some(super::attachment::Attachment::Path(path)) = &mut self.attachment {
+                    path.clear();
+                } else {
+                    self.composer.discard_paste();
+                }
+            }
             self.cancel_clear();
             self.composer.cancel_jump();
         }
@@ -94,7 +104,6 @@ impl TuiApp {
         if self.copy_notice.take().is_some() {
             self.scheduler.immediate();
         }
-        let surface = self.surface();
         let pasted = surface == Surface::Draft && matches!(event, TermEvent::Paste(_));
         let changed = match event {
             TermEvent::Key(key) => self.key(key),
@@ -257,6 +266,7 @@ impl TuiApp {
                 // A refresh can remove the popup entirely. Never reinterpret
                 // its Enter as permission to submit the underlying draft.
                 input.pop_front();
+                self.last_confirmation = Some((key, Instant::now()));
             } else if out.has_pending_output() && !self.selection_visible() {
                 // A screen switch can block before the first selection frame.
                 // Let an adjacent cancellation withdraw the unseen confirmation,
@@ -300,18 +310,9 @@ impl TuiApp {
                     event,
                     TermEvent::Key(Key::Up | Key::Down | Key::PageUp | Key::PageDown)
                 ) || !self.inline() && matches!(event, TermEvent::MouseWheel(_)));
-            let confirmation = match event {
-                TermEvent::Key(key @ (SEND | QUEUE))
-                    if picker || (surface == Surface::Draft && self.composer.browsing()) =>
-                {
-                    Some(key)
-                }
-                _ => None,
-            };
+            let pressed = matches!(event, TermEvent::Key(SEND | QUEUE));
             self.step(event, None)?;
-            if let Some(key) = confirmation {
-                // A repeated confirmation in this burst belongs to the old
-                // picker or recall, never the draft it just uncovered.
+            if pressed && let Some((key, _)) = self.last_confirmation {
                 while input.pop_front_if(|e| *e == TermEvent::Key(key)).is_some() {}
             }
             // Let the renderer acknowledge locally filtered or navigated rows
@@ -338,15 +339,38 @@ impl TuiApp {
     }
 
     pub(super) fn key(&mut self, key: Key) -> bool {
-        // A failed paste leaves the old buffer intact. The trailing Enter can
-        // arrive in another read, even after a resize. Wait for fresh input.
-        if self.paste_discarded && matches!(key, SEND | QUEUE | SEND_IMAGE | SAVE) {
-            if self.surface() == Surface::Draft {
+        // Legacy terminals send plain CR for both a press and auto-repeat.
+        // Treat a rapid succession across reads as one confirmation when
+        // the previous selection just exposed a draft.
+        let surface = self.surface();
+        let previous = self.last_confirmation.take();
+        if matches!(key, SEND | QUEUE) {
+            let now = Instant::now();
+            let repeated = surface == Surface::Draft
+                && previous.is_some_and(|(last, at)| {
+                    key == last && now.duration_since(at) < Duration::from_millis(500)
+                });
+            if repeated
+                || surface == Surface::Picker
+                || (surface == Surface::Draft
+                    && (self.composer.browsing() || self.complete.selected_file().is_some()))
+            {
+                self.last_confirmation = Some((key, now));
+            }
+            if repeated {
+                return true;
+            }
+        }
+        if matches!(key, SEND | QUEUE | SEND_IMAGE | SAVE)
+            && (self.discarded_in_overlay
+                || (surface == Surface::Draft && self.composer.paste_discarded()))
+        {
+            if surface == Surface::Draft {
                 self.status = Some("Paste discarded · edit before sending".into());
             }
             return true;
         }
-        self.paste_discarded = false;
+        self.discarded_in_overlay = false;
         let previous_escape = self.last_escape.take();
         self.dismiss_feedback();
         if !matches!(key, Key::Char(_) | Key::Ctrl(']') | Key::JumpBack) {
@@ -355,7 +379,6 @@ impl TuiApp {
         if key != CANCEL {
             self.cancel_clear();
         }
-        let surface = self.surface();
         if surface == Surface::Draft && self.attachment.is_some() {
             self.image_key(key);
             return true;

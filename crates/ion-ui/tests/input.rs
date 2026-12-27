@@ -66,9 +66,17 @@ fn ctrl_alt_chords_do_not_trigger_plain_control_shortcuts() {
 }
 
 #[test]
-fn unbound_enter_chords_never_submit_or_queue() {
+fn repeated_and_unbound_enter_chords_never_submit_or_queue() {
     let mut dec = Decoder::default();
-    for chord in ["13;5u", "57414;5u", "27;5;13~", "13;4u", "13;6u"] {
+    for chord in [
+        "13;5u",
+        "57414;5u",
+        "27;5;13~",
+        "13;4u",
+        "13;6u",
+        "13;1:2u",
+        "57414;3:2u",
+    ] {
         assert!(
             dec.feed(format!("\x1b[{chord}").as_bytes()).is_empty(),
             "{chord}"

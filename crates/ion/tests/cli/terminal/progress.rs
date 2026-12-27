@@ -983,7 +983,7 @@ async fn prompt_search_recalls_for_editing_then_returns_to_the_draft() {
     tty.until_visible("Enter recall").await;
     tty.send("\r").await;
     tty.until_visible("Send or undo the edited recall").await;
-    tty.send("\r").await;
+    tty.confirm_draft().await;
     let (mut conn, req) = request(&sock).await;
     assert_eq!(
         req["messages"].as_array().unwrap().last().unwrap()["content"],
