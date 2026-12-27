@@ -632,7 +632,8 @@ async fn jobs_stop_one_reader_and_send_a_line_only_to_the_other() {
     let (mut conn, _) = request(&sock).await;
     let mut ids = Vec::new();
     for file in ["alpha", "beta"] {
-        let command = format!("echo waiting-{file}; read x && echo \"$x\" >> {file}");
+        let command =
+            format!("echo waiting-{file}; read x && echo \"$x\" >> {file} && echo RECEI'VED'");
         respond(
             &mut conn,
             &managed_bash(json!({"command":command,"yield_ms":0,"timeout_secs":30})),
@@ -686,6 +687,7 @@ async fn jobs_stop_one_reader_and_send_a_line_only_to_the_other() {
     tty.send("\r").await;
     tty.until_visible(&format!("/jobs send {}", ids[0])).await;
     tty.send("local-value\r").await;
+    tty.until_idle("RECEIVED").await;
     super::shell::ended(&history, 3).await;
     assert_eq!(
         fs::read(cli.path().join("alpha")).unwrap(),
