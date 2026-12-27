@@ -379,7 +379,7 @@ impl TuiApp {
         let detail = if let Some(command) = self.pending.invocation.take() {
             match self.composer.restore_command(command) {
                 Ok(()) => "Skill command restored",
-                Err(command) => match self.composer.remember(command) {
+                Err(command) => match self.composer.remember_refused(command, false) {
                     Ok(()) => "Skill command saved in history (↑ to recall)",
                     Err(_) => {
                         // Don't turn the newer draft into skill arguments.
@@ -391,7 +391,7 @@ impl TuiApp {
         } else if self.composer.text().is_empty() {
             self.composer.prepend_prompt(text);
             "Prompt restored"
-        } else if let Err(text) = self.composer.remember_prompt(text) {
+        } else if let Err(text) = self.composer.remember_refused(text, true) {
             self.composer.prepend_prompt(text);
             "Prompt restored above draft"
         } else {

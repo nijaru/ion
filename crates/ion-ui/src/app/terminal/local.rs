@@ -135,6 +135,7 @@ pub(super) async fn drive<W: Write, H: TuiHost>(
     // A startup picker has no underlying conversation to fall back to.
     let picking = app.sessions_scope().is_some();
     let mut branch = None;
+    let mut review_typeahead = false;
     let mut quota = crate::app::footer::QuotaRefresh::default();
     app.viewport.artifacts.enable();
     loop {
@@ -149,7 +150,7 @@ pub(super) async fn drive<W: Write, H: TuiHost>(
         }
         app.poll_input_history();
         let before = app.ui_prefs();
-        let confirming = app.pump_input(events, out)?;
+        let confirming = !review_typeahead && app.pump_input(events, out)?;
         if !confirming {
             app.refresh_agents(session);
             app.refresh_jobs(session);
@@ -341,6 +342,7 @@ pub(super) async fn drive<W: Write, H: TuiHost>(
                         Err(mut err) => {
                             err.push_str(app.restore_queue_suffix());
                             app.status = Some(err);
+                            review_typeahead = true;
                         }
                     }
                     if picking {
@@ -354,6 +356,9 @@ pub(super) async fn drive<W: Write, H: TuiHost>(
                 action => host_action(session, host, app, action).await,
             }
             app.update_complete();
+        }
+        if review_typeahead {
+            switch::review(app, events)?;
         }
         skills.sync(app, drained, host);
         discovery.sync(app, host, session);
@@ -372,6 +377,15 @@ pub(super) async fn drive<W: Write, H: TuiHost>(
             Err(err) => return Err(err),
         }
 
+        // Don't rearm shortcuts until the failure frame and the entire
+        // input burst (including a split bracketed paste) have drained.
+        if review_typeahead
+            && events.is_empty()
+            && !out.has_pending_output()
+            && !tty.has_typeahead()?
+        {
+            review_typeahead = false;
+        }
         readers.sync(app, session);
         // Unix input and actor events wake the loop directly. A quiet view
         // only needs a fallback for changes such as terminal geometry. Keep

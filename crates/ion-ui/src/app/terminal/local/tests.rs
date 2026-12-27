@@ -793,6 +793,54 @@ fn refused_admission_does_not_send_dependent_followups() {
     }
 }
 
+#[tokio::test]
+async fn refused_input_survives_only_its_own_task_round_trip() {
+    let rt = Runtime::builder(
+        ScriptedProvider::new([]),
+        ModelRef {
+            provider: ProviderId("test".into()),
+            model: ModelId("test".into()),
+        },
+    )
+    .build()
+    .unwrap();
+    let mut tasks = crate::Tasks::new(rt.open_memory().await.unwrap(), ());
+    let next = Task::new(rt.open_memory().await.unwrap(), ());
+    let mut app = TuiApp::new(80, 24);
+    app.composer
+        .replay_input("old workspace recall".into(), true);
+    app.queue_prompt("!literal prompt".into(), false);
+    let action = app.next_action().unwrap();
+    app.composer.insert("new draft");
+    completed(&mut app, action, Err(RuntimeError::AdmissionCancelled)).unwrap();
+    assert_eq!(app.composer.text(), "new draft");
+    app.save_switch_draft();
+    tasks
+        .attach(switch::Next::Open(next), &mut app, false)
+        .await
+        .unwrap();
+    assert_eq!(app.composer.text(), "");
+    assert_eq!(app.composer.history().count(), 0);
+    tasks
+        .attach(switch::Next::Parked(0), &mut app, false)
+        .await
+        .unwrap();
+    assert_eq!(app.composer.text(), "new draft");
+    assert_eq!(app.composer.history().count(), 1);
+    app.composer.replay_input("older prompt".into(), true);
+    app.key(crate::Key::Home);
+    app.key(crate::Key::Up);
+    assert_eq!(app.composer.text(), "!literal prompt");
+    assert!(app.composer.literal());
+    app.key(crate::Key::Down);
+    assert_eq!(app.composer.text(), "new draft");
+    assert_eq!(app.next_action(), None);
+    tasks
+        .close(ion_agent::CloseMode::StopAndJoin)
+        .await
+        .unwrap();
+}
+
 #[test]
 fn refused_skill_keeps_its_editable_invocation_without_overwriting_new_input() {
     let command = "/skill:report weekly";

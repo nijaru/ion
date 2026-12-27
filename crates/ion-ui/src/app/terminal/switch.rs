@@ -1,6 +1,25 @@
-use crate::{Action, Task, Tasks, TuiApp, TuiError, TuiHost, app::Parked};
+use crate::{
+    Action, FrameScheduler, Key, Task, Tasks, TermEvent, TuiApp, TuiError, TuiHost, app::Parked,
+};
 use ion_agent::{CloseMode, Session};
-use std::io;
+use std::{collections::VecDeque, io};
+
+// The user typed for a destination we couldn't attach. Keep text editable,
+// but never let a buffered confirmation authorize work in the old task.
+pub(super) fn review(app: &mut TuiApp, events: &mut VecDeque<TermEvent>) -> Result<(), TuiError> {
+    let status = app.status.take();
+    for event in events.drain(..events.len().min(FrameScheduler::INPUT_BATCH)) {
+        if matches!(
+            event,
+            TermEvent::Resize(..) | TermEvent::Key(Key::Char(_)) | TermEvent::Paste(_)
+        ) {
+            // Startup resume reopens its picker; don't edit the CLI prompt underneath.
+            app.step(event, None)?;
+        }
+    }
+    app.status = status;
+    Ok(())
+}
 
 pub(super) enum Next<H> {
     Open(Task<H>),
@@ -32,7 +51,7 @@ impl<H: TuiHost> Tasks<H> {
             // A receipt, fold, undo stack or recalled command must never
             // migrate to a backup sharing a journal ID, or to another cwd.
             let mut composer = std::mem::take(&mut app.composer);
-            composer.clear_history();
+            composer.park_history();
             let prompt = app.task_prompt();
             app.parked.insert(id, Parked { composer, prompt });
             if let Some(view) = app.parked.remove(&self.current.id) {

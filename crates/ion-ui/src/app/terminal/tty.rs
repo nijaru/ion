@@ -274,6 +274,22 @@ impl Terminal {
         Ok(true)
     }
 
+    pub fn has_typeahead(&self) -> io::Result<bool> {
+        // AsyncFd readiness can lag a host call. Check the actual descriptor
+        // as well as any partial paste or key sequence in the decoder.
+        if self.input_pending() {
+            return Ok(true);
+        }
+        match poll(
+            &mut [PollFd::new(self.fd.get_ref(), PollFlags::IN)],
+            Some(&Timespec::default()),
+        ) {
+            Ok(n) => Ok(n != 0),
+            Err(rustix::io::Errno::INTR) => Ok(true),
+            Err(err) => Err(err.into()),
+        }
+    }
+
     pub fn input_pending(&self) -> bool {
         !self.early.is_empty() || self.deadline.is_some() || self.paste.active
     }

@@ -446,7 +446,7 @@ fn image_keys_own_the_draft_until_removal_and_require_visible_review() {
     let image = app.attachment.as_ref().unwrap();
     assert!(!image.label(24).contains("Alt+S"));
     assert!(image.label(32).contains("photo.png · Alt+S · Alt+I remove"));
-    feed(&mut app, b"\r\x1bs\x0c");
+    feed(&mut app, b"\r\x1bs\x0c\x0e");
     assert_eq!(app.next_action(), None);
     assert!(app.menu.is_none());
     app.step(TermEvent::Resize(32, 12), None).unwrap();

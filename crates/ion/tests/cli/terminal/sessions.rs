@@ -1454,6 +1454,66 @@ async fn switching_projects_rebinds_same_named_skills_in_both_directions() {
 }
 
 #[tokio::test]
+async fn failed_resume_requires_fresh_confirmation_for_shell_typeahead() {
+    for split in [false, true] {
+        failed_resume_typeahead(split).await;
+    }
+}
+
+async fn failed_resume_typeahead(split: bool) {
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("test", "127.0.0.1:1")]);
+    let dir = home.sessions();
+    fs::create_dir_all(&dir).unwrap();
+    let locked = seeded(
+        cli.path(),
+        &dir,
+        "locked",
+        "held",
+        "elsewhere",
+        SystemClock::default(),
+    )
+    .await;
+    let _writer = SqliteJournal::open_existing(locked).unwrap();
+    let mut tty = Pty::open(&mut cli.cmd(["--fullscreen"]));
+    tty.ready().await;
+    tty.send("/resume\r").await;
+    tty.until_visible("Sessions · folder (1/").await;
+    tty.send("locked.db").await;
+    tty.until_visible("Sessions · folder (1/1)").await;
+    // Neither Enter nor Alt+Enter authorizes execution in the task the
+    // user tried to leave, even if the paste ends after the failure frame.
+    if split {
+        tty.send("\r!printf \x1b[200~once").await;
+        tty.until_visible("Session already open").await;
+        tty.send(" >> effects\x1b[201~\r\x1b[13;3u\r").await;
+    } else {
+        // Leave confirmations beyond the first input batch, too.
+        tty.send(&format!(
+            "\r!printf once >> effects\r\x1b[13;3u{}",
+            "\r".repeat(40)
+        ))
+        .await;
+    }
+    tty.until_frame("refused switch with editable command", |s| {
+        s.contains("Session already open") && s.contains("!printf once >> effects")
+    })
+    .await;
+    tty.send("; printf '%s%s' FRESH_ ENTER").await;
+    tty.until_visible("effects; printf '%s%s' FRESH_ ENTER")
+        .await;
+    assert!(!cli.path().join("effects").exists());
+    tty.send("\r").await;
+    tty.until_visible("FRESH_ENTER").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+    assert_eq!(
+        fs::read_to_string(cli.path().join("effects")).unwrap(),
+        "once"
+    );
+}
+
+#[tokio::test]
 async fn resume_keeps_unsent_input_with_its_journal() {
     let sock = listen().await;
     let cli = Cli::new();

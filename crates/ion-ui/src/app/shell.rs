@@ -15,7 +15,7 @@ impl TuiApp {
     pub(super) fn restore_shell(&mut self, text: String, reason: &str) {
         let detail = match self.composer.restore_command(text) {
             Ok(()) => "Shell draft restored",
-            Err(text) => match self.composer.remember(text) {
+            Err(text) => match self.composer.remember_refused(text, false) {
                 Ok(()) => "Shell draft saved in history (↑ to recall)",
                 Err(_) => "Shell draft exceeds history limit",
             },

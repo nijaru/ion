@@ -203,6 +203,30 @@ fn replay_deduplicates_and_evicts_older_entries_before_live_input() {
 }
 
 #[test]
+fn parking_retains_refusals_until_accepted_or_cleared() {
+    let mut c = Composer::default();
+    c.remember("accepted".into()).unwrap();
+    c.remember_refused("!one".into(), false).unwrap();
+    c.remember_refused("!two".into(), true).unwrap();
+    c.replay_input("!two".into(), true);
+    c.key(Key::Up);
+    c.park_history();
+    assert_eq!(c.history().count(), 2);
+    assert_eq!(c.text(), "!two");
+    assert!(c.literal());
+    c.key(Key::Up);
+    assert_eq!(c.text(), "!one");
+    assert!(!c.literal());
+    c.remember("!one".into()).unwrap();
+    c.park_history();
+    assert_eq!(c.history().count(), 1);
+    assert_eq!(c.history().next().unwrap().text(), "!two");
+    c.clear_history();
+    c.park_history();
+    assert_eq!(c.history().count(), 0);
+}
+
+#[test]
 fn cleared_recall_can_restart_history_or_restore_the_original_draft() {
     let mut c = Composer::default();
     c.set_wrap_width(40);

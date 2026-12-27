@@ -100,6 +100,10 @@ impl Terminal {
         self.modes.clone()
     }
 
+    pub fn has_typeahead(&self) -> io::Result<bool> {
+        event::poll(Duration::ZERO)
+    }
+
     pub fn read(&mut self, _: Instant, events: &mut VecDeque<TermEvent>) -> io::Result<bool> {
         for _ in events.len()..FrameScheduler::INPUT_BATCH {
             if !event::poll(Duration::ZERO)? {
