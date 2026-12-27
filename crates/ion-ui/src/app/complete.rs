@@ -42,21 +42,22 @@ impl Token {
         let text = editor.text();
         let caret = editor.caret();
         let visible = editor.unfolded_range();
-        let command = visible == (0..text.len()) && text.starts_with('/');
-        if command
-            && caret == text.len()
-            && let Some((name, query)) = text.split_once(' ')
-            && !query.contains(['\n', '\r'])
-            && let Some(cmd) = Command::ALL.iter().find(|cmd| cmd.name == name)
-            && matches!(cmd.name, "/model" | "/thinking" | "/login" | "/logout")
-        {
-            return Some(Self::Argument(cmd.name, query.trim_start().into()));
-        }
-        if command && !text.starts_with("//") && !text.contains(char::is_whitespace) {
-            return Some(match text.strip_prefix(SKILL) {
-                Some(name) => Self::Skill(name.into()),
-                None => Self::Slash(text.into()),
-            });
+        let cmd = text.trim_start();
+        if visible == (0..text.len()) && cmd.starts_with('/') && !cmd.starts_with("//") {
+            if caret == text.len()
+                && let Some((name, query)) = cmd.split_once(' ')
+                && !query.contains(['\n', '\r'])
+                && let Some(cmd) = Command::ALL.iter().find(|cmd| cmd.name == name)
+                && matches!(cmd.name, "/model" | "/thinking" | "/login" | "/logout")
+            {
+                return Some(Self::Argument(cmd.name, query.trim_start().into()));
+            }
+            if !cmd.contains(char::is_whitespace) {
+                return Some(match cmd.strip_prefix(SKILL) {
+                    Some(name) => Self::Skill(name.into()),
+                    None => Self::Slash(cmd.into()),
+                });
+            }
         }
         // Quoting cannot cross a folded paste. Keep raw offsets so accepting
         // a suggestion only replaces the visible reference, never the paste.

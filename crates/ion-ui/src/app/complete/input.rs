@@ -8,6 +8,12 @@ pub(super) enum Response {
     Run(&'static Command),
 }
 
+fn replace_command(editor: &mut Composer, skip: usize, value: &str) {
+    let end = editor.text().len();
+    let start = end - editor.text().trim_start().len();
+    editor.replace(start + skip..end, value);
+}
+
 impl Complete {
     pub(super) fn dismiss(&mut self, editor: &Composer) {
         self.token = Token::at(editor);
@@ -53,9 +59,10 @@ impl Complete {
                     if key == COMPLETE {
                         text.push(' ');
                     }
-                    editor.replace(command.len() + 1..editor.text().len(), &text);
+                    replace_command(editor, command.len() + 1, &text);
                     self.dismiss(editor);
                 }
+                Choice::Command(cmd) if cmd.name == SKILL => replace_command(editor, 0, SKILL),
                 Choice::Command(cmd) => {
                     if key == SEND {
                         return Response::Run(cmd);
@@ -65,7 +72,7 @@ impl Complete {
                         } else {
                             cmd.name.into()
                         };
-                        editor.replace(0..editor.text().len(), &text);
+                        replace_command(editor, 0, &text);
                         if !cmd.args {
                             self.dismiss(editor);
                         }
@@ -77,7 +84,7 @@ impl Complete {
                         return Response::Pass;
                     }
                     if let Some(skill) = self.skills().get(i) {
-                        editor.replace(0..editor.text().len(), &format!("{SKILL}{} ", skill.name));
+                        replace_command(editor, 0, &format!("{SKILL}{} ", skill.name));
                     }
                 }
                 Choice::File(i) => {

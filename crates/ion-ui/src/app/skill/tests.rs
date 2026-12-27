@@ -125,6 +125,33 @@ async fn late_expansion_cannot_steer_the_next_turn() {
     }
 }
 
+#[test]
+fn tab_completes_indented_commands_arguments_and_skill_names_in_place() {
+    let mut app = app();
+    draft(&mut app, "  /th");
+    key(&mut app, Key::Tab);
+    assert_eq!(app.composer.text(), "  /thinking ");
+    app.sync_arguments(&Host::default());
+    key(&mut app, Key::Char('h'));
+    key(&mut app, Key::Tab);
+    assert_eq!(app.composer.text(), "  /thinking high ");
+
+    draft(&mut app, "  /sk");
+    key(&mut app, Key::Tab);
+    assert_eq!(app.composer.text(), "  /skill:");
+    let (id, _) = app.complete.skill_scan(false).unwrap();
+    app.skills_loaded(
+        id,
+        Ok(vec![SkillCommand {
+            name: "review".into(),
+            path: "review".into(),
+        }]),
+    );
+    key(&mut app, Key::Tab);
+    assert_eq!(app.composer.text(), "  /skill:review ");
+    assert_eq!(app.next_action(), None);
+}
+
 #[tokio::test]
 async fn enter_uses_the_typed_name_and_keeps_failed_drafts() {
     let host = Host::default();

@@ -44,7 +44,9 @@ async fn interactive_skill_completion_expands_only_the_exact_unescaped_name() {
 
     let mut tty = Pty::open(cli.cmd(["--no-session", "--read-only"]).current_dir(&cwd));
     tty.ready().await;
-    tty.send("/skill:private-re").await;
+    tty.send("/sk\t").await;
+    tty.until_visible("/skill:other-report").await;
+    tty.send("private-re").await;
     tty.until(SKILL).await;
     tty.until("\x1b[?2026l").await;
     tty.send("\r").await;
