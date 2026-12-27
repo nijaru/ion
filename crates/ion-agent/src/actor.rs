@@ -30,7 +30,7 @@ use command::{Command, Reply, ResultSlot, Settlement, StopReply};
 
 use std::{path::PathBuf, sync::Arc};
 
-use crate::turn::owner::{self, Signal};
+use crate::turn::owner::{self, Disposition, Signal};
 use ion_session::{Event, JournalError, KeyReceipt, SessionId, TurnId};
 use tokio::{
     sync::{Semaphore, broadcast, mpsc, watch},
@@ -332,16 +332,19 @@ impl SessionActor {
             || self.profile.provider.available(),
         )?;
         // A known receipt requires neither a writer round trip nor capacity.
-        let existing = if let ion_session::Step::Existing(rec) = step {
-            Some(rec)
+        let disposition = if let ion_session::Step::Existing(rec) = step {
+            Disposition::Existing(rec)
         } else {
             let next = next.filter(|n| n.staged.is_some());
             self.apply(step, guard.as_ref(), next).await?
         };
-        match existing {
-            None if steering => Ok(Admission::Steered(turn)),
-            None => self.run_receipt(turn).map(Admission::Started),
-            Some(rec) => Ok(self.existing(&head, rec)),
+        match disposition {
+            Disposition::Applied(()) if steering => Ok(Admission::Steered(turn)),
+            Disposition::Applied(()) => self.run_receipt(turn).map(Admission::Started),
+            Disposition::Existing(rec) => Ok(self.existing(&head, rec)),
+            Disposition::Noop => {
+                Err(ion_session::MachineError::InvalidEvent("missing admission".into()).into())
+            }
         }
     }
 
@@ -403,7 +406,7 @@ impl SessionActor {
         self.store.call(|s| Ok(s.journal().head()?)).await
     }
 
-    async fn advance(&mut self, update: owner::Update) -> Result<(), RuntimeError> {
+    async fn advance(&mut self, update: owner::Update) -> Result<Disposition, RuntimeError> {
         let out = self
             .store
             .commit(move |s| {
@@ -412,8 +415,7 @@ impl SessionActor {
                     .commit(|plan| s.commit(plan))
             })
             .await?;
-        self.applied(out, None, None).await?;
-        Ok(())
+        self.applied(out, None, None).await
     }
 
     async fn apply(
@@ -421,27 +423,27 @@ impl SessionActor {
         step: ion_session::Step,
         guard: Option<&CancellationToken>,
         next: Option<Activation>,
-    ) -> Result<Option<KeyReceipt>, RuntimeError> {
+    ) -> Result<Disposition, RuntimeError> {
         let out = self
             .store
-            .commit(move |s| owner::Update::from(step).commit(|plan| s.commit(plan)))
+            .commit(move |s| owner::Prepared::from(step).commit(|plan| s.commit(plan)))
             .await?;
         self.applied(out, guard, next).await
     }
 
     async fn applied(
         &mut self,
-        out: owner::Update<ion_session::Committed>,
+        out: owner::Prepared<ion_session::Committed>,
         guard: Option<&CancellationToken>,
         next: Option<Activation>,
-    ) -> Result<Option<KeyReceipt>, RuntimeError> {
+    ) -> Result<Disposition, RuntimeError> {
         let installed = match self
             .owner
             .install(out, guard.is_some_and(CancellationToken::is_cancelled))
         {
             owner::Installation::Applied(installed) => installed,
-            owner::Installation::Existing(receipt) => return Ok(Some(receipt)),
-            owner::Installation::Noop => return Ok(None),
+            owner::Installation::Existing(receipt) => return Ok(Disposition::Existing(receipt)),
+            owner::Installation::Noop => return Ok(Disposition::Noop),
         };
         if let Some(next) = next {
             self.install(next);
@@ -471,7 +473,7 @@ impl SessionActor {
             }
             None => {}
         }
-        Ok(None)
+        Ok(Disposition::Applied(()))
     }
 
     fn prepare_tools(&self) -> Activation {

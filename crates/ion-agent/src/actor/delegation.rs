@@ -330,6 +330,7 @@ impl SessionActor {
                     .into(),
                 )
                 .await
+                .and_then(|out| Ok(out.require_applied()?))
         {
             done.joined.send_replace(Some(Err(err.clone())));
             return Err(err);

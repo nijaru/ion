@@ -7,7 +7,7 @@ use crate::{
     },
 };
 use ion_ai::WireError;
-use ion_session::{AttemptId, CommitPlan, Entry, JournalHead, LiveTail, MachineError, TurnId};
+use ion_session::{AttemptId, LiveTail, MachineError, TurnId};
 
 struct Native<'a> {
     actor: &'a mut SessionActor,
@@ -126,21 +126,6 @@ impl Host for Native<'_> {
             SummaryResult::Unchanged
         })
     }
-    async fn commit_if(
-        &mut self,
-        plan: impl FnOnce(&JournalHead) -> Option<CommitPlan> + Send + 'static,
-    ) -> Result<bool, RuntimeError> {
-        self.actor
-            .store
-            .commit(move |s| {
-                let Some(plan) = plan(&s.journal().head()?) else {
-                    return Ok(false);
-                };
-                s.commit(plan)?;
-                Ok(true)
-            })
-            .await
-    }
     async fn check(&mut self, req: Review) -> Result<Result<Review, WireError>, RuntimeError> {
         let p = self.actor.profile.clone();
         let token = self.actor.token()?;
@@ -150,27 +135,6 @@ impl Host for Native<'_> {
                 .map(|()| req)
         });
         self.actor.join_step(self.inbox, job).await
-    }
-    async fn commit_context(
-        &mut self,
-        attempt: &Attempt,
-        change: ion_ai::ContextChange,
-    ) -> Result<(), RuntimeError> {
-        let (turn, attempt) = (attempt.turn, attempt.id);
-        self.actor
-            .store
-            .commit(move |s| {
-                s.commit(CommitPlan::new(
-                    &s.journal().head()?,
-                    vec![Entry::ModelContext {
-                        turn,
-                        attempt,
-                        change: Some(Box::new(change)),
-                    }],
-                ))?;
-                Ok(())
-            })
-            .await
     }
     async fn send(
         &mut self,
@@ -203,7 +167,10 @@ impl Host for Native<'_> {
             .await?;
         Ok(())
     }
-    async fn advance(&mut self, update: turn::owner::Update) -> Result<(), RuntimeError> {
+    async fn advance(
+        &mut self,
+        update: turn::owner::Update,
+    ) -> Result<turn::owner::Disposition, RuntimeError> {
         self.actor.advance(update).await
     }
     fn context_tokens(&self, n: u64) {

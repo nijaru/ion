@@ -37,12 +37,7 @@ impl ExecutionId {
         if self.session_id != head.session {
             return Err(invalid("execution belongs to another session"));
         }
-        require_turn(head, self.turn)?;
-        if !head
-            .active
-            .as_ref()
-            .is_some_and(|a| a.generation == self.generation)
-        {
+        if require_turn(head, self.turn)?.generation != self.generation {
             return Err(MachineError::StaleGeneration);
         }
         Ok(())
@@ -280,6 +275,38 @@ pub enum MachineError {
 pub struct TurnMachine;
 
 impl TurnMachine {
+    pub fn apply_pending_steering(
+        head: &JournalHead,
+        turn: TurnId,
+        attempt: AttemptId,
+    ) -> Result<Step, MachineError> {
+        let Some(active) = &head.active else {
+            return Ok(Step::Noop);
+        };
+        if active.stopping || !(active.steer_pending || active.quiet_pending) {
+            return Ok(Step::Noop);
+        }
+        require_turn(head, turn)?;
+        require_attempt(active, attempt)?;
+        Ok(Proposal::new(head, vec![Entry::SteeringApplied { turn, attempt }]).build())
+    }
+
+    pub fn record_model_context(
+        head: &JournalHead,
+        turn: TurnId,
+        attempt: AttemptId,
+        change: ion_ai::ContextChange,
+    ) -> Result<Step, MachineError> {
+        let active = require_turn(head, turn)?;
+        require_attempt(active, attempt)?;
+        let entry = Entry::ModelContext {
+            turn,
+            attempt,
+            change: Some(Box::new(change)),
+        };
+        Ok(Proposal::new(head, vec![entry]).build())
+    }
+
     /// Validate a submission retry without proposing a new turn on a miss.
     pub fn submission_receipt(
         receipt: Option<&KeyReceipt>,
@@ -322,18 +349,14 @@ impl TurnMachine {
                 if let Some(rec) = existing {
                     return Ok(Step::Existing(rec));
                 }
-                require_turn(head, turn)?;
+                let active = require_turn(head, turn)?;
                 if input.role != Role::User {
                     return Err(invalid("invalid steering input"));
                 }
-                if head
-                    .active
-                    .as_ref()
-                    .is_some_and(|active| active.is_operator())
-                {
+                if active.is_operator() {
                     return Err(MachineError::TurnActive(turn));
                 }
-                if head.active.as_ref().is_some_and(|active| active.stopping) {
+                if active.stopping {
                     return Err(MachineError::TurnStopping(turn));
                 }
                 let mut step = Proposal::new(
@@ -346,9 +369,7 @@ impl TurnMachine {
                     }],
                 );
                 step.receipt = Some(turn);
-                if let Some(active) = &head.active {
-                    step.wake(active);
-                }
+                step.wake(active);
                 Ok(step.build())
             }
             ev => {
@@ -539,16 +560,14 @@ fn duplicate(
     Ok(Some(rec.clone()))
 }
 
-fn require_turn(head: &JournalHead, turn: TurnId) -> Result<(), MachineError> {
-    let active = head.active.as_ref().map(|a| a.turn);
-    if active == Some(turn) {
-        Ok(())
-    } else {
-        Err(MachineError::StaleTurn {
+fn require_turn(head: &JournalHead, turn: TurnId) -> Result<&ActiveTurnSummary, MachineError> {
+    head.active
+        .as_deref()
+        .filter(|a| a.turn == turn)
+        .ok_or_else(|| MachineError::StaleTurn {
             expected: turn,
-            active,
+            active: head.active.as_ref().map(|a| a.turn),
         })
-    }
 }
 
 fn require_attempt(active: &ActiveTurnSummary, attempt: AttemptId) -> Result<(), MachineError> {

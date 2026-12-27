@@ -5,9 +5,9 @@ use ion_ai::{
 };
 use ion_session::{
     Authority, ContextConfig, Event, ExecutionId, Journal, JournalError, MemJournal, ReplayPolicy,
-    Seq, SessionId, ToolFingerprint, ToolStatus, TurnMachine, WallMs,
+    Seq, SessionId, ToolFingerprint, ToolStatus, TurnId, TurnMachine, WallMs,
 };
-use ion_session::{CommitPlan, JournalHead, TurnId};
+use owner::{Disposition, Update};
 use serde_json::json;
 use std::{
     cell::Cell,
@@ -233,7 +233,7 @@ fn only_fresh_admission_installs_and_checks_for_stop_after_commit() {
     let out = step
         .commit_sync(|plan| host.local.journal.commit(plan))
         .unwrap();
-    assert!(host.install(out.into(), true).is_none());
+    assert_eq!(host.install(out.into(), true), Disposition::Applied(()));
     assert!(host.stopping);
     assert!(host.owner.ready());
 
@@ -245,7 +245,10 @@ fn only_fresh_admission_installs_and_checks_for_stop_after_commit() {
             panic!("duplicate checked capacity")
         })
         .unwrap();
-    for (step, expected) in [(retry, Some(receipt)), (Step::Noop, None)] {
+    for (step, expected) in [
+        (retry, Disposition::Existing(receipt)),
+        (Step::Noop, Disposition::Noop),
+    ] {
         let out = step
             .commit_sync::<JournalError>(|_| panic!("unexpected write"))
             .unwrap();
@@ -356,6 +359,7 @@ fn steering_during_approval_requires_ack_and_fresh_review_before_delivery() {
         let first = vec![user("fix")];
         if cut == Cut::LostSteeringAck {
             assert_eq!(local.approvals, [first]);
+            assert!(local.sends.is_empty());
             assert!(local.trace.is_empty());
         } else {
             let updated = vec![user("fix"), user("instead")];
@@ -429,13 +433,13 @@ impl Activation<'_> {
 
     fn install(
         &mut self,
-        out: owner::Update<ion_session::Committed>,
+        out: owner::Prepared<ion_session::Committed>,
         cancelled: bool,
-    ) -> Option<ion_session::KeyReceipt> {
+    ) -> Disposition {
         let installed = match self.owner.install(out, cancelled) {
             owner::Installation::Applied(installed) => installed,
-            owner::Installation::Existing(receipt) => return Some(receipt),
-            owner::Installation::Noop => return None,
+            owner::Installation::Existing(receipt) => return Disposition::Existing(receipt),
+            owner::Installation::Noop => return Disposition::Noop,
         };
         for change in installed.changes {
             if let lifecycle::Change::End(summary)
@@ -450,7 +454,7 @@ impl Activation<'_> {
             Some(owner::Signal::Compact(_)) => panic!("unexpected compaction"),
             None => {}
         }
-        None
+        Disposition::Applied(())
     }
 
     fn take_attempt(&mut self) -> Attempt {
@@ -653,19 +657,6 @@ impl Host for Activation<'_> {
         assert!(prune.is_none());
         Ok(projection)
     }
-    async fn commit_if(
-        &mut self,
-        plan: impl FnOnce(&JournalHead) -> Option<CommitPlan> + Send + 'static,
-    ) -> Result<bool, JournalError> {
-        let Some(plan) = plan(&self.local.journal.head()?) else {
-            return Ok(false);
-        };
-        if self.cut == Some(Cut::LostSteeringAck) {
-            self.local.journal.fail_next_uncertain();
-        }
-        self.local.journal.commit(plan)?;
-        Ok(true)
-    }
     async fn check(&mut self, req: Review) -> Result<Result<Review, WireError>, JournalError> {
         self.local.approvals.push(req.request().messages.clone());
         if self.local.approvals.len() == 1 {
@@ -687,21 +678,6 @@ impl Host for Activation<'_> {
     }
     async fn clear_live(&mut self, _: TurnId) -> Result<(), JournalError> {
         unreachable!()
-    }
-    async fn commit_context(
-        &mut self,
-        attempt: &Attempt,
-        change: ion_ai::ContextChange,
-    ) -> Result<(), JournalError> {
-        self.local.journal.commit(CommitPlan::new(
-            &self.local.journal.head().unwrap(),
-            vec![Entry::ModelContext {
-                turn: attempt.turn,
-                attempt: attempt.id,
-                change: Some(Box::new(change)),
-            }],
-        ))?;
-        self.checkpoint(Cut::AfterContext).await
     }
     async fn send(
         &mut self,
@@ -769,11 +745,11 @@ impl Host for Activation<'_> {
         assert_eq!(self.local.journal.head().unwrap(), head);
         Ok(model)
     }
-    async fn advance(&mut self, update: owner::Update) -> Result<(), JournalError> {
-        let event = update.event();
-        let intent = matches!(&event, Event::ModelDone { resp, .. } if resp.parts.iter()
+    async fn advance(&mut self, update: Update) -> Result<Disposition, JournalError> {
+        let context = matches!(update, Update::RecordModelContext { .. });
+        let intent = matches!(&update, Update::Model { model, .. } if model.response.parts.iter()
             .any(|p| matches!(p, ContentPart::ToolCall { name, .. } if name == "edit")));
-        let observed = matches!(&event, Event::ToolObserved { tool, .. } if tool == "edit" || (tool == "preview" && self.completed.is_empty()));
+        let observed = matches!(&update, Update::Event(Event::ToolObserved { tool, .. }) if tool == "edit" || (tool == "preview" && self.completed.is_empty()));
         if intent {
             self.checkpoint(Cut::BeforeIntent).await?;
         }
@@ -786,23 +762,26 @@ impl Host for Activation<'_> {
             .step(&self.local.journal.head()?)
             .unwrap()
             .commit(|plan| {
-                if self.cut == Some(Cut::LostEndAck)
-                    && plan
-                        .entries
-                        .iter()
-                        .any(|e| matches!(e, Entry::TurnEnded { .. }))
-                {
+                if plan.entries.iter().any(|e| {
+                    matches!(
+                        (self.cut, e),
+                        (Some(Cut::LostEndAck), Entry::TurnEnded { .. })
+                            | (Some(Cut::LostSteeringAck), Entry::SteeringApplied { .. })
+                    )
+                }) {
                     self.local.journal.fail_next_uncertain();
                 }
                 self.local.journal.commit(plan)
             })?;
-        self.install(out, false);
-        if intent {
+        let disposition = self.install(out, false);
+        if context {
+            self.checkpoint(Cut::AfterContext).await?;
+        } else if intent {
             self.checkpoint(Cut::AfterIntent).await?;
         } else if observed {
             self.checkpoint(Cut::AfterResult).await?;
         }
-        Ok(())
+        Ok(disposition)
     }
     async fn service_controls(&mut self) -> Result<(), JournalError> {
         let cut = if self.local.executed.is_empty() {
@@ -1159,6 +1138,7 @@ fn uncertain_context_commit_stops_before_delivery() {
         records.last().unwrap().entry,
         Entry::ModelContext { .. }
     ));
+    assert!(host.sends.is_empty());
     assert!(host.trace.is_empty());
     assert!(host.executed.is_empty());
 }

@@ -131,7 +131,9 @@ impl SessionActor {
         if cancel.is_cancelled() {
             return Err(RuntimeError::RecoveryCancelled);
         }
-        self.apply(step, Some(cancel), next).await?;
+        self.apply(step, Some(cancel), next)
+            .await?
+            .require_applied()?;
         self.run_receipt(turn).map(Some)
     }
 }

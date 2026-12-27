@@ -461,6 +461,8 @@ impl SessionActor {
             return Err(unavailable().into());
         }
         self.advance(Event::AgentMessage { turn, mail, text }.into())
-            .await
+            .await?
+            .require_applied()?;
+        Ok(())
     }
 }

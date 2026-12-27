@@ -4,8 +4,8 @@ use super::{
     lifecycle::{Change, Lifecycle, Output},
 };
 use ion_session::{
-    Authority, Committed, Effect, Event, ExecutionId, JournalHead, KeyReceipt, MachineError, Step,
-    TurnId, TurnMachine, WallMs,
+    AttemptId, Authority, Committed, Effect, Event, ExecutionId, JournalHead, KeyReceipt,
+    MachineError, Step, TurnId, TurnMachine, WallMs,
 };
 
 #[derive(Debug)]
@@ -222,37 +222,37 @@ fn continuation_instructions(instructions: Option<String>) -> String {
     instructions
 }
 
-/// The allowance cannot be detached from the response that earned it.
-pub struct Update<T = Event> {
-    value: T,
-    room: Option<Room>,
+pub enum Update {
+    Event(Event),
+    Model {
+        model: super::Model,
+        wall_ms: WallMs,
+    },
+    ApplyPendingSteering {
+        turn: TurnId,
+        attempt: AttemptId,
+    },
+    RecordModelContext {
+        turn: TurnId,
+        attempt: AttemptId,
+        change: ion_ai::ContextChange,
+    },
 }
 
-impl<T> From<T> for Update<T> {
-    fn from(value: T) -> Self {
-        Self { value, room: None }
+impl From<Event> for Update {
+    fn from(event: Event) -> Self {
+        Self::Event(event)
     }
 }
 
-impl Update<Event> {
+impl Update {
     pub(super) fn model(
         attempt: &super::driver::Attempt,
         wall_ms: WallMs,
         result: Result<super::Model, ion_ai::WireError>,
     ) -> Self {
         match result {
-            // Let the machine check the original attempt against the journal,
-            // even if the host returned a delayed result during another send.
-            Ok(model) => Self {
-                value: Event::ModelDone {
-                    turn: model.origin.turn,
-                    attempt: model.origin.attempt,
-                    resp: model.response,
-                    rejected: model.rejected,
-                    wall_ms,
-                },
-                room: Some(model.room),
-            },
+            Ok(model) => Self::Model { model, wall_ms },
             Err(err) => Event::ModelFailed {
                 turn: attempt.turn,
                 attempt: attempt.id,
@@ -263,19 +263,49 @@ impl Update<Event> {
         }
     }
 
-    pub fn event(&self) -> &Event {
-        &self.value
-    }
-
-    pub fn step(self, head: &JournalHead) -> Result<Update<Step>, MachineError> {
-        Ok(Update {
-            value: TurnMachine::step(head, None, self.value)?,
-            room: self.room,
-        })
+    pub fn step(self, head: &JournalHead) -> Result<Prepared<Step>, MachineError> {
+        let step = match self {
+            Self::Event(event) => TurnMachine::step(head, None, event)?,
+            Self::ApplyPendingSteering { turn, attempt } => {
+                TurnMachine::apply_pending_steering(head, turn, attempt)?
+            }
+            Self::RecordModelContext {
+                turn,
+                attempt,
+                change,
+            } => TurnMachine::record_model_context(head, turn, attempt, change)?,
+            Self::Model { model, wall_ms } => {
+                // Check the original attempt even if the host returned a delayed reply.
+                let event = Event::ModelDone {
+                    turn: model.origin.turn,
+                    attempt: model.origin.attempt,
+                    resp: model.response,
+                    rejected: model.rejected,
+                    wall_ms,
+                };
+                return Ok(Prepared {
+                    value: TurnMachine::step(head, None, event)?,
+                    room: Some(model.room),
+                });
+            }
+        };
+        Ok(step.into())
     }
 }
 
-impl Update<Step> {
+/// The allowance cannot be detached from the response that earned it.
+pub struct Prepared<T> {
+    value: T,
+    room: Option<Room>,
+}
+
+impl<T> From<T> for Prepared<T> {
+    fn from(value: T) -> Self {
+        Self { value, room: None }
+    }
+}
+
+impl Prepared<Step> {
     /// Carry model preflight through the exclusive writer's acknowledgement.
     /// See [Step::commit_with] for custody and cancellation requirements.
     pub async fn commit_with<W: 'static, E>(
@@ -285,11 +315,11 @@ impl Update<Step> {
             &mut W,
             ion_session::CommitPlan,
         ) -> Result<ion_session::CommitOutcome, E>,
-    ) -> Result<(W, Update<Committed>), E> {
+    ) -> Result<(W, Prepared<Committed>), E> {
         let (writer, value) = self.value.commit_with(writer, append).await?;
         Ok((
             writer,
-            Update {
+            Prepared {
                 value,
                 room: self.room,
             },
@@ -299,18 +329,32 @@ impl Update<Step> {
     pub fn commit<E>(
         self,
         write: impl FnOnce(ion_session::CommitPlan) -> Result<ion_session::CommitOutcome, E>,
-    ) -> Result<Update<Committed>, E> {
-        Ok(Update {
+    ) -> Result<Prepared<Committed>, E> {
+        Ok(Prepared {
             value: self.value.commit_sync(write)?,
             room: self.room,
         })
     }
 }
 
-pub enum Installation {
-    Applied(Installed),
+#[derive(Debug, PartialEq, Eq)]
+pub enum Disposition<T = ()> {
+    Applied(T),
     Existing(KeyReceipt),
     Noop,
+}
+
+pub type Installation = Disposition<Installed>;
+
+impl Disposition {
+    pub(crate) fn require_applied(self) -> Result<(), ion_session::JournalError> {
+        match self {
+            Self::Applied(()) => Ok(()),
+            Self::Existing(_) | Self::Noop => Err(ion_session::JournalError::InvalidTransition(
+                "expected a newly applied update".into(),
+            )),
+        }
+    }
 }
 
 pub(super) enum Pending {
@@ -353,7 +397,7 @@ impl Owner {
 
     /// Publish changes in order before servicing the guard and host signal.
     /// A duplicate or no-op returns its receipt without activating a profile.
-    pub fn install(&mut self, commit: Update<Committed>, cancelled: bool) -> Installation {
+    pub fn install(&mut self, commit: Prepared<Committed>, cancelled: bool) -> Installation {
         let applied = match commit.value {
             Committed::Existing(receipt) => return Installation::Existing(receipt),
             Committed::Noop => return Installation::Noop,

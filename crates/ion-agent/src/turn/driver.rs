@@ -2,10 +2,10 @@
 use super::{
     Batch, Completion, Group, Model, Projection, RetryPolicy, Room,
     batch::Dispatch,
-    owner::{Owner, Pending, Update},
+    owner::{Disposition, Owner, Pending, Update},
 };
-use ion_ai::{CacheRetention, ContextChange, Request, WireError};
-use ion_session::{AttemptId, CommitPlan, Entry, JournalHead, TurnId, WallMs};
+use ion_ai::{CacheRetention, Request, WireError};
+use ion_session::{AttemptId, TurnId, WallMs};
 
 pub enum Summary {
     BeforeModel(Option<String>),
@@ -80,22 +80,13 @@ pub trait Host {
     async fn summarize(&mut self, _mode: Summary) -> Result<SummaryResult, Self::Error> {
         Ok(SummaryResult::Unavailable)
     }
-    /// Plan against the current writer snapshot. Return true only after the
-    /// resulting commit is acknowledged; propagate uncertain outcomes.
-    async fn commit_if(
-        &mut self,
-        plan: impl FnOnce(&JournalHead) -> Option<CommitPlan> + Send + 'static,
-    ) -> Result<bool, Self::Error>;
     async fn check(&mut self, req: Review) -> Result<Result<Review, WireError>, Self::Error>;
-    async fn commit_context(
-        &mut self,
-        attempt: &Attempt,
-        change: ContextChange,
-    ) -> Result<(), Self::Error>;
     /// Deliver the request and use its matching snapshot to preflight the reply.
     async fn send(&mut self, delivery: Delivery) -> Result<Result<Model, WireError>, Self::Error>;
     async fn clear_live(&mut self, turn: TurnId) -> Result<(), Self::Error>;
-    async fn advance(&mut self, update: Update) -> Result<(), Self::Error>;
+    /// Plan against the current writer snapshot and install only acknowledged
+    /// commits. Propagate uncertain outcomes without releasing work.
+    async fn advance(&mut self, update: Update) -> Result<Disposition, Self::Error>;
 }
 
 /// A completed observation is committed before polling for another group or
@@ -120,7 +111,8 @@ pub async fn run<H: Host>(mut host: H) -> Result<(), H::Error> {
                 };
                 let out = infer(&mut host, &attempt, instructions).await?;
                 host.advance(Update::model(&attempt, host.now(), out))
-                    .await?;
+                    .await?
+                    .require_applied()?;
             }
             Pending::Batch(batch) => dispatch(&mut host, batch).await?,
             Pending::Recorded(calls) => {
@@ -142,7 +134,7 @@ async fn dispatch<H: Host>(host: &mut H, mut batch: Batch) -> Result<(), H::Erro
             Dispatch::Skip(call) => {
                 let result = call.not_started(None);
                 let event = batch.room.observe(&Room::new(0), call, result, host.now());
-                host.advance(event.into()).await?;
+                host.advance(event.into()).await?.require_applied()?;
             }
             Dispatch::Run(group, slot) => {
                 let count = group.calls.len();
@@ -150,7 +142,7 @@ async fn dispatch<H: Host>(host: &mut H, mut batch: Batch) -> Result<(), H::Erro
                 for _ in 0..count {
                     let (call, result) = host.complete().await?.accept(&slot)?;
                     let event = batch.room.observe(&slot, call, result, host.now());
-                    host.advance(event.into()).await?;
+                    host.advance(event.into()).await?.require_applied()?;
                 }
             }
         }
@@ -162,13 +154,17 @@ async fn dispatch<H: Host>(host: &mut H, mut batch: Batch) -> Result<(), H::Erro
 }
 
 async fn apply_steering<H: Host>(host: &mut H, attempt: &Attempt) -> Result<bool, H::Error> {
-    let (turn, attempt) = (attempt.turn, attempt.id);
-    host.commit_if(move |head| {
-        let active = head.active.as_ref()?;
-        ((active.steer_pending || active.quiet_pending) && !active.stopping)
-            .then(|| CommitPlan::new(head, vec![Entry::SteeringApplied { turn, attempt }]))
-    })
-    .await
+    let disposition = host
+        .advance(Update::ApplyPendingSteering {
+            turn: attempt.turn,
+            attempt: attempt.id,
+        })
+        .await?;
+    if disposition == Disposition::Noop {
+        return Ok(false);
+    }
+    disposition.require_applied()?;
+    Ok(true)
 }
 
 async fn prepare<H: Host>(
@@ -254,7 +250,13 @@ async fn infer<H: Host>(
             return Ok(cancelled());
         }
         if let Some(change) = change {
-            host.commit_context(attempt, change).await?;
+            host.advance(Update::RecordModelContext {
+                turn: attempt.turn,
+                attempt: attempt.id,
+                change,
+            })
+            .await?
+            .require_applied()?;
         }
         if host.cancelled() {
             return Ok(cancelled());
