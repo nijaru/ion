@@ -1,4 +1,4 @@
-use std::{borrow::Cow, collections::VecDeque, mem::size_of};
+use std::{borrow::Cow, collections::VecDeque, mem::size_of, sync::Arc};
 
 use ion_ai::{ContentPart, Message};
 use ion_session::{Item, ItemKind, LiveTail, transcript::ImageInfo};
@@ -10,6 +10,7 @@ use super::{
     artifact::Preview,
     live::LiveOffset,
     markdown::{self, cut::MarkdownCut},
+    prompt,
     row::{Row, Rows},
     style::{BRAND, DIM, PROMPT, THINK, WARN},
     tool::{self, Detail},
@@ -31,18 +32,21 @@ impl Projector {
 
     pub fn compact(item: &Item, w: u16) -> Vec<String> {
         let detail = Detail::Inline(tool::ToolDisplay::default().inline_diffs);
-        Layout::new(item, w, detail, false, false, None)
-            .rows
-            .into_iter()
-            .map(|row| row.text())
-            .collect()
+        let mut pending = Compact::new(item, w, false, detail, None);
+        let mut rows = Vec::new();
+        while let Some(row) = pending.row() {
+            rows.push(row.text());
+            pending.advance(item);
+        }
+        rows
     }
 }
 
 pub(crate) struct Compact {
     rows: VecDeque<Row>,
     w: u16,
-    is_prompt: bool,
+    prompt: Option<prompt::Cursor>,
+    shrinks: Vec<u16>,
 }
 
 impl Compact {
@@ -53,40 +57,65 @@ impl Compact {
         detail: Detail,
         preview: Option<&Preview>,
     ) -> Self {
-        Self {
-            rows: Layout::new(item, w, detail, false, lead_blank, preview)
-                .rows
-                .into(),
+        let cursor = match Source::new(item, w, detail, false, lead_blank, preview) {
+            Source::Ready(rows) => return Self::from_rows(rows, w),
+            Source::Prompt(cursor) => cursor,
+        };
+        let mut pending = Self {
+            rows: VecDeque::new(),
             w,
-            is_prompt: matches!(
-                item.kind,
-                ItemKind::User(_) | ItemKind::Steer(_) | ItemKind::Operator(_)
-            ),
+            prompt: Some(cursor),
+            shrinks: Vec::new(),
+        };
+        pending.fill(item);
+        if lead_blank && !pending.done() {
+            pending.rows.push_front(Row::default());
         }
+        pending
     }
 
     pub(crate) fn from_rows(rows: Rows, w: u16) -> Self {
         Self {
             rows: rows.rows.into(),
             w,
-            is_prompt: false,
+            prompt: None,
+            shrinks: Vec::new(),
         }
     }
 
     pub(crate) fn resize(&mut self, w: u16) {
         if w < self.w {
-            // Published lines cannot be reflowed with the rows still waiting to scroll.
-            let empty = Row::default();
-            let mut rows = Rows::default();
-            for row in self.rows.drain(..) {
-                if self.is_prompt && row.prefix != 0 {
-                    prompt(&mut rows, &row.content(), w, 0);
-                } else {
-                    rows.wrap(&row.spans, |_, _| 0, (&empty, &empty), w, false);
-                }
+            // Preserve each earlier wrap boundary, including for source rows
+            // not yet staged. Growth never joins already published lines.
+            if self.prompt.is_some() {
+                self.shrinks.push(w);
             }
-            self.rows = rows.rows.into();
+            self.rewrap(w);
             self.w = w;
+        }
+    }
+
+    fn rewrap(&mut self, w: u16) {
+        let empty = Row::default();
+        let mut rows = Rows::default();
+        for row in self.rows.drain(..) {
+            if self.prompt.is_some() && row.prefix != 0 {
+                prompt(&mut rows, &row.content(), w, 0);
+            } else {
+                rows.wrap(&row.spans, |_, _| 0, (&empty, &empty), w, false);
+            }
+        }
+        self.rows = rows.rows.into();
+    }
+
+    fn fill(&mut self, item: &Item) {
+        if self.rows.is_empty()
+            && let Some(line) = self.prompt.as_mut().and_then(|p| p.next(item))
+        {
+            self.rows.push_back(line.render());
+            for i in 0..self.shrinks.len() {
+                self.rewrap(self.shrinks[i]);
+            }
         }
     }
 
@@ -94,16 +123,19 @@ impl Compact {
         self.rows.front()
     }
 
-    pub(crate) fn len(&self) -> usize {
+    pub(crate) fn staged_len(&self) -> usize {
         self.rows.len()
     }
 
     pub(crate) fn keep_tail(&mut self, limit: usize) {
+        // Only tool and compaction cuts can be reclaimed from scrollback.
+        debug_assert!(self.prompt.is_none());
         self.rows.drain(..self.rows.len().saturating_sub(limit));
     }
 
-    pub(crate) fn advance(&mut self) {
+    pub(crate) fn advance(&mut self, item: &Item) {
         self.rows.pop_front();
+        self.fill(item);
     }
 
     pub(crate) fn done(&self) -> bool {
@@ -142,7 +174,7 @@ pub(super) fn assistant_source(item: &Item, offset: LiveOffset) -> Option<usize>
     last
 }
 
-fn part_text(part: &ContentPart) -> Option<Cow<'_, str>> {
+pub(super) fn part_text(part: &ContentPart) -> Option<Cow<'_, str>> {
     Some(match part {
         ContentPart::Text(s)
         | ContentPart::ResponsesText { text: s, .. }
@@ -178,8 +210,8 @@ pub(super) fn collapsed_thought(w: u16) -> Row {
     Row::plain("Thinking…", THINK).clipped(w)
 }
 
-fn message(out: &mut Rows, msg: &Message, w: u16, thinking: bool, user: bool) {
-    let mut at = usize::from(user);
+fn assistant(out: &mut Rows, msg: &Message, w: u16, thinking: bool) {
+    let mut at = 0;
     let mut after_thought = false;
     let mut pending_text = String::new();
     let mut pending_spans: Vec<(usize, usize, usize)> = Vec::new();
@@ -221,57 +253,51 @@ fn message(out: &mut Rows, msg: &Message, w: u16, thinking: bool, user: bool) {
         let Some(text) = part_text(part) else {
             continue;
         };
-        if user {
-            prompt(out, &text, w, at);
-        } else {
-            match part {
-                ContentPart::Text(_) | ContentPart::ResponsesText { .. } => {
-                    let start = pending_text.len();
-                    pending_text.push_str(&text);
-                    let end = pending_text.len();
-                    if end > start {
-                        pending_spans.push((start, end, at));
-                    }
+        match part {
+            ContentPart::Text(_) | ContentPart::ResponsesText { .. } => {
+                let start = pending_text.len();
+                pending_text.push_str(&text);
+                let end = pending_text.len();
+                if end > start {
+                    pending_spans.push((start, end, at));
                 }
-                ContentPart::Reasoning { .. } if !text.is_empty() => {
-                    flush_text(
-                        out,
-                        &mut pending_text,
-                        &mut pending_spans,
-                        &mut after_thought,
-                    );
-                    if thinking {
-                        reasoning(out, text.trim_end_matches(['\r', '\n']), w, at);
-                    } else if !after_thought {
-                        out.push(collapsed_thought(w), at);
-                    }
-                    after_thought = true;
-                }
-                ContentPart::Image(_) => {
-                    flush_text(
-                        out,
-                        &mut pending_text,
-                        &mut pending_spans,
-                        &mut after_thought,
-                    );
-                    if std::mem::take(&mut after_thought) {
-                        out.push(Row::default(), at.saturating_sub(1));
-                    }
-                    plain(out, &text, DIM, w, at);
-                }
-                _ => {}
             }
+            ContentPart::Reasoning { .. } if !text.is_empty() => {
+                flush_text(
+                    out,
+                    &mut pending_text,
+                    &mut pending_spans,
+                    &mut after_thought,
+                );
+                if thinking {
+                    reasoning(out, text.trim_end_matches(['\r', '\n']), w, at);
+                } else if !after_thought {
+                    out.push(collapsed_thought(w), at);
+                }
+                after_thought = true;
+            }
+            ContentPart::Image(_) => {
+                flush_text(
+                    out,
+                    &mut pending_text,
+                    &mut pending_spans,
+                    &mut after_thought,
+                );
+                if std::mem::take(&mut after_thought) {
+                    out.push(Row::default(), at.saturating_sub(1));
+                }
+                plain(out, &text, DIM, w, at);
+            }
+            _ => {}
         }
         at += text.len() + 1;
     }
-    if !user {
-        flush_text(
-            out,
-            &mut pending_text,
-            &mut pending_spans,
-            &mut after_thought,
-        );
-    }
+    flush_text(
+        out,
+        &mut pending_text,
+        &mut pending_spans,
+        &mut after_thought,
+    );
 }
 
 fn prose(out: &mut Rows, text: &str, w: u16, at: usize) {
@@ -375,13 +401,92 @@ fn assistant_part(part: &ContentPart) -> bool {
     }
 }
 
-pub(super) struct Layout {
-    pub rows: Vec<Row>,
-    pub starts: Vec<usize>,
+#[derive(Clone)]
+pub(super) enum Projection {
+    Ready(Arc<Rows>),
+    Prompt(Arc<prompt::Index>),
 }
 
-impl Layout {
+impl Projection {
     pub fn new(
+        item: &Item,
+        w: u16,
+        detail: Detail,
+        thinking: bool,
+        lead_blank: bool,
+        preview: Option<&Preview>,
+    ) -> Self {
+        match Source::new(item, w, detail, thinking, lead_blank, preview) {
+            Source::Ready(rows) => Self::Ready(Arc::new(rows)),
+            Source::Prompt(cursor) => {
+                Self::Prompt(Arc::new(prompt::Index::new(item, cursor, lead_blank)))
+            }
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Ready(layout) => layout.rows.len(),
+            Self::Prompt(index) => index.len,
+        }
+    }
+
+    pub fn bytes(&self) -> usize {
+        match self {
+            Self::Ready(layout) => layout.bytes(),
+            Self::Prompt(index) => index.bytes(),
+        }
+    }
+
+    pub fn rows<'a>(&'a self, item: &'a Item, skip: usize) -> impl Iterator<Item = Cow<'a, Row>> {
+        let (ready, prompt) = match self {
+            Self::Ready(layout) => (layout.rows.get(skip..).unwrap_or_default(), None),
+            Self::Prompt(index) => (&[][..], Some(index.rows(item, skip))),
+        };
+        ready
+            .iter()
+            .map(Cow::Borrowed)
+            .chain(prompt.into_iter().flatten().map(|(row, _)| Cow::Owned(row)))
+    }
+
+    // The inline dock holds a suffix by reference. Reuse ready rows (including
+    // any tool heading needed for clipping); only materialize missing rows.
+    pub fn tail(self, item: &Item, limit: usize) -> Arc<Rows> {
+        match self {
+            Self::Ready(layout) => layout,
+            Self::Prompt(index) => {
+                let (rows, starts) = index.rows(item, index.len.saturating_sub(limit)).unzip();
+                Arc::new(Rows { rows, starts })
+            }
+        }
+    }
+
+    pub fn anchor(&self, item: &Item, row: usize) -> Option<Anchor> {
+        match self {
+            Self::Ready(layout) => layout.anchor(item.id, row),
+            Self::Prompt(index) => Some(Anchor::Item {
+                id: item.id,
+                source: index.source(item, row)?,
+                sub_row: 0,
+            }),
+        }
+    }
+
+    pub fn row_at(&self, item: &Item, source: usize, sub_row: usize) -> usize {
+        match self {
+            Self::Ready(layout) => layout.row_at(source, sub_row),
+            Self::Prompt(index) => index.row_at(item, source),
+        }
+    }
+}
+
+enum Source {
+    Ready(Rows),
+    Prompt(prompt::Cursor),
+}
+
+impl Source {
+    fn new(
         item: &Item,
         w: u16,
         detail: Detail,
@@ -391,8 +496,8 @@ impl Layout {
     ) -> Self {
         let mut out = Rows::default();
         match &item.kind {
-            ItemKind::User(msg) | ItemKind::Steer(msg) => {
-                message(&mut out, msg, w, thinking, true);
+            ItemKind::User(_) | ItemKind::Steer(_) | ItemKind::Operator(_) => {
+                return Self::Prompt(prompt::Cursor::new(w));
             }
             ItemKind::Peer { mail, text } => {
                 use ion_session::MailKind;
@@ -408,8 +513,7 @@ impl Layout {
                 );
                 plain(&mut out, text, Style::default(), w, 1);
             }
-            ItemKind::Operator(text) => prompt(&mut out, text, w, 1),
-            ItemKind::Assistant(msg) => message(&mut out, msg, w, thinking, false),
+            ItemKind::Assistant(msg) => assistant(&mut out, msg, w, thinking),
             ItemKind::Tool { .. } => out = tool::render(&item.kind, w, detail, preview),
             ItemKind::Compaction {
                 local_fallback,
@@ -446,17 +550,12 @@ impl Layout {
             out.rows.insert(0, Row::default());
             out.starts.insert(0, 0);
         }
-        Self::from_rows(out)
+        Self::Ready(out)
     }
+}
 
-    pub fn from_rows(out: Rows) -> Self {
-        Self {
-            rows: out.rows,
-            starts: out.starts,
-        }
-    }
-
-    pub fn anchor(&self, id: ion_session::ItemId, row: usize) -> Option<Anchor> {
+impl Rows {
+    fn anchor(&self, id: ion_session::ItemId, row: usize) -> Option<Anchor> {
         let source = *self.starts.get(row)?;
         let first = self.starts.partition_point(|&at| at < source);
         Some(Anchor::Item {
@@ -466,11 +565,11 @@ impl Layout {
         })
     }
 
-    pub fn row_at(&self, source: usize, sub_row: usize) -> usize {
+    fn row_at(&self, source: usize, sub_row: usize) -> usize {
         super::row::row_at(&self.starts, source, sub_row)
     }
 
-    pub fn bytes(&self) -> usize {
+    fn bytes(&self) -> usize {
         size_of::<Self>()
             + self.rows.capacity() * size_of::<Row>()
             + self.starts.capacity() * size_of::<usize>()
@@ -502,13 +601,15 @@ mod tests {
                 pinned: vec!["keep".into()],
             },
         };
-        let inline = Layout::new(&item, 80, Detail::Inline(true), false, false, None);
+        let inline = Projection::new(&item, 80, Detail::Inline(true), false, false, None)
+            .tail(&item, usize::MAX);
         assert_eq!(inline.rows.len(), 1);
         assert_eq!(
             inline.rows[0].text(),
             "Compaction · summarized through #7 (Ctrl+O for summary)"
         );
-        let history = Layout::new(&item, 13, Detail::Expanded, false, false, None);
+        let history = Projection::new(&item, 13, Detail::Expanded, false, false, None)
+            .tail(&item, usize::MAX);
         assert_eq!(
             history.rows[1..].iter().map(Row::text).collect::<Vec<_>>(),
             ["Summary of", "changes", "Pinned", "keep"]

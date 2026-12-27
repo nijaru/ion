@@ -19,7 +19,7 @@ impl Viewport {
                 .layout
                 .take()
                 .unwrap_or_else(|| self.layout(items, j));
-            for r in layout.rows.iter().skip(if i == j { row } else { 0 }) {
+            for r in layout.rows(item, if i == j { row } else { 0 }) {
                 left = left.checked_sub(1)?;
                 if r.spans.iter().any(|s| !s.text.trim().is_empty()) {
                     return Some(item);
@@ -42,7 +42,7 @@ impl Viewport {
             return;
         };
         let i = (0..items.len())
-            .find(|&i| !self.layout(items, i).rows.is_empty())
+            .find(|&i| self.layout(items, i).len() != 0)
             .unwrap_or(items.len());
         self.position(items, (i, 0), tail.at);
     }
@@ -69,7 +69,7 @@ impl Viewport {
                     .any(|p| matches!(p, ContentPart::ToolCall { .. })),
                 _ => false,
             };
-            prompt && !self.layout(items, i).rows.is_empty()
+            prompt && self.layout(items, i).len() != 0
         };
         let target = if back {
             (0..i + usize::from(row > 0)).rev().find(|&i| marked(i))
@@ -85,7 +85,7 @@ impl Viewport {
         let anchor = if at >= tail {
             None
         } else if let Some(item) = items.get(at.0) {
-            self.layout(items, at.0).anchor(item.id, at.1)
+            self.layout(items, at.0).anchor(item, at.1)
         } else {
             Some(Anchor::LiveTail { row: at.1 })
         };

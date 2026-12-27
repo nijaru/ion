@@ -216,7 +216,7 @@ pub(super) fn window<const N: usize>(
 pub(crate) struct LiveWindow {
     pub height: usize,
     group: Vec<Row>,
-    pub(super) held: Vec<(std::sync::Arc<super::project::Layout>, usize)>,
+    pub(super) held: Vec<(std::sync::Arc<Rows>, usize)>,
     pub(crate) hold: Option<usize>,
 }
 

@@ -76,13 +76,14 @@ impl Run {
     }
 }
 
-fn matching<'a>(rows: impl Iterator<Item = &'a Row>, query: &str) -> Vec<usize> {
+fn matching(rows: impl Iterator<Item = impl std::borrow::Borrow<Row>>, query: &str) -> Vec<usize> {
     let mut prose = Run::default();
     let mut columns = Vec::<Run>::new();
     let mut hits = Vec::new();
     let mut line = String::new();
     let mut normalized = String::new();
     for (i, row) in rows.enumerate() {
+        let row = row.borrow();
         line.clear();
         line.extend(row.spans.iter().map(|span| span.text.as_str()));
         if !row.cells.is_empty() {
@@ -176,11 +177,11 @@ impl Viewport {
     ) {
         let layout = self.layout(items, i);
         hits.extend(
-            matching(layout.rows.iter(), query)
+            matching(layout.rows(&items[i], 0), query)
                 .into_iter()
                 .filter_map(|row| {
                     Some(Hit {
-                        anchor: layout.anchor(items[i].id, row)?,
+                        anchor: layout.anchor(&items[i], row)?,
                         row,
                     })
                 }),

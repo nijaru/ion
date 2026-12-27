@@ -3,6 +3,7 @@ mod live;
 mod markdown;
 mod navigation;
 mod project;
+mod prompt;
 mod row;
 mod search;
 pub(crate) use ion_tui::style;
@@ -24,7 +25,7 @@ pub(crate) use {
 };
 
 use artifact::Artifacts;
-use project::Layout;
+use project::Projection;
 pub(crate) use {
     row::{Row, Rows, flow},
     search::{Hit, live_hits, normalize},
@@ -52,14 +53,14 @@ pub(crate) fn header() -> Row {
 // the cache, so looking them up again to paint would wrap them twice.
 struct Cursor {
     at: (usize, usize),
-    layout: Option<Arc<Layout>>,
+    layout: Option<Projection>,
 }
 
 type LayoutKey = (ItemId, u16, Detail, bool, bool, Option<ItemId>);
 
 #[derive(Default)]
 struct Cache {
-    layouts: HashMap<LayoutKey, (u64, Arc<Layout>, usize)>,
+    layouts: HashMap<LayoutKey, (u64, Projection, usize)>,
     order: BTreeMap<u64, LayoutKey>,
     tick: u64,
     bytes: usize,
@@ -69,7 +70,7 @@ impl Cache {
     const CAP: usize = 512;
     const BYTES: usize = 2 * 1024 * 1024;
 
-    fn get(&mut self, key: LayoutKey, build: impl FnOnce() -> Layout) -> Arc<Layout> {
+    fn get(&mut self, key: LayoutKey, build: impl FnOnce() -> Projection) -> Projection {
         self.tick += 1;
         if let Some((last, layout, _)) = self.layouts.get_mut(&key) {
             self.order.remove(last);
@@ -77,8 +78,8 @@ impl Cache {
             self.order.insert(self.tick, key);
             return layout.clone();
         }
-        let layout = Arc::new(build());
-        if layout.rows.is_empty() {
+        let layout = build();
+        if layout.len() == 0 {
             return layout;
         }
         let bytes = layout.bytes();
@@ -336,7 +337,7 @@ impl Viewport {
             if room == 0 {
                 break;
             }
-            let mut layout = self.layout(items, i);
+            let mut layout = self.layout(items, i).tail(&items[i], room);
             if expanded && evidence(&items[i]) {
                 if room < EVIDENCE_ROWS && latest == Some(i) && layout.rows.len() > room {
                     break;
@@ -356,7 +357,7 @@ impl Viewport {
                 if len > available {
                     let detail = self.detail(items, i);
                     let compact = self.single_layout(&items[i], detail, false, true);
-                    if compact.rows.len() > available {
+                    if compact.len() > available {
                         break;
                     }
                 }
@@ -414,7 +415,9 @@ impl Viewport {
                 if let Some(req) = Detail::Preview.request(item) {
                     self.artifacts.request(req);
                 }
-                let layout = self.single_layout(item, Detail::Preview, false, index > first);
+                let layout = self
+                    .single_layout(item, Detail::Preview, false, index > first)
+                    .tail(item, remaining);
                 let layout = Self::preview_tail(layout, remaining / (i - index + 1));
                 remaining -= layout.rows.len();
                 (layout, 0)
@@ -425,14 +428,14 @@ impl Viewport {
                     Row::plain("… Earlier results hidden · F10 fullscreen", style::DIM),
                     0,
                 );
-                (Arc::new(Layout::from_rows(rows)), 0)
+                (Arc::new(rows), 0)
             });
             window.held.splice(..0, hint.into_iter().chain(previews));
             window.height += limit - remaining;
         }
     }
 
-    fn preview_tail(layout: Arc<Layout>, limit: usize) -> Arc<Layout> {
+    fn preview_tail(layout: Arc<Rows>, limit: usize) -> Arc<Rows> {
         if layout.rows.len() <= limit {
             return layout;
         }
@@ -457,7 +460,7 @@ impl Viewport {
         for i in tail..layout.rows.len() {
             rows.push(layout.rows[i].clone(), layout.starts[i]);
         }
-        Arc::new(Layout::from_rows(rows))
+        Arc::new(rows)
     }
 
     /// A following screen may abbreviate the active batch. Scrolling and
@@ -527,8 +530,11 @@ impl Viewport {
                 self.artifacts.request(a);
             }
             let skip = if j == i { r } else { 0 };
-            for (index, row) in layout.rows.iter().enumerate().skip(skip) {
-                paint(row, hit.is_some_and(|m| m.marks(Some(item.id), index)));
+            for (offset, row) in layout.rows(item, skip).enumerate() {
+                paint(
+                    &row,
+                    hit.is_some_and(|m| m.marks(Some(item.id), skip + offset)),
+                );
                 left -= 1;
                 if left == 0 {
                     return;
@@ -594,11 +600,11 @@ impl Viewport {
         }
     }
 
-    fn layout(&mut self, items: &[Item], i: usize) -> Arc<Layout> {
+    fn layout(&mut self, items: &[Item], i: usize) -> Projection {
         let (w, _, thinking) = self.geometry;
         let item = &items[i];
         let Some(group) = self.group(item) else {
-            return Arc::new(Layout::from_rows(Default::default()));
+            return Projection::Ready(Arc::default());
         };
         let prev = items[..i].iter().rev().find_map(|item| self.group(item));
         let detail = self.detail(items, i);
@@ -626,7 +632,7 @@ impl Viewport {
                     &self.artifacts,
                     usize::MAX,
                 ));
-                Layout::from_rows(out)
+                Projection::Ready(Arc::new(out))
             })
     }
 
@@ -636,15 +642,22 @@ impl Viewport {
         detail: Detail,
         thinking: bool,
         lead_blank: bool,
-    ) -> Arc<Layout> {
+    ) -> Projection {
         let w = self.geometry.0;
+        // Prompts do not depend on disclosure, tool settings or reasoning.
+        let (detail, thinking) = match item.kind {
+            ItemKind::User(_) | ItemKind::Steer(_) | ItemKind::Operator(_) => {
+                (Detail::Inline(false), false)
+            }
+            _ => (detail, thinking),
+        };
         self.cache
             .get((item.id, w, detail, thinking, lead_blank, None), || {
                 let req = detail.request(item);
                 let artifact = req
                     .as_ref()
                     .and_then(|r| self.artifacts.get(&r.artifact.id));
-                Layout::new(item, w, detail, thinking, lead_blank, artifact)
+                Projection::new(item, w, detail, thinking, lead_blank, artifact)
             })
     }
 
@@ -687,7 +700,6 @@ impl Viewport {
                     .layout
                     .take()
                     .unwrap_or_else(|| self.layout(items, i))
-                    .rows
                     .len();
                 if r < n {
                     break;
@@ -713,7 +725,7 @@ impl Viewport {
                 let i = items.binary_search_by_key(&id, |item| item.id).ok()?;
                 let layout = self.layout(items, i);
                 Some(Cursor {
-                    at: (i, layout.row_at(source, sub_row)),
+                    at: (i, layout.row_at(&items[i], source, sub_row)),
                     layout: Some(layout),
                 })
             }
@@ -727,7 +739,7 @@ impl Viewport {
     fn previous(&mut self, items: &[Item], before: usize) -> Option<Cursor> {
         (0..before).rev().find_map(|i| {
             let layout = self.layout(items, i);
-            let last = layout.rows.len().checked_sub(1)?;
+            let last = layout.len().checked_sub(1)?;
             Some(Cursor {
                 at: (i, last),
                 layout: Some(layout),

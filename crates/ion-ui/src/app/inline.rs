@@ -152,7 +152,9 @@ impl TuiApp {
                 PendingRow::Item => {
                     self.inline_start = Start::Transcript;
                     if let Some(publication) = &mut self.publication {
-                        publication.rows.advance();
+                        publication
+                            .rows
+                            .advance(&self.transcript.items()[self.next_item]);
                     }
                 }
             }
@@ -322,7 +324,7 @@ impl TuiApp {
         if let Some(cut) = self.recent.cuts.back_mut()
             && cut.start == self.next_item
         {
-            cut.height = rows.len();
+            cut.height = rows.staged_len();
         }
         self.publication = Some(Publication { rows, end, group });
         true

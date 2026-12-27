@@ -7,7 +7,7 @@ use super::{
     Detail, ToolDisplay,
     artifact::Preview,
     markdown,
-    project::Layout,
+    project::Projection,
     row::Row,
     style::{BOLD, BORDER, CODE, DIM, ERR, LINK, OK, PROMPT, THINK},
     tool,
@@ -320,6 +320,161 @@ fn compact_bash_discloses_a_clipped_line_only_when_it_does_not_fit() {
 }
 
 #[test]
+fn large_prompt_reuses_bounded_checkpoints_and_stages_only_the_next_line() {
+    let items = [item(
+        1,
+        ItemKind::User(Message {
+            role: Role::User,
+            parts: vec![ContentPart::Text(format!(
+                "{}last",
+                "abc\n".repeat(300_000)
+            ))],
+        }),
+    )];
+    let mut view = super::Viewport::default();
+    view.set_geometry(100, false, false, ToolDisplay::default());
+    let Projection::Prompt(first) = view.layout(&items, 0) else {
+        panic!()
+    };
+    assert_eq!(first.len, 300_001);
+    assert!(view.cache_bytes() < super::Cache::BYTES / 4);
+    for _ in 0..3 {
+        let rows = view.snapshot(&items, [], 30);
+        assert_eq!(rows.len(), 30);
+        assert_eq!(rows[29].content(), "last");
+    }
+    view.scroll_items(&items, 0, 30, -100_000);
+    let anchor = view.anchor();
+    assert_eq!(
+        anchor,
+        Some(super::Anchor::Item {
+            id: items[0].id,
+            source: 1 + (first.len - 30 - 100_000) * "abc\n".len(),
+            sub_row: 0,
+        })
+    );
+    view.set_geometry(4, true, true, ToolDisplay::default());
+    assert_eq!(view.snapshot(&items, [], 1)[0].content(), "ab");
+    assert_eq!(view.anchor(), anchor);
+    view.set_geometry(100, true, true, ToolDisplay::default());
+    let Projection::Prompt(again) = view.layout(&items, 0) else {
+        panic!()
+    };
+    assert!(std::sync::Arc::ptr_eq(&first, &again));
+
+    let mut pending = super::Compact::new(&items[0], 100, true, Detail::Inline(false), None);
+    assert_eq!(pending.staged_len(), 2);
+    for _ in 0..256 {
+        pending.advance(&items[0]);
+        assert_eq!(pending.staged_len(), 1);
+        assert_eq!(pending.row().unwrap().content(), "abc");
+    }
+}
+
+#[test]
+fn prompt_seeks_preserve_literal_wrap_selection_and_source_offsets() {
+    let text = "界 e\u{301}  👩‍💻\tfoo  bar\r\n\nlongwordwithoutspaces\n".repeat(20);
+    let msg = Message {
+        role: Role::User,
+        parts: vec![
+            ContentPart::Text(text.clone()),
+            call(),
+            ContentPart::Text(String::new()),
+            ContentPart::Image(ion_ai::ImageData {
+                media_type: "image/png".into(),
+                data_b64: "YWJj".into(),
+            }),
+            ContentPart::Text("tail\n".into()),
+        ],
+    };
+    let items = [
+        item(1, ItemKind::Notice("before".into())),
+        item(2, ItemKind::Steer(msg)),
+    ];
+    let mut view = super::Viewport::default();
+    for w in [1, 2, 3, 6, 13, 80] {
+        let rail = Row::plain("┃ ", PROMPT);
+        let mut want = super::Rows::default();
+        want.push(Row::default(), 0);
+        let mut at = 1;
+        for part in [text.as_str(), "", "[image: image/png, 3 B]", "tail\n"] {
+            want.wrap(
+                &[crate::Span::new(part, PROMPT)],
+                |_, off| at + off,
+                (&rail, &rail),
+                w,
+                true,
+            );
+            at += part.len() + 1;
+        }
+        view.set_geometry(w, false, false, ToolDisplay::default());
+        let layout = view.layout(&items, 1);
+        assert_eq!(layout.len(), want.rows.len());
+        let mut pending = super::Compact::new(&items[1], w, true, Detail::Inline(false), None);
+        for row in 0..layout.len() {
+            assert_eq!(pending.row(), Some(&want.rows[row]));
+            pending.advance(&items[1]);
+            if row % 31 == 0 || row + 5 >= layout.len() {
+                let source = want.starts[row];
+                let anchor = layout.anchor(&items[1], row);
+                assert_eq!(
+                    anchor,
+                    Some(super::Anchor::Item {
+                        id: items[1].id,
+                        source,
+                        sub_row: 0
+                    })
+                );
+                assert_eq!(layout.row_at(&items[1], source, 0), row);
+                view.set_anchor(anchor);
+                assert_eq!(
+                    view.snapshot(&items, [], 5),
+                    want.rows[row..(row + 5).min(layout.len())]
+                );
+            }
+        }
+        assert!(pending.done());
+        let mut hits = Vec::new();
+        view.committed_hits(&items, 1, "tail", &mut hits);
+        assert_eq!(hits.len(), 1);
+        view.jump(hits[0]);
+        let tail = want.starts.last().unwrap() - "tail\n".len();
+        assert_eq!(
+            view.anchor(),
+            Some(super::Anchor::Item {
+                id: items[1].id,
+                source: tail,
+                sub_row: 0
+            })
+        );
+    }
+}
+
+#[test]
+fn unstaged_prompt_lines_keep_prior_wrap_boundaries_across_shrinks() {
+    let item = item(
+        1,
+        ItemKind::Operator("published\nabcdefghijklmnopq\n界界界\n".into()),
+    );
+    let mut pending = super::Compact::new(&item, 12, false, Detail::Inline(false), None);
+    assert_eq!(pending.row().unwrap().content(), "published");
+    pending.advance(&item);
+    for width in [8, 20, 6] {
+        pending.resize(width);
+    }
+    let mut got = Vec::new();
+    while let Some(row) = pending.row() {
+        got.push(row.content());
+        pending.advance(&item);
+    }
+    // Original ten-column lines split at six, then at four. Growth never joins them.
+    assert_eq!(
+        got,
+        ["abcd", "ef", "ghij", "klmn", "op", "q", "界界", "界", ""]
+    );
+}
+
+#[test]
 fn user_turn_spacing_and_prompt_preserve_literal_markdown() {
     let id = ItemId {
         seq: Seq(7),
@@ -332,19 +487,20 @@ fn user_turn_spacing_and_prompt_preserve_literal_markdown() {
             parts: vec![ContentPart::Text("**literal**".into())],
         }),
     };
-    let layout = Layout::new(&prompt, 80, Detail::Inline(true), false, true, None);
+    let layout = Projection::new(&prompt, 80, Detail::Inline(true), false, true, None)
+        .tail(&prompt, usize::MAX);
     assert!(layout.rows[0].spans.is_empty());
     let row = line(&layout.rows, "┃ **literal**");
     assert_eq!(row.spans[0].style, PROMPT);
     let mut pending = super::Compact::new(&prompt, 80, true, Detail::Inline(true), None);
     pending.resize(8);
     assert!(pending.row().unwrap().spans.is_empty());
-    pending.advance();
+    pending.advance(&prompt);
     let mut text = String::new();
     while let Some(row) = pending.row() {
         assert!(row.text().starts_with("┃ "));
         text.push_str(&row.content());
-        pending.advance();
+        pending.advance(&prompt);
     }
     assert_eq!(text, "**literal**");
 }
@@ -362,7 +518,8 @@ fn prompts_wrap_literally_and_visible_assistant_replies_follow_a_separator() {
     for kind in [ItemKind::User(msg.clone()), ItemKind::Steer(msg)] {
         let item = Item { id, kind };
         for detail in [Detail::Inline(true), Detail::Expanded] {
-            let layout = Layout::new(&item, 13, detail, false, false, None);
+            let layout =
+                Projection::new(&item, 13, detail, false, false, None).tail(&item, usize::MAX);
             for row in &layout.rows {
                 assert_eq!(row.spans[0].style, PROMPT);
                 assert!(row.spans[1..].iter().all(|s| s.style == PROMPT));
@@ -386,8 +543,10 @@ fn prompts_wrap_literally_and_visible_assistant_replies_follow_a_separator() {
             parts: vec![ContentPart::Text("Looks good.".into())],
         }),
     };
-    let tool = Layout::new(&tool, 80, Detail::Inline(true), false, false, None);
-    let layout = Layout::new(&reply, 80, Detail::Inline(true), false, true, None);
+    let tool = Projection::new(&tool, 80, Detail::Inline(true), false, false, None)
+        .tail(&tool, usize::MAX);
+    let layout = Projection::new(&reply, 80, Detail::Inline(true), false, true, None)
+        .tail(&reply, usize::MAX);
     let rows = tool
         .rows
         .iter()
@@ -396,7 +555,8 @@ fn prompts_wrap_literally_and_visible_assistant_replies_follow_a_separator() {
         .collect::<Vec<_>>();
     assert_eq!(&rows[rows.len() - 3..], ["  │ diff-ok", "", "Looks good."]);
     assert_eq!(layout.starts, [0, 0]);
-    let first = Layout::new(&reply, 80, Detail::Inline(true), false, false, None);
+    let first = Projection::new(&reply, 80, Detail::Inline(true), false, false, None)
+        .tail(&reply, usize::MAX);
     assert_eq!(
         first.rows.iter().map(Row::text).collect::<Vec<_>>(),
         ["Looks good."]

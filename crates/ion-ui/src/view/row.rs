@@ -89,6 +89,38 @@ impl Row {
         row
     }
 
+    pub(super) fn push_glyphs(
+        &mut self,
+        line: &str,
+        inner: u16,
+        mut style: impl FnMut(usize) -> Style,
+    ) {
+        let mut col = 0;
+        for (off, g) in line.grapheme_indices(true) {
+            let (g, n) = glyph(g, inner, col);
+            col += n;
+            self.push(g, style(off));
+        }
+    }
+
+    pub(super) fn join(&mut self, text: &str, last: Range<usize>, r: Range<usize>) {
+        if text[last.end..r.start].contains('\n') {
+            return;
+        }
+        let end = last.end;
+        // Restore spaces lost to reflow or indistinguishable from frame padding.
+        let trailing = text[last].bytes().rev().take_while(|&b| b == b' ').count();
+        self.continuation.gap = Some(r.start - end + trailing);
+        self.wrap = if end == r.start
+            && !text[..end].ends_with(char::is_whitespace)
+            && !text[r].starts_with(char::is_whitespace)
+        {
+            Wrap::Word
+        } else {
+            Wrap::Space
+        };
+    }
+
     pub fn bytes(&self) -> usize {
         size_of_val(&*self.cells)
             + self.spans.capacity() * size_of::<Span>()
@@ -178,21 +210,8 @@ impl Rows {
             if inner != w && (j != 0 || prefix == next) {
                 row.continuation.indent = indent as u16;
             }
-            if let Some(last) = prev
-                && !text[last.end..r.start].contains('\n')
-            {
-                let end = last.end;
-                // Restore spaces lost to reflow or indistinguishable from frame padding.
-                let trailing = text[last].bytes().rev().take_while(|&b| b == b' ').count();
-                row.continuation.gap = Some(r.start - end + trailing);
-                row.wrap = if end == r.start
-                    && !text[..end].ends_with(char::is_whitespace)
-                    && !text[r.clone()].starts_with(char::is_whitespace)
-                {
-                    Wrap::Word
-                } else {
-                    Wrap::Space
-                };
+            if let Some(last) = prev {
+                row.join(text, last, r.clone());
             }
             prev = Some(r.clone());
             // Wrapping already chose grapheme boundaries. Printable ASCII
@@ -210,17 +229,16 @@ impl Rows {
                 self.push(row, at);
                 continue;
             }
-            let mut col = 0;
-            for (off, g) in line.grapheme_indices(true) {
-                let off = off + r.start;
-                while runs.get(i).is_some_and(|s| start + s.text.len() <= off) {
+            row.push_glyphs(line, inner, |off| {
+                while runs
+                    .get(i)
+                    .is_some_and(|s| start + s.text.len() <= off + r.start)
+                {
                     start += runs[i].text.len();
                     i += 1;
                 }
-                let (g, n) = glyph(g, inner, col);
-                col += n;
-                row.push(g, runs[i].style);
-            }
+                runs[i].style
+            });
             self.push(row, at);
         }
     }
@@ -228,35 +246,37 @@ impl Rows {
 
 pub(crate) fn flow(s: &str, w: u16) -> impl Iterator<Item = Range<usize>> {
     let mut start = Some(0);
-    std::iter::from_fn(move || {
-        let at = start.take()?;
-        let s = &s[at..];
-        let mut col = 0;
-        let mut space = None;
-        for (i, g) in s.grapheme_indices(true) {
-            if matches!(g, "\n" | "\r\n") {
-                start = Some(at + i + g.len());
-                return Some(at..at + i);
-            }
-            if g == " " && i != 0 && !s[..i].ends_with(' ') {
-                space = Some(i);
-            }
-            let (_, n) = glyph(g, w, col);
-            if col + n > usize::from(w) {
-                let end = space.unwrap_or(i);
-                let rest = space.map_or(&s[end..], |_| s[end..].trim_start_matches(' '));
-                if let Some(next) = rest
-                    .strip_prefix("\r\n")
-                    .or_else(|| rest.strip_prefix('\n'))
-                {
-                    start = Some(at + s.len() - next.len());
-                } else if !rest.is_empty() {
-                    start = Some(at + s.len() - rest.len());
-                }
-                return Some(at..at + end);
-            }
-            col += n;
+    std::iter::from_fn(move || flow_row(s, w, &mut start))
+}
+
+pub(super) fn flow_row(s: &str, w: u16, start: &mut Option<usize>) -> Option<Range<usize>> {
+    let at = start.take()?;
+    let s = &s[at..];
+    let mut col = 0;
+    let mut space = None;
+    for (i, g) in s.grapheme_indices(true) {
+        if matches!(g, "\n" | "\r\n") {
+            *start = Some(at + i + g.len());
+            return Some(at..at + i);
         }
-        Some(at..at + s.len())
-    })
+        if g == " " && i != 0 && !s[..i].ends_with(' ') {
+            space = Some(i);
+        }
+        let (_, n) = glyph(g, w, col);
+        if col + n > usize::from(w) {
+            let end = space.unwrap_or(i);
+            let rest = space.map_or(&s[end..], |_| s[end..].trim_start_matches(' '));
+            if let Some(next) = rest
+                .strip_prefix("\r\n")
+                .or_else(|| rest.strip_prefix('\n'))
+            {
+                *start = Some(at + s.len() - next.len());
+            } else if !rest.is_empty() {
+                *start = Some(at + s.len() - rest.len());
+            }
+            return Some(at..at + end);
+        }
+        col += n;
+    }
+    Some(at..at + s.len())
 }
