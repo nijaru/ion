@@ -9,8 +9,8 @@ use crate::turn::lifecycle::Output;
 use crate::turn::{Envelope, Timeline};
 use ion_session::sqlite::HistoryBinding;
 use ion_session::{
-    ArtifactId, ArtifactRef, CommitOutcome, CommitPlan, Entry, Journal, MemJournal, Record, Seq,
-    SessionId, SqliteJournal, TurnId,
+    ArtifactId, ArtifactRef, CommitOutcome, CommitPlan, Journal, MemJournal, Record, Seq,
+    SessionId, SqliteJournal, TurnId, context,
 };
 use tokio::sync::broadcast;
 #[cfg(test)]
@@ -135,7 +135,7 @@ impl Owner {
             JournalStore::Mem(_) => None,
         };
         let head = db.journal().head()?;
-        let output = Output::recover(&index.context);
+        let output = Output::recover(index.context.records());
         Ok((
             Self {
                 #[cfg(test)]
@@ -346,18 +346,16 @@ impl Owner {
         Ok((head, env))
     }
 
-    // The projection index omits catalog payloads. Keep their invalidation
-    // boundary, including attempts that never produced a measured answer.
     pub(super) fn usage_since(&self, env: &Envelope) -> Seq {
         if env.change.is_some() {
             self.publication.rev
         } else {
-            self.index.usage_since
+            self.index.context.usage_since()
         }
     }
 
     pub(super) fn context(&self) -> &[Record] {
-        &self.index.context
+        self.index.context.records()
     }
 
     pub(super) fn memory_artifact(
@@ -431,45 +429,14 @@ fn id() -> SessionId {
 
 #[derive(Default)]
 struct Index {
-    context: Vec<Record>,
-    compacted_at: Option<Seq>,
-    local_operator: bool,
+    context: context::Index,
     timeline: Timeline,
-    usage_since: Seq,
 }
 
 impl Index {
     fn apply(&mut self, rec: Cow<'_, Record>) {
         self.timeline.apply(&rec);
-        match &rec.entry {
-            Entry::ModelContext { .. } => self.usage_since = rec.seq,
-            Entry::OperatorStarted { call, .. } => self.local_operator = !call.include_in_context,
-            Entry::Compaction {
-                covered_through, ..
-            } => {
-                // A compaction can leave recent turns that precede its own record.
-                let n = self
-                    .context
-                    .partition_point(|rec| rec.seq <= *covered_through);
-                self.context.drain(..n);
-                if let Some(seq) = self.compacted_at.replace(rec.seq)
-                    && seq > *covered_through
-                {
-                    let i = self.context.partition_point(|rec| rec.seq < seq);
-                    self.context.remove(i);
-                }
-            }
-            _ => {}
-        }
-        let ended = matches!(rec.entry, Entry::TurnEnded { .. });
-        if !self.local_operator
-            && let Some(record) = ion_session::context::index_record(rec)
-        {
-            self.context.push(record);
-        }
-        if ended {
-            self.local_operator = false;
-        }
+        self.context.apply(rec);
     }
 }
 

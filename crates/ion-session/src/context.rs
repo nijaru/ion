@@ -19,10 +19,65 @@ use serde::Serialize;
 use crate::journal::tool_calls;
 use crate::{ArtifactRef, AttemptId, Entry, Record, Seq, TurnId};
 
+/// Incremental working context. Feed the complete committed stream in sequence,
+/// including private turns and entries that do not appear in `records()`.
+#[derive(Default)]
+pub struct Index {
+    records: Vec<Record>,
+    checkpoint: Option<usize>,
+    private_operator: bool,
+    usage_since: Seq,
+}
+
+impl Index {
+    pub fn apply(&mut self, rec: Cow<'_, Record>) {
+        match &rec.entry {
+            Entry::ModelContext { .. } => {
+                // Omit catalog payloads, but invalidate measurements even if the
+                // attempt never produced an answer.
+                self.usage_since = rec.seq;
+                return;
+            }
+            Entry::Compaction {
+                covered_through, ..
+            } => {
+                let n = self.records.partition_point(|r| r.seq <= *covered_through);
+                self.records.drain(..n);
+                // A previous checkpoint can follow the new cut. Remove just
+                // that checkpoint, keeping the recent turns on either side.
+                if let Some(i) = self.checkpoint
+                    && i >= n
+                {
+                    self.records.remove(i - n);
+                }
+                self.checkpoint = Some(self.records.len());
+                self.records.push(rec.into_owned());
+                return;
+            }
+            Entry::OperatorStarted { call, .. } => self.private_operator = !call.include_in_context,
+            _ => {}
+        }
+        if self.private_operator {
+            self.private_operator = !matches!(rec.entry, Entry::TurnEnded { .. });
+        } else if let Some(record) = index_record(rec) {
+            self.records.push(record);
+        }
+    }
+
+    pub fn records(&self) -> &[Record] {
+        &self.records
+    }
+
+    /// Lower bound for measured usage in [`project_with_usage`].
+    pub fn usage_since(&self) -> Seq {
+        self.usage_since
+    }
+}
+
 /// Retain only what projection and compaction need. Index records are not
 /// journal records for replay: script bodies, output and artifacts of child
 /// calls need not stay resident just to remember file paths and verdicts.
-pub fn index_record(rec: Cow<'_, Record>) -> Option<Record> {
+fn index_record(rec: Cow<'_, Record>) -> Option<Record> {
     let entry = match &rec.entry {
         Entry::TurnStarted { .. }
         | Entry::OperatorStarted { .. }
@@ -33,7 +88,6 @@ pub fn index_record(rec: Cow<'_, Record>) -> Option<Record> {
         | Entry::AuthorityUpdated { .. }
         | Entry::AssistantCommitted { .. }
         | Entry::ContextPruned { .. }
-        | Entry::Compaction { .. }
         | Entry::TurnEnded { .. } => return Some(rec.into_owned()),
         Entry::ToolResult { .. } => {
             let mut record = rec.into_owned();

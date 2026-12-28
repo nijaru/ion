@@ -29,8 +29,10 @@ pub enum RuntimeError {
     Compacting,
     #[error(transparent)]
     SavedChild(Box<SavedChildError>),
-    #[error("{primary}; child cleanup also failed: {cleanup}")]
-    ChildCleanup {
+    #[error("Session changed while opening; reopen to use the current session")]
+    SessionChanged,
+    #[error("{primary}; cleanup: {cleanup}")]
+    WithCleanup {
         #[source]
         primary: Box<RuntimeError>,
         cleanup: Box<RuntimeError>,
@@ -47,7 +49,7 @@ impl RuntimeError {
     pub(crate) fn with_cleanup(primary: Option<Self>, cleanup: Self) -> Self {
         match primary {
             None => cleanup,
-            Some(primary) => Self::ChildCleanup {
+            Some(primary) => Self::WithCleanup {
                 primary: Box::new(primary),
                 cleanup: Box::new(cleanup),
             },
@@ -76,7 +78,7 @@ impl SavedChildError {
             .is_none_or(|report| !report.cleanup_errors.is_empty())
             || matches!(
                 self.source,
-                RuntimeError::ChildCleanup { .. }
+                RuntimeError::WithCleanup { .. }
                     | RuntimeError::Tool(ToolError::Cleanup(_) | ToolError::Unknown(_))
                     | RuntimeError::Journal(
                         JournalError::CommitUncertain(_) | JournalError::Fenced

@@ -228,7 +228,7 @@ fn child_cleanup_keeps_both_typed_errors() {
     let err = failure.source;
     assert!(err.to_string().contains("lost ack"));
     assert!(err.to_string().contains("join failed"));
-    let RuntimeError::ChildCleanup { primary, cleanup } = err else {
+    let RuntimeError::WithCleanup { primary, cleanup } = err else {
         panic!()
     };
     assert!(matches!(
@@ -253,7 +253,7 @@ fn child_cleanup_keeps_both_typed_errors() {
     assert!(failure.uncertain());
     assert!(failure.close.is_none());
     let err = failure.source;
-    let RuntimeError::ChildCleanup { primary, cleanup } = err else {
+    let RuntimeError::WithCleanup { primary, cleanup } = err else {
         panic!()
     };
     assert!(matches!(*primary, RuntimeError::Tool(ToolError::Cancelled)));

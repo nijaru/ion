@@ -1,10 +1,10 @@
 //! Rebind only the affected accepted routes after credentials change.
 //! Never adopt a new endpoint from an unrelated on-disk configuration edit.
 use super::{Host, models};
-use crate::setup::{reopen::route_id, routes::ModelBinding};
+use crate::setup::reopen::route_id;
 use ion_agent::{RuntimeError, Session};
 use ion_harness::config::{Credentials, default_model};
-use ion_harness::routes::{UNCONFIGURED_PROVIDER, unavailable_route};
+use ion_harness::routes::{ModelBinding, UNCONFIGURED_PROVIDER, unavailable_route};
 use ion_ui::{CredentialChange, ModelOptions};
 
 impl Host<'_> {

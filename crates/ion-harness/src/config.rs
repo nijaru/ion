@@ -47,6 +47,8 @@ pub enum ConfigError {
     NoRoute,
     #[error("invalid route: {0}")]
     Route(String),
+    #[error("Fast mode is unavailable for this route")]
+    FastUnavailable,
     #[error("missing credential in {0} or auth.json")]
     Credential(String),
     #[error(transparent)]

@@ -53,6 +53,42 @@ pub struct ReopenState {
     pub delegation: Option<DelegationOrigin>,
 }
 
+/// The journal facts used to select a runtime, not authority to resume a turn.
+/// A copy can have the same session and revision but a different binding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReopenIdentity {
+    pub session: SessionId,
+    pub rev: Seq,
+    pub workspace: Option<String>,
+    pub model: Option<ion_ai::ModelRef>,
+    pub cut: ReopenCut,
+    pub delegation: Option<DelegationOrigin>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReopenCut {
+    Idle,
+    Operator,
+    Model,
+}
+
+impl ReopenState {
+    pub fn identity(&self) -> ReopenIdentity {
+        ReopenIdentity {
+            session: self.head.session.clone(),
+            rev: self.head.rev,
+            workspace: self.workspace.clone(),
+            model: self.model.clone(),
+            cut: match self.head.active.as_deref() {
+                None => ReopenCut::Idle,
+                Some(active) if active.is_operator() => ReopenCut::Operator,
+                Some(_) => ReopenCut::Model,
+            },
+            delegation: self.delegation.clone(),
+        }
+    }
+}
+
 pub(super) fn delegation(
     db: &Connection,
     session: &SessionId,

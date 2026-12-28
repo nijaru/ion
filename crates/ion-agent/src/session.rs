@@ -104,6 +104,27 @@ impl Runtime {
         self.open(Source::Existing(path.as_ref().into()), None)
             .await
     }
+
+    /// Verify a detached selection against the leased journal, not the path.
+    /// On verification failure, join the owner before reporting either error.
+    pub async fn open_expected(
+        &self,
+        path: impl AsRef<Path>,
+        expected: &ion_session::sqlite::ReopenIdentity,
+    ) -> Result<Session, RuntimeError> {
+        let session = self.open_existing(path).await?;
+        let primary = match session.reopen_state().await {
+            Ok(state) if state.identity() == *expected => return Ok(session),
+            Ok(_) => RuntimeError::SessionChanged,
+            Err(err) => err,
+        };
+        let cleanup = match session.close_with(CloseMode::StopAndJoin).await {
+            Ok(report) if report.cleanup_errors.is_empty() => return Err(primary),
+            Ok(report) => std::io::Error::other(report.cleanup_errors.join("\n")).into(),
+            Err(err) => err,
+        };
+        Err(RuntimeError::with_cleanup(Some(primary), cleanup))
+    }
 }
 
 pub struct Compaction {

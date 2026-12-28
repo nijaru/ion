@@ -60,6 +60,52 @@ async fn method_direction_and_raw_id_round_trip() {
 }
 
 #[tokio::test]
+async fn load_rejects_a_delegated_replacement_before_host_cleanup() {
+    use ion_session::{DelegationOrigin, OccurrenceId, Seq, SessionId};
+
+    let dir = Dir::new();
+    let path = make_path(&dir, "ca");
+    drop(SqliteJournal::open_new(&path, SessionId("root".into())).unwrap());
+    let factory = SessionFactory::with_runtime_cleanup(Some(dir.0.clone()), move |cwd, saved| {
+        // Replace the detached selection with the same ID, revision and model.
+        let saved = saved.unwrap();
+        let replacement = path.with_extension("new");
+        drop(SqliteJournal::open_new_delegated(
+            &replacement,
+            saved.head.session,
+            None,
+            DelegationOrigin {
+                parent: SessionId("parent".into()),
+                occurrence: OccurrenceId {
+                    seq: Seq(1),
+                    idx: 0,
+                },
+            },
+        )?);
+        std::fs::rename(replacement, &path)?;
+        let rt = Runtime::builder(ScriptedProvider::default(), model())
+            .cwd(cwd)
+            .build()?;
+        let path = path.clone();
+        Ok((rt, move || async move {
+            // The rejected owner must have joined before releasing host resources.
+            let _writer = SqliteJournal::open_existing(path)?;
+            Err(io::Error::other("fixture cleanup failed").into())
+        }))
+    });
+    let (mut client, rx, tx) = Client::connect(4096);
+    let task = tokio::spawn(acp::serve(factory, rx, tx));
+    init(&mut client).await;
+    client.send(load(&dir, json!("ca"))).await;
+    let reply = client.reply("load").await;
+    let message = reply["error"]["message"].as_str().unwrap();
+    assert!(message.contains("changed while opening"), "{message}");
+    assert!(message.contains("fixture cleanup failed"), "{message}");
+    client.eof().await;
+    joined(task).await;
+}
+
+#[tokio::test]
 async fn failed_load_keeps_prior_binding_and_releases_candidate() {
     let dir = Dir::new();
     let target = "ca";

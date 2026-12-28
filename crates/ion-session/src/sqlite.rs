@@ -22,7 +22,10 @@ use crate::{
     JournalHead, KeyReceipt, Record, RequestKey, Seq, SessionId,
 };
 
-pub use read::{ForkCut, Lineage, ReopenState, SessionHeader, SessionPreview, SqliteHistory};
+pub use read::{
+    ForkCut, Lineage, ReopenCut, ReopenIdentity, ReopenState, SessionHeader, SessionPreview,
+    SqliteHistory,
+};
 
 const FORMAT: i64 = 261;
 const FORK_PENDING: i64 = 0;

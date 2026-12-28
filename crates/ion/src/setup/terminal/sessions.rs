@@ -4,14 +4,14 @@ use crate::{
     setup::{
         Open, Target,
         recent::{self, Listed},
-        routes::{remember_binding, resolve_effort},
+        routes::remember_binding,
         startup,
     },
 };
 use ion_agent::Session;
 use ion_harness::SessionTarget;
 use ion_harness::config::Route;
-use ion_harness::routes::{UNCONFIGURED_PROVIDER, unavailable_route};
+use ion_harness::routes::{UNCONFIGURED_PROVIDER, bind, resolve_effort, unavailable_route};
 use ion_session::{Seq, SqliteHistory};
 use ion_tui::PickerRow;
 use ion_ui::{SessionRows, Task};
@@ -124,16 +124,15 @@ impl Host<'_> {
         setup.opts.tuning = self.tuning.borrow().clone();
         let cwd = target
             .saved()
-            .is_none_or(|s| s.cwd.is_none())
+            .is_none_or(|s| s.workspace.is_none())
             .then_some(settings.cwd);
         let cfg = self.load_config()?;
         let explicit = self.cli.model.as_deref();
-        let binding = target.saved().and_then(|s| s.model.as_ref());
         let selected = startup::resolve(
             &setup.home,
             &cfg,
             explicit,
-            binding,
+            target.saved(),
             startup::Mode::Terminal,
         )?;
         let (mut route, mut client, mut model, suffix) = (
@@ -149,7 +148,7 @@ impl Host<'_> {
             && temp.provider == settings.model.provider.0
             && temp.model == settings.model.model.0
         {
-            (client, model) = crate::setup::routes::bind(&setup.home, &temp)
+            (client, model) = bind(&setup.home, &temp)
                 .unwrap_or_else(|_| unavailable_route(Some(settings.model.clone())));
             route = Some(temp);
         }

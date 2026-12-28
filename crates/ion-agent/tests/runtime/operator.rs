@@ -73,7 +73,16 @@ async fn detached_history_and_reopen_recover_a_lost_operator_without_execution_a
     assert!(h.unfinished_turn().unwrap().unwrap().is_operator());
 
     let offline = Runtime::builder(Offline, model()).build().unwrap();
-    let s = offline.open_existing(&path).await.unwrap();
+    let expected = h.reopen_state().unwrap().identity();
+    assert_eq!(expected.cut, ion_session::sqlite::ReopenCut::Operator);
+    let mut different = expected.clone();
+    different.cut = ion_session::sqlite::ReopenCut::Model;
+    assert!(matches!(
+        offline.open_expected(&path, &different).await,
+        Err(ion_agent::RuntimeError::SessionChanged)
+    ));
+    // Rejection must release the writer without settling the interrupted call.
+    let s = offline.open_expected(&path, &expected).await.unwrap();
     let status = s.status_detail().await.unwrap();
     assert!(status.operator());
     let proof = status.recovery().unwrap();

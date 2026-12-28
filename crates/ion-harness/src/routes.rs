@@ -1,11 +1,179 @@
 //! Model identities and provider bindings shared by coding clients.
 
-use std::sync::Arc;
+use std::{io, sync::Arc};
 
-use ion_agent::{ModelProvider, StreamFuture};
-use ion_ai::{Effort, ModelId, ModelRef, ProviderId, Request, WireError};
+use ion_agent::{ModelProvider, ResolvedModel, StreamFuture, SubagentModelInfo, SubagentRoutes};
+use ion_ai::{Effort, HttpProvider, ModelId, ModelRef, ProviderId, Request, WireError, WireFormat};
+
+use crate::{
+    auth::{AuthStore, CodexProvider, OAuthEndpoints, codex_endpoint_override},
+    config::{Config, ConfigError, Credentials, IonHome, Route},
+};
 
 pub type ModelRoute = (Arc<dyn ModelProvider>, ModelRef);
+
+pub fn model_ref(route: &Route) -> ModelRef {
+    ModelRef {
+        provider: ProviderId(route.provider.clone()),
+        model: ModelId(route.model.clone()),
+    }
+}
+
+/// The client, identity and credential notice describe the same accepted
+/// connection. Resolution never searches for another route or provider.
+pub struct ModelBinding {
+    pub client: ModelRoute,
+    pub fast: bool,
+    pub env: Option<String>,
+}
+
+pub fn bind(home: &IonHome, route: &Route) -> Result<ModelRoute, ConfigError> {
+    Ok(ModelBinding::resolve(home, route, None, Credentials::Current)?.client)
+}
+
+impl ModelBinding {
+    pub fn resolve(
+        home: &IonHome,
+        route: &Route,
+        fast: Option<bool>,
+        credentials: Credentials,
+    ) -> Result<Self, ConfigError> {
+        let fast = fast.unwrap_or_else(|| route.default_fast());
+        if fast && !route.supports_priority() {
+            return Err(ConfigError::FastUnavailable);
+        }
+        let (mut ep, env) = home.bind_endpoint(route, credentials)?;
+        let model = model_ref(route);
+        let efforts = route.efforts();
+        let provider: Arc<dyn ModelProvider> = if ep.wire == WireFormat::CodexResponses {
+            if let Some(url) = codex_endpoint_override()? {
+                ep.base_url = url;
+            }
+            Arc::new(
+                CodexProvider::new(
+                    AuthStore::new(home.clone()),
+                    OAuthEndpoints::from_env()?,
+                    ep,
+                )?
+                .with_efforts(model.model.0.clone(), efforts)
+                .with_priority(fast),
+            )
+        } else {
+            Arc::new(HttpProvider::new(ep)?.with_efforts(model.model.0.clone(), efforts))
+        };
+        Ok(Self {
+            client: (provider, model),
+            fast,
+            env: env.map(str::to_owned),
+        })
+    }
+}
+
+pub fn resolve_effort(
+    explicit: Option<Effort>,
+    suffix: Option<Effort>,
+    route: Option<&Route>,
+    fork_inherited: Option<Effort>,
+) -> io::Result<Option<Effort>> {
+    let effort = fork_inherited
+        .or(explicit)
+        .or(suffix)
+        .or_else(|| route.and_then(Route::supported_default_effort));
+    check_effort(route, effort)?;
+    Ok(effort)
+}
+
+pub fn check_effort(route: Option<&Route>, effort: Option<Effort>) -> io::Result<()> {
+    if let Some((route, level)) = route.zip(effort)
+        && !route.supports_effort(level)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "Thinking level {} is unsupported by this model",
+                level.label()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Resolve an exact binding without fuzzy matching or inferring a connection.
+pub fn qualified_route(cfg: &Config, provider: &str, model: &str) -> io::Result<Route> {
+    if provider.is_empty() || model.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "model route must be PROVIDER/MODEL",
+        ));
+    }
+    cfg.bound_route(provider, model).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("unknown route {provider}/{model}; configure it with ion use"),
+        )
+    })
+}
+
+/// Frozen selection policy for delegated work and separate summarizers.
+/// Credentials are resolved anew when binding a client.
+pub struct ConfiguredRoutes {
+    pub home: IonHome,
+    pub cfg: Arc<Config>,
+    pub active: ModelRef,
+    pub window: Option<u64>,
+    pub max_output: Option<u32>,
+    pub allow_unavailable: bool,
+}
+
+impl SubagentRoutes for ConfiguredRoutes {
+    fn list(&self) -> Vec<SubagentModelInfo> {
+        // Only saved bindings, never catalog guesses, discovered endpoints or credentials.
+        self.cfg
+            .routes()
+            .map(|route| SubagentModelInfo {
+                id: format!("{}/{}", route.provider, route.model),
+                efforts: route.efforts().levels().collect(),
+                default_effort: route.supported_default_effort(),
+                active: model_ref(&route) == self.active,
+            })
+            .collect()
+    }
+
+    fn resolve(&self, spec: &str) -> Result<ResolvedModel, String> {
+        // Background requests must never fall through to a different provider's raw ID.
+        let (provider, model) = spec
+            .split_once('/')
+            .filter(|(p, m)| !p.is_empty() && !m.is_empty())
+            .ok_or("model route must be PROVIDER/MODEL")?;
+        let route = match qualified_route(&self.cfg, provider, model) {
+            Ok(route) => route,
+            Err(_) if self.allow_unavailable => {
+                let (client, model) = unavailable_route(Some(ModelRef {
+                    provider: ProviderId(provider.into()),
+                    model: ModelId(model.into()),
+                }));
+                return Ok(ResolvedModel::new(client, model));
+            }
+            Err(err) => return Err(err.to_string()),
+        };
+        let (provider, model) = match bind(&self.home, &route) {
+            Ok(client) => client,
+            Err(_) if self.allow_unavailable => unavailable_route(Some(model_ref(&route))),
+            Err(err) => return Err(err.to_string()),
+        };
+        Ok(ResolvedModel {
+            provider,
+            model,
+            effort: route.supported_default_effort(),
+            // A primary window override cannot enlarge a separate route.
+            context_window: route
+                .effective_context_window()
+                .or(self.window)
+                .or(self.cfg.compaction.context_window),
+            max_output: self.max_output,
+        })
+    }
+}
 
 // Runtime profiles require a nonempty provider ID; this one cannot name a saved route.
 pub const UNCONFIGURED_PROVIDER: &str = "@unconfigured";
@@ -94,6 +262,37 @@ impl<'a> ModelQuery<'a> {
             matches,
         }
     }
+}
+
+#[test]
+fn configured_routes_keep_exact_ids_and_route_limits() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let mut route = Route::new("local", "vendor/model", "http://127.0.0.1:8000/v1");
+    route.context_window = Some(8192);
+    route.default_effort = Some(Effort::Low);
+    let mut cfg = Config::default();
+    cfg.select_route(route.clone());
+    let mut routes = ConfiguredRoutes {
+        home: IonHome::new(dir.path().to_owned()),
+        cfg: Arc::new(cfg),
+        active: model_ref(&route),
+        window: Some(32768),
+        max_output: Some(512),
+        allow_unavailable: false,
+    };
+    let child = routes.resolve("local/vendor/model")?;
+    assert_eq!(child.model, routes.active);
+    assert_eq!(child.context_window, route.context_window);
+    assert_eq!(child.max_output, routes.max_output);
+    assert_eq!(child.effort, route.default_effort);
+    assert!(routes.resolve("vendor/model").is_err());
+    routes.allow_unavailable = true;
+    let missing = routes.resolve("vendor/model")?;
+    assert!(!missing.provider.available());
+    assert_eq!(missing.model.provider.0, "vendor");
+    assert_eq!(missing.model.model.0, "model");
+    assert!(routes.resolve("model").is_err());
+    Ok(())
 }
 
 #[test]

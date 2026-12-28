@@ -1,7 +1,7 @@
 mod recent;
 mod routes;
+use routes::known_provider;
 pub use routes::set_route;
-use routes::{check_effort, known_provider, model_ref, qualified_route, select};
 mod discover;
 mod profile;
 mod reopen;
@@ -18,17 +18,18 @@ use std::{
 };
 
 use ion_agent::{ModelProvider, RuntimeError, Session};
-use ion_ai::{ModelId, ModelRef, ProviderId};
+use ion_ai::ModelRef;
 use ion_harness::prompt::WorkspaceResources;
-use ion_harness::routes::unavailable_route;
 use ion_harness::{
-    ChildEnv, SubagentModelInfo, SubagentRoutes,
-    config::{Config, IonHome, Route},
+    ChildEnv, SubagentRoutes,
+    config::{Config, ConfigError, IonHome, Route},
     mcp::{McpConfig, McpManager},
     resources::{ToolScope, credential_names, manager},
+    routes::{ConfiguredRoutes, resolve_effort},
     worktree::Worktree,
 };
 use ion_proto::acp::SessionFactory;
+use ion_session::sqlite::{ReopenCut, ReopenIdentity};
 use uuid::Uuid;
 
 use crate::{Result, args::Cli, setup::profile::Options};
@@ -83,9 +84,10 @@ impl Launch {
                 )
                 .into());
             }
+            let operator = saved.is_some_and(|s| s.cut == ReopenCut::Operator);
             let mode = if interactive {
                 startup::Mode::Terminal
-            } else if cli.recover_turn && saved.is_some_and(|s| s.cut == reopen::Cut::Operator) {
+            } else if cli.recover_turn && operator {
                 startup::Mode::SettleOperator
             } else {
                 startup::Mode::Headless
@@ -93,8 +95,7 @@ impl Launch {
             let (setup, route_notice) = Setup::load(home, &cli, mode, saved)?;
             // A paused command needs /recover, not provider setup, even when
             // the session has never used a model.
-            let hold_prompt =
-                route_notice.is_some() || saved.is_some_and(|s| s.cut == reopen::Cut::Operator);
+            let hold_prompt = route_notice.is_some() || operator;
             let notice = match (notice, route_notice) {
                 (Some(a), Some(b)) => Some(format!("{a} · {b}")),
                 (Some(a), None) => Some(a.to_owned()),
@@ -117,7 +118,7 @@ impl Setup {
         home: IonHome,
         cli: &Cli,
         mode: startup::Mode,
-        saved: Option<&reopen::Saved>,
+        saved: Option<&ReopenIdentity>,
     ) -> Result<(Self, Option<String>)> {
         LaunchPolicy::load(home, cli)?.resolve(mode, saved)
     }
@@ -156,7 +157,7 @@ impl LaunchPolicy {
     fn resolve(
         self,
         mode: startup::Mode,
-        saved: Option<&reopen::Saved>,
+        saved: Option<&ReopenIdentity>,
     ) -> Result<(Setup, Option<String>)> {
         let Self {
             home,
@@ -169,16 +170,15 @@ impl LaunchPolicy {
         // Delegated sessions reuse this callback after the TUI owns stderr.
         opts.warn_instructions &= mode != startup::Mode::Terminal;
         opts.inbox = (mode == startup::Mode::Terminal).then(ion_agent::DecisionInbox::default);
-        let binding = saved.and_then(|s| s.model.as_ref());
         let startup::Selection {
             route,
             provider: (client, model),
             effort,
             notice,
-        } = startup::resolve(&home, &cfg, model.as_deref(), binding, mode)?;
+        } = startup::resolve(&home, &cfg, model.as_deref(), saved, mode)?;
         let route = route.as_ref();
         let route_window = route.and_then(Route::effective_context_window);
-        opts.effort = routes::resolve_effort(opts.effort, effort, route, None)?;
+        opts.effort = resolve_effort(opts.effort, effort, route, None)?;
         let mut env = ChildEnv::default();
         env.deny(credential_names(&cfg, route));
         let mut setup = Setup {
@@ -231,22 +231,20 @@ pub async fn acp(cli: Cli) -> Result<SessionFactory> {
 fn acp_factory(
     dir: Option<PathBuf>,
     limit: Option<PathBuf>,
-    resolve: impl Fn(Option<reopen::Saved>) -> Result<Setup> + Send + Sync + 'static,
+    resolve: impl Fn(Option<ReopenIdentity>) -> Result<Setup> + Send + Sync + 'static,
 ) -> SessionFactory {
     SessionFactory::with_runtime_cleanup(dir, move |cwd, saved| {
         if limit.as_ref().is_some_and(|path| path != &cwd) {
             return Err(input("ACP session cwd must match --cwd").into());
         }
-        let setup = resolve(saved.map(reopen::Saved::from)).map_err(|err| {
+        let setup = resolve(saved.map(|state| state.identity())).map_err(|err| {
             if matches!(
-                err.downcast_ref::<ion_harness::config::ConfigError>(),
+                err.downcast_ref::<ConfigError>(),
                 Some(
-                    ion_harness::config::ConfigError::NoRoute
-                        | ion_harness::config::ConfigError::Credential(_)
+                    ConfigError::NoRoute
+                        | ConfigError::Credential(_)
+                        | ConfigError::Wire(ion_ai::WireError::Auth(_))
                 )
-            ) || matches!(
-                err.downcast_ref::<ion_ai::WireError>(),
-                Some(ion_ai::WireError::Auth(_))
             ) {
                 io::Error::other(format!(
                     "ACP model unavailable: {err}; run ion login or ion use PROVIDER MODEL"
@@ -330,7 +328,7 @@ impl Setup {
         let ((rt, docs), target, worktree) = tokio::task::spawn_blocking(move || -> Result<_> {
             let Open { cwd, target } = open;
             let cwd = match (cwd, target.saved()) {
-                (None, Some(saved)) => saved.recorded_cwd()?,
+                (None, Some(saved)) => reopen::recorded_cwd(saved)?,
                 (cwd, _) => cwd,
             };
             let cwd = workspace(cwd)?;
@@ -406,15 +404,15 @@ impl Setup {
             Target::Existing(path, saved) => (path, saved),
             Target::Fork(src, cut, saved) => {
                 let dir = self.home.sessions();
-                let id = saved.at.0.clone();
+                let id = saved.session.clone();
                 let path =
                     tokio::task::spawn_blocking(move || reopen::fork_journal(&src, &dir, id, &cut))
                         .await??;
                 (path, saved)
             }
         };
-        let out = match rt.open_existing(&path).await {
-            Ok(session) => Self::verify_saved(session, saved).await,
+        let out = match rt.open_expected(&path, &saved).await {
+            Ok(session) => Ok(session),
             Err(RuntimeError::Journal(ion_session::JournalError::LeaseHeld)) => {
                 Err(crate::session_in_use())
             }
@@ -427,27 +425,6 @@ impl Setup {
         } else {
             out
         }
-    }
-
-    async fn verify_saved(session: Session, saved: reopen::Saved) -> Result<Session> {
-        // The path may now name a divergent copy; compare the leased journal itself.
-        let check = session
-            .reopen_state()
-            .await
-            .map(|s| reopen::Saved::from(s) == saved);
-        let err = match check {
-            Ok(true) => return Ok(session),
-            Ok(false) => {
-                input("Session changed while opening; reopen to use the current session").into()
-            }
-            Err(err) => err.into(),
-        };
-        let closed = session
-            .close()
-            .await
-            .map_err(Into::into)
-            .and_then(crate::cleanup);
-        crate::with_cleanup(Err(err), closed)
     }
 
     async fn workspace_notice(session: &Session) -> Result<Option<String>> {
@@ -520,66 +497,6 @@ impl Setup {
             window: self.opts.tuning.context_window,
             max_output: self.opts.tuning.max_output,
             allow_unavailable,
-        })
-    }
-}
-
-struct ConfiguredRoutes {
-    home: IonHome,
-    cfg: Arc<Config>,
-    active: ModelRef,
-    window: Option<u64>,
-    max_output: Option<u32>,
-    allow_unavailable: bool,
-}
-
-impl SubagentRoutes for ConfiguredRoutes {
-    fn list(&self) -> Vec<SubagentModelInfo> {
-        // Only saved bindings, never catalog guesses, discovered endpoints or credentials.
-        self.cfg
-            .routes()
-            .map(|route| SubagentModelInfo {
-                id: format!("{}/{}", route.provider, route.model),
-                efforts: route.efforts().levels().collect(),
-                default_effort: route.supported_default_effort(),
-                active: model_ref(&route) == self.active,
-            })
-            .collect()
-    }
-
-    fn resolve(&self, spec: &str) -> std::result::Result<ion_agent::ResolvedModel, String> {
-        let allow_unavailable = self.allow_unavailable;
-        // Background requests must never fall through to a different provider's raw ID.
-        let (provider, model) = spec
-            .split_once('/')
-            .filter(|(p, m)| !p.is_empty() && !m.is_empty())
-            .ok_or("model route must be PROVIDER/MODEL")?;
-        let route = match qualified_route(&self.cfg, provider, model) {
-            Ok(route) => route,
-            Err(_) if allow_unavailable => {
-                let (client, model) = unavailable_route(Some(ModelRef {
-                    provider: ProviderId(provider.into()),
-                    model: ModelId(model.into()),
-                }));
-                return Ok(ion_agent::ResolvedModel::new(client, model));
-            }
-            Err(err) => return Err(err.to_string()),
-        };
-        let (provider, model) = match routes::bind(&self.home, &route) {
-            Ok(client) => client,
-            Err(_) if allow_unavailable => unavailable_route(Some(model_ref(&route))),
-            Err(err) => return Err(err.to_string()),
-        };
-        Ok(ion_agent::ResolvedModel {
-            provider,
-            model,
-            effort: route.supported_default_effort(),
-            // A primary window override cannot enlarge a separate route.
-            context_window: route
-                .effective_context_window()
-                .or(self.window)
-                .or(self.cfg.compaction.context_window),
-            max_output: self.max_output,
         })
     }
 }

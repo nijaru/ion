@@ -1,15 +1,12 @@
 use super::Host;
 use crate::{
     Result,
-    setup::{
-        input, profile,
-        reopen::route_id,
-        routes::{ModelBinding, check_effort, custom_model},
-    },
+    setup::{input, profile, reopen::route_id, routes::custom_model},
 };
 use ion_agent::Session;
 use ion_ai::{Effort, ModelRef};
 use ion_harness::config::{Config, Credentials, Route};
+use ion_harness::routes::{ModelBinding, check_effort};
 use ion_ui::{ModelMeta, ModelPricing, ModelSave, ModelSwitch};
 
 impl Host<'_> {

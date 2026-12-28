@@ -276,7 +276,7 @@ fn runtime_error(err: RuntimeError) -> ToolError {
     match err {
         RuntimeError::SavedChild(failure) => child_error(&failure),
         RuntimeError::Tool(err) => err,
-        RuntimeError::ChildCleanup { .. }
+        RuntimeError::WithCleanup { .. }
         | RuntimeError::Journal(JournalError::CommitUncertain(_) | JournalError::Fenced) => {
             ToolError::Cleanup(err.to_string())
         }

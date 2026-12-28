@@ -9,129 +9,57 @@ use ion_harness::SessionTarget;
 use ion_harness::config::IonHome;
 use ion_session::{
     Seq, SessionId, SqliteHistory, SqliteJournal,
-    sqlite::{ForkCut, HistoryBinding, ReopenState, SessionHeader},
+    sqlite::{ForkCut, HistoryBinding, ReopenIdentity, SessionHeader},
 };
 
 use super::{input, recent, workspace};
 use crate::Result;
 
-#[derive(Clone, PartialEq, Eq)]
-pub(super) enum Binding {
-    Required(ModelRef),
-    Previous(ModelRef),
+pub(super) fn read(path: &Path) -> Result<ReopenIdentity> {
+    let state = SqliteHistory::open(path)?.reopen_state()?;
+    if state.delegation.is_some() {
+        return Err(input(
+            "Delegated child journals cannot be opened as root sessions; use ion inspect",
+        )
+        .into());
+    }
+    Ok(state.identity())
 }
 
-impl Binding {
-    pub fn model(&self) -> &ModelRef {
-        match self {
-            Self::Required(m) | Self::Previous(m) => m,
-        }
+fn listed(target: &SessionTarget) -> Result<ReopenIdentity> {
+    let saved = read(&target.path)?;
+    if saved.session != target.id || saved.rev != target.rev || saved.workspace != target.workspace
+    {
+        return Err(input("Session changed since listing; list sessions again").into());
     }
-
-    pub fn wins(&self, explicit: Option<&str>) -> bool {
-        matches!(self, Self::Required(_)) || explicit.is_none()
-    }
+    Ok(saved)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Cut {
-    Idle,
-    Operator,
-    Model,
-}
-
-#[derive(Clone, PartialEq, Eq)]
-pub(super) struct Saved {
-    pub at: (SessionId, Seq),
-    pub cwd: Option<String>,
-    pub cut: Cut,
-    pub model: Option<Binding>,
-}
-
-impl From<ReopenState> for Saved {
-    fn from(
-        ReopenState {
-            head,
-            workspace,
-            model,
-            ..
-        }: ReopenState,
-    ) -> Self {
-        let cut = match head.active.as_deref() {
-            None => Cut::Idle,
-            Some(a) if a.is_operator() => Cut::Operator,
-            Some(_) => Cut::Model,
-        };
-        let model = model.map(match cut {
-            Cut::Model => Binding::Required,
-            Cut::Operator | Cut::Idle => Binding::Previous,
-        });
-        Self {
-            at: (head.session, head.rev),
-            cwd: workspace,
-            cut,
-            model,
-        }
-    }
-}
-
-impl Saved {
-    pub fn read(path: &Path) -> Result<Self> {
-        let state = SqliteHistory::open(path)?.reopen_state()?;
-        if state.delegation.is_some() {
-            return Err(input(
-                "Delegated child journals cannot be opened as root sessions; use ion inspect",
-            )
-            .into());
-        }
-        Ok(state.into())
-    }
-
-    fn listed(target: &SessionTarget) -> Result<Self> {
-        let saved = Self::read(&target.path)?;
-        let changed = || input("Session changed since listing; list sessions again");
-        if (&saved.at.0, saved.at.1) != (&target.id, target.rev) || saved.cwd != target.workspace {
-            return Err(changed().into());
-        }
-        Ok(saved)
-    }
-
-    fn selected(target: &SessionTarget, current: PathBuf) -> Result<(PathBuf, Self)> {
-        let saved = Self::listed(target)?;
-        let cwd = match &saved.cwd {
-            Some(cwd) => Self::checked_workspace(cwd)?,
-            None => current,
-        };
-        Ok((cwd, saved))
-    }
-
-    pub fn recorded_cwd(&self) -> Result<Option<PathBuf>> {
-        self.cwd
-            .as_ref()
-            .map(|cwd| Self::checked_workspace(cwd))
-            .transpose()
-    }
-
-    fn checked_workspace(saved: &str) -> Result<PathBuf> {
-        workspace(Some(PathBuf::from(saved))).map_err(|_| {
-            input(format!(
-                "Saved workspace {saved} unavailable; session was not opened"
-            ))
-            .into()
+pub(super) fn recorded_cwd(saved: &ReopenIdentity) -> Result<Option<PathBuf>> {
+    saved
+        .workspace
+        .as_deref()
+        .map(|cwd| {
+            workspace(Some(PathBuf::from(cwd))).map_err(|_| {
+                input(format!(
+                    "Saved workspace {cwd} unavailable; session was not opened"
+                ))
+                .into()
+            })
         })
-    }
+        .transpose()
 }
 
 pub(super) enum Target {
     Picker,
     Memory,
     New(Option<PathBuf>),
-    Existing(PathBuf, Saved),
-    Fork(PathBuf, Box<ForkCut>, Saved),
+    Existing(PathBuf, ReopenIdentity),
+    Fork(PathBuf, Box<ForkCut>, ReopenIdentity),
 }
 
 impl Target {
-    pub fn saved(&self) -> Option<&Saved> {
+    pub fn saved(&self) -> Option<&ReopenIdentity> {
         match self {
             Self::Existing(_, saved) | Self::Fork(_, _, saved) => Some(saved),
             _ => None,
@@ -147,34 +75,26 @@ impl Target {
         if !Self::in_catalog(dir, &target.path)? {
             return Err(input("Invalid saved session").into());
         }
-        let saved = Saved::listed(&target)?;
+        let saved = listed(&target)?;
         Ok(Self::Existing(target.path, saved))
     }
 
     pub fn fork(path: PathBuf, history: &SqliteHistory, cut: ForkCut) -> Result<Self> {
-        let (cwd, model) = history.fork_binding(cut.through)?;
-        let saved = Saved {
-            at: (
-                SessionId(format!("{FORK_PREFIX}{}", uuid::Uuid::now_v7())),
-                cut.through,
-            ),
-            cwd,
-            cut: Cut::Idle,
-            model: model.map(Binding::Previous),
-        };
+        let id = SessionId(format!("{FORK_PREFIX}{}", uuid::Uuid::now_v7()));
+        let saved = history.fork_identity(id, cut.through)?;
         Ok(Self::Fork(path, Box::new(cut), saved))
     }
 
     pub fn named(home: &IonHome, path: PathBuf, recover: bool) -> Result<Self> {
         if let Some((path, expected)) = resolve_arg(home, &path)? {
-            let saved = Saved::read(&path)?;
-            if saved.at.0 != expected {
+            let saved = read(&path)?;
+            if saved.session != expected {
                 return Err(input("Session changed during ID lookup; retry").into());
             }
             return Ok(Self::Existing(path, saved));
         }
         if recover || path.try_exists()? {
-            let saved = Saved::read(&path)?;
+            let saved = read(&path)?;
             Ok(Self::Existing(path, saved))
         } else {
             Ok(Self::New(Some(path)))
@@ -187,7 +107,8 @@ impl Target {
         interactive: bool,
     ) -> Result<(PathBuf, Self, Option<&'static str>)> {
         if let Some(target) = recent::latest(&home.sessions(), &cwd)? {
-            let (cwd, saved) = Saved::selected(&target, cwd)?;
+            let saved = listed(&target)?;
+            let cwd = recorded_cwd(&saved)?.unwrap_or(cwd);
             return Ok((cwd, Self::Existing(target.path, saved), None));
         }
         if !interactive {

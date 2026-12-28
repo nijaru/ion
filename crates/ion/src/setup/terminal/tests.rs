@@ -13,8 +13,8 @@ use ion_harness::{
 use ion_session::Seq;
 
 use super::*;
-use crate::setup::{Open, Target, model_ref};
-use crate::setup::{profile::Options, reopen::Saved};
+use crate::setup::{Open, Target, profile::Options, reopen};
+use ion_harness::routes::model_ref;
 use ion_ui::ModelPricing;
 
 #[tokio::test]
@@ -547,8 +547,9 @@ async fn resume_rejects_a_same_revision_copy_from_another_workspace() {
         .find(|r| r.id.path == path.canonicalize().unwrap())
         .unwrap();
     assert!(all.label.contains(a.to_str().unwrap()));
-    let listed = Saved::read(&path).unwrap();
-    assert_eq!(listed.at, Saved::read(&copy).unwrap().at);
+    let listed = reopen::read(&path).unwrap();
+    let other = reopen::read(&copy).unwrap();
+    assert_eq!((&listed.session, listed.rev), (&other.session, other.rev));
     fs::copy(copy, &path).unwrap();
     let (current, _) = setup
         .open(
@@ -597,7 +598,8 @@ async fn new_session_cannot_adopt_an_empty_journal_created_after_selection() {
         target,
     };
     assert!(setup.open(open, None).await.is_err());
-    assert_eq!(Saved::read(&path).unwrap().at, (id, Seq(0)));
+    let saved = reopen::read(&path).unwrap();
+    assert_eq!((saved.session, saved.rev), (id, Seq(0)));
 }
 
 #[tokio::test]
@@ -637,9 +639,11 @@ async fn open_rejects_a_same_revision_copy_with_a_different_model() {
         s.prompt("start").await.unwrap();
         s.close().await.unwrap();
     }
-    let saved = Saved::read(&path).unwrap();
-    let other = Saved::read(&copy).unwrap();
-    assert_eq!((saved.at.clone(), &saved.cwd), (other.at, &other.cwd));
+    let saved = reopen::read(&path).unwrap();
+    let other = reopen::read(&copy).unwrap();
+    assert_eq!(saved.session, other.session);
+    assert_eq!(saved.rev, other.rev);
+    assert_eq!(saved.workspace, other.workspace);
     assert!(saved.model != other.model);
     fs::rename(copy, &path).unwrap();
     let err = setup
@@ -922,7 +926,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
 
     // An idle selection is durable even when a different global default wins the next launch.
     let path = reopened.history_path().unwrap().to_owned();
-    let stale = Saved::read(&path).unwrap();
+    let stale = reopen::read(&path).unwrap();
     let rev = reopened.status().await.unwrap().0;
     host.switch_model(&reopened, "desktop/alt-model", Default::default())
         .await

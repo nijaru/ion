@@ -1,16 +1,12 @@
 use ion_ai::{ModelRef, WireError};
-use ion_harness::routes::{ModelRoute, unavailable_route};
+use ion_harness::routes::{ModelRoute, bind, model_ref, qualified_route, unavailable_route};
 use ion_harness::{
     auth::{AuthStatus, AuthStore, CODEX_PROVIDER_ID},
     config::{Config, ConfigError, IonHome, PROVIDERS, Route, default_model},
 };
+use ion_session::sqlite::{ReopenCut, ReopenIdentity};
 
-use super::{
-    model_ref, qualified_route,
-    reopen::{Binding, route_id},
-    routes::bind,
-    select,
-};
+use super::{reopen::route_id, routes::select};
 use crate::Result;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -31,15 +27,18 @@ pub(super) fn resolve(
     home: &IonHome,
     cfg: &Config,
     model: Option<&str>,
-    binding: Option<&Binding>,
+    saved: Option<&ReopenIdentity>,
     mode: Mode,
 ) -> Result<Selection> {
-    let binding = binding.filter(|b| b.wins(model));
+    // Only an interrupted model turn takes precedence over an explicit choice.
+    let required = saved.is_some_and(|s| s.cut == ReopenCut::Model);
+    let binding = saved
+        .filter(|_| required || model.is_none())
+        .and_then(|s| s.model.as_ref());
     let route = match binding {
-        Some(binding) => {
-            let saved = binding.model();
-            qualified_route(cfg, &saved.provider.0, &saved.model.0).map(|r| (r, None))
-        }
+        Some(saved) => qualified_route(cfg, &saved.provider.0, &saved.model.0)
+            .map(|r| (r, None))
+            .map_err(Into::into),
         None => select(home, cfg, model),
     };
     // Keep the selected route's policy even if building its client fails.
@@ -53,13 +52,11 @@ pub(super) fn resolve(
                     notice: None,
                 });
             }
-            Err(err) => (Some(route), effort, err),
+            Err(err) => (Some(route), effort, err.into()),
         },
         Err(err) => (None, None, err),
     };
-    let unavailable = binding
-        .map(|b| b.model().clone())
-        .or_else(|| route.as_ref().map(model_ref));
+    let unavailable = binding.cloned().or_else(|| route.as_ref().map(model_ref));
     if mode == Mode::SettleOperator && (unavailable.is_some() || model.is_none()) {
         return Ok(Selection {
             provider: unavailable_route(unavailable),
@@ -75,21 +72,23 @@ pub(super) fn resolve(
     if matches!(status, AuthStatus::UnsafeStorage(_)) {
         return Err(WireError::Auth(status.label()).into());
     }
-    let missing_auth = matches!(
-        err.downcast_ref::<ConfigError>(),
-        Some(ConfigError::Credential(_))
-    ) || (matches!(err.downcast_ref::<WireError>(), Some(WireError::Auth(_)))
-        && route
-            .as_ref()
-            .is_some_and(|r| r.provider == CODEX_PROVIDER_ID)
-        && !status.is_usable());
+    let missing_auth = match err.downcast_ref::<ConfigError>() {
+        Some(ConfigError::Credential(_)) => true,
+        Some(ConfigError::Wire(WireError::Auth(_))) => {
+            route
+                .as_ref()
+                .is_some_and(|r| r.provider == CODEX_PROVIDER_ID)
+                && !status.is_usable()
+        }
+        _ => false,
+    };
     if model.is_some() && binding.is_none() && !missing_auth {
         return Err(err);
     }
     if let Some(saved) = unavailable {
         let notice = match binding {
-            Some(Binding::Required(_)) => paused_notice(&saved),
-            Some(Binding::Previous(_)) => format!(
+            Some(_) if required => paused_notice(&saved),
+            Some(_) => format!(
                 "Saved model {} unavailable; run /login or /model (Ctrl+L): {err}",
                 route_id(&saved)
             ),

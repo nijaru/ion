@@ -6,7 +6,7 @@ use crate::{
 use ion_ai::{
     ContentPart, Message, ModelId, ModelRef, ProviderId, Response, Role, StopReason, Usage,
 };
-use ion_session::{RequestKey, TurnOutcome};
+use ion_session::{Entry, RequestKey, TurnOutcome};
 
 fn model() -> ModelRef {
     ModelRef {

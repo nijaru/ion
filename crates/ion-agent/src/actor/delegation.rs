@@ -347,7 +347,7 @@ impl SessionActor {
 fn uncertain(err: &RuntimeError) -> bool {
     match err {
         RuntimeError::SavedChild(e) => e.uncertain(),
-        RuntimeError::ChildCleanup { .. }
+        RuntimeError::WithCleanup { .. }
         | RuntimeError::Tool(ToolError::Cleanup(_))
         | RuntimeError::Journal(
             ion_session::JournalError::CommitUncertain(_) | ion_session::JournalError::Fenced,

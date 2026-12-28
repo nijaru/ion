@@ -1,4 +1,7 @@
-use super::{Meta, SqliteHistory, last_binding, last_model, meta, rev, root_workspace};
+use super::{
+    Meta, ReopenCut, ReopenIdentity, SqliteHistory, last_binding, last_model, meta, rev,
+    root_workspace,
+};
 use crate::journal::storage;
 use crate::sqlite::{int, sqlite, uint};
 use crate::{JournalError, Seq, SessionId};
@@ -29,10 +32,11 @@ impl SqliteHistory {
 
     /// Resolve a settled prefix before publishing a fork. The writer still
     /// verifies the source digest and settlement when it copies the cut.
-    pub fn fork_binding(
+    pub fn fork_identity(
         &self,
+        session: SessionId,
         through: Seq,
-    ) -> Result<(Option<String>, Option<ion_ai::ModelRef>), JournalError> {
+    ) -> Result<ReopenIdentity, JournalError> {
         let tx = self.snapshot()?;
         if through > rev(&tx)? {
             return Err(storage("fork cut exceeds the journal head"));
@@ -41,8 +45,15 @@ impl SqliteHistory {
             "SELECT turn FROM entries WHERE seq <= ?1 AND turn IS NOT NULL ORDER BY seq DESC LIMIT 1",
             [int(through.0)?], |r| r.get(0)
         ).optional().map_err(sqlite)?.unwrap_or(0);
-        let (cwd, _) = last_binding(&tx, turn, through)?;
-        Ok((cwd, last_model(&tx, through)?))
+        let (workspace, _) = last_binding(&tx, turn, through)?;
+        Ok(ReopenIdentity {
+            session,
+            rev: through,
+            workspace,
+            model: last_model(&tx, through)?,
+            cut: ReopenCut::Idle,
+            delegation: None,
+        })
     }
 
     pub fn lineage(&self) -> Result<Lineage, JournalError> {

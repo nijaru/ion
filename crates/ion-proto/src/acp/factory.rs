@@ -147,41 +147,29 @@ impl SessionFactory {
             .ok_or_else(|| io::Error::other("session storage is disabled"))?
             .join(id);
         let build = self.runtime.clone();
-        let (dir, cwd, pinned, saved, runtime, cleanup) = crate::blocking(move || {
+        let (dir, cwd, pinned, expected, runtime, cleanup) = crate::blocking(move || {
             let cwd = canonical_workspace(&cwd)?;
             let pin = pin(&dir, &cwd)?;
             let saved = ion_session::SqliteHistory::open(dir.join("journal.db"))?.reopen_state()?;
-            let (runtime, cleanup) = build(cwd.clone(), Some(saved.clone()))?;
-            Ok((dir, cwd, pin, saved, runtime, cleanup))
+            let expected = saved.identity();
+            let (runtime, cleanup) = build(cwd.clone(), Some(saved))?;
+            Ok((dir, cwd, pin, expected, runtime, cleanup))
         })
         .await?;
         let ((), opened) = finish_open(cleanup, async {
-            let session = runtime.open_existing(dir.join("journal.db")).await?;
+            let session = runtime
+                .open_expected(dir.join("journal.db"), &expected)
+                .await?;
             Ok(((), session))
         })
         .await?;
         let workspace = cwd.clone();
-        let verified = async {
-            let after = opened.session.reopen_state().await?;
-            if after.head.session != saved.head.session
-                || after.head.rev != saved.head.rev
-                || after.model != saved.model
-                || after.workspace != saved.workspace
-                || after.head.active.is_some() != saved.head.active.is_some()
-            {
+        let verified = crate::blocking(move || {
+            if pin(&dir, &workspace)? != pinned {
                 return Err(io::Error::other("saved session binding changed while opening").into());
             }
-            crate::blocking(move || {
-                let after = pin(&dir, &workspace)?;
-                if after != pinned {
-                    return Err(
-                        io::Error::other("saved session binding changed while opening").into(),
-                    );
-                }
-                Ok(())
-            })
-            .await
-        }
+            Ok(())
+        })
         .await;
         if let Err(err) = verified {
             return with_cleanup(Err(err), opened.close().await);

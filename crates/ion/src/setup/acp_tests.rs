@@ -2,6 +2,7 @@
 
 use clap::Parser;
 use ion_agent::{ContentPart, Response, ScriptedProvider, StopReason};
+use ion_ai::{ModelId, ProviderId};
 use rustix::{
     io::Errno,
     process::{Pid, test_kill_process},

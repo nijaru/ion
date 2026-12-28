@@ -156,6 +156,77 @@ fn command_evidence_survives_repeated_cuts_without_private_output_or_unbounded_g
 }
 
 #[test]
+fn incremental_context_matches_full_history_through_cuts_and_operator_recovery() {
+    use std::borrow::Cow;
+
+    let mut j = MemJournal::new(sid());
+    let mut cfg = super::compaction::tight(8192);
+    for output in ["first", "second", "retained"] {
+        let step = run(&mut j, operator(true));
+        run(&mut j, observe(&calls(&step)[0], output, None));
+    }
+    // Both cuts precede the first checkpoint's own sequence number.
+    for keep in [2, 1] {
+        cfg.keep_recent_turns = keep;
+        super::compaction::cut(&mut j, &cfg);
+    }
+    let before = j.head().unwrap().rev;
+    let start = plan(&j, operator(false)).unwrap();
+    j.fail_next_uncertain();
+    assert!(matches!(
+        start.commit(&mut j),
+        Err(JournalError::CommitUncertain(_))
+    ));
+    let mut j = j.reopen();
+    let target = ExecutionId::current(&j.head().unwrap()).unwrap();
+    let recovered = run(
+        &mut j,
+        Event::Resume {
+            target,
+            authority: auth("model"),
+            wall_ms: WallMs(120),
+        },
+    );
+    assert!(recovered.effect.is_none());
+    let after = j.head().unwrap().rev;
+    let step = run(&mut j, submit("continue"));
+    finish(&mut j, model(&step));
+
+    let history = j.all_records().unwrap();
+    let source = route("provider");
+    let mut index = context::Index::default();
+    for (i, rec) in history.iter().enumerate() {
+        index.apply(Cow::Borrowed(rec));
+        assert_eq!(
+            context::project_with_usage(index.records(), &source, &cfg, 0, index.usage_since()),
+            context::project_with_usage(&history[..=i], &source, &cfg, 0, Seq(0)),
+            "at {:?}",
+            rec.seq
+        );
+    }
+    assert!(
+        index
+            .records()
+            .iter()
+            .all(|r| r.seq <= before || r.seq > after)
+    );
+    assert_eq!(
+        index
+            .records()
+            .iter()
+            .filter(|r| matches!(r.entry, Entry::Compaction { .. }))
+            .count(),
+        1
+    );
+    let mut rebuilt = context::Index::default();
+    for rec in j.reopen().all_records().unwrap() {
+        rebuilt.apply(Cow::Owned(rec));
+    }
+    assert_eq!(rebuilt.records(), index.records());
+    assert_eq!(rebuilt.usage_since(), index.usage_since());
+}
+
+#[test]
 fn operator_output_is_user_context_only_when_included() {
     let mut j = MemJournal::new(sid());
     for include in [false, true] {
