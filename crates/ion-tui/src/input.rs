@@ -71,6 +71,8 @@ pub struct Decoder {
 
 #[derive(Default)]
 struct Paste {
+    last_input: Option<Instant>,
+    recovery_key: bool,
     text: Vec<u8>,
     marker: Vec<u8>,
     overflow: bool,
@@ -101,7 +103,21 @@ impl Decoder {
             || bytes.windows(PASTE_START.len()).any(|s| s == PASTE_START)
     }
 
+    pub fn stalled_paste(&self, now: Instant) -> bool {
+        self.paste
+            .as_ref()
+            .and_then(|paste| paste.last_input)
+            .is_some_and(|at| now.saturating_duration_since(at) >= Duration::from_secs(1))
+    }
+
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<TermEvent> {
+        self.feed_at(bytes, Instant::now())
+    }
+
+    pub fn feed_at(&mut self, bytes: &[u8], now: Instant) -> Vec<TermEvent> {
+        // Silence alone never releases quarantine. Only a fresh, isolated
+        // Ctrl+C after a stall can substitute for a missing end delimiter.
+        let stalled = self.stalled_paste(now);
         self.buf.extend_from_slice(bytes);
         // A lone ESC has to be delivered on timeout. Still recognize a delayed
         // paste suffix; on mismatch decode the bytes literally, not as Alt/CSI.
@@ -121,7 +137,7 @@ impl Decoder {
             if let Some(paste) = &mut self.paste {
                 let c = self.buf[i];
                 i += 1;
-                if let Some(event) = paste.feed(c) {
+                if let Some(event) = paste.feed(c, stalled && i == 1, i == self.buf.len()) {
                     events.push(event);
                     self.paste = None;
                 }
@@ -169,6 +185,11 @@ impl Decoder {
             i += n;
         }
         self.buf.drain(..i);
+        if !bytes.is_empty()
+            && let Some(paste) = &mut self.paste
+        {
+            paste.last_input = Some(now);
+        }
         events
     }
 
@@ -209,10 +230,15 @@ impl Decoder {
 }
 
 impl Paste {
-    fn feed(&mut self, b: u8) -> Option<TermEvent> {
+    fn feed(&mut self, b: u8, stalled: bool, last: bool) -> Option<TermEvent> {
         if b == 3 {
             self.abort();
-            return None;
+            return (stalled && last).then_some(TermEvent::PasteAborted);
+        }
+        if b == 27 {
+            // A CSI-u press may span reads. Never complete a key that
+            // started in the payload before the pause.
+            self.recovery_key = stalled;
         }
         if self.marker.is_empty() && b != 27 {
             self.push(b);
@@ -228,14 +254,14 @@ impl Paste {
                 TermEvent::Paste(String::from_utf8_lossy(&self.text).into_owned())
             });
         }
-        if !self.aborted
-            && let [27, b'[', params @ .., end @ (b'u' | b'~')] = self.marker.as_slice()
+        if let [27, b'[', params @ .., end @ (b'u' | b'~')] = self.marker.as_slice()
             && sequence(params, *end) == Some(TermEvent::Key(Key::Ctrl('c')))
         {
             self.abort();
+            return (self.recovery_key && last).then_some(TermEvent::PasteAborted);
         } else if !PASTE_END.starts_with(&self.marker)
             && !matches!(self.marker.as_slice(), [27, b'[', params @ ..]
-                if !self.aborted && params.len() < SEQUENCE_LIMIT
+                if params.len() < SEQUENCE_LIMIT
                     && params.iter().all(|b| (0x20..=0x3f).contains(b)))
         {
             let n = self.marker.len() - usize::from(b == 27);
@@ -518,5 +544,47 @@ impl FrameScheduler {
             return Some(Paint::Immediate);
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stalled_paste_requires_a_fresh_cancel_and_never_replays_payload() {
+        let start = Instant::now();
+        let later = start + Duration::from_secs(1);
+        for key in [b"\x03".as_slice(), b"\x1b[99;5:1u", b"\x1b[27;5;99~"] {
+            let mut dec = Decoder::default();
+            assert!(
+                dec.feed_at(b"\x1b[200~/quit\r\x03!!danger\r\x1b[20", start)
+                    .is_empty()
+            );
+            assert!(!dec.stalled_paste(start));
+            assert!(dec.stalled_paste(later));
+            let events: Vec<_> = key.iter().flat_map(|b| dec.feed_at(&[*b], later)).collect();
+            assert_eq!(events, [TermEvent::PasteAborted]);
+            assert!(!dec.input_pending());
+            assert_eq!(dec.feed_at(b"x", later), [TermEvent::Key(Key::Char('x'))]);
+        }
+    }
+
+    #[test]
+    fn stalled_payload_resuming_with_controls_is_still_quarantined() {
+        let mut dec = Decoder::default();
+        let now = Instant::now();
+        let later = now + Duration::from_secs(2);
+        for bytes in [b"\x03/quit\r".as_slice(), b"\x1b[99;5u!!danger\r", b"x\x03"] {
+            assert!(dec.feed_at(PASTE_START, now).is_empty());
+            assert!(dec.feed_at(bytes, later).is_empty());
+            assert!(!dec.stalled_paste(later));
+            assert_eq!(dec.feed_at(PASTE_END, later), [TermEvent::PasteAborted]);
+        }
+        assert!(dec.feed_at(b"\x1b[200~part", now).is_empty());
+        assert_eq!(
+            dec.feed_at(b" two\x1b[201~", later),
+            [TermEvent::Paste("part two".into())]
+        );
     }
 }

@@ -41,9 +41,9 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 | `Enter` | Send the draft. During a turn, queue steering until the next model or tool-batch boundary. |
 | `Alt+Enter` | Queue a follow-up for after the turn finishes. The queue shows steering first, then follow-ups. |
 | `Alt+↑` | Restore all queued steering, then follow-ups, above the current draft (`Option+↑` on macOS). Queued messages live in memory only. Once claimed, steering leaves the queue and can no longer be recalled. |
-| `Esc` | Dismiss suggestions first, then stop the current turn or shell command. |
+| `Esc` | Dismiss suggestions first, then stop the current turn or shell command. When idle, dismiss a warning. |
 | `Esc` twice | When idle with an empty draft, choose a prompt or steering message to edit in a new branch. Prompts run oldest to newest with the latest selected. The branch starts before the selected turn and opens the prompt in the editor. File changes aren’t undone. |
-| `Ctrl+C` | Clear the draft. Use `Ctrl+-` to undo when offered. Press `Ctrl+C` again to quit. Like `Esc` twice, this has no time limit. Any other input cancels the confirmation. |
+| `Ctrl+C` | Stop active work without clearing the draft. When idle, clear the draft (`Ctrl+-` to undo when offered). Press again within 3 seconds to quit. Other input cancels the confirmation. |
 | `Ctrl+D` | Delete ahead. On an empty recall, return to the draft. On an empty, idle prompt, exit unless another session has an unsent draft. |
 | `Ctrl+-` | Undo a draft edit. |
 | `Ctrl+G` | Inspect or edit the full draft in an external editor. |
@@ -64,9 +64,16 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 | `/settings` | Change display options, tools and compaction preferences. |
 | `/help` | Search commands and shortcuts. |
 
-If you cancel a paste or it exceeds 1 MiB, Ion discards it. A trailing
-Enter won't send the old draft or run a partial shell command. Edit the
-draft or paste again before submitting.
+Stopping restores unsent steering and follow-ups above your draft immediately.
+`Accepted:` marks committed steering waiting for tool results. You can't
+recall it with `Alt+↑`. While `Stopping` shows elapsed time, you can edit
+but not send. `Finishing…` means the turn settled but the task hasn't
+returned yet. Idle shortcuts stay disabled until it returns.
+
+If a bracketed paste stalls, wait for `Receiving paste…` and press `Ctrl+C`
+to discard it. This doesn't stop a running turn. Ion also discards pastes
+over 1 MiB. A trailing Enter won't send the old draft or run a partial shell
+command. Edit the draft or paste again before submitting.
 
 Enter selects a history entry or file without sending the resulting draft.
 On terminals that send identical bytes for a press and a repeat, pause for
@@ -692,8 +699,8 @@ Automatic compaction is on by default. When the model window and token estimate 
 
 The default tool set lets the model request compaction at a task boundary before automatic compaction is needed. The model calls `compact` directly, not through `codemode`. SDK callers must add `CompactTool` to their tool catalog.
 
-During `/compact`, Esc cancels compaction and restores queued input for review.
-During automatic compaction, Esc stops the turn. If Ion uses local excerpts
+During `/compact`, `Esc` or `Ctrl+C` cancels compaction and restores queued input for review.
+During automatic compaction, either key stops the turn. If Ion uses local excerpts
 instead of a model summary, History marks the checkpoint as **local fallback**.
 Press Ctrl+O to inspect it, even after reopening the session. If automatic
 summarization fails and no fallback fits, Ion reports the error without stopping

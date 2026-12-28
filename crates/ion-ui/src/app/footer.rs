@@ -30,10 +30,11 @@ impl Snapshot {
         h: u16,
         usage: &SessionUsage,
         opts: StatusOptions,
-        queued: usize,
+        editable: usize,
     ) -> Vec<Row> {
-        let queue = (queued > 0).then(|| format!("{queued} queued"));
-        let unsent = (queued > 0).then(|| format!("{queued} unsent"));
+        // Accepted steers belong to the transcript, never the recall hint.
+        let queue = (editable > 0).then(|| format!("{editable} queued"));
+        let unsent = (editable > 0).then(|| format!("{editable} unsent"));
         let ctx = self.context(usage);
         let (model, right, qualified) = self.model();
         let full = qualified.as_deref().unwrap_or(&right);
@@ -69,7 +70,7 @@ impl Snapshot {
         // action can need its own row; don't displace the editor on tiny screens.
         let restore = |left: &mut Row, right: &Row| {
             let hint = "Alt+↑ restore unsent";
-            if queued == 0 || width(hint, w) > usize::from(w) {
+            if editable == 0 || width(hint, w) > usize::from(w) {
                 return None;
             }
             let mut combined = left.clone();
@@ -127,7 +128,7 @@ impl Snapshot {
             + context_room.max(width(&context, w) + 3 * usize::from(!context.is_empty()));
         let mut status = Row::default();
         append(&mut status, &context, style);
-        if budget <= usize::from(w) && (w > PHONE || queued == 0) {
+        if budget <= usize::from(w) && (w > PHONE || editable == 0) {
             append(&mut status, full, DIM);
             let hint = restore(&mut workspace, &status);
             add_fitting(&mut workspace, metrics, cols(&status, w), w);

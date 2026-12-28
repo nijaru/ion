@@ -14,15 +14,6 @@ impl TuiApp {
         let expanded = self.expanded();
         let grouped = self.tool_display.grouped && !expanded;
         let inline = self.inline();
-        // Both live notices and committed results can replace tool rows.
-        // A tracked search hit is repositioned by update_search instead.
-        if self.live_dirty
-            && !self.viewport.is_at_hit()
-            && let Some(crate::view::Anchor::LiveTail { row }) = self.viewport.anchor()
-            && self.live_rows.is_tool_row(row)
-        {
-            self.viewport.follow();
-        }
         let changed = self
             .viewport
             .reflow_live(&mut self.live_rows, |rows, open| {

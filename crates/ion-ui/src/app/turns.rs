@@ -5,6 +5,24 @@ use ion_session::{JournalError, TurnId};
 
 use super::{Action, Intent, TuiApp};
 
+/// A physical turn ending does not release the logical task's admission barrier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Phase {
+    Idle,
+    Paused,
+    Queued,
+    Running,
+    Compacting,
+    Stopping,
+    Settling,
+}
+
+impl Phase {
+    pub fn working(self) -> bool {
+        !matches!(self, Self::Idle | Self::Paused)
+    }
+}
+
 #[derive(Default, PartialEq, Eq)]
 pub(super) enum ManualCompact {
     #[default]
@@ -178,12 +196,6 @@ impl TuiApp {
         ) || self.actions.front().is_some_and(Action::holds_draft)
     }
 
-    /// Poll commands and new turns. Running-turn drafts are offered separately
-    /// through [`Self::sync_steering`], never dispatched as new commands.
-    pub fn next_action(&mut self) -> Option<Action> {
-        self.dispatch(true)
-    }
-
     /// Offer drafts only after the target turn is known. Poll receipts
     /// independently of observer lag and of the next start/stop command.
     pub fn sync_steering(&mut self, session: &SessionClient) -> Result<(), RuntimeError> {
@@ -239,13 +251,13 @@ impl TuiApp {
         Ok(())
     }
 
-    // A physical turn may settle before its task joins. Only a new admission
-    // must wait for the join; steering and host controls stay responsive.
-    pub(super) fn dispatch(&mut self, allow_start: bool) -> Option<Action> {
+    /// Poll commands and new turns. Only a new admission must wait for the
+    /// task join. Offer running-turn drafts separately via [`Self::sync_steering`].
+    pub fn next_action(&mut self) -> Option<Action> {
         if matches!(self.actions.front(), Some(Action::Interrupt | Action::Exit)) {
             return self.actions.pop_front();
         }
-        if !allow_start && self.pending.starting() {
+        if self.task_pending && self.pending.starting() {
             return None;
         }
         let action = if let Some(start) = self.pending.take_start() {
@@ -260,7 +272,7 @@ impl TuiApp {
             action
         } else if let Some(action) = self.actions.pop_front() {
             action
-        } else if allow_start && self.ready_follow_up() && self.sessions_scope().is_none() {
+        } else if !self.task_pending && self.ready_follow_up() && self.sessions_scope().is_none() {
             // Settlement can race session discovery or selection. Let the
             // switch save unsent input as a draft, or resume it if the picker is dismissed.
             self.pending
@@ -273,14 +285,14 @@ impl TuiApp {
         self.disarm();
         // The reviewed pair must not replace an earlier task's join or wait
         // in the queue while the user can still edit it.
-        if action == Action::SendImage && (!allow_start || self.busy()) {
+        if action == Action::SendImage && self.busy() {
             self.status = Some("Task still settling · retry Alt+S when idle".into());
             self.scheduler.immediate();
             return None;
         }
         if action.admits() {
             if matches!(action, Action::Interact { .. }) {
-                if !allow_start || self.busy() || self.passive {
+                if self.busy() {
                     self.status = Some("Wait for idle before collecting or sending input".into());
                     self.scheduler.immediate();
                     return None;
@@ -294,20 +306,40 @@ impl TuiApp {
         Some(action)
     }
 
-    fn occupied(&self) -> bool {
-        self.stopping()
-            || self.pending.starting()
-            || self.active.is_some()
-            || self.compacting
-            || self.manual_compact != ManualCompact::Idle
+    pub(super) fn phase(&self) -> Phase {
+        if self.stopping() || self.manual_compact == ManualCompact::Cancelling {
+            Phase::Stopping
+        } else if self.compacting || self.manual_compact != ManualCompact::Idle {
+            Phase::Compacting
+        } else if self.pending.in_flight() || (self.active.is_some() && !self.passive) {
+            Phase::Running
+        } else if self.task_pending {
+            Phase::Settling
+        } else if self.passive && !self.pending.starting() {
+            Phase::Paused
+        } else if self.pending.starting() || !self.pending.follow_ups.is_empty() {
+            Phase::Queued
+        } else {
+            Phase::Idle
+        }
     }
 
     pub(super) fn busy(&self) -> bool {
-        self.occupied() || !self.pending.follow_ups.is_empty()
+        self.phase() != Phase::Idle
+    }
+
+    // A retry typed after settlement belongs to the next admission, not to
+    // the old task's dependent queue. Dispatch still waits for its join.
+    fn can_queue_start(&self) -> bool {
+        matches!(self.phase(), Phase::Idle | Phase::Settling)
+            && !self.pending.starting()
+            && self.pending.follow_ups.is_empty()
     }
 
     fn ready_follow_up(&self) -> bool {
-        !self.occupied() && !self.pending.follow_ups.is_empty()
+        matches!(self.phase(), Phase::Queued | Phase::Settling)
+            && !self.pending.starting()
+            && !self.pending.follow_ups.is_empty()
     }
 
     pub fn admitted(&mut self, turn: TurnId) {
@@ -347,7 +379,7 @@ impl TuiApp {
     }
 
     pub(super) fn delivery(&self, follow_up: bool) -> Delivery {
-        if !self.busy() {
+        if self.can_queue_start() {
             Delivery::Start
         } else if follow_up || !self.can_steer() {
             Delivery::FollowUp
@@ -363,7 +395,7 @@ impl TuiApp {
         invocation: Option<String>,
     ) {
         let text = Prompt { text, invocation };
-        if delivery == Delivery::Start && !self.busy() {
+        if delivery == Delivery::Start && self.can_queue_start() {
             self.pending.start = Admission::Queued(Start::Prompt(text));
         } else if delivery == Delivery::Steer && self.can_steer() {
             self.pending.steers.push_back(text);
@@ -373,6 +405,11 @@ impl TuiApp {
     }
 
     pub(super) fn request_stop(&mut self) {
+        match self.phase() {
+            Phase::Idle | Phase::Paused | Phase::Stopping => return,
+            Phase::Settling if !self.pending.starting() && !self.ready_follow_up() => return,
+            _ => {}
+        }
         self.pending.withdrawn = true;
         if matches!(self.manual_compact, ManualCompact::Queued(_)) {
             self.manual_compact = ManualCompact::Idle;
@@ -382,7 +419,7 @@ impl TuiApp {
             ));
         } else if self.manual_compact != ManualCompact::Idle {
             self.manual_compact = ManualCompact::Cancelling;
-            self.status = Some("Cancelling compaction".into());
+            self.restore_on_stop();
         } else if let Some(start) = self.pending.take_start() {
             match start {
                 Start::Resume => {
@@ -396,19 +433,26 @@ impl TuiApp {
                 }
                 Start::Prompt(text) => {
                     self.pending.steers.push_front(text);
-                    self.status = Some(self.restore_queue());
+                    self.restore_on_stop();
                 }
             }
         } else if self.ready_follow_up() {
-            self.status = Some(self.restore_queue());
-        } else if !self.stopping() {
-            // Clear old feedback now. The acknowledgement can arrive after
-            // the user has already acted on the stopped transcript.
-            self.status = None;
+            self.restore_on_stop();
+        } else {
             self.stop = Stop::Requested;
-            self.pending.defer_steers();
+            self.restore_on_stop();
             self.actions.push_front(Action::Interrupt);
         }
+    }
+
+    pub(super) fn restore_on_stop(&mut self) {
+        // Withdrawal is atomic with respect to actor claims. Only local drafts
+        // return here; a claim still needs its own receipt, even on stop.
+        self.status = match self.recall_queue() {
+            0 => None,
+            1 => Some("1 queued prompt restored".into()),
+            n => Some(format!("{n} queued prompts restored")),
+        };
     }
 
     pub(super) const RECOVERY_CANCELLED: &str = "Recovery cancelled; turn remains paused";
@@ -483,10 +527,6 @@ impl TuiApp {
         );
     }
 
-    pub(super) fn restore_queue(&mut self) -> String {
-        format!("Stopped{}", self.restore_queue_suffix())
-    }
-
     pub(super) fn restore_queue_suffix(&mut self) -> &'static str {
         match self.recall_queue() {
             0 => "",
@@ -556,6 +596,7 @@ impl TuiApp {
                 self.settle(old);
             }
             self.disarm();
+            self.warning = None;
             self.active = Some(turn);
             self.activity = super::activity::Activity::default();
             self.scheduler.immediate();

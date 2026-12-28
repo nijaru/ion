@@ -395,22 +395,38 @@ fn same_batch_stop_cancels_queued_compaction_without_exiting() {
 }
 
 #[test]
-fn ctrl_c_clears_without_interrupting_and_stays_armed_across_idle_time() {
+fn ctrl_c_stops_active_work_without_clearing_or_arming_quit() {
+    for compacting in [false, true] {
+        let mut app = TuiApp::new(80, 24);
+        app.activate(ion_session::TurnId(1));
+        app.set_compacting(compacting);
+        feed(&mut app, b"steer\rnext\x1b[13;3udraft\x03");
+        assert_eq!(app.queued(), 0);
+        assert_eq!(app.composer.text(), "steer\n\nnext\n\ndraft");
+        assert_eq!(app.next_action(), Some(Action::Interrupt));
+        feed(&mut app, b"\x03\x03\r");
+        assert_eq!(app.queued(), 0);
+        assert!(app.armed.is_none());
+        assert!(app.next_action().is_none());
+        assert_eq!(app.composer.text(), "steer\n\nnext\n\ndraft");
+    }
+}
+
+#[test]
+fn idle_quit_expires_even_without_another_key() {
     let mut app = TuiApp::new(80, 24);
-    app.activate(ion_session::TurnId(1));
-    app.composer.insert("draft");
-    feed(&mut app, b"\x03");
-    assert!(app.composer.text().is_empty());
-    assert!(app.busy());
-    assert!(app.next_action().is_none());
+    feed(&mut app, b"draft\x03");
     let mut out = crate::ShadowDiff::new(Vec::new());
     let now = std::time::Instant::now();
-    for secs in [0, 86_400] {
+    for secs in [0, 2, 3] {
         app.render(now + std::time::Duration::from_secs(secs), &mut out)
             .unwrap();
         let screen: String = out.shadow().unwrap().cells().iter().map(|c| c.ch).collect();
-        assert!(screen.contains("Press Ctrl+C again to quit"));
+        assert_eq!(screen.contains("Press Ctrl+C again to quit"), secs < 3);
+        assert_eq!(screen.contains("Draft cleared"), secs < 3);
     }
+    feed(&mut app, b"\x03");
+    assert_eq!(app.next_action(), None);
     feed(&mut app, b"\x03");
     assert_eq!(app.next_action(), Some(Action::Exit));
 }
@@ -432,6 +448,11 @@ fn intervening_input_disarms_even_when_the_editor_ignores_it() {
             assert!(app.armed.is_some());
             app.step(other, None).unwrap();
             assert!(app.armed.is_none());
+            if key == Key::Escape && app.warning.is_some() {
+                // A discarded paste needs a dismissal, not a branch.
+                app.step(TermEvent::Key(key), None).unwrap();
+                assert!(app.armed.is_none() && app.warning.is_none());
+            }
             app.step(TermEvent::Key(key), None).unwrap();
             assert!(app.armed.is_some());
             assert_eq!(app.next_action(), None);

@@ -52,6 +52,7 @@ pub(super) fn assistant_source(item: &Item, offset: LiveOffset) -> Option<usize>
     let mut source = 0;
     let mut at = match offset {
         LiveOffset::Reasoning(at) | LiveOffset::Text(at) => at,
+        LiveOffset::Tool(..) => return None,
     };
     let mut last = None;
     for part in &msg.parts {

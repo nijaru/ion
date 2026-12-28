@@ -239,7 +239,8 @@ fn slash_workflow_uses_live_pickers_and_quits_during_a_turn() {
     pty.send("after compact\x1b[13;3u");
     pty.wait_visible("1 queued");
     pty.send("\x1b");
-    pty.wait_for("prompt restored");
+    pty.wait_visible("prompt restored");
+    pty.wait_idle();
     pty.send("\x03");
     pty.wait_visible("Draft cleared · Ctrl+- to undo");
     pty.send("/m");

@@ -394,7 +394,15 @@ async fn paused_mcp_catalog_is_restored_only_on_explicit_recovery() {
     assert_eq!(h.rev().unwrap(), rev);
     fs::write(&schema, r#"{"type":"object","additionalProperties":false}"#).unwrap();
     tty.send("/recover\r").await;
-    tty.until("Resume refused: authority mismatch").await;
+    tty.until_visible("Resume refused: authority mismatch")
+        .await;
+    tty.send("\x0f").await;
+    tty.until_frame("disclosure preserves recovery failure", |s| {
+        s.contains("Tool output expanded")
+            && s.contains("Resume refused: authority mismatch")
+            && s.contains("/recover")
+    })
+    .await;
     assert_eq!(starts(), "xxx");
     assert_eq!(h.rev().unwrap(), rev);
     tty.send("/quit\r").await;

@@ -1035,6 +1035,76 @@ fn activity_keeps_the_rules_clear_at_narrow_widths() {
 }
 
 #[test]
+fn stopping_times_the_stop_not_the_turn_and_keeps_the_draft_visible() {
+    use std::time::Duration;
+    let mut app = TuiApp::new(80, 24);
+    let turn = TurnId(1);
+    app.activate(turn);
+    app.live(
+        turn,
+        ion_session::Seq(0),
+        ion_session::LiveTail {
+            active_tools: vec![ion_session::ActiveTool::new("bash: run tests")],
+            ..Default::default()
+        },
+    );
+    let mut out = ShadowDiff::new(Vec::new());
+    let start = Instant::now();
+    app.render(start, &mut out).unwrap();
+    app.queue_prompt("local steer".into(), false);
+    app.composer.insert("unsent");
+    app.key(Key::Escape);
+    for secs in [0, 4] {
+        app.render(start + Duration::from_secs(19 + secs), &mut out)
+            .unwrap();
+        let frame = out.shadow().unwrap();
+        let screen: String = frame.cells().iter().map(|cell| cell.ch).collect();
+        assert!(
+            screen.contains(&format!("Stopping bash · {secs}s")),
+            "{screen}"
+        );
+        assert!(screen.contains("local steer") && screen.contains("unsent"));
+        assert!(!screen.contains("Stopped") && !screen.contains("Working"));
+    }
+}
+
+#[test]
+fn conversation_warnings_survive_feedback_but_not_dismissal_or_a_new_turn() {
+    use ion_agent::Notice;
+    let mut app = TuiApp::new(80, 18);
+    app.notice(Notice::CompactionFailed("offline".into()))
+        .unwrap();
+    app.key(Key::Ctrl('o'));
+    for feedback in [
+        "Tool output expanded",
+        "Thinking level: high",
+        "Selection saved",
+    ] {
+        app.status = Some(feedback.into());
+        let rows = app.status_rows(2, true);
+        assert_eq!(rows[0].text(), "Compaction failed: offline");
+        assert_eq!(rows[1].text(), feedback);
+        assert_eq!(
+            app.status_rows(1, true)[0].text(),
+            "Compaction failed: offline"
+        );
+    }
+    app.key(Key::Char('x'));
+    assert!(app.status.is_none());
+    assert!(app.warning.is_some());
+    app.key(Key::Escape);
+    assert!(app.warning.is_none() && app.armed.is_none());
+    app.notice(Notice::Lagged { dropped: 2 }).unwrap();
+    app.key(Key::Ctrl('o'));
+    assert_eq!(
+        app.status_rows(1, true)[0].text(),
+        "Some session updates were missed"
+    );
+    app.activate(TurnId(2));
+    assert!(app.warning.is_none());
+}
+
+#[test]
 fn model_and_thinking_notices_are_dim_in_both_terminal_modes() {
     let mut app = TuiApp::new(48, 17);
     for mode in [Mode::Inline, Mode::Fullscreen] {
@@ -1178,7 +1248,7 @@ fn deferred_transcript_input_is_never_part_of_the_queue() {
         };
         let screen = capture(&mut app);
         assert_eq!(app.transcript.queued_steers().len(), 1);
-        assert!(!screen.contains("first"), "{screen}");
+        assert!(screen.contains("Accepted: first"), "{screen}");
         let (count, next) = if w == 22 {
             ("2 unsent", "Next: third")
         } else {
@@ -1192,7 +1262,7 @@ fn deferred_transcript_input_is_never_part_of_the_queue() {
         let screen = capture(&mut app);
         assert_eq!(app.queued(), 0);
         assert!(
-            !screen.contains("first") && !screen.contains("1 queued"),
+            screen.contains("Accepted: first") && !screen.contains("1 queued"),
             "{screen}"
         );
         assert!(!screen.contains("Alt+↑"), "{screen}");

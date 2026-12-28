@@ -119,7 +119,7 @@ impl TuiApp {
             }
             Ok(rows) => rows,
             Err(err) => {
-                self.status = Some(err);
+                self.warning = Some(err);
                 return;
             }
         };

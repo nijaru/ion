@@ -416,6 +416,27 @@ impl Pty {
         }
     }
 
+    // A restored draft is editable before the stop receipt arrives.
+    fn wait_idle(&mut self) {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            let screen = self.parser.screen().contents();
+            if ![
+                " Working",
+                " Stopping",
+                " Finishing…",
+                " Compacting context",
+            ]
+            .iter()
+            .any(|s| screen.contains(s))
+            {
+                return;
+            }
+            assert!(Instant::now() < end, "waiting for idle: {screen}");
+            self.wait_for(END_SYNC);
+        }
+    }
+
     fn wait_for(&mut self, s: &str) -> String {
         let end = Instant::now() + Duration::from_secs(10);
         loop {
@@ -458,9 +479,7 @@ fn slow_confirmation_keys_survive_separate_terminal_reads() {
     pty.wait_visible("fixture");
     pty.send("SEEDWRAP\r");
     pty.wait_visible("WRAPTAIL");
-    while pty.parser.screen().contents().contains(" Working") {
-        pty.wait_for(END_SYNC);
-    }
+    pty.wait_idle();
     // Delay the user, not the assertion: start each pause after the prompt
     // is visible and cross the old 500 ms deadline on the real input clock.
     pty.send("\x1b[27u");
@@ -706,8 +725,9 @@ fn escape_in_fullscreen_find_keeps_working_then_stop_restores_followup() {
     assert!(!out.contains("Stopping"));
     assert!(out.contains("Working"));
     pty.send("\x1b");
-    let out = pty.wait_for("prompt restored");
+    let out = pty.wait_visible("prompt restored");
     assert!(!out.contains("PTYREPLY"));
+    pty.wait_idle();
     pty.send("\r");
     pty.wait_for("PTYREPLY");
     pty.signal("-QUIT");
@@ -725,9 +745,9 @@ fn compaction_accepts_input_holds_the_queue_and_can_be_stopped() {
     pty.send("after compact\x1b[13;3u");
     pty.wait_visible("1 queued");
     pty.send("\x1b");
-    pty.wait_for("prompt restored");
-    // The footer can wrap to two rows depending on the workspace path.
-    pty.wait_for(";15H\x1b[?25h");
+    pty.wait_visible("prompt restored");
+    assert!(pty.parser.screen().contents().contains("after compact"));
+    pty.wait_idle();
     pty.send("\x03");
     pty.wait_visible("Draft cleared · Ctrl+- to undo");
     pty.send("/quit\r");

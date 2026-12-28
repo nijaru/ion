@@ -398,7 +398,7 @@ impl TuiApp {
             Ok(rows) => rows,
             Err(err) => {
                 self.menu = None;
-                self.status = Some(format!("Could not load models: {err}"));
+                self.warning = Some(format!("Could not load models: {err}"));
                 self.update_complete();
                 return;
             }

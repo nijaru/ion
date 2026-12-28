@@ -44,7 +44,7 @@ impl Target {
 
 impl TuiApp {
     pub(in crate::app) fn fork_menu(&mut self) {
-        if self.active.is_some() {
+        if self.busy() {
             self.status = Some("Stop the current turn before forking".into());
             return;
         }
@@ -85,7 +85,7 @@ impl TuiApp {
     }
 
     pub(super) fn start_tree(&mut self) {
-        if self.active.is_some() {
+        if self.busy() {
             self.status = Some("Stop the current turn before navigating the tree".into());
             return;
         }
@@ -120,7 +120,7 @@ impl TuiApp {
             }
             Err(err) => {
                 self.menu = None;
-                self.status = Some(format!("Could not load the session tree: {err}"));
+                self.warning = Some(format!("Could not load the session tree: {err}"));
                 self.update_complete();
             }
         }

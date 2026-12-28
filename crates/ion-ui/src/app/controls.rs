@@ -18,14 +18,14 @@ const NOT_UNDOABLE: &str = "Draft cleared · too large to undo";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Confirmation {
-    Quit,
+    Quit(Instant),
     Branch,
 }
 
 impl Confirmation {
     pub(super) fn prompt(self) -> &'static str {
         match self {
-            Self::Quit => "Press Ctrl+C again to quit",
+            Self::Quit(_) => "Press Ctrl+C again to quit",
             Self::Branch => "Press Esc again to branch",
         }
     }
@@ -198,6 +198,7 @@ impl TuiApp {
                     ) {
                         self.image_path(&text);
                     } else {
+                        self.status = None;
                         self.composer.paste(&text);
                     }
                     true
@@ -221,11 +222,11 @@ impl TuiApp {
                 true
             }
             TermEvent::PasteAborted => {
-                self.status = Some("Paste discarded".into());
+                self.warning = Some("Paste discarded".into());
                 true
             }
             TermEvent::PasteTooLarge => {
-                self.status = Some("Paste exceeded 1 MiB limit and was discarded".into());
+                self.warning = Some("Paste exceeded 1 MiB limit and was discarded".into());
                 true
             }
             TermEvent::MouseWheel(n)
@@ -363,7 +364,10 @@ impl TuiApp {
         // Don't dispatch work between Enter and an already buffered Esc
         // just because the input budget ends there.
         let batch = FrameScheduler::INPUT_BATCH;
-        let extra = usize::from(input.get(batch) == Some(&TermEvent::Key(BACK)));
+        let extra = usize::from(matches!(
+            input.get(batch),
+            Some(TermEvent::Key(BACK | CANCEL))
+        ));
         for _ in 0..batch + extra {
             let Some(event) = input.pop_front() else {
                 break;
@@ -419,6 +423,7 @@ impl TuiApp {
 
     pub(super) fn key(&mut self, key: Key) -> bool {
         // Consume the arm before any early return, even for an ignored key.
+        self.expire_quit(Instant::now());
         let armed = self.disarm();
         // Legacy terminals encode auto-repeat as plain CR. Guard burst tails,
         // executable recalls and unrelated drafts uncovered by a selection.
@@ -447,7 +452,7 @@ impl TuiApp {
                 || (surface == Surface::Draft && self.composer.paste_discarded()))
         {
             if surface == Surface::Draft {
-                self.status = Some("Paste discarded · edit before sending".into());
+                self.status = Some("Edit the draft or paste again before sending".into());
             }
             return true;
         }
@@ -511,8 +516,9 @@ impl TuiApp {
             EDIT => self.actions.push_back(Action::EditDraft),
             COPY_REPLY => self.copy_answer(),
             EFFORT => self.cycle_effort(),
-            BACK if self.busy() => self.request_stop(),
+            BACK | CANCEL if self.busy() => self.request_stop(),
             BACK if self.composer.cancel_preview() => {}
+            BACK if self.warning.take().is_some() => {}
             BACK if self.composer.text().is_empty() => {
                 if armed == Some(Confirmation::Branch) {
                     self.fork_menu();
@@ -520,9 +526,11 @@ impl TuiApp {
                     self.armed = Some(Confirmation::Branch);
                 }
             }
-            CANCEL if armed == Some(Confirmation::Quit) => self.actions.push_front(Action::Exit),
+            CANCEL if matches!(armed, Some(Confirmation::Quit(_))) => {
+                self.actions.push_front(Action::Exit)
+            }
             CANCEL => {
-                self.armed = Some(Confirmation::Quit);
+                self.armed = Some(Confirmation::Quit(Instant::now()));
                 if !self.composer.text().is_empty() {
                     self.composer.clear();
                     let hint = if self.composer.can_undo() {
@@ -591,7 +599,15 @@ impl TuiApp {
                 let (rows, _) = self.draft_page();
                 self.composer.page(key == Key::PageDown, rows);
             }
-            _ => return self.composer.key(key),
+            _ => {
+                let revision = self.composer.rev();
+                let handled = self.composer.key(key);
+                if self.composer.rev() != revision {
+                    // Editing supersedes confirmations, not actionable failures.
+                    self.status = None;
+                }
+                return handled;
+            }
         }
         true
     }
@@ -643,9 +659,17 @@ impl TuiApp {
         true
     }
 
+    pub(super) fn expire_quit(&mut self, now: Instant) {
+        if let Some(Confirmation::Quit(at)) = self.armed
+            && now.saturating_duration_since(at) >= Duration::from_secs(3)
+        {
+            self.disarm();
+        }
+    }
+
     pub(super) fn disarm(&mut self) -> Option<Confirmation> {
         let armed = self.armed.take()?;
-        if armed == Confirmation::Quit
+        if matches!(armed, Confirmation::Quit(_))
             && matches!(self.status.as_deref(), Some(CLEARED | NOT_UNDOABLE))
         {
             self.status = None;
@@ -710,7 +734,11 @@ impl TuiApp {
     }
 
     pub(super) fn can_submit_prompt(&mut self, follow_up: bool) -> bool {
-        if self.operator && !self.passive && !follow_up {
+        if self.phase() == super::turns::Phase::Stopping {
+            // A stop receipt would immediately withdraw another dependent
+            // prompt. Leave edits in place rather than appearing to send it.
+            self.status = Some("Wait for stop to finish before sending".into());
+        } else if self.operator && !self.passive && !follow_up {
             self.status = Some("Shell command running · Alt-Enter to queue · Esc to stop".into());
         } else if self
             .session

@@ -1,6 +1,9 @@
 use std::time::{Duration, Instant};
 
-use super::{TuiApp, turns::Queued};
+use super::{
+    TuiApp,
+    turns::{Phase, Queued},
+};
 use crate::view::{
     Row,
     style::{ACCENT, DIM},
@@ -11,44 +14,25 @@ const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "�
 
 #[derive(Default)]
 pub(super) struct Activity {
-    start: Option<Instant>,
+    start: Option<(Phase, Instant)>,
     tick: u128,
     pub agents: usize,
 }
 
 impl Activity {
-    pub fn update(&mut self, now: Instant, active: bool) -> bool {
-        if !active {
+    pub fn update(&mut self, now: Instant, phase: Phase) -> bool {
+        if !phase.working() {
             return self.start.take().is_some();
         }
-        let Some(start) = self.start else {
-            self.start = Some(now);
-            self.tick = 0;
-            return true;
-        };
-        let tick = now.saturating_duration_since(start).as_millis() / STEP.as_millis();
-        std::mem::replace(&mut self.tick, tick) != tick
-    }
-
-    fn row(&self, w: u16, limited: bool) -> Row {
-        let mut row = Row::plain(
-            SPINNER[(self.tick % SPINNER.len() as u128) as usize],
-            ACCENT,
-        );
-        if limited && w >= 17 {
-            row.push(" Preview limited", DIM);
-        } else if w >= 15 {
-            row.push(" Working", DIM);
-            let seconds = self.tick * STEP.as_millis() / 1000;
-            if seconds >= 5 && w >= 28 {
-                row.push(&format!(" · {seconds}s"), DIM);
-            }
+        if let Some((previous, start)) = self.start
+            && previous == phase
+        {
+            let tick = now.saturating_duration_since(start).as_millis() / STEP.as_millis();
+            return std::mem::replace(&mut self.tick, tick) != tick;
         }
-        if self.agents != 0 && w >= 38 {
-            let unit = if self.agents == 1 { "agent" } else { "agents" };
-            row.push(&format!(" · {} {unit}", self.agents), DIM);
-        }
-        row
+        self.start = Some((phase, now));
+        self.tick = 0;
+        true
     }
 }
 
@@ -71,17 +55,14 @@ impl TuiApp {
         self.pending.len()
     }
 
-    pub(super) fn working(&self) -> bool {
-        self.stopping() || self.compacting || (self.active.is_some() && !self.passive)
-    }
-
     pub(super) fn activity_row(&self, w: u16) -> Option<Row> {
+        let phase = self.phase();
+        if !phase.working() {
+            return None;
+        }
         let live = self.transcript.live();
-        if let Some(retry) = live.retry
-            && self.active.is_some()
-            && !self.passive
-            && !self.stopping()
-            && !self.compacting
+        if phase == Phase::Running
+            && let Some(retry) = live.retry
         {
             let reason = if retry.refused {
                 "Connection refused · "
@@ -96,11 +77,55 @@ impl TuiApp {
                 .clipped(w),
             );
         }
-        (self.working() || self.activity.start.is_some()).then(|| {
-            self.activity.row(
-                w,
-                live.preview_limited && !self.stopping() && !self.compacting,
-            )
-        })
+        let tick = self.activity.tick;
+        let seconds = tick * STEP.as_millis() / 1000;
+        let mut row = Row::plain(SPINNER[(tick % SPINNER.len() as u128) as usize], ACCENT);
+        let label = match phase {
+            Phase::Stopping => {
+                let operation = match live.active_tools.as_slice() {
+                    _ if self.compacting
+                        || self.manual_compact == super::turns::ManualCompact::Cancelling =>
+                    {
+                        "compaction"
+                    }
+                    [tool] => tool.label.split(':').next().unwrap_or_default(),
+                    [] if self.operator => "bash",
+                    [] => "",
+                    _ => "tools",
+                };
+                let elapsed = format!(" · {seconds}s");
+                row.push(" Stopping", DIM);
+                if !operation.is_empty() && operation.len() + 11 + elapsed.len() <= usize::from(w) {
+                    row.push(" ", DIM);
+                    row.push(operation, DIM);
+                }
+                row.push(&elapsed, DIM);
+                return Some(row.clipped(w));
+            }
+            Phase::Settling => " Finishing…",
+            Phase::Compacting => " Compacting context",
+            Phase::Queued => " Queued",
+            Phase::Running if live.preview_limited && w >= 17 => " Preview limited",
+            Phase::Running if w >= 15 => " Working",
+            _ => "",
+        };
+        row.push(label, DIM);
+        if seconds >= 5 && w >= 28 {
+            row.push(&format!(" · {seconds}s"), DIM);
+        }
+        if phase == Phase::Compacting && w >= 46 {
+            let hint = if self.manual_compact == super::turns::ManualCompact::Idle {
+                " · Esc stops turn"
+            } else {
+                " · Esc cancels"
+            };
+            row.push(hint, DIM);
+        }
+        let agents = self.activity.agents;
+        if agents != 0 && w >= 38 {
+            let unit = if agents == 1 { "agent" } else { "agents" };
+            row.push(&format!(" · {agents} {unit}"), DIM);
+        }
+        Some(row.clipped(w))
     }
 }

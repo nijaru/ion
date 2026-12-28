@@ -417,8 +417,10 @@ fn mixed_input_is_dispatched_or_recalled_once_across_turn_boundaries() {
             for settled in [true, false] {
                 let mut app = TuiApp::new(80, 24);
                 app.queue_prompt("start".into(), false);
-                assert_eq!(app.dispatch(false), None);
-                assert_eq!(app.dispatch(true), Some(submit(Intent::Start, "start")));
+                app.task_pending = true;
+                assert_eq!(app.next_action(), None);
+                app.task_pending = false;
+                assert_eq!(app.next_action(), Some(submit(Intent::Start, "start")));
                 for (i, text) in inputs.iter().enumerate() {
                     if i == admitted_at {
                         app.admitted(turn);
@@ -428,7 +430,8 @@ fn mixed_input_is_dispatched_or_recalled_once_across_turn_boundaries() {
                 if admitted_at == inputs.len() {
                     app.admitted(turn);
                 }
-                assert_eq!(app.dispatch(false), None);
+                app.task_pending = true;
+                assert_eq!(app.next_action(), None);
                 if settled {
                     app.settle(turn);
                 }
@@ -439,7 +442,8 @@ fn mixed_input_is_dispatched_or_recalled_once_across_turn_boundaries() {
                         .collect::<Vec<_>>(),
                     remaining
                 );
-                assert_eq!(app.dispatch(false), None, "task has not joined");
+                assert_eq!(app.next_action(), None, "task has not joined");
+                app.task_pending = false;
                 app.dequeue();
                 app.settle(turn);
                 assert_eq!(app.composer.text(), remaining.join("\n\n"));
@@ -471,9 +475,7 @@ fn restoring_a_queued_skill_keeps_the_invocation_only_when_it_stands_alone() {
     type Restore = fn(&mut TuiApp);
     let paths: [(&str, Restore); 3] = [
         ("dequeue", |app| key(app, Key::AltUp)),
-        ("stop", |app| {
-            app.restore_queue();
-        }),
+        ("stop", TuiApp::restore_on_stop),
         ("switch", TuiApp::save_switch_draft),
     ];
     for (path, restore) in paths {
@@ -562,7 +564,7 @@ fn in_flight_start_can_be_interrupted_before_its_receipt() {
     app.settle(turn);
     assert!(app.stopping());
     assert_eq!(app.next_action(), None);
-    assert_eq!(app.restore_queue(), "Stopped — queued prompt restored");
+    assert_eq!(app.queued(), 0);
     assert_eq!(app.composer.text(), "second");
 }
 
@@ -864,6 +866,84 @@ fn working_ruler_leaves_tool_arguments_to_the_transcript() {
 }
 
 #[test]
+fn scrolled_output_tracks_its_occurrence_across_siblings_disclosure_and_commit() {
+    use crate::{Anchor, Mode, Paint};
+    use ion_session::{ActiveTool, Entry, OccurrenceId, Record, ToolStatus};
+    let mut app = TuiApp::new(40, 12);
+    let turn = TurnId(1);
+    app.activate(turn);
+    app.set_mode(Mode::Fullscreen);
+    let output = "first\nsecond\nthird\nlast";
+    let tool = |idx| ActiveTool {
+        occ: Some(OccurrenceId { seq: Seq(1), idx }),
+        label: "bash: same".into(),
+        output: output.into(),
+    };
+    let live = |app: &mut TuiApp, active_tools| {
+        app.live(
+            turn,
+            Seq(0),
+            LiveTail {
+                active_tools,
+                ..Default::default()
+            },
+        );
+        app.update_live(Paint::Immediate);
+    };
+    live(&mut app, vec![tool(1)]);
+    // Scroll from the last line to 'third', not to the clipped tail's start.
+    app.viewport.scroll_items(&[], app.live_rows.len(), 1, -1);
+    let anchored_row = |app: &TuiApp| match app.viewport.anchor() {
+        Some(Anchor::LiveTail { row }) => row,
+        other => panic!("expected live anchor, got {other:?}"),
+    };
+    assert_eq!(anchored_row(&app), 2);
+    live(&mut app, vec![tool(0), tool(1), tool(2)]);
+    assert_eq!(anchored_row(&app), 1);
+    key(&mut app, Key::Ctrl('o'));
+    app.update_live(Paint::Immediate);
+    assert_eq!(anchored_row(&app), 1);
+    live(&mut app, vec![tool(1), tool(2)]);
+    assert_eq!(anchored_row(&app), 0);
+    live(&mut app, vec![tool(1)]);
+    assert_eq!(anchored_row(&app), 2);
+    app.set_mode(Mode::Viewer);
+    // A late result must transfer the parked position too, even if the
+    // occurrence has already left the live snapshot.
+    live(&mut app, vec![tool(2)]);
+    app.committed(
+        &Record {
+            seq: Seq(1),
+            entry: Entry::ToolResult {
+                turn,
+                occ: tool(1).occ.unwrap(),
+                call_id: "target".into(),
+                tool: "bash".into(),
+                status: ToolStatus::Ok,
+                model_view: output.into(),
+                evidence: Default::default(),
+                artifact: None,
+                compact: None,
+                scratch: None,
+                images: vec![],
+            },
+        },
+        false,
+        &(),
+    );
+    app.update_live(Paint::Immediate);
+    app.set_mode(Mode::Fullscreen);
+    assert!(
+        matches!(app.viewport.anchor(), Some(Anchor::Item { id, source, .. })
+        if id.seq == Seq(1) && source == 1 + "first\nsecond\n".len())
+    );
+    let layout = app.dock_layout();
+    let frame = app.frame(&layout);
+    let top: String = frame.cells()[..40].iter().map(|c| c.ch).collect();
+    assert!(top.contains("third"), "{top}");
+}
+
+#[test]
 fn history_finds_a_clipped_running_tool_and_follows_when_it_finishes() {
     use crate::{Mode, Paint, view::Anchor};
 
@@ -948,17 +1028,18 @@ fn composer_rules_and_activity_only_animate_during_work() {
             .iter()
             .map(|c| c.ch)
             .collect();
-        assert!(text.contains("⠹ Working ─"));
+        assert!(text.contains("⠹ Compacting context · Esc stops turn"));
         app.render(now + Duration::from_secs(8), &mut out).unwrap();
         assert!(
             app.activity_row(72)
                 .unwrap()
                 .text()
-                .contains("Working · 5s")
+                .contains("Compacting context · 5s")
         );
         assert!(!app.activity_row(20).unwrap().text().contains("5s"));
         app.set_compacting(false);
         app.settle(TurnId(1));
+        app.dequeue();
         app.render(now + Duration::from_secs(9), &mut out).unwrap();
         assert!(
             app.render(now + Duration::from_secs(10), &mut out)

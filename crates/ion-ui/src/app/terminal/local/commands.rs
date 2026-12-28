@@ -143,7 +143,7 @@ pub(super) fn joined(
         app.dequeue();
     }
     if let Some(warning) = warning {
-        let status = app.status.get_or_insert_with(String::new);
+        let status = app.warning.get_or_insert_with(String::new);
         if !status.contains(&warning) {
             if !status.is_empty() {
                 status.push_str(" · ");
@@ -234,7 +234,7 @@ pub(super) fn completed(
                 | RuntimeError::Journal(JournalError::Busy(_) | JournalError::LeaseHeld)),
             ),
         ) => {
-            app.status = Some(format!("Resume refused: {err}"));
+            app.warning = Some(format!("Resume refused: {err}"));
         }
         (Action::Interrupt, res @ (Ok(None) | Err(RuntimeError::Tool(ToolError::Cleanup(_))))) => {
             // The actor has joined the task, but its settlement notice can still be queued.
@@ -244,7 +244,7 @@ pub(super) fn completed(
             app.stop = Stop::Idle;
             let restored = app.restore_queue_suffix();
             if let Err(err) = res {
-                app.status = Some(format!("Stopped{restored} · {err}"));
+                app.warning = Some(format!("Stopped{restored} · {err}"));
             } else if !restored.is_empty() {
                 app.status = Some(format!("Stopped{restored}"));
             }

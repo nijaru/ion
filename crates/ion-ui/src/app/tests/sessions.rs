@@ -203,7 +203,7 @@ fn failed_session_discovery_restores_the_queue_above_the_draft() {
     assert_eq!(app.next_action(), None);
     assert_eq!(app.composer.text(), "later\n\ndraft");
     assert_eq!(
-        app.status.as_deref(),
+        app.warning.as_deref(),
         Some("Could not load sessions: unavailable — queued prompt restored")
     );
 }

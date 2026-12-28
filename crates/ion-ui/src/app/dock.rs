@@ -96,15 +96,16 @@ impl TuiApp {
     fn measure_dock(&mut self, compact: bool) -> (BottomDock, Vec<Row>, Option<u16>) {
         let (w, h) = self.size;
         let w = content_width(w);
-        let notices = if w <= super::footer::PHONE {
-            u16::from(self.workspace_notice.is_some())
-                + u16::from(
-                    self.status.is_some() || self.passive || self.stopping() || self.compacting,
-                )
-                + 2 * u16::from(self.armed.is_some())
-        } else {
-            0
-        };
+        let notices = u16::from(self.warning.is_some())
+            + u16::from(self.stalled_paste)
+            + u16::from(self.transcript.queued_steers().len() > 0)
+            + if w <= super::footer::PHONE {
+                u16::from(self.workspace_notice.is_some())
+                    + u16::from(self.status.is_some() || self.busy())
+                    + 2 * u16::from(self.armed.is_some())
+            } else {
+                0
+            };
         let reserve = u16::from(self.inline());
         let image = h > 1 && self.menu.is_none() && self.attachment.is_some();
         let decision = self
@@ -243,7 +244,7 @@ impl TuiApp {
         // Queue previews belong to the transcript, not the input frame.
         // Never displace a preview or the inline publication row for a gap.
         if framed
-            && self.queued() > 0
+            && (self.queued() > 0 || self.transcript.queued_steers().len() > 0)
             && !status.is_empty()
             && status.len() < usize::from(y.saturating_sub(keep))
         {
@@ -468,6 +469,8 @@ impl TuiApp {
         frame.set_cursor(Some((x as u16, input.start + (rows.row - start) as u16)));
     }
 
+    pub(super) const PASTE_HINT: &str = "Receiving paste… · Ctrl+C to discard";
+
     fn status_rows(&self, cap: u16, framed: bool) -> Vec<Row> {
         if cap == 0 {
             return Vec::new();
@@ -486,17 +489,15 @@ impl TuiApp {
             .collect();
         let limit = usize::from(cap) - confirm.len();
         let mut rows = Vec::new();
-        if let Some(s) = &self.workspace_notice {
-            let lines = limit
-                .saturating_sub(usize::from(self.status.is_some()))
-                .max(1);
-            rows.extend(flow(s, w).take(lines).map(|r| Row::plain(&s[r], WARN)));
-        }
-        if let Some(s) = &self.status {
-            rows.extend(flow(s, w).take(limit).map(|r| Row::plain(&s[r], DIM)));
+        if self.stalled_paste {
+            rows.extend(
+                flow(Self::PASTE_HINT, w)
+                    .take(2)
+                    .map(|r| Row::plain(&Self::PASTE_HINT[r], WARN)),
+            );
         }
         let queued = self.queued();
-        if self.passive {
+        if self.phase() == super::turns::Phase::Paused {
             let mut hint = if self.operator {
                 "Command interrupted · /recover records an unknown outcome without rerunning it"
                     .to_owned()
@@ -507,41 +508,64 @@ impl TuiApp {
                 hint.push_str(&format!(" · {queued} queued"));
             }
             rows.extend(flow(&hint, w).take(3).map(|r| Row::plain(&hint[r], DIM)));
-        } else if self.stopping() {
-            rows.push(Row::plain("Stopping", DIM));
-        } else if self.compacting {
-            use super::turns::ManualCompact;
-            let label = match self.manual_compact {
-                ManualCompact::Cancelling => None, // Already shown in the status line.
-                ManualCompact::Idle => Some("Compacting context · Esc stops turn"),
-                _ => Some("Compacting context · Esc cancels"),
-            };
-            if let Some(label) = label {
-                rows.push(Row::plain(label, DIM).clipped(w));
-            }
         } else if !framed && let Some(row) = self.activity_row(w) {
             rows.push(row);
+        }
+        // State and recovery outrank feedback. Leave a line for a committed
+        // steer even when a long notice would otherwise fill the dock.
+        let accepted = self.transcript.queued_steers();
+        let reserve = usize::from(accepted.len() != 0);
+        for (text, style, keep) in [
+            (
+                self.workspace_notice.as_ref(),
+                WARN,
+                usize::from(self.warning.is_some() || self.status.is_some()),
+            ),
+            (self.warning.as_ref(), WARN, 0),
+            (self.status.as_ref(), DIM, 0),
+        ] {
+            if let Some(s) = text {
+                let room = limit.saturating_sub(rows.len() + keep + reserve);
+                rows.extend(
+                    flow(s, w)
+                        .take(room.max(usize::from(style == WARN)))
+                        .map(|r| Row::plain(&s[r], style)),
+                );
+            }
         }
         rows.truncate(limit);
         rows.extend(confirm);
         let room = usize::from(cap) - rows.len();
-        if room == 0 || !framed || self.size.1 < 9 {
+        let editable = if framed && self.size.1 >= 9 && w >= 18 {
+            queued
+        } else {
+            0
+        };
+        let total = accepted.len() + editable;
+        if room == 0 || total == 0 {
             return rows;
         }
-        if w < 18 || self.passive || self.stopping() {
-            return rows;
-        }
-        if queued == 0 {
-            return rows;
-        }
-        let overflow = usize::from(queued > room && room > 1);
+        let overflow = usize::from(total > room && room > 1);
         let slots = (room - overflow).min(3);
-        let n = queued.min(slots);
+        let n = total.min(slots);
         // Give a single pending message two lines. With multiple messages
         // prioritize seeing each one over wrapping the first.
-        let lines = if queued == 1 { slots.min(2) } else { 1 };
-        for entry in self.queue().take(n) {
+        let lines = if total == 1 { slots.min(2) } else { 1 };
+        // Only presentation combines these streams. Neither the badge nor
+        // withdrawal may include the journal's deferred messages.
+        let committed = accepted.map(|msg| {
+            let text = msg
+                .parts
+                .iter()
+                .find_map(ion_ai::ContentPart::text)
+                .unwrap_or_default();
+            ("Accepted: ", text, BRAND)
+        });
+        let pending = self.queue().map(|entry| {
             let (prefix, text) = entry.preview(self.size.0);
+            (prefix, text, DIM)
+        });
+        for (prefix, text, style) in committed.chain(pending).take(n) {
             let w = w.saturating_sub(prefix.len() as u16);
             // Bound the preview without cutting a combining sequence or
             // treating every scalar of a joined emoji as a separate cell.
@@ -569,11 +593,13 @@ impl TuiApp {
                 } else {
                     " ".repeat(prefix.len())
                 };
-                rows.push(Row::plain(format!("{indent}{text}"), DIM));
+                let mut row = Row::plain(indent, style);
+                row.push(&text, DIM);
+                rows.push(row);
             }
         }
-        if queued > n && rows.len() < usize::from(cap) {
-            rows.push(Row::plain(format!("+{} more", queued - n), DIM));
+        if total > n && rows.len() < usize::from(cap) {
+            rows.push(Row::plain(format!("+{} more", total - n), DIM));
         }
         rows
     }

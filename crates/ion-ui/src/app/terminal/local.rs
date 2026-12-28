@@ -115,7 +115,7 @@ async fn interact<W: Write, H: TuiHost>(
     });
     app.recall_through = Some(status.rev);
     if let Err(err) = app.sync_input_history(host).await {
-        app.status = Some(err.into());
+        app.warning = Some(err.into());
     }
     app.update_complete();
     app.auto_compact_locked = host.auto_compact_locked();
@@ -178,6 +178,17 @@ async fn interact<W: Write, H: TuiHost>(
             // Return custody to the session owner; the CLI stops and joins.
             return Ok(None);
         }
+        // Sample the join barrier before input, not just before painting.
+        app.task_pending = task.is_some();
+        #[cfg(unix)]
+        {
+            let stalled = tty.stalled_paste(now);
+            if app.stalled_paste != stalled {
+                app.disarm();
+                app.stalled_paste = stalled;
+                app.scheduler.immediate();
+            }
+        }
         app.poll_input_history();
         let before = app.ui_prefs();
         let opening = app.menu.is_none();
@@ -196,7 +207,7 @@ async fn interact<W: Write, H: TuiHost>(
             }
         }
         if opening || !confirming {
-            app.refresh_commands(session, opening, task.is_none());
+            app.refresh_commands(session, opening);
         }
         if picking && app.menu.is_none() && !matches!(app.actions.front(), Some(Action::Switch(_)))
         {
@@ -215,7 +226,10 @@ async fn interact<W: Write, H: TuiHost>(
             job.cancel();
         }
         if let Some(msg) = app.startup_notice.take() {
-            app.status = Some(msg);
+            app.warning = Some(match app.warning.take() {
+                Some(previous) => format!("{previous} · {msg}"),
+                None => msg,
+            });
         }
         let exiting = app.actions.front() == Some(&Action::Exit);
         let save = app
@@ -232,7 +246,7 @@ async fn interact<W: Write, H: TuiHost>(
                 clear_dock(app, out, false).await?;
                 return Err(io::Error::other(msg).into());
             }
-            app.status = Some(msg);
+            app.action_failed(msg);
         }
         if exiting {
             quit();
@@ -245,9 +259,7 @@ async fn interact<W: Write, H: TuiHost>(
                 while app.next_item < app.transcript.items().len() && Instant::now() < deadline {
                     let before = app.next_item;
                     app.scheduler.immediate();
-                    app.render_with_cursor(Instant::now(), out, app.working(), || {
-                        tty.recover_cursor()
-                    })?;
+                    app.render_with_cursor(Instant::now(), out, || tty.recover_cursor())?;
                     if app.next_item == before && out.remaining_rows() != 0 {
                         tokio::time::sleep(Duration::from_millis(2)).await;
                     } else {
@@ -266,7 +278,7 @@ async fn interact<W: Write, H: TuiHost>(
         // Physical settlement can precede a continuation, summary, or stop hook.
         // Keep control and steering responsive while the actor joins the task.
         if command.is_none()
-            && let Some(action) = app.dispatch(task.is_none())
+            && let Some(action) = app.next_action()
         {
             // Host actions may await while newer keystrokes accumulate.
             drained = false;
@@ -339,7 +351,7 @@ async fn interact<W: Write, H: TuiHost>(
                     resume(app, tty, out)?;
                     match result {
                         Ok(id) => app.provider_added(host, id),
-                        Err(err) => app.status = Some(err),
+                        Err(err) => app.warning = Some(err),
                     }
                 }
                 Action::ShowLogin => auth::menu(app, host, false),
@@ -360,7 +372,7 @@ async fn interact<W: Write, H: TuiHost>(
                     match switch::select(
                         session,
                         host,
-                        task.is_some() || waits.compact.is_some(),
+                        app.task_pending || waits.compact.is_some(),
                         app.composer.has_draft() || app.pending.len() != 0,
                         &action,
                     )
@@ -370,12 +382,12 @@ async fn interact<W: Write, H: TuiHost>(
                         Ok(None) => {}
                         Err(mut err) => {
                             err.push_str(app.restore_queue_suffix());
-                            app.status = Some(err);
+                            app.warning = Some(err);
                             review_typeahead = true;
                         }
                     }
                     if picking {
-                        let warning = app.status.take();
+                        let warning = app.warning.take();
                         app.start_sessions();
                         if let Some(menu) = &mut app.menu {
                             menu.warning = warning;
@@ -408,18 +420,12 @@ async fn interact<W: Write, H: TuiHost>(
         {
             menu.picker.clear_selection();
         }
-        // Physical settlement can precede continuations and stop hooks.
-        // Keep reporting work until the task receipt has joined.
-        let working = task.is_some()
-            || waits.compact.is_some()
-            || app.pending.in_flight()
-            || (app.busy() && !app.passive);
         reporter.sync(
             out,
-            working,
+            app.phase().working(),
             app.decision.as_ref().map(|request| request.kind()),
         )?;
-        match app.render_with_cursor(now, out, working, || tty.recover_cursor()) {
+        match app.render_with_cursor(now, out, || tty.recover_cursor()) {
             Ok(_) => {}
             Err(TuiError::Io(err)) if tty::disconnected(&err) => return Ok(None),
             Err(err) => return Err(err),
@@ -534,11 +540,16 @@ fn finish_compaction(app: &mut TuiApp, out: Result<ion_agent::CompactOutcome, Ru
     // but never treat a late success as permission to send queued prompts.
     let restore = state == ManualCompact::Cancelling
         || matches!(out, Err(_) | Ok(ion_agent::CompactOutcome::Cancelled));
+    let failed = out.is_err();
     let mut status = compact_status(out);
     if restore {
         status.push_str(app.restore_queue_suffix());
     }
-    app.status = Some(status);
+    if failed {
+        app.warning = Some(status);
+    } else {
+        app.status = Some(status);
+    }
     app.scheduler.immediate();
 }
 

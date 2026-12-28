@@ -297,6 +297,10 @@ impl Terminal {
         }
     }
 
+    pub fn stalled_paste(&self, now: Instant) -> bool {
+        self.decoder.stalled_paste(now)
+    }
+
     pub fn input_pending(&self) -> bool {
         !self.early.is_empty() || self.decoder.input_pending()
     }

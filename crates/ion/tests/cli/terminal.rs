@@ -124,6 +124,57 @@ async fn character_jumps_skip_hidden_paste_matches_in_both_directions() {
 }
 
 #[tokio::test]
+async fn idle_quit_confirmation_expires_on_screen_and_rearms_on_the_next_press() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    let mut tty = Pty::open(&mut fullscreen(&cli, &sock));
+    tty.ready().await;
+    tty.send("draft\x03").await;
+    let prompt = "Press Ctrl+C again to quit";
+    tty.until_visible(prompt).await;
+    tty.until_frame("expired quit confirmation", |s| {
+        !s.contains(prompt) && !s.contains("Draft cleared")
+    })
+    .await;
+    tty.send("\x03").await;
+    tty.until_visible(prompt).await;
+    tty.send("\x03").await;
+    tty.done().await;
+}
+
+#[tokio::test]
+async fn stalled_paste_can_be_discarded_without_executing_or_clearing_the_draft() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    let mut tty = Pty::open(&mut fullscreen(&cli, &sock));
+    tty.ready().await;
+    tty.send("before\x1b[200~/quit\r!!touch unexpected\r\x1b[20")
+        .await;
+    tty.until_visible("Receiving paste…").await;
+    tty.send("\x1b[99;5:1u").await;
+    tty.until_frame("quarantine discarded", |s| {
+        s.contains("Paste discarded")
+            && s.contains("before")
+            && !s.contains("Receiving paste")
+            && !s.contains("unexpected")
+            && !s.contains("Press Ctrl+C")
+    })
+    .await;
+    tty.send(" after\r").await;
+    let req = timeout(WAIT, request(&sock, &done("received")))
+        .await
+        .unwrap();
+    assert_eq!(
+        req["messages"].as_array().unwrap().last().unwrap()["content"],
+        "before after"
+    );
+    tty.until_idle("received").await;
+    assert!(!cli.path().join("unexpected").exists());
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn paste_spanning_reads_keeps_the_following_keystrokes() {
     let sock = listen().await;
     let cli = Cli::new();
@@ -242,7 +293,8 @@ async fn fullscreen_steers_the_active_turn_and_holds_follow_up_until_settlement(
             && !frame.contains("Alt+↑ restore")
     })
     .await;
-    tty.send("\x03correction\rlater\x1b\r").await;
+    // Clear the restored multiline draft with editing keys, not stop.
+    tty.send("\x15\x7f\x7f\x15correction\rlater\x1b\r").await;
     tty.until_frame("edited queue", |frame| {
         frame.contains("Steer: correction")
             && frame.contains("Follow-up: later")
@@ -289,7 +341,8 @@ async fn fullscreen_steers_the_active_turn_and_holds_follow_up_until_settlement(
         "later"
     );
     tty.send("retained\x1b\r\x1b").await;
-    tty.until("restored").await;
+    tty.until_visible("queued prompt restored").await;
+    tty.until_idle("Turn stopped").await;
     tty.send(" edited\r").await;
     let req = timeout(WAIT, request(&sock, &done("final"))).await.unwrap();
     assert_eq!(
@@ -407,6 +460,8 @@ impl Pty {
             frame.contains(answer)
                 && !frame.contains(" Working ─")
                 && !frame.contains(" Working · ")
+                && !frame.contains("Finishing…")
+                && !frame.contains(" Stopping ")
         })
         .await;
     }

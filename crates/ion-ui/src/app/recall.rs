@@ -100,7 +100,7 @@ impl Workspace {
 
 pub(super) struct Store {
     send: mpsc::Sender<Change>,
-    notices: mpsc::UnboundedReceiver<&'static str>,
+    notices: mpsc::UnboundedReceiver<std::result::Result<(), &'static str>>,
     worker: tokio::task::JoinHandle<()>,
 }
 
@@ -115,9 +115,9 @@ impl Store {
                 let result = tokio::task::spawn_blocking(move || workspace.apply(change)).await;
                 let notice = match (clear, result) {
                     (false, Ok(Ok(()))) => continue,
-                    (true, Ok(Ok(()))) => "Input history cleared",
-                    (true, _) => "Could not clear saved input history",
-                    (false, _) => "Could not save input history",
+                    (true, Ok(Ok(()))) => Ok(()),
+                    (true, _) => Err("Could not clear saved input history"),
+                    (false, _) => Err("Could not save input history"),
                 };
                 let _ = report.send(notice);
             }
@@ -176,7 +176,10 @@ impl TuiApp {
     pub(super) fn poll_input_history(&mut self) {
         if let Some(store) = &mut self.recall {
             while let Ok(msg) = store.notices.try_recv() {
-                self.status = Some(msg.into());
+                match msg {
+                    Ok(()) => self.status = Some("Input history cleared".into()),
+                    Err(err) => self.warning = Some(err.into()),
+                }
                 self.scheduler.immediate();
             }
         }
@@ -193,7 +196,7 @@ impl TuiApp {
             && let Some(entry) = self.composer.history().next()
             && store.send.try_send(Change::Add(entry.clone())).is_err()
         {
-            self.status = Some("Could not queue input history".into());
+            self.warning = Some("Could not queue input history".into());
         }
     }
 
@@ -207,7 +210,10 @@ impl TuiApp {
                 Some(store) if store.send.try_send(Change::Clear).is_ok() => {
                     "Clearing input history…"
                 }
-                Some(_) => "Could not clear saved input history",
+                Some(_) => {
+                    self.warning = Some("Could not clear saved input history".into());
+                    return;
+                }
             }
             .into(),
         );

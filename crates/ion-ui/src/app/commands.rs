@@ -375,6 +375,7 @@ impl TuiApp {
                     self.status = Some("Compaction already running".into());
                     return;
                 }
+                self.warning = None;
                 self.manual_compact =
                     super::turns::ManualCompact::Queued((!args.is_empty()).then_some(args));
                 return;
@@ -429,6 +430,7 @@ impl TuiApp {
             Kind::New => return self.switch_to(None),
             Kind::Recover => {
                 if self.passive {
+                    self.warning = None;
                     self.queue_recovery();
                 } else {
                     self.status = Some("No paused turn to recover".into());
@@ -448,7 +450,7 @@ impl TuiApp {
                 return;
             }
             Kind::Clone => {
-                if self.active.is_some() {
+                if self.busy() {
                     self.status = Some("Stop the current turn before cloning".into());
                     return;
                 }

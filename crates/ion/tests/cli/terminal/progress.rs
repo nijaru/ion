@@ -243,6 +243,46 @@ async fn completion_survives_a_tool_result_and_find_without_submitting_the_draft
 }
 
 #[tokio::test]
+async fn fullscreen_scroll_stays_on_a_live_command_through_disclosure_and_result() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    save(&cli, vec![route("local", sock.local_addr().unwrap())]);
+    let mut tty = Pty::sized(&mut cli.cmd(["--fullscreen", "--no-session"]), None, 100, 7);
+    tty.ready().await;
+    tty.send("run\r").await;
+    let (mut first, _) = request(&sock).await;
+    bash_batch(
+        &mut first,
+        &["echo one; echo two; echo three; while [ ! -f release ]; do sleep 0.02; done"],
+    )
+    .await;
+    tty.until_frame("live tail", |s| s.contains("│ three"))
+        .await;
+    tty.send("\x1b[5~").await;
+    tty.until_frame("scrolled to live title", |s| {
+        s.lines().next().is_some_and(|l| l.contains("Bash echo"))
+    })
+    .await;
+    tty.send("\x0f").await;
+    tty.until_frame("expanded without following", |s| {
+        s.contains("Tool output expanded")
+            && s.lines().next().is_some_and(|l| l.contains("Bash echo"))
+    })
+    .await;
+    fs::write(cli.path().join("release"), "").unwrap();
+    let (mut last, _) = request(&sock).await;
+    say(&mut last, "finished").await;
+    tty.until_frame("anchored result", |s| {
+        s.contains("Bash echo") && !s.contains("Working") && !s.contains("Finishing…")
+    })
+    .await;
+    tty.send("\x1b[1;5F").await;
+    tty.until_idle("finished").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn short_screen_keeps_the_live_target_and_failure_count() {
     for mode in ["--inline", "--fullscreen"] {
         let sock = listen().await;
@@ -2022,8 +2062,16 @@ async fn stopping_a_build_restores_only_unsent_work_above_the_current_draft() {
             .count(),
         0
     );
-    tty.send("\x1b[27u").await;
-    tty.until_visible("queued prompts restored").await;
+    tty.send("\x03").await;
+    tty.until_frame("stop restores the whole draft", |s| {
+        s.contains("queued prompts restored")
+            && s.contains("keep draft")
+            && s.contains("review changes")
+            && !s.contains("Alt+↑ restore")
+            && !s.contains("Press Ctrl+C again")
+    })
+    .await;
+    tty.until_idle("Turn stopped").await;
     settled(&history).await;
     assert_eq!(tool_statuses(&history), [ToolStatus::Interrupted]);
     tty.send(" edited\r").await;
@@ -2110,6 +2158,57 @@ async fn recall_during_a_tool_returns_both_queues_above_the_draft_without_admiss
             .any(|r| matches!(r.entry, Entry::SteerAdmitted { .. }))
     );
     tty.send("\x03/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
+async fn accepted_steer_stays_visible_but_not_recallable_until_the_tool_result() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    save(&cli, vec![route("local", sock.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd(["--fullscreen", "--no-session"]));
+    tty.ready().await;
+    tty.send("run fixture\r").await;
+    let (mut first, _) = request(&sock).await;
+    tty.send("one correction\r").await;
+    tty.until_visible("Steer: one correction").await;
+    bash_batch(
+        &mut first,
+        &["echo shell-ready; while [ ! -f release ]; do sleep 0.02; done"],
+    )
+    .await;
+    tty.until_frame("committed steer while bash runs", |s| {
+        s.contains("shell-ready")
+            && s.contains("Accepted: one correction")
+            && !s.contains("Alt+↑")
+            && !s.contains("1 queued")
+    })
+    .await;
+    tty.send("\x1b[1;3A").await;
+    tty.until_visible("No queued prompts to restore").await;
+    assert_eq!(
+        tty.parser
+            .screen()
+            .contents()
+            .matches("one correction")
+            .count(),
+        1
+    );
+    fs::write(cli.path().join("release"), "").unwrap();
+    let (mut last, req) = request(&sock).await;
+    assert_eq!(
+        req["messages"].as_array().unwrap().last().unwrap()["content"],
+        "one correction"
+    );
+    tty.until_frame("steer in transcript only", |s| {
+        s.contains("┃ one correction")
+            && !s.contains("Accepted:")
+            && s.matches("one correction").count() == 1
+    })
+    .await;
+    say(&mut last, "checked").await;
+    tty.until_idle("checked").await;
+    tty.send("/quit\r").await;
     tty.done().await;
 }
 

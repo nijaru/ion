@@ -180,6 +180,7 @@ pub struct TuiApp {
     live_stamp: Option<(TurnId, Seq)>,
     live_append: bool,
     active: Option<TurnId>,
+    task_pending: bool,
     operator: bool,
     settled: Option<TurnId>,
     pending: turns::Pending,
@@ -189,7 +190,10 @@ pub struct TuiApp {
     thinking: bool,
     activity: activity::Activity,
     passive: bool,
+    // Actionable failures outlive ordinary command feedback.
+    warning: Option<String>,
     status: Option<String>,
+    stalled_paste: bool,
     repeat_guard: Option<(crate::Key, Instant)>,
     discarded_in_overlay: bool,
     armed: Option<controls::Confirmation>,
@@ -255,6 +259,7 @@ impl TuiApp {
             live_stamp: None,
             live_append: false,
             active: None,
+            task_pending: false,
             operator: false,
             settled: None,
             pending: turns::Pending::default(),
@@ -264,7 +269,9 @@ impl TuiApp {
             thinking: false,
             activity: activity::Activity::default(),
             passive: false,
+            warning: None,
             status: None,
+            stalled_paste: false,
             repeat_guard: None,
             discarded_in_overlay: false,
             armed: None,
@@ -412,7 +419,7 @@ impl TuiApp {
             }
             Notice::Compacting(active) => self.set_compacting(active),
             Notice::CompactionFailed(reason) => {
-                self.status = Some(format!("Compaction failed: {reason}"));
+                self.warning = Some(format!("Compaction failed: {reason}"));
                 self.scheduler.immediate();
             }
             Notice::StreamTiming {
@@ -432,7 +439,7 @@ impl TuiApp {
             }
             Notice::Lagged { .. } => {
                 self.observed.turn = None;
-                self.status = Some("Some session updates were missed".into());
+                self.warning = Some("Some session updates were missed".into());
                 self.scheduler.immediate();
             }
         }
@@ -470,14 +477,13 @@ impl TuiApp {
         now: Instant,
         out: &mut ShadowDiff<W>,
     ) -> Result<Option<Paint>, TuiError> {
-        self.render_with_cursor(now, out, self.working(), || None)
+        self.render_with_cursor(now, out, || None)
     }
 
     fn render_with_cursor<W: Write>(
         &mut self,
         now: Instant,
         out: &mut ShadowDiff<W>,
-        working: bool,
         cursor: impl FnOnce() -> Option<(u16, u16)>,
     ) -> Result<Option<Paint>, TuiError> {
         out.begin_tick();
@@ -515,7 +521,8 @@ impl TuiApp {
             return Ok(None);
         }
         self.acknowledge_selection(out);
-        if self.activity.update(now, working) {
+        self.expire_quit(now);
+        if self.activity.update(now, self.phase()) {
             self.scheduler.immediate();
         }
         let searching = self.surface() == Surface::Viewer && self.search.is_some();
@@ -554,7 +561,10 @@ impl TuiApp {
             return Ok(None);
         }
         let frame = out.frame(self.size.0, self.size.1);
-        let frame = self.frame_into(&layout, frame);
+        let mut frame = self.frame_into(&layout, frame);
+        if self.stalled_paste && self.surface() != Surface::Draft {
+            frame.put_str(0, 0, Self::PASTE_HINT, crate::view::style::WARN);
+        }
         self.stage_pointer(layout.live);
         let status = out.paint(frame)?;
         if status == WriteStatus::Drained {
@@ -595,7 +605,12 @@ impl TuiApp {
             );
             self.clear_live();
         }
-        if matches!(rec.entry, Entry::ToolResult { .. }) {
+        if let Entry::ToolResult { occ, .. } = rec.entry {
+            // This revision can also flush accepted steers. Only its primary
+            // item replaces the live occurrence, even before the next frame.
+            if let Some(result) = self.transcript.items().get(n) {
+                self.viewport.commit_tool(occ, result.id, &self.live_rows);
+            }
             self.live_dirty = true;
         }
         self.usage.record(&rec.entry, host);
@@ -615,6 +630,7 @@ impl TuiApp {
                     && !self.stopping() =>
             {
                 self.stop = turns::Stop::Observed;
+                self.restore_on_stop();
             }
             _ => {}
         }
@@ -660,7 +676,7 @@ impl TuiApp {
     fn set_compacting(&mut self, active: bool) {
         if self.compacting != active {
             self.compacting = active;
-            self.activity = activity::Activity::default();
+            self.disarm();
             self.scheduler.immediate();
         }
     }

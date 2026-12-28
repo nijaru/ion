@@ -1,4 +1,4 @@
-use ion_session::{ActiveTool, LiveTail};
+use ion_session::{ActiveTool, LiveTail, OccurrenceId};
 
 use super::{
     markdown::{
@@ -195,6 +195,9 @@ fn reflow(out: &mut Rows, src: &str, w: u16, preview: Preview) {
 pub(super) enum LiveOffset {
     Reasoning(usize),
     Text(usize),
+    // Like committed tool projections, source zero is the title and
+    // output starts at byte one. Labels are not unique within a batch.
+    Tool(OccurrenceId, usize),
 }
 
 // Drop entire offscreen slices before iterating any rows. This also handles
@@ -243,6 +246,7 @@ pub(crate) struct LiveRows {
     batch: Option<(ion_session::Seq, bool)>,
     operator: bool,
     tool_rows: Vec<Row>,
+    tool_sources: Vec<Option<(OccurrenceId, usize)>>,
     compact_tool: Option<Row>,
     tool_search: Vec<Row>,
     lead: Option<Row>,
@@ -313,6 +317,7 @@ impl LiveRows {
             self.batch = key;
             self.tools.clone_from(&live.active_tools);
             self.tool_rows.clear();
+            self.tool_sources.clear();
             self.compact_tool = None;
             self.tool_search.clear();
             const LIMIT: usize = 32;
@@ -320,6 +325,7 @@ impl LiveRows {
             if let Some((group, true)) = batch {
                 let head = super::tool::group_head(&[], w, Some(group));
                 self.tool_rows.push(head.clone());
+                self.tool_sources.push(None);
                 self.tool_search.push(head);
             }
             for (i, tool) in self.tools.iter().take(LIMIT).enumerate() {
@@ -347,13 +353,28 @@ impl LiveRows {
                 if !operator {
                     let label = label(branch);
                     self.tool_rows.push(super::tool::compact_title(&label, w));
+                    self.tool_sources.push(tool.occ.map(|occ| (occ, 0)));
                     self.tool_search.push(label);
                 }
-                if n == 1 {
+                if n == 1 && !tool.output.trim_end_matches('\n').is_empty() {
                     let rail = super::tool::output_rail(w, branch, false);
                     let mut recent = Rows::default();
-                    let lines = tool.output.trim_end_matches('\n').lines();
-                    super::tool::output_tail(&mut recent, lines, DIM, &rail, w);
+                    // Wrap the bounded live preview before selecting the tail:
+                    // offsets must refer to the source, not the last three lines.
+                    recent.wrap_selected(
+                        &[crate::Span::new(tool.output.trim_end_matches('\n'), DIM)],
+                        |_, off| 1 + off,
+                        (&rail, &rail),
+                        w,
+                        ion_tui::layout::BreakPolicy::Literal,
+                        super::row::Window::Tail(3),
+                    );
+                    self.tool_sources.extend(
+                        recent
+                            .starts
+                            .into_iter()
+                            .map(|at| tool.occ.map(|occ| (occ, at))),
+                    );
                     self.tool_search.extend_from_slice(&recent.rows);
                     self.tool_rows.extend(recent.rows);
                 }
@@ -363,6 +384,7 @@ impl LiveRows {
                 let more = Row::plain(format!("{prefix}… +{} more", n - LIMIT), DIM).clipped(w);
                 self.tool_search.push(more.clone());
                 self.tool_rows.push(more);
+                self.tool_sources.push(None);
             }
             changed = true;
         }
@@ -534,13 +556,38 @@ impl LiveRows {
             }
             row -= starts.len();
         }
-        None
+        let (occ, at) = (*self.tool_sources.get(row)?)?;
+        // Committed titles share byte zero with the separator and, for
+        // the first result of a batch, the group heading. Skip that chrome.
+        let sub = if at == 0 {
+            usize::from(self.has_lead()) + usize::from(matches!(self.batch, Some((_, true))))
+        } else {
+            0
+        };
+        Some((LiveOffset::Tool(occ, at), sub))
     }
 
     pub(super) fn row_at(&self, source: LiveOffset, sub: usize) -> Option<usize> {
         let lead = usize::from(self.has_lead());
         let reasoning = self.reasoning.starts.len() + usize::from(self.gap.is_some());
         let (base, starts, at) = match source {
+            LiveOffset::Tool(occ, at) => {
+                let base = self.len() - self.tool_height();
+                // Output may be temporarily hidden by a parallel sibling.
+                // Keep its original source even when only the title remains.
+                return self
+                    .tool_sources
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, source)| {
+                        let (id, start) = (*source)?;
+                        (id == occ).then_some((i, start))
+                    })
+                    .min_by_key(|&(_, start)| {
+                        (at != 0 && start == 0, start > at, start.abs_diff(at))
+                    })
+                    .map(|(i, _)| base + i);
+            }
             LiveOffset::Reasoning(at) => (lead, self.reasoning.starts.as_slice(), at),
             LiveOffset::Text(at) => {
                 let stable = &self.stable.starts[..self.visible()];
@@ -620,12 +667,6 @@ impl LiveRows {
 
     fn has_single_tool_output(&self) -> bool {
         matches!(self.tools.as_slice(), [tool] if !tool.output.is_empty())
-    }
-
-    pub fn is_tool_row(&self, row: usize) -> bool {
-        let [body @ .., tools] = self.slices();
-        let start = body.iter().map(|rows| rows.len()).sum::<usize>();
-        (start..start + tools.len()).contains(&row)
     }
 
     pub fn search_slices(&self) -> [&[Row]; 6] {

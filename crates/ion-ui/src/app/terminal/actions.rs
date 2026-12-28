@@ -63,6 +63,19 @@ fn cycle(app: &TuiApp, host: &impl TuiHost, backward: bool) -> Result<String, St
     Ok(rows[i].id.clone())
 }
 
+impl TuiApp {
+    /// A failed picker action belongs to that picker. Do not replace a
+    /// conversation warning underneath it (or hide the failure until close).
+    pub(super) fn action_failed(&mut self, message: String) {
+        if let Some(menu) = &mut self.menu {
+            menu.warning = Some(message);
+        } else {
+            self.warning = Some(message);
+        }
+        self.scheduler.immediate();
+    }
+}
+
 pub(super) async fn host_action(
     session: &Session,
     host: &impl TuiHost,
@@ -72,7 +85,7 @@ pub(super) async fn host_action(
     app.scheduler.immediate();
     app.status = None;
     if let Err(err) = change(session, host, app, action).await {
-        app.status = Some(err);
+        app.action_failed(err);
     }
 }
 
@@ -173,6 +186,7 @@ async fn change(
                 .retired
                 .map_err(|err| format!("Reloaded; could not retire old MCP resources: {err}"))?;
             history.map_err(|err| format!("Reloaded; {err}"))?;
+            app.warning = None;
             app.status = Some("Reloaded configuration and resources".into());
         }
         Action::SetTool(tool, enabled) => {

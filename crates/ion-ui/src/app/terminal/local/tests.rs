@@ -365,7 +365,7 @@ async fn lag_replays_commits_and_restores_stalled_live_text() {
     assert_eq!(app.transcript.live().text, "stalled stream");
     assert_eq!(app.transcript.queued_steers().len(), 1);
     assert_eq!(app.queued(), 0);
-    assert!(!frame.contains("steer while stalled"));
+    assert!(frame.contains("Accepted: steer while stalled"));
     assert!(!frame.contains("Alt+↑"));
     assert_eq!(app.transcript.items().len(), 133);
     assert_eq!(app.composer.text(), "draft");
@@ -693,8 +693,10 @@ fn image_receipt_preserves_review_and_buffered_edits_only_on_refusal() {
         review: Default::default(),
     });
     app.actions.push_back(Action::SendImage);
-    assert_eq!(app.dispatch(false), None);
-    assert!(!app.busy());
+    app.task_pending = true;
+    assert_eq!(app.next_action(), None);
+    assert!(app.busy());
+    app.task_pending = false;
     app.actions.push_back(Action::SendImage);
     let action = app.next_action().unwrap();
     let mut events = VecDeque::from([TermEvent::Resize(90, 24), TermEvent::Paste(" it".into())]);
@@ -891,12 +893,21 @@ fn stopped_or_failed_manual_compaction_never_releases_dependent_prompts() {
         app.queue_prompt("continue".into(), false);
         app.composer.insert("draft");
         if stop {
-            app.request_stop();
+            app.key(crate::Key::Ctrl('c'));
+            assert_eq!(app.composer.text(), "continue\n\ndraft");
+            assert!(
+                app.activity_row(80)
+                    .unwrap()
+                    .text()
+                    .contains("Stopping compaction")
+            );
         }
+        let failed = outcome.is_err();
         finish_compaction(&mut app, outcome);
         assert_eq!(app.next_action(), None);
         assert_eq!(app.composer.text(), "continue\n\ndraft");
-        assert!(app.status.as_deref().unwrap().starts_with(status));
+        let notice = if failed { &app.warning } else { &app.status };
+        assert!(notice.as_deref().unwrap().starts_with(status));
         assert!(!app.busy());
 
         // A stop request belongs only to the compaction it targeted.
@@ -945,10 +956,7 @@ fn stopping_restores_all_followups_with_the_original_draft() {
     completed(&mut app, act, Ok(None)).unwrap();
     assert_eq!(app.next_action(), None);
     assert_eq!(app.composer.text(), "first\n\nsecond\n\ndraft");
-    assert_eq!(
-        app.status.as_deref(),
-        Some("Stopped — queued prompts restored")
-    );
+    assert_eq!(app.status.as_deref(), Some("2 queued prompts restored"));
 }
 
 #[tokio::test]
@@ -1010,6 +1018,10 @@ async fn claim_wins_before_the_ui_polls_receipts_or_sees_the_stopped_turn() {
     app.key(crate::Key::AltUp);
     assert_eq!(app.composer.text(), "later\n\ndraft");
     app.queue_prompt("not claimed".into(), false);
+    app.key(crate::Key::Ctrl('c'));
+    assert_eq!(app.composer.text(), "not claimed\n\nlater\n\ndraft");
+    assert_eq!(app.queued(), 0);
+    assert_eq!(app.next_action(), Some(Action::Interrupt));
     app.sync_steering(&session).unwrap();
     assert_eq!(app.composer.history().next().unwrap().text(), "claimed");
     session.interrupt().await.unwrap();
@@ -1043,7 +1055,9 @@ async fn settlement_before_claim_preserves_the_correction_ahead_of_follow_ups() 
         app.sync_steering(&session).unwrap();
         assert_eq!(app.next_action(), None);
         app.settle(turn);
-        assert_eq!(app.dispatch(false), None);
+        app.task_pending = true;
+        assert_eq!(app.next_action(), None);
+        app.task_pending = false;
         if recall {
             app.dequeue();
             assert_eq!(app.composer.text(), "correction\n\nlater");
@@ -1145,7 +1159,7 @@ fn failed_automatic_summary_does_not_cancel_a_successful_turns_follow_up() {
     app.notice(Notice::CompactionFailed("summary unavailable".into()))
         .unwrap();
     assert_eq!(
-        app.status.as_deref(),
+        app.warning.as_deref(),
         Some("Compaction failed: summary unavailable")
     );
     assert_eq!(app.next_action(), None);
@@ -1188,7 +1202,9 @@ fn unsuccessful_join_returns_dependent_input_instead_of_sending_it() {
         app.queue_prompt("correction".into(), false);
         app.composer.insert("draft");
         app.settle(turn);
-        assert_eq!(app.dispatch(false), None);
+        app.task_pending = true;
+        assert_eq!(app.next_action(), None);
+        app.task_pending = false;
         commands::joined(
             &mut app,
             Ok(ion_agent::TurnSummary {
@@ -1217,13 +1233,15 @@ fn retry_owns_new_input_before_the_stopped_task_joins() {
     let action = app.next_action().unwrap();
     assert_eq!(action, Action::Interrupt);
     completed(&mut app, action, Ok(None)).unwrap();
+    app.task_pending = true;
     app.key(crate::Key::Enter);
     app.composer.insert("correction");
     app.key(crate::Key::Enter);
     app.composer.insert("next step");
     app.key(crate::Key::AltEnter);
     app.composer.insert("draft");
-    assert_eq!(app.dispatch(false), None);
+    assert_eq!(app.next_action(), None);
+    app.task_pending = false;
     app.notice(Notice::TurnSettled {
         turn,
         continuation: None,
@@ -1273,7 +1291,7 @@ fn cleanup_failure_keeps_the_restored_draft_editable() {
     completed(&mut app, action, Err(err.clone())).unwrap();
     commands::joined(&mut app, Err(err)).unwrap();
     assert_eq!(
-        app.status
+        app.warning
             .as_deref()
             .unwrap()
             .matches("hook failed")
@@ -1337,7 +1355,7 @@ fn continuation_keeps_the_queue_and_redirects_new_steering() {
 }
 
 #[test]
-fn working_status_survives_turn_settlement_until_the_run_joins() {
+fn settlement_keeps_idle_shortcuts_disabled_until_the_run_joins() {
     let mut app = TuiApp::new(80, 24);
     let turn = TurnId(1);
     app.activate(turn);
@@ -1362,9 +1380,19 @@ fn working_status_survives_turn_settlement_until_the_run_joins() {
     .unwrap();
     // The local driver still holds the run receipt. A session switch would
     // be refused, so the composer must not advertise an idle session yet.
-    app.render_with_cursor(now, &mut out, true, || None)
-        .unwrap();
-    assert!(status(&out).contains("Working"));
+    app.task_pending = true;
+    for key in [crate::Key::Escape, crate::Key::Ctrl('c')] {
+        app.key(key);
+        app.key(key);
+        assert!(app.armed.is_none());
+        assert!(app.next_action().is_none());
+        app.render(now, &mut out).unwrap();
+        assert!(status(&out).contains("Finishing…"));
+        assert!(!status(&out).contains("Working"));
+    }
+    app.task_pending = false;
     app.render(now, &mut out).unwrap();
-    assert!(!status(&out).contains("Working"));
+    assert!(!status(&out).contains("Finishing…"));
+    app.key(crate::Key::Escape);
+    assert!(app.armed.is_some());
 }

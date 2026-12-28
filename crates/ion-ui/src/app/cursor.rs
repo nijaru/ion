@@ -37,8 +37,8 @@ impl super::TuiApp {
         if !live
             .active_tools
             .iter()
-            .map(|t| &t.label)
-            .eq(old.active_tools.iter().map(|t| &t.label))
+            .map(|t| (t.occ, &t.label))
+            .eq(old.active_tools.iter().map(|t| (t.occ, &t.label)))
         {
             self.live_dirty = true;
             self.scheduler.immediate();

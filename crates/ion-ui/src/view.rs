@@ -130,6 +130,26 @@ impl Position {
             && let Some(row) = live.row_at(source, sub)
         {
             self.anchor = Some(Anchor::LiveTail { row });
+        } else if let Some(Anchor::LiveTail { row }) = self.anchor {
+            // A live removal can precede the journal result. Clamp the
+            // display row without discarding the occurrence we are tracking.
+            self.anchor = Some(Anchor::LiveTail {
+                row: row.min(live.len().saturating_sub(1)),
+            });
+        }
+    }
+
+    fn commit_tool(&mut self, occ: ion_session::OccurrenceId, id: ItemId, live: &LiveRows) {
+        self.remember(live);
+        if let Some((live::LiveOffset::Tool(origin, source), sub_row)) = self.live_origin
+            && origin == occ
+        {
+            self.anchor = Some(Anchor::Item {
+                id,
+                source,
+                sub_row,
+            });
+            self.live_origin = None;
         }
     }
 
@@ -228,6 +248,18 @@ impl Viewport {
             self.parked.reflow(live);
         }
         changed
+    }
+
+    pub(crate) fn commit_tool(
+        &mut self,
+        occ: ion_session::OccurrenceId,
+        id: ItemId,
+        live: &LiveRows,
+    ) {
+        if !self.at_hit {
+            self.position.commit_tool(occ, id, live);
+        }
+        self.parked.commit_tool(occ, id, live);
     }
 
     pub(crate) fn commit_live(&mut self, item: Option<&Item>, live: &LiveRows) {

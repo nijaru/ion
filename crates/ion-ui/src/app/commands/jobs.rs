@@ -81,13 +81,8 @@ impl Menu {
 }
 
 impl TuiApp {
-    pub(in crate::app) fn refresh_commands(
-        &mut self,
-        session: &SessionClient,
-        opening: bool,
-        joined: bool,
-    ) {
-        let idle = joined && !self.busy() && !self.passive;
+    pub(in crate::app) fn refresh_commands(&mut self, session: &SessionClient, opening: bool) {
+        let idle = !self.busy();
         let Some(menu) = &mut self.menu else { return };
         let MenuKind::Job(id) = menu.kind else {
             if menu.kind == MenuKind::Commands && menu.refresh_jobs(jobs(session, idle), opening) {

@@ -69,9 +69,9 @@ async fn compaction_auth_is_guarded_disabled_reloaded_and_fresh_in_new_sessions(
             .any(|line| line.trim() == "Follow-up: after summary")
     })
     .await;
-    tty.send("\x1b[27u").await;
+    tty.send("\x03").await;
     tty.until_frame("restored compaction follow-up", |frame| {
-        frame.contains("Compaction cancelled — queued prompt restored")
+        frame.contains("Compaction cancelled")
             && frame.contains("after summary")
             && !frame.contains("Follow-up: after summary")
     })
