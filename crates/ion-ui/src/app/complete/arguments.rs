@@ -96,6 +96,15 @@ fn effort_completions_never_resolve_to_a_literal_even_if_unavailable() {
 }
 
 impl super::Complete {
+    pub(in crate::app) fn invalidate_thinking(&mut self) {
+        if self.args.command == Some("/thinking") {
+            self.args = Arguments::default();
+            if matches!(self.token, Some(Token::Argument("/thinking", _))) {
+                self.rebuild(None);
+            }
+        }
+    }
+
     pub(in crate::app) fn needs_arguments(&self) -> bool {
         matches!(self.token, Some(Token::Argument(name, _)) if self.args.command != Some(name) && !self.dismissed)
     }

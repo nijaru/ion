@@ -20,6 +20,7 @@ enum Discovery {
     #[default]
     Loading,
     Refreshing,
+    Failed,
     Ready,
     Restore,
 }
@@ -27,6 +28,14 @@ enum Discovery {
 impl ModelBrowser {
     pub(super) fn loading(&self) -> bool {
         matches!(self.discovery, Discovery::Loading | Discovery::Refreshing)
+    }
+
+    pub(in crate::app) fn failed(&self) -> bool {
+        matches!(self.discovery, Discovery::Failed)
+    }
+
+    pub(super) fn retry(&mut self) {
+        self.discovery = Discovery::Loading;
     }
 
     // Rebuild from cache on return. Only restart an interrupted discovery.
@@ -191,6 +200,23 @@ impl Pick {
         vec![fit_with_suffix(&format!(" · {policy}"))]
     }
 
+    pub(super) fn thinking_rows(&mut self, meta: crate::ModelMeta) -> Vec<PickerRow<Choice>> {
+        self.default_effort = meta.effective_default();
+        meta.thinking_choices()
+            .map(|effort| {
+                let label = match (effort, self.default_effort) {
+                    (None, Some(level)) => format!("default ({})", level.label()),
+                    _ => super::effort(effort).into(),
+                };
+                Pick {
+                    effort,
+                    ..self.clone()
+                }
+                .row(label)
+            })
+            .collect()
+    }
+
     fn row(self, label: impl Into<String>) -> PickerRow<Choice> {
         PickerRow {
             id: Choice::Pick(self),
@@ -298,17 +324,17 @@ impl TuiApp {
         let Some(facts) = browser.models.facts.get(&id) else {
             return;
         };
-        let default_effort = facts.controls.and_then(|m| m.effective_default());
-        let pick = Pick {
+        let mut pick = Pick {
             id: id.clone(),
             effort,
-            default_effort,
+            default_effort: None,
             pinned,
             saved_fast: facts.controls.is_some_and(|m| m.fast),
             save: false,
             fast: (!facts.priority).then_some(false),
         };
-        if let Some(meta) = facts.controls.filter(|m| m.levels().count() > 1) {
+        if let Some(meta) = facts.controls.filter(|m| m.levels().next().is_some()) {
+            let rows = pick.thinking_rows(meta);
             // Default is the initial cursor for a new route, not an active setting.
             let active = (menu.active.as_ref() == Some(&Choice::Model(id))).then(|| {
                 Choice::Pick(Pick {
@@ -321,24 +347,6 @@ impl TuiApp {
                     ..pick.clone()
                 })
             });
-            let default_label = match default_effort {
-                Some(level) => format!("default ({})", super::effort(Some(level))),
-                None => "default".into(),
-            };
-            let rows = meta
-                .thinking_choices()
-                .map(|level| {
-                    let label = match level {
-                        None => default_label.clone(),
-                        Some(_) => super::effort(level).into(),
-                    };
-                    Pick {
-                        effort: level,
-                        ..pick.clone()
-                    }
-                    .row(label)
-                })
-                .collect();
             self.push_menu(MenuScreen::Thinking, rows, active);
             if effort.is_some()
                 && let Some(menu) = &mut self.session.menu
@@ -426,7 +434,9 @@ impl TuiApp {
             .menu
             .as_ref()
             .filter(|menu| match &menu.screen {
-                MenuScreen::Models(browser) => !matches!(browser.discovery, Discovery::Ready),
+                MenuScreen::Models(browser) => {
+                    browser.loading() || matches!(browser.discovery, Discovery::Restore)
+                }
                 MenuScreen::Scoped(browser) => browser.loading,
                 _ => false,
             })
@@ -526,9 +536,12 @@ impl TuiApp {
         let (mut snapshot, mut scoped, favorites) = match rows {
             Ok(rows) => rows,
             Err(err) => {
-                self.session.menu = None;
-                self.session.warning = Some(format!("Could not load models: {err}"));
-                self.update_complete();
+                // The filter still owns input. A failed refresh also revokes
+                // previously painted choices until the user retries.
+                browser.discovery = Discovery::Failed;
+                browser.browse_len = 0;
+                menu.clear_rows();
+                self.action_failed(format!("Could not load models: {err}"));
                 return;
             }
         };
@@ -586,9 +599,10 @@ impl TuiApp {
         }
         // Native discovery never probes peers. Its failures must not hide the
         // selected peer's identity or launch policy.
-        menu.warning = refresh
-            .and_then(Result::err)
-            .filter(|_| !menu.selected_peer());
+        // A background refresh must not erase a foreground action failure.
+        if menu.warning.is_none() && !menu.selected_peer() {
+            menu.warning = refresh.and_then(Result::err);
+        }
     }
 }
 

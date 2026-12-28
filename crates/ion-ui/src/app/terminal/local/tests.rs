@@ -181,6 +181,132 @@ async fn model_action_refreshes_limits_and_prices_without_resetting_totals() {
 }
 
 #[tokio::test]
+async fn accepted_model_with_a_save_warning_is_not_a_rejected_target() {
+    struct Host;
+    impl TuiHost for Host {
+        async fn switch_model(
+            &self,
+            session: &Session,
+            id: &str,
+            _: crate::ModelOptions,
+        ) -> Result<crate::ModelSwitch, String> {
+            let mut model = session.settings().await.unwrap().model;
+            model.model = ModelId(id.into());
+            session
+                .set_model(
+                    std::sync::Arc::new(ScriptedProvider::new([])),
+                    model,
+                    None,
+                    None,
+                    None,
+                )
+                .await
+                .unwrap();
+            Ok(crate::ModelSwitch {
+                meta: Default::default(),
+                warnings: vec!["preferences not saved".into()],
+            })
+        }
+    }
+    let session = test_session().await;
+    let mut app = TuiApp::new(80, 24);
+    let action = Action::Model {
+        id: "new".into(),
+        effort: None,
+        fast: None,
+        save: crate::ModelSave::Remember,
+    };
+    assert_eq!(
+        host_action(&session, &Host, &mut app, action).await,
+        HostOutcome::Handled
+    );
+    assert_eq!(app.session.snapshot.settings.unwrap().model.model.0, "new");
+    assert_eq!(
+        app.session.warning.as_deref(),
+        Some("Switched to new, but preferences not saved")
+    );
+    session.close().await.unwrap();
+}
+
+async fn test_session() -> Session {
+    Runtime::builder(
+        ScriptedProvider::new([]),
+        ModelRef {
+            provider: ProviderId("lab".into()),
+            model: ModelId("test".into()),
+        },
+    )
+    .build()
+    .unwrap()
+    .open_memory()
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn failed_picker_jobs_keep_filter_input_but_startup_failure_exits() {
+    use crate::{Key, TermEvent};
+    struct Host;
+    impl TuiHost for Host {
+        async fn models(&self) -> Result<crate::ModelCatalog, String> {
+            Err("no catalog".into())
+        }
+        async fn sessions(
+            &self,
+            _: Option<std::path::PathBuf>,
+        ) -> Result<crate::SessionRows, String> {
+            Err("no archive".into())
+        }
+    }
+    let session = test_session().await;
+    for (command, error) in [
+        ("/model", "Could not load models"),
+        ("/resume", "Could not load sessions"),
+        ("/tree", "Could not load the session tree"),
+    ] {
+        let mut app = TuiApp::new(80, 24);
+        app.ui.composer.insert(command);
+        app.step(TermEvent::Key(Key::Enter), None).unwrap();
+        let mut jobs = discovery::Jobs::default();
+        jobs.sync(&mut app, &Host, &session);
+        // A memory-only session fails tree discovery synchronously.
+        if command != "/tree" {
+            jobs.wait(&mut app, &Host, &session, false).await.unwrap();
+        }
+        assert!(
+            app.models_request().is_none()
+                && app.sessions_request().is_none()
+                && app.tree_request().is_none()
+        );
+        let mut out = ShadowDiff::new(Vec::new());
+        for key in [Key::Char('x'), Key::Enter] {
+            app.step(TermEvent::Key(key), None).unwrap();
+            app.render(Instant::now(), &mut out).unwrap();
+            let screen: String = out.shadow().unwrap().cells().iter().map(|c| c.ch).collect();
+            assert!(screen.contains(error), "{screen}");
+        }
+        assert_eq!(app.next_action(), None);
+        assert!(app.composer().text().is_empty());
+        assert_eq!(app.session.menu.as_ref().unwrap().query, "x");
+        app.step(TermEvent::Key(Key::Ctrl('c')), None).unwrap();
+        assert!(app.session.menu.is_none());
+    }
+    let mut app = TuiApp::new(80, 24);
+    app.start_sessions();
+    let mut jobs = discovery::Jobs::default();
+    jobs.sync(&mut app, &Host, &session);
+    let err = jobs
+        .wait(&mut app, &Host, &session, true)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("Could not load sessions: no archive")
+    );
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn model_catalog_jobs_retire_stale_reads_and_refresh_after_the_cache() {
     use futures_util::FutureExt;
     use std::cell::Cell;
@@ -211,18 +337,7 @@ async fn model_catalog_jobs_retire_stale_reads_and_refresh_after_the_cache() {
         }
     }
 
-    let session = Runtime::builder(
-        ScriptedProvider::new([]),
-        ModelRef {
-            provider: ProviderId("lab".into()),
-            model: ModelId("test".into()),
-        },
-    )
-    .build()
-    .unwrap()
-    .open_memory()
-    .await
-    .unwrap();
+    let session = test_session().await;
     let host = Host(Cell::new(0));
     let mut app = TuiApp::new(80, 24);
     let mut jobs = discovery::Jobs::default();

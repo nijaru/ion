@@ -124,7 +124,7 @@ impl TuiApp {
             }
             Ok(rows) => rows,
             Err(err) => {
-                self.session.warning = Some(err);
+                self.action_failed(err);
                 return;
             }
         };

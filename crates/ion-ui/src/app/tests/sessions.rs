@@ -208,13 +208,19 @@ fn failed_session_discovery_restores_the_queue_above_the_draft() {
     app.start_sessions();
     let (token, _) = app.sessions_request().unwrap();
     app.sessions_loaded(token, Err("unavailable".into()), false);
+    assert!(app.sessions_request().is_none());
     app.settle(TurnId(1));
+    burst(&mut app, b"filter");
+    key(&mut app, Key::Enter);
     assert_eq!(app.next_action(), None);
     assert_eq!(app.ui.composer.text(), "later\n\ndraft");
     assert_eq!(
-        app.session.warning.as_deref(),
+        app.session.menu.as_ref().unwrap().warning.as_deref(),
         Some("Could not load sessions: unavailable — queued prompt restored")
     );
+    key(&mut app, Key::Ctrl('c'));
+    assert!(app.session.menu.is_none());
+    assert_eq!(app.ui.composer.text(), "later\n\ndraft");
 }
 
 #[test]
@@ -573,6 +579,22 @@ fn short_fork_picker_keeps_the_action_or_clear_hint() {
     );
     key(&mut app, Key::Escape);
     assert!(screen(&mut app).contains("› second prompt"));
+}
+
+#[test]
+fn double_escape_cannot_fork_from_a_partial_replay() {
+    let mut app = fork_app();
+    app.session.replay_through = ion_session::Seq(5);
+    key(&mut app, Key::Escape);
+    key(&mut app, Key::Escape);
+    assert!(app.session.menu.is_none());
+    assert!(
+        app.ui
+            .status
+            .as_deref()
+            .unwrap()
+            .contains("history is loading")
+    );
 }
 
 #[test]

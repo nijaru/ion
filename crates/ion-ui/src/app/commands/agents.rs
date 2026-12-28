@@ -151,5 +151,10 @@ impl TuiApp {
             rows,
             None,
         );
+        // The Enter that opened this picker can repeat across terminal reads.
+        // Require navigation before authorizing a transfer of context.
+        if let Some(menu) = &mut self.session.menu {
+            menu.picker.clear_selection();
+        }
     }
 }

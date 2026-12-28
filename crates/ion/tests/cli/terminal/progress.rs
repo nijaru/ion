@@ -1216,8 +1216,7 @@ async fn copy_replays_the_committed_answer_after_stopping_a_tool_batch() {
     assert!(messages.contains("Command cancelled"), "{messages}");
     assert!(messages.contains("skipped"), "{messages}");
     say(&mut conn, "received").await;
-    tty.until("received").await;
-    settled(&history).await;
+    tty.until_idle("received").await;
     tty.send("/compact\r").await;
     let (mut conn, _) = request(&sock).await;
     // A successful summary may omit the stop and its unstarted sibling.
@@ -1648,9 +1647,8 @@ async fn interrupted_repair_reopens_on_responses_with_paired_results() {
     .await;
     let (mut conn, _) = request(&sock).await;
     say(&mut conn, "Check failed").await;
-    tty.until("Check failed").await;
+    tty.until_idle("Check failed").await;
     let history = SqliteHistory::open(cli.path().join("repair.db")).unwrap();
-    settled(&history).await;
     tty.send("/compact\r").await;
     let (mut conn, summary) = request(&sock).await;
     let body = summary["messages"].as_array().unwrap().last().unwrap()["content"]

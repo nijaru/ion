@@ -972,11 +972,21 @@ async fn new_refuses_live_work_and_restores_follow_ups_without_sending() {
     }
 }
 
+pub(super) async fn settle_before_compact(tty: &mut Pty, chat: &TcpListener, prompt: &str) {
+    tty.send(prompt).await;
+    let (mut conn, _) = request(chat).await;
+    // The previous answer can still be visible. Wait for this turn to start,
+    // then for the UI to observe the join, not just the journal's TurnEnded.
+    tty.until_visible(" Working").await;
+    say(&mut conn, "settled answer").await;
+    tty.until_idle("settled answer").await;
+}
+
 #[tokio::test]
 async fn compact_reports_no_op_success_local_fallback_and_busy_error() {
     let sock = listen().await;
     let cli = Cli::new();
-    let home = save(&cli, vec![route("first", sock.local_addr().unwrap())]);
+    save(&cli, vec![route("first", sock.local_addr().unwrap())]);
     let mut tty = Pty::open(&mut cli.cmd(["--read-only"]));
     tty.ready().await;
     tty.send("/compact\r").await;
@@ -993,25 +1003,7 @@ async fn compact_reports_no_op_success_local_fallback_and_busy_error() {
             "Context compacted with local fallback",
         ),
     ] {
-        tty.send(task).await;
-        let (mut conn, _) = request(&sock).await;
-        say(&mut conn, "settled answer").await;
-        tty.until_idle("settled answer").await;
-        let path = fs::read_dir(home.sessions())
-            .unwrap()
-            .filter_map(Result::ok)
-            .find(|f| f.path().extension().is_some_and(|ext| ext == "db"))
-            .unwrap()
-            .path();
-        let db = SqliteHistory::open(path).unwrap();
-        timeout(WAIT, async {
-            let mut poll = tokio::time::interval(Duration::from_millis(5));
-            while db.unfinished_turn().unwrap().is_some() {
-                poll.tick().await;
-            }
-        })
-        .await
-        .unwrap();
+        settle_before_compact(&mut tty, &sock, task).await;
         tty.send("/compact\r").await;
         let (mut conn, req) = request(&sock).await;
         assert!(

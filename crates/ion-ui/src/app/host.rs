@@ -602,13 +602,14 @@ pub trait TuiHost: Sized {
 
 impl TuiHost for () {}
 
+pub(super) const TURN_ACTIVE: &str = "A turn is active. Press Esc to stop it first.";
+pub(super) const TURN_PAUSED: &str = "A turn is paused. Type /recover to recover it.";
+
 pub(super) fn notice(err: RuntimeError) -> String {
     match err {
         RuntimeError::Compacting => "Compaction already running".into(),
-        RuntimeError::Machine(ion_session::MachineError::TurnActive(_)) => {
-            "A turn is active. Press Esc to stop it first.".into()
-        }
-        RuntimeError::PassiveTurn(_) => "A turn is paused. Type /recover to recover it.".into(),
+        RuntimeError::Machine(ion_session::MachineError::TurnActive(_)) => TURN_ACTIVE.into(),
+        RuntimeError::PassiveTurn(_) => TURN_PAUSED.into(),
         _ => err.to_string(),
     }
 }

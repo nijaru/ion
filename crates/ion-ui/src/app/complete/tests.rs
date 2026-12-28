@@ -83,6 +83,37 @@ fn slash_filters_paints_completes_and_executes() {
 }
 
 #[test]
+fn live_efforts_replace_open_thinking_choices_and_cached_arguments() {
+    use ion_ai::Effort;
+    let meta = |level| crate::ModelMeta {
+        efforts: Some([level].into_iter().collect()),
+        ..Default::default()
+    };
+    let mut app = TuiApp::new(80, 24);
+    app.set_model_meta(meta(Effort::Low));
+    feed(&mut app, b"/thinking\r");
+    feed(&mut app, b"\x1b[B");
+    let mut out = ShadowDiff::new(Vec::new());
+    paint(&mut app, &mut out);
+    app.set_model_meta(meta(Effort::High));
+    feed(&mut app, b"\r");
+    assert_eq!(app.next_action(), None);
+    let picker = &app.session.menu.as_ref().unwrap().picker;
+    assert_eq!(picker.rows()[1].label, "high");
+    assert!(picker.selected().is_none());
+    feed(&mut app, b"\x03");
+    feed(&mut app, b"/thinking ");
+    app.sync_arguments(&());
+    assert_eq!(app.session.complete.args.matches, ["default", "high"]);
+    app.set_model_meta(meta(Effort::Low));
+    assert!(app.session.complete.needs_arguments());
+    app.sync_arguments(&());
+    assert_eq!(app.session.complete.args.matches, ["default", "low"]);
+    feed(&mut app, b"\x1b[B\t");
+    assert_eq!(app.composer().text(), "/thinking low ");
+}
+
+#[test]
 fn hidden_popup_keys_fall_through_even_before_resize_paints() {
     for mode in [Mode::Inline, Mode::Fullscreen] {
         let mut app = TuiApp::new(80, 24);
@@ -777,20 +808,24 @@ fn blocked_file_navigation_waits_for_paint_but_not_for_a_replacement() {
 #[test]
 fn repeated_confirmation_only_inserts_the_selected_path() {
     for enter in [b"\r".as_slice(), b"\x1b[13;3u"] {
-        let mut app = file_app();
-        let mut out = ShadowDiff::new(Vec::new());
-        feed(&mut app, b"inspect @fix");
-        let (id, ..) = app.file_scan().unwrap();
-        app.files_loaded(id, vec!["fixture.rs".into()]);
-        paint(&mut app, &mut out);
-        feed(&mut app, &enter.repeat(2));
-        feed(&mut app, enter);
-        assert_eq!(app.next_action(), None);
-        assert_eq!(app.ui.composer.text(), "inspect fixture.rs ");
-        feed(&mut app, b"please\r");
-        assert!(
-            matches!(app.next_action(), Some(Action::Submit { text, .. }) if text == "inspect fixture.rs please")
-        );
+        // Legacy terminals can deliver the repeat in this read or the next.
+        for presses in [1, 2] {
+            let mut app = file_app();
+            let mut out = ShadowDiff::new(Vec::new());
+            feed(&mut app, b"inspect @fix");
+            let (id, ..) = app.file_scan().unwrap();
+            app.files_loaded(id, vec!["fixture.rs".into()]);
+            paint(&mut app, &mut out);
+            feed(&mut app, &enter.repeat(presses));
+            paint(&mut app, &mut out);
+            feed(&mut app, enter);
+            assert_eq!(app.next_action(), None);
+            assert_eq!(app.ui.composer.text(), "inspect fixture.rs ");
+            feed(&mut app, b"please\r");
+            assert!(
+                matches!(app.next_action(), Some(Action::Submit { text, .. }) if text == "inspect fixture.rs please")
+            );
+        }
     }
 }
 

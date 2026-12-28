@@ -462,6 +462,34 @@ async fn empty_agent_switch_is_direct_and_agent_ion_ignores_a_pinned_peer() {
 }
 
 #[tokio::test]
+async fn agent_with_a_changed_command_requires_handoff_even_with_the_same_name() {
+    let peer = Peer::new();
+    let mut tty = Pty::open(&mut peer.cmd(&["--fullscreen", "--agent", "lab", "--model", "one"]));
+    tty.ready().await;
+    tty.send("source question\r").await;
+    tty.until_idle("one:low finished").await;
+    tty.send("/agent lab\r").await;
+    tty.until_visible("Already using lab").await;
+
+    IonHome::new(peer.0.home())
+        .update_config::<_, ConfigError>(|cfg| {
+            cfg.acp
+                .iter_mut()
+                .find(|p| p.id == "lab")
+                .unwrap()
+                .command
+                .push("changed".into());
+            Ok(())
+        })
+        .unwrap();
+    tty.send("/agent lab\r").await;
+    tty.until_visible("Continue with recent context").await;
+    tty.send("\x1b[27u/quit\r").await;
+    tty.done().await;
+    assert_eq!(peer.messages("session/new").len(), 1);
+}
+
+#[tokio::test]
 async fn cycle_stays_within_the_current_owner() {
     let peer = Peer::new();
     success(run(&mut peer.cmd(&["models", "--refresh-acp"])).await);

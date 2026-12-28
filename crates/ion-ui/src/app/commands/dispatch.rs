@@ -14,6 +14,7 @@ enum Binding {
     Scroll(isize),
     ToggleThinking,
     EditList,
+    RetryModels,
     Providers,
     FilterProvider,
     Preview(Key),
@@ -69,6 +70,8 @@ impl Menu {
             (Scoped(_), MOVE_DOWN) => Confirm(Scope(ScopeEdit::Model(ListEdit::MoveDown))),
             (Scoped(_), SAVE) => Confirm(SaveScope),
 
+            (Models(b), MODELS) if b.failed() => Binding::RetryModels,
+            (Models(b), _) if b.failed() => Binding::Input(key),
             (Models(_), FAVORITE) => Confirm(Favorite(ListEdit::Toggle)),
             (Models(_), MOVE_UP) => Confirm(Favorite(ListEdit::MoveUp)),
             (Models(_), MOVE_DOWN) => Confirm(Favorite(ListEdit::MoveDown)),
@@ -114,6 +117,7 @@ impl TuiApp {
         };
         let binding = menu.binding(key);
         if !matches!(binding, Binding::ToggleThinking)
+            && !matches!(&menu.screen, MenuScreen::Models(b) if b.failed())
             && matches!(
                 menu.screen,
                 MenuScreen::Settings
@@ -146,6 +150,12 @@ impl TuiApp {
                     }
                     *parent
                 });
+            }
+            Binding::RetryModels => {
+                if let MenuScreen::Models(browser) = &mut menu.screen {
+                    browser.retry();
+                    menu.warning = None;
+                }
             }
             Binding::EditList => self.session.actions.push_back(Action::ScopedModels),
             Binding::FilterProvider => self.choose_model_provider(),

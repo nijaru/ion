@@ -1,34 +1,10 @@
 use ion_harness::auth::AuthStore;
-use ion_session::SqliteHistory;
 
 use super::{
     auth::login_key,
-    sessions::{request, say},
+    sessions::{request, say, settle_before_compact},
     *,
 };
-
-async fn settled(tty: &mut Pty, home: &IonHome, chat: &TcpListener) {
-    tty.send("material to summarize\r").await;
-    let (mut conn, _) = request(chat).await;
-    say(&mut conn, "settled material").await;
-    tty.until("settled material").await;
-    timeout(WAIT, async {
-        let mut poll = tokio::time::interval(Duration::from_millis(5));
-        while fs::read_dir(home.sessions()).unwrap().any(|entry| {
-            let path = entry.unwrap().path();
-            path.extension().is_some_and(|ext| ext == "db")
-                && SqliteHistory::open(path)
-                    .unwrap()
-                    .unfinished_turn()
-                    .unwrap()
-                    .is_some()
-        }) {
-            poll.tick().await;
-        }
-    })
-    .await
-    .unwrap();
-}
 
 #[tokio::test]
 async fn compaction_auth_is_guarded_disabled_reloaded_and_fresh_in_new_sessions() {
@@ -50,7 +26,7 @@ async fn compaction_auth_is_guarded_disabled_reloaded_and_fresh_in_new_sessions(
     ];
     let mut tty = Pty::open(&mut cli.cmd(args));
     tty.ready().await;
-    settled(&mut tty, &home, &chat).await;
+    settle_before_compact(&mut tty, &chat, "material to summarize\r").await;
     tty.send("/compact\r").await;
     let (_conn, hdr, _) = crate::auth::request(&summary, "/v1/chat/completions").await;
     assert_eq!(hdr["authorization"], "Bearer old-key");
@@ -95,7 +71,7 @@ async fn compaction_auth_is_guarded_disabled_reloaded_and_fresh_in_new_sessions(
         if new {
             tty.send("/new\r").await;
         }
-        settled(&mut tty, &home, &chat).await;
+        settle_before_compact(&mut tty, &chat, "material to summarize\r").await;
         tty.send("/compact\r").await;
         let (mut conn, hdr, req) = crate::auth::request(&summary, "/v1/chat/completions").await;
         assert_eq!(hdr["authorization"], format!("Bearer {}", super::auth::KEY));

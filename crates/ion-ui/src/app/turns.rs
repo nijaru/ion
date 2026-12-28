@@ -45,13 +45,22 @@ impl Action {
         matches!(self, Self::Interact { input: Some(line), .. } if !line.is_empty())
     }
 
+    pub(super) fn selects_target(&self) -> bool {
+        matches!(
+            self,
+            Self::Agent(_) | Self::FindModel(_) | Self::Model { .. } | Self::CycleModel { .. }
+        )
+    }
+
     fn holds_draft(&self) -> bool {
         // Once navigation has been requested, buffered edits belong after
         // the switch, even if it must wait for an admission or interrupt.
         self.sends_line()
+            || self.selects_target()
             || matches!(
                 self,
                 Self::SendImage
+                    | Self::Handoff(..)
                     | Self::New
                     | Self::Switch(_)
                     | Self::Tree(_)

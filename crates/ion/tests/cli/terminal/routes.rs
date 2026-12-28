@@ -1594,6 +1594,37 @@ async fn fast_completions_and_model_search_preserve_intent() {
 }
 
 #[tokio::test]
+async fn rejected_agent_and_model_cycle_keep_typeahead_for_review() {
+    for (switch, error) in [
+        ("/agent missing\r", "Unknown agent missing"),
+        ("\x10", "No other model available"),
+    ] {
+        let cli = Cli::new();
+        save(&cli, vec![route("base", "127.0.0.1:1")]);
+        let mut tty = Pty::open(&mut cli.cmd(["--fullscreen", "--models", "local/base"]));
+        tty.ready().await;
+        tty.send(&format!("{switch}!printf once >> effects\r\x1b[13;3u"))
+            .await;
+        tty.until_frame("rejected target and editable command", |s| {
+            s.contains(error) && s.contains("!printf once >> effects")
+        })
+        .await;
+        tty.send("; printf '%s%s' FRESH_ ENTER").await;
+        tty.until_visible("effects; printf '%s%s' FRESH_ ENTER")
+            .await;
+        assert!(!cli.path().join("effects").exists());
+        tty.send("\r").await;
+        tty.until_visible("FRESH_ENTER").await;
+        tty.send("/quit\r").await;
+        tty.done().await;
+        assert_eq!(
+            fs::read_to_string(cli.path().join("effects")).unwrap(),
+            "once"
+        );
+    }
+}
+
+#[tokio::test]
 async fn picker_reports_broken_config_and_reopens_after_repair() {
     let cli = Cli::new();
     let home = save(&cli, vec![route("base", "127.0.0.1:1")]);

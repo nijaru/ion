@@ -603,6 +603,7 @@ impl TuiApp {
         if matches!(
             rec.entry,
             Entry::AssistantCommitted { .. }
+                | Entry::AgentInterrupted { .. }
                 | Entry::TurnEnded { .. }
                 | Entry::TurnStarted { .. }
                 | Entry::OperatorStarted { .. }

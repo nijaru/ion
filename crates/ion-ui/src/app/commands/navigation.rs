@@ -44,6 +44,9 @@ impl Target {
 
 impl TuiApp {
     pub(in crate::app) fn fork_menu(&mut self) {
+        if !self.history_ready() {
+            return;
+        }
         if self.busy() {
             self.ui.status = Some("Stop the current turn before forking".into());
             return;
@@ -113,16 +116,14 @@ impl TuiApp {
         let Some(menu) = &mut self.session.menu else {
             return;
         };
+        menu.screen = MenuScreen::Tree { loading: false };
         match result {
             Ok(rows) => {
                 menu.all_rows = Choice::rows(rows, |t| Choice::Navigate(Target::Tree(t).into()));
-                menu.screen = MenuScreen::Tree { loading: false };
                 menu.filter(None);
             }
             Err(err) => {
-                self.session.menu = None;
-                self.session.warning = Some(format!("Could not load the session tree: {err}"));
-                self.update_complete();
+                self.action_failed(format!("Could not load the session tree: {err}"));
             }
         }
         self.session.scheduler.immediate();

@@ -73,17 +73,10 @@ async fn cycle(app: &TuiApp, host: &impl TuiHost, backward: bool) -> Result<Stri
     Ok(rows[i].id.clone())
 }
 
-impl TuiApp {
-    /// A failed picker action belongs to that picker. Do not replace a
-    /// conversation warning underneath it (or hide the failure until close).
-    pub(super) fn action_failed(&mut self, message: String) {
-        if let Some(menu) = &mut self.session.menu {
-            menu.warning = Some(message);
-        } else {
-            self.session.warning = Some(message);
-        }
-        self.session.scheduler.immediate();
-    }
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum HostOutcome {
+    Handled,
+    TargetRejected,
 }
 
 pub(super) async fn host_action(
@@ -91,12 +84,17 @@ pub(super) async fn host_action(
     host: &impl TuiHost,
     app: &mut TuiApp,
     action: Action,
-) {
+) -> HostOutcome {
     app.session.scheduler.immediate();
     app.ui.status = None;
+    let selecting = action.selects_target();
     if let Err(err) = change(session, host, app, action).await {
         app.action_failed(err);
+        if selecting {
+            return HostOutcome::TargetRejected;
+        }
     }
+    HostOutcome::Handled
 }
 
 async fn change(
@@ -107,16 +105,12 @@ async fn change(
 ) -> Result<(), String> {
     let action = match action {
         Action::Agent(agent) => {
-            if app.session.snapshot.peer().unwrap_or("ion") == agent {
-                app.ui.status = Some(format!("Already using {agent}"));
-                return Ok(());
-            }
-            Action::Model {
-                id: host.agent_model(&agent)?,
-                fast: None,
-                effort: None,
+            let id = host.agent_model(&agent)?;
+            let options = crate::ModelOptions {
                 save: crate::ModelSave::Remember,
-            }
+                ..Default::default()
+            };
+            return select_model(session, host, app, &id, options, Some(&agent)).await;
         }
         Action::FindModel(query) => {
             let catalog = app.model_routes(host.models().await?);
@@ -188,6 +182,7 @@ async fn change(
                 app,
                 &id,
                 crate::ModelOptions { effort, save, fast },
+                None,
             )
             .await?
         }
@@ -249,13 +244,14 @@ async fn change(
                 .save_model_effort(session, &settings.model, effort)
                 .await;
             // A subagent refresh can fail after the preference was persisted.
-            app.session.snapshot.meta.default_effort = match &saved {
+            let default_effort = match &saved {
                 Ok(()) => effort,
                 Err(_) => host.model_meta(&settings.model).default_effort,
             };
-            if let Some(menu) = &mut app.session.menu {
-                menu.refresh_effort(app.session.snapshot.meta);
-            }
+            app.set_model_meta(crate::ModelMeta {
+                default_effort,
+                ..app.session.snapshot.meta
+            });
             saved?;
         }
         _ => {}
@@ -330,7 +326,7 @@ fn apply_model(app: &mut TuiApp, settings: ion_agent::SessionSettings, meta: cra
         .set_price(settings.model.clone(), meta.pricing);
     app.ui.auto_compact = settings.auto_compact;
     app.session.snapshot.settings = Some(settings);
-    app.session.snapshot.meta = meta;
+    app.set_model_meta(meta);
 }
 
 pub(super) fn rebind_model(
@@ -342,12 +338,13 @@ pub(super) fn rebind_model(
     app.session.usage.reset_request();
 }
 
-pub(super) async fn select_model(
+async fn select_model(
     session: &Session,
     host: &impl TuiHost,
     app: &mut TuiApp,
     id: &str,
     options: crate::ModelOptions,
+    agent: Option<&str>,
 ) -> Result<(), String> {
     if options.save != crate::ModelSave::Temporary {
         let owner = host.model_owner(id)?;
@@ -357,9 +354,12 @@ pub(super) async fn select_model(
             .settings
             .as_ref()
             .and_then(|s| s.peer_id.as_ref());
-        if active != owner.as_ref()
-            && let Some(excerpt) = session.handoff_excerpt().await.map_err(notice)?
-        {
+        if active == owner.as_ref() {
+            if let Some(agent) = agent {
+                app.ui.status = Some(format!("Already using {agent}"));
+                return Ok(());
+            }
+        } else if let Some(excerpt) = session.handoff_excerpt().await.map_err(notice)? {
             app.offer_handoff(
                 crate::Destination {
                     id: id.into(),
@@ -377,8 +377,11 @@ pub(super) async fn select_model(
     let fast = selected.meta.fast;
     let settings = session.settings().await.map_err(notice)?;
     rebind_model(app, settings, selected.meta);
-    selected.check(id)?;
-    app.ui.status = Some(model_status(id, save, fast));
+    // Preference or cleanup warnings do not roll back the accepted target.
+    match selected.check(id) {
+        Ok(()) => app.ui.status = Some(model_status(id, save, fast)),
+        Err(warning) => app.action_failed(warning),
+    }
     Ok(())
 }
 

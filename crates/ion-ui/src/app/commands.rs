@@ -1,6 +1,6 @@
 use ion_ai::Effort;
 
-use super::{Action, TuiApp};
+use super::{Action, TuiApp, turns::Phase};
 use crate::{Key, Picker, PickerRow};
 
 mod agents;
@@ -382,10 +382,17 @@ impl TuiApp {
                     self.ui.status = Some(format!("{peer} manages its own context"));
                     return;
                 }
-                if self.session.compacting
-                    || self.session.manual_compact != super::turns::ManualCompact::Idle
-                {
-                    self.ui.status = Some("Compaction already running".into());
+                // Manual compaction owns the stop key and any input queued
+                // behind it. Never take those away from an existing task.
+                let phase = self.phase();
+                if phase != Phase::Idle {
+                    let reason = match phase {
+                        Phase::Running => super::host::TURN_ACTIVE,
+                        Phase::Paused => super::host::TURN_PAUSED,
+                        Phase::Compacting => "Compaction already running",
+                        _ => "Compact when the session is idle",
+                    };
+                    self.ui.status = Some(reason.into());
                     return;
                 }
                 self.session.warning = None;
@@ -575,6 +582,19 @@ impl TuiApp {
         self.session.actions.push_back(Action::Think(next));
     }
 
+    pub(super) fn set_model_meta(&mut self, meta: crate::ModelMeta) {
+        let old = std::mem::replace(&mut self.session.snapshot.meta, meta);
+        if old.efforts != meta.efforts {
+            self.session.complete.invalidate_thinking();
+        }
+        if (old.efforts != meta.efforts || old.default_effort != meta.default_effort)
+            && let Some(menu) = &mut self.session.menu
+        {
+            menu.refresh_effort(meta);
+        }
+        self.session.scheduler.immediate();
+    }
+
     fn thinking_menu(&mut self) {
         if !self.can_think() {
             return;
@@ -585,17 +605,17 @@ impl TuiApp {
             .settings
             .as_ref()
             .and_then(|s| s.effort);
-        let rows = self
-            .session
-            .snapshot
-            .meta
-            .thinking_choices()
-            .map(|level| PickerRow {
-                id: Choice::Thinking(level),
-                label: effort_label(level, self.session.snapshot.meta),
-                available: true,
-            })
-            .collect();
+        let rows = thinking_rows(self.session.snapshot.meta);
         self.open_menu(MenuScreen::Thinking, rows, Some(Choice::Thinking(active)));
     }
+}
+
+fn thinking_rows(meta: crate::ModelMeta) -> Vec<PickerRow<Choice>> {
+    meta.thinking_choices()
+        .map(|level| PickerRow {
+            id: Choice::Thinking(level),
+            label: effort_label(level, meta),
+            available: true,
+        })
+        .collect()
 }

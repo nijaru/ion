@@ -242,6 +242,42 @@ fn selection_and_pinning_use_route_defaults_without_staging_options() {
 }
 
 #[test]
+fn right_offers_the_only_explicit_level_of_a_variant_family() {
+    let mut app = TuiApp::new(80, 24);
+    app.start_models("");
+    let id = "lab/variant";
+    let mut catalog = crate::ModelCatalog::from(vec![row(id)]);
+    catalog.facts.insert(
+        id.into(),
+        crate::ModelFacts {
+            controls: Some(crate::ModelMeta {
+                efforts: Some([ion_ai::Effort::High].into_iter().collect()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    );
+    app.model_rows(
+        &(),
+        app.models_request().unwrap(),
+        Ok(catalog),
+        Some(Ok(())),
+    );
+    let mut out = crate::ShadowDiff::new(Vec::new());
+    for key in [Key::Right, Key::End, Key::Enter] {
+        app.render(std::time::Instant::now(), &mut out).unwrap();
+        app.step(crate::TermEvent::Key(key), None).unwrap();
+    }
+    assert!(matches!(
+        app.next_action(),
+        Some(crate::Action::Model {
+            effort: Some(ion_ai::Effort::High),
+            ..
+        })
+    ));
+}
+
+#[test]
 fn staged_selection_keeps_the_draft_and_commits_only_on_final_confirmation() {
     let mut app = TuiApp::new(80, 24);
     app.ui.composer.insert("draft");
@@ -814,6 +850,40 @@ fn switching_provider_strips_only_a_known_prefix_and_keeps_effort() {
 }
 
 #[test]
+fn provider_load_errors_are_visible_in_the_model_picker() {
+    struct Host;
+    impl crate::TuiHost for Host {
+        fn providers(&self) -> Result<Vec<crate::ProviderInfo>, String> {
+            Err("invalid provider config".into())
+        }
+    }
+    let mut app = TuiApp::new(80, 24);
+    app.session.warning = Some("conversation warning".into());
+    app.key(Key::Ctrl('l'));
+    app.key(Key::Ctrl('l'));
+    let Some(crate::Action::Providers(preferred)) = app.next_action() else {
+        panic!()
+    };
+    app.providers(&Host, preferred);
+    // Cached model discovery may finish before the next paint.
+    app.model_rows(
+        &(),
+        app.models_request().unwrap(),
+        Ok(vec![row("lab/one")].into()),
+        None,
+    );
+    let layout = app.dock_layout();
+    let screen: String = app
+        .frame(&layout)
+        .cells()
+        .iter()
+        .map(|cell| cell.ch)
+        .collect();
+    assert!(screen.contains("invalid provider config"), "{screen}");
+    assert_eq!(app.session.warning.as_deref(), Some("conversation warning"));
+}
+
+#[test]
 fn provider_menu_preserves_search_and_requires_confirmation() {
     let mut app = TuiApp::new(45, 14);
     app.ui.composer.insert("draft");
@@ -851,6 +921,37 @@ fn choose_provider(app: &mut TuiApp, name: &str) {
         app.session.menu.as_ref().unwrap().screen,
         MenuScreen::Models(_)
     ));
+}
+
+#[test]
+fn failed_refresh_revokes_painted_models_until_retry() {
+    let mut app = TuiApp::new(80, 24);
+    app.start_models("one");
+    let token = app.models_request().unwrap();
+    app.model_rows(&(), token, Ok(vec![row("lab/one")].into()), None);
+    app.render(
+        std::time::Instant::now(),
+        &mut crate::ShadowDiff::new(Vec::new()),
+    )
+    .unwrap();
+    assert!(
+        app.session
+            .menu
+            .as_ref()
+            .unwrap()
+            .picker
+            .painted_selection()
+            .is_some()
+    );
+    app.model_rows(&(), token, Err("catalog unavailable".into()), Some(Ok(())));
+    app.key(Key::Enter);
+    assert!(app.next_action().is_none());
+    assert!(app.models_request().is_none());
+    app.key(Key::Ctrl('l'));
+    assert!(app.models_request().is_some());
+    let menu = app.session.menu.as_ref().unwrap();
+    assert_eq!(menu.query, "one");
+    assert!(menu.warning.is_none());
 }
 
 #[test]

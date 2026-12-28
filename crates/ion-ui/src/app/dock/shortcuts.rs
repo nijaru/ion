@@ -87,7 +87,11 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
         Some(Choice::AddProvider) => "add",
         _ => "select",
     };
-    let select: &str = &hint(ACCEPT, verb);
+    let select: &str = if matches!(menu.screen, MenuScreen::Handoff(_)) && choice.is_none() {
+        "↑↓ choose"
+    } else {
+        &hint(ACCEPT, verb)
+    };
     let preference = match choice {
         Some(Choice::Thinking(level)) if meta.marks_default(*level) => "Backspace remove default",
         Some(Choice::Thinking(Some(_))) => "Ctrl+S save default",
@@ -164,6 +168,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
             &hint(ACCEPT, "toggle"),
             exit,
         ],
+        MenuScreen::Models(b) if b.failed() => &[&hint(MODELS, "retry"), cancel, exit],
         MenuScreen::Models(_) if conflict => &[
             provider_filter,
             "Connection conflict: ion use PROVIDER MODEL --endpoint URL",
@@ -263,6 +268,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
         MenuScreen::Thinking | MenuScreen::Speed if choice.is_some() => {
             &[select, &hint(SAVE, pin.trim_end_matches(" default")), esc]
         }
+        MenuScreen::Models(b) if b.failed() => &[&hint(MODELS, "retry"), esc],
         MenuScreen::Models(_) => &[&hint(PROVIDERS, "providers"), esc],
         MenuScreen::Scoped(_) if selected.is_some() => {
             &[&hint(ACCEPT, "toggle"), &hint(SAVE, "save"), esc]

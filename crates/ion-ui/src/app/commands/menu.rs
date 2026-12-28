@@ -5,6 +5,17 @@ use super::{Choice, Key, Menu, MenuScreen, PickerRow, TuiApp, models};
 use MenuScreen::*;
 
 impl TuiApp {
+    /// A failed picker action belongs to that picker. Do not replace a
+    /// conversation warning underneath it (or hide the failure until close).
+    pub(in crate::app) fn action_failed(&mut self, message: String) {
+        if let Some(menu) = &mut self.session.menu {
+            menu.warning = Some(message);
+        } else {
+            self.session.warning = Some(message);
+        }
+        self.session.scheduler.immediate();
+    }
+
     pub(in crate::app) fn open_menu(
         &mut self,
         screen: MenuScreen,
@@ -86,17 +97,23 @@ impl MenuScreen {
 }
 
 impl Menu {
-    pub(in crate::app) fn refresh_effort(&mut self, meta: crate::ModelMeta) {
-        let Some(Choice::Thinking(current)) = self.picker.selected().map(|r| &r.id) else {
+    pub(super) fn refresh_effort(&mut self, meta: crate::ModelMeta) {
+        if !matches!(self.screen, Thinking) {
             return;
-        };
-        let selected = Choice::Thinking(*current);
-        for row in &mut self.all_rows {
-            if let Choice::Thinking(level) = row.id {
-                row.label = super::effort_label(level, meta);
-            }
         }
-        self.picker.reset(self.all_rows.clone(), Some(&selected));
+        // A staged picker for another route has no active choice. Its
+        // capabilities come from the catalog, not the connected peer.
+        self.all_rows = match &mut self.active {
+            Some(Choice::Thinking(_)) => super::thinking_rows(meta),
+            Some(Choice::Pick(pick)) => pick.thinking_rows(meta),
+            _ => return,
+        };
+        self.picker.replace(self.all_rows.clone());
+    }
+
+    pub(super) fn clear_rows(&mut self) {
+        self.all_rows.clear();
+        self.filter(None);
     }
 
     pub fn filterable(&self) -> bool {
@@ -222,6 +239,7 @@ impl Menu {
         let empty = self.all_rows.is_empty();
         let browsing = self.query.trim().is_empty();
         match &self.screen {
+            Models(b) if b.failed() => "Model list unavailable",
             Models(_) | Scoped(_) if self.screen.loading() => "Discovering models…",
             Tree { loading: true } => "Loading session tree…",
             Sessions(b) if b.loading() && !empty && !browsing => "Searching older sessions…",

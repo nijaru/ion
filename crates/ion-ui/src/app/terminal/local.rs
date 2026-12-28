@@ -11,7 +11,7 @@ use ion_agent::{CancellationToken, Notice, RuntimeError, Session};
 use super::switch;
 use super::tty::{self, Shutdown, Terminal};
 use super::{
-    actions::{compact_status, host_action, save_prefs},
+    actions::{HostOutcome, compact_status, host_action, save_prefs},
     artifacts, auth, editor, replay,
 };
 use crate::app::{commands::MenuScreen, session::Snapshot, skill, turns::ManualCompact};
@@ -400,7 +400,12 @@ async fn interact<W: Write, H: TuiHost>(
                         }
                     }
                 }
-                action => host_action(session, host, app, action).await,
+                action => {
+                    if host_action(session, host, app, action).await == HostOutcome::TargetRejected
+                    {
+                        review_typeahead = true;
+                    }
+                }
             }
             app.update_complete();
         }
@@ -527,7 +532,7 @@ async fn interact<W: Write, H: TuiHost>(
                 if let Some(settings) = &app.session.snapshot.settings
                     && let Some(meta) = host.live_model_meta(&settings.model)
                 {
-                    app.session.snapshot.meta = meta;
+                    app.set_model_meta(meta);
                 }
             }
             out = optional(waits.compact.as_ref().map(|job| job.wait())) => {

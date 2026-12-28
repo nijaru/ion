@@ -107,6 +107,44 @@ fn review_uses_the_successful_occurrence_and_full_path_not_the_display_target() 
 }
 
 #[test]
+fn interrupted_agent_transfers_live_rows_before_the_turn_ends() {
+    use crate::{Anchor, Mode, Paint, ShadowDiff};
+    use ion_agent::Notice;
+    use ion_session::{AgentUpdate, AttemptId, Entry, Record};
+
+    let mut app = TuiApp::new(40, 12);
+    app.set_mode(Mode::Fullscreen);
+    let turn = TurnId(1);
+    let attempt = AttemptId(1);
+    app.notice(Notice::Committed(Record {
+        seq: Seq(1),
+        entry: Entry::AgentProgress {
+            turn,
+            attempt,
+            update: AgentUpdate::Text("partial reply  \n".repeat(30)),
+        },
+    }))
+    .unwrap();
+    app.update_live(Paint::Stream);
+    app.scroll(-10);
+    assert!(matches!(
+        app.viewport().anchor(),
+        Some(Anchor::LiveTail { .. })
+    ));
+
+    app.notice(Notice::Committed(Record {
+        seq: Seq(2),
+        entry: Entry::AgentInterrupted { turn, attempt },
+    }))
+    .unwrap();
+    key(&mut app, Key::Ctrl('o'));
+    app.render(std::time::Instant::now(), &mut ShadowDiff::new(Vec::new()))
+        .unwrap();
+    assert_eq!(app.session.live_rows.len(), 0);
+    assert!(matches!(app.viewport().anchor(), Some(Anchor::Item { id, .. }) if id.seq == Seq(2)));
+}
+
+#[test]
 fn live_anchor_tracks_source_through_repeated_resize_and_stream_growth() {
     use crate::{Mode, Paint};
     for mode in [Mode::Viewer, Mode::Fullscreen] {

@@ -221,10 +221,10 @@ impl TuiApp {
             SessionOp::Scope => {
                 self.session.menu_token += 1;
                 menu.token = self.session.menu_token;
+                menu.warning = None;
                 browser.all_folders = !browser.all_folders;
                 browser.window.reset_scope();
-                menu.all_rows.clear();
-                menu.filter(None);
+                menu.clear_rows();
             }
         }
     }
@@ -281,12 +281,11 @@ impl TuiApp {
                 menu.update_sessions(start, preferred);
             }
             Err(err) => {
-                self.session.menu = None;
-                self.session.warning = Some(format!(
-                    "Could not load sessions: {err}{}",
-                    self.restore_queue_suffix()
-                ));
-                self.update_complete();
+                browser.window.loading = false;
+                browser.window.remaining = false;
+                menu.clear_rows();
+                let suffix = self.restore_queue_suffix();
+                self.action_failed(format!("Could not load sessions: {err}{suffix}"));
             }
         }
         self.session.scheduler.immediate();

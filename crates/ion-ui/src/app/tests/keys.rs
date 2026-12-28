@@ -393,6 +393,25 @@ fn buffered_escape_cancels_enter_at_the_input_batch_boundary() {
 }
 
 #[test]
+fn busy_compact_leaves_steering_followups_and_stop_with_the_turn() {
+    use crate::app::turns::{Phase, Queued};
+
+    let mut app = TuiApp::new(80, 24);
+    app.activate(TurnId(1));
+    feed(&mut app, b"steer\rnext\x1b[13;3u/compact keep details\r");
+    assert_eq!(app.phase(), Phase::Running);
+    assert_eq!(app.next_action(), None);
+    assert!(app.ui.status.as_deref().unwrap().contains("turn is active"));
+    assert!(matches!(
+        app.queue().collect::<Vec<_>>().as_slice(),
+        [Queued::Steer("steer"), Queued::FollowUp("next")]
+    ));
+    app.key(Key::Escape);
+    assert_eq!(app.next_action(), Some(Action::Interrupt));
+    assert_eq!(app.composer().text(), "steer\n\nnext");
+}
+
+#[test]
 fn same_batch_stop_cancels_queued_compaction_without_exiting() {
     let mut app = TuiApp::new(80, 24);
     app.ui.composer.insert("/compact");
@@ -693,6 +712,30 @@ fn image_keys_own_the_draft_until_removal_and_require_visible_review() {
     feed(&mut app, b"\x1bi");
     assert!(app.session.attachment.is_none());
     assert_eq!(app.ui.composer.text(), "draft");
+}
+
+#[test]
+fn handoff_requires_a_choice_after_the_opening_enter() {
+    let mut app = TuiApp::new(80, 24);
+    feed(&mut app, b"/agent lab\r");
+    assert_eq!(app.next_action(), Some(Action::Agent("lab".into())));
+    let target = crate::Destination {
+        id: "lab/one".into(),
+        owner: Some("peer".into()),
+        options: Default::default(),
+    };
+    app.offer_handoff(target.clone(), "excerpt".into(), None);
+    let mut out = crate::ShadowDiff::new(Vec::new());
+    app.render(Instant::now(), &mut out).unwrap();
+    feed(&mut app, b"\r");
+    assert_eq!(app.next_action(), None);
+    feed(&mut app, b"\x1b[H");
+    app.render(Instant::now(), &mut out).unwrap();
+    feed(&mut app, b"\r");
+    assert_eq!(
+        app.next_action(),
+        Some(Action::Handoff(target, Some("excerpt".into())))
+    );
 }
 
 #[test]
