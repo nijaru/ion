@@ -569,7 +569,7 @@ impl TuiApp {
             picker.reset(rows.clone(), active.as_ref());
         }
         let mut models = super::model_list::Models::default();
-        if matches!(kind, MenuKind::Model | MenuKind::Scoped) {
+        if kind == MenuKind::Model {
             models.measure_rows(&rows);
         }
         let parent = self

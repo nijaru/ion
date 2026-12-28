@@ -207,7 +207,10 @@ async fn reload_picks_up_external_changes_after_saving_the_model_list() {
 async fn model_shortcuts_round_trip_on_a_tall_screen() {
     let cli = Cli::new();
     let routes = (0..33)
-        .map(|i| route(&format!("choice-{i:02}"), "127.0.0.1:1"))
+        .map(|i| Route {
+            context_window: Some(400_000),
+            ..route(&format!("choice-{i:02}"), "127.0.0.1:1")
+        })
         .collect();
     let home = save(&cli, routes);
     home.update_config::<_, ConfigError>(|cfg| {
@@ -229,9 +232,36 @@ async fn model_shortcuts_round_trip_on_a_tall_screen() {
         12,
         "{screen}"
     );
+    let favorite = screen
+        .lines()
+        .find(|line| line.contains("choice-01"))
+        .unwrap();
+    assert!(
+        favorite.contains("400k") && favorite.trim_end().ends_with('•'),
+        "{screen}"
+    );
+    let footer = screen
+        .lines()
+        .find(|line| line.contains("Enter select"))
+        .unwrap();
+    assert!(
+        footer.contains("Ctrl+F unfavorite")
+            && footer.contains("Alt+↑↓ reorder")
+            && footer.contains("Esc close"),
+        "{screen}"
+    );
+    for hidden in ["Ctrl+E", "Ctrl+L", "Tab provider", "♥"] {
+        assert!(!screen.contains(hidden), "{screen}");
+    }
     for key in ["\t", "\x10"] {
         tty.send(key).await;
-        tty.until_visible("Ctrl+P/Tab/Esc back").await;
+        tty.until_frame("provider filter", |frame| {
+            frame
+                .lines()
+                .any(|line| line.contains("Enter filter") && line.contains("Esc back"))
+                && !frame.contains("Ctrl+P/Tab")
+        })
+        .await;
         tty.send(key).await;
         tty.until_visible("Ctrl+F unfavorite").await;
     }
@@ -398,7 +428,9 @@ async fn scoped_models_edit_cli_order_without_restricting_the_picker() {
     tty.ready().await;
     tty.send("/selected-models\r").await;
     tty.until_visible("2. c").await;
-    tty.send("local/d\r\x15local b\x1b[1;3A").await;
+    tty.send("\x1b[F ").await;
+    tty.until_visible("3 enabled").await;
+    tty.send("local b\x1b[1;3A").await;
     tty.until_visible("2. b").await;
     tty.send("\x1b[27u").await;
     assert!(home.load().unwrap().enabled_models.is_empty());
@@ -418,7 +450,7 @@ async fn scoped_models_edit_cli_order_without_restricting_the_picker() {
     tty.send("models").await;
     tty.until_visible("No matches").await;
     tty.send("\x1b[27u\x1b[27u/model\r").await;
-    tty.until_visible("Ctrl+E").await;
+    tty.until_model_row("d", "local").await;
     tty.send("\x05").await;
     tty.until_visible("2. b").await;
     home.update_config::<_, ConfigError>(|cfg| {
@@ -429,7 +461,7 @@ async fn scoped_models_edit_cli_order_without_restricting_the_picker() {
     tty.send("\x13").await;
     tty.until_visible("saved to config.json").await;
     tty.send("\x1b[27u").await;
-    tty.until_visible("Ctrl+E").await;
+    tty.until_model_row("d", "local").await;
     tty.send("\x1b[27u/quit\r").await;
     tty.done().await;
     let cfg = home.load().unwrap();

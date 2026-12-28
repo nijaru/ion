@@ -1,4 +1,4 @@
-use super::{Body, BottomDock, MenuKind, Range, shortcuts};
+use super::{Body, BottomDock, MenuKind, Range};
 use crate::app::commands::Menu;
 
 // Input can arrive after a resize but before the next paint. Resolve the
@@ -57,31 +57,18 @@ impl Space {
         let detail_lines = detail_lines(menu, detail_room.max(1));
         let available = cap.saturating_sub(reserve).max(1);
         // Anchor the filter to the unfiltered catalog, not today's match count.
-        // A shorter shortcut legend gives its rows back to the list above it.
+        // Only reference views need extra lines for the selected description.
         let catalog = match menu.kind {
             MenuKind::Model => menu.browse_len,
             _ => menu.all_rows.len(),
         };
-        let extra = if matches!(menu.kind, MenuKind::Help | MenuKind::SessionInfo) {
-            MAX_DETAIL - 1
-        } else {
-            0
-        };
-        let spare = if filter && menu.request.len() == 0 {
-            shortcuts::line_limit(menu.kind, w, h).saturating_sub(h - self.end)
-        } else {
-            0
-        };
-        let choices =
-            (catalog.max(menu.picker.len()).max(1) + extra).min(usize::from(available)) as u16;
-        let reserve_context = u16::from(menu.request.len() > 0 && available > 1);
-        // Keep model search compact even with a large catalog. Don't pad a short
-        // list with unused shortcut rows.
+        let choices = catalog.max(menu.picker.len()).max(1);
         let rows = match menu.kind {
-            MenuKind::Model | MenuKind::Scoped | MenuKind::ModelProvider => choices.min(12),
-            _ => choices + spare,
-        }
-        .min(available - reserve_context);
+            MenuKind::Help | MenuKind::SessionInfo => choices + MAX_DETAIL - 1,
+            _ => choices.min(12),
+        };
+        let reserve_context = u16::from(menu.request.len() > 0 && available > 1);
+        let rows = rows.min(usize::from(available - reserve_context)) as u16;
         // Separators are optional. Never trade a choice for whitespace.
         let gaps = if menu.kind == MenuKind::Settings {
             available - rows

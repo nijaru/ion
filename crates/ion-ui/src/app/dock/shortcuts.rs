@@ -5,7 +5,7 @@ use crate::{
     view::style::{BOLD, DIM},
 };
 
-pub(super) fn line_limit(kind: MenuKind, w: u16, h: u16) -> u16 {
+fn line_limit(kind: MenuKind, w: u16, h: u16) -> u16 {
     let limit = (h / 5).max(1);
     match kind {
         MenuKind::Settings => 1,
@@ -41,10 +41,13 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
     } else {
         &hint(BACK, "close")
     };
-    let provider_filter: &str = &hint(SCOPE, "provider");
-    let provider_back = || format!("{}/{}/{} back", label(PROVIDER), label(SCOPE), esc);
-    let reorder = || format!("{}/{} reorder", label(MOVE_UP), label(MOVE_DOWN));
-    let mut move_favorite = String::new();
+    let provider_filter: &str = if menu.kind == MenuKind::Model && menu.multiple_providers() {
+        &hint(SCOPE, "provider")
+    } else {
+        ""
+    };
+    const REORDER: &str = "Alt+↑↓ reorder";
+    let mut move_favorite = "";
     let favorite: &str = match selected.map(|r| &r.id) {
         Some(Choice::Model(id)) => match menu.favorite_list(id) {
             Some(list) if list.contains(id) => {
@@ -52,7 +55,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
                     && (menu.favorite_neighbor(list, true).is_some()
                         || menu.favorite_neighbor(list, false).is_some())
                 {
-                    move_favorite = reorder();
+                    move_favorite = REORDER;
                 }
                 &hint(FAVORITE, "unfavorite")
             }
@@ -108,6 +111,32 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
     } else {
         ""
     };
+    // Keep the model list still as the cursor moves. Drop optional actions in
+    // priority order rather than growing a second line on a favorite or default.
+    if menu.kind == MenuKind::Model && choice.is_some() {
+        let variants: &[&[&str]] = &[
+            &[
+                select,
+                provider_filter,
+                favorite,
+                move_favorite,
+                &hint(SAVE, pin),
+                exit,
+            ],
+            &[select, provider_filter, favorite, move_favorite, exit],
+            &[select, provider_filter, favorite, exit],
+            &[select, provider_filter, favorite, esc],
+            &[select, favorite, exit],
+            &[select, favorite, esc],
+            &[select, exit],
+            &[select, esc],
+            &[&label(ACCEPT), esc],
+        ];
+        return variants
+            .iter()
+            .find_map(|fields| layout(fields, w, 1))
+            .unwrap_or_else(|| vec![Row::plain(clip(esc, w), DIM)]);
+    }
     let actions: &[&str] = match menu.kind {
         _ if saving => &[select, exit],
         MenuKind::ControlInput => &[select, exit],
@@ -125,50 +154,21 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
             &hint(ACCEPT, "toggle"),
             exit,
         ],
-        MenuKind::Model => match selected.map(|r| r.available) {
-            Some(true) => &[
-                provider_filter,
-                favorite,
-                &move_favorite,
-                select,
-                &hint(SAVE, pin),
-                &hint(EDIT_LIST, "edit list"),
-                &hint(PROVIDERS, "providers"),
-                exit,
-            ],
-            Some(false) if conflict => &[
-                provider_filter,
-                "Connection conflict: ion use PROVIDER MODEL --endpoint URL",
-                exit,
-            ],
-            Some(false) if w >= 48 => &[
-                provider_filter,
-                favorite,
-                &move_favorite,
-                "Unavailable: check /login or /providers",
-                &hint(EDIT_LIST, "edit list"),
-                &hint(PROVIDERS, "providers"),
-                exit,
-            ],
-            Some(false) => &[
-                provider_filter,
-                favorite,
-                &move_favorite,
-                "Unavailable",
-                &hint(EDIT_LIST, "edit list"),
-                &hint(PROVIDERS, "providers"),
-                exit,
-            ],
-            None => &[
-                clear,
-                provider_filter,
-                &hint(EDIT_LIST, "edit list"),
-                &hint(PROVIDERS, "providers"),
-                exit,
-            ],
-        },
-        MenuKind::ModelProvider if choice.is_some() => &["↑↓ navigate", select, &provider_back()],
-        MenuKind::ModelProvider => &[clear, &provider_back()],
+        MenuKind::Model if conflict => &[
+            provider_filter,
+            "Connection conflict: ion use PROVIDER MODEL --endpoint URL",
+            exit,
+        ],
+        MenuKind::Model if selected.is_some() => &[
+            "Unavailable: check /login or /providers",
+            favorite,
+            move_favorite,
+            &hint(PROVIDERS, "providers"),
+            exit,
+        ],
+        MenuKind::Model => &[clear, provider_filter, &hint(PROVIDERS, "providers"), exit],
+        MenuKind::ModelProvider if choice.is_some() => &[select, exit],
+        MenuKind::ModelProvider => &[clear, exit],
         // Offline models can still be edited in a saved list, not selected for inference.
         MenuKind::Scoped if selected.is_none() => &[clear, &hint(SAVE, "save"), exit],
         MenuKind::Scoped => &[
@@ -176,7 +176,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
             &hint(ALL, "all"),
             &hint(CLEAR_LIST, "clear"),
             &hint(PROVIDER, "provider"),
-            &reorder(),
+            REORDER,
             &hint(SAVE, "save"),
             exit,
         ],
@@ -224,12 +224,11 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
         MenuKind::Question(_) | MenuKind::Review(_) => &["Enter confirm", scroll, "Esc park"],
         MenuKind::Settings if choice.is_some() => &["↑↓ move", &hint(ACCEPT, "toggle"), exit],
         MenuKind::Model if conflict => &["Conflict: ion use", exit],
-        MenuKind::ModelProvider if choice.is_some() => &[select, &provider_back()],
-        MenuKind::Model if choice.is_some() && w < 46 => {
-            &[provider_filter, favorite, select, &hint(SAVE, pin), exit]
+        MenuKind::Model if selected.is_some() => {
+            &["Unavailable", favorite, &hint(PROVIDERS, "providers"), exit]
         }
         MenuKind::Scoped if selected.is_some() => {
-            &[&hint(ACCEPT, "toggle"), &hint(SAVE, "save"), esc]
+            &[&hint(ACCEPT, "toggle"), REORDER, &hint(SAVE, "save"), exit]
         }
         MenuKind::Thinking if level => actions,
         MenuKind::Thinking | MenuKind::Speed if choice.is_some() => {
@@ -247,15 +246,13 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
         _ if saving => &[select, esc],
         _ if level => &[select, preference, esc],
         MenuKind::Model if conflict => &["ion use", esc],
-        MenuKind::Model if choice.is_some() && !favorite.is_empty() && h >= 10 => {
-            &[select, favorite, &label(SAVE), esc]
-        }
-        MenuKind::Model | MenuKind::Thinking | MenuKind::Speed if choice.is_some() => {
+        MenuKind::Thinking | MenuKind::Speed if choice.is_some() => {
             &[select, &hint(SAVE, pin.trim_end_matches(" default")), esc]
         }
-        MenuKind::Model if selected.is_some() => &["Unavailable", esc],
-        MenuKind::Model => &[clear, provider_filter, esc],
-        MenuKind::Scoped if selected.is_some() => &[&hint(ACCEPT, "toggle"), esc],
+        MenuKind::Model => &[&hint(PROVIDERS, "providers"), esc],
+        MenuKind::Scoped if selected.is_some() => {
+            &[&hint(ACCEPT, "toggle"), &hint(SAVE, "save"), esc]
+        }
         MenuKind::Scoped => &[&hint(SAVE, "save"), esc],
         MenuKind::Question(_) | MenuKind::Review(_) => &["Enter confirm", esc],
         MenuKind::Settings if selected.is_some() && choice.is_none() => &["Locked", esc],
@@ -271,13 +268,14 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
     let primary: &[&str] = match menu.kind {
         MenuKind::Help | MenuKind::SessionInfo => &[esc],
         MenuKind::ControlInput => &[select, esc],
+        MenuKind::Scoped if selected.is_some() => &[&hint(ACCEPT, "toggle"), esc],
         _ if choice.is_some() => &[select, esc],
         _ => minimal,
     };
     let tiny: &[&str] = match menu.kind {
         _ if saving || level => &[&label(ACCEPT), esc],
         MenuKind::Model if conflict => &["ion use", esc],
-        MenuKind::Model | MenuKind::Thinking | MenuKind::Speed if choice.is_some() => {
+        MenuKind::Thinking | MenuKind::Speed if choice.is_some() => {
             &[&label(ACCEPT), &label(SAVE), esc]
         }
         MenuKind::Model => &[&label(PROVIDERS), esc],
@@ -292,31 +290,28 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
         (compact, 1),
         (actions, lines),
         (compact, lines),
-        (
-            minimal,
-            if menu.kind == MenuKind::Model {
-                lines
-            } else {
-                1
-            },
-        ),
+        (minimal, 1),
         (primary, lines),
         (tiny, 1),
     ] {
-        // Tighten spacing before dropping actions or wrapping the footer.
-        if limit == 1
-            && let Some(rows) = layout(fields, w, 1, "    ")
-        {
-            return rows;
-        }
-        if let Some(rows) = layout(fields, w, limit, "  ") {
+        if let Some(rows) = layout(fields, w, limit) {
             return rows;
         }
     }
     vec![Row::plain(clip(esc, w), DIM)]
 }
 
-fn layout(fields: &[&str], w: u16, limit: u16, gap: &str) -> Option<Vec<Row>> {
+fn layout(fields: &[&str], w: u16, limit: u16) -> Option<Vec<Row>> {
+    // Tighten spacing before dropping actions or wrapping the footer.
+    if limit == 1
+        && let Some(rows) = spaced(fields, w, limit, "    ")
+    {
+        return Some(rows);
+    }
+    spaced(fields, w, limit, "  ")
+}
+
+fn spaced(fields: &[&str], w: u16, limit: u16, gap: &str) -> Option<Vec<Row>> {
     let mut rows = Vec::new();
     let mut row = Row::default();
     let mut used = 0;

@@ -115,6 +115,13 @@ impl super::Menu {
             .collect()
     }
 
+    pub(in crate::app) fn multiple_providers(&self) -> bool {
+        let mut providers = self.providers();
+        providers
+            .next()
+            .is_some_and(|first| providers.any(|p| p != first))
+    }
+
     pub(super) fn providers(&self) -> impl Iterator<Item = &str> {
         self.model_source().iter().filter_map(|r| match &r.id {
             Choice::Model(id) => id.split_once('/').map(|(p, _)| p),
@@ -365,6 +372,7 @@ impl TuiApp {
         scoped.retain(|r| catalog_ids.contains(&r.id) && seen.insert(r.id.clone()));
         snapshot.rows.retain(|r| seen.insert(r.id.clone()));
         snapshot.offline.retain(|r| seen.insert(r.id.clone()));
+        menu.models.promoted = scoped.len();
         let browse_len = scoped.len() + snapshot.rows.len();
         let default = host.default_model().map(Choice::Model);
         let (rest, facts) = catalog(snapshot, menu.active.as_ref(), default.as_ref());
@@ -386,6 +394,9 @@ impl TuiApp {
             } else {
                 menu.query_changed();
             }
+        } else {
+            // Discovery can fill in context windows without changing any IDs.
+            menu.models.measure_rows(menu.picker.rows());
         }
     }
 }

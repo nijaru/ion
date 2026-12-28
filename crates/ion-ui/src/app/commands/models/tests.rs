@@ -273,6 +273,35 @@ impl crate::TuiHost for ScopedHost {
 }
 
 #[test]
+fn scoped_space_requires_paint_and_only_toggles_outside_search() {
+    let mut app = TuiApp::new(100, 40);
+    app.scoped_models(&ScopedHost).unwrap();
+    let space = Key::Char(' ');
+    app.key(space);
+    assert!(app.model_scope.is_none());
+    let mut out = crate::ShadowDiff::new(Vec::new());
+    app.render(std::time::Instant::now(), &mut out).unwrap();
+    app.step(crate::TermEvent::Repeat(space), None).unwrap();
+    assert!(app.model_scope.is_none());
+    app.key(space);
+    assert_eq!(app.model_scope.as_deref().unwrap(), ["local/a"]);
+    let menu = app.menu.as_ref().unwrap();
+    assert!(menu.query.is_empty());
+    assert_eq!(
+        menu.picker.selected().unwrap().id,
+        Choice::Model("local/c".into())
+    );
+
+    app.menu.as_mut().unwrap().paste("local");
+    app.render(std::time::Instant::now(), &mut out).unwrap();
+    app.key(space);
+    app.key(Key::Char('a'));
+    assert_eq!(app.menu.as_ref().unwrap().query, "local a");
+    assert_eq!(app.model_scope.as_deref().unwrap(), ["local/a"]);
+    assert_eq!(app.next_action(), None);
+}
+
+#[test]
 fn discovery_prefers_active_over_default_unless_the_user_moved() {
     for moved in [false, true] {
         let mut app = TuiApp::new(80, 24);
@@ -455,7 +484,7 @@ fn moving_a_favorite_skips_missing_ids_and_follows_the_saved_row() {
     let mut app = TuiApp::new(100, 24);
     app.start_models("");
     let token = app.models_request().unwrap();
-    app.load_models(token, &host, Some(Ok(())));
+    app.load_models(token, &host, None);
     app.key(Key::AltDown);
     assert_eq!(app.next_action(), None);
     for (key, expected, position) in [
@@ -478,7 +507,11 @@ fn moving_a_favorite_skips_missing_ids_and_follows_the_saved_row() {
         let picker = &app.menu.as_ref().unwrap().picker;
         assert_eq!(picker.selected().unwrap().label, "lab/a");
         assert_eq!(picker.position(), Some((position, 3)));
+        assert_eq!(app.models_request(), Some(token));
     }
+    app.load_models(token, &host, Some(Ok(())));
+    assert_eq!(app.models_request(), None);
+    assert_eq!(app.menu.unwrap().picker.selected().unwrap().label, "lab/a");
 }
 
 #[test]
@@ -827,6 +860,88 @@ fn staged_thinking_and_speed_show_route_default_effort_and_accurate_save_state()
         .join(" | ");
     assert!(detail.contains("low"), "{detail}");
     assert!(detail.contains("pin default"), "{detail}");
+}
+
+#[test]
+fn model_rows_align_context_and_badges_even_when_some_facts_are_missing() {
+    use crate::view::style::DIM;
+    let mut catalog = crate::TuiHost::models(&ScopedHost).unwrap();
+    catalog.rows.push(PickerRow {
+        available: false,
+        ..row("local/clash")
+    });
+    catalog.rows.push(row("local/plain"));
+    catalog
+        .facts
+        .entry("local/clash".into())
+        .or_default()
+        .connection_conflict = true;
+    let mut app = TuiApp::new(100, 40);
+    app.start_models("");
+    app.menu.as_mut().unwrap().active = Some(Choice::Model("local/c".into()));
+    let token = app.models_request().unwrap();
+    // Discovery adds context windows without changing the rows or their order.
+    app.model_rows(&ScopedHost, token, Ok(catalog.rows.clone().into()), None);
+    for (id, n) in [
+        ("local/c", 400_000),
+        ("local/b", 1_000_000),
+        ("local/plain", 64_000),
+    ] {
+        catalog.facts.entry(id.into()).or_default().context = Some(n);
+    }
+    app.model_rows(&ScopedHost, token, Ok(catalog), Some(Ok(())));
+    let menu = app.menu.as_mut().unwrap();
+    for w in [22, 32, 42, 60, 100] {
+        let mut frame = crate::Frame::new(w, 6);
+        crate::app::model_list::paint(&mut frame, menu, 0..6);
+        let rows: Vec<_> = frame.cells().chunks(usize::from(w)).collect();
+        let lines: Vec<String> = rows
+            .iter()
+            .map(|r| r.iter().map(|c| c.ch).collect())
+            .collect();
+        let column = |line: &str, text: &str| line.split_once(text).unwrap().0.chars().count();
+        assert!(lines[0].contains("› ✓ c "), "{lines:?}");
+        let provider = column(&lines[0], "local");
+        let badge = column(&lines[0], "•");
+        for (i, line) in lines.iter().enumerate() {
+            assert!(!line.contains('♥'));
+            assert_eq!(column(line, "local"), provider, "{lines:?}");
+            let cell = &rows[i][badge];
+            match menu.picker.rows()[i].label.as_str() {
+                "local/a" | "local/c" => assert_eq!(cell.ch, '•'),
+                "local/b" => assert_eq!(cell.ch, '★'),
+                "local/plain" => {
+                    assert_eq!(cell.ch, ' ');
+                    continue;
+                }
+                _ => assert!(matches!(cell.ch, '!' | 'u' | 'c'), "{lines:?}"),
+            }
+            assert_eq!(cell.style, DIM);
+        }
+        if w == 22 {
+            assert!(!lines[0].contains("400k"));
+            continue;
+        }
+        for text in ["400k", "1.0M", "64k"] {
+            let i = lines.iter().position(|line| line.contains(text)).unwrap();
+            let start = column(&lines[i], text);
+            assert_eq!(
+                start + text.len(),
+                column(&lines[0], "400k") + 4,
+                "{lines:?}"
+            );
+            assert!(
+                rows[i][start..start + text.len()]
+                    .iter()
+                    .all(|c| c.style == DIM)
+            );
+        }
+        if w >= 42 {
+            for note in ["★ default", "conflict", "unavailable"] {
+                assert!(lines.iter().any(|line| line.contains(note)), "{lines:?}");
+            }
+        }
+    }
 }
 
 #[test]

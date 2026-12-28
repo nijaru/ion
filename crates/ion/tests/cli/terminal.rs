@@ -796,7 +796,12 @@ async fn model_discovery_merges_in_place_and_persists_runtime_windows() {
     .await
     .unwrap();
     tty.until_frame("refresh preserves the highlighted variant", |s| {
-        s.contains("(3/3)") && s.contains("›   qwen-variant") && !s.contains("262k")
+        s.contains("(3/3)")
+            && s.lines()
+                .any(|line| line.contains("›   qwen-variant") && !line.contains("262k"))
+            && s.lines()
+                .any(|line| model_row(line, "qwen", "local") && line.contains("262k"))
+            && !s.contains("262k context")
     })
     .await;
     tty.send("\x1b[H").await;

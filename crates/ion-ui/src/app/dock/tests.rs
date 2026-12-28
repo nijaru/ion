@@ -112,6 +112,42 @@ fn prompt_hints_follow_the_filtered_history_and_navigation_bounds() {
 }
 
 #[test]
+fn interactive_lists_share_a_compact_page_without_padding_short_catalogs() {
+    for kind in [
+        MenuKind::Sessions,
+        MenuKind::Providers,
+        MenuKind::Prompts,
+        MenuKind::Fork,
+        MenuKind::Tree,
+        MenuKind::Settings,
+        MenuKind::Commands,
+        MenuKind::Changes,
+        MenuKind::Login,
+        MenuKind::Logout,
+        MenuKind::Help,
+        MenuKind::SessionInfo,
+    ] {
+        for n in [3, 50] {
+            let mut app = TuiApp::new(100, 40);
+            let rows = (0..n)
+                .map(|i| crate::PickerRow {
+                    id: Choice::Shortcut(i),
+                    label: i.to_string(),
+                    available: true,
+                })
+                .collect();
+            app.open_menu(kind, rows, None);
+            let dock = app.dock_layout().dock.unwrap();
+            if matches!(kind, MenuKind::Help | MenuKind::SessionInfo) {
+                assert!(dock.choices() >= n.min(20), "{kind:?}");
+            } else {
+                assert_eq!(dock.choices(), n.min(12), "{kind:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn model_pickers_fit_small_catalogs_and_page_large_ones() {
     struct Host(usize);
     impl crate::TuiHost for Host {
@@ -148,6 +184,10 @@ fn model_pickers_fit_small_catalogs_and_page_large_ones() {
             };
             assert_eq!(list.len(), count.min(12));
             assert!(list.clone().all(|y| !row(&frame, y).trim().is_empty()));
+            if kind == MenuKind::Scoped {
+                assert_eq!(layout.footer.len(), 1);
+                assert!(row(&frame, layout.footer.start).contains("Alt+↑↓ reorder"));
+            }
             app.key(Key::PageDown);
             assert_eq!(
                 app.menu.as_ref().unwrap().picker.position(),
@@ -165,11 +205,12 @@ fn model_reorder_hint_requires_another_visible_favorite() {
             Ok(vec!["lab/one".into(), "lab/two".into()])
         }
         fn models(&self) -> Result<crate::ModelCatalog, String> {
-            let rows = ["lab/one", "lab/two", "lab/three"].map(|id| crate::PickerRow {
-                id: id.into(),
-                label: id.into(),
-                available: true,
-            });
+            let rows =
+                ["lab/one", "lab/two", "lab/three", "peer/four"].map(|id| crate::PickerRow {
+                    id: id.into(),
+                    label: id.into(),
+                    available: true,
+                });
             Ok(rows.to_vec().into())
         }
     }
@@ -178,6 +219,7 @@ fn model_reorder_hint_requires_another_visible_favorite() {
         (100, "", "lab/two", true),
         (100, "", "lab/three", false),
         (100, "one", "lab/one", false),
+        (80, "", "lab/one", true),
         (40, "", "lab/one", false),
     ] {
         let mut app = TuiApp::new(width, 18);
@@ -187,17 +229,37 @@ fn model_reorder_hint_requires_another_visible_favorite() {
         app.load_models(token, &Host, Some(Ok(())));
         let layout = app.dock_layout();
         let frame = app.frame(&layout);
-        let hints = layout
-            .footer
-            .map(|y| row(&frame, y))
-            .collect::<Vec<_>>()
-            .join(" ");
-        assert_eq!(hints.contains("Alt+Up/Alt+Down reorder"), show, "{hints}");
+        assert_eq!(layout.footer.len(), 1);
+        let hints = row(&frame, layout.footer.start);
+        assert_eq!(hints.contains("Alt+↑↓ reorder"), show, "{hints}");
+        assert_eq!(
+            hints.contains("Ctrl+S pin default"),
+            width == 100,
+            "{hints}"
+        );
+        assert!(
+            !hints.contains("Ctrl+E") && !hints.contains("Ctrl+L"),
+            "{hints}"
+        );
+        if width == 100 && active == "lab/one" && query.is_empty() {
+            assert_eq!(
+                hints.split_whitespace().collect::<Vec<_>>().join(" "),
+                "Enter select Tab provider Ctrl+F unfavorite Alt+↑↓ reorder Ctrl+S pin default Esc close"
+            );
+            app.key(Key::Tab);
+            let layout = app.dock_layout();
+            let frame = app.frame(&layout);
+            assert_eq!(layout.footer.len(), 1);
+            assert_eq!(
+                row(&frame, layout.footer.start).trim(),
+                "Enter filter    Esc back"
+            );
+        }
     }
 }
 
 #[test]
-fn model_hints_offer_the_provider_list_even_without_matches() {
+fn model_hints_offer_management_without_matches_and_filter_only_multiple_providers() {
     let mut app = TuiApp::new(40, 17);
     for ids in [&["lab/a", "lab/b"][..], &["lab/a", "peer/b"]] {
         let rows = ids
@@ -218,8 +280,13 @@ fn model_hints_offer_the_provider_list_even_without_matches() {
             .collect::<Vec<_>>()
             .join(" ");
         assert!(!hints.contains("Ctrl+P"), "{hints}");
+        assert_eq!(
+            hints.contains("Tab provider"),
+            ids[1] == "peer/b",
+            "{hints}"
+        );
         assert!(
-            hints.contains("Tab provider") && hints.contains("Ctrl+U clear"),
+            hints.contains("Ctrl+U clear") && hints.contains("Ctrl+L providers"),
             "{hints}"
         );
         assert!(!hints.contains("Enter"), "{hints}");
@@ -230,15 +297,7 @@ fn model_hints_offer_the_provider_list_even_without_matches() {
 fn phone_picker_shortcuts_wrap_without_cutting_off_actions() {
     let mut app = TuiApp::new(24, 40);
     for (kind, hints) in [
-        (
-            MenuKind::Model,
-            &[
-                "Enter select",
-                "Ctrl+S pin default",
-                "Ctrl+L providers",
-                "Esc close",
-            ][..],
-        ),
+        (MenuKind::Model, &["Enter select", "Esc"][..]),
         (MenuKind::Thinking, &["Enter select", "Esc close"][..]),
         (
             MenuKind::Sessions,
@@ -304,7 +363,7 @@ fn phone_picker_shortcuts_wrap_without_cutting_off_actions() {
         .collect::<Vec<_>>()
         .join(" ");
     assert!(hint.contains("Unavailable") && hint.contains("Ctrl+L providers"));
-    assert!(hint.contains("Ctrl+E edit list"));
+    assert!(!hint.contains("Ctrl+E"));
     assert!(!hint.contains("Enter select"));
 
     app.menu
@@ -362,7 +421,7 @@ fn phone_docks_reserve_the_caret_failure_and_primary_action_before_chrome() {
 
 #[test]
 fn model_save_requires_a_painted_enabled_match_and_hints_follow_the_filter() {
-    let mut app = TuiApp::new(24, 40);
+    let mut app = TuiApp::new(80, 40);
     let mut out = ShadowDiff::new(Vec::new());
     let mut decoder = crate::Decoder::default();
     let mut feed = |app: &mut TuiApp, bytes: &[u8]| {
@@ -654,7 +713,7 @@ fn settings_scroll_between_filter_and_help_and_keep_options_aligned() {
     for i in [filter - 1, filter + 1, help - 1] {
         assert!(rows[i].trim().is_empty(), "{rows:?}");
     }
-    assert_eq!(help - filter - 3, 15);
+    assert_eq!(help - filter - 3, 12);
     let grouping = rows
         .iter()
         .position(|s| s.contains("Group tool calls"))
@@ -850,7 +909,7 @@ async fn footer_reserves_adaptive_and_cramped_rows_on_both_surfaces() {
         assert_eq!(layout.footer, 7..8);
         let hint = row(&app.frame(&layout), 7);
         assert!(
-            hint.contains("Enter select") && hint.contains("Ctrl+S pin") && hint.contains("Esc"),
+            hint.contains("Enter select") && hint.contains("Esc close") && !hint.contains("Ctrl+S"),
             "{hint}"
         );
     }
@@ -1796,7 +1855,7 @@ fn narrow_model_and_staged_pickers_keep_default_persistence_and_primary_shortcut
         let column = |line: &str, name: &str| width(line.split_once(name).unwrap().0, w);
         assert_eq!(column(current, "gpt-"), column(other, "muse-"));
         assert_eq!(column(current, "openai"), column(other, "desktop"));
-        // Primary confirmation shortcuts stay visible even at 40x12.
+        // Keep one line even at 40x12. Unadvertised Ctrl+S still stages a pin.
         let layout = app.dock_layout();
         let hints = layout
             .footer
@@ -1804,16 +1863,19 @@ fn narrow_model_and_staged_pickers_keep_default_persistence_and_primary_shortcut
             .map(|y| row(frame, y))
             .collect::<Vec<_>>()
             .join(" ");
+        assert_eq!(layout.footer.len(), 1);
         assert!(
-            hints.contains("Enter") && hints.contains("Ctrl+S") && hints.contains("Esc"),
+            hints.contains("Enter select") && hints.contains("Esc"),
             "{w}x{h}: {hints}"
         );
         assert!(hints.contains("Ctrl+F unfavorite"), "{w}x{h}: {hints}");
-        if w >= 48 && h >= 17 {
-            assert!(
-                hints.contains("Tab provider") && !hints.contains("Ctrl+P"),
-                "{w}x{h}: {hints}"
-            );
+        assert!(
+            !hints.contains("Ctrl+S") && !hints.contains("Ctrl+P"),
+            "{hints}"
+        );
+
+        if w == 55 {
+            assert!(hints.contains("Tab provider"), "{hints}");
         }
 
         // Thinking advances to Speed; only the final confirmation persists the choice.

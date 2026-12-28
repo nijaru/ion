@@ -14,8 +14,11 @@ pub(super) struct Models {
     pub facts: Facts,
     pub filter: Option<String>,
     pub navigated: bool,
+    // Length of the cycle-ordered prefix before search and provider filtering.
+    pub promoted: usize,
     name: u16,
     provider: u16,
+    context: u16,
 }
 
 pub(super) fn elide_model(name: &str, max_width: u16) -> String {
@@ -58,7 +61,11 @@ impl Models {
     pub fn measure<'a>(&mut self, ids: impl Iterator<Item = &'a str>) {
         self.name = 0;
         self.provider = 0;
+        self.context = 0;
         for id in ids {
+            if let Some(n) = self.facts.get(id).and_then(|f| f.context) {
+                self.context = self.context.max(super::usage::count(n).len() as u16);
+            }
             let (provider, name) = id.split_once('/').unwrap_or(("", id));
             self.name = self.name.max(width(name, 40).min(40) as u16);
             self.provider = self.provider.max(width(provider, 24).min(24) as u16);
@@ -89,7 +96,9 @@ impl Models {
             0
         };
         let columns = room.saturating_sub(badge + gap);
-        let provider_budget = (room * 2 / 5).max(4).max(columns.saturating_sub(self.name));
+        let provider_budget = (room.saturating_mul(2) / 5)
+            .max(4)
+            .max(columns.saturating_sub(self.name));
         let provider_width = self.provider.min(provider_budget).min(columns);
         let name_width = self.name.min(columns - provider_width);
         let x = pad + prefix;
@@ -108,15 +117,25 @@ impl Models {
         let label = elide_model(name, name_width);
         frame.put_str(x, y, &label, style);
         frame.put_str(meta, y, &clip_middle(provider, provider_width), DIM);
-        let end = meta + provider_width;
-        let tail = w.saturating_sub(pad + end + note_gap);
+        let mut note_x = meta + provider_width + note_gap;
+        // Reserve the same numeric column even on rows with unknown context.
+        // Drop it before clipping a name or crowding out the one-cell badges.
+        if self.context > 0 && w.saturating_sub(pad + note_x) > self.context + note_gap {
+            let right = note_x + self.context;
+            if let Some(n) = self.facts.get(row.id).and_then(|f| f.context) {
+                let text = super::usage::count(n);
+                frame.put_str(right - text.len() as u16, y, &text, DIM);
+            }
+            note_x = right + note_gap;
+        }
+        let tail = w.saturating_sub(pad + note_x);
         let note = if width(row.note, w) <= usize::from(tail) {
             row.note
         } else {
             row.short_note
         };
         if !note.is_empty() && width(note, w) <= usize::from(tail) {
-            frame.put_str(end + note_gap, y, note, DIM);
+            frame.put_str(note_x, y, note, DIM);
         }
     }
 }
@@ -159,6 +178,13 @@ pub(super) fn paint(frame: &mut Frame, menu: &mut Menu, list: Range<u16>) {
                     }
                 } else if default {
                     ("★ default", "★")
+                } else if menu
+                    .all_rows
+                    .iter()
+                    .take(menu.models.promoted)
+                    .any(|r| r.id == row.id)
+                {
+                    ("•", "•")
                 } else {
                     ("", "")
                 };

@@ -96,6 +96,7 @@ impl TuiApp {
             menu.loading = true;
             menu.scope = Some(draft);
             menu.models.facts = catalog.facts;
+            menu.models.measure_rows(menu.picker.rows());
         }
         Ok(())
     }
@@ -301,6 +302,7 @@ impl Menu {
         self.models.facts = catalog.facts;
         let all = host.cycle_order(catalog.rows, &[]);
         if all == draft.all {
+            self.models.measure_rows(self.picker.rows());
             return;
         }
         let selected = self.picker.selected().map(|r| r.id.clone());
@@ -339,6 +341,8 @@ impl Menu {
         key: Key,
         scope: &mut Option<Vec<String>>,
     ) -> Option<Action> {
+        // Unfiltered Space is a confirmation, including the painted-row guard.
+        let key = if self.confirms(key) { ACCEPT } else { key };
         if self.edits_scope(&key) && self.picker.selected().is_some() {
             self.picker.painted_selection()?;
         }

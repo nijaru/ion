@@ -322,8 +322,10 @@ impl Menu {
 
     // A secondary confirmation needs the same painted row as Enter.
     pub(in crate::app) fn confirms(&self, key: Key) -> bool {
-        (self.kind == MenuKind::Settings
-            && (matches!(key, OFF | ON) || (self.query.is_empty() && key == Key::Char(' '))))
+        (matches!(self.kind, MenuKind::Settings | MenuKind::Scoped)
+            && self.query.is_empty()
+            && key == Key::Char(' '))
+            || (self.kind == MenuKind::Settings && matches!(key, OFF | ON))
             || (matches!(key, EFFORT | Key::Backspace)
                 && self.kind == MenuKind::Thinking
                 && self.staged().is_none())

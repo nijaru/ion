@@ -381,6 +381,7 @@ In `/model` (`Ctrl+L`), press `Ctrl+F` to favorite or unfavorite the highlighted
 For bulk changes, patterns, or a `--models` or session-only override, press `Ctrl+E` in the picker or run `/selected-models`. Direct favoriting won’t overwrite patterns or overrides. `Esc` returns to the previous menu with its filter intact. The editor
 shows saved and cached models immediately, then refreshes configured endpoints
 without discarding your edits. Press `Enter` to toggle a model and `Alt+↑` or `Alt+↓` to reorder it.
+`Space` also toggles a model when the search field is empty. Otherwise it adds a space to the query.
 `Ctrl+A` enables all matches, `Ctrl+X` clears them, and `Ctrl+P` toggles the highlighted
 provider. Changes apply to this session. `Ctrl+S` saves without closing the list;
 `Esc` closes without undoing changes. `/reload` discards session-only list edits and reapplies `--models` or the saved list. Clearing every row lets you start a new list;

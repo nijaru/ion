@@ -256,7 +256,7 @@ async fn providers_add_a_route_then_switch_without_changing_the_draft_or_default
     let mut tty = open();
     tty.ready().await;
     tty.send("pending draft\x0c").await;
-    tty.until_visible("Ctrl+L providers").await;
+    tty.until_model_row("first", "local").await;
     tty.send("\x0c").await;
     tty.until_visible("+ Add custom provider").await;
     tty.send("add custom\r").await;
@@ -332,7 +332,7 @@ async fn model_picker_returns_from_providers_and_list_edits_with_its_filter_and_
     let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
     tty.ready().await;
     tty.send("draft\x0cbeta").await;
-    tty.until_visible("Ctrl+E edit list").await;
+    tty.until_model_row("beta", "local").await;
     tty.send("\x0clab\r").await;
     tty.until_visible("Browse and refresh models").await;
     tty.send("\r").await;
@@ -562,7 +562,7 @@ async fn explicit_model_login_preserves_the_literal_draft_and_global_default() {
     tty.until("Active model fixture/second unavailable").await;
     tty.until(FRAME_END).await;
     tty.send("\x0c").await;
-    tty.until_visible("Ctrl+L providers").await;
+    tty.until_model_row("second", "fixture").await;
     tty.send("\x0c").await;
     tty.until_visible("Providers").await;
     tty.send("\r").await;
