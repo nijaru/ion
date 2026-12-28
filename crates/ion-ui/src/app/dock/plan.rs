@@ -9,7 +9,7 @@ use crate::{
 
 impl DockLayout {
     // Count from the bottom: chrome and the caret must fit before live rows.
-    pub(super) fn reflow_cap(&self, frame: &Frame, width: u16) -> usize {
+    pub(super) fn reflow_cap(&self, frame: &Frame, width: u16, height: u16) -> usize {
         let h = frame.size().1;
         let mut cost = frame.reflow_rows(self.live.end..h, width);
         self.live
@@ -17,7 +17,7 @@ impl DockLayout {
             .rev()
             .take_while(|&y| {
                 cost += frame.reflow_rows(y..y + 1, width);
-                cost <= usize::from(h)
+                cost <= usize::from(height)
             })
             .count()
     }
@@ -263,7 +263,7 @@ impl Space {
             .max(5)
             .min(if draft > 2 { draft - rule } else { draft })
             .max(1);
-        let n = rows.min(usize::from(if compact { max.min(2) } else { max })) as u16;
+        let n = rows.min(usize::from(max)) as u16;
         let room = body - n;
         // Removing the rules and gap buys reflow room, not more completions.
         let gap = u16::from((framed || compact) && live_tool && room > keep + notices + selected);

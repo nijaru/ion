@@ -435,6 +435,65 @@ fn short_pickers_cannot_confirm_hidden_input() {
 }
 
 #[test]
+fn short_workspace_warning_keeps_the_filename_and_reason() {
+    let mut app = TuiApp::new(80, 5);
+    app.session.workspace_notice = Some(format!(
+        "Workspace warning: /{}/AGENTS.md: permission denied",
+        "long-directory/".repeat(12)
+    ));
+    app.ui.status = Some("Reloaded".into());
+    let layout = app.dock_layout();
+    let frame = app.frame(&layout);
+    let warning = row(&frame, layout.status_top);
+    assert!(
+        warning.contains("Workspace warning:") && warning.contains('…'),
+        "{warning}"
+    );
+    assert!(
+        warning.trim_end().ends_with("AGENTS.md: permission denied"),
+        "{warning}"
+    );
+    assert!(row(&frame, layout.status_top + 1).contains("Reloaded"));
+    assert!(frame.cursor().is_some());
+}
+
+#[test]
+fn one_row_handoff_counts_choices_without_selecting_the_first() {
+    let mut app = TuiApp::new(80, 5);
+    app.offer_handoff(
+        crate::Destination {
+            id: "lab/one".into(),
+            owner: Some("peer".into()),
+            options: Default::default(),
+        },
+        "excerpt".into(),
+        None,
+    );
+    let layout = app.dock_layout();
+    let frame = app.frame(&layout);
+    assert!(row(&frame, 0).contains("lab/one (1/2)"));
+    assert!(row(&frame, 1).contains("Continue with recent context"));
+    assert!(
+        app.session
+            .menu
+            .as_ref()
+            .unwrap()
+            .picker
+            .selected()
+            .is_none()
+    );
+    app.key(Key::End);
+    let layout = app.dock_layout();
+    let frame = app.frame(&layout);
+    assert!(row(&frame, 0).contains("lab/one (2/2)"));
+    assert!(row(&frame, 1).contains("Start empty"));
+    app.resize(80, 24);
+    let layout = app.dock_layout();
+    let frame = app.frame(&layout);
+    assert!(!(0..24).any(|y| row(&frame, y).contains("(2/2)")));
+}
+
+#[test]
 fn short_wide_docks_show_failures_and_quit_confirmation_before_rules() {
     for mode in [Mode::Inline, Mode::Fullscreen] {
         let mut app = TuiApp::new(80, 5);
@@ -1839,11 +1898,12 @@ fn live_tail_and_notices_take_only_the_room_above_the_chrome() {
     app.ui.status = Some("notice".into());
     app.update_live(Paint::Stream);
     let layout = app.dock_layout();
-    assert_eq!(layout.live, 1..9);
+    // Compact chrome keeps all eight preview rows inside the reflow budget.
+    assert_eq!(layout.live, 3..11);
     let frame = app.frame(&layout);
-    assert!(row(&frame, 8).contains("line 19"));
-    assert!(row(&frame, 9).trim().is_empty());
-    assert!(row(&frame, 10).starts_with(" notice"));
+    assert!(row(&frame, 10).contains("line 19"));
+    assert!(row(&frame, 12).starts_with(" notice"));
+    assert!(frame.reflow_rows(layout.live.start..15, 32) <= 15);
     app.set_mode(Mode::Fullscreen);
     let layout = app.dock_layout();
     assert_eq!(layout.live, 0..9);

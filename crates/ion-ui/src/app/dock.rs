@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
     Frame, Style,
-    display::{clip, clip_left, content_width, margin, width},
+    display::{clip, clip_left, clip_middle, content_width, margin, width},
     view::{
         LiveWindow, Row, flow,
         style::{BOLD, BORDER, BRAND, DIM, WARN},
@@ -141,31 +141,32 @@ impl TuiApp {
             return layout;
         }
         self.project_inline(&mut layout, usize::MAX);
-        // Reflow happens *before* SIGWINCH. Once a live result crosses the top
-        // of the primary screen neither ED nor reclaim can take it back. Budget
-        // the whole suffix, including rules, the draft and the footer, for a
-        // narrow pane. Keep the caret and latest output ahead of draft context.
-        const NARROW: u16 = 32;
-        if self.session.live_rows.tool_height() == 0
+        // Disclosure of committed history alone shouldn't compact the draft.
+        // For provisional output, budget the entire suffix for a narrow,
+        // 24-line pane. Both axes can shrink before SIGWINCH, and ED cannot
+        // retract any rows the terminal has already moved into scrollback.
+        let (width, height) = (w.min(32), h.min(24));
+        if self.session.live_rows.len() == 0
             || layout.live.is_empty()
-            || w <= NARROW
-            || (h - layout.live.start) * w.div_ceil(NARROW) <= h
+            || (h - layout.live.start) * w.div_ceil(width) <= height
         {
             return layout;
         }
         let mut frame = Frame::new(w, h);
-        let mut compact = false;
+        // If the entire draft is visible, try dropping only the rules before
+        // scrolling it. Already scrolled drafts can go straight to the caret.
+        let full_draft = (layout.input_len() == rows && rows > 2).then_some(rows);
+        let mut compact = full_draft.into_iter().chain([2]);
         while !layout.live.is_empty() {
             self.draw_draft(&mut frame, &layout);
-            let mut cap = layout.reflow_cap(&frame, NARROW);
+            let mut cap = layout.reflow_cap(&frame, width, height);
             if cap == layout.live.len() {
                 break;
             }
-            if !compact {
-                // Try the same preview with less draft context before cutting live rows.
+            if let Some(limit) = compact.next() {
+                // Try the same preview with less chrome before cutting live rows.
                 cap = layout.live.len();
-                layout = self.plan_dock(rows, true);
-                compact = true;
+                layout = self.plan_dock(rows.min(limit), true);
             }
             self.project_inline(&mut layout, cap);
             frame.clear();
@@ -307,7 +308,16 @@ impl TuiApp {
                 let title = menu.heading(w);
                 let text = clip(&title, w);
                 let visible = text == title;
-                paint_rule(frame, y, BORDER, Some(Row::plain(text, BOLD)));
+                let mut heading = Row::plain(text, BOLD);
+                if matches!(menu.screen, MenuScreen::Handoff(_)) && list.len() < menu.picker.len() {
+                    // Before explicit selection the window shows the first option.
+                    let (i, n) = menu.picker.position().unwrap_or((1, menu.picker.len()));
+                    let count = format!(" ({i}/{n})");
+                    if width(&title, w) + count.len() <= usize::from(w) {
+                        heading.push(&count, DIM);
+                    }
+                }
+                paint_rule(frame, y, BORDER, Some(heading));
                 visible
             });
             if let Some(request) = menu.screen.request_mut() {
@@ -513,14 +523,17 @@ impl TuiApp {
         ] {
             if let Some(s) = text {
                 let room = limit.saturating_sub(rows.len() + reserve);
-                rows.extend(
-                    flow(s, w)
-                        .take(
-                            room.saturating_sub(keep)
-                                .max(usize::from(style == WARN && room > 0)),
-                        )
-                        .map(|r| Row::plain(&s[r], style)),
-                );
+                let lines = room
+                    .saturating_sub(keep)
+                    .max(usize::from(style == WARN && room > 0));
+                for (i, r) in flow(s, w).take(lines).enumerate() {
+                    // A long workspace path often precedes the filename and error.
+                    if style == WARN && i + 1 == lines && r.end < s.len() {
+                        rows.push(Row::plain(clip_middle(&s[r.start..], w), style));
+                    } else {
+                        rows.push(Row::plain(&s[r], style));
+                    }
+                }
             }
         }
         rows.truncate(limit);

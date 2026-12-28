@@ -1,8 +1,11 @@
 //! Editor recall is local to the workspace, not part of the conversation.
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use ion_tui::composer::HistoryEntry;
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, ErrorCode, OpenFlags, TransactionBehavior, params};
 use tokio::sync::mpsc;
 
 use super::{Composer, TuiApp};
@@ -14,13 +17,17 @@ enum Change {
     Clear,
 }
 
-#[derive(Clone)]
 struct Workspace {
     dir: PathBuf,
     cwd: PathBuf,
+    db: Option<Connection>,
 }
 
 impl Workspace {
+    fn new(dir: PathBuf, cwd: PathBuf) -> Self {
+        Self { dir, cwd, db: None }
+    }
+
     fn open(&self) -> Result<Connection> {
         ion_session::sqlite::create_private_dir_all(&self.dir)?;
         // macOS temp directories can have a symlinked /var ancestor.
@@ -33,30 +40,57 @@ impl Workspace {
                 return Err(err.error.into());
             }
         }
-        let db = Connection::open_with_flags(
+        let mut db = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
-        db.busy_timeout(Duration::from_millis(250))?;
-        db.execute_batch("CREATE TABLE IF NOT EXISTS inputs (
+        const TIMEOUT: Duration = Duration::from_secs(5);
+        db.busy_timeout(TIMEOUT)?;
+        // Two first openers can both hold a read lock. SQLite skips the busy
+        // handler when upgrading it would deadlock. Retry only the mode change,
+        // outside any transaction, after the statement releases its lock.
+        let start = Instant::now();
+        let mode: String = loop {
+            match db.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0)) {
+                Err(err)
+                    if err.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
+                        && start.elapsed() < TIMEOUT =>
+                {
+                    std::thread::sleep(Duration::from_millis(10))
+                }
+                result => break result?,
+            }
+        };
+        if !mode.eq_ignore_ascii_case("wal") {
+            return Err("SQLite did not enable WAL for input history".into());
+        }
+        db.pragma_update(None, "synchronous", "FULL")?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS inputs (
             id INTEGER PRIMARY KEY, workspace BLOB NOT NULL, literal INTEGER NOT NULL, text TEXT NOT NULL
         ); CREATE INDEX IF NOT EXISTS recent ON inputs(workspace,id);")?;
+        tx.commit()?;
         Ok(db)
     }
 
-    fn load(&self) -> Result<Vec<(String, bool)>> {
-        if !self.dir.join("history.db").try_exists()? {
+    fn connection(&mut self) -> Result<(&mut Connection, &[u8])> {
+        let db = match self.db {
+            Some(ref mut db) => db,
+            None => self.db.insert(self.open()?),
+        };
+        Ok((db, self.cwd.as_os_str().as_encoded_bytes()))
+    }
+
+    fn load(&mut self) -> Result<Vec<(String, bool)>> {
+        if self.db.is_none() && !self.dir.join("history.db").try_exists()? {
             return Ok(vec![]);
         }
-        let db = self.open()?;
+        let (db, key) = self.connection()?;
         let mut query = db.prepare(
             "SELECT text, literal FROM inputs WHERE workspace=?1 ORDER BY id DESC LIMIT ?2",
         )?;
         let mut entries = Vec::new();
-        let mut rows = query.query(params![
-            self.cwd.as_os_str().as_encoded_bytes(),
-            Composer::HISTORY_LIMIT as i64
-        ])?;
+        let mut rows = query.query(params![key, Composer::HISTORY_LIMIT as i64])?;
         while let Some(row) = rows.next()? {
             let text = row.get_ref(0)?.as_str()?;
             entries.push((text.to_owned(), row.get(1)?));
@@ -64,10 +98,9 @@ impl Workspace {
         Ok(entries)
     }
 
-    fn apply(&self, change: Change) -> Result<()> {
-        let mut db = self.open()?;
-        let key = self.cwd.as_os_str().as_encoded_bytes();
-        let tx = db.transaction()?;
+    fn apply(&mut self, change: Change) -> Result<()> {
+        let (db, key) = self.connection()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         match change {
             Change::Clear => {
                 tx.execute("DELETE FROM inputs WHERE workspace=?1", [key])?;
@@ -105,22 +138,32 @@ pub(super) struct Store {
 }
 
 impl Store {
-    fn start(workspace: Workspace) -> Self {
+    fn start(mut workspace: Workspace) -> Self {
         let (send, mut changes) = mpsc::channel(16);
         let (report, notices) = mpsc::unbounded_channel();
         let worker = tokio::spawn(async move {
             while let Some(change) = changes.recv().await {
                 let clear = matches!(change, Change::Clear);
-                let workspace = workspace.clone();
-                let result = tokio::task::spawn_blocking(move || workspace.apply(change)).await;
+                let Ok((next, result)) = tokio::task::spawn_blocking(move || {
+                    let result = workspace.apply(change);
+                    (workspace, result)
+                })
+                .await
+                else {
+                    let _ = report.send(Err("Input history worker stopped"));
+                    return;
+                };
+                workspace = next;
                 let notice = match (clear, result) {
-                    (false, Ok(Ok(()))) => continue,
-                    (true, Ok(Ok(()))) => Ok(()),
+                    (false, Ok(())) => continue,
+                    (true, Ok(())) => Ok(()),
                     (true, _) => Err("Could not clear saved input history"),
                     (false, _) => Err("Could not save input history"),
                 };
                 let _ = report.send(notice);
             }
+            // Closing the final WAL connection may checkpoint the database.
+            let _ = tokio::task::spawn_blocking(move || drop(workspace)).await;
         });
         Self {
             send,
@@ -158,14 +201,15 @@ impl TuiApp {
         if self.session.recall.is_some() {
             return Ok(());
         }
-        let workspace = Workspace {
-            dir,
-            cwd: settings.cwd.clone(),
-        };
-        let read = workspace.clone();
-        let entries = tokio::task::spawn_blocking(move || read.load()).await;
+        let mut workspace = Workspace::new(dir, settings.cwd.clone());
+        let (workspace, entries) = tokio::task::spawn_blocking(move || {
+            let entries = workspace.load();
+            (workspace, entries)
+        })
+        .await
+        .map_err(|_| "Could not load input history")?;
         self.session.recall = Some(Store::start(workspace));
-        let Ok(Ok(entries)) = entries else {
+        let Ok(entries) = entries else {
             return Err("Could not load input history");
         };
         // A reload can enable persistence mid-session. Keep newer in-memory
@@ -240,14 +284,8 @@ mod tests {
     #[test]
     fn history_is_scoped_and_preserves_command_identity() {
         let home = tempfile::tempdir().unwrap();
-        let a = Workspace {
-            dir: home.path().join("inputs"),
-            cwd: "/a".into(),
-        };
-        let b = Workspace {
-            cwd: "/b".into(),
-            ..a.clone()
-        };
+        let mut a = Workspace::new(home.path().join("inputs"), "/a".into());
+        let mut b = Workspace::new(a.dir.clone(), "/b".into());
         assert!(a.load().unwrap().is_empty());
         assert!(!a.dir.exists());
         a.apply(add("/settings".into(), true)).unwrap();
@@ -264,16 +302,50 @@ mod tests {
     }
 
     #[test]
+    fn addition_waits_for_a_competing_writer() {
+        let home = tempfile::tempdir().unwrap();
+        let mut history = Workspace::new(home.path().join("inputs"), "/a".into());
+        let mut peer = history.open().unwrap();
+        let (db, _) = history.connection().unwrap();
+        let settings = db.query_row(
+            "SELECT journal_mode, synchronous, timeout FROM pragma_journal_mode, pragma_synchronous, pragma_busy_timeout",
+            [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)),
+        ).unwrap();
+        assert_eq!(settings, ("wal".into(), 2, 5000));
+        let lock = peer
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        let (started, ready) = std::sync::mpsc::sync_channel(0);
+        let (done, pending) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let writer = &mut history;
+            scope.spawn(move || {
+                let change = add("pending".into(), false);
+                started.send(()).unwrap();
+                done.send(writer.apply(change)).unwrap();
+            });
+            ready.recv().unwrap();
+            assert!(matches!(
+                pending.recv_timeout(Duration::from_millis(350)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ));
+            lock.commit().unwrap();
+            pending.recv().unwrap().unwrap();
+        });
+        assert_eq!(history.load().unwrap(), [("pending".into(), false)]);
+    }
+
+    #[test]
     fn independent_writers_keep_a_bounded_suffix() {
         let home = tempfile::tempdir().unwrap();
-        let a = Workspace {
-            dir: home.path().join("inputs"),
-            cwd: "/a".into(),
-        };
+        let mut a = Workspace::new(home.path().join("inputs"), "/a".into());
+        let start = std::sync::Barrier::new(2);
         std::thread::scope(|scope| {
             for id in 0..2 {
-                let a = &a;
+                let mut a = Workspace::new(a.dir.clone(), a.cwd.clone());
+                let start = &start;
                 scope.spawn(move || {
+                    start.wait();
                     for i in 0..10 {
                         a.apply(add(format!("{id} {i}"), false)).unwrap();
                     }
@@ -301,8 +373,9 @@ mod tests {
         assert_eq!(entries.len(), Composer::HISTORY_LIMIT);
         assert_eq!(entries.last().unwrap().0, "input 1");
         assert_eq!(
-            a.open()
+            a.connection()
                 .unwrap()
+                .0
                 .query_row("SELECT count(*) FROM inputs", [], |row| row
                     .get::<_, i64>(0))
                 .unwrap(),

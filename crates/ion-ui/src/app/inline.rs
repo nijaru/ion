@@ -362,6 +362,8 @@ pub(super) fn batch_record(turn: ion_session::TurnId, names: &[&str]) -> ion_ses
 
 #[cfg(test)]
 mod tests {
+    mod resize;
+
     use std::time::Instant;
 
     use ion_agent::Notice;
