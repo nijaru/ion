@@ -1,0 +1,339 @@
+//! A peer prompt is one effect, not a retryable inference request. Only its
+//! final assistant message rejoins ordinary turn settlement and steering.
+use std::sync::Arc;
+
+use ion_session::{
+    AgentBinding, AgentUpdate, AttemptId, CommitOutcome, CommitPlan, Entry, Event, MachineError,
+    Seq, ToolStatus, TurnId, TurnMachine,
+};
+use tokio::sync::mpsc;
+
+use super::{SessionActor, control::Inbox, store::Port};
+use crate::{
+    AgentBackend, AgentEvent, AgentPrompt, AgentReview, AgentStop, ContentPart, OccurrenceId,
+    Response, RuntimeError, StopReason, WireError, turn::owner::Update,
+};
+
+mod input;
+
+impl SessionActor {
+    pub(super) async fn close_peer(&mut self) {
+        if let Some(peer) = self.peer.take()
+            && let Err(err) = peer.close().await
+        {
+            self.report.cleanup_errors.push(err);
+        }
+    }
+
+    pub(super) async fn agent_attempt(
+        &mut self,
+        inbox: &mut Inbox,
+        backend: Arc<dyn AgentBackend>,
+        turn: TurnId,
+        attempt: AttemptId,
+    ) -> Result<(), RuntimeError> {
+        self.require_worker(turn)?;
+        let token = self.token()?;
+        let profile = self.profile.clone();
+        let saved = self.head().await?.agent.filter(|b| {
+            b.provider == profile.model.provider
+                && b.peer_id == backend.peer_id()
+                && b.workspace.as_deref() == profile.cwd().to_str()
+        });
+        if saved.is_none() {
+            self.close_peer().await;
+        }
+        let peer = self.peer.take();
+        let cancel = token.clone();
+        let owner = self.id.clone();
+        let setup = tokio::spawn(async move {
+            let (mut peer, resumed) = match peer {
+                Some(peer) => (peer, true),
+                None => {
+                    let opened = backend
+                        .open(
+                            profile.cwd(),
+                            saved.as_ref().map(|b| b.external_session_id.as_str()),
+                            cancel.clone(),
+                        )
+                        .await?;
+                    (opened.session, opened.resumed && saved.is_some())
+                }
+            };
+            let configured = tokio::select! {
+                biased;
+                () = cancel.cancelled() => Err("Cancelled".into()),
+                result = peer.configure(&profile.model, profile.effort) => result,
+            };
+            if let Err(err) = configured {
+                return Err(match peer.close().await {
+                    Ok(()) => err,
+                    Err(cleanup) => format!("{err}; cleanup: {cleanup}"),
+                });
+            }
+            let binding = AgentBinding {
+                owner,
+                workspace: profile.cwd().to_str().map(str::to_owned),
+                provider: profile.model.provider.clone(),
+                peer_id: backend.peer_id().to_owned(),
+                external_session_id: peer.id().to_owned(),
+            };
+            Ok((peer, resumed, binding))
+        });
+        let (peer, resumed, binding) = match self.join_step(inbox, setup).await? {
+            Ok(opened) => opened,
+            Err(err) => return self.agent_failed(turn, attempt, err).await,
+        };
+        self.peer = Some(peer);
+        self.claim_steering(inbox).await?;
+        self.advance(Update::ApplyPendingSteering { turn, attempt })
+            .await?;
+        if token.is_cancelled() {
+            return self.agent_failed(turn, attempt, "Cancelled".into()).await;
+        }
+        let (inputs, handoff, seq) = self
+            .store
+            .commit(move |s| {
+                let head = s.journal().head()?;
+                let active = head.active.as_ref().ok_or(MachineError::NoActiveTurn)?;
+                let (inputs, handoff) = input::prepare(s.context(), active, resumed);
+                let plan = CommitPlan::new(
+                    &head,
+                    vec![Entry::AgentPrompt {
+                        turn,
+                        attempt,
+                        binding: Some(binding),
+                    }],
+                );
+                let CommitOutcome::Applied(records) = s.commit(plan)? else {
+                    return Err(MachineError::StaleAttempt.into());
+                };
+                let intent = records.first().ok_or(MachineError::StaleAttempt)?;
+                Ok((inputs, handoff, intent.seq))
+            })
+            .await?;
+        // A failed observation must stop the peer even if it emits no further
+        // updates. Do not turn this internal cancellation into a user stop.
+        let cancel = token.child_token();
+        let review = AgentReview {
+            profile: self.profile.clone(),
+            session: self.id.clone(),
+            turn,
+            cancel: cancel.clone(),
+        };
+        let prompt = AgentPrompt {
+            inputs,
+            handoff,
+            cancel: cancel.clone(),
+            review,
+        };
+        let mut peer = self.peer.take().ok_or(MachineError::StaleAttempt)?;
+        let port = self.store.port();
+        let worker = tokio::spawn(async move {
+            let (tx, rx) = mpsc::channel(32);
+            let observe = async {
+                let observed = observe(port, turn, attempt, seq, rx).await;
+                if !matches!(observed, Ok(Some(_))) {
+                    cancel.cancel();
+                }
+                observed
+            };
+            let (out, observed) = tokio::join!(peer.prompt(prompt, tx), observe);
+            (peer, out, observed)
+        });
+        let (peer, out, observed) = self.join_step(inbox, worker).await?;
+        self.peer = Some(peer);
+        let parts = observed?;
+        let stop = match out {
+            Err(_) => {
+                self.close_peer().await;
+                let step = TurnMachine::interrupt_agent(
+                    &self.head().await?,
+                    turn,
+                    attempt,
+                    self.profile.clock.now_wall(),
+                )?;
+                return Ok(self.apply(step, None, None).await?.require_applied()?);
+            }
+            Ok(_) if parts.is_none() => {
+                StopReason::Other("External agent output exceeded the observation limit".into())
+            }
+            Ok(AgentStop::Completed) => StopReason::EndTurn,
+            Ok(AgentStop::Cancelled) => StopReason::Other("External agent cancelled".into()),
+            Ok(AgentStop::Limit) => StopReason::MaxTokens,
+            Ok(AgentStop::Failed(reason)) => StopReason::Other(reason),
+        };
+        if stop == StopReason::EndTurn && !token.is_cancelled() {
+            self.claim_steering(inbox).await?;
+        }
+        let resp = Response {
+            parts: parts.unwrap_or_default(),
+            stop,
+            usage: None,
+            response_id: None,
+        };
+        self.advance(
+            Event::ModelDone {
+                turn,
+                attempt,
+                resp,
+                rejected: vec![],
+                wall_ms: self.profile.clock.now_wall(),
+            }
+            .into(),
+        )
+        .await?
+        .require_applied()?;
+        Ok(())
+    }
+
+    async fn agent_failed(
+        &mut self,
+        turn: TurnId,
+        attempt: AttemptId,
+        error: String,
+    ) -> Result<(), RuntimeError> {
+        self.close_peer().await;
+        self.advance(
+            Event::ModelFailed {
+                turn,
+                attempt,
+                err: WireError::Protocol(error),
+                wall_ms: self.profile.clock.now_wall(),
+            }
+            .into(),
+        )
+        .await?
+        .require_applied()?;
+        Ok(())
+    }
+}
+
+async fn observe(
+    port: Port,
+    turn: TurnId,
+    attempt: AttemptId,
+    seq: Seq,
+    mut rx: mpsc::Receiver<AgentEvent>,
+) -> Result<Option<Vec<ContentPart>>, RuntimeError> {
+    let mut tools = std::collections::BTreeMap::new();
+    let mut next = 0u16;
+    let mut parts = Vec::new();
+    let mut remaining = 8 * 1024 * 1024usize;
+    while let Some(event) = rx.recv().await {
+        let update = match event {
+            AgentEvent::Text(text) => {
+                if let Some(ContentPart::Text(last)) = parts.last_mut() {
+                    last.push_str(&text);
+                } else {
+                    parts.push(ContentPart::Text(text.clone()));
+                }
+                AgentUpdate::Text(text)
+            }
+            AgentEvent::Reasoning(text) => {
+                if let Some(ContentPart::Reasoning { text: last, .. }) = parts.last_mut() {
+                    last.push_str(&text);
+                } else {
+                    parts.push(ContentPart::Reasoning {
+                        text: text.clone(),
+                        sig: None,
+                        source: None,
+                    });
+                }
+                AgentUpdate::Reasoning(text)
+            }
+            AgentEvent::Tool {
+                id,
+                tool,
+                facts,
+                output,
+                success,
+            } => {
+                let (occ, mut name, mut description, mut preview) =
+                    if let Some(old) = tools.remove(&id) {
+                        old
+                    } else {
+                        let occ = OccurrenceId { seq, idx: next };
+                        if next >= 4096 || tools.len() >= 256 {
+                            return Ok(None);
+                        }
+                        next += 1;
+                        (occ, "agent".into(), None, String::new())
+                    };
+                if let Some(tool) = tool {
+                    name = tool;
+                }
+                if let Some(facts) = facts {
+                    description = Some(Box::new(facts));
+                }
+                if let Some(text) = output {
+                    preview = text;
+                }
+                if success.is_none() {
+                    tools.insert(
+                        id.clone(),
+                        (occ, name.clone(), description.clone(), preview.clone()),
+                    );
+                }
+                AgentUpdate::Tool {
+                    occ: Some(occ),
+                    id,
+                    tool: name,
+                    facts: description,
+                    output: preview,
+                    status: success.map(|ok| {
+                        if ok {
+                            ToolStatus::Ok
+                        } else {
+                            ToolStatus::Error
+                        }
+                    }),
+                }
+            }
+        };
+        let bytes = ion_ai::json_len(&update).unwrap_or(usize::MAX);
+        let Some(room) = remaining.checked_sub(bytes) else {
+            return Ok(None);
+        };
+        remaining = room;
+        record(&port, turn, attempt, update).await?;
+    }
+    for (id, (occ, tool, facts, output)) in tools {
+        record(
+            &port,
+            turn,
+            attempt,
+            AgentUpdate::Tool {
+                occ: Some(occ),
+                id,
+                tool,
+                facts,
+                output,
+                status: Some(ToolStatus::Unknown),
+            },
+        )
+        .await?;
+    }
+    Ok(Some(parts))
+}
+
+async fn record(
+    port: &Port,
+    turn: TurnId,
+    attempt: AttemptId,
+    update: AgentUpdate,
+) -> Result<(), RuntimeError> {
+    port.commit(move |s| {
+        let head = s.journal().head()?;
+        s.commit(CommitPlan::new(
+            &head,
+            vec![Entry::AgentProgress {
+                turn,
+                attempt,
+                update,
+            }],
+        ))?;
+        Ok(())
+    })
+    .await
+}

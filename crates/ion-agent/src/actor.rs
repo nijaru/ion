@@ -25,6 +25,7 @@ pub(crate) use commands::CommandView;
 pub use commands::{CommandIo, CommandState, ManagedCommand};
 mod execution;
 mod model;
+mod peer;
 use crate::{Admission, CloseMode, CloseReport, InterruptReport, ReceiptStatus, TurnSummary};
 use command::{Command, Reply, ResultSlot, Settlement, StopReply};
 
@@ -77,6 +78,7 @@ pub(crate) struct SessionActor {
     delegations: delegation::Delegations,
     membership: mail::Membership,
     profile: Arc<RuntimeProfile>,
+    peer: Option<Box<dyn crate::AgentSession>>,
     catalog: CatalogHandle,
     children_dir: Option<PathBuf>,
     root: CancellationToken,
@@ -204,6 +206,7 @@ impl SessionActor {
             terminal,
             store,
             profile,
+            peer: None,
             notices,
             settled,
             owner: owner::Owner::recovered(output),
@@ -275,6 +278,11 @@ impl SessionActor {
             self.delegations
                 .shutdown(&RuntimeError::Closed, &mut self.report.cleanup_errors)
                 .await;
+        }
+        if let Some(peer) = self.peer.take()
+            && let Err(err) = peer.close().await
+        {
+            self.report.cleanup_errors.push(err);
         }
         self.commands.close(&mut self.report).await;
         let closed = self.store.close().await;
@@ -366,7 +374,7 @@ impl SessionActor {
             ev,
             guard.as_ref().is_some_and(CancellationToken::is_cancelled),
             self.work.compacting(),
-            || self.profile.provider.available(),
+            || self.profile.backend.available(),
         )?;
         if let Some(facts) = facts {
             step = step.with_tool_facts(vec![facts]);

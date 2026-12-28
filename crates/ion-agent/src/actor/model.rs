@@ -24,11 +24,15 @@ pub(super) async fn attempt(
     port: &Port,
     cancel: &CancellationToken,
 ) -> Result<(Model, Option<crate::Notice>), WireError> {
+    let provider = p
+        .backend
+        .provider()
+        .ok_or_else(|| WireError::InvalidRequest("Expected model route".into()))?;
     let timing = OnceLock::new();
     let sink = Some((port, delivery.turn()));
     let delivered = delivery
         .execute(
-            |req| stream(p.provider.as_ref(), req, sink, cancel, Some(&timing)),
+            |req| stream(provider, req, sink, cancel, Some(&timing)),
             |progress, delay| async move {
                 publish(
                     sink,

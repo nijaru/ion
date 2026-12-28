@@ -43,7 +43,12 @@ pub(super) fn done(
 ) -> Result<Step, MachineError> {
     let turn = active.turn;
     let batch_size = super::TurnMachine::tool_batch(&resp, active.stopping).map_err(invalid)?;
-    if active.stopping || resp.stop == StopReason::MaxTokens {
+    if active.agent_prompt.is_some() {
+        // A settled peer reply, including an empty cancellation, acknowledges
+        // the prompt. Only a lost settlement can emit AgentInterrupted.
+        resp.parts
+            .retain(|part| part.text().is_some() || matches!(part, ContentPart::Reasoning { .. }));
+    } else if active.stopping || resp.stop == StopReason::MaxTokens {
         resp.parts.retain(|part| part.text().is_some());
     } else if batch_size.is_none() {
         resp.parts
@@ -83,7 +88,10 @@ pub(super) fn done(
     };
     let mut step = Proposal::new(head, Vec::new());
     next(attempt)?;
-    if !msg.parts.is_empty() || (!active.stopping && resp.stop != StopReason::MaxTokens) {
+    if active.agent_prompt.is_some()
+        || !msg.parts.is_empty()
+        || (!active.stopping && resp.stop != StopReason::MaxTokens)
+    {
         step.push(Entry::AssistantCommitted {
             turn,
             attempt,

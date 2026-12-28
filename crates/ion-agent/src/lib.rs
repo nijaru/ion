@@ -6,6 +6,8 @@ pub use turn::{PreToolCall, RetryPolicy, TOOL_IMAGE_BYTES, ToolOrigin};
 #[cfg(feature = "native")]
 mod actor;
 #[cfg(feature = "native")]
+mod backend;
+#[cfg(feature = "native")]
 mod clock;
 #[cfg(feature = "native")]
 mod compact_tool;
@@ -38,6 +40,7 @@ mod native {
     pub use ion_session::{MailKind, ToolFacts};
 
     pub use crate::actor::{Feed, Replay};
+    pub use crate::backend::*;
     pub use crate::clock::SystemClock;
     pub use crate::compact_tool::CompactTool;
     pub use crate::error::{HookError, RuntimeError, SavedChildError, ToolError};

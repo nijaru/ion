@@ -442,7 +442,7 @@ fn last_model(db: &Connection, through: Seq) -> Result<Option<ion_ai::ModelRef>,
          ORDER BY seq DESC LIMIT 1",
         [int(through.0)?],
     )? {
-        Some(Entry::ModelSelected { model }) => Ok(Some(model)),
+        Some(Entry::ModelSelected { model, .. }) => Ok(Some(model)),
         Some(Entry::AuthorityUpdated { authority, .. } | Entry::TurnResumed { authority, .. }) => {
             Ok(Some(authority.model().clone()))
         }
@@ -560,6 +560,55 @@ fn model_context(
     Ok(ctx.map(Arc::new))
 }
 
+// Detached reads only fold the active turn. Seed its predecessor's binding
+// without decoding any prompt contents or streaming progress.
+fn last_agent(
+    tx: &Transaction<'_>,
+    turn: i64,
+    owner: &SessionId,
+) -> Result<Option<Arc<crate::AgentBinding>>, JournalError> {
+    let Some(Entry::AgentPrompt {
+        binding: Some(binding),
+        ..
+    }) = latest(
+        tx,
+        "SELECT body FROM entries WHERE turn = ?1 AND kind IN ('agent_prompt', 'model_aborted', 'turn_resumed') ORDER BY seq DESC LIMIT 1",
+        [turn],
+    )?
+    else {
+        return Ok(None);
+    };
+    if binding.owner != *owner
+        || !matches!(
+            latest(
+                tx,
+                "SELECT body FROM entries WHERE turn = ?1 AND kind = 'turn_ended'",
+                [turn]
+            )?,
+            Some(Entry::TurnEnded {
+                outcome: crate::TurnOutcome::Completed | crate::TurnOutcome::Stopped,
+                ..
+            })
+        )
+    {
+        return Ok(None);
+    }
+    let mut stmt = tx
+        .prepare(
+            "SELECT seq, body FROM entries WHERE kind = 'model_selected' AND seq >
+         (SELECT seq FROM entries WHERE turn = ?1 AND kind = 'turn_ended')",
+        )
+        .map_err(sqlite)?;
+    let mut rows = stmt.query([turn]).map_err(sqlite)?;
+    while let Some(row) = rows.next().map_err(sqlite)? {
+        if !matches!(record(row)?.entry, Entry::ModelSelected { model, peer_id: Some(id) } if model.provider == binding.provider && id == binding.peer_id)
+        {
+            return Ok(None);
+        }
+    }
+    Ok(Some(Arc::new(binding)))
+}
+
 pub(super) fn head(tx: &Transaction<'_>) -> Result<JournalHead, JournalError> {
     let Meta {
         session,
@@ -584,6 +633,7 @@ pub(super) fn head(tx: &Transaction<'_>) -> Result<JournalHead, JournalError> {
         )
         .optional()
         .map_err(sqlite)?;
+    head.agent = last_agent(tx, last_turn - i64::from(start.is_some()), &head.session)?;
     let cut: Option<(i64, Vec<u8>)> = tx.query_row(
         "SELECT seq, body FROM entries WHERE turn IS NULL AND kind = 'compaction' AND seq < ?1 ORDER BY seq DESC LIMIT 1",
         [start.unwrap_or(i64::MAX)], |row| Ok((row.get(0)?, row.get(1)?)),

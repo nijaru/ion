@@ -295,6 +295,21 @@ pub enum MachineError {
 pub struct TurnMachine;
 
 impl TurnMachine {
+    /// Losing contact after dispatch is not a confirmed stop, even during cancellation.
+    pub fn interrupt_agent(
+        head: &JournalHead,
+        turn: TurnId,
+        attempt: AttemptId,
+        wall_ms: WallMs,
+    ) -> Result<Step, MachineError> {
+        let active = require_turn(head, turn)?;
+        require_attempt(active, attempt)?;
+        if active.agent_prompt.is_none() {
+            return Err(MachineError::StaleAttempt);
+        }
+        Ok(Proposal::new(head, Vec::new()).interrupt_agent(turn, attempt, wall_ms))
+    }
+
     pub fn apply_pending_steering(
         head: &JournalHead,
         turn: TurnId,
@@ -626,6 +641,19 @@ impl Proposal {
             settled: None,
             receipt: None,
         }
+    }
+
+    fn interrupt_agent(mut self, turn: TurnId, attempt: AttemptId, wall_ms: WallMs) -> Step {
+        self.push(Entry::AgentInterrupted { turn, attempt });
+        self.end(
+            turn,
+            TurnOutcome::Failed(
+                "External agent interrupted; outcome unknown. Inspect effects before retrying."
+                    .into(),
+            ),
+            wall_ms,
+        );
+        self.build()
     }
 
     fn push(&mut self, entry: Entry) {

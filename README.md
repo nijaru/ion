@@ -300,8 +300,11 @@ A `models_command` prints one model ID and display name per line, separated
 by a tab. For other peers without a listing command, refresh starts the agent
 and opens an ACP session in a temporary directory to read its model select
 from `configOptions`. It sends no prompt. Only configure programs you trust.
-ACP models are discovery-only: `ion use`, `/model` and `/providers` don't
-run these agents yet. Use `ion acp connect` to prompt a peer directly.
+The CLI and TUI catalog is discovery-only: `ion use`, `/model` and `/providers`
+don't run these agents yet. Use `ion acp connect` to prompt a peer directly.
+Native SDK hosts can select `ExecutionBackend::Agent` with
+[`ion_proto::acp::AcpBackend`](crates/ion-proto/src/acp/backend.rs) for
+[stateful execution and resume](docs/architecture.md#native-session-ownership).
 
 **Custom models.** For an OpenAI-compatible server, use the API base URL
 without `/chat/completions` and the exact model ID the server advertises:

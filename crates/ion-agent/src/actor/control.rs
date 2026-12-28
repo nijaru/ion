@@ -258,9 +258,13 @@ impl SessionActor {
                     .context_tokens()
                     .await
                     .map(|tokens| crate::SessionSettings {
-                        quota: self.profile.provider.quota(),
+                        quota: self
+                            .profile
+                            .backend
+                            .provider()
+                            .and_then(crate::ModelProvider::quota),
                         model: self.profile.model.clone(),
-                        model_available: self.profile.provider.available(),
+                        model_available: self.profile.backend.available(),
                         compaction_model: self
                             .profile
                             .compaction
@@ -272,7 +276,8 @@ impl SessionActor {
                         cwd: self.profile.cwd.clone(),
                         context_window: self.profile.compaction.context_window,
                         context_tokens: tokens,
-                        auto_compact: self.profile.compaction.enabled,
+                        auto_compact: self.profile.backend.provider().is_some()
+                            && self.profile.compaction.enabled,
                     });
                 reply(tx, out)?;
             }
@@ -305,10 +310,10 @@ impl SessionActor {
                         self.idle().await
                     };
                 let out = ready.and_then(|()| {
-                    crate::RuntimeProfile::validate_effort(
-                        self.profile.provider.as_ref(),
+                    self.profile.backend.validate(
                         &self.profile.model,
                         effort,
+                        &self.profile.policy,
                     )?;
                     Arc::make_mut(&mut self.profile).effort = effort;
                     Ok(())

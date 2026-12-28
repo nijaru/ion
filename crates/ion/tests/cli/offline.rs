@@ -515,7 +515,10 @@ async fn acp_resolves_the_model_per_session_not_at_handshake() {
         };
         db.commit(CommitPlan::new(
             &db.head().unwrap(),
-            vec![Entry::ModelSelected { model }],
+            vec![Entry::ModelSelected {
+                model,
+                peer_id: None,
+            }],
         ))
         .unwrap();
     }

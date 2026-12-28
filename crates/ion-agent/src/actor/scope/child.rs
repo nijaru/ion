@@ -104,11 +104,14 @@ fn select_model(
         // Even a switch back to the parent's model starts at its configured default.
         if previous.is_some_and(|model| *model != route.model)
             || profile.model != route.model
-            || profile.provider.execution_identity() != route.provider.execution_identity()
+            || profile
+                .backend
+                .provider()
+                .is_none_or(|p| p.execution_identity() != route.provider.execution_identity())
         {
             profile.effort = route.effort;
         }
-        profile.provider = route.provider;
+        profile.backend = crate::ExecutionBackend::Model(route.provider);
         profile.model = route.model;
         profile.compaction.context_window = route.context_window;
         profile.max_output = route.max_output.unwrap_or(profile.max_output);
@@ -148,7 +151,7 @@ impl Inheritance {
                     )));
                 }
                 route = Some(resolved);
-            } else if *model != profile.model || !profile.provider.available() {
+            } else if *model != profile.model || !profile.backend.available() {
                 return Err(RuntimeError::InvalidConfig(format!(
                     "saved model {id} unavailable"
                 )));

@@ -7,7 +7,8 @@ use ion_ai::{CacheRetention, Effort, ModelContext, ModelRef, ReplaySource};
 use ion_session::{Authority, Clock, ContextConfig};
 
 use crate::{
-    HookPipeline, ModelProvider, Policy, RuntimeError, SystemClock, Tool, ToolCatalog, ToolSurface,
+    ExecutionBackend, HookPipeline, ModelProvider, Policy, RuntimeError, SystemClock, Tool,
+    ToolCatalog, ToolSurface,
 };
 
 #[derive(Clone)]
@@ -56,7 +57,7 @@ struct WorkspacePrompt {
 
 #[derive(Clone)]
 pub struct RuntimeProfile {
-    pub provider: Arc<dyn ModelProvider>,
+    pub backend: ExecutionBackend,
     pub model: ModelRef,
     pub system: Vec<String>,
     workspace_prompt: Option<WorkspacePrompt>,
@@ -85,11 +86,13 @@ impl RuntimeProfile {
     }
 
     pub(crate) fn summarizer_available(&self) -> bool {
-        self.compaction
-            .summarizer
-            .as_ref()
-            .map_or(&self.provider, |route| &route.provider)
-            .available()
+        self.backend.provider().is_some_and(|provider| {
+            self.compaction
+                .summarizer
+                .as_ref()
+                .map_or(provider, |route| route.provider.as_ref())
+                .available()
+        })
     }
 
     pub fn cwd(&self) -> &Path {
@@ -180,7 +183,10 @@ impl RuntimeProfile {
         let mut scope = serde_json::json!([
             "ion execution scope v2",
             self.cwd.as_os_str().as_encoded_bytes(),
-            self.provider.execution_identity(),
+            match &self.backend {
+                ExecutionBackend::Model(p) => serde_json::json!(p.execution_identity()),
+                ExecutionBackend::Agent(p) => serde_json::json!({"external_agent":p.peer_id()}),
+            },
             self.hooks.identities(),
             self.approval.as_ref().map(|a| a.execution_identity()),
             self.policy.execution_identity(),
@@ -223,7 +229,8 @@ impl RuntimeProfile {
     }
 
     pub(crate) fn validate(&self) -> Result<(), RuntimeError> {
-        Self::validate_effort(self.provider.as_ref(), &self.model, self.effort)?;
+        self.backend
+            .validate(&self.model, self.effort, &self.policy)?;
         if let Some(route) = &self.compaction.summarizer {
             Self::validate_effort(route.provider.as_ref(), &route.model, route.effort)?;
         }
@@ -254,8 +261,11 @@ impl RuntimeProfile {
     pub(crate) fn replay_source(&self) -> ReplaySource {
         ReplaySource {
             model: self.model.clone(),
-            api: self.provider.wire_format(),
-            scope: self.provider.replay_scope(),
+            api: self.backend.provider().and_then(ModelProvider::wire_format),
+            scope: self
+                .backend
+                .provider()
+                .and_then(ModelProvider::replay_scope),
         }
     }
 
@@ -285,18 +295,21 @@ impl RuntimeProfile {
         let mut system = self.render(surface).collect();
         self.identify(&self.model, &mut system);
         let source = self.replay_source();
-        let (tools, disabled, mask) = surface.declarations(&source, self.provider.as_ref());
+        let provider = self.backend.provider();
+        let (tools, disabled, mask) =
+            provider.map_or_else(Default::default, |p| surface.declarations(&source, p));
         let inline_settings = matches!(
             source.api,
             Some(ion_ai::WireFormat::Responses | ion_ai::WireFormat::Anthropic)
         ) && source.scope.is_some()
-            && self.provider.supports_inline_settings(&self.model.model.0);
+            && provider.is_some_and(|p| p.supports_inline_settings(&self.model.model.0));
         ModelContext {
             inline_settings,
             inline_tools: match source.api {
                 Some(ion_ai::WireFormat::Anthropic) => mask.is_some(),
                 Some(ion_ai::WireFormat::Responses) => {
-                    inline_settings && self.provider.supports_tool_mask(&self.model.model.0)
+                    inline_settings
+                        && provider.is_some_and(|p| p.supports_tool_mask(&self.model.model.0))
                 }
                 _ => false,
             },
@@ -318,10 +331,10 @@ pub struct RuntimeBuilder {
 }
 
 impl RuntimeBuilder {
-    pub(crate) fn new(provider: impl ModelProvider + 'static, model: ModelRef) -> Self {
+    pub fn new(backend: ExecutionBackend, model: ModelRef) -> Self {
         Self {
             profile: RuntimeProfile {
-                provider: Arc::new(provider),
+                backend,
                 model,
                 system: Vec::new(),
                 workspace_prompt: None,
@@ -490,7 +503,7 @@ mod tests {
     use ion_ai::{ModelId, ProviderId};
 
     fn profile(system: Vec<String>, policy: Policy) -> RuntimeProfile {
-        RuntimeBuilder::new(
+        crate::Runtime::builder(
             ScriptedProvider::default(),
             ModelRef {
                 provider: ProviderId("p".into()),
@@ -537,7 +550,7 @@ mod tests {
     #[test]
     fn gemini_reservations_fall_back_before_dispatch_for_incompatible_schemas() {
         let mut p = profile(vec![], Policy::default());
-        p.provider = Arc::new(
+        p.backend = ExecutionBackend::Model(Arc::new(
             crate::HttpProvider::new(crate::Endpoint {
                 base_url: "https://generativelanguage.googleapis.com/v1beta"
                     .parse()
@@ -549,7 +562,7 @@ mod tests {
                 chat_reasoning: None,
             })
             .unwrap(),
-        );
+        ));
         p.model.model = ModelId("gemini-4-hydrogen".into());
         assert!(!p.model_context().validated_tools);
         p.reserved.insert(

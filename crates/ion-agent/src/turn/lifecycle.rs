@@ -321,6 +321,7 @@ mod tests {
             vec![
                 ended,
                 record(Entry::ModelSelected {
+                    peer_id: None,
                     model: ModelRef {
                         provider: ProviderId("offline".into()),
                         model: ModelId("script".into()),

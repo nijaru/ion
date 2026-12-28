@@ -21,6 +21,7 @@ impl JournalHead {
             authority_hash: None,
             model_context: None,
             scratch: Default::default(),
+            agent: None,
             covered: Seq(0),
         }
     }
@@ -140,9 +141,15 @@ pub(crate) fn apply_entry(
                 assistant_stop: None,
                 model_aborted: false,
                 in_flight_attempt: None,
+                agent_prompt: None,
             }));
         }
-        Entry::ModelSelected { model } => {
+        Entry::ModelSelected { model, peer_id } => {
+            if head.agent.as_ref().is_some_and(|b| {
+                b.provider != model.provider || Some(&b.peer_id) != peer_id.as_ref()
+            }) {
+                head.agent = None;
+            }
             if head.active.is_some() || model.provider.0.is_empty() || model.model.0.is_empty() {
                 return Err(transition("invalid model selection"));
             }
@@ -193,6 +200,14 @@ pub(crate) fn apply_entry(
                     {
                         return Err(transition("turn cannot end with this outcome"));
                     }
+                    // A settled cancellation preserves the peer conversation;
+                    // an unacknowledged or never-dispatched prompt does not.
+                    if active.is_operator()
+                        || active.assistant_stop.is_none()
+                        || !matches!(outcome, TurnOutcome::Completed | TurnOutcome::Stopped)
+                    {
+                        head.agent = None;
+                    }
                     head.active = None;
                     head.authority_hash = None;
                 }
@@ -213,15 +228,18 @@ pub(crate) fn apply_entry(
                     active.authority = Some(authority.clone());
                     active.generation = *generation;
                     active.unrecovered = active.pending_intents.len() + active.children.len();
-                    if let Some(attempt) = active.in_flight_attempt.take() {
-                        active.next_attempt = next_attempt(attempt)?;
-                    }
-                    if !active.is_operator()
-                        && active.batch_empty()
-                        && !active.stopping
-                        && (!active.final_reply || active.steer_pending)
-                    {
-                        active.start_attempt(seq);
+                    // A new owner can only abort an outstanding agent prompt.
+                    if active.agent_prompt.is_none() {
+                        if let Some(attempt) = active.in_flight_attempt.take() {
+                            active.next_attempt = next_attempt(attempt)?;
+                        }
+                        if !active.is_operator()
+                            && active.batch_empty()
+                            && !active.stopping
+                            && (!active.final_reply || active.steer_pending)
+                        {
+                            active.start_attempt(seq);
+                        }
                     }
                 }
                 Entry::OpenQuestions { questions, .. } => {
@@ -338,6 +356,34 @@ pub(crate) fn apply_entry(
                         active.quiet_pending = false;
                     }
                 }
+                Entry::AgentPrompt {
+                    attempt, binding, ..
+                } => {
+                    if active.in_flight_attempt != Some(*attempt)
+                        || active.stopping
+                        || active.agent_prompt.is_some()
+                        || binding.as_ref().is_some_and(|b| {
+                            b.external_session_id.is_empty()
+                                || b.peer_id.is_empty()
+                                || active
+                                    .authority()
+                                    .is_none_or(|a| a.model().provider != b.provider)
+                        })
+                    {
+                        return Err(transition("invalid external agent dispatch"));
+                    }
+                    active.agent_prompt = Some(seq);
+                    head.agent = binding
+                        .as_ref()
+                        .filter(|b| b.owner == head.session)
+                        .cloned()
+                        .map(Arc::new);
+                }
+                Entry::AgentProgress { attempt, .. } => {
+                    if active.agent_prompt.is_none() || active.in_flight_attempt != Some(*attempt) {
+                        return Err(transition("no matching external agent prompt"));
+                    }
+                }
                 Entry::AssistantCommitted {
                     attempt,
                     input_rev,
@@ -357,6 +403,11 @@ pub(crate) fn apply_entry(
                     active.unknown_tools.clear();
                     active.unknown_report = false;
                     let count = validate_tool_batch(&msg.parts).map_err(transition)?;
+                    if active.agent_prompt.take().is_none() {
+                        head.agent = None;
+                    } else if count != 0 {
+                        return Err(transition("external agent cannot dispatch local tools"));
+                    }
                     if !facts.is_empty() && count != facts.len() {
                         return Err(transition("tool facts do not match the batch"));
                     }
@@ -382,8 +433,10 @@ pub(crate) fn apply_entry(
                         active.start_attempt(seq);
                     }
                 }
-                Entry::ModelAborted { attempt, .. }
-                    if active.in_flight_attempt == Some(*attempt) =>
+                Entry::AgentInterrupted { attempt, .. } | Entry::ModelAborted { attempt, .. }
+                    if active.in_flight_attempt == Some(*attempt)
+                        && active.agent_prompt.is_some()
+                            == matches!(entry, Entry::AgentInterrupted { .. }) =>
                 {
                     active.in_flight_attempt = None;
                     active.model_aborted = true;
@@ -550,6 +603,9 @@ impl ActiveTurnSummary {
         }
         if self.is_operator() && !self.stopping {
             return *outcome == TurnOutcome::Completed;
+        }
+        if self.agent_prompt.is_some() {
+            return self.model_aborted && matches!(outcome, TurnOutcome::Failed(_));
         }
         match (outcome, &self.assistant_stop) {
             (TurnOutcome::Stopped, _) => self.stopping,

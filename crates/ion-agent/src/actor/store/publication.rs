@@ -34,6 +34,10 @@ impl Publication {
         self.rev = rec.seq;
         let mut changed = false;
         match &rec.entry {
+            Entry::AgentProgress { update, .. } => {
+                LiveTail::agent_update(&mut self.live, update);
+                changed = true;
+            }
             Entry::ToolResult { occ, .. } => {
                 changed = LiveTail::finish_tool(&mut self.live, *occ);
             }
@@ -46,6 +50,7 @@ impl Publication {
             }
             Entry::TurnResumed { .. }
             | Entry::AssistantCommitted { .. }
+            | Entry::AgentInterrupted { .. }
             | Entry::ModelAborted { .. } => self.live = Arc::default(),
             _ => {}
         }

@@ -15,7 +15,7 @@ pub(crate) enum Reconfigure {
         summary: Option<(Arc<dyn crate::ModelProvider>, ModelRef)>,
     },
     Model {
-        provider: Arc<dyn crate::ModelProvider>,
+        backend: crate::ExecutionBackend,
         model: ModelRef,
         context_window: Option<u64>,
         effort: Option<ion_ai::Effort>,

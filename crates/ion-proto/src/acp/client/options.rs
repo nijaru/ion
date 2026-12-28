@@ -90,7 +90,11 @@ impl AcpClient {
         }
         for (i, (id, value)) in selections.iter().enumerate() {
             let option = session.option(id)?;
-            if !entries(option).any(|entry| entry["value"] == *value) {
+            // Some peers confirm the new selection with only currentValue.
+            // Reusing it needs no write; a change still needs an offered ID.
+            if option["currentValue"] != value.as_str()
+                && !entries(option).any(|entry| entry["value"] == *value)
+            {
                 return Err(ProtoError::Protocol(format!(
                     "peer does not offer {value:?} for {id:?}; check --list-options"
                 )));

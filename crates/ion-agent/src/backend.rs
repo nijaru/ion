@@ -1,0 +1,155 @@
+//! Native execution routes. A backend is a shareable factory; the actor owns
+//! the resulting conversation exclusively, including its shutdown obligation.
+use std::{path::Path, pin::Pin, sync::Arc};
+
+use crate::{
+    ApprovalRequest, CancellationToken, Effort, Message, ModelProvider, ModelRef, PreToolCall,
+    RuntimeError, RuntimeProfile, SessionId, ToolFacts, ToolOrigin, TurnId,
+};
+
+#[derive(Clone)]
+pub enum ExecutionBackend {
+    Model(Arc<dyn ModelProvider>),
+    Agent(Arc<dyn AgentBackend>),
+}
+
+impl ExecutionBackend {
+    pub fn provider(&self) -> Option<&dyn ModelProvider> {
+        match self {
+            Self::Model(p) => Some(p.as_ref()),
+            Self::Agent(_) => None,
+        }
+    }
+
+    pub(crate) fn peer_id(&self) -> Option<&str> {
+        match self {
+            Self::Agent(p) => Some(p.peer_id()),
+            Self::Model(_) => None,
+        }
+    }
+
+    pub(crate) fn available(&self) -> bool {
+        self.provider().is_none_or(ModelProvider::available)
+    }
+
+    pub(crate) fn validate(
+        &self,
+        model: &ModelRef,
+        effort: Option<Effort>,
+        policy: &crate::Policy,
+    ) -> Result<(), RuntimeError> {
+        match self {
+            Self::Model(p) => RuntimeProfile::validate_effort(p.as_ref(), model, effort),
+            Self::Agent(p)
+                if p.peer_id().is_empty()
+                    || policy.permissions != crate::HostPermissions::Unsandboxed =>
+            {
+                Err(RuntimeError::InvalidConfig(
+                    "External agents require a peer identity and an unsandboxed workspace".into(),
+                ))
+            }
+            Self::Agent(_) => Ok(()),
+        }
+    }
+}
+
+pub type AgentFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
+
+pub trait AgentBackend: Send + Sync {
+    /// Stable, non-secret identity of the trusted endpoint and launch policy.
+    fn peer_id(&self) -> &str;
+    /// Loading must not replay effects. If unavailable, open a fresh session.
+    fn open<'a>(
+        &'a self,
+        cwd: &'a Path,
+        resume: Option<&'a str>,
+        cancel: CancellationToken,
+    ) -> AgentFuture<'a, OpenedAgent>;
+}
+
+pub struct OpenedAgent {
+    pub session: Box<dyn AgentSession>,
+    pub resumed: bool,
+}
+
+pub trait AgentSession: Send + Sync {
+    fn id(&self) -> &str;
+    fn configure<'a>(
+        &'a mut self,
+        model: &'a ModelRef,
+        effort: Option<Effort>,
+    ) -> AgentFuture<'a, ()>;
+    /// Called once, after the prompt intent commits. Return only after settlement;
+    /// an error means effects are unknown. Never retry a prompt internally.
+    fn prompt(
+        &mut self,
+        prompt: AgentPrompt,
+        events: tokio::sync::mpsc::Sender<AgentEvent>,
+    ) -> AgentFuture<'_, AgentStop>;
+    fn close(self: Box<Self>) -> AgentFuture<'static, ()>;
+}
+
+pub struct AgentPrompt {
+    pub handoff: Option<String>,
+    pub inputs: Vec<Message>,
+    pub cancel: CancellationToken,
+    pub review: AgentReview,
+}
+
+pub enum AgentStop {
+    Completed,
+    Cancelled,
+    Limit,
+    Failed(String),
+}
+
+pub enum AgentEvent {
+    Text(String),
+    Reasoning(String),
+    Tool {
+        id: String,
+        tool: Option<String>,
+        facts: Option<ToolFacts>,
+        output: Option<String>,
+        /// Absent while running, true on observed success, false on failure.
+        success: Option<bool>,
+    },
+}
+
+/// One prompt's approval authority. Never translate a host decision into a
+/// persistent permission or approve an abbreviated action.
+pub struct AgentReview {
+    pub(crate) profile: Arc<RuntimeProfile>,
+    pub(crate) session: SessionId,
+    pub(crate) turn: TurnId,
+    pub(crate) cancel: CancellationToken,
+}
+
+impl AgentReview {
+    pub async fn approve(&self, call_id: String, tool: String, args: serde_json::Value) -> bool {
+        let Some(host) = &self.profile.approval else {
+            return false;
+        };
+        let call = PreToolCall {
+            origin: ToolOrigin::Proposed,
+            turn: self.turn,
+            idx: 0,
+            call_id,
+            parent: None,
+            tool,
+            args,
+        };
+        let request = ApprovalRequest {
+            call: &call,
+            reason: "External agent requests permission for this action",
+            session: &self.session,
+            cwd: self.profile.cwd(),
+            cancel: &self.cancel,
+        };
+        tokio::select! {
+            biased;
+            () = self.cancel.cancelled() => false,
+            result = crate::hook::invoke("approval", || host.approve(request)) => result.unwrap_or(false) && !self.cancel.is_cancelled(),
+        }
+    }
+}

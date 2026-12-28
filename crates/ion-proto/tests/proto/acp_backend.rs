@@ -1,0 +1,477 @@
+use super::*;
+use ion_agent::{
+    Decision, DecisionInbox, Effort, ExecutionBackend, Notice, RequestKind, RuntimeBuilder,
+    ToolFacts,
+};
+use ion_session::{AgentUpdate, Entry, ItemKind, Seq, ToolStatus, Transcript, TurnOutcome};
+use tokio::sync::mpsc;
+
+fn route(name: &str) -> ModelRef {
+    ModelRef {
+        provider: ProviderId("antigravity".into()),
+        model: ModelId(name.into()),
+    }
+}
+
+fn user(s: &str) -> Message {
+    Message {
+        role: Role::User,
+        parts: vec![ContentPart::Text(s.into())],
+    }
+}
+
+struct Peers(mpsc::Receiver<Client>);
+
+fn backend(id: &str) -> (ExecutionBackend, Peers) {
+    let (tx, rx) = mpsc::channel(4);
+    let backend = acp::AcpBackend::with_connector(id, move |_, permission_policy| {
+        let (client, peer) = connect(
+            TransportConfig {
+                permission_policy,
+                request_timeout: DEADLINE,
+                ..Default::default()
+            },
+            1024,
+        );
+        tx.try_send(peer).map_err(|_| ProtoError::Backpressure)?;
+        Ok(client)
+    });
+    (ExecutionBackend::Agent(Arc::new(backend)), Peers(rx))
+}
+
+fn options(model: &str, effort: &str) -> Value {
+    json!({"sessionId":"s", "configOptions":[
+        {"type":"select","category":"model","id":"engine","currentValue":model,"options":[{"value":"one"},{"value":"two"}]},
+        {"type":"select","id":"thought_level","currentValue":effort,"options":[{"value":"low"},{"value":"high"}]}
+    ]})
+}
+
+async fn request(peer: &mut Client, method: &str) -> Value {
+    let req = peer.recv().await.0;
+    assert_eq!(req["method"], method, "{req}");
+    req
+}
+
+impl Peers {
+    async fn initialize(&mut self, load: bool) -> Client {
+        let mut peer = timeout(DEADLINE, self.0.recv()).await.unwrap().unwrap();
+        let req = request(&mut peer, "initialize").await;
+        reply(
+            &mut peer,
+            &req["id"],
+            json!({"protocolVersion":1,"agentCapabilities":{"loadSession":load}}),
+        )
+        .await;
+        peer
+    }
+
+    async fn fresh(&mut self) -> Client {
+        let mut peer = self.initialize(true).await;
+        let req = request(&mut peer, "session/new").await;
+        reply(&mut peer, &req["id"], options("one", "low")).await;
+        peer
+    }
+}
+
+async fn update(peer: &mut Client, update: Value) {
+    peer.send(json!({"jsonrpc":"2.0", "method":"session/update", "params":{"sessionId":"s", "update":update}})).await;
+}
+
+async fn answer(peer: &mut Client, req: &Value, text: &str) {
+    update(
+        peer,
+        json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}),
+    )
+    .await;
+    reply(peer, &req["id"], json!({"stopReason":"end_turn"})).await;
+}
+
+async fn wait(run: &ion_agent::Run) -> ion_agent::TurnSummary {
+    timeout(DEADLINE, run.wait()).await.unwrap().unwrap()
+}
+
+#[tokio::test]
+async fn committed_stream_tools_and_review_are_projected_without_local_execution() {
+    let (backend, mut peers) = backend("a");
+    let host = DecisionInbox::default();
+    let rt = RuntimeBuilder::new(backend, route("one"))
+        .approval(host.sender())
+        .build()
+        .unwrap();
+    let dir = Dir::new();
+    let session = rt.open_new(dir.0.join("a.db")).await.unwrap();
+    let mut observer = session.observe();
+    let run = session.submit(user("check")).await.unwrap();
+    let mut peer = peers.fresh().await;
+    let prompt = request(&mut peer, "session/prompt").await;
+    assert_eq!(
+        prompt["params"]["prompt"],
+        json!([{"type":"text","text":"check"}])
+    );
+    let history = session.history().unwrap();
+    let head = history.head().unwrap();
+    assert_eq!(head.agent.unwrap().external_session_id, "s");
+    assert!(head.active.unwrap().agent_prompt.is_some());
+    assert!(matches!(
+        history.page(Seq(0), 1).unwrap()[0].entry,
+        Entry::TurnStarted { .. }
+    ));
+    for (id, decision, option) in [(1, Decision::AllowOnce, "ok"), (2, Decision::Deny, "no")] {
+        let mut req = permission(id);
+        req["params"]["options"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"kind":"reject_once","optionId":"no","name":"Deny"}));
+        let mut changed = host.subscribe();
+        peer.send(req).await;
+        timeout(DEADLINE, changed.changed()).await.unwrap().unwrap();
+        let pending = host.pending();
+        let RequestKind::Approval { call, .. } = &pending[0].kind else {
+            panic!()
+        };
+        assert_eq!(call.args["rawInput"]["path"], "a");
+        assert_eq!(pending[0].turn, run.turn());
+        host.respond(pending[0].id, decision).unwrap();
+        assert_eq!(peer.recv().await.0["result"]["outcome"]["optionId"], option);
+    }
+    for u in [
+        json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"thinking"}}),
+        json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"checking "}}),
+        json!({"sessionUpdate":"tool_call","kind":"execute","title":"test","toolCallId":"t","rawInput":{"command":"cargo test"}}),
+        json!({"sessionUpdate":"tool_call_update","toolCallId":"t","status":"in_progress","rawOutput":"running"}),
+    ] {
+        update(&mut peer, u).await;
+    }
+    timeout(DEADLINE, async {
+        loop {
+            if let Notice::Live { rev, tail, .. } = observer.recv().await.unwrap()
+                && tail
+                    .active_tools
+                    .first()
+                    .is_some_and(|a| a.output == "running")
+            {
+                assert_eq!(tail.text, "checking ");
+                assert_eq!(tail.reasoning, "thinking");
+                assert!(history.rev().unwrap() >= rev);
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    drop(observer);
+    update(&mut peer, json!({"sessionUpdate":"tool_call_update","toolCallId":"t","status":"completed","rawOutput":"passed"})).await;
+    answer(&mut peer, &prompt, "done").await;
+    assert_eq!(wait(&run).await.text, "checking done");
+    let mut transcript = Transcript::new();
+    let mut replay = session.replay(Seq(0)).await.unwrap();
+    let mut facts_seen = false;
+    while let Some(rec) = replay.next().await.unwrap() {
+        assert!(transcript.apply(&rec));
+        assert!(!matches!(rec.entry, Entry::ToolIntent { .. }));
+        if let Entry::AgentProgress {
+            update:
+                AgentUpdate::Tool {
+                    status: Some(ToolStatus::Ok),
+                    facts,
+                    ..
+                },
+            ..
+        } = rec.entry
+        {
+            assert_eq!(
+                facts.as_deref(),
+                Some(&ToolFacts::Command("cargo test".into()))
+            );
+            facts_seen = true;
+        }
+    }
+    assert!(facts_seen);
+    assert!(
+        matches!(&transcript.items()[1].kind, ItemKind::Tool { preview, target: Some(cmd), .. } if preview == "passed" && cmd == "cargo test")
+    );
+    assert!(
+        matches!(&transcript.last_reply().unwrap().parts[0], ContentPart::Reasoning { text, .. } if text == "thinking")
+    );
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn cancel_withdraws_review_but_waits_for_peer_settlement() {
+    let (backend, mut peers) = backend("a");
+    let host = DecisionInbox::default();
+    let mut changes = host.subscribe();
+    let session = RuntimeBuilder::new(backend, route("one"))
+        .approval(host.sender())
+        .build()
+        .unwrap()
+        .open_memory()
+        .await
+        .unwrap();
+    let run = session.submit(user("go")).await.unwrap();
+    let mut peer = peers.fresh().await;
+    let prompt = request(&mut peer, "session/prompt").await;
+    peer.send(permission(1)).await;
+    timeout(DEADLINE, changes.changed()).await.unwrap().unwrap();
+    assert!(run.request_stop().await.unwrap());
+    peer.find(|msg| msg["method"] == "session/cancel").await;
+    assert_eq!(session.status().await.unwrap().1, Some(run.turn()));
+    reply(&mut peer, &prompt["id"], json!({"stopReason":"cancelled"})).await;
+    assert_eq!(wait(&run).await.outcome, TurnOutcome::Stopped);
+    assert!(!host.has_pending());
+    let next = session.submit(user("after stop")).await.unwrap();
+    let req = peer.find(|msg| msg["method"] == "session/prompt").await.0;
+    assert_eq!(
+        req["params"]["prompt"],
+        json!([{"type":"text","text":"after stop"}])
+    );
+    answer(&mut peer, &req, "ready").await;
+    assert_eq!(wait(&next).await.text, "ready");
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn disconnect_never_retries_or_claims_a_confirmed_stop() {
+    for stop in [false, true] {
+        let (backend, mut peers) = backend("a");
+        let session = RuntimeBuilder::new(backend, route("one"))
+            .build()
+            .unwrap()
+            .open_memory()
+            .await
+            .unwrap();
+        let run = session.submit(user("effect")).await.unwrap();
+        let mut peer = peers.fresh().await;
+        request(&mut peer, "session/prompt").await;
+        if stop {
+            assert!(run.request_stop().await.unwrap());
+            request(&mut peer, "session/cancel").await;
+        }
+        drop(peer);
+        assert!(
+            matches!(wait(&run).await.outcome, TurnOutcome::Failed(e) if e.contains("unknown"))
+        );
+        assert!(peers.0.try_recv().is_err());
+        session.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn route_changes_handoff_and_reconfigure_only_the_same_peer() {
+    let native = Arc::new(ScriptedProvider::new([say("native reply"), say("back")]));
+    let session = Runtime::builder(native.clone(), model())
+        .build()
+        .unwrap()
+        .open_memory()
+        .await
+        .unwrap();
+    session.prompt("original").await.unwrap();
+    let (a, mut peers) = backend("a");
+    session
+        .set_backend(a.clone(), route("one"), None, None, None)
+        .await
+        .unwrap();
+    let run = session.submit(user("continue")).await.unwrap();
+    let mut peer = peers.fresh().await;
+    let first = request(&mut peer, "session/prompt").await;
+    let handoff = first["params"]["prompt"][0]["text"].as_str().unwrap();
+    assert!(
+        handoff.contains("original")
+            && handoff.contains("native reply")
+            && !handoff.contains("continue")
+    );
+    answer(&mut peer, &first, "peer reply").await;
+    wait(&run).await;
+    session
+        .set_backend(a, route("two"), None, Some(Effort::High), None)
+        .await
+        .unwrap();
+    let run = session.submit(user("again")).await.unwrap();
+    for (key, value, level) in [("engine", "two", "low"), ("thought_level", "high", "high")] {
+        let req = request(&mut peer, "session/set_config_option").await;
+        assert_eq!(
+            req["params"],
+            json!({"sessionId":"s","configId":key,"value":value})
+        );
+        reply(&mut peer, &req["id"], options("two", level)).await;
+    }
+    let next = request(&mut peer, "session/prompt").await;
+    assert_eq!(next["params"]["prompt"].as_array().unwrap().len(), 1);
+    answer(&mut peer, &next, "second reply").await;
+    wait(&run).await;
+    let (b, mut other) = backend("b");
+    session
+        .set_backend(b, route("one"), None, None, None)
+        .await
+        .unwrap();
+    let run = session.submit(user("switch")).await.unwrap();
+    let mut peer = other.fresh().await;
+    let req = request(&mut peer, "session/prompt").await;
+    assert!(
+        req["params"]["prompt"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("second reply")
+    );
+    answer(&mut peer, &req, "other peer").await;
+    wait(&run).await;
+    session
+        .set_model(native.clone(), model(), None, None, None)
+        .await
+        .unwrap();
+    assert_eq!(session.prompt("return").await.unwrap().text, "back");
+    assert!(
+        native.requests()[1]
+            .messages
+            .iter()
+            .any(|m| m.text() == "other peer")
+    );
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn reopen_loads_exact_peer_id_or_seeds_a_fresh_session() {
+    let dir = Dir::new();
+    let path = dir.0.join("session.db");
+    let (backend, mut peers) = backend("a");
+    let runtime = RuntimeBuilder::new(backend, route("one")).build().unwrap();
+    for mode in ["first", "load", "error", "unsupported"] {
+        let session = runtime.open_or_create(&path).await.unwrap();
+        let run = session.submit(user(mode)).await.unwrap();
+        let mut peer = peers.initialize(mode != "unsupported").await;
+        if matches!(mode, "load" | "error") {
+            let req = request(&mut peer, "session/load").await;
+            assert_eq!(req["params"]["sessionId"], "s");
+            if mode == "load" {
+                update(&mut peer, json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ignored replay"}})).await;
+                reply(&mut peer, &req["id"], options("one", "low")).await;
+            } else {
+                peer.send(json!({"jsonrpc":"2.0","id":req["id"],"error":{"code":-32000,"message":"gone"}})).await;
+            }
+        }
+        if mode != "load" {
+            let req = request(&mut peer, "session/new").await;
+            reply(&mut peer, &req["id"], options("one", "low")).await;
+        }
+        let req = request(&mut peer, "session/prompt").await;
+        let blocks = req["params"]["prompt"].as_array().unwrap();
+        assert_eq!(blocks.last().unwrap()["text"], mode);
+        if matches!(mode, "error" | "unsupported") {
+            assert!(
+                blocks[0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("prior response")
+            );
+        } else {
+            assert_eq!(blocks.len(), 1);
+        }
+        answer(&mut peer, &req, "prior response").await;
+        assert_eq!(wait(&run).await.text, "prior response");
+        assert_eq!(
+            session
+                .history()
+                .unwrap()
+                .head()
+                .unwrap()
+                .agent
+                .unwrap()
+                .peer_id,
+            "a"
+        );
+        session.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn crash_after_prompt_intent_can_only_recover_unknown() {
+    use ion_session::{AgentBinding, CommitPlan, SessionId};
+    let dir = Dir::new();
+    let path = dir.0.join("cut.db");
+    let (backend, mut peers) = backend("a");
+    let runtime = RuntimeBuilder::new(backend, route("one")).build().unwrap();
+    let mut journal = SqliteJournal::open_new(&path, SessionId("cut".into())).unwrap();
+    let start = TurnMachine::step(
+        &journal.head().unwrap(),
+        None,
+        Event::Submit {
+            key: None,
+            input: user("do not repeat"),
+            authority: runtime.profile().authority(),
+            wall_ms: WallMs(1),
+        },
+    )
+    .unwrap()
+    .into_plan()
+    .unwrap();
+    journal.commit(start).unwrap();
+    let head = journal.head().unwrap();
+    let active = head.active.as_ref().unwrap();
+    let intent = Entry::AgentPrompt {
+        turn: active.turn,
+        attempt: active.in_flight_attempt.unwrap(),
+        binding: Some(AgentBinding {
+            owner: head.session.clone(),
+            workspace: None,
+            provider: route("one").provider,
+            peer_id: "a".into(),
+            external_session_id: "s".into(),
+        }),
+    };
+    journal
+        .commit(CommitPlan::new(&head, vec![intent.clone()]))
+        .unwrap();
+    assert!(
+        journal
+            .commit(CommitPlan::new(&journal.head().unwrap(), vec![intent]))
+            .is_err()
+    );
+    drop(journal);
+    let session = runtime.open_existing(&path).await.unwrap();
+    let target = session.recovery().await.unwrap().unwrap();
+    let run = session
+        .resume(target, CancellationToken::new())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(wait(&run).await.outcome, TurnOutcome::Failed(e) if e.contains("unknown")));
+    assert!(peers.0.try_recv().is_err());
+    assert!(session.history().unwrap().head().unwrap().agent.is_none());
+    assert!(session.recovery().await.unwrap().is_none());
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn steering_is_delivered_once_before_follow_up() {
+    let (backend, mut peers) = backend("a");
+    let session = RuntimeBuilder::new(backend, route("one"))
+        .build()
+        .unwrap()
+        .open_memory()
+        .await
+        .unwrap();
+    let run = session.submit(user("start")).await.unwrap();
+    let mut peer = peers.fresh().await;
+    let first = request(&mut peer, "session/prompt").await;
+    let mut draft = session.queue_steer(run.turn(), user("correction"));
+    let follow = session.follow_up(user("later"));
+    let (follow, ()) = tokio::join!(follow, async {
+        answer(&mut peer, &first, "initial").await;
+        let steer = request(&mut peer, "session/prompt").await;
+        assert_eq!(
+            steer["params"]["prompt"],
+            json!([{"type":"text","text":"correction"}])
+        );
+        assert!(draft.try_result().unwrap().is_ok());
+        answer(&mut peer, &steer, "corrected").await;
+    });
+    assert_eq!(wait(&run).await.final_text(), Some("corrected"));
+    let req = request(&mut peer, "session/prompt").await;
+    assert_eq!(
+        req["params"]["prompt"],
+        json!([{"type":"text","text":"later"}])
+    );
+    answer(&mut peer, &req, "final").await;
+    assert_eq!(wait(&follow.unwrap()).await.text, "final");
+    session.close().await.unwrap();
+}

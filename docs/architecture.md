@@ -27,6 +27,27 @@ session resolves its own model, effort, summarizer and tool environment.
 A load checks the selected journal revision and binding again under the
 writer lease. A failed selection leaves other sessions on the connection intact.
 
+For outbound execution, a native host selects an [execution backend](../crates/ion-agent/src/backend.rs)
+with `RuntimeBuilder::new` or `Session::set_backend`. `Runtime::builder` and
+`Session::set_model` select stateless models. An agent backend is a factory:
+each actor owns its own conversation, not a shared model stream. A peer runs
+its own tools and manages its own context. Ion does not sandbox the peer or
+apply local tool policy to its actions. Only use trusted programs. The
+[ACP adapter](../crates/ion-proto/src/acp/backend.rs) sends permission requests
+to the host's approval callback and never grants persistent permission.
+
+The actor opens and configures the peer before the next prompt. A matching
+provider, peer ID, workspace and journal owner allow `session/load`; forks
+and route changes cannot take over the old conversation. A fresh peer gets
+bounded, labeled excerpts and the current input, not a replay of prior
+requests. Model and effort changes on a live peer reuse its session. The
+actor commits `AgentPrompt` with the private session binding before dispatch.
+Ion commits `AgentProgress` before publishing text, reasoning or peer-reported
+tool outcomes. These observations cannot dispatch local tools. A settled answer uses `AssistantCommitted`.
+Stop waits for the prompt reply. A disconnect or recovery with an outstanding
+intent records `AgentInterrupted` and fails the turn with unknown effects,
+even if stop was requested. No model retry policy applies.
+
 Only the session owner can request a [runtime reconfiguration](../crates/ion-agent/src/actor/reconfigure.rs).
 The actor publishes active tools from the installed profile. The settings menu reads one `CatalogHandle::active()` snapshot per frame; tool availability is not a display preference. Tool calls see their own frozen catalog. A model switch
 prepares the catalog, commits the selection, then installs the provider and

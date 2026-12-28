@@ -28,8 +28,9 @@ pub(in crate::actor) fn supports_native(cfg: &RuntimeProfile, source: &ReplaySou
     source.scope.is_some()
         && source.api.is_some()
         && cfg
-            .provider
-            .supports_native_compaction(&source.model.model.0)
+            .backend
+            .provider()
+            .is_some_and(|p| p.supports_native_compaction(&source.model.model.0))
 }
 
 impl Context<'_> {

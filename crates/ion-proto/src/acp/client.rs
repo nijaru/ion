@@ -228,7 +228,21 @@ impl AcpClient {
         session_id: &str,
         blocks: Vec<PromptBlock>,
         cancel: CancellationToken,
-        on_update: impl FnMut(SessionUpdate),
+        mut on_update: impl FnMut(SessionUpdate),
+    ) -> Result<PromptOutcome, ProtoError> {
+        self.prompt_async(session_id, blocks, cancel, |update| {
+            on_update(update);
+            std::future::ready(())
+        })
+        .await
+    }
+
+    pub(super) async fn prompt_async<F: Future<Output = ()>>(
+        &self,
+        session_id: &str,
+        blocks: Vec<PromptBlock>,
+        cancel: CancellationToken,
+        on_update: impl FnMut(SessionUpdate) -> F,
     ) -> Result<PromptOutcome, ProtoError> {
         let params = PromptParams {
             session_id,
@@ -240,7 +254,7 @@ impl AcpClient {
             call = self.call("session/prompt", &params, Some((session_id, true))) => call?,
         };
         let call_id = call.id;
-        let res = call.wait(on_update);
+        let res = call.wait_async(on_update);
         tokio::pin!(res);
         let res = tokio::select! {
             biased;

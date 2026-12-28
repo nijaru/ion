@@ -149,6 +149,40 @@ pub struct RetryProgress {
 }
 
 impl LiveTail {
+    /// Project committed peer progress without inferring local tool custody.
+    pub fn agent_update(live: &mut Arc<Self>, update: &crate::AgentUpdate) {
+        use crate::AgentUpdate;
+        let tail = Arc::make_mut(live);
+        let (dst, delta) = match update {
+            AgentUpdate::Text(text) => (&mut tail.text, text),
+            AgentUpdate::Reasoning(text) => (&mut tail.reasoning, text),
+            AgentUpdate::Tool {
+                occ,
+                tool,
+                facts,
+                output,
+                status,
+                ..
+            } => {
+                tail.active_tools.retain(|a| a.occ != *occ);
+                if status.is_none() {
+                    tail.active_tools.push(ActiveTool {
+                        occ: *occ,
+                        label: facts
+                            .as_ref()
+                            .and_then(|f| f.target(None))
+                            .unwrap_or_else(|| tool.clone()),
+                        output: bounded_preview(output),
+                    });
+                }
+                return;
+            }
+        };
+        let n = delta.floor_char_boundary((50 * 1024usize).saturating_sub(dst.len()));
+        dst.push_str(&delta[..n]);
+        tail.preview_limited |= n < delta.len();
+    }
+
     /// A result replaces only its own preview, even when sibling labels match.
     pub fn finish_tool(live: &mut Arc<Self>, occ: OccurrenceId) -> bool {
         let Some(i) = live
@@ -319,6 +353,52 @@ impl Transcript {
             Entry::SteerAdmitted { input, .. } => {
                 self.steers.push((rec.seq, input.clone()));
                 None
+            }
+            Entry::AgentInterrupted { .. } => {
+                // Preserve the last committed preview, but never promote it to a final reply.
+                let live = std::mem::take(&mut self.live);
+                let mut parts = Vec::new();
+                if !live.reasoning.is_empty() {
+                    parts.push(ion_ai::ContentPart::Reasoning {
+                        text: live.reasoning.clone(),
+                        sig: None,
+                        source: None,
+                    });
+                }
+                if !live.text.is_empty() {
+                    parts.push(ion_ai::ContentPart::Text(live.text.clone()));
+                }
+                (!parts.is_empty()).then_some(ItemKind::Assistant(Message {
+                    role: ion_ai::Role::Assistant,
+                    parts,
+                }))
+            }
+            Entry::AgentProgress { update, .. } => {
+                LiveTail::agent_update(&mut self.live, update);
+                if let crate::AgentUpdate::Tool {
+                    id,
+                    tool,
+                    facts,
+                    status: Some(status),
+                    output,
+                    ..
+                } = update
+                {
+                    Some(ItemKind::Tool {
+                        call_id: id.clone(),
+                        tool: tool.clone(),
+                        operator: false,
+                        target: facts.as_ref().and_then(|f| f.target(cwd)),
+                        status: *status,
+                        preview: output.clone(),
+                        evidence: Default::default(),
+                        artifact: None,
+                        images: vec![],
+                        children: vec![],
+                    })
+                } else {
+                    None
+                }
             }
             Entry::AssistantCommitted {
                 msg, stop, facts, ..
@@ -534,6 +614,7 @@ impl Transcript {
             | Entry::SteeringApplied { .. }
             | Entry::ModelContext { .. }
             | Entry::ContextPruned { .. }
+            | Entry::AgentPrompt { .. }
             | Entry::ModelSelected { .. }
             | Entry::ModelAborted { .. } => None,
         };

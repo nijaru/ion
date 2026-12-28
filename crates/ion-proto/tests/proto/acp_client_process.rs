@@ -98,6 +98,63 @@ async fn close_reaps_uncooperative_child() {
 }
 
 #[tokio::test]
+async fn backend_confirms_grouped_antigravity_effort_and_joins_process_group() {
+    use ion_agent::{Effort, ExecutionBackend, RuntimeBuilder};
+    let cfg = shell(
+        r#"
+        IFS= read -r req || exit 90
+        printf '%s\n' '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1}}'
+        IFS= read -r req || exit 91
+        printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s","configOptions":[{"id":"model","type":"select","currentValue":"neon-low","options":[{"value":"neon-low"},{"value":"neon-high"}]}]}}'
+        IFS= read -r req || exit 92
+        case "$req" in *session/set_config_option*neon-high*) ;; *) exit 93;; esac
+        printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"configOptions":[{"id":"model","type":"select","currentValue":"neon-high"}]}}'
+        IFS= read -r req || exit 94
+        sleep 60 &
+        worker=$!
+        trap 'wait "$worker"; exit 0' TERM
+        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"%s"}}}}\n' "$$"
+        printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
+        IFS= read -r req || exit 95
+        case "$req" in *session/prompt*) ;; *) exit 96;; esac
+        printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'
+        wait "$worker"
+    "#,
+    );
+    let backend = ExecutionBackend::Agent(Arc::new(acp::AcpBackend::new("mock", cfg)));
+    let model = ModelRef {
+        provider: ProviderId("antigravity".into()),
+        model: ModelId("neon".into()),
+    };
+    let session = RuntimeBuilder::new(backend, model)
+        .effort(Effort::High)
+        .build()
+        .unwrap()
+        .open_memory()
+        .await
+        .unwrap();
+    let result = timeout(DEADLINE, session.prompt("go"))
+        .await
+        .unwrap()
+        .unwrap();
+    let pid = Pid::from_raw(result.text.parse().unwrap()).unwrap();
+    let next = timeout(DEADLINE, session.prompt("continue"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.outcome, ion_session::TurnOutcome::Completed);
+    assert!(
+        timeout(DEADLINE, session.close())
+            .await
+            .unwrap()
+            .unwrap()
+            .cleanup_errors
+            .is_empty()
+    );
+    assert_eq!(test_kill_process_group(pid), Err(Errno::SRCH));
+}
+
+#[tokio::test]
 async fn close_terminates_child_process_group() {
     let client = AcpClient::spawn(shell(
         r#"

@@ -37,6 +37,15 @@ impl Host for Native<'_> {
         }
         Ok(())
     }
+    async fn agent_attempt(&mut self, turn: TurnId, id: AttemptId) -> Result<bool, RuntimeError> {
+        let crate::ExecutionBackend::Agent(backend) = &self.actor.profile.backend else {
+            return Ok(false);
+        };
+        self.actor
+            .agent_attempt(self.inbox, backend.clone(), turn, id)
+            .await?;
+        Ok(true)
+    }
     fn attempt_config(&self, turn: TurnId) -> Result<AttemptConfig, RuntimeError> {
         self.actor.require_worker(turn)?;
         let p = &self.actor.profile;
@@ -44,7 +53,10 @@ impl Host for Native<'_> {
             retry: p.retry,
             window: p.compaction.context_window,
             cache: p.cache_retention,
-            store: p.provider.store_responses(),
+            store: p
+                .backend
+                .provider()
+                .is_some_and(crate::ModelProvider::store_responses),
             compact: p.compaction.enabled,
             hooks: !p.hooks.is_empty(),
         })

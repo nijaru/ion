@@ -183,6 +183,17 @@ pub(super) struct Call<'a> {
 
 impl Call<'_> {
     pub(super) async fn wait(&mut self, mut on_update: impl FnMut(SessionUpdate)) -> Reply {
+        self.wait_async(|update| {
+            on_update(update);
+            std::future::ready(())
+        })
+        .await
+    }
+
+    pub(super) async fn wait_async<F: Future<Output = ()>>(
+        &mut self,
+        mut on_update: impl FnMut(SessionUpdate) -> F,
+    ) -> Reply {
         let reply = loop {
             tokio::select! {
                 biased;
@@ -192,13 +203,13 @@ impl Call<'_> {
                         Some(rx) => rx.recv().await,
                         None => None,
                     }
-                } => on_update(update),
+                } => on_update(update).await,
             }
         };
         // The dispatcher never enqueues an update for this call after publishing its reply.
         if let Some(rx) = &mut self.updates {
             while let Ok(update) = rx.try_recv() {
-                on_update(update);
+                on_update(update).await;
             }
         }
         reply.map_err(|_| self.shared.error())?

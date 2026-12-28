@@ -36,7 +36,7 @@ impl SessionActor {
             target,
             cancel.is_cancelled(),
             self.work.restoring(),
-            || self.profile.provider.available(),
+            || self.profile.backend.available(),
         )?)
     }
 

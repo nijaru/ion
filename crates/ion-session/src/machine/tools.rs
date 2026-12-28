@@ -80,6 +80,10 @@ pub(super) fn resume(
         generation,
         wall_ms,
     });
+    if active.agent_prompt.is_some() {
+        let attempt = active.in_flight_attempt.ok_or(MachineError::StaleAttempt)?;
+        return Ok(step.interrupt_agent(turn, attempt, wall_ms));
+    }
     for occ in active.children.keys().rev() {
         step.push(Entry::ChildToolObserved {
             turn,

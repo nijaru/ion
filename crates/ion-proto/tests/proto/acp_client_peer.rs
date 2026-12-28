@@ -2,6 +2,9 @@ use ion_proto::acp::client::{PermissionPolicy::*, ToolPhase};
 
 use super::*;
 
+#[path = "acp_backend.rs"]
+mod backend;
+
 async fn reply(peer: &mut Client, id: &Value, result: Value) {
     peer.send(json!({"jsonrpc":"2.0", "id":id, "result":result}))
         .await;

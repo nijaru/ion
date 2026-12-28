@@ -78,7 +78,10 @@ pub struct HookPipeline(Arc<[Arc<dyn Hook>]>);
 
 // A callback can panic either while constructing its future or polling it.
 // Keep that failure local to the same call as an ordinary hook error.
-async fn invoke<'a, T>(stage: &str, f: impl FnOnce() -> HookFuture<'a, T>) -> Result<T, HookError> {
+pub(crate) async fn invoke<'a, T>(
+    stage: &str,
+    f: impl FnOnce() -> HookFuture<'a, T>,
+) -> Result<T, HookError> {
     std::panic::AssertUnwindSafe(async { f().await })
         .catch_unwind()
         .await

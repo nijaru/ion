@@ -9,7 +9,7 @@ impl SessionActor {
     pub(super) async fn reconfigure(&mut self, change: Reconfigure) -> Result<(), RuntimeError> {
         match change {
             Reconfigure::Model {
-                provider,
+                backend,
                 model,
                 context_window,
                 effort,
@@ -24,9 +24,12 @@ impl SessionActor {
                         "context window must be positive".into(),
                     ));
                 }
-                RuntimeProfile::validate_effort(provider.as_ref(), &model, effort)?;
+                backend.validate(&model, effort, &self.profile.policy)?;
+                let same_peer = backend.peer_id() == self.profile.backend.peer_id()
+                    && model.provider == self.profile.model.provider;
                 let entry = ion_session::Entry::ModelSelected {
                     model: model.clone(),
+                    peer_id: backend.peer_id().map(str::to_owned),
                 };
                 // Snapshot before the commit. Publishing the selection must not
                 // consume a new catalog staged while the writer was busy.
@@ -49,8 +52,11 @@ impl SessionActor {
                         Ok(())
                     })
                     .await?;
+                if !same_peer {
+                    self.close_peer().await;
+                }
                 let profile = Arc::make_mut(&mut self.profile);
-                profile.provider = provider;
+                profile.backend = backend;
                 profile.model = model;
                 profile.compaction.context_window = context_window;
                 profile.effort = effort;
@@ -61,17 +67,15 @@ impl SessionActor {
                 self.provider_changed();
             }
             Reconfigure::Providers { active, summary } => {
-                if active
-                    .as_ref()
-                    .is_some_and(|(_, m)| *m != self.profile.model)
-                    || summary.as_ref().is_some_and(|(_, m)| {
-                        self.profile
-                            .compaction
-                            .summarizer
-                            .as_ref()
-                            .is_none_or(|route| route.model != *m)
-                    })
-                {
+                if active.as_ref().is_some_and(|(_, m)| {
+                    *m != self.profile.model || self.profile.backend.provider().is_none()
+                }) || summary.as_ref().is_some_and(|(_, m)| {
+                    self.profile
+                        .compaction
+                        .summarizer
+                        .as_ref()
+                        .is_none_or(|route| route.model != *m)
+                }) {
                     return Err(RuntimeError::InvalidConfig(
                         "model changed before provider reload".into(),
                     ));
@@ -91,7 +95,7 @@ impl SessionActor {
                     route.provider = provider;
                 }
                 if let Some((provider, _)) = active {
-                    profile.provider = provider;
+                    profile.backend = crate::ExecutionBackend::Model(provider);
                     self.provider_changed();
                 }
             }
@@ -99,7 +103,8 @@ impl SessionActor {
                 self.require_idle_root("profile reload requires an idle root session")
                     .await?;
                 profile.validate()?;
-                if profile.model != self.profile.model
+                if profile.backend.peer_id() != self.profile.backend.peer_id()
+                    || profile.model != self.profile.model
                     || profile.cwd != self.profile.cwd
                     || profile
                         .peer_group
@@ -120,6 +125,7 @@ impl SessionActor {
                 Arc::make_mut(&mut profile)
                     .peer_group
                     .clone_from(&self.profile.peer_group);
+                self.close_peer().await;
                 self.profile = profile;
                 self.publish_tools(staged.as_ref());
                 self.owner.requests = Default::default();

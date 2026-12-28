@@ -53,7 +53,9 @@ impl SessionActor {
     }
 
     pub(super) async fn context_tokens(&self) -> Result<Option<u64>, RuntimeError> {
-        if self.profile.compaction.context_window.is_none() {
+        if self.profile.backend.provider().is_none()
+            || self.profile.compaction.context_window.is_none()
+        {
             return Ok(None);
         }
         let p = self.profile.clone();
@@ -199,11 +201,15 @@ pub(super) async fn summarize(
     id: String,
     cancel: &CancellationToken,
 ) -> Result<Summary, WireError> {
+    let active = p
+        .backend
+        .provider()
+        .ok_or_else(|| WireError::InvalidRequest("Peer manages its own context".into()))?;
     if let Some(mut req) = native {
         req.messages = std::mem::take(&mut plan.messages_to_summarize);
         model::check_request(p, &req, cancel).await?;
         let envelope = req.envelope_hash();
-        let result = model::cancelled(cancel, p.provider.compact(req)).await??;
+        let result = model::cancelled(cancel, active.compact(req)).await??;
         if *result.source() != p.replay_source() {
             return Err(WireError::Protocol("compaction route changed".into()));
         }
@@ -235,8 +241,8 @@ pub(super) async fn summarize(
     }
     let route = p.compaction.summarizer.as_ref();
     let (provider, model, window) = match route {
-        Some(r) => (&r.provider, &r.model, r.context_window),
-        None => (&p.provider, &p.model, p.compaction.context_window),
+        Some(r) => (r.provider.as_ref(), &r.model, r.context_window),
+        None => (active, &p.model, p.compaction.context_window),
     };
     // Serialize directly and release the settled transcript before waiting on the provider.
     #[derive(serde::Serialize)]
@@ -280,7 +286,7 @@ pub(super) async fn summarize(
     p.identify(&req.model, &mut req.system);
     budget::check_summary(&req, window)?;
     model::check_request(p, &req, cancel).await?;
-    let resp = model::summarize(p, provider.as_ref(), req, cancel).await?;
+    let resp = model::summarize(p, provider, req, cancel).await?;
     if resp.stop != StopReason::EndTurn {
         return Err(WireError::Protocol(format!(
             "summarizer stopped with {:?}",

@@ -52,6 +52,7 @@ impl Requests {
             Entry::AssistantCommitted { .. }
             | Entry::Compaction { .. }
             | Entry::TurnStopRequested { .. }
+            | Entry::AgentInterrupted { .. }
             | Entry::ModelAborted { .. } => {
                 self.sent = None;
                 self.anchor = None;

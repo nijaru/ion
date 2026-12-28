@@ -110,11 +110,59 @@ pub enum PromptOrigin {
     Continuation,
 }
 
+/// A peer session belongs to one Ion journal, not to forks of its history.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentBinding {
+    pub owner: SessionId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    pub provider: ion_ai::ProviderId,
+    pub peer_id: String,
+    pub external_session_id: String,
+}
+
+/// Observations only. These can never grant dispatch or publication authority.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentUpdate {
+    Text(String),
+    Reasoning(String),
+    Tool {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        occ: Option<OccurrenceId>,
+        id: String,
+        tool: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        facts: Option<Box<crate::ToolFacts>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<ToolStatus>,
+        output: String,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Entry {
     ModelSelected {
         model: ion_ai::ModelRef,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        peer_id: Option<String>,
+    },
+    /// A single-use dispatch intent. A crash beyond this cut is ambiguous.
+    AgentPrompt {
+        turn: TurnId,
+        attempt: AttemptId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        binding: Option<AgentBinding>,
+    },
+    AgentInterrupted {
+        turn: TurnId,
+        attempt: AttemptId,
+    },
+    AgentProgress {
+        turn: TurnId,
+        attempt: AttemptId,
+        update: AgentUpdate,
     },
     TurnStarted {
         turn: TurnId,
@@ -303,6 +351,9 @@ impl Entry {
 
     pub fn kind(&self) -> &'static str {
         match self {
+            Self::AgentPrompt { .. } => "agent_prompt",
+            Self::AgentInterrupted { .. } => "agent_interrupted",
+            Self::AgentProgress { .. } => "agent_progress",
             Self::TurnStarted { .. } => "turn_started",
             Self::OperatorStarted { .. } => "operator_started",
             Self::SteerAdmitted { .. } => "steer_admitted",
@@ -365,7 +416,10 @@ impl Entry {
 
     pub fn turn(&self) -> Option<TurnId> {
         match self {
-            Self::TurnStarted { turn, .. }
+            Self::AgentPrompt { turn, .. }
+            | Self::AgentInterrupted { turn, .. }
+            | Self::AgentProgress { turn, .. }
+            | Self::TurnStarted { turn, .. }
             | Self::OperatorStarted { turn, .. }
             | Self::SteerAdmitted { turn, .. }
             | Self::OpenQuestions { turn, .. }
@@ -414,6 +468,9 @@ impl Record {
 
     /// External streams keep the cursor, not private instructions and declarations.
     pub fn redact(&mut self) {
+        if let Entry::AgentPrompt { binding, .. } = &mut self.entry {
+            *binding = None;
+        }
         if let Entry::ToolResult { scratch, .. } = &mut self.entry {
             *scratch = None;
         }
@@ -573,6 +630,7 @@ pub struct ActiveTurnSummary {
     pub(crate) assistant_stop: Option<StopReason>,
     pub(crate) model_aborted: bool,
     pub in_flight_attempt: Option<AttemptId>,
+    pub agent_prompt: Option<Seq>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -585,6 +643,7 @@ pub struct JournalHead {
     pub authority_hash: Option<[u8; 32]>,
     pub model_context: Option<Arc<ion_ai::ModelContext>>,
     pub scratch: Scratchpad,
+    pub agent: Option<Arc<AgentBinding>>,
     pub(crate) covered: Seq,
 }
 

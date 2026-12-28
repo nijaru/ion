@@ -39,7 +39,7 @@ pub struct Runtime {
 
 impl Runtime {
     pub fn builder(provider: impl ModelProvider + 'static, model: ModelRef) -> RuntimeBuilder {
-        RuntimeBuilder::new(provider, model)
+        RuntimeBuilder::new(crate::ExecutionBackend::Model(Arc::new(provider)), model)
     }
 
     pub fn new(profile: RuntimeProfile) -> Self {
@@ -216,8 +216,27 @@ impl Session {
         effort: Option<Effort>,
         tools: Option<ToolUpdate>,
     ) -> Result<(), RuntimeError> {
+        self.set_backend(
+            crate::ExecutionBackend::Model(provider),
+            model,
+            context_window,
+            effort,
+            tools,
+        )
+        .await
+    }
+
+    /// Select a route at an idle boundary. Peer setup is lazy, before the next prompt.
+    pub async fn set_backend(
+        &self,
+        backend: crate::ExecutionBackend,
+        model: ModelRef,
+        context_window: Option<u64>,
+        effort: Option<Effort>,
+        tools: Option<ToolUpdate>,
+    ) -> Result<(), RuntimeError> {
         self.reconfigure(Reconfigure::Model {
-            provider,
+            backend,
             model,
             context_window,
             effort,

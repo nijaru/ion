@@ -56,6 +56,11 @@ pub trait Host {
     fn owner(&mut self) -> &mut Owner;
     /// Service controls until the owner is ready or the host closes.
     async fn wait(&mut self) -> Result<(), Self::Error>;
+    /// A stateful agent owns the entire attempt, including its own tools. It
+    /// must never enter the model projection, overflow or transport retry path.
+    async fn agent_attempt(&mut self, _turn: TurnId, _id: AttemptId) -> Result<bool, Self::Error> {
+        Ok(false)
+    }
     fn attempt_config(&self, turn: TurnId) -> Result<AttemptConfig, Self::Error>;
     async fn estimate(&mut self) -> Result<Room, Self::Error>;
     fn parallel_group(&self, _tool: &str) -> Option<&'static str> {
@@ -110,6 +115,9 @@ pub async fn run<H: Host>(mut host: H) -> Result<(), H::Error> {
         };
         match next {
             Pending::Request(turn, id, instructions) => {
+                if host.agent_attempt(turn, id).await? {
+                    continue;
+                }
                 let attempt = Attempt {
                     turn,
                     id,

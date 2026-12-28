@@ -952,7 +952,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     .unwrap();
     let next = reopened.page(rev, 10).await.unwrap();
     assert!(
-        matches!(next.as_slice(), [ion_session::Record { entry: ion_session::Entry::ModelSelected { model }, .. }] if model == &model_ref(&alt))
+        matches!(next.as_slice(), [ion_session::Record { entry: ion_session::Entry::ModelSelected { model, .. }, .. }] if model == &model_ref(&alt))
     );
     let rev = next[0].seq;
     let client = Arc::new(ScriptedProvider::new([]));
