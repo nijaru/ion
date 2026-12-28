@@ -19,49 +19,88 @@ const DEADLINE: Duration = Duration::from_secs(10);
 // The cache holds only advertised choices. Never take a command from disk.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Listing {
+pub(super) struct Listing {
+    #[serde(default)]
+    efforts: Vec<ion_ai::Effort>,
     option: Option<String>,
     choices: Vec<(String, String)>,
 }
 
 impl Listing {
-    fn catalog(&self, peer: &AcpProvider) -> Option<AcpCatalog> {
+    pub(super) fn catalog(&self, peer: &AcpProvider) -> Option<AcpCatalog> {
         if self.choices.is_empty() || self.option.is_some() == peer.models_command.is_some() {
             return None;
         }
-        AcpCatalog::new(peer.clone(), self.option.clone(), &self.choices)
+        Some(
+            AcpCatalog::new(peer.clone(), self.option.clone(), &self.choices)?
+                .with_efforts(&self.efforts),
+        )
     }
 }
 
-/// Plain listing stays offline, even for explicitly configured commands.
-pub(crate) async fn acp_catalogs(home: &IonHome, cfg: &Config, refresh: bool) -> Vec<AcpCatalog> {
-    let env = ChildEnv::new(vec![], credential_names(cfg, None).collect());
-    stream::iter(cfg.acp_providers())
+pub(crate) fn cached(home: &IonHome, peer: &AcpProvider) -> Option<AcpCatalog> {
+    disk::read::<Listing>(home, peer)?.catalog(peer)
+}
+
+pub(super) async fn scan(
+    peers: Vec<AcpProvider>,
+    env: ChildEnv,
+) -> Vec<(AcpProvider, Option<Listing>)> {
+    stream::iter(peers)
         .map(|peer| {
             let env = &env;
             async move {
-                if refresh {
-                    if let Some(listing) = probe(&peer, env).await
-                        && let Some(catalog) = listing.catalog(&peer)
-                    {
-                        if disk::write(home, &peer, &listing).is_err() {
-                            eprintln!("ion: could not cache models for {}", peer.id);
-                        }
-                        return catalog;
-                    }
-                    eprintln!(
-                        "ion: could not refresh {}; showing cached models if available",
-                        peer.id
-                    );
-                }
-                disk::read::<Listing>(home, &peer)
-                    .and_then(|list| list.catalog(&peer))
-                    .unwrap_or_else(|| AcpCatalog::empty(peer))
+                let listing = probe(&peer, env).await;
+                (peer, listing)
             }
         })
         .buffered(4)
         .collect()
         .await
+}
+
+/// Plain listing stays offline, even for explicitly configured commands.
+pub(crate) async fn acp_catalogs(home: &IonHome, cfg: &Config, refresh: bool) -> Vec<AcpCatalog> {
+    let peers = if refresh {
+        scan(
+            cfg.acp_providers(),
+            ChildEnv::new(vec![], credential_names(cfg, None).collect()),
+        )
+        .await
+    } else {
+        cfg.acp_providers().into_iter().map(|p| (p, None)).collect()
+    };
+    peers
+        .into_iter()
+        .map(|(peer, listing)| {
+            if let Some(listing) = listing
+                && let Some(catalog) = listing.catalog(&peer)
+            {
+                if disk::write(home, &peer, &listing).is_err() {
+                    eprintln!("ion: could not cache models for {}", peer.id);
+                }
+                return catalog;
+            }
+            if refresh {
+                eprintln!(
+                    "ion: could not refresh {}; showing cached models if available",
+                    peer.id
+                );
+            }
+            cached(home, &peer).unwrap_or_else(|| AcpCatalog::empty(peer))
+        })
+        .collect()
+}
+
+pub(crate) fn client_config(peer: &AcpProvider, env: &ChildEnv) -> Option<ClientConfig> {
+    let (program, args) = peer.command.split_first()?;
+    let mut cfg = ClientConfig::new(program);
+    cfg.args = args.to_vec();
+    cfg.env_remove = env::vars_os()
+        .map(|(key, _)| key)
+        .filter(|key| !env.permits(key))
+        .collect();
+    Some(cfg)
 }
 
 async fn probe(peer: &AcpProvider, env: &ChildEnv) -> Option<Listing> {
@@ -71,15 +110,9 @@ async fn probe(peer: &AcpProvider, env: &ChildEnv) -> Option<Listing> {
     if let Some(argv) = &peer.models_command {
         return command(argv, env, &cwd).await;
     }
-    let (program, args) = peer.command.split_first()?;
-    let mut cfg = ClientConfig::new(program);
-    cfg.args = args.to_vec();
+    let mut cfg = client_config(peer, env)?;
     cfg.cwd = Some(cwd.clone());
     cfg.request_timeout = DEADLINE;
-    cfg.env_remove = env::vars_os()
-        .map(|(key, _)| key)
-        .filter(|key| !env.permits(key))
-        .collect();
     let client = AcpClient::spawn(cfg).ok()?;
     let result = async {
         client.initialize().await?;
@@ -90,6 +123,9 @@ async fn probe(peer: &AcpProvider, env: &ChildEnv) -> Option<Listing> {
     let session = result.ok()?;
     let model = session.model_select().ok()?;
     let listing = Listing {
+        efforts: ion_ai::Effort::levels()
+            .filter(|&e| session.effort_value(e).is_some())
+            .collect(),
         option: Some(model.id.into()),
         choices: model
             .choices
@@ -144,6 +180,7 @@ fn parse_models(output: &str) -> Option<Listing> {
         .collect();
     (!choices.is_empty()).then_some(Listing {
         option: None,
+        efforts: Vec::new(),
         choices,
     })
 }

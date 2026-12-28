@@ -95,6 +95,7 @@ pub async fn run_to(
         json,
         filter: (tty && !json).then(Filter::default),
         newline: false,
+        streaming_agent: false,
         settled: None,
         seq: Seq(0),
         frame: Vec::new(),
@@ -354,6 +355,7 @@ struct Output<W> {
     json: bool,
     filter: Option<Filter>,
     newline: bool,
+    streaming_agent: bool,
     settled: Option<TurnId>,
     seq: Seq,
     frame: Vec<u8>,
@@ -368,34 +370,48 @@ impl<W: AsyncWrite + Unpin> Output<W> {
         self.seq = rec.seq;
         if self.json {
             self.event(Event::Committed { record: &rec }).await?;
+        } else if let Entry::AgentProgress {
+            update: ion_session::AgentUpdate::Text(text),
+            ..
+        } = &rec.entry
+        {
+            // Agent chunks are already durable. Stream once, including across
+            // replay catch-up; the final assistant entry repeats this text.
+            self.text(text, !self.streaming_agent).await?;
+            self.streaming_agent = true;
+            tokio::time::timeout(OUTPUT_TIMEOUT, self.stdout.flush()).await??;
         } else if let Entry::AssistantCommitted { msg, .. } = &rec.entry {
+            if std::mem::take(&mut self.streaming_agent) {
+                return Ok(());
+            }
             let mut separated = false;
             for part in &msg.parts {
                 if let ContentPart::Text(text) | ContentPart::ResponsesText { text, .. } = part {
-                    let filtered;
-                    let text = match &mut self.filter {
-                        Some(filter) => {
-                            filtered = filter.strip(text);
-                            &filtered
-                        }
-                        None => text,
-                    };
-                    if text.is_empty() {
-                        continue;
-                    }
-                    if !separated && self.newline {
-                        tokio::time::timeout(OUTPUT_TIMEOUT, self.stdout.write_all(b"\n"))
-                            .await??;
-                    }
-                    separated = true;
-                    tokio::time::timeout(OUTPUT_TIMEOUT, self.stdout.write_all(text.as_bytes()))
-                        .await??;
-                    self.newline = !text.ends_with('\n');
+                    separated |= self.text(text, !separated).await?;
                 }
             }
             tokio::time::timeout(OUTPUT_TIMEOUT, self.stdout.flush()).await??;
+        } else if matches!(
+            rec.entry,
+            Entry::TurnEnded { .. } | Entry::AgentInterrupted { .. }
+        ) {
+            self.streaming_agent = false;
         }
         Ok(())
+    }
+
+    async fn text(&mut self, text: &str, first: bool) -> Result<bool> {
+        let filtered = self.filter.as_mut().map(|f| f.strip(text));
+        let text = filtered.as_deref().unwrap_or(text);
+        if text.is_empty() {
+            return Ok(false);
+        }
+        if first && self.newline {
+            tokio::time::timeout(OUTPUT_TIMEOUT, self.stdout.write_all(b"\n")).await??;
+        }
+        tokio::time::timeout(OUTPUT_TIMEOUT, self.stdout.write_all(text.as_bytes())).await??;
+        self.newline = !text.ends_with('\n');
+        Ok(true)
     }
 
     async fn event(&mut self, event: Event<'_>) -> Result<()> {

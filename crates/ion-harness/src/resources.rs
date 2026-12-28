@@ -80,11 +80,15 @@ impl ToolScope {
         self.current.env.observe(credential_names(cfg, route));
     }
 
-    pub fn switch_model(&self, mut cfg: Config, route: &Route) -> Resources {
+    pub fn save_acp_effort(&mut self, id: &str, effort: Option<ion_ai::Effort>) {
+        Arc::make_mut(&mut self.current.cfg).set_acp_effort(id, effort);
+    }
+
+    pub fn switch_model(&self, mut cfg: Config, route: Option<&Route>) -> Resources {
         // Neither the tool selection nor the live summarizer changes on model selection.
         cfg.default_tools
             .clone_from(&self.current.cfg.default_tools);
-        let mut next = self.prepare(cfg, Some(route), None);
+        let mut next = self.prepare(cfg, route, None);
         next.summary = self.current.summary.clone();
         next
     }
@@ -165,7 +169,7 @@ mod tests {
         let mut b = a.for_session(Config::default(), None);
         let mut route = Route::new("local", "model", "http://127.0.0.1:1");
         route.api_key_env = Some("next_cred".into());
-        let next = b.switch_model(Config::default(), &route);
+        let next = b.switch_model(Config::default(), Some(&route));
         assert!(!next.env.same_binding(&a.current().env));
         assert!(b.finish(next, false).is_none());
 

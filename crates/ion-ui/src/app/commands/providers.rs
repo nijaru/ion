@@ -6,7 +6,7 @@ impl ProviderInfo {
         match self.access {
             ProviderAccess::Subscription { usable, .. } => usable,
             ProviderAccess::Key { present, .. } => present || self.saved,
-            ProviderAccess::NoKey | ProviderAccess::Mixed => true,
+            ProviderAccess::NoKey | ProviderAccess::Mixed | ProviderAccess::Agent => true,
             ProviderAccess::Error(_) | ProviderAccess::Unrouted => false,
         }
     }
@@ -18,6 +18,10 @@ impl ProviderInfo {
             ProviderAccess::Key { present: true, .. } => "Environment",
             ProviderAccess::Key { .. } if self.saved => "Saved",
             ProviderAccess::Key { .. } => "Not set",
+            ProviderAccess::Agent if self.id == ion_harness::config::ANTIGRAVITY => {
+                "CLI auth via agy"
+            }
+            ProviderAccess::Agent => "CLI auth",
             ProviderAccess::NoKey => "No key",
             ProviderAccess::Mixed => "Varies by model",
             ProviderAccess::Unrouted => "Saved · No model configured",
@@ -26,6 +30,7 @@ impl ProviderInfo {
 
     fn method(&self) -> &str {
         match self.access {
+            ProviderAccess::Agent => "ACP peer",
             ProviderAccess::Subscription { .. } => "OAuth",
             ProviderAccess::Key { .. } | ProviderAccess::Unrouted => "API key",
             ProviderAccess::NoKey | ProviderAccess::Mixed => "Custom",
@@ -178,13 +183,17 @@ impl TuiApp {
         if !matches!(p.access, ProviderAccess::Unrouted) {
             rows.push(row(
                 Choice::Browse(p.id.clone()),
-                if self.current_model().is_none() {
+                if p.access == ProviderAccess::Agent {
+                    "Browse models"
+                } else if self.current_model().is_none() {
                     "Choose a model"
                 } else {
                     "Browse and refresh models"
                 },
             ));
-            rows.push(row(Choice::Connect(p.id.clone()), connect));
+            if p.access != ProviderAccess::Agent {
+                rows.push(row(Choice::Connect(p.id.clone()), connect));
+            }
             if !p.configured() {
                 rows.swap(0, 1);
             }

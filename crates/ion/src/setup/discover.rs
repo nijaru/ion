@@ -14,7 +14,7 @@ use reqwest::{
 };
 use serde_json::Value;
 
-mod acp;
+pub(super) mod acp;
 pub(crate) use acp::acp_catalogs;
 mod disk;
 
@@ -48,6 +48,7 @@ pub(super) struct Cache {
     restored: bool,
     generation: u64,
     snapshots: Snapshots,
+    peers: BTreeMap<String, Arc<ion_harness::routes::AcpCatalog>>,
 }
 
 pub(super) fn cached_literals(
@@ -71,7 +72,24 @@ pub(super) fn cached_literals(
 }
 
 impl Cache {
+    pub(super) fn peer(
+        &self,
+        peer: &ion_harness::config::AcpProvider,
+    ) -> Option<Arc<ion_harness::routes::AcpCatalog>> {
+        self.peers
+            .get(&peer.id)
+            .filter(|c| c.provider == *peer)
+            .cloned()
+    }
+
     pub(super) fn restore(&mut self, home: &IonHome, cfg: &Config) {
+        for peer in cfg.acp_providers() {
+            if self.peers.get(&peer.id).is_none_or(|c| c.provider != peer)
+                && let Some(catalog) = acp::cached(home, &peer)
+            {
+                self.peers.insert(peer.id, Arc::new(catalog));
+            }
+        }
         if self.restored {
             return;
         }
@@ -88,6 +106,9 @@ impl Cache {
     // A cancelled catalog worker never publishes. If a probe completed while
     // the first snapshot was loading, its live rows take precedence over disk.
     pub(super) fn accept_restore(&mut self, snapshot: Self) {
+        if self.generation == snapshot.generation {
+            self.peers = snapshot.peers;
+        }
         if !self.restored && self.generation == snapshot.generation {
             for (key, saved) in snapshot.snapshots {
                 self.snapshots.entry(key).or_insert(saved);
@@ -170,10 +191,16 @@ fn persist(home: &IonHome, found: Snapshots) {
     }
 }
 
+pub(super) enum Scope<'a> {
+    Picker(Option<&'a str>),
+    ColdPeers(Option<&'a str>),
+}
+
 pub(super) async fn refresh(
     home: &IonHome,
     cache: &Mutex<Cache>,
-    provider: Option<&str>,
+    scope: Scope<'_>,
+    env: Option<ion_harness::ChildEnv>,
 ) -> Result<(), String> {
     let load = || {
         let home = home.clone();
@@ -190,7 +217,29 @@ pub(super) async fn refresh(
             .map_err(|_| "Model cache unavailable".to_owned())
     };
     let cfg = load().await?;
-    let refresh = lock()?.begin(&cfg);
+    let (provider, cold) = match scope {
+        Scope::Picker(id) => (id, false),
+        Scope::ColdPeers(id) => (id, true),
+    };
+    let mut commands = if env.is_some() {
+        cfg.acp_providers()
+    } else {
+        Vec::new()
+    };
+    let refresh = {
+        let mut cache = lock()?;
+        commands.retain(|p| {
+            provider.is_none_or(|id| p.id.eq_ignore_ascii_case(id))
+                && (!cold || cache.peer(p).is_none())
+        });
+        if cold && commands.is_empty() {
+            return Ok(());
+        }
+        cache.begin(&cfg)
+    };
+    let mut env = env.unwrap_or_default();
+    env.deny(super::credential_names(&cfg, None));
+    let peers = acp::scan(commands, env);
     let provider = provider.map(str::to_owned);
     let source = home.clone();
     let client = Client::builder()
@@ -202,9 +251,10 @@ pub(super) async fn refresh(
         .map_err(|_| "Could not initialize model discovery".to_owned())?;
     let (refresh, endpoints) = tokio::task::spawn_blocking(move || {
         let providers = refresh.providers.iter().filter(|r| {
-            provider
-                .as_ref()
-                .is_none_or(|p| r.id.eq_ignore_ascii_case(p))
+            !cold
+                && provider
+                    .as_ref()
+                    .is_none_or(|p| r.id.eq_ignore_ascii_case(p))
         });
         let endpoints = endpoints(&source, providers);
         (refresh, endpoints)
@@ -221,24 +271,49 @@ pub(super) async fn refresh(
     .buffered(4);
     let mut found = Snapshots::new();
     let mut failed = Vec::new();
-    while let Some((key, seed, rows)) = probes.next().await {
-        if let Some(rows) = rows {
-            found.insert(key, Arc::new(Snapshot { seed, rows }));
-        } else {
-            failed.push(seed.provider);
+    let (listings, ()) = tokio::join!(peers, async {
+        while let Some((key, seed, rows)) = probes.next().await {
+            if let Some(rows) = rows {
+                found.insert(key, Arc::new(Snapshot { seed, rows }));
+            } else {
+                failed.push(seed.provider);
+            }
         }
-    }
+    });
     // A dropped picker can leave a blocking save running. Serialize publication
     // through the last rename, without blocking readers or new probes.
     let writes = lock()?.writes.clone();
     let permit = writes.lock_owned().await;
     let cfg = load().await?;
-    let accepted = lock()?.replace(refresh, &cfg, found);
-    if !accepted.is_empty() {
+    let current = cfg.acp_providers();
+    let mut saved = Vec::new();
+    let accepted = {
+        let mut cache = lock()?;
+        if cache.generation == refresh.generation {
+            for (peer, listing) in listings {
+                if !current.contains(&peer) {
+                    continue;
+                }
+                if let Some(listing) = listing
+                    && let Some(catalog) = listing.catalog(&peer)
+                {
+                    cache.peers.insert(peer.id.clone(), Arc::new(catalog));
+                    saved.push((peer, listing));
+                } else {
+                    failed.push(peer.id);
+                }
+            }
+        }
+        cache.replace(refresh, &cfg, found)
+    };
+    if !accepted.is_empty() || !saved.is_empty() {
         let home = home.clone();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             persist(&home, accepted);
+            for (peer, listing) in saved {
+                let _ = disk::write(&home, &peer, &listing);
+            }
         })
         .await
         .map_err(|err| err.to_string())?;
@@ -420,9 +495,15 @@ async fn large_catalog_survives_oversized_chunked_refresh_and_offline_restart() 
     });
     let cfg = home.load().unwrap();
     let cache = Mutex::new(Cache::default());
-    refresh(&home, &cache, None).await.unwrap();
+    refresh(&home, &cache, Scope::Picker(None), None)
+        .await
+        .unwrap();
     assert_eq!(cache.lock().unwrap().routes(&cfg).count(), 1000);
-    assert!(refresh(&home, &cache, None).await.is_err());
+    assert!(
+        refresh(&home, &cache, Scope::Picker(None), None)
+            .await
+            .is_err()
+    );
     assert_eq!(cache.lock().unwrap().routes(&cfg).count(), 1000);
     server.await.unwrap();
     let mut restarted = Cache::default();

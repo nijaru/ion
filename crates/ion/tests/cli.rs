@@ -66,7 +66,14 @@ impl Cli {
 
     fn cmd(&self, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_ion"));
+        // Opening a model picker must never discover a developer's real agy.
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let isolated = std::env::split_paths(&path).filter(|p| {
+            !p.join(format!("agy{}", std::env::consts::EXE_SUFFIX))
+                .is_file()
+        });
         cmd.args(args)
+            .env("PATH", std::env::join_paths(isolated).unwrap())
             .current_dir(self.path())
             .env("ION_HOME", self.home())
             .env("HOME", self.user_home())

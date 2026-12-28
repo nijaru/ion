@@ -188,7 +188,14 @@ impl RuntimeProfile {
                 ExecutionBackend::Agent(p) => serde_json::json!({"external_agent":p.peer_id()}),
             },
             self.hooks.identities(),
-            self.approval.as_ref().map(|a| a.execution_identity()),
+            // A host can keep a review inbox ready for later backend switches.
+            // Without hooks a native model cannot request approval, so attaching
+            // that inbox must not invalidate an interrupted headless turn.
+            self.approval
+                .as_ref()
+                .filter(|_| !self.hooks.is_empty()
+                    || matches!(self.backend, ExecutionBackend::Agent(_)))
+                .map(|a| a.execution_identity()),
             self.policy.execution_identity(),
         ]);
         if let Some(group) = &self.peer_group
@@ -584,6 +591,20 @@ mod tests {
             ordinary.reconcile(Some(&masked)),
             Some((_, Some(ion_ai::ContextChange::Checkpoint(_))))
         ));
+    }
+
+    #[test]
+    fn approval_affects_native_recovery_only_with_hooks() {
+        struct Review;
+        impl crate::Hook for Review {}
+        let mut p = profile(vec![], Policy::default());
+        let native = p.authority();
+        p.approval = Some(Arc::new(crate::DecisionInbox::default().sender()));
+        assert_eq!(native, p.authority());
+        p.hooks = HookPipeline::new(vec![Arc::new(Review)]);
+        let reviewed = p.authority();
+        p.approval = None;
+        assert_ne!(reviewed, p.authority());
     }
 
     #[test]

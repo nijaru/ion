@@ -83,11 +83,19 @@ impl Host<'_> {
         let mut setup = self.setup.clone();
         let cfg = self.load_config().map_err(|err| err.to_string())?;
         let route = self.binding(&cfg, &settings.model.provider.0, &settings.model.model.0);
-        let meta = self.setup.meta(&cfg, route.as_ref());
+        let peer = super::super::peer::provider(&cfg, &settings.model.provider.0);
+        let meta = match &peer {
+            Some(p) => self.peer_meta(&cfg, p, &super::super::reopen::route_id(&settings.model)),
+            None => self.setup.meta(&cfg, route.as_ref()),
+        };
         check_effort(route.as_ref(), settings.effort)
             .map_err(|err| format!("{err}; choose /thinking first"))?;
-        setup.client =
-            match route.as_ref() {
+        setup.backend = if let Some(peer) = peer {
+            setup.opts.check_peer().map_err(|e| e.to_string())?;
+            super::super::peer::backend(&peer, &self.scope.borrow().current().env)
+                .map_err(|e| e.to_string())?
+        } else {
+            ion_agent::ExecutionBackend::Model(match route.as_ref() {
                 Some(route) => match bind(&setup.home, route) {
                     Ok((client, _)) => client,
                     Err(
@@ -99,8 +107,9 @@ impl Host<'_> {
                     return Err("Current model is unavailable; choose /model".into());
                 }
                 None => super::unavailable_route(None).0,
-            };
-        if settings.model_available && !setup.client.available() {
+            })
+        };
+        if settings.model_available && setup.backend.provider().is_some_and(|p| !p.available()) {
             return Err("Current model is unavailable; run /login or choose /model".into());
         }
         setup.model = settings.model;
@@ -166,7 +175,7 @@ impl Host<'_> {
         &self,
         session: &Session,
         cfg: Config,
-        route: &Route,
+        route: Option<&Route>,
     ) -> Result<(Option<ToolUpdate>, Resources), RuntimeError> {
         let next = self.scope.borrow().switch_model(cfg, route);
         let mut setup = self.setup.clone();

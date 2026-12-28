@@ -139,12 +139,14 @@ pub async fn models(json: bool, refresh_acp: bool) -> Result<()> {
 }
 
 pub fn activate(args: RouteArgs, context_window: Option<u64>, json: bool) -> Result<()> {
-    let route = setup::set_route(&IonHome::resolve()?, args, context_window)?;
+    let home = IonHome::resolve()?;
+    let id = format!("{}/{}", args.provider, args.model);
+    let route = setup::set_route(&home, args, context_window)?;
     let mut out = io::stdout().lock();
     if json {
         line(&mut out, &route)?;
     } else {
-        writeln!(out, "Active model: {}/{}", route.provider, route.model)?;
+        writeln!(out, "Active model: {id}")?;
     }
     Ok(out.flush()?)
 }

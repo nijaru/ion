@@ -37,7 +37,7 @@ pub(super) async fn save_prefs(
 }
 
 async fn cycle(app: &TuiApp, host: &impl TuiHost, backward: bool) -> Result<String, String> {
-    let catalog = host.models().await?;
+    let catalog = host.selection_models(None).await?;
     let rows = host.cycle_order(catalog.rows, app.cycling(host, &catalog.saved));
     let mut seen = std::collections::HashSet::new();
     let rows: Vec<_> = rows
@@ -98,7 +98,7 @@ async fn change(
 ) -> Result<(), String> {
     let action = match action {
         Action::FindModel(query) => {
-            let catalog = app.model_routes(host.models().await?);
+            let catalog = app.model_routes(host.selection_models(Some(&query)).await?);
             let mut rows = catalog.rows.iter().chain(&catalog.offline);
             let found = crate::ModelQuery::resolve(&query, rows.clone().map(|r| r.id.as_str()));
             if let [i] = found.matches.as_slice()

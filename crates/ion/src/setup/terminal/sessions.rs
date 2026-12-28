@@ -11,7 +11,7 @@ use crate::{
 use ion_agent::Session;
 use ion_harness::SessionTarget;
 use ion_harness::config::Route;
-use ion_harness::routes::{UNCONFIGURED_PROVIDER, bind, resolve_effort, unavailable_route};
+use ion_harness::routes::{UNCONFIGURED_PROVIDER, bind, unavailable_route};
 use ion_session::{Seq, SqliteHistory};
 use ion_tui::PickerRow;
 use ion_ui::{SessionRows, Task};
@@ -128,60 +128,60 @@ impl Host<'_> {
             .then_some(settings.cwd);
         let cfg = self.load_config()?;
         let explicit = self.cli.model.as_deref();
-        let selected = startup::resolve(
+        let mut selected = startup::resolve(
             &setup.home,
             &cfg,
             explicit,
             target.saved(),
             startup::Mode::Terminal,
         )?;
-        let (mut route, mut client, mut model, suffix) = (
-            selected.route,
-            selected.provider.0,
-            selected.provider.1,
-            selected.effort,
-        );
         // If no default route is configured, keep a live temporary custom binding.
-        if model.provider.0 == UNCONFIGURED_PROVIDER
+        if selected.model.provider.0 == UNCONFIGURED_PROVIDER
             && settings.model.provider.0 != UNCONFIGURED_PROVIDER
             && let Some(temp) = self.setup.temporary_route(&cfg)
             && temp.provider == settings.model.provider.0
             && temp.model == settings.model.model.0
         {
-            (client, model) = bind(&setup.home, &temp)
-                .unwrap_or_else(|_| unavailable_route(Some(settings.model.clone())));
-            route = Some(temp);
+            selected = startup::Selection::native(
+                bind(&setup.home, &temp)
+                    .unwrap_or_else(|_| unavailable_route(Some(settings.model.clone()))),
+                Some(temp),
+                None,
+                None,
+            );
         }
-        setup.client = client;
-        setup.model = model;
-        let window = route.as_ref().and_then(Route::effective_context_window);
+        let route = selected.route();
+        let window = route.and_then(Route::effective_context_window);
         // Only a fork inherits temporary effort. New and resumed sessions use startup policy.
         let fork_effort = (matches!(target, Target::Fork(..))
-            && setup.model == settings.model
-            && suffix.is_none())
+            && selected.model == settings.model
+            && selected.effort.is_none())
         .then_some(settings.effort)
         .flatten();
-        setup.opts.effort = resolve_effort(
+        let (backend, effort) = selected.bind(
+            &setup.opts,
+            &self.scope.borrow().current().env,
             self.cli.tuning.thinking.map(crate::args::Thinking::effort),
-            suffix,
-            route.as_ref(),
             fork_effort,
         )?;
+        setup.backend = backend;
+        setup.opts.effort = effort;
         if explicit.is_some()
             && !matches!(target, Target::Memory)
-            && let Some(route) = &route
+            && let Some(route) = route
             && cfg.bound_route(&route.provider, &route.model).is_none()
         {
             remember_binding(&setup.home, route)?;
         }
-        let scope = self.scope.borrow().for_session(cfg, route.as_ref());
+        let scope = self.scope.borrow().for_session(cfg, route);
+        setup.model = selected.model;
         setup.env = scope.current().env.clone();
         setup.cfg = scope.current().cfg.clone();
         setup
             .opts
             .prepare_compaction(&setup.cfg.compaction, window, setup.routes(true))?;
         let (session, workspace) = setup.open_scoped(Open { cwd, target }, &scope).await?;
-        let host = Self::new(self.setup, scope, self.cli, workspace);
+        let host = Self::for_session(self.setup, &setup, scope, self.cli, workspace).await;
         host.tuning.replace(setup.opts.tuning);
         host.prefs.set(self.prefs.get());
         Ok(Task::new(session, host))

@@ -207,6 +207,7 @@ impl Config {
             ("last_model", &self.last_model),
         ] {
             if let Some(id) = id
+                && !self.acp_id(id)
                 && id
                     .split_once('/')
                     .and_then(|(p, m)| self.route(p, m))

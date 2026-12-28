@@ -68,6 +68,16 @@ pub(super) fn list(home: &IonHome, cfg: &Config) -> Result<Vec<ProviderInfo>, St
     {
         add(&r.provider, home.route_credential(&r));
     }
+    for peer in cfg.acp_providers() {
+        rows.insert(
+            peer.id.clone(),
+            ProviderInfo {
+                id: peer.id,
+                access: Access::Agent,
+                saved: false,
+            },
+        );
+    }
     // Keys outlive routes, including routes that can no longer be parsed.
     for id in store.saved_api_keys().map_err(|e| e.to_string())? {
         rows.entry(id.clone())

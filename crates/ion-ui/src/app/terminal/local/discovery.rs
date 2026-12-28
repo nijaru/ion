@@ -43,11 +43,11 @@ impl<'a> Jobs<'a> {
         self.models.sync(request.as_ref(), |&request| {
             // Resolve the provider only after the cached rows have been applied.
             let refresh = matches!(request, Models::Refresh(_)).then(|| {
-                let provider = app.session.menu.as_ref().and_then(|m| {
-                    crate::app::commands::models::resolve(&m.all_rows, &m.query)
-                        .provider
-                        .map(str::to_owned)
-                });
+                let provider = app
+                    .session
+                    .menu
+                    .as_ref()
+                    .and_then(|m| m.discovery_provider());
                 tokio::time::timeout(Duration::from_secs(15), host.discover_models(provider))
             });
             Some(async move {

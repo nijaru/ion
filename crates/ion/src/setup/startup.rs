@@ -1,10 +1,12 @@
-use ion_ai::{ModelRef, WireError};
+use ion_agent::{ExecutionBackend, ModelProvider};
+use ion_ai::{Effort, ModelRef, WireError};
 use ion_harness::routes::{ModelRoute, bind, model_ref, qualified_route, unavailable_route};
 use ion_harness::{
     auth::{AuthStatus, AuthStore, CODEX_PROVIDER_ID},
     config::{Config, ConfigError, IonHome, PROVIDERS, Route, default_model},
 };
 use ion_session::sqlite::{ReopenCut, ReopenIdentity};
+use std::sync::Arc;
 
 use super::{reopen::route_id, routes::select};
 use crate::Result;
@@ -17,10 +19,68 @@ pub(super) enum Mode {
 }
 
 pub(super) struct Selection {
-    pub route: Option<Route>,
-    pub effort: Option<ion_ai::Effort>,
-    pub provider: ModelRoute,
+    pub model: ModelRef,
+    pub source: Source,
+    pub effort: Option<Effort>,
     pub notice: Option<String>,
+}
+
+pub(super) enum Source {
+    Native(Arc<dyn ModelProvider>, Option<Route>),
+    Agent(ion_harness::config::AcpProvider, ion_ui::ModelMeta),
+}
+
+impl Selection {
+    pub(super) fn native(
+        (client, model): ModelRoute,
+        route: Option<Route>,
+        effort: Option<Effort>,
+        notice: Option<String>,
+    ) -> Self {
+        Self {
+            model,
+            source: Source::Native(client, route),
+            effort,
+            notice,
+        }
+    }
+
+    pub(super) fn route(&self) -> Option<&Route> {
+        match &self.source {
+            Source::Native(_, route) => route.as_ref(),
+            Source::Agent(..) => None,
+        }
+    }
+
+    pub(super) fn bind(
+        &self,
+        opts: &super::Options,
+        env: &ion_harness::ChildEnv,
+        explicit: Option<Effort>,
+        inherited: Option<Effort>,
+    ) -> Result<(ExecutionBackend, Option<Effort>)> {
+        let effort =
+            ion_harness::routes::resolve_effort(explicit, self.effort, self.route(), inherited)?;
+        match &self.source {
+            Source::Native(client, _) => Ok((ExecutionBackend::Model(client.clone()), effort)),
+            Source::Agent(peer, meta) => {
+                opts.check_peer()?;
+                if let Some(level) = effort
+                    && meta.efforts.is_some_and(|set| !set.contains(level))
+                {
+                    return Err(super::input(format!(
+                        "Thinking level {} is unsupported by this model",
+                        level.label()
+                    ))
+                    .into());
+                }
+                let default = meta
+                    .default_effort
+                    .filter(|&e| meta.efforts.is_none_or(|set| set.contains(e)));
+                Ok((super::peer::backend(peer, env)?, effort.or(default)))
+            }
+        }
+    }
 }
 
 pub(super) fn resolve(
@@ -35,6 +95,18 @@ pub(super) fn resolve(
     let binding = saved
         .filter(|_| required || model.is_none())
         .and_then(|s| s.model.as_ref());
+    let saved_id = binding.map(route_id);
+    let spec = saved_id
+        .as_deref()
+        .or(model)
+        .or(cfg.default_model.as_deref())
+        .or(cfg.last_model.as_deref());
+    if let Some(spec) = spec
+        && let Some(peer) =
+            super::peer::select(home, cfg, spec, binding.is_some() || model.is_none())?
+    {
+        return Ok(peer);
+    }
     let route = match binding {
         Some(saved) => qualified_route(cfg, &saved.provider.0, &saved.model.0)
             .map(|r| (r, None))
@@ -45,12 +117,7 @@ pub(super) fn resolve(
     let (route, effort, err) = match route {
         Ok((route, effort)) => match bind(home, &route) {
             Ok(provider) => {
-                return Ok(Selection {
-                    provider,
-                    route: Some(route),
-                    effort,
-                    notice: None,
-                });
+                return Ok(Selection::native(provider, Some(route), effort, None));
             }
             Err(err) => (Some(route), effort, err.into()),
         },
@@ -58,12 +125,12 @@ pub(super) fn resolve(
     };
     let unavailable = binding.cloned().or_else(|| route.as_ref().map(model_ref));
     if mode == Mode::SettleOperator && (unavailable.is_some() || model.is_none()) {
-        return Ok(Selection {
-            provider: unavailable_route(unavailable),
-            effort,
+        return Ok(Selection::native(
+            unavailable_route(unavailable),
             route,
-            notice: None,
-        });
+            effort,
+            None,
+        ));
     }
     if mode != Mode::Terminal {
         return Err(err);
@@ -97,12 +164,12 @@ pub(super) fn resolve(
                 route_id(&saved)
             ),
         };
-        return Ok(Selection {
-            provider: unavailable_route(Some(saved)),
-            effort,
+        return Ok(Selection::native(
+            unavailable_route(Some(saved)),
             route,
-            notice: Some(notice),
-        });
+            effort,
+            Some(notice),
+        ));
     }
 
     let mut providers = PROVIDERS;
@@ -126,20 +193,10 @@ pub(super) fn resolve(
                 "Using {}/{} (use /model to switch)",
                 route.provider, route.model
             );
-            return Ok(Selection {
-                provider,
-                route: Some(route),
-                effort: None,
-                notice: Some(notice),
-            });
+            return Ok(Selection::native(provider, Some(route), None, Some(notice)));
         }
     }
-    Ok(Selection {
-        provider: unavailable_route(None),
-        route: None,
-        effort: None,
-        notice: None,
-    })
+    Ok(Selection::native(unavailable_route(None), None, None, None))
 }
 
 pub(super) fn paused_notice(model: &ModelRef) -> String {
@@ -161,9 +218,9 @@ fn unavailable_active_route_keeps_its_policy_instead_of_switching() -> Result<()
     let mut cfg = Config::default();
     cfg.select_route(route.clone());
     let selected = resolve(&home, &cfg, None, None, Mode::Terminal)?;
-    assert_eq!(selected.provider.1, model_ref(&route));
+    assert_eq!(selected.model, model_ref(&route));
     assert_eq!(
-        selected.route.and_then(|r| r.context_window),
+        selected.route().and_then(|r| r.context_window),
         route.context_window
     );
     assert!(selected.notice.is_some());

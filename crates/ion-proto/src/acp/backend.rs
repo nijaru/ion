@@ -92,6 +92,7 @@ impl AgentBackend for AcpBackend {
                                 session,
                                 reviews,
                                 images,
+                                initial_effort: None,
                             }),
                         });
                     }
@@ -114,6 +115,7 @@ struct Peer {
     session: PeerSession,
     reviews: mpsc::Receiver<PermissionRequest>,
     images: bool,
+    initial_effort: Option<(String, String)>,
 }
 
 impl AgentSession for Peer {
@@ -131,28 +133,62 @@ impl AgentSession for Peer {
             // Antigravity discovery groups effort-suffixed IDs. Only expand
             // such a family if this live session actually advertises the ID.
             // Other peers' IDs are opaque, even if they end in `-high`.
-            let variant =
-                effort
-                    .filter(|_| model.provider.0 == "antigravity")
-                    .map(|level| format!("{}-{}", model.model.0, level.label()))
-                    .filter(|id| {
-                        select.choices.iter().any(|(value, _)| value == id)
-                            || self.session.config_options.iter().any(|opt| {
-                                opt["id"] == select.id && opt["currentValue"] == id.as_str()
-                            })
-                    });
-            let separate = effort.filter(|_| variant.is_none());
-            let mut selections = vec![(
-                select.id.to_owned(),
-                variant.unwrap_or_else(|| model.model.0.clone()),
-            )];
-            if let Some(level) = separate {
-                selections.push(("thought_level".into(), level.label().into()));
-            }
+            let current = self
+                .session
+                .config_options
+                .iter()
+                .find(|o| o["id"] == select.id)
+                .and_then(|o| o["currentValue"].as_str());
+            let offered =
+                |id: &str| current == Some(id) || select.choices.iter().any(|(v, _)| *v == id);
+            let variant = |level: Effort| {
+                let id = format!("{}-{}", model.model.0, level.label());
+                offered(&id).then_some(id)
+            };
+            let variant = if model.provider.0 != "antigravity" {
+                None
+            } else if let Some(level) = effort {
+                variant(level)
+            } else if !offered(&model.model.0) {
+                Effort::levels().find_map(variant)
+            } else {
+                None
+            };
+            let separate = variant.is_none();
+            let value = variant.unwrap_or_else(|| model.model.0.clone());
+            let switched = current != Some(&value);
+            let model_option = (select.id.to_owned(), value);
             self.client
-                .configure(&mut self.session, &selections)
+                .configure(&mut self.session, std::slice::from_ref(&model_option))
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string())?;
+            if switched || self.initial_effort.is_none() {
+                self.initial_effort = self
+                    .session
+                    .effort_option()
+                    .map(|(id, value)| (id.into(), value.into()));
+            }
+            if !separate {
+                return Ok(());
+            }
+            let selection = match effort {
+                Some(level) => {
+                    let value = self.session.effort_value(level).ok_or_else(|| {
+                        format!("Peer does not offer thinking level {}", level.label())
+                    })?;
+                    self.session
+                        .effort_option()
+                        .map(|(id, _)| (id.into(), value.into()))
+                }
+                None => self.initial_effort.clone(),
+            };
+            if let Some(selection) = selection {
+                self.client
+                    .configure(&mut self.session, &[model_option, selection])
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(())
         })
     }
 

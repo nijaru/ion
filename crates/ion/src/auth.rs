@@ -187,6 +187,14 @@ pub async fn login_provider(
     if !valid_provider_id(provider) {
         return Err(AuthError::ProviderId.into());
     }
+    if home
+        .load()
+        .is_ok_and(|cfg| cfg.acp_providers().iter().any(|p| p.id == provider))
+    {
+        return Err(
+            invalid("ACP peers manage their own credentials; sign in with the peer CLI").into(),
+        );
+    }
     if no_browser || device_auth {
         return Err(invalid("--no-browser and --device-auth only apply to openai-codex").into());
     }

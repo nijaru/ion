@@ -18,6 +18,7 @@ pub enum ProviderAccess {
     Subscription { status: String, usable: bool },
     Key { env: Option<String>, present: bool },
     NoKey,
+    Agent,
     Mixed,
     Unrouted,
     Error(String),
@@ -121,7 +122,7 @@ impl ModelSwitch {
 
     pub async fn apply(
         session: &Session,
-        (client, model): ModelRoute,
+        (backend, model): (ion_agent::ExecutionBackend, ModelRef),
         meta: ModelMeta,
         effort: Option<Effort>,
         tools: Option<ToolUpdate>,
@@ -135,8 +136,8 @@ impl ModelSwitch {
             ));
         }
         session
-            .set_model(
-                client,
+            .set_backend(
+                backend,
                 model,
                 meta.context_window,
                 effort.or(meta.effective_default()),
@@ -371,6 +372,11 @@ pub trait TuiHost: Sized {
             .collect()
     }
 
+    /// Explicit selection and cycling can require a cold peer catalog.
+    async fn selection_models(&self, _query: Option<&str>) -> Result<ModelCatalog, String> {
+        self.models().await
+    }
+
     /// Refresh the snapshot returned by `models`. Dropped when the picker closes.
     async fn discover_models(&self, _provider: Option<String>) -> Result<(), String> {
         Ok(())
@@ -483,7 +489,14 @@ pub trait TuiHost: Sized {
         }
         let route = self.model(id).await?;
         let meta = self.model_meta(&route.1);
-        ModelSwitch::apply(session, route, meta, effort, None).await
+        ModelSwitch::apply(
+            session,
+            (ion_agent::ExecutionBackend::Model(route.0), route.1),
+            meta,
+            effort,
+            None,
+        )
+        .await
     }
 
     async fn save_model_effort(

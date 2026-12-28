@@ -1,13 +1,39 @@
 use super::{Host, Setup};
 use crate::{
     Result,
-    setup::{input, profile, reopen::route_id, routes::custom_model},
+    setup::{input, peer, profile, reopen::route_id, routes::custom_model},
 };
 use ion_agent::Session;
 use ion_ai::{Effort, ModelRef};
-use ion_harness::config::{Config, Credentials, Route};
+use ion_harness::config::{AcpProvider, Config, Credentials, Route};
 use ion_harness::routes::{ModelBinding, check_effort};
 use ion_ui::{ModelMeta, ModelPricing, ModelSave, ModelSwitch};
+
+enum Choice {
+    Model(Route),
+    Agent(AcpProvider),
+}
+
+fn remember_id(cfg: &mut Config, id: &str, save: ModelSave) -> Result<()> {
+    match save {
+        ModelSave::Pin => {
+            cfg.default_model = Some(id.into());
+            cfg.last_model = None;
+        }
+        ModelSave::Unpin => {
+            if cfg.default_model.as_deref() != Some(id) {
+                return Err(input("pinned model changed during selection").into());
+            }
+            cfg.default_model = None;
+        }
+        ModelSave::Temporary => return Ok(()),
+        ModelSave::Remember => {}
+    }
+    if cfg.default_model.is_none() {
+        cfg.last_model = Some(id.into());
+    }
+    Ok(())
+}
 
 impl Setup {
     // A memory-only launch has no disk binding. Keep it only while the
@@ -77,15 +103,41 @@ impl Host<'_> {
         found.cloned()
     }
 
-    fn configured(&self, id: &str) -> Result<(Config, Route)> {
-        let cfg = self.setup.home.load()?;
-        let route = id
-            .split_once('/')
-            .and_then(|(p, m)| self.route_in(&cfg, p, m));
-        self.scope.borrow().observe(&cfg, route.as_ref());
-        let route =
-            route.ok_or_else(|| input(format!("unknown route {id}; configure it with ion use")))?;
-        Ok((cfg, route))
+    pub(super) fn peer_meta(&self, cfg: &Config, peer: &AcpProvider, id: &str) -> ModelMeta {
+        let cached = self
+            .discovered
+            .lock()
+            .ok()
+            .and_then(|cache| cache.peer(peer));
+        let catalog = cached.or_else(|| {
+            super::discover::acp::cached(&self.setup.home, peer).map(std::sync::Arc::new)
+        });
+        peer::meta(cfg, id, catalog.as_deref())
+    }
+
+    fn remember_peer(
+        &self,
+        peer: &AcpProvider,
+        id: &str,
+        save: ModelSave,
+        before: Option<Effort>,
+        effort: Option<Effort>,
+    ) -> std::result::Result<(), String> {
+        self.setup
+            .home
+            .update_config(|cfg| -> Result<()> {
+                if peer::provider(cfg, &peer.id).as_ref() != Some(peer)
+                    || cfg.acp_effort(id) != before
+                {
+                    return Err(input("ACP model settings changed; /reload before saving").into());
+                }
+                remember_id(cfg, id, save)?;
+                cfg.set_acp_effort(id, effort);
+                Ok(())
+            })
+            .map_err(|e| e.to_string())?;
+        self.scope.borrow_mut().save_acp_effort(id, effort);
+        Ok(())
     }
 
     pub(super) fn remember(
@@ -106,22 +158,7 @@ impl Host<'_> {
                         selected.fast = fast;
                     }
                     let id = format!("{}/{}", selected.provider, selected.model);
-                    match options.save {
-                        ModelSave::Pin => {
-                            cfg.default_model = Some(id.clone());
-                            cfg.last_model = None;
-                        }
-                        ModelSave::Unpin => {
-                            if cfg.default_model.as_ref() != Some(&id) {
-                                return Err(input("pinned model changed during selection").into());
-                            }
-                            cfg.default_model = None;
-                        }
-                        _ => {}
-                    }
-                    if cfg.default_model.is_none() {
-                        cfg.last_model = Some(id);
-                    }
+                    remember_id(cfg, &id, options.save)?;
                 }
                 cfg.update_route(selected.clone());
                 Ok(())
@@ -138,18 +175,49 @@ impl Host<'_> {
         options: ion_ui::ModelOptions,
     ) -> std::result::Result<(ModelSwitch, Option<String>), String> {
         let ion_ui::ModelOptions { effort, save, fast } = options;
-        let (cfg, route) = self.configured(id).map_err(|e| e.to_string())?;
-        let binding = ModelBinding::resolve(&self.setup.home, &route, fast, Credentials::Current)
-            .map_err(|e| e.to_string())?;
-        let mut meta = self.setup.meta(&cfg, Some(&route));
-        meta.fast = binding.fast;
-        // A discovered endpoint must be resolvable on resume without rediscovery.
-        let persist = save != ModelSave::Temporary
-            || self.binding(&cfg, &route.provider, &route.model).as_ref() != Some(&route);
+        let cfg = self.load_config().map_err(|e| e.to_string())?;
+        let (p, m) = id.split_once('/').ok_or("Expected provider/model")?;
+        let mut persist = save != ModelSave::Temporary;
+        let (backend, meta, env, choice) = if let Some(route) = self.route_in(&cfg, p, m) {
+            self.scope.borrow().observe(&cfg, Some(&route));
+            let binding =
+                ModelBinding::resolve(&self.setup.home, &route, fast, Credentials::Current)
+                    .map_err(|e| e.to_string())?;
+            let mut meta = self.setup.meta(&cfg, Some(&route));
+            meta.fast = binding.fast;
+            // A discovered endpoint must be resolvable on resume without rediscovery.
+            persist |= self.binding(&cfg, p, m).as_ref() != Some(&route);
+            let (client, model) = binding.client;
+            (
+                (ion_agent::ExecutionBackend::Model(client), model),
+                meta,
+                binding.env,
+                Choice::Model(route),
+            )
+        } else if let Some(peer) = peer::provider(&cfg, p) {
+            self.setup.opts.check_peer().map_err(|e| e.to_string())?;
+            if fast == Some(true) {
+                return Err("Fast mode is unavailable".into());
+            }
+            let meta = self.peer_meta(&cfg, &peer, id);
+            let backend = peer::backend(&peer, &self.scope.borrow().current().env)
+                .map_err(|e| e.to_string())?;
+            let model = ModelRef {
+                provider: ion_ai::ProviderId(p.into()),
+                model: ion_ai::ModelId(m.into()),
+            };
+            ((backend, model), meta, None, Choice::Agent(peer))
+        } else {
+            return Err(format!("unknown route {id}; configure it with ion use"));
+        };
+        let route = match &choice {
+            Choice::Model(route) => Some(route),
+            Choice::Agent(_) => None,
+        };
         let (tools, next) = self
-            .prepare_tools(session, cfg, &route)
+            .prepare_tools(session, cfg, route)
             .map_err(|e| e.to_string())?;
-        let selected = ModelSwitch::apply(session, binding.client, meta, effort, tools).await;
+        let selected = ModelSwitch::apply(session, backend, meta, effort, tools).await;
         let retired = self
             .retire(next, selected.is_ok())
             .await
@@ -159,7 +227,17 @@ impl Host<'_> {
             Err(cleanup) => format!("{err}; closing unused tools: {cleanup}"),
         })?;
         if persist {
-            match self.remember(route, options) {
+            let remembered = match choice {
+                Choice::Model(route) => self.remember(route, options),
+                Choice::Agent(peer) => self.remember_peer(
+                    &peer,
+                    id,
+                    save,
+                    meta.default_effort,
+                    effort.or(meta.default_effort),
+                ),
+            };
+            match remembered {
                 Ok(()) => {
                     if save != ModelSave::Temporary {
                         selected.meta.default_effort = effort.or(selected.meta.default_effort);
@@ -185,7 +263,7 @@ impl Host<'_> {
                 .warnings
                 .push(format!("could not retire old tools: {err}"));
         }
-        Ok((selected, binding.env))
+        Ok((selected, env))
     }
 
     pub(super) async fn save_effort(
@@ -195,6 +273,21 @@ impl Host<'_> {
         effort: Option<Effort>,
     ) -> std::result::Result<(), String> {
         let (provider, id) = (&model.provider.0, &model.model.0);
+        let cfg = self.scope.borrow().current().cfg.clone();
+        if let Some(peer) = peer::provider(&cfg, provider) {
+            let key = route_id(model);
+            let meta = self.peer_meta(&cfg, &peer, &key);
+            if effort.is_some_and(|e| meta.efforts.is_some_and(|levels| !levels.contains(e))) {
+                return Err("Unsupported ACP thinking level".into());
+            }
+            return self.remember_peer(
+                &peer,
+                &key,
+                ModelSave::Temporary,
+                meta.default_effort,
+                effort,
+            );
+        }
         let accepted = self
             .accepted_route(model, false)
             .ok_or_else(|| format!("Unknown route {}", route_id(model)))?;

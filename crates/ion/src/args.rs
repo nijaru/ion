@@ -53,6 +53,9 @@ pub struct Cli {
     /// Print the answer and exit. Also used automatically when stdout is redirected.
     #[arg(short, long)]
     pub print: bool,
+    /// Submit a prompt in print mode. Repeat for successive turns.
+    #[arg(long = "prompt", value_name = "TEXT", conflicts_with = "prompts")]
+    pub print_prompts: Vec<String>,
     /// Prompts to submit. Use -- before a prompt that starts with a hyphen.
     #[arg(value_name = "PROMPT")]
     pub prompts: Vec<String>,
@@ -105,8 +108,8 @@ fn scope_options(cmd: clap::Command) -> clap::Command {
                     "use" | "config" | "access" | "models" | "inspect" | "acp"
                 ),
                 "context_window" => matches!(name, "use" | "rpc" | "acp"),
-                "print" | "prompts" | "timeout" | "fullscreen" | "inline" | "review_bash"
-                | "models" => false,
+                "print" | "print_prompts" | "prompts" | "timeout" | "fullscreen" | "inline"
+                | "review_bash" | "models" => false,
                 _ => matches!(name, "rpc" | "acp"),
             };
             if !shared {

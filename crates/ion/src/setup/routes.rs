@@ -27,8 +27,39 @@ fn base(url: &str) -> &str {
         .unwrap_or(url)
 }
 
-pub fn set_route(home: &IonHome, args: RouteArgs, context_window: Option<u64>) -> Result<Route> {
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+pub enum SelectedRoute {
+    Model(Route),
+    Agent {
+        backend: &'static str,
+        provider: String,
+        model: String,
+    },
+}
+
+pub fn set_route(
+    home: &IonHome,
+    args: RouteArgs,
+    context_window: Option<u64>,
+) -> Result<SelectedRoute> {
     home.update_config(|cfg| {
+        if args.endpoint.is_none() && super::peer::provider(cfg, &args.provider).is_some() {
+            if args.wire.is_some()
+                || args.chat_token_field.is_some()
+                || args.api_key_env.is_some()
+                || context_window.is_some()
+            {
+                return Err(input("ACP peers do not accept HTTP or context window options").into());
+            }
+            cfg.default_model = Some(format!("{}/{}", args.provider, args.model));
+            cfg.last_model = None;
+            return Ok(SelectedRoute::Agent {
+                backend: "acp",
+                provider: args.provider,
+                model: args.model,
+            });
+        }
         let saved = cfg.route(&args.provider, &args.model);
         let mut route = match &args.endpoint {
             Some(url) => cfg
@@ -63,7 +94,7 @@ pub fn set_route(home: &IonHome, args: RouteArgs, context_window: Option<u64>) -
             route.context_window = context_window;
         }
         cfg.select_route(route.clone());
-        Ok(route)
+        Ok(SelectedRoute::Model(route))
     })
 }
 

@@ -49,7 +49,11 @@ fn main() -> ExitCode {
 
 #[tokio::main]
 async fn launch(program_resume: Option<ProgramResume>) -> ExitCode {
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
+    if !cli.print_prompts.is_empty() {
+        cli.print = true;
+        cli.prompts = std::mem::take(&mut cli.print_prompts);
+    }
     let headless = cli.cmd.is_none() && (cli.print || !io::stdout().is_terminal());
     if let Err(err) = cli.validate(headless) {
         err.exit();
@@ -195,7 +199,7 @@ async fn run_session(
     let result = async {
         let scope = setup.tool_scope();
         let (session, workspace) = setup.open_scoped(open, &scope).await?;
-        let host = setup::Host::new(&setup, scope, &cli, workspace);
+        let host = setup::Host::for_session(&setup, &setup, scope, &cli, workspace).await;
         let mut task = ion_ui::Task::new(session, host);
         let mode = if cli.fullscreen || (!cli.inline && setup.fullscreen()) {
             ion_ui::Mode::Fullscreen

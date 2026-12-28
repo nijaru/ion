@@ -1,5 +1,6 @@
 use std::{env, io};
 
+use ion_ai::Effort;
 use serde::{Deserialize, Serialize};
 
 use super::{Config, PROVIDERS, valid_provider_id};
@@ -85,7 +86,49 @@ impl AcpProvider {
     }
 }
 
+crate::object::config_object!(AcpPreference);
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
+pub struct AcpPreference {
+    pub model: String,
+    pub default_effort: Effort,
+}
+
 impl Config {
+    // Config validity must not depend on whether agy is currently on PATH.
+    pub(super) fn acp_id(&self, id: &str) -> bool {
+        id.split_once('/').is_some_and(|(provider, model)| {
+            !model.is_empty()
+                && model.trim() == model
+                && model.len() <= 1024
+                && !model.chars().any(char::is_control)
+                && (self.acp.iter().any(|p| p.id == provider)
+                    || (provider == ANTIGRAVITY
+                        && !self
+                            .providers
+                            .iter()
+                            .any(|p| p.id.eq_ignore_ascii_case(provider))))
+        })
+    }
+
+    pub fn acp_effort(&self, id: &str) -> Option<Effort> {
+        self.acp_preferences
+            .iter()
+            .find(|p| p.model == id)
+            .map(|p| p.default_effort)
+    }
+
+    pub fn set_acp_effort(&mut self, id: &str, effort: Option<Effort>) {
+        self.acp_preferences.retain(|p| p.model != id);
+        if let Some(default_effort) = effort {
+            self.acp_preferences.push(AcpPreference {
+                model: id.into(),
+                default_effort,
+            });
+        }
+    }
+
     pub(super) fn check_acp(&self) -> io::Result<()> {
         let mut ids: std::collections::HashSet<_> = self
             .providers
@@ -99,6 +142,15 @@ impl Config {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     format!("duplicate ACP provider {}", peer.id),
+                ));
+            }
+        }
+        let mut models = std::collections::HashSet::new();
+        for preference in &self.acp_preferences {
+            if !self.acp_id(&preference.model) || !models.insert(&preference.model) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("invalid or duplicate ACP preference {}", preference.model),
                 ));
             }
         }

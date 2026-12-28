@@ -4,6 +4,7 @@ use routes::known_provider;
 pub use routes::set_route;
 mod discover;
 pub(crate) use discover::acp_catalogs;
+mod peer;
 mod profile;
 mod reopen;
 mod startup;
@@ -18,7 +19,7 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-use ion_agent::{ModelProvider, RuntimeError, Session};
+use ion_agent::{ExecutionBackend, RuntimeError, Session};
 use ion_ai::ModelRef;
 use ion_harness::prompt::WorkspaceResources;
 use ion_harness::{
@@ -26,7 +27,7 @@ use ion_harness::{
     config::{Config, ConfigError, IonHome, Route},
     mcp::{McpConfig, McpManager},
     resources::{ToolScope, credential_names, manager},
-    routes::{ConfiguredRoutes, resolve_effort},
+    routes::ConfiguredRoutes,
     worktree::Worktree,
 };
 use ion_proto::acp::SessionFactory;
@@ -38,7 +39,7 @@ use crate::{Result, args::Cli, setup::profile::Options};
 #[derive(Clone)]
 pub struct Setup {
     home: IonHome,
-    client: Arc<dyn ModelProvider>,
+    backend: ExecutionBackend,
     model: ModelRef,
     cfg: Arc<Config>,
     temporary_model: bool,
@@ -171,21 +172,17 @@ impl LaunchPolicy {
         // Delegated sessions reuse this callback after the TUI owns stderr.
         opts.warn_instructions &= mode != startup::Mode::Terminal;
         opts.inbox = (mode == startup::Mode::Terminal).then(ion_agent::DecisionInbox::default);
-        let startup::Selection {
-            route,
-            provider: (client, model),
-            effort,
-            notice,
-        } = startup::resolve(&home, &cfg, model.as_deref(), saved, mode)?;
-        let route = route.as_ref();
+        let selected = startup::resolve(&home, &cfg, model.as_deref(), saved, mode)?;
+        let route = selected.route();
         let route_window = route.and_then(Route::effective_context_window);
-        opts.effort = resolve_effort(opts.effort, effort, route, None)?;
         let mut env = ChildEnv::default();
         env.deny(credential_names(&cfg, route));
+        let (backend, effort) = selected.bind(&opts, &env, opts.effort, None)?;
+        opts.effort = effort;
         let mut setup = Setup {
             home,
-            client,
-            model,
+            backend,
+            model: selected.model.clone(),
             cfg,
             temporary_model: false,
             opts,
@@ -211,7 +208,7 @@ impl LaunchPolicy {
             }
             Arc::make_mut(&mut setup.cfg).update_route(route.clone());
         }
-        Ok((setup, notice))
+        Ok((setup, selected.notice))
     }
 }
 
@@ -267,7 +264,8 @@ fn acp_factory(
 
 impl Setup {
     pub fn needs_login(&self) -> bool {
-        !self.client.available()
+        self.backend.provider().is_some_and(|p| !p.available())
+            && self.cfg.acp_providers().is_empty()
     }
 
     pub fn fullscreen(&self) -> bool {

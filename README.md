@@ -275,15 +275,27 @@ instructions, skills, and MCP definitions but doesn't merge project settings.
 While idle, `/reload` rereads
 configuration and those resources without changing the model or working directory.
 
-**ACP model discovery.** `ion models --refresh-acp` refreshes the local catalog
-for trusted ACP agents. With `agy` on `PATH`, Ion detects `antigravity`, runs
-`agy models`, and groups variants such as `gemini-4-neon-high` under
-`antigravity/gemini-4-neon` with the advertised thinking levels. The peer
-manages authentication. Plain `ion models` reads the cache without starting
-agents. `--json` lists the provider IDs in `acp_providers` and marks their
-model rows with `"backend":"acp"`.
+### Antigravity and other ACP agents
 
-To configure a peer explicitly, add an `acp` array to `config.json`:
+Install `agy`, sign in with the Antigravity CLI and put it on `PATH`. Open
+`/model` (`Ctrl+L`): `antigravity/*` appears alongside native models. Ion
+shows cached choices first, then refreshes them in the background. It groups
+variants such as `gemini-4-neon-high` under `antigravity/gemini-4-neon`.
+Press `Enter` to switch, `→` to inspect effort choices or `Shift+Tab` to
+cycle them after switching. Favorites, reordering, default pins and `Ctrl+P`
+work the same as for [other models](#selected-models).
+
+```sh
+ion models --refresh-acp                 # Discover models without prompting
+ion use antigravity gemini-4-neon        # Pin a model from the listing
+ion --model antigravity/gemini-4-neon --thinking high --prompt "Review this diff"
+```
+
+`--prompt TEXT` selects print mode like `-p TEXT`. In the TUI, use
+`/model antigravity/gemini-4-neon` or `/providers` → **antigravity** →
+**Browse models**. Sign in with the peer's CLI, not `ion login`.
+
+To add another trusted ACP peer, put its command in `$ION_HOME/config.json`:
 
 ```json
 {
@@ -300,13 +312,29 @@ A `models_command` prints one model ID and display name per line, separated
 by a tab. For other peers without a listing command, refresh starts the agent
 and opens an ACP session in a temporary directory to read its model select
 from `configOptions`. It sends no prompt. Only configure programs you trust.
-The CLI and TUI catalog is discovery-only: `ion use`, `/model` and `/providers`
-don't run these agents yet. Use `ion acp connect` to prompt a peer directly.
-Native SDK hosts can select `ExecutionBackend::Agent` with
-[`ion_proto::acp::AcpBackend`](crates/ion-proto/src/acp/backend.rs) for
-[stateful execution and resume](docs/architecture.md#native-session-ownership).
+Plain `ion models` stays offline. `--json` lists `acp_providers` and marks
+their models with `"backend":"acp"`.
 
-**Custom models.** For an OpenAI-compatible server, use the API base URL
+**Peers run their own tools with host access.** Ion requires full access for
+these routes. Its tool filters and `--review-bash` don't constrain a peer.
+When the peer requests permission, press `Alt+R` to review and allow once or
+deny. Print mode never grants permission. A peer can act without asking.
+
+Ion applies model and effort changes on the same peer before the next prompt.
+Switching agents or returning to a native model carries the public conversation
+forward. `/resume` and `--session` reuse the saved route and try `session/load`
+on a matching peer. [Execution and recovery details](docs/architecture.md#native-session-ownership).
+
+For a one-shot invocation without configuring a provider, use
+[`ion acp connect`](#automation-and-rust-sdk):
+
+```sh
+ion acp connect --prompt "Describe this project" -- agy acp
+```
+
+### Custom models and API providers
+
+For an OpenAI-compatible server, use the API base URL
 without `/chat/completions` and the exact model ID the server advertises:
 
 ```sh

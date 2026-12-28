@@ -677,12 +677,12 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         Cli::try_parse_from(["ion", "--read-only", "--no-instructions", "--no-skills"]).unwrap();
     let mut setup = Setup {
         home: IonHome::new(dir.path().join("ion")),
-        client: Arc::new(ScriptedProvider::new([Response {
+        backend: ion_agent::ExecutionBackend::Model(Arc::new(ScriptedProvider::new([Response {
             parts: vec![ContentPart::Text("done".into())],
             stop: StopReason::EndTurn,
             usage: None,
             response_id: None,
-        }])),
+        }]))),
         model: model_ref(&route),
         temporary_model: false,
         cfg: Arc::new({
@@ -843,8 +843,8 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     assert!(settings.auto_compact);
     source.set_effort(Some(Effort::High)).await.unwrap();
     source
-        .set_model(
-            setup.client.clone(),
+        .set_backend(
+            setup.backend.clone(),
             settings.model,
             settings.context_window,
             Some(Effort::High),

@@ -44,7 +44,11 @@ impl<'a> AcpRoute<'a> {
         match effort {
             None if self.literal => Some(Cow::Borrowed(self.model)),
             Some(level) if self.enabled_efforts.contains(&level) => {
-                Some(Cow::Owned(format!("{}-{}", self.model, level.label())))
+                if self.provider.id == ANTIGRAVITY {
+                    Some(Cow::Owned(format!("{}-{}", self.model, level.label())))
+                } else {
+                    Some(Cow::Borrowed(self.model))
+                }
             }
             _ => None,
         }
@@ -120,6 +124,16 @@ impl AcpCatalog {
             option,
             models,
         })
+    }
+
+    /// A separate select does not change the model ID on generic peers.
+    pub fn with_efforts(mut self, levels: &[Effort]) -> Self {
+        if self.provider.id != ANTIGRAVITY {
+            for model in self.models.values_mut() {
+                model.levels = Effort::levels().filter(|e| levels.contains(e)).collect();
+            }
+        }
+        self
     }
 
     pub fn routes(&self) -> impl Iterator<Item = AcpRoute<'_>> {

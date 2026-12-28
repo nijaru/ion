@@ -44,6 +44,44 @@ impl PeerSession {
         Ok(ModelSelect { id, choices })
     }
 
+    /// Return only unambiguous effort labels, retaining the peer's opaque option
+    /// and value IDs. The model selection can replace this entire select.
+    pub fn effort_option(&self) -> Option<(&str, &str)> {
+        let mut choices = self.config_options.iter().filter(|opt| {
+            opt["type"] == "select"
+                && ["category", "id"].iter().any(|key| {
+                    matches!(
+                        opt[*key].as_str(),
+                        Some("thought_level" | "reasoning_effort" | "effort")
+                    )
+                })
+        });
+        let option = choices.next()?;
+        if choices.next().is_some() {
+            return None;
+        }
+        Some((option["id"].as_str()?, option["currentValue"].as_str()?))
+    }
+
+    pub fn effort_value(&self, level: ion_agent::Effort) -> Option<&str> {
+        let (id, current) = self.effort_option()?;
+        let option = self.option(id).ok()?;
+        // Some set_config_option acknowledgements contain only currentValue.
+        // It is safe to reuse that value, not to infer other supported levels.
+        if current.eq_ignore_ascii_case(level.label()) {
+            return Some(current);
+        }
+        let mut matches = entries(option).filter_map(|entry| {
+            let value = entry["value"].as_str()?;
+            let label = ion_agent::Effort::levels()
+                .find(|e| value.eq_ignore_ascii_case(e.label()))
+                .map_or_else(|| entry["name"].as_str().unwrap_or(value), |e| e.label());
+            label.eq_ignore_ascii_case(level.label()).then_some(value)
+        });
+        let value = matches.next()?;
+        matches.next().is_none().then_some(value)
+    }
+
     pub(super) fn open(id: String, mut result: Value) -> Result<Self, ProtoError> {
         let config_options = match result.get_mut("configOptions").map(Value::take) {
             None | Some(Value::Null) => Vec::new(),

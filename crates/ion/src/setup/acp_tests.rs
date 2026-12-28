@@ -87,7 +87,7 @@ for line in sys.stdin:
     }));
     let setup = Setup {
         home: IonHome::new(dir.path().into()),
-        client: Arc::new(p),
+        backend: ExecutionBackend::Model(Arc::new(p)),
         model: ModelRef {
             provider: ProviderId("script".into()),
             model: ModelId("test".into()),

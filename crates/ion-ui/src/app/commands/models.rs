@@ -225,6 +225,17 @@ impl Menu {
         self.query_changed();
     }
 
+    pub(in crate::app) fn discovery_provider(&self) -> Option<String> {
+        if let MenuScreen::Models(browser) = &self.screen
+            && browser.filter.is_some()
+        {
+            return browser.filter.clone();
+        }
+        resolve(&self.all_rows, &self.query)
+            .provider
+            .map(str::to_owned)
+    }
+
     fn provider_options(&self) -> Vec<Option<&str>> {
         let providers = self.providers().collect::<std::collections::BTreeSet<_>>();
         std::iter::once(None)
@@ -541,7 +552,9 @@ impl TuiApp {
             let selected = menu
                 .picker
                 .selected()
-                .filter(|_| browser.navigated || !menu.query.trim().is_empty())
+                // Don't let an automatic offline match mask a newly discovered
+                // ready model. Always preserve deliberate navigation.
+                .filter(|r| browser.navigated || (r.available && !menu.query.trim().is_empty()))
                 .map(|row| row.id.clone());
             // Only a catalog refresh can remove a provider. Don't silently
             // fall back to unrelated models while the first results load.

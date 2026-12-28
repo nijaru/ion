@@ -76,6 +76,15 @@ impl Options {
         }
     }
 
+    pub(super) fn check_peer(&self) -> io::Result<()> {
+        if !self.external_tools() {
+            return Err(input(
+                "ACP peers run their own tools and require full access without --no-tools",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn external_tools(&self) -> bool {
         self.tool_selection(None).allows_external()
     }
@@ -193,19 +202,23 @@ impl Setup {
     ) -> Result<(Runtime, WorkspaceResources), RuntimeError> {
         let opts = &self.opts;
         let t = &opts.tuning;
-        let mut builder = Runtime::builder(self.client.clone(), self.model.clone())
+        let mut builder = ion_agent::RuntimeBuilder::new(self.backend.clone(), self.model.clone())
             .cwd(cwd)
             .cache_retention(t.cache_retention.unwrap_or(self.cfg.cache_retention))
             .compaction(opts.compaction.clone());
         if opts.review_bash {
-            let inbox = opts.inbox.as_ref().ok_or_else(|| {
-                RuntimeError::InvalidConfig("--review-bash requires an interactive terminal".into())
-            })?;
-            builder = builder
-                .hooks(ion_agent::HookPipeline::new(vec![Arc::new(
-                    ion_harness::ReviewBash,
-                )]))
-                .approval(inbox.sender());
+            if opts.inbox.is_none() {
+                return Err(RuntimeError::InvalidConfig(
+                    "--review-bash requires an interactive terminal".into(),
+                ));
+            }
+            builder = builder.hooks(ion_agent::HookPipeline::new(vec![Arc::new(
+                ion_harness::ReviewBash,
+            )]));
+        }
+        // External agents can request review even without Ion's Bash hook.
+        if let Some(inbox) = &opts.inbox {
+            builder = builder.approval(inbox.sender());
         }
         if let Some(level) = opts.effort {
             builder = builder.effort(level);
@@ -380,7 +393,7 @@ mod tests {
         .unwrap();
         let mut setup = Setup {
             home: IonHome::new(cwd.join("ion-home")),
-            client: Arc::new(ScriptedProvider::new([])),
+            backend: ion_agent::ExecutionBackend::Model(Arc::new(ScriptedProvider::new([]))),
             model: ModelRef {
                 provider: ProviderId("local".into()),
                 model: ModelId("test".into()),

@@ -61,6 +61,21 @@ impl Setup {
                 }
             })
             .collect();
+        for peer in cfg.acp_providers().iter().filter_map(|p| cache.peer(p)) {
+            for route in peer.routes() {
+                let id = format!("{}/{}", route.provider.id, route.model);
+                facts.entry(id.clone()).or_default().controls = Some(ion_ui::ModelMeta {
+                    default_effort: cfg.acp_effort(&id),
+                    efforts: Some(route.enabled_efforts.iter().copied().collect()),
+                    ..Default::default()
+                });
+                rows.push(PickerRow {
+                    label: id.clone(),
+                    id,
+                    available: self.opts.external_tools(),
+                });
+            }
+        }
         for id in conflicts {
             seen.insert(id.clone());
             facts.entry(id.clone()).or_default().connection_conflict = true;
