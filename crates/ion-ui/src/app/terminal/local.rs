@@ -96,12 +96,9 @@ async fn interact<W: Write, H: TuiHost>(
     let mut changes = host.inbox().map(ion_agent::DecisionInbox::subscribe);
     app.refresh_decision(host.inbox());
     app.refresh_workspace_notice(host, session).await;
-    // Detached read-only snapshot for full-content transcript Find; never
-    // takes the writer lease, so it cannot block close or handoff.
     app.session.history = session
-        .history()
-        .ok()
-        .and_then(crate::app::history::Reader::start);
+        .history_binding()
+        .map(crate::app::history::Reader::new);
     let (mut observer, status) = session.observe_with_status().await?;
     app.session.snapshot = Snapshot::read(session, host).await?;
     // Verifying uniqueness may read the whole archive. Don't block input

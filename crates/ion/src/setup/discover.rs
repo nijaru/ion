@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet, btree_map::Entry},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -19,7 +19,7 @@ mod disk;
 const BODY_LIMIT: usize = 256 * 1024;
 
 type Key = (String, Url);
-type Snapshots = BTreeMap<Key, Snapshot>;
+type Snapshots = BTreeMap<Key, Arc<Snapshot>>;
 
 struct Snapshot {
     seed: Route,
@@ -40,8 +40,9 @@ struct Refresh {
     providers: Vec<Connection>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Cache {
+    writes: Arc<tokio::sync::Mutex<()>>,
     restored: bool,
     generation: u64,
     snapshots: Snapshots,
@@ -75,8 +76,21 @@ impl Cache {
         self.restored = true;
         for (key, (seed, _)) in endpoints(home, &cfg.providers) {
             if let Some(rows) = disk::load(home, seed.connection()) {
-                self.snapshots.entry(key).or_insert(Snapshot { seed, rows });
+                self.snapshots
+                    .entry(key)
+                    .or_insert_with(|| Arc::new(Snapshot { seed, rows }));
             }
+        }
+    }
+
+    // A cancelled catalog worker never publishes. If a probe completed while
+    // the first snapshot was loading, its live rows take precedence over disk.
+    pub(super) fn accept_restore(&mut self, snapshot: Self) {
+        if !self.restored && self.generation == snapshot.generation {
+            for (key, saved) in snapshot.snapshots {
+                self.snapshots.entry(key).or_insert(saved);
+            }
+            self.restored = true;
         }
     }
 
@@ -89,14 +103,12 @@ impl Cache {
         }
     }
 
-    fn replace(&mut self, home: &IonHome, refresh: Refresh, cfg: &Config, found: Snapshots) {
-        if refresh.generation == self.generation && cfg.providers == refresh.providers {
-            for snapshot in found.values() {
-                // A read-only home must not disable discovery.
-                let _ = disk::save(home, snapshot);
-            }
-            self.snapshots.extend(found);
+    fn replace(&mut self, refresh: Refresh, cfg: &Config, found: Snapshots) -> Snapshots {
+        if refresh.generation != self.generation || cfg.providers != refresh.providers {
+            return Snapshots::new();
         }
+        self.snapshots.extend(found.clone());
+        found
     }
 
     pub fn routes<'a>(&'a self, cfg: &'a Config) -> impl Iterator<Item = &'a Route> {
@@ -146,6 +158,13 @@ impl Cache {
             }
         }
         unique
+    }
+}
+
+fn persist(home: &IonHome, found: Snapshots) {
+    for snapshot in found.values() {
+        // A read-only home must not disable discovery.
+        let _ = disk::save(home, snapshot);
     }
 }
 
@@ -202,13 +221,26 @@ pub(super) async fn refresh(
     let mut failed = Vec::new();
     while let Some((key, seed, rows)) = probes.next().await {
         if let Some(rows) = rows {
-            found.insert(key, Snapshot { seed, rows });
+            found.insert(key, Arc::new(Snapshot { seed, rows }));
         } else {
             failed.push(seed.provider);
         }
     }
+    // A dropped picker can leave a blocking save running. Serialize publication
+    // through the last rename, without blocking readers or new probes.
+    let writes = lock()?.writes.clone();
+    let permit = writes.lock_owned().await;
     let cfg = load().await?;
-    lock()?.replace(home, refresh, &cfg, found);
+    let accepted = lock()?.replace(refresh, &cfg, found);
+    if !accepted.is_empty() {
+        let home = home.clone();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            persist(&home, accepted);
+        })
+        .await
+        .map_err(|err| err.to_string())?;
+    }
     if failed.is_empty() {
         return Ok(());
     }
@@ -450,10 +482,10 @@ fn refresh_replaces_only_its_endpoint_and_rejects_retired_sources() {
         let url = models_url(Url::parse(&seed.endpoint).unwrap()).unwrap();
         (
             (seed.provider.clone(), url),
-            Snapshot {
+            Arc::new(Snapshot {
                 seed: seed.clone(),
                 rows,
-            },
+            }),
         )
     };
     let mut cfg = Config::default();
@@ -463,29 +495,31 @@ fn refresh_replaces_only_its_endpoint_and_rejects_retired_sources() {
     let home = IonHome::new(dir.path().into());
     let mut cache = Cache::default();
     let g = cache.begin(&cfg);
-    cache.replace(
+    persist(
         &home,
-        g,
-        &cfg,
-        [
-            found(
-                &a,
-                vec![
-                    route("old", 8000),
-                    route("seed-b", 8000),
-                    route("shared", 8000),
-                ],
-            ),
-            found(
-                &b,
-                vec![
-                    route("other", 8001),
-                    route("seed-b", 8001),
-                    route("shared", 8001),
-                ],
-            ),
-        ]
-        .into(),
+        cache.replace(
+            g,
+            &cfg,
+            [
+                found(
+                    &a,
+                    vec![
+                        route("old", 8000),
+                        route("seed-b", 8000),
+                        route("shared", 8000),
+                    ],
+                ),
+                found(
+                    &b,
+                    vec![
+                        route("other", 8001),
+                        route("seed-b", 8001),
+                        route("shared", 8001),
+                    ],
+                ),
+            ]
+            .into(),
+        ),
     );
     let visible = |cfg: &Config| {
         cache
@@ -527,14 +561,23 @@ fn refresh_replaces_only_its_endpoint_and_rejects_retired_sources() {
     // A slower earlier probe must not overwrite the newer listing
     // in memory or on disk, even with identical configuration.
     let stale = cache.begin(&cfg);
+    let mut retired = cache.clone();
+    retired.restore(&home, &cfg);
     let current = cache.begin(&cfg);
-    cache.replace(&home, current, &cfg, [found(&a, vec![])].into());
-    cache.replace(
+    let mut loading = cache.clone();
+    loading.restore(&home, &cfg);
+    persist(
         &home,
-        stale,
-        &cfg,
-        [found(&a, vec![route("late", 8000)])].into(),
+        cache.replace(current, &cfg, [found(&a, vec![])].into()),
     );
+    persist(
+        &home,
+        cache.replace(stale, &cfg, [found(&a, vec![route("late", 8000)])].into()),
+    );
+    cache.accept_restore(retired);
+    assert!(!cache.restored);
+    cache.accept_restore(loading);
+    assert!(cache.restored);
     assert_eq!(
         cache
             .routes(&cfg)
@@ -547,11 +590,9 @@ fn refresh_replaces_only_its_endpoint_and_rejects_retired_sources() {
     assert_eq!(restarted.routes(&cfg).count(), 3);
     let g = cache.begin(&cfg);
     cfg.update_route(route("seed-b", 8002));
-    cache.replace(
+    persist(
         &home,
-        g,
-        &cfg,
-        [found(&b, vec![route("late", 8001)])].into(),
+        cache.replace(g, &cfg, [found(&b, vec![route("late", 8001)])].into()),
     );
     assert_eq!(cache.routes(&cfg).count(), 0);
     let mut restarted = Cache::default();

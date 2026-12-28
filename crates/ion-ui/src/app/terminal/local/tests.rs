@@ -181,6 +181,79 @@ async fn model_action_refreshes_limits_and_prices_without_resetting_totals() {
 }
 
 #[tokio::test]
+async fn model_catalog_jobs_retire_stale_reads_and_refresh_after_the_cache() {
+    use futures_util::FutureExt;
+    use std::cell::Cell;
+
+    struct Host(Cell<usize>);
+    impl TuiHost for Host {
+        async fn models(&self) -> Result<crate::ModelCatalog, String> {
+            let n = self.0.get();
+            self.0.set(n + 1);
+            let id = match n {
+                0 => return std::future::pending().await,
+                1 => "lab/cached",
+                2 => "lab/refreshed",
+                _ => panic!("redundant snapshot"),
+            };
+            Ok(vec![crate::PickerRow {
+                id: id.into(),
+                label: id.into(),
+                available: true,
+            }]
+            .into())
+        }
+
+        async fn discover_models(&self, provider: Option<String>) -> Result<(), String> {
+            assert_eq!(provider.as_deref(), Some("lab"));
+            assert_eq!(self.0.get(), 2);
+            Err("partial discovery".into())
+        }
+    }
+
+    let session = Runtime::builder(
+        ScriptedProvider::new([]),
+        ModelRef {
+            provider: ProviderId("lab".into()),
+            model: ModelId("test".into()),
+        },
+    )
+    .build()
+    .unwrap()
+    .open_memory()
+    .await
+    .unwrap();
+    let host = Host(Cell::new(0));
+    let mut app = TuiApp::new(80, 24);
+    let mut jobs = discovery::Jobs::default();
+    app.start_models("old");
+    jobs.sync(&mut app, &host, &session);
+    assert!(
+        jobs.wait(&mut app, &host, &session, false)
+            .now_or_never()
+            .is_none()
+    );
+    app.start_models("lab/");
+    for expected in ["lab/cached", "lab/refreshed"] {
+        jobs.sync(&mut app, &host, &session);
+        jobs.wait(&mut app, &host, &session, false)
+            .now_or_never()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            app.session.menu.as_ref().unwrap().all_rows[0].label,
+            expected
+        );
+    }
+    assert_eq!(app.models_request(), None);
+    assert_eq!(
+        app.session.menu.as_ref().unwrap().warning.as_deref(),
+        Some("partial discovery")
+    );
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn explicit_model_lookup_crosses_the_picker_scope_but_offline_does_not_select() {
     use crate::PickerRow;
     use crate::app::terminal::actions::host_action;
@@ -190,7 +263,7 @@ async fn explicit_model_lookup_crosses_the_picker_scope_but_offline_does_not_sel
 
     struct Host;
     impl TuiHost for Host {
-        fn models(&self) -> Result<crate::ModelCatalog, String> {
+        async fn models(&self) -> Result<crate::ModelCatalog, String> {
             Ok([
                 ("local/inside", true),
                 ("local/outside", true),

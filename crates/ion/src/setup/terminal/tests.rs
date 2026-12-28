@@ -731,7 +731,8 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         }
     );
     assert_eq!(host.model_meta(&setup.model).context_window, Some(262_144));
-    let catalog = host.models().unwrap();
+    let catalog = host.models().await.unwrap();
+    assert_eq!(catalog.default_model, setup.cfg.default_model);
     let rows = catalog.rows;
     let candidates = catalog.offline;
     assert!(

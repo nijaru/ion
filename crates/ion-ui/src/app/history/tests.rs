@@ -1033,6 +1033,7 @@ fn full_content_search_needs_a_snapshot_and_dedupes_preview_hits() {
         .unwrap()
         .page(Seq(0), 16)
         .unwrap();
+    let binding = db.history_binding().unwrap();
     drop(db);
 
     // Without a detached snapshot, full-content search stays disabled.
@@ -1044,7 +1045,7 @@ fn full_content_search_needs_a_snapshot_and_dedupes_preview_hits() {
 
     // With the snapshot, a match already found in previewed rows counts once.
     let mut app = TuiApp::new(80, 8);
-    app.session.history = Reader::start(SqliteHistory::open(&path).unwrap());
+    app.session.history = Some(Reader::new(binding));
     for rec in &records {
         app.notice(Notice::Committed(rec.clone())).unwrap();
     }
@@ -1059,10 +1060,16 @@ fn full_content_search_needs_a_snapshot_and_dedupes_preview_hits() {
     assert!(search.full.as_ref().unwrap().finished());
 }
 
-/// Commits one user+assistant turn per text and returns the db path plus
+/// Commits one user+assistant turn per text and returns the binding plus
 /// every record in journal order. The large user texts force the
 /// full-content scan across more than one budgeted page.
-fn text_session(texts: &[String]) -> (tempfile::TempDir, std::path::PathBuf, Vec<Record>) {
+fn text_session(
+    texts: &[String],
+) -> (
+    tempfile::TempDir,
+    ion_session::sqlite::HistoryBinding,
+    Vec<Record>,
+) {
     use ion_session::{SessionId, SqliteHistory, SqliteJournal};
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("session.db");
@@ -1072,7 +1079,7 @@ fn text_session(texts: &[String]) -> (tempfile::TempDir, std::path::PathBuf, Vec
         .unwrap()
         .page(Seq(0), 64)
         .unwrap();
-    (temp, path, records)
+    (temp, db.history_binding().unwrap(), records)
 }
 
 fn append(db: &mut ion_session::SqliteJournal, first: u64, texts: &[String]) {
@@ -1154,16 +1161,30 @@ fn wait_page(app: &mut TuiApp) {
 }
 
 #[test]
+fn find_opens_the_bound_reader_only_on_the_first_page_and_can_retry() {
+    let (_temp, binding, _) = text_session(&["needle".into()]);
+    let mut reader = Reader::new(binding.clone());
+    let moved = binding.path().with_extension("moved");
+    std::fs::rename(binding.path(), &moved).unwrap();
+    let mut first = reader.request("needle", Seq(0), Seq(1)).unwrap();
+    first.wait();
+    assert!(matches!(first.result, Some(None)));
+    std::fs::rename(moved, binding.path()).unwrap();
+    let mut retry = reader.request("needle", Seq(0), Seq(1)).unwrap();
+    retry.wait();
+    assert!(matches!(retry.result, Some(Some(_))));
+}
+
+#[test]
 fn failed_history_page_keeps_preview_hits_and_retries_on_query_edit() {
-    use ion_session::SqliteHistory;
-    let (_temp, path, records) = text_session(&["needle".into()]);
+    let (_temp, binding, records) = text_session(&["needle".into()]);
     let mut app = TuiApp::new(80, 8);
-    app.session.history = Reader::start(SqliteHistory::open(&path).unwrap());
+    app.session.history = Some(Reader::new(binding.clone()));
     for rec in records {
         app.notice(Notice::Committed(rec)).unwrap();
     }
     // Break only the detached scan, after the preview has been projected.
-    let db = rusqlite::Connection::open(&path).unwrap();
+    let db = rusqlite::Connection::open(binding.path()).unwrap();
     db.execute_batch("ALTER TABLE entries RENAME TO unavailable")
         .unwrap();
     app.set_mode(Mode::Viewer);
@@ -1193,14 +1214,14 @@ fn failed_history_page_keeps_preview_hits_and_retries_on_query_edit() {
 #[test]
 fn idle_scheduler_finishes_pages_and_resumes_after_append() {
     use crate::ShadowDiff;
-    use ion_session::{SqliteHistory, SqliteJournal};
+    use ion_session::SqliteJournal;
 
     let mut texts = vec![filler(""); 5];
     texts.push("needle".into());
-    let (_temp, path, records) = text_session(&texts);
-    let history = SqliteHistory::open(&path).unwrap();
+    let (_temp, binding, records) = text_session(&texts);
+    let history = binding.open().unwrap();
     let mut app = TuiApp::new(80, 8);
-    app.session.history = Reader::start(SqliteHistory::open(&path).unwrap());
+    app.session.history = Some(Reader::new(binding.clone()));
     let mut out = ShadowDiff::new(Vec::new());
     let now = Instant::now();
     // Model a clipped preview at each journal position so only the
@@ -1213,7 +1234,7 @@ fn idle_scheduler_finishes_pages_and_resumes_after_append() {
     for expected in 1..=2 {
         let before = app.session.transcript.rev();
         if expected == 2 {
-            let mut db = SqliteJournal::open_existing(&path).unwrap();
+            let mut db = SqliteJournal::open_existing(binding.path()).unwrap();
             append(&mut db, 7, &["another needle".into()]);
             for rec in history.page(before, 64).unwrap() {
                 tool(&mut app, rec.seq.0, "bash", "preview".into());
@@ -1401,9 +1422,7 @@ fn navigation_during_resize_uses_the_selected_source_not_the_partial_scan() {
 
 #[test]
 fn query_edit_mid_scan_reflects_only_the_new_query() {
-    use ion_session::SqliteHistory;
-
-    let (_temp, path, records) = text_session(&[
+    let (_temp, binding, records) = text_session(&[
         filler("beta marker here"),
         filler("alpha marker"),
         filler(""),
@@ -1412,7 +1431,7 @@ fn query_edit_mid_scan_reflects_only_the_new_query() {
         filler(""),
     ]);
     let mut app = TuiApp::new(80, 8);
-    app.session.history = Reader::start(SqliteHistory::open(&path).unwrap());
+    app.session.history = Some(Reader::new(binding));
     // Only turn one is applied; the snapshot runs ahead, as when streaming.
     for rec in &records[..3] {
         app.notice(Notice::Committed(rec.clone())).unwrap();
@@ -1489,9 +1508,7 @@ fn streaming_matches_append_without_moving_the_selection() {
 #[test]
 fn full_scan_dedupes_a_preview_hit_whose_item_commits_mid_scan() {
     use ion_ai::ContentPart;
-    use ion_session::SqliteHistory;
-
-    let (_temp, path, records) = text_session(&[
+    let (_temp, binding, records) = text_session(&[
         filler(""),
         filler("needle output here"),
         filler(""),
@@ -1500,7 +1517,7 @@ fn full_scan_dedupes_a_preview_hit_whose_item_commits_mid_scan() {
         filler(""),
     ]);
     let mut app = TuiApp::new(80, 8);
-    app.session.history = Reader::start(SqliteHistory::open(&path).unwrap());
+    app.session.history = Some(Reader::new(binding));
     // Turn one is applied; the needle turn sits in the snapshot, unapplied.
     // Locate it by entry rather than guessing record indices: each turn
     // commits several records (started, admitted, answered, settled).

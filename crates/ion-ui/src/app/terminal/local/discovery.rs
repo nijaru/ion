@@ -5,10 +5,22 @@ use std::{io, time::Duration};
 
 type Page = (Vec<PickerRow<SessionTarget>>, Option<SessionRows>);
 
+#[derive(Clone, Copy, PartialEq)]
+enum Models {
+    Arguments,
+    Cached(u64),
+    Refresh(u64),
+}
+
+type Catalog = (
+    Result<crate::ModelCatalog, String>,
+    Option<Result<(), String>>,
+);
+
 #[derive(Default)]
 pub(super) struct Jobs<'a> {
     files: Job<'a, Vec<String>>,
-    models: Job<'a, Result<(), String>>,
+    models: Job<'a, Catalog, Models>,
     sessions: Job<'a, Result<Page, String>>,
     rest: Option<(u64, SessionRows)>,
     tree: Job<'a, Result<Vec<PickerRow<TreeTarget>>, String>>,
@@ -22,21 +34,30 @@ impl<'a> Jobs<'a> {
         session: &SessionClient,
     ) {
         app.sync_arguments(host);
-        self.models.sync(app.models_request().as_ref(), |&id| {
-            // Cached rows can satisfy a restore or close the menu on error.
-            app.load_models(id, host, None);
-            app.models_request()?;
-            let provider = app.session.menu.as_ref().and_then(|m| {
-                crate::app::commands::models::resolve(&m.all_rows, &m.query)
-                    .provider
-                    .map(str::to_owned)
+        let request = match app.models_request() {
+            Some(id) if app.refresh_models() => Some(Models::Refresh(id)),
+            Some(id) => Some(Models::Cached(id)),
+            None if app.needs_model_arguments() => Some(Models::Arguments),
+            None => None,
+        };
+        self.models.sync(request.as_ref(), |&request| {
+            // Resolve the provider only after the cached rows have been applied.
+            let refresh = matches!(request, Models::Refresh(_)).then(|| {
+                let provider = app.session.menu.as_ref().and_then(|m| {
+                    crate::app::commands::models::resolve(&m.all_rows, &m.query)
+                        .provider
+                        .map(str::to_owned)
+                });
+                tokio::time::timeout(Duration::from_secs(15), host.discover_models(provider))
             });
-            let refresh =
-                tokio::time::timeout(Duration::from_secs(15), host.discover_models(provider));
             Some(async move {
-                refresh.await.unwrap_or_else(|_| {
-                    Err("Model refresh timed out; showing saved and cached models".into())
-                })
+                let result = match refresh {
+                    Some(refresh) => Some(refresh.await.unwrap_or_else(|_| {
+                        Err("Model refresh timed out; showing saved and cached models".into())
+                    })),
+                    None => None,
+                };
+                (host.models().await, result)
             })
         });
         let scan = app.file_scan().map(|(id, cwd, query)| (id, (cwd, query)));
@@ -100,8 +121,9 @@ impl<'a> Jobs<'a> {
             (id, points) = self.tree.wait() => {
                 app.tree_loaded(id, points);
             }
-            (id, result) = self.models.wait() => {
-                app.load_models(id, host, Some(result));
+            (request, (rows, result)) = self.models.wait() => match request {
+                Models::Arguments => app.model_arguments(rows),
+                Models::Cached(id) | Models::Refresh(id) => app.model_rows(host, id, rows, result),
             }
         }
         Ok(())

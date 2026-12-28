@@ -64,7 +64,7 @@ impl TuiApp {
         }
     }
 
-    pub(in crate::app) fn scope_saved(&mut self, host: &impl TuiHost, models: Vec<String>) {
+    pub(in crate::app) async fn scope_saved(&mut self, host: &impl TuiHost, models: Vec<String>) {
         self.session.model_scope = Some(models.clone());
         let Some(menu) = &mut self.session.menu else {
             return;
@@ -75,7 +75,7 @@ impl TuiApp {
                 browser.navigated = true;
                 browser.restore();
                 let token = menu.token;
-                self.load_models(token, host, None);
+                self.load_models(token, host, None).await;
             }
             MenuScreen::Scoped(browser) => {
                 browser.draft.groups.retain(|g| models.contains(&g.pattern));
@@ -85,10 +85,13 @@ impl TuiApp {
         }
     }
 
-    pub(in crate::app) fn scoped_models(&mut self, host: &impl TuiHost) -> Result<(), String> {
-        let before = host.saved_models()?;
+    pub(in crate::app) async fn scoped_models(
+        &mut self,
+        host: &impl TuiHost,
+    ) -> Result<(), String> {
+        let catalog = host.models().await?;
+        let before = catalog.saved;
         let patterns = self.cycling(host, &before).to_vec();
-        let catalog = host.models()?;
         let all = host.cycle_order(catalog.rows, &[]);
         let enabled = host.cycle_order(all.clone(), &patterns);
         let mut groups = Vec::new();
@@ -317,13 +320,18 @@ impl Menu {
         })
     }
 
-    pub(super) fn refresh_scope(&mut self, host: &impl TuiHost, result: Result<(), String>) {
+    pub(super) fn refresh_scope(
+        &mut self,
+        host: &impl TuiHost,
+        catalog: Result<crate::ModelCatalog, String>,
+        result: Result<(), String>,
+    ) {
         let MenuScreen::Scoped(browser) = &mut self.screen else {
             return;
         };
         browser.loading = false;
         let draft = &mut browser.draft;
-        let catalog = match host.models() {
+        let catalog = match catalog {
             Ok(catalog) => catalog,
             Err(err) => {
                 self.warning = Some(err);

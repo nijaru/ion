@@ -83,7 +83,7 @@ impl Host<'_> {
         let mut setup = self.setup.clone();
         let cfg = self.load_config().map_err(|err| err.to_string())?;
         let route = self.binding(&cfg, &settings.model.provider.0, &settings.model.model.0);
-        let meta = self.meta(&cfg, route.as_ref());
+        let meta = self.setup.meta(&cfg, route.as_ref());
         check_effort(route.as_ref(), settings.effort)
             .map_err(|err| format!("{err}; choose /thinking first"))?;
         setup.client =

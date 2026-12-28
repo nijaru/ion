@@ -19,20 +19,23 @@ pub(in crate::app) struct ModelBrowser {
 enum Discovery {
     #[default]
     Loading,
+    Refreshing,
     Ready,
     Restore,
 }
 
 impl ModelBrowser {
     pub(super) fn loading(&self) -> bool {
-        matches!(self.discovery, Discovery::Loading)
+        matches!(self.discovery, Discovery::Loading | Discovery::Refreshing)
     }
 
     // Rebuild from cache on return. Only restart an interrupted discovery.
     pub(super) fn restore(&mut self) {
-        if !self.loading() {
-            self.discovery = Discovery::Restore;
-        }
+        self.discovery = if self.loading() {
+            Discovery::Loading
+        } else {
+            Discovery::Restore
+        };
     }
 
     fn source<'a>(&self, rows: &'a [PickerRow<Choice>], query: &str) -> &'a [PickerRow<Choice>] {
@@ -419,10 +422,48 @@ impl TuiApp {
             .map(|menu| menu.token)
     }
 
-    pub(in crate::app) fn load_models(
+    pub(in crate::app) fn refresh_models(&self) -> bool {
+        self.session
+            .menu
+            .as_ref()
+            .is_some_and(|menu| match &menu.screen {
+                MenuScreen::Models(browser) => matches!(browser.discovery, Discovery::Refreshing),
+                MenuScreen::Scoped(_) => true,
+                _ => false,
+            })
+    }
+
+    pub(in crate::app) async fn load_models(
         &mut self,
         token: u64,
         host: &impl crate::TuiHost,
+        refresh: Option<Result<(), String>>,
+    ) {
+        self.model_rows(host, token, host.models().await, refresh);
+    }
+
+    pub(in crate::app) fn model_routes(
+        &self,
+        mut catalog: crate::ModelCatalog,
+    ) -> crate::ModelCatalog {
+        let rows = &mut catalog.rows;
+        if let Some(Choice::Model(id)) = self.current_model()
+            && !rows.iter().chain(&catalog.offline).any(|r| r.id == id)
+        {
+            rows.push(PickerRow {
+                label: id.clone(),
+                id,
+                available: false,
+            });
+        }
+        catalog
+    }
+
+    pub(in crate::app) fn model_rows(
+        &mut self,
+        host: &impl crate::TuiHost,
+        token: u64,
+        rows: Result<crate::ModelCatalog, String>,
         refresh: Option<Result<(), String>>,
     ) {
         if self.models_request() != Some(token) {
@@ -434,46 +475,16 @@ impl TuiApp {
             .as_mut()
             .filter(|m| matches!(m.screen, MenuScreen::Scoped(_)))
         {
-            // The editor opens with a cached draft; discovery must not re-read its saved baseline.
+            // Discovery must not replace the editor's saved baseline or draft.
             if let Some(result) = refresh {
-                menu.refresh_scope(host, result);
+                menu.refresh_scope(host, rows, result);
                 self.session.scheduler.immediate();
             }
-        } else {
-            self.model_rows(host, token, self.model_routes(host), refresh);
-        }
-    }
-
-    pub(in crate::app) fn model_routes(
-        &self,
-        host: &impl crate::TuiHost,
-    ) -> Result<crate::ModelCatalog, String> {
-        let mut catalog = host.models()?;
-        let rows = &mut catalog.rows;
-        if let Some(Choice::Model(id)) = self.current_model()
-            && !rows.iter().chain(&catalog.offline).any(|r| r.id == id)
-        {
-            rows.push(PickerRow {
-                label: id.clone(),
-                id,
-                available: false,
-            });
-        }
-        Ok(catalog)
-    }
-
-    fn model_rows(
-        &mut self,
-        host: &impl crate::TuiHost,
-        token: u64,
-        rows: Result<crate::ModelCatalog, String>,
-        refresh: Option<Result<(), String>>,
-    ) {
-        if self.models_request() != Some(token) {
             return;
         }
-        let rows = rows.and_then(|catalog| {
-            let saved = host.saved_models()?;
+        let rows = rows.map(|catalog| {
+            let mut catalog = self.model_routes(catalog);
+            let saved = std::mem::take(&mut catalog.saved);
             let patterns = self.cycling(host, &saved);
             let scoped = if patterns.is_empty() {
                 Vec::new()
@@ -484,7 +495,7 @@ impl TuiApp {
             let editable = host.cli_models().is_empty()
                 && patterns == saved
                 && saved.iter().all(|id| id.contains('/') && !id.contains('*'));
-            Ok((catalog, scoped, editable.then_some(saved)))
+            (catalog, scoped, editable.then_some(saved))
         });
         let Some(menu) = self.session.menu.as_mut() else {
             return;
@@ -502,9 +513,12 @@ impl TuiApp {
                 return;
             }
         };
-        if refresh.is_some() || matches!(browser.discovery, Discovery::Restore) {
-            browser.discovery = Discovery::Ready;
-        }
+        browser.discovery = if refresh.is_some() || matches!(browser.discovery, Discovery::Restore)
+        {
+            Discovery::Ready
+        } else {
+            Discovery::Refreshing
+        };
         menu.warning = refresh.and_then(Result::err);
         // Cycle order can include placeholders for unresolved patterns. Only
         // promote real catalog rows into the favorites prefix.
@@ -516,7 +530,7 @@ impl TuiApp {
         snapshot.offline.retain(|r| seen.insert(r.id.clone()));
         browser.promoted = scoped.len();
         let browse_len = scoped.len() + snapshot.rows.len();
-        let default = host.default_model().map(Choice::Model);
+        let default = snapshot.default_model.take().map(Choice::Model);
         let (rest, facts) = catalog(snapshot, menu.active.as_ref(), default.as_ref());
         let mut rows = Choice::rows(scoped, Choice::Model);
         rows.extend(rest);
@@ -554,6 +568,7 @@ pub(in crate::app) fn catalog(
         mut rows,
         offline,
         facts,
+        ..
     }: crate::ModelCatalog,
     active: Option<&Choice>,
     default: Option<&Choice>,

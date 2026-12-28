@@ -5,11 +5,14 @@ use std::sync::{
 };
 
 use ion_session::{
-    Seq, SqliteHistory,
-    sqlite::{PAGE_BUDGET, SearchPage, SearchQuery},
+    Seq,
+    sqlite::{HistoryBinding, PAGE_BUDGET, SearchPage, SearchQuery},
 };
 
-pub(in crate::app) struct Reader(mpsc::SyncSender<Request>);
+pub(in crate::app) struct Reader {
+    binding: HistoryBinding,
+    worker: Option<mpsc::SyncSender<Request>>,
+}
 
 struct Request {
     query: String,
@@ -20,32 +23,45 @@ struct Request {
 }
 
 impl Reader {
-    pub(in crate::app) fn start(history: SqliteHistory) -> Option<Self> {
-        // One reader per session, not one thread per keystroke.
+    pub(in crate::app) fn new(binding: HistoryBinding) -> Self {
+        Self {
+            binding,
+            worker: None,
+        }
+    }
+
+    fn start(binding: HistoryBinding) -> mpsc::SyncSender<Request> {
+        // One detached reader per session, opened off the UI thread on first search.
         let (tx, rx) = mpsc::sync_channel::<Request>(1);
-        std::thread::Builder::new()
+        let _ = std::thread::Builder::new()
             .name("ion-find".into())
             .spawn(move || {
+                let mut history = None;
                 for req in rx {
                     if req.cancel.load(Ordering::Relaxed) {
                         continue;
                     }
-                    if let Ok(page) = history.search(&SearchQuery {
-                        text: &req.query,
-                        after: req.after,
-                        through: req.through,
-                        budget: PAGE_BUDGET,
-                        cancel: &req.cancel,
-                    }) {
+                    // Dropping this reply marks the scan incomplete. A new query can retry.
+                    if history.is_none() {
+                        history = binding.open().ok();
+                    }
+                    if let Some(history) = &history
+                        && let Ok(page) = history.search(&SearchQuery {
+                            text: &req.query,
+                            after: req.after,
+                            through: req.through,
+                            budget: PAGE_BUDGET,
+                            cancel: &req.cancel,
+                        })
+                    {
                         let _ = req.reply.send(page);
                     }
                 }
-            })
-            .ok()?;
-        Some(Self(tx))
+            });
+        tx
     }
 
-    pub(super) fn request(&self, query: &str, after: Seq, through: Seq) -> Option<Pending> {
+    pub(super) fn request(&mut self, query: &str, after: Seq, through: Seq) -> Option<Pending> {
         let (reply, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let req = Request {
@@ -55,7 +71,10 @@ impl Reader {
             cancel: cancel.clone(),
             reply,
         };
-        if matches!(self.0.try_send(req), Err(mpsc::TrySendError::Full(_))) {
+        let worker = self
+            .worker
+            .get_or_insert_with(|| Self::start(self.binding.clone()));
+        if matches!(worker.try_send(req), Err(mpsc::TrySendError::Full(_))) {
             return None;
         }
         Some(Pending {

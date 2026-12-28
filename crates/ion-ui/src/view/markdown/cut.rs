@@ -80,46 +80,24 @@ impl MarkdownCut {
     }
 }
 
-// A flat bullet starts a fresh row. Simple prose can resume at a visual
-// word boundary, but not at a source newline. Keep the block checkpoint
-// for later syntax (e.g. a setext underline) that changes the entire block.
-#[derive(Clone, Copy, PartialEq)]
-pub(in crate::view) enum Line {
-    Prose,
-    Bullet(char),
-}
-
-pub(in crate::view) fn resumable(text: &str) -> Option<Line> {
-    let kind = match text.chars().next()? {
-        mark @ ('-' | '+' | '*') => Line::Bullet(mark),
-        _ => Line::Prose,
+// A flat bullet starts a fresh row and closes the preceding inline formatting.
+pub(in crate::view) fn bullets(text: &str) -> Option<char> {
+    let mark @ ('-' | '+' | '*') = text.chars().next()? else {
+        return None;
     };
     for line in text.lines() {
-        match kind {
-            Line::Prose => {
-                if !line.starts_with(char::is_alphabetic)
-                    || line.ends_with(' ')
-                    || !line.bytes().all(|b| b.is_ascii_alphabetic() || b == b' ')
-                {
-                    return None;
-                }
-            }
-            Line::Bullet(mark) => {
-                // A new item closes inline formatting in the preceding one.
-                // Exclude block openers and document-wide reference definitions.
-                let body = line.strip_prefix(mark)?.strip_prefix(' ')?;
-                if !body
-                    .trim_start_matches(['*', '_', '`'])
-                    .starts_with(char::is_alphanumeric)
-                    || body.starts_with("```")
-                    || body.contains(['[', '<', '|'])
-                {
-                    return None;
-                }
-            }
+        // Exclude block openers and document-wide reference definitions.
+        let body = line.strip_prefix(mark)?.strip_prefix(' ')?;
+        if !body
+            .trim_start_matches(['*', '_', '`'])
+            .starts_with(char::is_alphanumeric)
+            || body.starts_with("```")
+            || body.contains(['[', '<', '|'])
+        {
+            return None;
         }
     }
-    Some(kind)
+    Some(mark)
 }
 
 fn table_body(line: &str) -> bool {

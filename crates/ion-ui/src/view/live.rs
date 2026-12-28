@@ -3,11 +3,13 @@ use ion_session::{ActiveTool, LiveTail, OccurrenceId};
 use super::{
     markdown::{
         self,
-        cut::{Block, Line, MarkdownCut, fence, inside, opening, resumable},
+        cut::{Block, MarkdownCut, bullets, fence, inside, opening},
     },
     row::{Row, Rows, Wrap},
     style::{BORDER, CODE, DIM},
 };
+
+const PREVIEW_LIMIT: usize = 8192;
 
 #[derive(Default)]
 struct FencePrefix {
@@ -232,7 +234,8 @@ pub(crate) struct LiveRows {
     cut: MarkdownCut,
     stable_len: usize,
     tail: markdown::OpenBlock,
-    line: Option<Line>,
+    hard_break: bool,
+    bullet: Option<char>,
     references: bool,
     open_definition: bool,
     #[cfg(test)]
@@ -285,7 +288,13 @@ impl LiveRows {
                 let stable = self.cut.advance(&live.text);
                 if self.stable_len != stable {
                     self.held = Rows::default();
-                    self.render(&live.text[..stable], w);
+                    let prefix = &live.text[..stable];
+                    self.render(prefix, w);
+                    // Determine escape parity once per completed line, not per delta.
+                    let line = prefix.strip_suffix('\n').unwrap_or(prefix);
+                    let line = line.strip_suffix('\r').unwrap_or(line);
+                    let slashes = line.len() - line.trim_end_matches('\\').len();
+                    self.hard_break = line.ends_with("  ") || !slashes.is_multiple_of(2);
                 }
             }
             self.preview(&live.text, w);
@@ -401,18 +410,19 @@ impl LiveRows {
         // An unfinished line can extend the previous list, quote or paragraph.
         // Repaint that block without advancing the completed-line checkpoint.
         // Bound the speculative parse for long unbroken output.
-        const LIMIT: usize = 8192;
         let paragraph = self.tail.paragraph;
         if text.len() > self.stable_len
             && (matches!(self.cut.block, Block::Plain)
                 || paragraph && matches!(self.cut.block, Block::Header(_)))
         {
             let delta = &text[self.stable_len..];
-            let reparse = self.open_definition || delta.len() <= LIMIT && delta.contains("]:");
-            let (base, rows, continuation) = self.checkpoint(text, reparse, LIMIT);
-            // A literal preview is a fresh row. Never substitute it for a
-            // continuation of an open paragraph, even beyond the probe limit.
-            if text.len() - base <= LIMIT || paragraph {
+            if self.resume_paragraph(text, w, true) {
+                return;
+            }
+            let reparse =
+                self.open_definition || delta.len() <= PREVIEW_LIMIT && delta.contains("]:");
+            let (base, rows, continuation) = self.checkpoint(text, reparse, PREVIEW_LIMIT);
+            if text.len() - base <= PREVIEW_LIMIT {
                 #[cfg(test)]
                 {
                     self.rendered += text.len() - base;
@@ -427,11 +437,6 @@ impl LiveRows {
                     w,
                     !continuation && rows != 0,
                 );
-                if continuation && let Some(old) = self.stable.rows.get(rows) {
-                    let first = &mut self.held.rows[0];
-                    first.wrap = old.wrap;
-                    first.continuation = old.continuation;
-                }
                 return;
             }
         }
@@ -448,20 +453,106 @@ impl LiveRows {
         );
     }
 
+    // Keep the original block checkpoint for syntax that changes earlier lines.
+    // Once an unresolved inline construct exceeds the speculative budget, defer
+    // its full reconciliation to the block boundary or committed projection.
+    fn resume_paragraph(&mut self, text: &str, w: u16, preview: bool) -> bool {
+        let base = self.stable_len;
+        let delta = &text[base..];
+        if !self.tail.paragraph
+            || self.stable.rows.len() <= self.tail.rows
+            || text.len() - self.tail.base <= PREVIEW_LIMIT
+                && (self.tail.pending_inline || self.references && delta.contains('['))
+        {
+            return false;
+        }
+        let soft = !self.hard_break;
+        let rows = self.stable.rows.len() - usize::from(soft);
+        if preview && delta.len() > PREVIEW_LIMIT {
+            if soft {
+                self.literal_paragraph(text, w, rows);
+            }
+            return soft;
+        }
+        let out = if preview {
+            self.held.rows.clear();
+            self.held.starts.clear();
+            if soft {
+                self.held
+                    .push(self.stable.rows[rows].clone(), self.stable.starts[rows]);
+            }
+            &mut self.held
+        } else {
+            &mut self.stable
+        };
+        #[cfg(test)]
+        {
+            self.rendered += delta.len();
+        }
+        let Some(pending) = markdown::continue_paragraph(out, delta, base, w, soft) else {
+            if preview {
+                self.held = Rows::default();
+            }
+            return false;
+        };
+        if preview {
+            self.preview_from = Some(rows);
+        } else {
+            self.tail.pending_inline |= pending;
+            self.stable_len = text.len();
+        }
+        true
+    }
+
+    // Seed the literal fallback once, then reflow only its mutable rows.
+    fn literal_paragraph(&mut self, text: &str, w: u16, rows: usize) {
+        let at = self.stable_len;
+        let keep = self.held.rows.len().saturating_sub(2);
+        if self.text_len.saturating_sub(at) > PREVIEW_LIMIT
+            && keep > 0
+            && self.held.starts[keep] > at
+        {
+            reflow(
+                &mut self.held,
+                text,
+                w,
+                Preview::Prose {
+                    at,
+                    has_stable: false,
+                },
+            );
+            return;
+        }
+        self.preview_from = Some(rows);
+        let last = &self.stable.rows[rows];
+        let mut runs = last.spans.clone();
+        runs.push(crate::Span::new(
+            format!(" {}", &text[at..]),
+            Default::default(),
+        ));
+        let indent = Row::default();
+        self.held = Rows::default();
+        self.held.wrap(
+            &runs,
+            |i, off| {
+                if i == last.spans.len() {
+                    at - 1 + off
+                } else {
+                    self.stable.starts[rows]
+                }
+            },
+            (&indent, &indent),
+            w,
+            true,
+        );
+        self.held.rows[0].wrap = last.wrap;
+        self.held.rows[0].continuation = last.continuation;
+    }
+
     fn checkpoint(&self, text: &str, reparse: bool, limit: usize) -> (usize, usize, bool) {
         let delta = &text[self.stable_len..];
-        if delta.len() <= limit && self.line.is_some() && self.line == resumable(delta) {
-            let n = self.stable.rows.len();
-            if matches!(self.line, Some(Line::Bullet(_))) {
-                return (self.stable_len, n, true);
-            }
-            // A soft break adds a space to the last visual line. Restart at
-            // a word boundary so a split token can't acquire a new style.
-            if let Some(row) = self.stable.rows.last()
-                && row.wrap != Wrap::Word
-            {
-                return (self.stable.starts[n - 1], n - 1, true);
-            }
+        if delta.len() <= limit && self.bullet.is_some() && self.bullet == bullets(delta) {
+            return (self.stable_len, self.stable.rows.len(), true);
         }
         let (base, rows) = (self.tail.base, self.tail.rows);
         if reparse || self.references && text.len() - base <= limit && text[base..].contains('[') {
@@ -485,8 +576,10 @@ impl LiveRows {
                 self.open_definition = false;
             }
         }
+        if self.resume_paragraph(text, w, false) {
+            return;
+        }
         let (base, rows, continuation) = self.checkpoint(text, reparse, usize::MAX);
-        let incoming = self.stable.rows.get(rows).map(|r| (r.wrap, r.continuation));
         self.stable.rows.truncate(rows);
         self.stable.starts.truncate(rows);
         let last = markdown::append(
@@ -496,13 +589,8 @@ impl LiveRows {
             w,
             !continuation && rows != 0,
         );
-        if continuation {
-            if let Some((wrap, join)) = incoming {
-                self.stable.rows[rows].wrap = wrap;
-                self.stable.rows[rows].continuation = join;
-            }
-        } else {
-            self.line = resumable(&text[last.base..]);
+        if !continuation {
+            self.bullet = bullets(&text[last.base..]);
             self.tail = last;
         }
         self.stable_len = text.len();
@@ -967,6 +1055,7 @@ mod tests {
             for text in [
                 "[doc]: https://example.org\n\nSee [doc] here",
                 "One short line\nAnother line with **emphasis**",
+                "Wide 世界\\\\\n    indented **continuation**\n2. still prose",
                 "The command\nuses a | between arguments\nand continues.",
                 "A first line\nsecond line\nthird line\nmore text  \nhard break\nthen soft",
                 "Before\n\nOne two\r\nthree four\nfive six\n---\n\n*seven\neight*",
@@ -1021,6 +1110,68 @@ mod tests {
             assert_eq!(actual.last().copied(), want.rows.last());
             assert!(actual.into_iter().eq(&want.rows));
         }
+    }
+
+    #[test]
+    fn formatted_unicode_paragraph_streams_with_linear_work() {
+        let mut rows = LiveRows::default();
+        let mut live = LiveTail::default();
+        for i in 0..1000 {
+            for part in ["**Hé", "llo 世界**: ", "`src/lib.rs` — café!", "\n"] {
+                live.text.push_str(part);
+                rows.update(&live, 31, false, true);
+                if i == 999 {
+                    let want = assistant_rows(&live.text, 31);
+                    assert!(rows.slices().into_iter().flatten().eq(&want.rows));
+                    assert!(
+                        rows.stable.starts[..rows.visible()]
+                            .iter()
+                            .chain(&rows.held.starts)
+                            .eq(&want.starts)
+                    );
+                }
+            }
+        }
+        assert!(
+            rows.rendered < live.text.len() * 6,
+            "{} bytes rendered",
+            rows.rendered
+        );
+        live.text.push('\n');
+        rows.update(&live, 31, false, true);
+        let want = assistant_rows(&live.text, 31);
+        assert_eq!(rows.stable.rows, want.rows);
+        assert_eq!(rows.stable.starts, want.starts);
+    }
+
+    #[test]
+    fn oversized_continuation_keeps_the_soft_break_and_reconciles_open_markup() {
+        let mut rows = LiveRows::default();
+        let mut live = LiveTail {
+            text: "**αβ** with a soft break\n".into(),
+            ..Default::default()
+        };
+        rows.update(&live, 37, false, true);
+        live.text.push_str(&"café! ".repeat(1400));
+        for delta in ["next", " and", " more"] {
+            live.text.push_str(delta);
+            rows.update(&live, 37, false, true);
+            let want = assistant_rows(&live.text, 37);
+            assert!(rows.slices().into_iter().flatten().eq(&want.rows));
+            assert!(
+                rows.stable.starts[..rows.visible()]
+                    .iter()
+                    .chain(&rows.held.starts)
+                    .eq(&want.starts)
+            );
+        }
+        for delta in ["\n*open\n", "    indented prose\n", "2. close*\n", "\n"] {
+            live.text.push_str(delta);
+            rows.update(&live, 37, false, true);
+        }
+        let want = assistant_rows(&live.text, 37);
+        assert_eq!(rows.stable.rows, want.rows);
+        assert_eq!(rows.stable.starts, want.starts);
     }
 
     #[test]

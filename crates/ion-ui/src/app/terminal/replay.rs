@@ -41,26 +41,21 @@ pub(super) async fn read(
     after: Seq,
 ) -> Result<Page, TuiError> {
     let Snapshot { source, status } = snapshot;
+    if after >= status.rev {
+        return page(source, status, after, Vec::new());
+    }
     let history = match (source, session.history_binding()) {
         (Source::Start, Some(binding)) => tokio::task::spawn_blocking(move || binding.open())
             .await
             .map_err(io::Error::other)??,
         (Source::Disk(history), _) => history,
         (Source::Start | Source::Memory, _) => {
-            let records = if after < status.rev {
-                session.page(after, PAGE).await?
-            } else {
-                Vec::new()
-            };
+            let records = session.page(after, PAGE).await?;
             return page(Source::Memory, status, after, records);
         }
     };
     tokio::task::spawn_blocking(move || {
-        let records = if after < status.rev {
-            history.page(after, PAGE)?
-        } else {
-            Vec::new()
-        };
+        let records = history.page(after, PAGE)?;
         page(Source::Disk(history), status, after, records)
     })
     .await
@@ -176,6 +171,10 @@ mod tests {
             let session = runtime.open_or_create(&path).await.unwrap();
             let mut observer = session.observe();
             let mut app = TuiApp::new(80, 24);
+            let empty = Snapshot::new(&mut app, session.status_detail().await.unwrap());
+            let page = read(&session, empty, Seq(0)).await.unwrap();
+            assert!(matches!(page.snapshot.source, Source::Start));
+            assert!(apply(&mut app, page, &Host).is_none());
             app.ui.composer.insert("unsubmitted draft");
             for i in 0..100 {
                 if i == 50 {

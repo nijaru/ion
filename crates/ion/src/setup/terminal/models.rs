@@ -6,37 +6,33 @@ use ion_harness::{
 };
 use ion_tui::PickerRow;
 
-use super::Host;
+use super::{Setup, discover::Cache};
 
-impl Host<'_> {
-    pub(super) fn model_rows(&self) -> Result<ion_ui::ModelCatalog, String> {
+impl Setup {
+    pub(super) fn model_rows(
+        &self,
+        config: ion_harness::config::Config,
+        cache: &Cache,
+    ) -> ion_ui::ModelCatalog {
         let mut facts = BTreeMap::<String, ion_ui::ModelFacts>::new();
         let mut offline = Vec::new();
         let mut seen = BTreeSet::new();
-        let s = self.setup;
-        let cfg = &self.load_config().map_err(|err| err.to_string())?;
+        let cfg = &config;
         let mut cached: Vec<_> = self.temporary_route(cfg).into_iter().collect();
         let mut conflicts = Vec::new();
-        {
-            let mut cache = self
-                .discovered
-                .lock()
-                .map_err(|_| "Model cache unavailable")?;
-            cache.restore(&s.home, cfg);
-            for ((provider, model), route) in cache.candidates(cfg) {
-                match route {
-                    Some(route) => {
-                        if let Some(n) = route.reported_context_window {
-                            facts.entry(route_key(route)).or_default().context = Some(n);
-                        }
-                        cached.push(route.clone());
+        for ((provider, model), route) in cache.candidates(cfg) {
+            match route {
+                Some(route) => {
+                    if let Some(n) = route.reported_context_window {
+                        facts.entry(route_key(route)).or_default().context = Some(n);
                     }
-                    None => conflicts.push(format!("{provider}/{model}")),
+                    cached.push(route.clone());
                 }
+                None => conflicts.push(format!("{provider}/{model}")),
             }
         }
-        let codex = AuthStore::new(s.home.clone()).status().is_usable();
-        let resolve = s.home.catalog_resolver();
+        let codex = AuthStore::new(self.home.clone()).status().is_usable();
+        let resolve = self.home.catalog_resolver();
         let mut rows: Vec<_> = cfg
             .routes()
             .chain(cached)
@@ -78,7 +74,7 @@ impl Host<'_> {
             let ready = if p.is_subscription() {
                 codex
             } else {
-                s.home
+                self.home
                     .provider_credential(p)
                     .ok()
                     .flatten()
@@ -103,11 +99,13 @@ impl Host<'_> {
                 });
             }
         }
-        Ok(ion_ui::ModelCatalog {
+        ion_ui::ModelCatalog {
             rows,
             offline,
             facts,
-        })
+            saved: config.enabled_models,
+            default_model: config.default_model,
+        }
     }
 }
 

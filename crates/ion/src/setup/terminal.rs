@@ -146,8 +146,26 @@ impl TuiHost for Host<'_> {
             .unwrap_or_default()
     }
 
-    fn models(&self) -> std::result::Result<ModelCatalog, String> {
-        self.model_rows()
+    async fn models(&self) -> std::result::Result<ModelCatalog, String> {
+        let setup = self.setup.clone();
+        let cache = || {
+            self.discovered
+                .lock()
+                .map_err(|_| "Model cache unavailable")
+        };
+        let mut snapshot = cache()?.clone();
+        let mut env = self.scope.borrow().current().env.clone();
+        let (catalog, snapshot) = tokio::task::spawn_blocking(move || -> Result<_, String> {
+            let cfg = setup.home.load().map_err(|err| err.to_string())?;
+            // Like load_config, tighten exclusions even if the picker is dropped.
+            env.deny(super::credential_names(&cfg, None));
+            snapshot.restore(&setup.home, &cfg);
+            Ok((setup.model_rows(cfg, &snapshot), snapshot))
+        })
+        .await
+        .map_err(|err| err.to_string())??;
+        cache()?.accept_restore(snapshot);
+        Ok(catalog)
     }
 
     fn execution_summary(&self) -> Option<&str> {
@@ -156,13 +174,6 @@ impl TuiHost for Host<'_> {
         } else {
             self.setup.opts.access.summary()
         })
-    }
-
-    fn saved_models(&self) -> std::result::Result<Vec<String>, String> {
-        Ok(self
-            .load_config()
-            .map_err(|err| err.to_string())?
-            .enabled_models)
     }
 
     fn cli_models(&self) -> &[String] {
@@ -352,12 +363,7 @@ impl TuiHost for Host<'_> {
         let scope = self.scope.borrow();
         let accepted = scope.current();
         let route = accepted.route(&model.provider.0, &model.model.0, false);
-        self.meta(&accepted.cfg, route.as_ref())
-    }
-
-    fn default_model(&self) -> Option<String> {
-        let cfg = self.load_config().ok()?;
-        cfg.default_model
+        self.setup.meta(&accepted.cfg, route.as_ref())
     }
 
     async fn credentials_changed(

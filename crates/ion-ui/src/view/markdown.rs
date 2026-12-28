@@ -45,21 +45,78 @@ pub(super) struct OpenBlock {
     pub base: usize,
     pub rows: usize,
     pub paragraph: bool,
+    pub pending_inline: bool,
 }
 
 pub(super) fn append(out: &mut Rows, text: &str, base: usize, w: u16, blank: bool) -> OpenBlock {
+    parse(
+        out,
+        text,
+        base,
+        Markdown {
+            w,
+            blank,
+            ..Default::default()
+        },
+        Parser::new_ext(text, OPTIONS).into_offset_iter(),
+    )
+}
+
+// Parse in paragraph context: an indented line or `2. text` can continue prose,
+// while a setext underline changes the entire block. The prefix stands in for
+// the previous line; never publish it or use it as a source checkpoint.
+pub(super) fn continue_paragraph(
+    out: &mut Rows,
+    text: &str,
+    base: usize,
+    w: u16,
+    soft: bool,
+) -> Option<bool> {
+    const PREFIX: &str = "x\n";
+    let src = format!("{PREFIX}{text}");
+    let mut events = Parser::new_ext(&src, OPTIONS).into_offset_iter().peekable();
+    if !matches!(events.peek(), Some((Event::Start(Tag::Paragraph), at)) if at.end == src.len()) {
+        return None;
+    }
     let mut md = Markdown {
         w,
-        blank,
-        out: std::mem::take(out),
-        ..Markdown::default()
+        ..Default::default()
     };
+    let incoming = if soft {
+        let row = out.rows.pop()?;
+        let start = out.starts.pop()?;
+        // A wrap may start inside emphasis, code or a link. Carry the styled
+        // row, not a source slice. Only its first byte can start a new row.
+        md.offsets = vec![start..start; row.spans.len()];
+        md.line = row.spans;
+        Some((out.rows.len(), row.wrap, row.continuation))
+    } else {
+        None
+    };
+    let events = events
+        .filter(|(event, at)| at.end > PREFIX.len() || soft && matches!(event, Event::SoftBreak));
+    let block = parse(out, &src, base - PREFIX.len(), md, events);
+    if let Some((i, wrap, continuation)) = incoming {
+        out.rows[i].wrap = wrap;
+        out.rows[i].continuation = continuation;
+    }
+    Some(block.pending_inline)
+}
+
+fn parse<'a>(
+    out: &mut Rows,
+    text: &'a str,
+    base: usize,
+    mut md: Markdown,
+    events: impl Iterator<Item = (Event<'a>, Range<usize>)>,
+) -> OpenBlock {
+    md.out = std::mem::take(out);
     let mut last = None;
     let mut depth = 0;
     // The parser can split plain filenames and URLs at Markdown punctuation
     // (notably underscores). Merge only literal neighbors: escapes, entities
     // and indented code must keep their own source offsets.
-    let mut events = Parser::new_ext(text, OPTIONS).into_offset_iter().peekable();
+    let mut events = events.peekable();
     while let Some((mut event, mut at)) = events.next() {
         if let Event::Text(s) = &event
             && !md.code
@@ -88,8 +145,18 @@ pub(super) fn append(out: &mut Rows, text: &str, base: usize, w: u16, blank: boo
                     base: base + start,
                     rows: md.out.rows.len(),
                     paragraph: matches!(event, Event::Start(Tag::Paragraph)),
+                    pending_inline: false,
                 }
             });
+        }
+        // Unmatched delimiters may acquire a partner on a later line. Resolved
+        // formatting arrives as tags, not literal text, and can be checkpointed.
+        if let Some(block) = &mut last
+            && block.paragraph
+            && let Event::Text(s) = &event
+            && s.contains(['*', '_', '~', '`', '[', '<'])
+        {
+            block.pending_inline = true;
         }
         match event {
             Event::Start(_) => depth += 1,
@@ -103,7 +170,7 @@ pub(super) fn append(out: &mut Rows, text: &str, base: usize, w: u16, blank: boo
     last.unwrap_or(OpenBlock {
         base: base + text.len(),
         rows: out.rows.len(),
-        paragraph: false,
+        ..Default::default()
     })
 }
 

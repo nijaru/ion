@@ -1,4 +1,4 @@
-use super::Host;
+use super::{Host, Setup};
 use crate::{
     Result,
     setup::{input, profile, reopen::route_id, routes::custom_model},
@@ -9,6 +9,41 @@ use ion_harness::config::{Config, Credentials, Route};
 use ion_harness::routes::{ModelBinding, check_effort};
 use ion_ui::{ModelMeta, ModelPricing, ModelSave, ModelSwitch};
 
+impl Setup {
+    // A memory-only launch has no disk binding. Keep it only while the
+    // original connection is still unambiguous; never follow a replacement.
+    pub(super) fn temporary_route(&self, cfg: &Config) -> Option<Route> {
+        if !self.temporary_model {
+            return None;
+        }
+        let (p, m) = (&self.model.provider.0, &self.model.model.0);
+        let route = custom_model(cfg, p, m).ok()?;
+        (self.cfg.route(p, m).as_ref() == Some(&route)).then_some(route)
+    }
+
+    pub(super) fn meta(&self, cfg: &Config, route: Option<&Route>) -> ModelMeta {
+        let window = route.and_then(Route::effective_context_window);
+        ModelMeta {
+            context_window: profile::context_window(
+                self.opts.tuning.context_window,
+                window,
+                &cfg.compaction,
+            ),
+            default_effort: route.and_then(|r| r.default_effort),
+            efforts: route.map(Route::efforts),
+            fast: route.is_some_and(Route::default_fast),
+            pricing: route
+                .and_then(|r| r.effective_pricing())
+                .map(|p| ModelPricing {
+                    input: p.input,
+                    output: p.output,
+                    cache_read: p.cache_read,
+                    cache_write: p.cache_write,
+                }),
+        }
+    }
+}
+
 impl Host<'_> {
     pub(super) fn accepted_route(&self, model: &ModelRef, summary: bool) -> Option<Route> {
         self.scope
@@ -17,21 +52,10 @@ impl Host<'_> {
             .route(&model.provider.0, &model.model.0, summary)
     }
 
-    // A memory-only launch has no disk binding. Keep it only while the
-    // original connection is still unambiguous; never follow a replacement.
-    pub(super) fn temporary_route(&self, cfg: &Config) -> Option<Route> {
-        let setup = self.setup;
-        if !setup.temporary_model {
-            return None;
-        }
-        let (p, m) = (&setup.model.provider.0, &setup.model.model.0);
-        let route = custom_model(cfg, p, m).ok()?;
-        (setup.cfg.route(p, m).as_ref() == Some(&route)).then_some(route)
-    }
-
     pub(super) fn binding(&self, cfg: &Config, provider: &str, model: &str) -> Option<Route> {
         cfg.bound_route(provider, model).or_else(|| {
-            self.temporary_route(cfg)
+            self.setup
+                .temporary_route(cfg)
                 .filter(|r| r.provider == provider && r.model == model)
         })
     }
@@ -62,28 +86,6 @@ impl Host<'_> {
         let route =
             route.ok_or_else(|| input(format!("unknown route {id}; configure it with ion use")))?;
         Ok((cfg, route))
-    }
-
-    pub(super) fn meta(&self, cfg: &Config, route: Option<&Route>) -> ModelMeta {
-        let window = route.and_then(Route::effective_context_window);
-        ModelMeta {
-            context_window: profile::context_window(
-                self.setup.opts.tuning.context_window,
-                window,
-                &cfg.compaction,
-            ),
-            default_effort: route.and_then(|r| r.default_effort),
-            efforts: route.map(Route::efforts),
-            fast: route.is_some_and(Route::default_fast),
-            pricing: route
-                .and_then(|r| r.effective_pricing())
-                .map(|p| ModelPricing {
-                    input: p.input,
-                    output: p.output,
-                    cache_read: p.cache_read,
-                    cache_write: p.cache_write,
-                }),
-        }
     }
 
     pub(super) fn remember(
@@ -139,7 +141,7 @@ impl Host<'_> {
         let (cfg, route) = self.configured(id).map_err(|e| e.to_string())?;
         let binding = ModelBinding::resolve(&self.setup.home, &route, fast, Credentials::Current)
             .map_err(|e| e.to_string())?;
-        let mut meta = self.meta(&cfg, Some(&route));
+        let mut meta = self.setup.meta(&cfg, Some(&route));
         meta.fast = binding.fast;
         // A discovered endpoint must be resolvable on resume without rediscovery.
         let persist = save != ModelSave::Temporary

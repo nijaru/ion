@@ -428,26 +428,23 @@ impl Setup {
     }
 
     async fn workspace_notice(session: &Session) -> Result<Option<String>> {
-        let Some(binding) = session.history_binding() else {
+        if session.history_path().is_none() {
             return Ok(None);
-        };
+        }
         let cwd = session.settings().await?.cwd;
-        tokio::task::spawn_blocking(move || {
-            let hdr = binding.open()?.header()?;
-            let notice = match hdr.workspace {
-                Some(old) if Path::new(&old) != cwd => Some(format!(
-                    "Session last used {old}; active workspace is {}",
-                    cwd.display()
-                )),
-                None if hdr.rev > ion_session::Seq(0) => Some(format!(
-                    "Session workspace was not recorded; active workspace is {}",
-                    cwd.display()
-                )),
-                _ => None,
-            };
-            Ok(notice)
+        // Read the current binding through the actor, including after /reload.
+        let saved = session.reopen_state().await?;
+        Ok(match saved.workspace {
+            Some(old) if Path::new(&old) != cwd => Some(format!(
+                "Session last used {old}; active workspace is {}",
+                cwd.display()
+            )),
+            None if saved.head.rev > ion_session::Seq(0) => Some(format!(
+                "Session workspace was not recorded; active workspace is {}",
+                cwd.display()
+            )),
+            _ => None,
         })
-        .await?
     }
 
     /// Bind a fresh session to a managed worktree; reopened sessions stay put.

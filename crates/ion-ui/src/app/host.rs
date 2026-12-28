@@ -36,6 +36,9 @@ pub struct ModelFacts {
 /// Search includes offline identities; browsing and cycling only use rows.
 #[derive(Default)]
 pub struct ModelCatalog {
+    /// Selection and default from the same configuration snapshot as the rows.
+    pub saved: Vec<String>,
+    pub default_model: Option<String>,
     pub rows: Vec<PickerRow<String>>,
     pub offline: Vec<PickerRow<String>>,
     pub facts: std::collections::BTreeMap<String, ModelFacts>,
@@ -335,16 +338,14 @@ pub trait TuiHost: Sized {
         Err("Skill commands are unavailable".into())
     }
 
-    fn models(&self) -> Result<ModelCatalog, String> {
+    /// Load saved and cached models without probing providers. Offload blocking
+    /// reads: a picker or argument completion may drop this future at any time.
+    async fn models(&self) -> Result<ModelCatalog, String> {
         Ok(ModelCatalog::default())
     }
 
     fn execution_summary(&self) -> Option<&str> {
         None
-    }
-
-    fn saved_models(&self) -> Result<Vec<String>, String> {
-        Ok(Vec::new())
     }
 
     fn cli_models(&self) -> &[String] {
@@ -449,10 +450,6 @@ pub trait TuiHost: Sized {
 
     fn model_meta(&self, _model: &ModelRef) -> ModelMeta {
         ModelMeta::default()
-    }
-
-    fn default_model(&self) -> Option<String> {
-        None
     }
 
     /// Called after the prompt has closed and the terminal is restored.

@@ -382,6 +382,17 @@ impl TuiApp {
             Some(TermEvent::Key(BACK | CANCEL))
         ));
         for _ in 0..batch + extra {
+            // A bundled Tab or arrow belongs to the pending argument snapshot.
+            // Leave it queued while discovery yields to the other terminal jobs.
+            if self.surface() == Surface::Draft
+                && self.session.complete.needs_arguments()
+                && matches!(
+                    input.front(),
+                    Some(TermEvent::Key(COMPLETE | Key::Down | Key::Up))
+                )
+            {
+                break;
+            }
             let Some(event) = input.pop_front() else {
                 break;
             };
@@ -414,14 +425,7 @@ impl TuiApp {
             // Let the renderer acknowledge locally filtered or navigated rows
             // before consuming a bundled confirmation. Async replacements still
             // invalidate that acknowledgement.
-            let needs_arguments = self.surface() == Surface::Draft
-                && self.session.complete.needs_arguments()
-                && matches!(
-                    input.front(),
-                    Some(TermEvent::Key(COMPLETE | Key::Down | Key::Up))
-                );
             if self.confirming(input)
-                || needs_arguments
                 || moved
                 || picker != (self.surface() == Surface::Picker)
                 // Only turn controls may share an input batch. Host actions can

@@ -308,36 +308,38 @@ fn initial_query_prefers_the_best_match_over_the_active_model() {
 
 struct ScopedHost;
 
-impl crate::TuiHost for ScopedHost {
-    fn models(&self) -> Result<crate::ModelCatalog, String> {
-        Ok([
-            ("local/a", true),
-            ("local/b", true),
-            ("local/c", true),
-            ("local/off", false),
-        ]
-        .map(|(id, available)| PickerRow {
-            id: id.into(),
-            label: id.into(),
-            available,
-        })
-        .to_vec()
-        .into())
-    }
-
-    fn saved_models(&self) -> Result<Vec<String>, String> {
-        Ok(vec!["local/c".into(), "local/a".into()])
-    }
-
-    fn default_model(&self) -> Option<String> {
-        Some("local/b".into())
+fn scoped(rows: Vec<PickerRow<String>>) -> crate::ModelCatalog {
+    crate::ModelCatalog {
+        rows,
+        saved: vec!["local/c".into(), "local/a".into()],
+        default_model: Some("local/b".into()),
+        ..Default::default()
     }
 }
 
-#[test]
-fn scoped_space_requires_paint_and_only_toggles_outside_search() {
+impl crate::TuiHost for ScopedHost {
+    async fn models(&self) -> Result<crate::ModelCatalog, String> {
+        Ok(scoped(
+            [
+                ("local/a", true),
+                ("local/b", true),
+                ("local/c", true),
+                ("local/off", false),
+            ]
+            .map(|(id, available)| PickerRow {
+                id: id.into(),
+                label: id.into(),
+                available,
+            })
+            .to_vec(),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn scoped_space_requires_paint_and_only_toggles_outside_search() {
     let mut app = TuiApp::new(100, 40);
-    app.scoped_models(&ScopedHost).unwrap();
+    app.scoped_models(&ScopedHost).await.unwrap();
     let space = Key::Char(' ');
     app.key(space);
     assert!(app.session.model_scope.is_none());
@@ -363,11 +365,11 @@ fn scoped_space_requires_paint_and_only_toggles_outside_search() {
     assert_eq!(app.next_action(), None);
 }
 
-#[test]
-fn scoped_edits_wait_for_paint_but_saving_does_not_need_a_match() {
+#[tokio::test]
+async fn scoped_edits_wait_for_paint_but_saving_does_not_need_a_match() {
     use crate::{Action, TermEvent};
     let mut app = TuiApp::new(80, 24);
-    app.scoped_models(&ScopedHost).unwrap();
+    app.scoped_models(&ScopedHost).await.unwrap();
     let all = TermEvent::Key(Key::Ctrl('a'));
     let mut input = [TermEvent::Paste("local/b".into()), all.clone()].into();
     app.input(&mut input).unwrap();
@@ -403,7 +405,7 @@ fn discovery_prefers_active_over_default_unless_the_user_moved() {
         app.session.menu.as_mut().unwrap().active = Some(Choice::Model("local/c".into()));
         let token = app.models_request().unwrap();
         let mut cached = vec![row("local/a"), row("local/b")];
-        app.model_rows(&ScopedHost, token, Ok(cached.clone().into()), None);
+        app.model_rows(&ScopedHost, token, Ok(scoped(cached.clone())), None);
         assert_eq!(
             app.session
                 .menu
@@ -419,7 +421,7 @@ fn discovery_prefers_active_over_default_unless_the_user_moved() {
             app.key(Key::Up);
         }
         cached.push(row("local/c"));
-        app.model_rows(&ScopedHost, token, Ok(cached.into()), Some(Ok(())));
+        app.model_rows(&ScopedHost, token, Ok(scoped(cached)), Some(Ok(())));
         assert_eq!(
             app.session
                 .menu
@@ -434,14 +436,14 @@ fn discovery_prefers_active_over_default_unless_the_user_moved() {
     }
 }
 
-#[test]
-fn favorites_lead_in_cycle_order_and_search_is_not_scoped() {
+#[tokio::test]
+async fn favorites_lead_in_cycle_order_and_search_is_not_scoped() {
     let mut app = TuiApp::new(80, 24);
     app.ui.composer.insert("draft");
     app.start_models("");
     app.session.menu.as_mut().unwrap().active = Some(Choice::Model("local/a".into()));
     let token = app.models_request().unwrap();
-    app.load_models(token, &ScopedHost, Some(Ok(())));
+    app.load_models(token, &ScopedHost, Some(Ok(()))).await;
     let menu = app.session.menu.as_ref().unwrap();
     assert_eq!(menu.title(), "Model (2/4)");
     assert_eq!(
@@ -469,22 +471,19 @@ fn favorites_lead_in_cycle_order_and_search_is_not_scoped() {
     assert_eq!(app.ui.composer.text(), "draft");
 }
 
-#[test]
-fn unavailable_favorites_do_not_steal_focus_or_promote_offline_models() {
+#[tokio::test]
+async fn unavailable_favorites_do_not_steal_focus_or_promote_offline_models() {
     struct Offline;
     impl crate::TuiHost for Offline {
-        fn models(&self) -> Result<crate::ModelCatalog, String> {
+        async fn models(&self) -> Result<crate::ModelCatalog, String> {
             let mut catalog =
                 crate::ModelCatalog::from(vec![row("local/ready"), row("local/ready")]);
             catalog.offline.push(PickerRow {
                 available: false,
                 ..row("local/off")
             });
+            catalog.saved = vec!["local/missing".into(), "local/off".into()];
             Ok(catalog)
-        }
-
-        fn saved_models(&self) -> Result<Vec<String>, String> {
-            Ok(vec!["local/missing".into(), "local/off".into()])
         }
 
         fn cycle_order(
@@ -520,7 +519,7 @@ fn unavailable_favorites_do_not_steal_focus_or_promote_offline_models() {
     });
     app.start_models("");
     let token = app.models_request().unwrap();
-    app.load_models(token, &Offline, Some(Ok(())));
+    app.load_models(token, &Offline, Some(Ok(()))).await;
     let menu = app.session.menu.as_ref().unwrap();
     assert_eq!(menu.picker.len(), 1);
     assert_eq!(menu.picker.selected().unwrap().label, "local/ready");
@@ -566,15 +565,16 @@ fn provider_list_can_change_or_clear_a_filter_even_with_no_matches() {
     }
 }
 
-#[test]
-fn moving_a_favorite_skips_missing_ids_and_follows_the_saved_row() {
+#[tokio::test]
+async fn moving_a_favorite_skips_missing_ids_and_follows_the_saved_row() {
     struct Host(Vec<String>);
     impl crate::TuiHost for Host {
-        fn saved_models(&self) -> Result<Vec<String>, String> {
-            Ok(self.0.clone())
-        }
-        fn models(&self) -> Result<crate::ModelCatalog, String> {
-            Ok(["lab/a", "lab/b", "lab/c"].map(row).to_vec().into())
+        async fn models(&self) -> Result<crate::ModelCatalog, String> {
+            Ok(crate::ModelCatalog {
+                rows: ["lab/a", "lab/b", "lab/c"].map(row).to_vec(),
+                saved: self.0.clone(),
+                ..Default::default()
+            })
         }
         fn cycle_order(
             &self,
@@ -599,7 +599,7 @@ fn moving_a_favorite_skips_missing_ids_and_follows_the_saved_row() {
     let mut app = TuiApp::new(100, 24);
     app.start_models("");
     let token = app.models_request().unwrap();
-    app.load_models(token, &host, None);
+    app.load_models(token, &host, None).await;
     app.key(Key::AltDown);
     assert_eq!(app.next_action(), None);
     for (key, expected, position) in [
@@ -618,13 +618,13 @@ fn moving_a_favorite_skips_missing_ids_and_follows_the_saved_row() {
         assert_eq!(before, host.0);
         assert_eq!(models, expected);
         host.0 = models.clone();
-        app.scope_saved(&host, models);
+        app.scope_saved(&host, models).await;
         let picker = &app.session.menu.as_ref().unwrap().picker;
         assert_eq!(picker.selected().unwrap().label, "lab/a");
         assert_eq!(picker.position(), Some((position, 3)));
         assert_eq!(app.models_request(), Some(token));
     }
-    app.load_models(token, &host, Some(Ok(())));
+    app.load_models(token, &host, Some(Ok(()))).await;
     assert_eq!(app.models_request(), None);
     assert_eq!(
         app.session.menu.unwrap().picker.selected().unwrap().label,
@@ -632,8 +632,8 @@ fn moving_a_favorite_skips_missing_ids_and_follows_the_saved_row() {
     );
 }
 
-#[test]
-fn favorite_moves_ignore_boundaries_and_non_favorites() {
+#[tokio::test]
+async fn favorite_moves_ignore_boundaries_and_non_favorites() {
     for (id, key) in [
         ("local/c", Key::AltUp),
         ("local/a", Key::AltDown),
@@ -644,7 +644,7 @@ fn favorite_moves_ignore_boundaries_and_non_favorites() {
         app.start_models("");
         app.session.menu.as_mut().unwrap().active = Some(Choice::Model(id.into()));
         let token = app.models_request().unwrap();
-        app.load_models(token, &ScopedHost, Some(Ok(())));
+        app.load_models(token, &ScopedHost, Some(Ok(()))).await;
         app.render(
             std::time::Instant::now(),
             &mut crate::ShadowDiff::new(Vec::new()),
@@ -658,22 +658,23 @@ fn favorite_moves_ignore_boundaries_and_non_favorites() {
     }
 }
 
-#[test]
-fn toggling_a_favorite_follows_the_row_through_filtered_reordering() {
+#[tokio::test]
+async fn toggling_a_favorite_follows_the_row_through_filtered_reordering() {
     struct Host(Vec<String>);
     impl crate::TuiHost for Host {
-        fn saved_models(&self) -> Result<Vec<String>, String> {
-            Ok(self.0.clone())
-        }
-        fn models(&self) -> Result<crate::ModelCatalog, String> {
-            Ok(["lab/a", "lab/b", "peer/b"].map(row).to_vec().into())
+        async fn models(&self) -> Result<crate::ModelCatalog, String> {
+            Ok(crate::ModelCatalog {
+                rows: ["lab/a", "lab/b", "peer/b"].map(row).to_vec(),
+                saved: self.0.clone(),
+                ..Default::default()
+            })
         }
     }
     let mut app = TuiApp::new(80, 24);
     app.start_models("lab");
     let token = app.models_request().unwrap();
     let mut host = Host(vec!["lab/missing".into()]);
-    app.load_models(token, &host, None);
+    app.load_models(token, &host, None).await;
     choose_provider(&mut app, "lab");
     app.step(crate::TermEvent::Key(Key::End), None).unwrap();
     for position in [1, 2] {
@@ -690,7 +691,7 @@ fn toggling_a_favorite_follows_the_row_through_filtered_reordering() {
         assert_eq!(models[0], "lab/missing");
         assert_eq!(models.contains(&"lab/b".to_owned()), position == 1);
         host.0 = models.clone();
-        app.scope_saved(&host, models);
+        app.scope_saved(&host, models).await;
         let menu = app.session.menu.as_ref().unwrap();
         assert_eq!(browser(menu).filter.as_deref(), Some("lab"));
         assert_eq!(menu.query, "lab");
@@ -1117,10 +1118,10 @@ fn staged_thinking_and_speed_show_route_default_effort_and_accurate_save_state()
     assert!(!detail.contains("pin default"), "{detail}");
 }
 
-#[test]
-fn model_rows_align_context_and_badges_even_when_some_facts_are_missing() {
+#[tokio::test]
+async fn model_rows_align_context_and_badges_even_when_some_facts_are_missing() {
     use crate::view::style::DIM;
-    let mut catalog = crate::TuiHost::models(&ScopedHost).unwrap();
+    let mut catalog = crate::TuiHost::models(&ScopedHost).await.unwrap();
     catalog.rows.push(PickerRow {
         available: false,
         ..row("local/clash")
@@ -1136,7 +1137,7 @@ fn model_rows_align_context_and_badges_even_when_some_facts_are_missing() {
     app.session.menu.as_mut().unwrap().active = Some(Choice::Model("local/c".into()));
     let token = app.models_request().unwrap();
     // Discovery adds context windows without changing the rows or their order.
-    app.model_rows(&ScopedHost, token, Ok(catalog.rows.clone().into()), None);
+    app.model_rows(&ScopedHost, token, Ok(scoped(catalog.rows.clone())), None);
     for (id, n) in [
         ("local/c", 400_000),
         ("local/b", 1_000_000),

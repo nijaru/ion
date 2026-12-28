@@ -153,11 +153,11 @@ fn interactive_lists_share_a_compact_page_without_padding_short_catalogs() {
     }
 }
 
-#[test]
-fn model_pickers_fit_small_catalogs_and_page_large_ones() {
+#[tokio::test]
+async fn model_pickers_fit_small_catalogs_and_page_large_ones() {
     struct Host(usize);
     impl crate::TuiHost for Host {
-        fn models(&self) -> Result<crate::ModelCatalog, String> {
+        async fn models(&self) -> Result<crate::ModelCatalog, String> {
             let rows = (0..self.0)
                 .map(|i| {
                     let id = format!("lab-{i:02}/choice-{i:02}");
@@ -176,12 +176,13 @@ fn model_pickers_fit_small_catalogs_and_page_large_ones() {
             let mut app = TuiApp::new(width, height);
             let host = Host(count);
             app.start_models("");
-            app.load_models(app.models_request().unwrap(), &host, Some(Ok(())));
+            app.load_models(app.models_request().unwrap(), &host, Some(Ok(())))
+                .await;
             if let Some(key) = key {
                 app.key(key);
                 if key == Key::Ctrl('e') {
                     assert_eq!(app.next_action(), Some(crate::Action::ScopedModels));
-                    app.scoped_models(&host).unwrap();
+                    app.scoped_models(&host).await.unwrap();
                 }
             }
             let count = count + usize::from(key == Some(Key::Tab));
@@ -205,21 +206,22 @@ fn model_pickers_fit_small_catalogs_and_page_large_ones() {
     }
 }
 
-#[test]
-fn model_reorder_hint_requires_another_visible_favorite() {
+#[tokio::test]
+async fn model_reorder_hint_requires_another_visible_favorite() {
     struct Host;
     impl crate::TuiHost for Host {
-        fn saved_models(&self) -> Result<Vec<String>, String> {
-            Ok(vec!["lab/one".into(), "lab/two".into()])
-        }
-        fn models(&self) -> Result<crate::ModelCatalog, String> {
+        async fn models(&self) -> Result<crate::ModelCatalog, String> {
             let rows =
                 ["lab/one", "lab/two", "lab/three", "peer/four"].map(|id| crate::PickerRow {
                     id: id.into(),
                     label: id.into(),
                     available: true,
                 });
-            Ok(rows.to_vec().into())
+            Ok(crate::ModelCatalog {
+                rows: rows.to_vec(),
+                saved: vec!["lab/one".into(), "lab/two".into()],
+                ..Default::default()
+            })
         }
     }
     for (width, query, active, show) in [
@@ -234,7 +236,7 @@ fn model_reorder_hint_requires_another_visible_favorite() {
         app.start_models(query);
         app.session.menu.as_mut().unwrap().active = Some(Choice::Model(active.into()));
         let token = app.models_request().unwrap();
-        app.load_models(token, &Host, Some(Ok(())));
+        app.load_models(token, &Host, Some(Ok(()))).await;
         let layout = app.dock_layout();
         let frame = app.frame(&layout);
         assert_eq!(layout.footer.len(), 1);
@@ -431,15 +433,15 @@ fn phone_docks_reserve_the_caret_failure_and_primary_action_before_chrome() {
     }
 }
 
-#[test]
-fn searchable_menus_share_clear_back_and_cancel_keys_and_hints() {
+#[tokio::test]
+async fn searchable_menus_share_clear_back_and_cancel_keys_and_hints() {
     let mut app = TuiApp::new(120, 24);
     let hints = |app: &mut TuiApp| {
         let layout = app.dock_layout();
         let frame = app.frame(&layout);
         row(&frame, layout.footer.start)
     };
-    app.scoped_models(&()).unwrap();
+    app.scoped_models(&()).await.unwrap();
     let scoped = app.session.menu.take().unwrap().screen;
     for screen in [
         MenuScreen::Models(Default::default()),
@@ -1982,23 +1984,12 @@ fn narrow_model_and_staged_pickers_keep_default_persistence_and_primary_shortcut
                 ..Default::default()
             },
         );
-        struct Host(std::cell::RefCell<crate::ModelCatalog>);
-        impl crate::TuiHost for Host {
-            fn models(&self) -> Result<crate::ModelCatalog, String> {
-                Ok(self.0.take())
-            }
-            fn default_model(&self) -> Option<String> {
-                Some("openai-codex/gpt-6.3-astra".into())
-            }
-            fn saved_models(&self) -> Result<Vec<String>, String> {
-                Ok(self.default_model().into_iter().collect())
-            }
-        }
+        catalog.default_model = Some("openai-codex/gpt-6.3-astra".into());
+        catalog.saved = catalog.default_model.iter().cloned().collect();
         let token = app.models_request().unwrap();
         app.session.menu.as_mut().unwrap().active =
             Some(Choice::Model("openai-codex/gpt-6.3-astra".into()));
-        let host = Host(std::cell::RefCell::new(catalog));
-        app.load_models(token, &host, Some(Ok(())));
+        app.model_rows(&(), token, Ok(catalog), Some(Ok(())));
 
         let mut out = ShadowDiff::new(Vec::new());
         app.render(Instant::now(), &mut out).unwrap();

@@ -36,9 +36,9 @@ pub(super) async fn save_prefs(
     Ok(())
 }
 
-fn cycle(app: &TuiApp, host: &impl TuiHost, backward: bool) -> Result<String, String> {
-    let saved = host.saved_models()?;
-    let rows = host.cycle_order(host.models()?.rows, app.cycling(host, &saved));
+async fn cycle(app: &TuiApp, host: &impl TuiHost, backward: bool) -> Result<String, String> {
+    let catalog = host.models().await?;
+    let rows = host.cycle_order(catalog.rows, app.cycling(host, &catalog.saved));
     let mut seen = std::collections::HashSet::new();
     let rows: Vec<_> = rows
         .iter()
@@ -98,26 +98,28 @@ async fn change(
 ) -> Result<(), String> {
     let action = match action {
         Action::FindModel(query) => {
-            let mut catalog = app.model_routes(host)?;
-            let rows = &mut catalog.rows;
-            rows.extend(catalog.offline);
-            let found = crate::ModelQuery::resolve(&query, rows.iter().map(|r| r.id.as_str()));
+            let catalog = app.model_routes(host.models().await?);
+            let mut rows = catalog.rows.iter().chain(&catalog.offline);
+            let found = crate::ModelQuery::resolve(&query, rows.clone().map(|r| r.id.as_str()));
             if let [i] = found.matches.as_slice()
-                && rows[*i].available
+                && let Some(row) = rows.nth(*i).filter(|r| r.available)
             {
                 Action::Model {
-                    id: rows[*i].id.clone(),
+                    id: row.id.clone(),
                     fast: None,
                     effort: found.effort,
                     save: crate::ModelSave::Remember,
                 }
             } else {
                 app.start_models(&query);
+                if let Some(id) = app.models_request() {
+                    app.model_rows(host, id, Ok(catalog), None);
+                }
                 return Ok(());
             }
         }
         Action::CycleModel { backward } => Action::Model {
-            id: cycle(app, host, backward)?,
+            id: cycle(app, host, backward).await?,
             fast: None,
             effort: None,
             save: crate::ModelSave::Temporary,
@@ -125,11 +127,11 @@ async fn change(
         action => action,
     };
     match action {
-        Action::ScopedModels => app.scoped_models(host)?,
+        Action::ScopedModels => app.scoped_models(host).await?,
         Action::SaveModels { before, models } => {
             host.save_models(&before, &models)
                 .map_err(|err| format!("Could not save model selection: {err}"))?;
-            app.scope_saved(host, models);
+            app.scope_saved(host, models).await;
             app.ui.status = Some(if host.cli_models().is_empty() {
                 "Selection saved to config.json".into()
             } else {

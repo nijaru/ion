@@ -169,7 +169,7 @@ impl Full {
 
     fn advance(
         &mut self,
-        reader: &Reader,
+        reader: &mut Reader,
         query: &str,
         rev: Seq,
         items: &[Item],
@@ -369,7 +369,7 @@ impl TuiApp {
         if search.preview_pending {
             self.session.scheduler.immediate();
         } else if !query.is_empty()
-            && let Some(reader) = &self.session.history
+            && let Some(reader) = &mut self.session.history
         {
             let full = search.full.get_or_insert_with(|| Full {
                 cursor: Seq(0),

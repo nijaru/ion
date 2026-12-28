@@ -144,7 +144,7 @@ impl Host<'_> {
         // If no default route is configured, keep a live temporary custom binding.
         if model.provider.0 == UNCONFIGURED_PROVIDER
             && settings.model.provider.0 != UNCONFIGURED_PROVIDER
-            && let Some(temp) = self.temporary_route(&cfg)
+            && let Some(temp) = self.setup.temporary_route(&cfg)
             && temp.provider == settings.model.provider.0
             && temp.model == settings.model.model.0
         {

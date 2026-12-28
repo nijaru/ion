@@ -36,7 +36,7 @@ impl TuiHost for &Host<'_> {
         vec![format!("{name}-workspace.txt")]
     }
 
-    fn models(&self) -> Result<ion_ui::ModelCatalog, String> {
+    async fn models(&self) -> Result<ion_ui::ModelCatalog, String> {
         Ok(vec![
             row("workflow/switch-model"),
             PickerRow {

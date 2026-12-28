@@ -102,6 +102,27 @@ impl super::Complete {
 }
 
 impl TuiApp {
+    pub(in crate::app) fn needs_model_arguments(&self) -> bool {
+        self.session.menu.is_none()
+            && self.session.complete.needs_arguments()
+            && matches!(
+                self.session.complete.token,
+                Some(Token::Argument("/model", _))
+            )
+    }
+
+    pub(in crate::app) fn model_arguments(&mut self, result: Result<crate::ModelCatalog, String>) {
+        if !self.needs_model_arguments() {
+            return;
+        }
+        let mut catalog = result
+            .map(|rows| self.model_routes(rows))
+            .unwrap_or_default();
+        let default = catalog.default_model.take().map(Item::Model);
+        let (rows, _) = models::catalog(catalog, self.current_model().as_ref(), default.as_ref());
+        self.set_arguments("/model", rows);
+    }
+
     // Snapshot once per argument edit session, not per keystroke. Enter on
     // unmodified input still resolves the typed command against fresh state.
     pub(in crate::app) fn sync_arguments(&mut self, host: &impl TuiHost) {
@@ -127,19 +148,14 @@ impl TuiApp {
                     available: true,
                 })
                 .collect(),
-            "/model" => {
-                let catalog = self.model_routes(host).unwrap_or_default();
-                models::catalog(
-                    catalog,
-                    self.current_model().as_ref(),
-                    host.default_model().map(Item::Model).as_ref(),
-                )
-                .0
-            }
             "/login" => Item::rows(host.login_providers(), Item::Login),
             "/logout" => Item::rows(host.logout_providers(), Item::Logout),
             _ => return,
         };
+        self.set_arguments(command, rows);
+    }
+
+    fn set_arguments(&mut self, command: &'static str, rows: Vec<PickerRow<Item>>) {
         let mut args = Arguments {
             command: Some(command),
             rows,
