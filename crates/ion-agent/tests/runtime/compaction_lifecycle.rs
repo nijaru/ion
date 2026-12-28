@@ -106,7 +106,7 @@ async fn interrupted_agent_warning_survives_external_and_fallback_summaries() {
             }],
         ))
         .unwrap();
-        TurnMachine::interrupt_agent(&db.head().unwrap(), turn, attempt, WallMs(2))
+        TurnMachine::interrupt_agent(&db.head().unwrap(), turn, attempt, None, WallMs(2))
             .unwrap()
             .commit(&mut db)
             .unwrap();

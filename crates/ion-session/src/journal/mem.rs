@@ -123,6 +123,8 @@ impl MemJournal {
                 rec.entry,
                 Entry::AssistantCommitted { .. }
                     | Entry::AgentSetupFailed { .. }
+                    | Entry::AgentInterrupted { .. }
+                    | Entry::ModelAborted { .. }
                     | Entry::TurnEnded { .. }
             ) || matches!(&rec.entry, Entry::ToolResult { evidence, .. } if evidence.reply().is_some())
             {

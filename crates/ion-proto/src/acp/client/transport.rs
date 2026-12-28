@@ -79,14 +79,33 @@ impl Shared {
         }
     }
 
-    pub(super) fn register(&self, session: Option<(&str, bool)>) -> Result<Call<'_>, ProtoError> {
-        let mut reg = self.lock();
+    // Reserving an ID for encoding must not activate updates or permissions.
+    pub(super) fn reserve_id(&self) -> Result<u64, ProtoError> {
+        let mut reg = self.available()?;
+        let id = reg.next;
+        reg.next = id
+            .checked_add(1)
+            .ok_or(ProtoError::InvalidRequest("ACP request IDs exhausted"))?;
+        Ok(id)
+    }
+
+    fn available(&self) -> Result<std::sync::MutexGuard<'_, Registry>, ProtoError> {
+        let reg = self.lock();
         if let Some(err) = &reg.failure {
             return Err(err.clone().into());
         }
         if self.stop.is_cancelled() {
             return Err(ProtoError::Disconnected("connection is closing".into()));
         }
+        Ok(reg)
+    }
+
+    pub(super) fn register(
+        &self,
+        id: u64,
+        session: Option<(&str, bool)>,
+    ) -> Result<Call<'_>, ProtoError> {
+        let mut reg = self.available()?;
         if let Some((id, _)) = session
             && reg.sessions.contains_key(id)
         {
@@ -94,10 +113,6 @@ impl Shared {
                 "another load or prompt is active for this ACP session",
             ));
         }
-        let id = reg.next;
-        reg.next = id
-            .checked_add(1)
-            .ok_or(ProtoError::InvalidRequest("ACP request IDs exhausted"))?;
         let (tx, reply) = oneshot::channel();
         let review = session.and_then(|(_, prompt)| prompt.then(CancellationToken::new));
         let (updates, rx, slot) = match session {
@@ -178,41 +193,21 @@ pub(super) struct Call<'a> {
     pub(super) sent: bool,
     session: Option<String>,
     reply: oneshot::Receiver<Reply>,
-    updates: Option<mpsc::Receiver<SessionUpdate>>,
+    pub(super) updates: Option<mpsc::Receiver<SessionUpdate>>,
 }
 
 impl Call<'_> {
     pub(super) async fn wait(&mut self, mut on_update: impl FnMut(SessionUpdate)) -> Reply {
-        self.wait_async(|update| {
-            on_update(update);
-            std::future::ready(())
-        })
-        .await
-    }
-
-    pub(super) async fn wait_async<F: Future<Output = ()>>(
-        &mut self,
-        mut on_update: impl FnMut(SessionUpdate) -> F,
-    ) -> Reply {
-        let reply = loop {
-            tokio::select! {
-                biased;
-                reply = &mut self.reply => break reply,
-                Some(update) = async {
-                    match &mut self.updates {
-                        Some(rx) => rx.recv().await,
-                        None => None,
-                    }
-                } => on_update(update).await,
-            }
-        };
-        // The dispatcher never enqueues an update for this call after publishing its reply.
-        if let Some(rx) = &mut self.updates {
-            while let Ok(update) = rx.try_recv() {
-                on_update(update).await;
+        if let Some(mut rx) = self.updates.take() {
+            while let Some(update) = rx.recv().await {
+                on_update(update);
             }
         }
-        reply.map_err(|_| self.shared.error())?
+        self.reply().await
+    }
+
+    pub(super) async fn reply(&mut self) -> Reply {
+        (&mut self.reply).await.map_err(|_| self.shared.error())?
     }
 }
 

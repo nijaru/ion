@@ -9,6 +9,28 @@ use tokio::io::AsyncWrite;
 use super::*;
 
 #[tokio::test]
+async fn truncated_prompt_input_keeps_framing_and_cleanup_failures() {
+    let (rt, start) = failing_cleanup();
+    let dir = Dir::new();
+    let (mut client, rx, tx) = Client::connect(4096);
+    let task = tokio::spawn(acp::serve(SessionFactory::new(rt, &dir.0), rx, tx));
+    init(&mut client).await;
+    let id = new(&mut client, &dir).await;
+    client.send(prompt("p", &id, "work")).await;
+    started(&start).await;
+    client.tx.write_all(b"{").await.unwrap();
+    client.eof().await;
+    let err = timeout(DEADLINE, task).await.unwrap().unwrap().unwrap_err();
+    let ion_proto::ProtoError::WithCleanup { primary, cleanup } = err else {
+        panic!("expected both failures, got {err}");
+    };
+    assert!(
+        matches!(*primary, ion_proto::ProtoError::Io(err) if err.kind() == io::ErrorKind::UnexpectedEof)
+    );
+    assert!(cleanup.to_string().contains("cleanup failed in fixture"));
+}
+
+#[tokio::test]
 async fn method_direction_and_raw_id_round_trip() {
     let script = Arc::new(ScriptedProvider::new([say("first"), say("second")]));
     let rt = Runtime::builder(script.clone(), model()).build().unwrap();
@@ -60,28 +82,103 @@ async fn method_direction_and_raw_id_round_trip() {
 }
 
 #[tokio::test]
-async fn load_rejects_a_delegated_replacement_before_host_cleanup() {
+async fn load_rejects_a_replacement_before_host_cleanup() {
+    check_replacement(Replacement::Delegated).await;
+    check_replacement(Replacement::Peer).await;
+    #[cfg(unix)]
+    check_replacement(Replacement::Copy).await;
+}
+
+#[derive(Clone, Copy)]
+enum Replacement {
+    Delegated,
+    Peer,
+    #[cfg(unix)]
+    Copy,
+}
+
+fn peer_journal(path: &std::path::Path, external: &str) {
+    use ion_session::{AgentBinding, CommitPlan, Entry, SessionId};
+    let mut db = SqliteJournal::open_new(path, SessionId("root".into())).unwrap();
+    let rt = Runtime::builder(ScriptedProvider::default(), model())
+        .build()
+        .unwrap();
+    let start = TurnMachine::step(
+        &db.head().unwrap(),
+        None,
+        Event::Submit {
+            key: None,
+            input: Message {
+                role: Role::User,
+                parts: vec![ContentPart::Text("test".into())],
+            },
+            authority: rt.profile().authority(),
+            wall_ms: WallMs(1),
+        },
+    )
+    .unwrap()
+    .into_plan()
+    .unwrap();
+    db.commit(start).unwrap();
+    let head = db.head().unwrap();
+    let active = head.active.as_ref().unwrap();
+    db.commit(CommitPlan::new(
+        &head,
+        vec![Entry::AgentPrompt {
+            turn: active.turn,
+            attempt: active.in_flight_attempt.unwrap(),
+            binding: Some(AgentBinding {
+                owner: head.session.clone(),
+                workspace: None,
+                provider: model().provider,
+                peer_id: "peer".into(),
+                external_session_id: external.into(),
+            }),
+        }],
+    ))
+    .unwrap();
+}
+
+async fn check_replacement(kind: Replacement) {
     use ion_session::{DelegationOrigin, OccurrenceId, Seq, SessionId};
 
     let dir = Dir::new();
     let path = make_path(&dir, "ca");
-    drop(SqliteJournal::open_new(&path, SessionId("root".into())).unwrap());
+    if matches!(kind, Replacement::Peer) {
+        peer_journal(&path, "selected");
+    } else {
+        drop(SqliteJournal::open_new(&path, SessionId("root".into())).unwrap());
+    }
     let factory = SessionFactory::with_runtime_cleanup(Some(dir.0.clone()), move |cwd, saved| {
         // Replace the detached selection with the same ID, revision and model.
         let saved = saved.unwrap();
         let replacement = path.with_extension("new");
-        drop(SqliteJournal::open_new_delegated(
-            &replacement,
-            saved.head.session,
-            None,
-            DelegationOrigin {
-                parent: SessionId("parent".into()),
-                occurrence: OccurrenceId {
-                    seq: Seq(1),
-                    idx: 0,
+        match kind {
+            Replacement::Delegated => drop(SqliteJournal::open_new_delegated(
+                &replacement,
+                saved.head.session,
+                None,
+                DelegationOrigin {
+                    parent: SessionId("parent".into()),
+                    occurrence: OccurrenceId {
+                        seq: Seq(1),
+                        idx: 0,
+                    },
                 },
-            },
-        )?);
+            )?),
+            Replacement::Peer => {
+                peer_journal(&replacement, "other");
+                let other = ion_session::SqliteHistory::open(&replacement)?.reopen_state()?;
+                assert_ne!(saved.identity(), other.identity());
+                let mut expected = saved.identity();
+                expected.agent = other.head.agent.clone();
+                assert_eq!(expected, other.identity());
+            }
+            #[cfg(unix)]
+            Replacement::Copy => {
+                std::fs::copy(&path, &replacement)?;
+            }
+        }
         std::fs::rename(replacement, &path)?;
         let rt = Runtime::builder(ScriptedProvider::default(), model())
             .cwd(cwd)

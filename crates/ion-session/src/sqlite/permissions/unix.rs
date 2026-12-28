@@ -35,6 +35,10 @@ fn handles() -> MutexGuard<'static, BTreeMap<Inode, Handles>> {
 pub(in crate::sqlite) struct Reader(Inode);
 
 impl Reader {
+    pub(in crate::sqlite) fn inode(&self) -> Inode {
+        self.0
+    }
+
     pub(in crate::sqlite) fn register(meta: &Metadata) -> Self {
         let inode = Inode::from(meta);
         handles().entry(inode).or_default().readers += 1;

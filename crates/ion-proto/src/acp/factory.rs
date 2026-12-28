@@ -147,13 +147,13 @@ impl SessionFactory {
             .ok_or_else(|| io::Error::other("session storage is disabled"))?
             .join(id);
         let build = self.runtime.clone();
-        let (dir, cwd, pinned, expected, runtime, cleanup) = crate::blocking(move || {
+        let (dir, cwd, pinned, journal, expected, runtime, cleanup) = crate::blocking(move || {
             let cwd = canonical_workspace(&cwd)?;
-            let pin = pin(&dir, &cwd)?;
-            let saved = ion_session::SqliteHistory::open(dir.join("journal.db"))?.reopen_state()?;
+            let workspace = pin(&dir, &cwd)?;
+            let (journal, saved) = ion_session::SqliteHistory::select(&dir.join("journal.db"))?;
             let expected = saved.identity();
             let (runtime, cleanup) = build(cwd.clone(), Some(saved))?;
-            Ok((dir, cwd, pin, expected, runtime, cleanup))
+            Ok((dir, cwd, workspace, journal, expected, runtime, cleanup))
         })
         .await?;
         let ((), opened) = finish_open(cleanup, async {
@@ -164,8 +164,10 @@ impl SessionFactory {
         })
         .await?;
         let workspace = cwd.clone();
+        let leased = opened.session.history_binding();
         let verified = crate::blocking(move || {
-            if pin(&dir, &workspace)? != pinned {
+            // A byte-for-byte replacement has the same logical reopen identity.
+            if pin(&dir, &workspace)? != pinned || leased.as_ref() != Some(&journal) {
                 return Err(io::Error::other("saved session binding changed while opening").into());
             }
             Ok(())

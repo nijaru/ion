@@ -97,12 +97,7 @@ async fn serve_until(
                     return with_cleanup(disconnected(end), cleanup);
                 }
                 if let Err(err) = &report
-                    && matches!(
-                        err,
-                        RuntimeError::Journal(
-                            JournalError::CommitUncertain(_) | JournalError::Fenced
-                        )
-                    )
+                    && err.writer_fatal()
                 {
                     fatal_slot.send(fatal(err)?);
                 }
@@ -216,11 +211,28 @@ fn queue_error<T>(err: mpsc::error::TrySendError<T>) -> ProtoError {
 }
 
 fn runtime_code(err: &RuntimeError) -> ErrorCode {
-    match err {
+    match err.primary() {
         RuntimeError::Journal(JournalError::CommitUncertain(_)) => ErrorCode::CommitUncertain,
         RuntimeError::Journal(JournalError::Fenced) => ErrorCode::Fenced,
         RuntimeError::HistoryGap(_) => ErrorCode::HistoryGap,
         _ => ErrorCode::Runtime,
+    }
+}
+
+#[test]
+fn nested_cleanup_preserves_fatal_and_reply_codes() {
+    let wrap = |err| RuntimeError::WithCleanup {
+        primary: Box::new(err),
+        cleanup: Box::new(RuntimeError::Closed),
+    };
+    let err = wrap(wrap(
+        JournalError::CommitUncertain("lost ack".into()).into(),
+    ));
+    assert!(err.writer_fatal());
+    for frame in [fatal(&err).unwrap(), reply(None, Err(err.into())).unwrap()] {
+        let msg: serde_json::Value = serde_json::from_slice(&frame).unwrap();
+        assert_eq!(msg["code"], "commit_uncertain");
+        assert!(msg["message"].as_str().unwrap().contains("cleanup"));
     }
 }
 

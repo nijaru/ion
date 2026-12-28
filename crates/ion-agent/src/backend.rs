@@ -95,13 +95,14 @@ pub trait AgentSession: Send + Sync {
         model: &'a ModelRef,
         effort: Option<Effort>,
     ) -> AgentFuture<'a, (), AgentSetupError>;
-    /// Called once, after the prompt intent commits. Return only after settlement;
-    /// an error means effects are unknown. Never retry a prompt internally.
-    fn prompt(
+    /// Validate locally without dispatching. The returned future is first polled
+    /// after intent commits. It must settle once, without retries; an error then
+    /// means unknown effects and must be safe to include in the journal.
+    fn prepare_prompt(
         &mut self,
         prompt: AgentPrompt,
         events: tokio::sync::mpsc::Sender<AgentEvent>,
-    ) -> AgentFuture<'_, AgentStop>;
+    ) -> Result<AgentFuture<'_, AgentStop>, AgentSetupError>;
     fn close(self: Box<Self>) -> AgentFuture<'static, ()>;
 }
 

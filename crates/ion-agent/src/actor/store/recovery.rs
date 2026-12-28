@@ -8,6 +8,8 @@ use ion_ai::{
 };
 use ion_session::{Entry, RequestKey, TurnOutcome};
 
+mod peer;
+
 fn model() -> ModelRef {
     ModelRef {
         provider: ProviderId("script".into()),
@@ -557,6 +559,35 @@ async fn lost_message_ack_fences_only_the_uncertain_journal() {
 }
 
 #[tokio::test]
+async fn manual_compaction_receipt_keeps_the_lost_ack() {
+    let rt = Runtime::builder(
+        ScriptedProvider::new([answer("first"), answer("summary")]),
+        model(),
+    )
+    .build()
+    .unwrap();
+    let session = rt.open_memory().await.unwrap();
+    session.prompt("first").await.unwrap();
+    session
+        .port
+        .commit(|s| {
+            s.lose_ack = Some("compaction");
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let receipt = session.start_compact(None).await.unwrap();
+    let err = receipt.wait().await.unwrap_err();
+    assert!(
+        matches!(&err, RuntimeError::Journal(ion_session::JournalError::CommitUncertain(msg)) if msg.contains("compaction"))
+    );
+    assert_eq!(
+        session.close().await.unwrap_err().to_string(),
+        err.to_string()
+    );
+}
+
+#[tokio::test]
 async fn lost_reply_ack_recovers_the_object_without_another_model_call() {
     let dir = tempfile::tempdir().unwrap();
     let args = serde_json::json!({"answer":[1,2,3]});
@@ -600,19 +631,26 @@ async fn lost_reply_ack_recovers_the_object_without_another_model_call() {
 
 #[tokio::test]
 async fn steering_during_reply_replaces_the_answer_live_and_on_reopen() {
+    corrective_reply(true).await;
+    corrective_reply(false).await;
+}
+
+async fn corrective_reply(succeeds: bool) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("steer.db");
-    let script = Arc::new(ScriptedProvider::new([1, 2].map(|n| Response {
-        parts: vec![ContentPart::ToolCall {
-            id: format!("answer-{n}"),
-            name: "reply".into(),
-            args: serde_json::json!({"n":n}),
-            replay: None,
-        }],
-        stop: StopReason::ToolUse,
-        usage: None,
-        response_id: None,
-    })));
+    let script = Arc::new(ScriptedProvider::new(
+        (1..=if succeeds { 2 } else { 1 }).map(|n| Response {
+            parts: vec![ContentPart::ToolCall {
+                id: format!("answer-{n}"),
+                name: "reply".into(),
+                args: serde_json::json!({"n":n}),
+                replay: None,
+            }],
+            stop: StopReason::ToolUse,
+            usage: None,
+            response_id: None,
+        }),
+    ));
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let tool = crate::fn_tool(
         ion_ai::ToolSpec {
@@ -656,7 +694,8 @@ async fn steering_during_reply_replaces_the_answer_live_and_on_reopen() {
     let end = run.wait().await.unwrap();
     assert!(!draft.withdraw());
     assert!(matches!(draft.try_result(), Some(Ok(()))));
-    assert_eq!(end.reply, Some(serde_json::json!({"n":2})));
+    assert_eq!(end.reply, succeeds.then(|| serde_json::json!({"n":2})));
+    assert_eq!(matches!(end.outcome, TurnOutcome::Failed(_)), !succeeds);
     assert_eq!(script.requests()[1].messages.last(), Some(&correction));
     session.close().await.unwrap();
     let reopened = rt.open_existing(&path).await.unwrap();

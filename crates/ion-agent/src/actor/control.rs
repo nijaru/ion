@@ -77,18 +77,34 @@ impl SessionActor {
     pub(super) async fn join_step<T: Send + 'static>(
         &mut self,
         inbox: &mut Inbox,
-        mut job: tokio::task::JoinHandle<T>,
+        job: tokio::task::JoinHandle<T>,
     ) -> Result<T, RuntimeError> {
+        let (out, control) = self.join_owned(inbox, job).await?;
+        control.map(|()| out)
+    }
+
+    // Recover resources returned by the worker before propagating control failure.
+    pub(super) async fn join_owned<T: Send + 'static>(
+        &mut self,
+        inbox: &mut Inbox,
+        mut job: tokio::task::JoinHandle<T>,
+    ) -> Result<(T, Result<(), RuntimeError>), RuntimeError> {
         match self.service(inbox, &mut job).await {
-            Ok(Wake::Step(out)) => out.map_err(super::join_error),
+            Ok(Wake::Step(out)) => Ok((out.map_err(super::join_error)?, Ok(()))),
             other => {
                 // A control failure must not detach an owned provider or hook.
                 // Cancel reentrant calls before waiting for the worker to leave.
                 if let Some(cancel) = &self.cancel {
                     cancel.cancel();
                 }
-                let _ = job.await;
-                Err(other.err().unwrap_or(RuntimeError::Closed))
+                let err = other.err().unwrap_or(RuntimeError::Closed);
+                match job.await {
+                    Ok(out) => Ok((out, Err(err))),
+                    Err(join) => {
+                        self.report.cleanup_errors.push(join.to_string());
+                        Err(err)
+                    }
+                }
             }
         }
     }
@@ -119,13 +135,8 @@ impl SessionActor {
             let hook_running = self.stop_hook.is_some();
             tokio::select! {
                 biased;
-                mode = async {
-                    tokio::select! {
-                        biased;
-                        changed = shutdown.changed() => changed.ok().and_then(|_| *shutdown.borrow_and_update()),
-                        () = self.root.cancelled() => None,
-                    }
-                }, if *closing != Some(CloseMode::StopAndJoin) => {
+                changed = shutdown.changed(), if *closing != Some(CloseMode::StopAndJoin) => {
+                    let mode = changed.ok().and_then(|_| *shutdown.borrow_and_update());
                     // A drain closes admission, not the stop path. Drop pending
                     // replies now rather than after a potentially long tool run.
                     rx.close();
@@ -198,7 +209,7 @@ impl SessionActor {
                 Some(cmd) = rx.recv(), if closing.is_none() => {
                     // Shutdown may race the earlier select poll. Dequeue is the
                     // admission cutoff; already-dispatched work keeps its receipt.
-                    if matches!(shutdown.has_changed(), Ok(false)) && !self.root.is_cancelled() {
+                    if matches!(shutdown.has_changed(), Ok(false)) {
                         self.handle(cmd).await?;
                     }
                 }

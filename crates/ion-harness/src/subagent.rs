@@ -413,18 +413,32 @@ fn output(out: &ChildOutcome, budget: usize) -> ToolOutput {
             // A completed turn without a report is not evidence the task succeeded.
             // Launch failures are tool errors; a settled child can instead
             // return partial evidence and, when persisted, a continuation handle.
-            let (outcome, error) = match &s.outcome {
-                TurnOutcome::Completed if !text.trim().is_empty() => ("completed", None),
-                TurnOutcome::Completed => ("incomplete", Some("child returned no report")),
-                TurnOutcome::Stopped => ("stopped", Some("child stopped")),
-                TurnOutcome::Failed(err) => ("incomplete", Some(err.as_str())),
-                TurnOutcome::MaxTokens => ("incomplete", Some("child reached its output limit")),
+            let (outcome, error, status) = match &s.outcome {
+                TurnOutcome::Completed if !text.trim().is_empty() => {
+                    ("completed", None, ToolOutcome::Success)
+                }
+                TurnOutcome::Completed => (
+                    "incomplete",
+                    Some("child returned no report"),
+                    ToolOutcome::Failure,
+                ),
+                TurnOutcome::Stopped => {
+                    ("stopped", Some("child stopped"), ToolOutcome::Interrupted)
+                }
+                TurnOutcome::Failed(err) => {
+                    ("incomplete", Some(err.as_str()), ToolOutcome::Failure)
+                }
+                TurnOutcome::MaxTokens => (
+                    "incomplete",
+                    Some("child reached its output limit"),
+                    ToolOutcome::Failure,
+                ),
             };
             (
                 text,
                 outcome,
                 error,
-                ToolOutcome::from_error(error.is_some()),
+                status,
                 matches!(s.outcome, TurnOutcome::MaxTokens),
                 Some((s.turn.0, s.usage)),
             )
@@ -607,6 +621,10 @@ fn partial_children_and_tight_failures_are_explicit() {
     assert_eq!(view["truncated"], true);
     assert!(out.truncated);
     assert_eq!(out.raw.unwrap(), err.as_bytes());
+
+    let stopped = output(&child(TurnOutcome::Stopped), 16384);
+    assert_eq!(stopped.outcome, ToolOutcome::Interrupted);
+    assert!(stopped.model_view.contains("child stopped"));
 
     let out = output(&child(TurnOutcome::MaxTokens), 16384);
     assert!(out.is_error());

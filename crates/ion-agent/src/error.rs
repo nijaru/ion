@@ -46,6 +46,21 @@ pub enum RuntimeError {
 }
 
 impl RuntimeError {
+    /// Classify the original failure without losing joined cleanup diagnostics.
+    pub fn primary(&self) -> &Self {
+        match self {
+            Self::WithCleanup { primary, .. } => primary.primary(),
+            err => err,
+        }
+    }
+
+    pub fn writer_fatal(&self) -> bool {
+        matches!(
+            self.primary(),
+            Self::Journal(JournalError::CommitUncertain(_) | JournalError::Fenced)
+        )
+    }
+
     pub(crate) fn with_cleanup(primary: Option<Self>, cleanup: Self) -> Self {
         match primary {
             None => cleanup,

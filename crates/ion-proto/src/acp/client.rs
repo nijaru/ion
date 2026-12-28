@@ -111,26 +111,49 @@ pub struct AcpClient {
     task: JoinHandle<Result<(), ProtoError>>,
 }
 
+pub(super) struct PreparedPrompt {
+    session_id: String,
+    id: u64,
+    frame: Vec<u8>,
+}
+
 impl AcpClient {
     /// New session IDs are peer-assigned; sending rechecks the actual envelope.
     pub fn validate_prompt(
         session_id: Option<&str>,
         prompt: &[PromptBlock],
     ) -> Result<(), ProtoError> {
-        let params = PromptParams {
-            session_id: session_id.unwrap_or_default(),
-            prompt,
-        };
+        Self::prompt_frame(1, session_id.unwrap_or_default(), prompt).map(drop)
+    }
+
+    fn prompt_frame(
+        id: u64,
+        session_id: &str,
+        prompt: &[PromptBlock],
+    ) -> Result<Vec<u8>, ProtoError> {
         encode(
             &Request {
                 jsonrpc: "2.0",
-                id: 1,
+                id,
                 method: "session/prompt",
-                params: &params,
+                params: &PromptParams { session_id, prompt },
             },
             MAX_LINE_BYTES,
-        )?;
-        Ok(())
+        )
+    }
+
+    pub(super) fn prepare_prompt(
+        &self,
+        session_id: &str,
+        blocks: &[PromptBlock],
+    ) -> Result<PreparedPrompt, ProtoError> {
+        let id = self.shared.reserve_id()?;
+        let frame = Self::prompt_frame(id, session_id, blocks)?;
+        Ok(PreparedPrompt {
+            session_id: session_id.into(),
+            id,
+            frame,
+        })
     }
 
     pub fn spawn(cfg: ClientConfig) -> Result<Self, ProtoError> {
@@ -230,7 +253,8 @@ impl AcpClient {
         cancel: CancellationToken,
         mut on_update: impl FnMut(SessionUpdate),
     ) -> Result<PromptOutcome, ProtoError> {
-        self.prompt_async(session_id, blocks, cancel, |update| {
+        let prompt = self.prepare_prompt(session_id, &blocks)?;
+        self.prompt_async(prompt, cancel, |update| {
             on_update(update);
             std::future::ready(())
         })
@@ -239,44 +263,69 @@ impl AcpClient {
 
     pub(super) async fn prompt_async<F: Future<Output = ()>>(
         &self,
-        session_id: &str,
-        blocks: Vec<PromptBlock>,
+        prompt: PreparedPrompt,
         cancel: CancellationToken,
-        on_update: impl FnMut(SessionUpdate) -> F,
+        mut on_update: impl FnMut(SessionUpdate) -> F,
     ) -> Result<PromptOutcome, ProtoError> {
-        let params = PromptParams {
-            session_id,
-            prompt: &blocks,
-        };
-        let mut call = tokio::select! {
+        let session_id = prompt.session_id.as_str();
+        let mut call = self.shared.register(prompt.id, Some((session_id, true)))?;
+        tokio::select! {
             biased;
             () = cancel.cancelled() => return Ok(PromptOutcome { stop_reason: "cancelled".into() }),
-            call = self.call("session/prompt", &params, Some((session_id, true))) => call?,
-        };
-        let call_id = call.id;
-        let res = call.wait_async(on_update);
-        tokio::pin!(res);
-        let res = tokio::select! {
-            biased;
-            out = &mut res => out?,
-            () = cancel.cancelled() => {
-                timeout(self.cfg.cancel_timeout, async {
-                    {
-                        let _gate = self.shared.send_gate.lock().await;
-                        if self.shared.begin_cancel(session_id, call_id) {
-                            self.send(&json!({
-                                "jsonrpc":"2.0", "method":"session/cancel",
-                                "params":{"sessionId":session_id}
-                            })).await?;
-                        }
-                    }
-                    res.await
-                }).await.map_err(|_| ProtoError::Timeout("session/cancel"))??
+            out = self.send_frame(prompt.frame) => out?,
+        }
+        call.sent = true;
+        let updates = call.updates.take();
+        // Dispatch removes the sender at wire settlement. Local journal writes
+        // can still be blocked then, and must not consume the cancel deadline.
+        let drain = async {
+            if let Some(mut rx) = updates {
+                while let Some(update) = rx.recv().await {
+                    on_update(update).await;
+                }
             }
         };
+        let wire = async move {
+            let call_id = call.id;
+            tokio::select! {
+                biased;
+                reply = call.reply() => reply,
+                err = self.cancel_deadline(session_id, call_id, cancel) => Err(err),
+            }
+        };
+        let (res, ()) = tokio::join!(wire, drain);
+        let res = res?;
         Ok(PromptOutcome {
             stop_reason: wire::required(&res, "stopReason")?,
         })
+    }
+
+    // Keep polling the reply even while cancellation waits for the send gate.
+    async fn cancel_deadline(
+        &self,
+        session_id: &str,
+        call_id: u64,
+        cancel: CancellationToken,
+    ) -> ProtoError {
+        cancel.cancelled().await;
+        timeout(self.cfg.cancel_timeout, async {
+            {
+                let _gate = self.shared.send_gate.lock().await;
+                if self.shared.begin_cancel(session_id, call_id)
+                    && let Err(err) = self
+                        .send(&json!({
+                            "jsonrpc":"2.0", "method":"session/cancel",
+                            "params":{"sessionId":session_id}
+                        }))
+                        .await
+                {
+                    return err;
+                }
+            }
+            std::future::pending().await
+        })
+        .await
+        .unwrap_or(ProtoError::Timeout("session/cancel"))
     }
 
     pub async fn close(mut self) -> Result<(), ProtoError> {
@@ -298,7 +347,7 @@ impl AcpClient {
         params: &impl serde::Serialize,
         session: Option<(&str, bool)>,
     ) -> Result<Call<'_>, ProtoError> {
-        let mut call = self.shared.register(session)?;
+        let mut call = self.shared.register(self.shared.reserve_id()?, session)?;
         self.send(&Request {
             jsonrpc: "2.0",
             id: call.id,
@@ -311,12 +360,70 @@ impl AcpClient {
     }
 
     async fn send(&self, msg: &impl serde::Serialize) -> Result<(), ProtoError> {
-        if self.tx.send(encode(msg, MAX_LINE_BYTES)?).await.is_err() {
+        self.send_frame(encode(msg, MAX_LINE_BYTES)?).await
+    }
+
+    async fn send_frame(&self, frame: Vec<u8>) -> Result<(), ProtoError> {
+        if self.tx.send(frame).await.is_err() {
             self.shared.done.cancelled().await;
             return Err(self.shared.error());
         }
         Ok(())
     }
+}
+
+#[tokio::test]
+async fn cancellation_deadline_ends_at_reply_even_while_observations_are_blocked() {
+    use crate::framing::write_json_line;
+    use tokio::io::{AsyncBufReadExt, BufReader, duplex, split};
+
+    let (client, peer) = duplex(2048);
+    let (rx, tx) = split(client);
+    let deadline = Duration::from_millis(100);
+    let client = AcpClient::connect(
+        rx,
+        tx,
+        TransportConfig {
+            cancel_timeout: deadline,
+            ..Default::default()
+        },
+    );
+    let cancel = CancellationToken::new();
+    let release = CancellationToken::new();
+    let prompt = client.prepare_prompt("s", &[]).unwrap();
+    let attempt = client.prompt_async(prompt, cancel.clone(), |_| {
+        cancel.cancel();
+        release.cancelled()
+    });
+    let server = async {
+        let (rx, mut tx) = split(peer);
+        let mut lines = BufReader::new(rx).lines();
+        let req: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        write_json_line(&mut tx, &json!({"jsonrpc":"2.0", "method":"session/update", "params":{"sessionId":"s", "update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"partial"}}}})).await.unwrap();
+        assert!(
+            lines
+                .next_line()
+                .await
+                .unwrap()
+                .unwrap()
+                .contains("session/cancel")
+        );
+        write_json_line(
+            &mut tx,
+            &json!({"jsonrpc":"2.0", "id":req["id"], "result":{"stopReason":"cancelled"}}),
+        )
+        .await
+        .unwrap();
+        tokio::time::sleep(deadline * 2).await;
+        release.cancel();
+    };
+    let (out, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(attempt, server)
+    })
+    .await
+    .unwrap();
+    assert_eq!(out.unwrap().stop_reason, "cancelled");
+    client.close().await.unwrap();
 }
 
 impl Drop for AcpClient {

@@ -14,6 +14,46 @@ fn shell(script: &str) -> ClientConfig {
 }
 
 #[tokio::test]
+async fn interrupted_prompt_keeps_only_sanitized_peer_diagnostics() {
+    let mut cfg = shell(
+        r#"
+        IFS= read -r req || exit 90
+        printf '%s\n' '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1}}'
+        IFS= read -r req || exit 91
+        printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s"}}'
+        IFS= read -r req || exit 92
+        printf 'fixture failed %s\033[31m\n' "$ION_TEST_SECRET" >&2
+        exit 23
+    "#,
+    );
+    cfg.env
+        .push(("ION_TEST_SECRET".into(), "private-credential-123".into()));
+    let backend = ion_agent::ExecutionBackend::Agent(Arc::new(acp::AcpBackend::new("mock", cfg)));
+    let mut route = model();
+    route.model = ModelId("default".into());
+    let session = ion_agent::RuntimeBuilder::new(backend, route)
+        .build()
+        .unwrap()
+        .open_memory()
+        .await
+        .unwrap();
+    let end = timeout(DEADLINE, session.prompt("go"))
+        .await
+        .unwrap()
+        .unwrap();
+    let ion_session::TurnOutcome::Failed(msg) = end.outcome else {
+        panic!()
+    };
+    assert!(
+        msg.contains("unknown") && msg.contains("exit status: 23"),
+        "{msg}"
+    );
+    assert!(msg.contains("fixture failed [redacted]"));
+    assert!(!msg.contains("private-credential") && !msg.contains('\x1b'));
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn child_exit_fails_pending_requests_with_bounded_redacted_stderr() {
     let mut cfg = shell(
         r#"

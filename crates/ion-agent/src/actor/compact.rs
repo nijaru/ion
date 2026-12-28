@@ -89,7 +89,9 @@ impl SessionActor {
         let unavailable = || WireError::Auth("Compaction model unavailable; run /login".into());
         // Manual requests need an actionable diagnostic. Automatic requests
         // still plan the cut and try the same local fallback as a wire failure.
-        let plan = if !remote && matches!(mode, Mode::Manual { .. }) {
+        let plan = if self.profile.backend.provider().is_none() {
+            Err(WireError::InvalidRequest("Peer manages its own context".into()).into())
+        } else if !remote && matches!(mode, Mode::Manual { .. }) {
             Err(unavailable().into())
         } else {
             self.context().plan(&mode, instructions).await
@@ -143,12 +145,21 @@ impl SessionActor {
         };
         let overflow = out.mode.overflow();
         let saved = if cancelled {
-            None
+            Ok(None)
         } else {
             self.commit_compaction(summary, out.keep_recent_turns, overflow)
-                .await?
+                .await
         };
         self.publish(Notice::Compacting(false));
+        let saved = match saved {
+            Ok(saved) => saved,
+            Err(err) => {
+                if let Mode::Manual { tx: Some(tx), .. } = out.mode {
+                    let _ = tx.send(Err(err.clone()));
+                }
+                return Err(err);
+            }
+        };
         let outcome = match (saved, cancelled, err) {
             (Some(out), _, _) => Ok(out),
             (_, true, _) => Ok(CompactOutcome::Cancelled),

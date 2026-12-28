@@ -322,10 +322,7 @@ impl Scope {
 
     pub(super) fn custody<T>(&self, result: Result<T, RuntimeError>) -> Result<T, ToolError> {
         result.map_err(|err| {
-            if matches!(
-                err,
-                RuntimeError::Journal(JournalError::CommitUncertain(_) | JournalError::Fenced)
-            ) {
+            if err.writer_fatal() {
                 self.terminal.send_if_modified(|slot| {
                     if slot.is_some() {
                         return false;

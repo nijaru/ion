@@ -29,7 +29,7 @@ pub(super) async fn run(
         Err(RuntimeError::AdmissionCancelled) => return Ok(stop(TurnOutcome::Stopped)),
         Err(err) => return Ok(Err(Fault::runtime(err))),
     };
-    let updates = Updates { seq: status.rev };
+    let updates = Updates::after(status.rev);
     let stream = stream(id, session, tx, obs, &run, updates);
     tokio::pin!(stream);
     tokio::select! {

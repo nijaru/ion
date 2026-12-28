@@ -170,9 +170,14 @@ async fn interrupt_joins_all_active_subagents_before_settling() {
         TurnOutcome::Stopped
     );
     assert_eq!(p.requests().len(), 3);
-    assert_eq!(
-        results(&s).await.iter().map(|r| r.0).collect::<Vec<_>>(),
-        [ToolStatus::Unknown; 2]
-    );
+    // Both children joined with a stopped turn, not just a stop request.
+    let rows = results(&s).await;
+    assert_eq!(rows.len(), 2);
+    for (status, body) in rows {
+        assert_eq!(status, ToolStatus::Interrupted);
+        let report: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(report["outcome"], "stopped");
+        assert_eq!(report["turn"], 1);
+    }
     Arc::into_inner(s).unwrap().close().await.unwrap();
 }

@@ -1,7 +1,8 @@
 use super::output::Sender;
 use ion_ai::ContentPart;
-use ion_session::{Entry, OccurrenceId, Record, Seq, ToolStatus};
+use ion_session::{AgentUpdate, Entry, LiveTail, OccurrenceId, Record, Seq, ToolStatus};
 use serde_json::{Value, json};
+use std::{collections::BTreeMap, sync::Arc};
 
 use super::wire::send;
 use crate::{
@@ -12,9 +13,18 @@ use crate::{
 #[derive(Default)]
 pub(super) struct Updates {
     pub seq: Seq,
+    preview: Arc<LiveTail>,
+    tools: BTreeMap<String, OccurrenceId>,
 }
 
 impl Updates {
+    pub fn after(seq: Seq) -> Self {
+        Self {
+            seq,
+            ..Self::default()
+        }
+    }
+
     pub async fn record(
         &mut self,
         tx: &Sender,
@@ -69,7 +79,57 @@ impl Updates {
                 };
                 pending(tx, id, occ, &format!("Operator: {}", call.tool), &call.args).await?;
             }
+            Entry::AgentProgress {
+                update: progress, ..
+            } => {
+                // Text chunks are append-only in ACP. Defer the bounded preview
+                // until interruption; a committed answer supplies its own text.
+                if let AgentUpdate::Tool {
+                    occ,
+                    id: peer_id,
+                    tool,
+                    facts,
+                    status,
+                    output,
+                } = progress
+                {
+                    let prior = self.tools.remove(peer_id);
+                    let occ = occ.or(prior).unwrap_or(OccurrenceId {
+                        seq: rec.seq,
+                        idx: 0,
+                    });
+                    if prior != Some(occ) {
+                        pending(tx, id, occ, tool, &json!(facts)).await?;
+                    }
+                    if status.is_none() {
+                        self.tools.insert(peer_id.clone(), occ);
+                    }
+                    let body =
+                        bounded_tool_result(id, occ, *status, output, &Default::default(), &[]);
+                    update(tx, id, body).await?;
+                } else {
+                    LiveTail::agent_update(&mut self.preview, progress);
+                }
+            }
+            Entry::AgentInterrupted { .. } => {
+                let preview = std::mem::take(&mut self.preview);
+                text(tx, id, "agent_thought_chunk", &preview.reasoning).await?;
+                text(tx, id, "agent_message_chunk", &preview.text).await?;
+                for occ in std::mem::take(&mut self.tools).into_values() {
+                    let body = bounded_tool_result(
+                        id,
+                        occ,
+                        Some(ToolStatus::Unknown),
+                        "",
+                        &Default::default(),
+                        &[],
+                    );
+                    update(tx, id, body).await?;
+                }
+            }
             Entry::AssistantCommitted { msg, .. } => {
+                self.preview = Arc::default();
+                self.tools.clear();
                 let mut n = 0u16;
                 for part in &msg.parts {
                     match part {
@@ -126,7 +186,8 @@ impl Updates {
                 images,
                 ..
             } => {
-                let body = bounded_tool_result(id, *occ, *status, model_view, evidence, images);
+                let body =
+                    bounded_tool_result(id, *occ, Some(*status), model_view, evidence, images);
                 update(tx, id, body).await?;
             }
             _ => {}
@@ -156,16 +217,16 @@ async fn pending(
 fn bounded_tool_result(
     id: &str,
     occ: OccurrenceId,
-    status: ToolStatus,
+    status: Option<ToolStatus>,
     model_view: &str,
     evidence: &ion_session::ToolEvidence,
     images: &[ion_ai::ImageData],
 ) -> Value {
-    let mut text = status.result_text(model_view.into());
-    let status = if !status.is_error() {
-        "completed"
-    } else {
-        "failed"
+    let mut text = status.map_or_else(|| model_view.into(), |s| s.result_text(model_view.into()));
+    let status = match status {
+        None => "in_progress",
+        Some(s) if s.is_error() => "failed",
+        Some(_) => "completed",
     };
     let tool_id = call_id(occ);
     let make = |text: &str, imgs: &[ion_ai::ImageData]| {
@@ -331,6 +392,93 @@ mod tests {
         assert!(text.contains("Read image file"));
         assert!(text.contains("Image omitted: exceeds ACP frame limit"));
         assert!(rx.recv().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn peer_tools_keep_occurrences_and_only_interruption_flushes_the_preview() {
+        for interrupted in [false, true] {
+            let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+            let mut updates = Updates::default();
+            let turn = TurnId(1);
+            let attempt = AttemptId(1);
+            let tool = |status| AgentUpdate::Tool {
+                occ: Some(OccurrenceId {
+                    seq: Seq(2),
+                    idx: 1,
+                }),
+                id: "peer-id".into(),
+                tool: "test".into(),
+                facts: None,
+                output: "evidence".into(),
+                status,
+            };
+            for (n, update) in [
+                AgentUpdate::Reasoning("thought".into()),
+                AgentUpdate::Text("partial".into()),
+                tool(None),
+                tool(Some(ToolStatus::Ok)),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let rec = Record {
+                    seq: Seq(n as u64 + 3),
+                    entry: Entry::AgentProgress {
+                        turn,
+                        attempt,
+                        update,
+                    },
+                };
+                updates.record(&tx, "s", &rec, false).await.unwrap();
+                updates.record(&tx, "s", &rec, true).await.unwrap();
+            }
+            let entry = if interrupted {
+                Entry::AgentInterrupted { turn, attempt }
+            } else {
+                Entry::AssistantCommitted {
+                    turn,
+                    attempt,
+                    input_rev: Seq(1),
+                    facts: vec![],
+                    usage: None,
+                    response_id: None,
+                    stop: StopReason::EndTurn,
+                    msg: Message {
+                        role: Role::Assistant,
+                        parts: vec![ContentPart::Text("partial answer".into())],
+                    },
+                }
+            };
+            updates
+                .record(&tx, "s", &Record { seq: Seq(7), entry }, true)
+                .await
+                .unwrap();
+            drop(tx);
+            let mut chunks = vec![];
+            let mut statuses = vec![];
+            while let Some(frame) = rx.recv().await {
+                let msg: Value = serde_json::from_slice(&frame.bytes).unwrap();
+                let update = &msg["params"]["update"];
+                if let Some(status) = update["status"].as_str() {
+                    assert_eq!(update["toolCallId"], "2:1");
+                    statuses.push(status.to_owned());
+                    if status == "completed" {
+                        assert_eq!(update["content"][0]["content"]["text"], "evidence");
+                    }
+                } else {
+                    chunks.push(update["content"]["text"].as_str().unwrap().to_owned());
+                }
+            }
+            assert_eq!(statuses, ["pending", "in_progress", "completed"]);
+            assert_eq!(
+                chunks,
+                if interrupted {
+                    vec!["thought", "partial"]
+                } else {
+                    vec!["partial answer"]
+                }
+            );
+        }
     }
 
     #[tokio::test]

@@ -80,5 +80,8 @@ async fn seeded_frames_reach_both_parsers() {
     assert!(huge && count >= 2401);
 
     let reader = BufReader::with_capacity(4096, &raw[start..]);
-    serve(factory(), reader, sink()).await.unwrap();
+    assert!(matches!(
+        serve(factory(), reader, sink()).await,
+        Err(ion_proto::ProtoError::Io(err)) if err.kind() == ErrorKind::UnexpectedEof
+    ));
 }

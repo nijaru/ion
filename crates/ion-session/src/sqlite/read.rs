@@ -61,6 +61,7 @@ pub struct ReopenIdentity {
     pub rev: Seq,
     pub workspace: Option<String>,
     pub model: Option<ion_ai::ModelRef>,
+    pub agent: Option<Arc<crate::AgentBinding>>,
     pub cut: ReopenCut,
     pub delegation: Option<DelegationOrigin>,
 }
@@ -79,6 +80,7 @@ impl ReopenState {
             rev: self.head.rev,
             workspace: self.workspace.clone(),
             model: self.model.clone(),
+            agent: self.head.agent.clone(),
             cut: match self.head.active.as_deref() {
                 None => ReopenCut::Idle,
                 Some(active) if active.is_operator() => ReopenCut::Operator,
@@ -164,6 +166,21 @@ pub struct SqliteHistory {
 impl SqliteHistory {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, JournalError> {
         Self::open_bound(path.as_ref(), None)
+    }
+
+    /// Pin the same file used for detached selection, without retaining a reader
+    /// or a transaction while the host constructs the runtime.
+    pub fn select(path: &Path) -> Result<(super::HistoryBinding, ReopenState), JournalError> {
+        let path = super::new_path(path)?;
+        let history = Self::open(&path)?;
+        let state = history.reopen_state()?;
+        let binding = super::HistoryBinding {
+            path,
+            session: state.head.session.clone(),
+            #[cfg(unix)]
+            inode: history._reader.inode(),
+        };
+        Ok((binding, state))
     }
 
     /// Best-effort identity check for session discovery. Never wait for a
@@ -731,7 +748,7 @@ pub(super) fn visit_turn_output(
     let mut stmt = db
         .prepare_cached(
             "SELECT seq, body FROM entries
-             WHERE turn = ?1 AND kind IN ('assistant_committed', 'agent_setup_failed', 'final_reply', 'turn_ended')
+             WHERE turn = ?1 AND kind IN ('assistant_committed', 'agent_setup_failed', 'agent_interrupted', 'model_aborted', 'final_reply', 'turn_ended')
              AND EXISTS (SELECT 1 FROM entries WHERE turn = ?1 AND kind = 'turn_ended')
              ORDER BY seq",
         )

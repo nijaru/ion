@@ -330,6 +330,75 @@ async fn route_changes_handoff_and_reconfigure_only_the_same_peer() {
 }
 
 #[tokio::test]
+async fn rejected_envelopes_preserve_the_saved_peer_without_prompt_intent() {
+    let dir = Dir::new();
+    let path = dir.0.join("session.db");
+    let (backend, mut peers) = backend("a");
+    let runtime = RuntimeBuilder::new(backend, route("one")).build().unwrap();
+    let session = runtime.open_new(&path).await.unwrap();
+    let err = session.compact(None).await.unwrap_err();
+    assert!(err.to_string().contains("Peer manages its own context"));
+    let run = session.submit(user("first")).await.unwrap();
+    let mut peer = peers.fresh().await;
+    let req = request(&mut peer, "session/prompt").await;
+    answer(&mut peer, &req, "prior response").await;
+    wait(&run).await;
+    session.close().await.unwrap();
+    let mut image = user("inspect");
+    image.parts.push(ContentPart::Image(ion_ai::ImageData {
+        media_type: "image/png".into(),
+        data_b64: "AAAA".into(),
+    }));
+    for (input, expected) in [
+        (image, "Unsupported ACP"),
+        (user(&"x".repeat(MAX_LINE_BYTES)), "byte limit"),
+    ] {
+        let session = runtime.open_existing(&path).await.unwrap();
+        let before = session.revision().await.unwrap();
+        let run = session.submit(input).await.unwrap();
+        let mut loaded = peers.initialize(true).await;
+        let req = request(&mut loaded, "session/load").await;
+        assert_eq!(req["params"]["sessionId"], "s");
+        reply(&mut loaded, &req["id"], options("one", "low")).await;
+        let end = wait(&run).await;
+        assert!(
+            read_line_lf(&mut loaded.rx, &mut loaded.buf, MAX_LINE_BYTES)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            matches!(&end.outcome, TurnOutcome::Failed(e) if e.contains(expected)),
+            "{end:?}"
+        );
+        assert_eq!(end.agent_error, Some(ion_agent::AgentErrorKind::Other));
+        assert!(
+            !session
+                .page(before, 32)
+                .await
+                .unwrap()
+                .iter()
+                .any(|r| matches!(
+                    r.entry,
+                    Entry::AgentPrompt { .. } | Entry::AgentInterrupted { .. }
+                ))
+        );
+        assert_eq!(
+            session
+                .history()
+                .unwrap()
+                .head()
+                .unwrap()
+                .agent
+                .unwrap()
+                .external_session_id,
+            "s"
+        );
+        session.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn reopen_loads_exact_peer_id_and_never_replaces_a_failed_load() {
     use ion_agent::AgentErrorKind::{AuthRequired, Other, ResumeUnsupported, SessionNotFound};
     let dir = Dir::new();

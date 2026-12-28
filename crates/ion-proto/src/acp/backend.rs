@@ -217,53 +217,51 @@ impl AgentSession for Peer {
         })
     }
 
-    fn prompt(
+    fn prepare_prompt(
         &mut self,
         prompt: AgentPrompt,
         events: mpsc::Sender<AgentEvent>,
-    ) -> AgentFuture<'_, AgentStop> {
-        Box::pin(async move {
-            let mut blocks: Vec<_> = prompt.handoff.into_iter().map(PromptBlock::Text).collect();
-            for message in prompt.inputs {
-                for part in message.parts {
-                    blocks.push(match part {
-                        ContentPart::Text(s) | ContentPart::ResponsesText { text: s, .. } => {
-                            PromptBlock::Text(s)
-                        }
-                        ContentPart::Image(i) if self.images => PromptBlock::Image {
-                            data_b64: i.data_b64,
-                            media_type: i.media_type,
-                        },
-                        _ => return Ok(AgentStop::Failed("Unsupported ACP prompt content".into())),
-                    });
-                }
-            }
-            if let Err(err) = AcpClient::validate_prompt(Some(self.id()), &blocks) {
-                return Ok(AgentStop::Failed(err.to_string()));
-            }
-            let cancel = prompt.cancel.child_token();
-            let session_id = self.session.id.clone();
-            let run = self
-                .client
-                .prompt_async(&session_id, blocks, cancel.clone(), |update| {
-                    if let SessionUpdate::Other { kind, raw } = &update
-                        && kind == "config_option_update"
-                        && let Some(options) = raw["configOptions"].as_array()
-                    {
-                        self.session.config_options.clone_from(options);
-                        if let Some(observe) = &self.options {
-                            observe(Some(&self.session));
-                        }
+    ) -> Result<AgentFuture<'_, AgentStop>, AgentSetupError> {
+        let mut blocks: Vec<_> = prompt.handoff.into_iter().map(PromptBlock::Text).collect();
+        for message in prompt.inputs {
+            for part in message.parts {
+                blocks.push(match part {
+                    ContentPart::Text(s) | ContentPart::ResponsesText { text: s, .. } => {
+                        PromptBlock::Text(s)
                     }
-                    let event = event(update);
-                    async {
-                        if let Some(event) = event
-                            && events.send(event).await.is_err()
-                        {
-                            cancel.cancel();
-                        }
-                    }
+                    ContentPart::Image(i) if self.images => PromptBlock::Image {
+                        data_b64: i.data_b64,
+                        media_type: i.media_type,
+                    },
+                    _ => return Err("Unsupported ACP prompt content".to_owned().into()),
                 });
+            }
+        }
+        let frame = self
+            .client
+            .prepare_prompt(self.id(), &blocks)
+            .map_err(setup_error)?;
+        Ok(Box::pin(async move {
+            let cancel = prompt.cancel.child_token();
+            let run = self.client.prompt_async(frame, cancel.clone(), |update| {
+                if let SessionUpdate::Other { kind, raw } = &update
+                    && kind == "config_option_update"
+                    && let Some(options) = raw["configOptions"].as_array()
+                {
+                    self.session.config_options.clone_from(options);
+                    if let Some(observe) = &self.options {
+                        observe(Some(&self.session));
+                    }
+                }
+                let event = event(update);
+                async {
+                    if let Some(event) = event
+                        && events.send(event).await.is_err()
+                    {
+                        cancel.cancel();
+                    }
+                }
+            });
             let out = tokio::select! {
                 result = run => result.map_err(|e| e.to_string())?,
                 () = review(&mut self.reviews, prompt.review) => unreachable!(),
@@ -274,7 +272,7 @@ impl AgentSession for Peer {
                 "max_tokens" => AgentStop::Limit,
                 reason => AgentStop::Failed(format!("ACP stopped: {reason}")),
             })
-        })
+        }))
     }
 
     fn close(self: Box<Self>) -> AgentFuture<'static, ()> {

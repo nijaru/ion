@@ -51,6 +51,8 @@ impl SqliteHistory {
             rev: through,
             workspace,
             model: last_model(&tx, through)?,
+            // A fork never owns the parent's external conversation.
+            agent: None,
             cut: ReopenCut::Idle,
             delegation: None,
         })

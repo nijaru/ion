@@ -76,7 +76,14 @@ impl Output {
                 self.reply = evidence.reply().cloned();
                 None
             }
+            // A corrective attempt supersedes the prior batch even if it
+            // terminates without an AssistantCommitted record.
+            Entry::ModelAborted { .. } | Entry::AgentInterrupted { .. } => {
+                self.reply = None;
+                None
+            }
             Entry::AgentSetupFailed { reason, .. } => {
+                self.reply = None;
                 self.agent_error = Some(*reason);
                 None
             }

@@ -10,8 +10,9 @@ use tokio::sync::mpsc;
 
 use super::{SessionActor, control::Inbox, store::Port};
 use crate::{
-    AgentBackend, AgentErrorKind, AgentEvent, AgentPrompt, AgentReview, AgentSetupError, AgentStop,
-    ContentPart, OccurrenceId, Response, RuntimeError, StopReason, turn::owner::Update,
+    AgentBackend, AgentErrorKind, AgentEvent, AgentPrompt, AgentReview, AgentSession,
+    AgentSetupError, AgentStop, ContentPart, OccurrenceId, Response, RuntimeError, StopReason,
+    turn::owner::Update,
 };
 
 mod input;
@@ -51,7 +52,10 @@ impl SessionActor {
             let resume = saved.as_ref().map(|b| b.external_session_id.as_str());
             let mut peer = match peer {
                 Some(peer) => peer,
-                None => backend.open(profile.cwd(), resume, cancel.clone()).await?,
+                None => match backend.open(profile.cwd(), resume, cancel.clone()).await {
+                    Ok(peer) => peer,
+                    Err(err) => return (None, Err(err)),
+                },
             };
             let configured = if resume.is_some_and(|id| peer.id() != id) {
                 Err(AgentSetupError::from(
@@ -64,11 +68,8 @@ impl SessionActor {
                     result = peer.configure(&profile.model, profile.effort) => result,
                 }
             };
-            if let Err(mut err) = configured {
-                if let Err(cleanup) = peer.close().await {
-                    err.message.push_str(&format!("; cleanup: {cleanup}"));
-                }
-                return Err(err);
+            if let Err(err) = configured {
+                return (Some(peer), Err(err));
             }
             let binding = AgentBinding {
                 owner,
@@ -77,13 +78,15 @@ impl SessionActor {
                 peer_id: backend.peer_id().to_owned(),
                 external_session_id: peer.id().to_owned(),
             };
-            Ok((peer, resume.is_some(), binding))
+            (Some(peer), Ok((resume.is_some(), binding)))
         });
-        let (peer, resumed, binding) = match self.join_step(inbox, setup).await? {
+        let ((peer, setup), control) = self.join_owned(inbox, setup).await?;
+        self.peer = peer;
+        control?;
+        let (resumed, binding) = match setup {
             Ok(opened) => opened,
             Err(err) => return self.agent_failed(turn, attempt, err).await,
         };
-        self.peer = Some(peer);
         self.claim_steering(inbox).await?;
         self.advance(Update::ApplyPendingSteering { turn, attempt })
             .await?;
@@ -92,25 +95,12 @@ impl SessionActor {
                 .agent_failed(turn, attempt, "Cancelled".to_owned().into())
                 .await;
         }
-        let (inputs, handoff, seq) = self
+        let (inputs, handoff) = self
             .store
-            .commit(move |s| {
+            .call(move |s| {
                 let head = s.journal().head()?;
                 let active = head.active.as_ref().ok_or(MachineError::NoActiveTurn)?;
-                let (inputs, handoff) = input::prepare(s.context(), active, resumed);
-                let plan = CommitPlan::new(
-                    &head,
-                    vec![Entry::AgentPrompt {
-                        turn,
-                        attempt,
-                        binding: Some(binding),
-                    }],
-                );
-                let CommitOutcome::Applied(records) = s.commit(plan)? else {
-                    return Err(MachineError::StaleAttempt.into());
-                };
-                let intent = records.first().ok_or(MachineError::StaleAttempt)?;
-                Ok((inputs, handoff, intent.seq))
+                Ok(input::prepare(s.context(), active, resumed))
             })
             .await?;
         // A failed observation must stop the peer even if it emits no further
@@ -125,33 +115,30 @@ impl SessionActor {
         let prompt = AgentPrompt {
             inputs,
             handoff,
-            cancel: cancel.clone(),
+            cancel,
             review,
         };
         let mut peer = self.peer.take().ok_or(MachineError::StaleAttempt)?;
         let port = self.store.port();
         let worker = tokio::spawn(async move {
-            let (tx, rx) = mpsc::channel(32);
-            let observe = async {
-                let observed = observe(port, turn, attempt, seq, rx).await;
-                if !matches!(observed, Ok(Some(_))) {
-                    cancel.cancel();
-                }
-                observed
-            };
-            let (out, observed) = tokio::join!(peer.prompt(prompt, tx), observe);
-            (peer, out, observed)
+            let out = dispatch(&mut *peer, port, turn, attempt, binding, prompt).await;
+            (peer, out)
         });
-        let (peer, out, observed) = self.join_step(inbox, worker).await?;
+        let ((peer, out), control) = self.join_owned(inbox, worker).await?;
         self.peer = Some(peer);
-        let parts = observed?;
-        let stop = match out {
-            Err(_) => {
+        control?;
+        let (stop, parts) = match out? {
+            Dispatch::Rejected(err) => return self.agent_failed(turn, attempt, err).await,
+            Dispatch::Sent(stop, parts) => (stop, parts),
+        };
+        let stop = match stop {
+            Err(diagnostic) => {
                 self.close_peer().await;
                 let step = TurnMachine::interrupt_agent(
                     &self.head().await?,
                     turn,
                     attempt,
+                    Some(diagnostic),
                     self.profile.clock.now_wall(),
                 )?;
                 return Ok(self.apply(step, None, None).await?.require_applied()?);
@@ -217,6 +204,66 @@ impl SessionActor {
         self.apply(step, None, None).await?.require_applied()?;
         Ok(())
     }
+}
+
+enum Dispatch {
+    Rejected(AgentSetupError),
+    Sent(Result<AgentStop, String>, Option<Vec<ContentPart>>),
+}
+
+async fn dispatch(
+    peer: &mut dyn AgentSession,
+    port: Port,
+    turn: TurnId,
+    attempt: AttemptId,
+    binding: AgentBinding,
+    prompt: AgentPrompt,
+) -> Result<Dispatch, RuntimeError> {
+    let cancel = prompt.cancel.clone();
+    let revoke = cancel.clone().drop_guard();
+    let (tx, rx) = mpsc::channel(32);
+    let send = match peer.prepare_prompt(prompt, tx) {
+        Ok(send) => send,
+        Err(err) => return Ok(Dispatch::Rejected(err)),
+    };
+    let stopped = cancel.clone();
+    let seq = port
+        .commit(move |s| {
+            let head = s.journal().head()?;
+            // A stop may have committed while the peer prepared its envelope.
+            if stopped.is_cancelled() || head.active.as_ref().is_some_and(|a| a.stopping) {
+                return Ok(None);
+            }
+            let plan = CommitPlan::new(
+                &head,
+                vec![Entry::AgentPrompt {
+                    turn,
+                    attempt,
+                    binding: Some(binding),
+                }],
+            );
+            let CommitOutcome::Applied(records) = s.commit(plan)? else {
+                return Err(MachineError::StaleAttempt.into());
+            };
+            Ok(Some(records.first().ok_or(MachineError::StaleAttempt)?.seq))
+        })
+        .await?;
+    let Some(seq) = seq else {
+        return Ok(Dispatch::Rejected("Cancelled".to_owned().into()));
+    };
+    let observe = async {
+        let observed = observe(port, turn, attempt, seq, rx).await;
+        if !matches!(observed, Ok(Some(_))) {
+            cancel.cancel();
+        }
+        observed
+    };
+    let send = async move {
+        let _revoke = revoke;
+        send.await
+    };
+    let (stop, observed) = tokio::join!(send, observe);
+    Ok(Dispatch::Sent(stop, observed?))
 }
 
 async fn observe(

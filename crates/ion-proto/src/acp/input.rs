@@ -118,12 +118,9 @@ impl<R: AsyncBufRead + Unpin> Input<R> {
                 self.line.buf.clear();
                 Ok(Some(req))
             }
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
-                ) =>
-            {
+            // Only a complete rejected frame is recoverable. Queueing a
+            // truncated frame as a request loses it when EOF stops active work.
+            Err(err) if err.kind() == io::ErrorKind::InvalidData => {
                 Ok(Some(Request::Invalid(Fault::parse(err))))
             }
             Err(err) => Err(err.into()),

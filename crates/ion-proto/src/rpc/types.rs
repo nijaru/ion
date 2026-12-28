@@ -174,9 +174,9 @@ pub enum Notification {
         entry: Entry,
     },
     Live {
-        /// Committed revision the provisional tail was projected against;
-        /// clients discard live updates at or below their last committed seq
-        /// and resync from `Status.rev` after `Lagged`.
+        /// Committed revision of this provisional snapshot. Equal revisions
+        /// replace provisional state; discard only older revisions. Resync
+        /// from `Status.rev` after `Lagged`.
         rev: Seq,
         turn: Option<TurnId>,
         #[serde(with = "live")]

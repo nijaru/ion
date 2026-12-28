@@ -334,6 +334,7 @@ impl TurnMachine {
         head: &JournalHead,
         turn: TurnId,
         attempt: AttemptId,
+        diagnostic: Option<String>,
         wall_ms: WallMs,
     ) -> Result<Step, MachineError> {
         let active = require_turn(head, turn)?;
@@ -341,7 +342,7 @@ impl TurnMachine {
         if active.agent_prompt.is_none() {
             return Err(MachineError::StaleAttempt);
         }
-        Ok(Proposal::new(head, Vec::new()).interrupt_agent(turn, attempt, wall_ms))
+        Ok(Proposal::new(head, Vec::new()).interrupt_agent(turn, attempt, diagnostic, wall_ms))
     }
 
     pub fn apply_pending_steering(
@@ -677,16 +678,22 @@ impl Proposal {
         }
     }
 
-    fn interrupt_agent(mut self, turn: TurnId, attempt: AttemptId, wall_ms: WallMs) -> Step {
+    fn interrupt_agent(
+        mut self,
+        turn: TurnId,
+        attempt: AttemptId,
+        diagnostic: Option<String>,
+        wall_ms: WallMs,
+    ) -> Step {
         self.push(Entry::AgentInterrupted { turn, attempt });
-        self.end(
-            turn,
-            TurnOutcome::Failed(
-                "External agent interrupted; outcome unknown. Inspect effects before retrying."
-                    .into(),
-            ),
-            wall_ms,
+        let mut message = String::from(
+            "External agent interrupted; outcome unknown. Inspect effects before retrying.",
         );
+        if let Some(detail) = diagnostic.filter(|s| !s.is_empty()) {
+            message.push(' ');
+            message.push_str(&detail);
+        }
+        self.end(turn, TurnOutcome::Failed(message), wall_ms);
         self.build()
     }
 

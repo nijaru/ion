@@ -80,7 +80,11 @@ async fn scan(
             if std::mem::take(discard) {
                 buf.clear();
                 return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
+                    if eof {
+                        io::ErrorKind::UnexpectedEof
+                    } else {
+                        io::ErrorKind::InvalidData
+                    },
                     "line exceeds byte limit",
                 ));
             }

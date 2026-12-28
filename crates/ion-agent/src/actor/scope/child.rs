@@ -177,6 +177,59 @@ impl Inheritance {
     }
 }
 
+async fn join_child(
+    run: crate::Run,
+    cancel: &CancellationToken,
+) -> Result<crate::TurnSummary, RuntimeError> {
+    let wait = run.wait();
+    tokio::pin!(wait);
+    tokio::select! {
+        result = &mut wait => result,
+        () = cancel.cancelled() => {
+            // Stop is advisory. The receipt can already contain a completed
+            // answer, or a failure that must survive cancellation.
+            let (result, stop) = tokio::join!(wait, run.request_stop());
+            let summary = result?;
+            stop?;
+            Ok(summary)
+        }
+    }
+}
+
+#[tokio::test]
+async fn late_child_stop_keeps_the_completed_receipt() {
+    let model = crate::ModelRef {
+        provider: crate::ProviderId("test".into()),
+        model: crate::ModelId("test".into()),
+    };
+    let session = crate::Runtime::builder(
+        crate::ScriptedProvider::new([crate::Response {
+            parts: vec![crate::ContentPart::Text("finished".into())],
+            stop: crate::StopReason::EndTurn,
+            usage: None,
+            response_id: None,
+        }]),
+        model,
+    )
+    .build()
+    .unwrap()
+    .open_memory()
+    .await
+    .unwrap();
+    let run = session
+        .submit(crate::Message {
+            role: crate::Role::User,
+            parts: vec![crate::ContentPart::Text("work".into())],
+        })
+        .await
+        .unwrap();
+    let completed = run.wait().await.unwrap();
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    assert_eq!(join_child(run, &cancel).await.unwrap(), completed);
+    session.close().await.unwrap();
+}
+
 async fn recover_child(
     child: &SessionClient,
     cancel: CancellationToken,
@@ -184,10 +237,10 @@ async fn recover_child(
 ) -> Result<Option<crate::TurnSummary>, RuntimeError> {
     if let Some(proof) = child.recovery().await? {
         let run = child
-            .resume(proof, cancel)
+            .resume(proof, cancel.clone())
             .await?
             .ok_or(ion_session::MachineError::NoActiveTurn)?;
-        let end = run.wait().await?;
+        let end = join_child(run, &cancel).await?;
         let reason = match &end.outcome {
             // Even a recovered terminal reply belongs to the previous prompt.
             TurnOutcome::Completed if !structured || end.reply.is_some() => return Ok(None),
@@ -471,13 +524,12 @@ impl Scope {
         if self.cancel.is_cancelled() {
             return Err(ToolError::Cancelled.into());
         }
-        let cancel = if render.is_some() {
+        let signal = if render.is_some() {
             self.owner_cancel.child_token()
         } else {
             self.cancel.child_token()
         };
         let depth = self.session_depth + 1;
-        let signal = cancel.clone();
         let client = Arc::new(std::sync::OnceLock::new());
         let (joined, receipt) = tokio::sync::watch::channel(None);
         let handle = Delegation {
@@ -508,12 +560,13 @@ impl Scope {
             } else {
                 source
             };
+            // The delegation may stop the run, but the supervisor still owns
+            // admission, the settlement receipt and explicit session shutdown.
             let child = SessionActor::open_scoped(
                 Arc::new(profile),
                 source,
                 Some(session),
                 children_dir,
-                cancel,
                 children,
                 depth,
                 inheritance,
@@ -523,17 +576,27 @@ impl Scope {
             .await?;
             let journal = child.history_path().map(PathBuf::from);
             let forward = progress.map(|p| forward_progress(child.observe(), p));
-            let result = tokio::select! {
-                biased;
-                () = signal.cancelled() => Err(ToolError::Cancelled.into()),
-                result = async {
-                    if !create && let Some(end) = recover_child(&child, signal.clone(), structured).await? {
-                        return Ok(end);
-                    }
-                    let _ = client.set(child.client());
-                    child.prompt(spec.prompt).await
-                } => result,
-            };
+            let result = async {
+                if !create
+                    && let Some(end) = recover_child(&child, signal.clone(), structured).await?
+                {
+                    return Ok(end);
+                }
+                let _ = client.set(child.client());
+                let input = crate::Message {
+                    role: crate::Role::User,
+                    parts: vec![crate::ContentPart::Text(spec.prompt)],
+                };
+                let run = child.submit_fresh(input, signal.clone()).await?;
+                join_child(run, &signal).await
+            }
+            .await
+            .map_err(|err| match err {
+                RuntimeError::AdmissionCancelled | RuntimeError::RecoveryCancelled => {
+                    ToolError::Cancelled.into()
+                }
+                err => err,
+            });
             if let Some(forward) = forward {
                 forward.abort();
             }

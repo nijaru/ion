@@ -99,7 +99,7 @@ impl SessionActor {
             } => (Some(ended), Some((next, succession))),
             Change::End(summary) => (Some(summary), None),
         };
-        self.cancel = successor.map(|_| self.root.child_token());
+        self.cancel = successor.map(|_| crate::CancellationToken::new());
         if let Some((_, succession)) = successor {
             Task::succeed(
                 &mut self.task,

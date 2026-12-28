@@ -32,7 +32,7 @@ use command::{Command, Reply, ResultSlot, Settlement, StopReply};
 use std::{path::PathBuf, sync::Arc};
 
 use crate::turn::owner::{self, Disposition, Signal};
-use ion_session::{Event, JournalError, KeyReceipt, SessionId, TurnId};
+use ion_session::{Event, KeyReceipt, SessionId, TurnId};
 use tokio::{
     sync::{Semaphore, broadcast, mpsc, watch},
     task::JoinHandle,
@@ -81,7 +81,6 @@ pub(crate) struct SessionActor {
     peer: Option<Box<dyn crate::AgentSession>>,
     catalog: CatalogHandle,
     children_dir: Option<PathBuf>,
-    root: CancellationToken,
     id: SessionId,
     children: Arc<Semaphore>,
     depth: u8,
@@ -110,16 +109,7 @@ impl SessionActor {
     ) -> Result<Session, RuntimeError> {
         let children = Arc::new(Semaphore::new(scope::MAX_ACTIVE_CHILDREN));
         Self::open_scoped(
-            profile,
-            source,
-            session,
-            None,
-            CancellationToken::new(),
-            children,
-            0,
-            None,
-            group,
-            None,
+            profile, source, session, None, children, 0, None, group, None,
         )
         .await
     }
@@ -130,7 +120,6 @@ impl SessionActor {
         source: Source,
         session: Option<SessionId>,
         children_dir: Option<PathBuf>,
-        root: CancellationToken,
         children: Arc<Semaphore>,
         depth: u8,
         inheritance: Option<scope::Inheritance>,
@@ -199,7 +188,6 @@ impl SessionActor {
             follow_ups: Arc::clone(&follow_ups),
             catalog: catalog.clone(),
             children_dir,
-            root,
             id: id.clone(),
             children,
             depth,
@@ -254,7 +242,9 @@ impl SessionActor {
             self.delegations
                 .shutdown(&err, &mut self.report.cleanup_errors)
                 .await;
-            self.work.shutdown(&mut self.report.cleanup_errors).await;
+            std::mem::replace(&mut self.work, drive::Work::Idle)
+                .shutdown(&mut self.report.cleanup_errors)
+                .await;
             if let Some(job) = self.stop_hook.take() {
                 job.abort();
                 let _ = job.await;
@@ -265,7 +255,7 @@ impl SessionActor {
             if let Some(mut task) = self.task.take() {
                 task.finish(Err(err.clone()));
             }
-            if let Some(tx) = self.interrupt {
+            if let Some(tx) = self.interrupt.take() {
                 tx.send_replace(Some(Err(err.clone())));
             }
             Err(err)
@@ -279,11 +269,7 @@ impl SessionActor {
                 .shutdown(&RuntimeError::Closed, &mut self.report.cleanup_errors)
                 .await;
         }
-        if let Some(peer) = self.peer.take()
-            && let Err(err) = peer.close().await
-        {
-            self.report.cleanup_errors.push(err);
-        }
+        self.close_peer().await;
         self.commands.close(&mut self.report).await;
         let closed = self.store.close().await;
         match result {
@@ -512,7 +498,7 @@ impl SessionActor {
             Some(Signal::Compact(instructions)) => {
                 self.start_compaction(
                     compact::Mode::Manual {
-                        cancel: self.root.child_token(),
+                        cancel: CancellationToken::new(),
                         tx: None,
                     },
                     instructions,
@@ -559,9 +545,7 @@ fn reply<T>(tx: Reply<T>, out: Result<T, RuntimeError>) -> Result<(), RuntimeErr
 
 fn check_commit<T>(out: &Result<T, RuntimeError>) -> Result<(), RuntimeError> {
     match out {
-        Err(
-            err @ RuntimeError::Journal(JournalError::CommitUncertain(_) | JournalError::Fenced),
-        ) => Err(err.clone()),
+        Err(err) if err.writer_fatal() => Err(err.clone()),
         _ => Ok(()),
     }
 }
