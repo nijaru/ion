@@ -27,13 +27,16 @@ impl TuiHost for &Host<'_> {
         session.request_close(CloseMode::StopAndJoin);
     }
 
-    async fn discover_files(&self, cwd: PathBuf, _query: String) -> Vec<String> {
+    async fn discover_files(&self, cwd: PathBuf, _query: String) -> ion_harness::FileMatches {
         self.scans.borrow_mut().push(cwd.clone());
         let name = cwd.file_name().unwrap().to_str().unwrap();
         if name == "initial" {
             return std::future::pending().await;
         }
-        vec![format!("{name}-workspace.txt")]
+        ion_harness::FileMatches {
+            paths: vec![format!("{name}-workspace.txt")],
+            limited: false,
+        }
     }
 
     async fn models(&self) -> Result<ion_ui::ModelCatalog, String> {

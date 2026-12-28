@@ -117,7 +117,11 @@ impl Snapshot {
             ttft.as_deref(),
             tps.as_deref(),
         ];
-        let read_only = self.read_only.then_some("read-only");
+        let access = self.access.map(|access| match access {
+            ion_harness::Access::ReadOnly => ("read-only", "RO"),
+            ion_harness::Access::WorkspaceWrite => ("workspace-write", "WS"),
+            ion_harness::Access::FullAccess => ("full-access", "host"),
+        });
         let ephemeral = self.ephemeral.then_some("ephemeral");
         let name = self
             .name
@@ -127,7 +131,7 @@ impl Snapshot {
         let mut workspace = Row::default();
         for field in [Some(self.dir.as_str()), name.as_deref()]
             .into_iter()
-            .chain([read_only, ephemeral, queue.as_deref()])
+            .chain([access.map(|(label, _)| label), ephemeral, queue.as_deref()])
             .flatten()
         {
             append(&mut workspace, field, DIM);
@@ -167,13 +171,16 @@ impl Snapshot {
         }
         // Compact layout allocates the operating state and model first. The
         // restore hint gets a separate row when needed.
+        // Leave room for the live command tail even when the access badge
+        // makes the normal workspace row too wide.
+        let single = h < 8 || (h < 10 && access.is_some() && editable == 0);
         let mut details = badges(
             w,
-            self.read_only,
+            access,
             unsent.as_deref(),
-            if h < 8 { width(&model, w).min(6) } else { 0 },
+            if single { width(&model, w).min(6) } else { 0 },
         );
-        if h < 8 {
+        if single {
             if details.spans.is_empty() {
                 let (left, label) = priority(w, &right, &model, &context, style, cost.as_deref());
                 return vec![align(left, Row::plain(label, DIM), w)];
@@ -461,23 +468,23 @@ fn quota_label(quota: &[QuotaWindow], now: u64) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
-fn badges(w: u16, read_only: bool, count: Option<&str>, model: usize) -> Row {
-    if !read_only && count.is_none() {
+fn badges(w: u16, access: Option<(&str, &str)>, count: Option<&str>, model: usize) -> Row {
+    if access.is_none() && count.is_none() {
         return Row::default();
     }
     let count = count.unwrap_or_default();
     let room = usize::from(w).saturating_sub(model + 2 * usize::from(model != 0));
-    if !read_only {
+    let Some((full, short)) = access else {
         return Row::plain(clip(count, room as u16), DIM);
-    }
-    for (label, gap) in [("read-only", " · "), ("read-only", " "), ("RO", " ")] {
+    };
+    for (label, gap) in [(full, " · "), (full, " "), (short, " ")] {
         let gap = if count.is_empty() { "" } else { gap };
         let text = format!("{label}{gap}{count}");
         if width(&text, w) <= room {
             return Row::plain(text, DIM);
         }
     }
-    Row::plain(clip(&format!("RO {count}"), room as u16), DIM)
+    Row::plain(clip(&format!("{short} {count}"), room as u16), DIM)
 }
 
 fn priority(

@@ -144,8 +144,12 @@ async fn repair_and_read_artifacts_across_writer_handoff() {
     let dir = tempdir().unwrap();
     let file = dir.path().join("config");
     let db = dir.path().join("session.db");
-    std::fs::write(&file, b"mode=broken\n").unwrap();
     let script = ScriptedProvider::new([
+        calls(vec![call(
+            "init",
+            "write",
+            json!({"path":"config", "content":"mode=broken\n"}),
+        )]),
         calls(vec![call("a", "read", json!({"path":"config"}))]),
         calls(vec![call(
             "b",
@@ -196,12 +200,13 @@ async fn repair_and_read_artifacts_across_writer_handoff() {
             }
         }
     }
-    assert_eq!(artifacts.len(), 2);
-    assert_eq!(artifacts[0].0, "edit");
-    let diff = std::str::from_utf8(&artifacts[0].2).unwrap();
+    assert_eq!(artifacts.len(), 3);
+    assert_eq!(artifacts[0].0, "write");
+    assert_eq!(artifacts[1].0, "edit");
+    let diff = std::str::from_utf8(&artifacts[1].2).unwrap();
     assert!(diff.contains("-mode=broken\n+mode=ready\n"), "{diff}");
-    assert_eq!(artifacts[1].0, "bash");
-    assert_eq!(artifacts[1].2, b"mode=ready\n");
+    assert_eq!(artifacts[2].0, "bash");
+    assert_eq!(artifacts[2].2, b"mode=ready\n");
     assert!(s.close().await.unwrap().cleanup_errors.is_empty());
 
     let s = rt.open_existing(&db).await.unwrap();
@@ -210,7 +215,11 @@ async fn repair_and_read_artifacts_across_writer_handoff() {
     assert!(h.rev().unwrap() > rev);
     assert!(!h.page(rev, 32).unwrap().is_empty());
     assert_eq!(
-        h.artifact_slice(&artifacts[1].1, 0, 64).unwrap(),
+        h.artifact_slice(&artifacts[0].1, 0, 64).unwrap(),
+        b"mode=broken\n"
+    );
+    assert_eq!(
+        h.artifact_slice(&artifacts[2].1, 0, 64).unwrap(),
         b"mode=ready\n"
     );
     s.close().await.unwrap();
@@ -298,14 +307,15 @@ async fn write_creates_and_replaces_files_with_optional_digest_guard() {
     assert!(write.execute(guarded, ctx(cwd, 1024)).await.is_err());
     assert!(!cwd.join("nested").exists());
     let put = |content| write.execute(json!({"path":name,"content":content}), ctx(cwd, 1024));
-    assert_eq!(
-        put("first").await.unwrap().model_view,
-        "Wrote 5 bytes to \"nested/parent/file\"."
-    );
+    let first = put("first").await.unwrap();
+    assert_eq!(first.model_view, "Wrote 5 bytes to \"nested/parent/file\".");
     assert_eq!(std::fs::read(&path).unwrap(), b"first");
     #[cfg(unix)]
     let old = std::fs::File::open(&path).unwrap();
-    put("second").await.unwrap();
+    let second = put("second").await.unwrap();
+    assert_eq!(first.raw.unwrap(), b"first");
+    assert_eq!(second.raw.unwrap(), b"second");
+    assert!(!second.raw_truncated);
     assert_eq!(std::fs::read(&path).unwrap(), b"second");
     #[cfg(unix)]
     {
@@ -337,6 +347,27 @@ async fn write_creates_and_replaces_files_with_optional_digest_guard() {
             .unwrap()
             .count(),
         1
+    );
+}
+
+#[tokio::test]
+async fn write_bounds_the_artifact_without_clipping_the_receipt_or_file() {
+    let dir = tempdir().unwrap();
+    let content = format!("x{}", "🦀".repeat(70_000));
+    let out = WriteTool::default()
+        .execute(
+            json!({"path":"file", "content":content}),
+            ctx(dir.path(), 1024),
+        )
+        .await
+        .unwrap();
+    assert!(out.raw_truncated && !out.truncated);
+    let raw = out.raw.unwrap();
+    assert_eq!(raw.len(), content.floor_char_boundary(256 * 1024));
+    assert!(content.starts_with(std::str::from_utf8(&raw).unwrap()));
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("file")).unwrap(),
+        content
     );
 }
 

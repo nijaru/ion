@@ -19,7 +19,7 @@ type Catalog = (
 
 #[derive(Default)]
 pub(super) struct Jobs<'a> {
-    files: Job<'a, Vec<String>>,
+    files: Job<'a, ion_harness::FileMatches>,
     models: Job<'a, Catalog, Models>,
     sessions: Job<'a, Result<Page, String>>,
     rest: Option<(u64, SessionRows)>,
@@ -98,8 +98,8 @@ impl<'a> Jobs<'a> {
         picking: bool,
     ) -> Result<(), TuiError> {
         tokio::select! {
-            (id, paths) = self.files.wait() => {
-                app.files_loaded(id, paths);
+            (id, files) = self.files.wait() => {
+                app.file_scan_loaded(id, files);
             }
             (id, rows) = self.sessions.wait() => {
                 let page = rows.map(|(page, rest)| {

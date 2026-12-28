@@ -183,7 +183,9 @@ impl Scan {
             self.entries += 1;
             let Ok(entry) = entry else { continue };
             let name = entry.file_name();
-            if name.as_encoded_bytes().starts_with(b".") || crate::search::skip(&name) {
+            if name.as_encoded_bytes().starts_with(b".")
+                || matches!(name.to_str(), Some("node_modules" | "target"))
+            {
                 continue;
             }
             let Ok(kind) = entry.file_type() else {

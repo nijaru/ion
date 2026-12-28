@@ -517,7 +517,7 @@ async fn new_session_rotates_the_environment_without_reloading_mcp() {
 }
 
 #[test]
-fn workspace_files_are_relative_sorted_and_skip_generated_trees() {
+fn workspace_files_are_relative_sorted_and_respect_repository_rules() {
     let dir = tempfile::tempdir().unwrap();
     for name in [
         ".git",
@@ -542,7 +542,16 @@ fn workspace_files_are_relative_sorted_and_skip_generated_trees() {
         fs::create_dir(&path).unwrap();
         fs::write(path.join("file"), "").unwrap();
     }
-    fs::write(dir.path().join(".gitignore"), "cache/\n*.tmp\n").unwrap();
+    fs::write(
+        dir.path().join(".gitignore"),
+        "cache/\n*.tmp\ntarget/\n.venv/\n__pycache__/\n",
+    )
+    .unwrap();
+    let cancel = ion_agent::CancellationToken::new();
+    assert_eq!(
+        ion_harness::workspace_files(dir.path(), "target/", &cancel).paths,
+        ["target/file"]
+    );
     fs::create_dir(dir.path().join("cache")).unwrap();
     fs::write(dir.path().join("cache/output"), "").unwrap();
     fs::write(dir.path().join("src/.gitignore"), "!keep.tmp\n").unwrap();
@@ -550,15 +559,21 @@ fn workspace_files_are_relative_sorted_and_skip_generated_trees() {
         fs::write(dir.path().join(name), "").unwrap();
     }
     assert_eq!(
-        ion_harness::workspace_files(dir.path(), "", &ion_agent::CancellationToken::new()),
+        ion_harness::workspace_files(dir.path(), "", &cancel).paths,
         [
             ".gitignore",
             "README.md",
+            "build/",
+            "build/file",
+            "dist/",
+            "dist/file",
             "src/",
             "src/.gitignore",
             "src/build",
             "src/file",
-            "src/keep.tmp"
+            "src/keep.tmp",
+            "src/node_modules/",
+            "src/node_modules/file"
         ]
     );
 }
@@ -771,7 +786,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     assert_eq!(child.context_window, Some(128_000));
     assert_eq!(child.effort, Some(Effort::Low));
     let host = Host::new(&setup, setup.tool_scope(), &cli, Default::default());
-    assert!(host.read_only());
+    assert_eq!(host.execution_access(), Some(ion_harness::Access::ReadOnly));
     assert_eq!(
         host.ui_prefs(),
         UiPrefs {
@@ -968,7 +983,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     assert!(host.sessions(Some(cwd.clone())).await.unwrap().len() == 0);
     assert_eq!(host.sessions(None).await.unwrap().len(), 1);
     assert_eq!(
-        host.discover_files(settings.cwd, String::new()).await,
+        host.discover_files(settings.cwd, String::new()).await.paths,
         ["old.txt"]
     );
     assert_eq!(host.workspace_notice(&reopened).await.unwrap(), None);

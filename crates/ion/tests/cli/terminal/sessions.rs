@@ -33,6 +33,7 @@ async fn reload_does_not_widen_saved_access_and_overrides_are_temporary() {
     fs::write(cli.home().join("mcp.json"), "not valid JSON").unwrap();
     tty.send("/reload\r").await;
     tty.until("Reloaded configuration and resources").await;
+    tty.until_visible("read-only").await;
     tty.send("/session\r").await;
     tty.until_visible("Execution: Read only").await;
     tty.send("\x1b[27ucheck access\r").await;
@@ -44,12 +45,18 @@ async fn reload_does_not_widen_saved_access_and_overrides_are_temporary() {
     tty.done().await;
     fs::remove_file(cli.home().join("mcp.json")).unwrap();
     success(cli.run(&["access", "read-only"]).await);
-    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--full-access"]));
-    tty.ready().await;
-    tty.send("/session\r").await;
-    tty.until_visible("Execution: Full access").await;
-    tty.send("\x1b[27u/quit\r").await;
-    tty.done().await;
+    for (flag, badge, detail) in [
+        ("--full-access", "full-access", "Full access"),
+        ("--workspace-write", "workspace-write", "Workspace write"),
+    ] {
+        let mut tty = Pty::open(&mut cli.cmd(["--no-session", flag]));
+        tty.ready().await;
+        tty.until_visible(badge).await;
+        tty.send("/session\r").await;
+        tty.until_visible(&format!("Execution: {detail}")).await;
+        tty.send("\x1b[27u/quit\r").await;
+        tty.done().await;
+    }
     assert_eq!(
         decode(&success(cli.run(&["access", "--json"]).await))["access"],
         "read-only"

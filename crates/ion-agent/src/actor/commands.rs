@@ -594,6 +594,10 @@ impl Commands {
         slot.take();
         self.lock().entries.remove(&id);
         let mut out = result.map_err(|e| ToolError::Cleanup(e.to_string()))??;
+        // Neither close nor an abandoned launch publishes a command result.
+        if let Some(retain) = out.capture.as_mut().and_then(|c| c.on_collect.take()) {
+            retain()?;
+        }
         out.evidence.identify_command(id.to_string());
         Ok(out)
     }

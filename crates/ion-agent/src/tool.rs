@@ -53,11 +53,39 @@ pub fn capture_limit() -> usize {
         .try_with(|scope| scope.capture_limit())
         .unwrap_or(32 * 1024 * 1024)
 }
-#[derive(Debug)]
+
 pub struct ToolCapture {
     pub file: File,
     pub bytes: usize,
     pub complete: bool,
+    pub(crate) on_collect: Option<Box<dyn FnOnce() -> Result<(), ToolError> + Send>>,
+}
+
+impl ToolCapture {
+    pub fn new(file: File, bytes: usize, complete: bool) -> Self {
+        Self {
+            file,
+            bytes,
+            complete,
+            on_collect: None,
+        }
+    }
+
+    /// Retain a temporary resource only when a managed result is claimed.
+    /// The callback must not block. Abandoned results drop it without calling it.
+    pub fn on_collect(&mut self, retain: impl FnOnce() -> Result<(), ToolError> + Send + 'static) {
+        self.on_collect = Some(Box::new(retain));
+    }
+}
+
+impl fmt::Debug for ToolCapture {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ToolCapture")
+            .field("file", &self.file)
+            .field("bytes", &self.bytes)
+            .field("complete", &self.complete)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone)]

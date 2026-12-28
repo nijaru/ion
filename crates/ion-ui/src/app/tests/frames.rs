@@ -170,7 +170,7 @@ fn workflow(w: u16, h: u16, session: &ion_agent::Session) -> String {
     capture(&mut app, &mut frames, "Settings");
     if w <= 42 {
         key(&mut app, Key::Escape);
-        app.session.snapshot.read_only = true;
+        app.session.snapshot.access = Some(ion_harness::Access::ReadOnly);
         app.activate(TurnId(2));
         app.queue_prompt("Keep the tests".into(), true);
         app.ui.composer.insert("Check edge cases");

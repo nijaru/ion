@@ -44,6 +44,22 @@ fn append_inline(label: &mut String, text: &str, limit: usize) {
 }
 
 impl TuiApp {
+    pub(super) fn inspect_command(&mut self, id: ion_session::ItemId) {
+        // /changes stays underneath the log so Esc restores the exact filtered
+        // selection. Without a capture, show that result in History instead.
+        // /commands closes its picker and always returns through History.
+        if self.session.menu.is_none() {
+            self.set_mode(crate::Mode::Viewer);
+            let header = self.session.transcript.operator_source(id).unwrap_or(id);
+            self.session.viewport.focus_item(header);
+        }
+        self.open_selected_log(id);
+        if self.session.log.is_none() && self.session.menu.is_some() {
+            self.set_mode(crate::Mode::Viewer);
+            self.session.viewport.focus_item(id);
+        }
+    }
+
     pub(in crate::app) fn review_commands(&mut self) {
         if !self.history_ready() {
             return;

@@ -91,13 +91,12 @@ impl Complete {
                     }
                 }
                 Choice::File(i) => {
-                    if let (Some(Token::File { range, .. }), Some(path)) = (
-                        &self.token,
-                        self.files.as_ref().and_then(|files| files.get(i)),
-                    ) && self
-                        .choice
-                        .visible()
-                        .is_some_and(|p| p.range == *range && p.path == *path)
+                    if let (Some(Token::File { range, .. }), Some(path)) =
+                        (&self.token, self.paths().get(i))
+                        && self
+                            .choice
+                            .visible()
+                            .is_some_and(|p| p.range == *range && p.path == *path)
                     {
                         if path.ends_with('/') {
                             let mut text = self.directory_reference(path);

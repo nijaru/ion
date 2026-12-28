@@ -51,7 +51,7 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 | `Alt+R` | Answer a pending [question or approval](#questions-and-approvals) without replacing your draft. |
 | `Alt+I` | Attach or remove a local image. `Alt+S` sends the reviewed image and text together. |
 | `Alt+E`, `/commands` | Manage this session’s live commands or inspect earlier results without rerunning them. |
-| `Alt+C` | Filter recorded edits and writes. `Enter` opens the result in History. `Ctrl+R` drafts a revision without sending it. |
+| `Alt+C` | Filter recorded edits and writes. `Enter` opens the result in History. `←` and `→` inspect nearby Bash results. `Ctrl+R` drafts a revision without sending it. |
 | `Ctrl+R` | Search recent prompts and shell commands. Type to filter, press `Ctrl+R` again for an older match, then `Enter` to edit without sending. |
 | `Ctrl+Y`, `Alt+Y` | Restore cut text, then cycle through earlier cuts. |
 | `Ctrl+Z` | Suspend Ion in a Unix shell with job control. Run `fg` to resume. |
@@ -99,7 +99,7 @@ even if the provider rejects them. Ion won't retry that send as text alone.
 `Ctrl+T` and `Ctrl+O` change what you see without switching terminal modes.
 Collapsed reasoning appears as `Thinking…`. The footer uses one row when there’s room and
 at most two otherwise. The directory and branch sit on the left, with the
-model and context usage on the right. Ion shows the provider when it fits,
+model and context usage on the right. The footer shows `full-access`, `workspace-write` or `read-only` (`host`, `WS` or `RO` on narrow screens), or `ACP` for an external agent. See `/session` for details. Ion shows the provider when it fits,
 a token count when the context window is unknown, and `manual` when automatic
 compaction is off. Use `/settings` to toggle input/output totals and the last
 request’s cache hit rate (`CH`), time to first token (`TTFT`) and throughput.
@@ -137,6 +137,8 @@ Pastes longer than 10 lines or 1,000 characters appear as a single label in a pr
 By default, Ion groups tool calls and hides inline diffs. Press `Ctrl+O` to
 inspect tool output or `/changes` to review a recorded edit. Turn on
 **Inline diffs** in `/settings` for persistent edit and write previews.
+An edit shows a diff. A write shows the text published at the time, up to
+256 KiB, even if the file has changed since.
 Filter settings by name or type `tools`, `display`, `status`, or `context` to
 see a whole section.
 
@@ -162,6 +164,9 @@ Use `Tab` to complete slash commands and arguments such as `/model` and `/thinki
 Type `@` and part of a path, then press `Tab` or `Enter` to enter a directory or insert a file.
 While file suggestions are open, `Enter` never sends the draft, even during a search
 or when nothing matches. Press `Esc` first to send a literal reference.
+File completion, `find` and `grep` respect repository ignore rules. Type a
+directory explicitly (for example, `@build/`) to search inside it or to narrow
+a completion scan that reached the 64,000-entry limit.
 The completion trigger isn't part of the path. If the filename itself starts with
 `@`, Ion inserts `./@types/index.d.ts` to distinguish it from `types/index.d.ts`.
 
@@ -258,7 +263,7 @@ recalling or changing your draft. `Ctrl+Home` goes to the top; `Ctrl+End` follow
 
 - **Copy:** In History, `y` copies the first visible item. Drag to copy in History, fullscreen, or the output viewer (requires OSC 52).
 - **Inspect output:** Use `Alt+E` to choose a command. In the output viewer, `←` and `→` switch pages and `Esc` returns to History. Press `Esc` again to return to your draft.
-- **Review a repair:** `Alt+C` lists recorded changes with the nearest shell results before and after each one. Match their `#` numbers in `Alt+E` to inspect the logs. The order is when results were recorded, not when commands started. A later successful command may be unrelated to the edit.
+- **Review a repair:** `Alt+C` lists recorded changes with the nearest shell results before and after each one. Press `←` for the result before the change or `→` for the one after it. `Esc` returns to the same selection. The order is when results were recorded, not when commands started. A later successful command may be unrelated to the edit.
 - **Find:** From the composer, History or captured output, `Ctrl+Shift+F` opens Find. `Enter` or `Ctrl+G` finds the next match; `Shift+Enter` or `Ctrl+Shift+G` finds the previous one. `Esc` closes Find.
 - The output viewer searches beyond the History preview, starting at the visible row. The count is local to the matching block. Enter and Shift+Enter continue across blocks and wrap at either end.
 
@@ -676,8 +681,11 @@ a background worker can ask the main agent for a decision. Other workers can
 report blockers in their results. Only the main agent can ask you a question.
 Bash review still applies to workers.
 
-Workers start with a separate conversation and read-only tools by default.
-They can't delegate. Ask for a fork to share conversation history through
+Workers start with a separate conversation and the parent's active read-only tools.
+With stock settings and `--tools +subagent`, that's just `read`. Give workers known
+paths or enable **File search tools** in `/settings` for `grep`, `find` and `ls`
+(`--tools +subagent,+grep,+find,+ls` for one launch).
+Workers can't delegate. Ask for a fork to share conversation history through
 previous turns. The current turn stays out of the copy. Workers normally
 share the parent's model and workspace; a resumed worker uses its saved
 model and workspace. Shell and write access require explicit selection on

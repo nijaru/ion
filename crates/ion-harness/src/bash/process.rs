@@ -236,13 +236,11 @@ async fn drive(
         ),
     };
     let (model_view, capture, truncated, diagnostic) = capture
-        // A managed command may finish without anyone collecting it. Keep
-        // the capture for the journal, not a permanent unclaimed temp path.
         .finish(
             complete,
             outcome != ToolOutcome::Success,
             &label,
-            preview.is_none(),
+            preview.is_some(),
         )
         .await?;
     Ok(ToolOutput {

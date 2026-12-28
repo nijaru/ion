@@ -1107,8 +1107,8 @@ async fn footer_shows_only_active_badges_and_tracks_local_followups() {
 
     struct Host;
     impl crate::TuiHost for Host {
-        fn read_only(&self) -> bool {
-            true
+        fn execution_access(&self) -> Option<ion_harness::Access> {
+            Some(ion_harness::Access::ReadOnly)
         }
     }
 

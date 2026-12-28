@@ -3,7 +3,7 @@ pub(crate) mod ignore;
 
 use std::{
     collections::BinaryHeap,
-    ffi::{OsStr, OsString},
+    ffi::OsString,
     fs::{self, FileType},
     io,
     path::{Path, PathBuf},
@@ -13,21 +13,9 @@ use ion_agent::{CancellationToken, ToolError, ToolOutput};
 
 pub(crate) use glob::Glob;
 
-pub(crate) fn skip(name: &OsStr) -> bool {
-    matches!(name.to_str(), Some(".git" | "node_modules" | "target"))
-}
-
-fn generated(name: &OsStr) -> bool {
-    skip(name)
-        || matches!(
-            name.to_str(),
-            Some(".venv" | "__pycache__" | "dist" | "build")
-        )
-}
-
 enum Walk<'a> {
     Search(&'a mut usize),
-    Completion { remaining: usize },
+    Completion { remaining: usize, limited: bool },
 }
 
 impl Walk<'_> {
@@ -47,8 +35,9 @@ impl Walk<'_> {
             if cancel.is_cancelled() {
                 break;
             }
-            if let Self::Completion { remaining } = self {
+            if let Self::Completion { remaining, limited } = self {
                 if *remaining == 0 {
+                    *limited = true;
                     break;
                 }
                 *remaining -= 1;
@@ -62,19 +51,16 @@ impl Walk<'_> {
                 self.missed();
                 continue;
             };
-            // .git can be a worktree pointer file. Build and dependency
-            // directories, unlike ordinary files named "target", are skipped.
+            // .git can also be a worktree pointer file. Let the repository
+            // decide which other names refer to generated content.
             if name == ".git" {
                 continue;
             }
-            let omit = match self {
-                Self::Search(_) => kind.is_dir() && skip(&name),
-                Self::Completion { .. } => {
-                    let Some(s) = name.to_str() else { continue };
-                    s.chars().any(char::is_control) || kind.is_dir() && generated(&name)
-                }
-            };
-            if omit {
+            if matches!(self, Self::Completion { .. })
+                && name
+                    .to_str()
+                    .is_none_or(|s| s.chars().any(char::is_control))
+            {
                 continue;
             }
             entries.push((name, kind));
@@ -120,11 +106,16 @@ pub(crate) fn walk(
 
 /// Bounded workspace snapshot for `@` completion, without following symlink entries.
 /// Directories carry a trailing `/` so completion can keep their token active.
-pub fn workspace_files(cwd: &Path, query: &str, cancel: &CancellationToken) -> Vec<String> {
-    snapshot(cwd, query, cancel, 2_000)
+#[derive(Default, Debug)]
+pub struct FileMatches {
+    pub paths: Vec<String>,
+    /// Traversal stopped before all entries could be examined.
+    pub limited: bool,
 }
 
-const COMPLETION_ENTRIES: usize = 64_000;
+pub fn workspace_files(cwd: &Path, query: &str, cancel: &CancellationToken) -> FileMatches {
+    snapshot(cwd, query, cancel, 2_000, 64_000)
+}
 
 // Keep the strongest basename matches when a broad query fills the result budget.
 fn rank(path: &str, query: &str) -> Option<(bool, bool, usize)> {
@@ -137,33 +128,40 @@ fn rank(path: &str, query: &str) -> Option<(bool, bool, usize)> {
     Some((!name.starts_with(query), !lower.contains(query), path.len()))
 }
 
-fn snapshot(cwd: &Path, query: &str, cancel: &CancellationToken, limit: usize) -> Vec<String> {
+fn snapshot(
+    cwd: &Path,
+    query: &str,
+    cancel: &CancellationToken,
+    limit: usize,
+    budget: usize,
+) -> FileMatches {
     let query = query.strip_prefix("./").unwrap_or(query);
     let (base, leaf) = query.split_at(query.rfind('/').map_or(0, |i| i + 1));
     if limit == 0 || query.chars().any(char::is_control) || cancel.is_cancelled() {
-        return Vec::new();
+        return FileMatches::default();
     }
     let mut root = cwd.to_path_buf();
     for part in Path::new(base).components() {
         use std::path::Component;
         if cancel.is_cancelled() {
-            return Vec::new();
+            return FileMatches::default();
         }
         match part {
-            Component::Prefix(_) | Component::RootDir => return Vec::new(),
+            Component::Prefix(_) | Component::RootDir => return FileMatches::default(),
             Component::CurDir => continue,
             Component::ParentDir => root.push(".."),
             Component::Normal(name) => {
                 root.push(name);
-                if generated(name) || !root.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-                    return Vec::new();
+                if name == ".git" || !root.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+                    return FileMatches::default();
                 }
             }
         }
     }
     let leaf = leaf.to_lowercase();
     let mut mode = Walk::Completion {
-        remaining: COMPLETION_ENTRIES,
+        remaining: budget,
+        limited: false,
     };
     let mut heap = BinaryHeap::new();
     let _ = traverse(cwd, &root, cancel, &mut mode, |_, rel, dir| {
@@ -188,7 +186,10 @@ fn snapshot(cwd: &Path, query: &str, cancel: &CancellationToken, limit: usize) -
         .map(|(_, path)| format!("{base}{path}"))
         .collect();
     files.sort_unstable();
-    files
+    FileMatches {
+        paths: files,
+        limited: matches!(mode, Walk::Completion { limited: true, .. }),
+    }
 }
 
 fn traverse(
@@ -227,9 +228,12 @@ fn traverse(
             {
                 break;
             }
-            if let Walk::Completion { remaining } = mode
-                && *remaining == 0
+            if let Walk::Completion {
+                remaining: 0,
+                limited,
+            } = mode
             {
+                *limited = true;
                 continue;
             }
             match enter(path, &mut rules, start, mode, cancel) {
@@ -325,17 +329,21 @@ fn scoped_query_filters_before_the_snapshot_limit() -> io::Result<()> {
     }
     let cancel = CancellationToken::new();
     assert_eq!(
-        snapshot(&cwd, "../outside/a", &cancel, 2),
+        snapshot(&cwd, "../outside/a", &cancel, 2, 100).paths,
         [
             "../outside/nested/alpha.ts",
             "../outside/nested/deeper/also-alpha.ts"
         ]
     );
-    assert!(workspace_files(&cwd, "../missing/a", &cancel).is_empty());
+    assert!(
+        workspace_files(&cwd, "../missing/a", &cancel)
+            .paths
+            .is_empty()
+    );
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(&outside, cwd.join("link"))?;
-        assert!(workspace_files(&cwd, "link/a", &cancel).is_empty());
+        assert!(workspace_files(&cwd, "link/a", &cancel).paths.is_empty());
     }
     Ok(())
 }
@@ -357,11 +365,11 @@ fn completion_finds_files_beyond_depth_32() -> io::Result<()> {
     let cancel = CancellationToken::new();
     let expected = format!("{prefix}target_leaf.rs");
     assert_eq!(
-        workspace_files(dir.path(), "target_leaf", &cancel),
+        workspace_files(dir.path(), "target_leaf", &cancel).paths,
         [expected.as_str()]
     );
     assert_eq!(
-        workspace_files(dir.path(), &format!("{prefix}target"), &cancel),
+        workspace_files(dir.path(), &format!("{prefix}target"), &cancel).paths,
         [expected.as_str()]
     );
     Ok(())
@@ -377,9 +385,15 @@ fn completion_keeps_direct_files_when_a_subtree_fills_the_limit() -> io::Result<
         fs::write(root.join(file), "")?;
     }
     let cancel = CancellationToken::new();
-    assert_eq!(snapshot(root, "", &cancel, 2), ["a/", "z"]);
+    let hits = snapshot(root, "", &cancel, 2, 4);
+    assert_eq!(hits.paths, ["a/", "z"]);
+    assert!(!hits.limited);
+    for budget in 1..4 {
+        let miss = snapshot(root, "absent", &cancel, 2, budget);
+        assert!(miss.limited && miss.paths.is_empty());
+    }
     cancel.cancel();
-    assert!(workspace_files(root, "", &cancel).is_empty());
+    assert!(workspace_files(root, "", &cancel).paths.is_empty());
     Ok(())
 }
 
@@ -394,15 +408,15 @@ fn completion_lists_directories_with_a_slash_and_descends_into_them() -> io::Res
     fs::write(root.join("src/nested/lib.rs"), "")?;
     let cancel = CancellationToken::new();
     assert_eq!(
-        workspace_files(root, "sr", &cancel),
+        workspace_files(root, "sr", &cancel).paths,
         ["src/", "src/main.rs", "src/nested/", "src/nested/lib.rs"]
     );
     assert_eq!(
-        workspace_files(root, "src/", &cancel),
+        workspace_files(root, "src/", &cancel).paths,
         ["src/main.rs", "src/nested/", "src/nested/lib.rs"]
     );
     assert_eq!(
-        workspace_files(root, "src/nested/", &cancel),
+        workspace_files(root, "src/nested/", &cancel).paths,
         ["src/nested/lib.rs"]
     );
     Ok(())
@@ -420,8 +434,11 @@ fn query_aware_completion_finds_best_matches_beyond_two_thousand_files() -> io::
     fs::write(root.join("item.txt"), "")?;
     fs::write(root.join("zz/unique.rs"), "")?;
     let cancel = CancellationToken::new();
-    assert_eq!(workspace_files(root, "unique", &cancel), ["zz/unique.rs"]);
-    let best = snapshot(root, "item.txt", &cancel, 2);
+    assert_eq!(
+        workspace_files(root, "unique", &cancel).paths,
+        ["zz/unique.rs"]
+    );
+    let best = snapshot(root, "item.txt", &cancel, 2, 3000).paths;
     assert_eq!(best.len(), 2);
     assert!(best.contains(&"item.txt".into()), "{best:?}");
     Ok(())

@@ -204,6 +204,7 @@ fn regular(file: File) -> Result<File, ToolError> {
     Ok(file)
 }
 
+pub(super) const PUBLICATION_CAP: usize = 256 * 1024;
 pub(super) const EDIT_LIMIT: u64 = 16 * 1024 * 1024;
 pub(super) const SCAN_LIMIT: u64 = 64 * 1024 * 1024;
 

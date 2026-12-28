@@ -74,10 +74,17 @@ impl Tool for WriteTool {
                 let feedback = format!("Wrote {} bytes to {:?}.", a.content.len(), a.path);
                 let evidence = ion_session::ToolEvidence::publication(vec![a.path]);
                 match result {
-                    Ok(()) => Ok(ion_agent::ToolOutput {
-                        evidence,
-                        ..text(feedback)
-                    }),
+                    Ok(()) => {
+                        // Capture the published bytes, not a reread or a guessed
+                        // diff against a potentially stale preimage.
+                        let end = a.content.floor_char_boundary(file::PUBLICATION_CAP);
+                        Ok(ion_agent::ToolOutput {
+                            evidence,
+                            raw: Some(a.content.as_bytes()[..end].to_vec()),
+                            raw_truncated: end < a.content.len(),
+                            ..text(feedback)
+                        })
+                    }
                     // Directory sync is after the atomic rename.
                     Err(err @ ion_agent::ToolError::Cleanup(_)) => {
                         Err(ion_agent::ToolError::Observed {

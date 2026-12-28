@@ -219,7 +219,7 @@ impl Tool for SubagentTool {
     fn spec(&self) -> ToolSpec {
         spec(
             "subagent",
-            "Provide prompt to delegate one task. Wait by default; background returns a run ID and delivers the report automatically. A child cannot delegate or ask the human. New children inherit model and cwd but no history unless fork is true. Use action alone to list configured models and thinking levels (models) or live runs (status). Use stop with run, or steer with run and message.",
+            "Provide prompt to delegate one task. Wait by default; background returns a run ID and delivers the report automatically. A child cannot delegate or ask the human. Stock defaults give workers only read; pass known paths unless file search tools are enabled. New children inherit model and cwd but no history unless fork is true. Use action alone to list configured models and thinking levels (models) or live runs (status). Use stop with run, or steer with run and message.",
             json!({
                 "action": {"type":"string","enum":["models","status","steer","stop"],"description":"Discovery or control only. Omit when delegating."},
                 "run": {"type":"string","description":"Live run ID, not a saved resume ID."},

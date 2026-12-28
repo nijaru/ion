@@ -188,6 +188,19 @@ fn review_reopened_shipping_repair_without_sending() {
             && line.contains(&format!("bash results: {before} before · {after} after"))),
         "{frame}"
     );
+    assert!(
+        frame.contains("← bash before") && frame.contains("→ bash after"),
+        "{frame}"
+    );
+    pty.send("shipping");
+    pty.wait_visible("Esc clear");
+    for (key, result) in [("\x1b[D", &before), ("\x1b[C", &after)] {
+        pty.send(key);
+        pty.wait_visible(&format!("Output 1/4 · {result}"));
+        pty.send("\x1b[27u");
+        pty.wait_visible(&format!("› #{edit} "));
+        assert!(pty.parser.screen().contents().contains("Esc clear"));
+    }
     pty.send("\r");
     pty.wait_visible("History · Esc back");
     let frame = pty.parser.screen().contents();

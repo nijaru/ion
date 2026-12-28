@@ -10,7 +10,7 @@ pub(super) struct Snapshot {
     pub name: Option<String>,
     pub refresh: bool,
     pub ephemeral: bool,
-    pub read_only: bool,
+    pub access: Option<ion_harness::Access>,
 }
 
 impl Snapshot {
@@ -33,7 +33,7 @@ impl Snapshot {
             name: session.name().await?,
             refresh: true,
             ephemeral: session.history_path().is_none(),
-            read_only: host.read_only(),
+            access: host.execution_access(),
             ..Self::default()
         };
         snapshot.set_branch(None);

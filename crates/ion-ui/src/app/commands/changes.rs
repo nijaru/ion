@@ -84,7 +84,11 @@ impl TuiApp {
                     (None, None) => {}
                 }
                 Some(PickerRow {
-                    id: Choice::PublishedChange(item.id),
+                    id: Choice::PublishedChange {
+                        id: item.id,
+                        before: commands.peek().map(|(id, _)| *id),
+                        after: after.as_ref().map(|(id, _)| *id),
+                    },
                     label,
                     available: true,
                 })
@@ -169,7 +173,23 @@ fn revision_follows_the_selected_publication_not_an_agent_report() {
             output: String::new(),
         },
     };
-    for (seq, entry) in [(Seq(1), published), (Seq(2), reported)] {
+    let bash = Entry::ToolResult {
+        turn,
+        occ: OccurrenceId {
+            seq: Seq(0),
+            idx: 1,
+        },
+        call_id: "check".into(),
+        tool: "bash".into(),
+        status: ToolStatus::Error,
+        model_view: "failed check".into(),
+        evidence: Default::default(),
+        artifact: None,
+        images: vec![],
+        compact: None,
+        scratch: None,
+    };
+    for (seq, entry) in [(Seq(1), published), (Seq(2), bash), (Seq(3), reported)] {
         app.committed(&Record { seq, entry }, false, &());
     }
     app.review_changes();
@@ -185,14 +205,29 @@ fn revision_follows_the_selected_publication_not_an_agent_report() {
     };
     let screen = paint(&mut app);
     assert!(
-        screen.contains("Enter inspect") && !screen.contains("Ctrl+R revise"),
+        screen.contains("Enter inspect")
+            && !screen.contains("Ctrl+R revise")
+            && !screen.contains("bash after"),
         "{screen}"
     );
     app.key(REVISE);
     assert!(app.session.menu.is_some() && app.ui.status.is_none());
     assert!(app.ui.composer.text().is_empty());
     app.step(crate::TermEvent::Key(Key::Down), None).unwrap();
-    assert!(paint(&mut app).contains("Ctrl+R revise"));
+    let screen = paint(&mut app);
+    assert!(
+        screen.contains("Ctrl+R revise")
+            && screen.contains("→ bash after")
+            && !screen.contains("← bash before"),
+        "{screen}"
+    );
+    app.key(Key::Left);
+    assert_eq!(app.mode(), Mode::Inline);
+    app.key(Key::Right);
+    assert_eq!(app.mode(), Mode::Viewer);
+    assert!(paint(&mut app).contains("failed check"));
+    app.key(Key::Escape);
+    assert!(paint(&mut app).contains("→ bash after"));
     app.key(REVISE);
     assert!(app.session.menu.is_none());
     assert!(

@@ -153,7 +153,7 @@ pub(super) struct Complete {
     skills: Option<Result<Vec<super::SkillCommand>, String>>,
     cwd: Option<PathBuf>,
     cwd_gen: u64,
-    files: Option<Vec<String>>,
+    files: Option<ion_harness::FileMatches>,
     scan: Option<u64>,
     scan_id: u64,
     dismissed: bool,
@@ -191,6 +191,10 @@ impl Complete {
             .unwrap_or_default()
     }
 
+    fn paths(&self) -> &[String] {
+        self.files.as_ref().map_or(&[], |files| &files.paths)
+    }
+
     fn is_loading(&self) -> bool {
         self.scan.is_some() && (self.files.is_none() || self.choices.is_empty())
     }
@@ -209,10 +213,14 @@ impl Complete {
             })
         } else if !self.dismissed
             && self.choices.is_empty()
-            && self.files.is_some()
+            && let Some(files) = &self.files
             && matches!(self.token, Some(Token::File { .. }))
         {
-            Some("No matching files")
+            Some(if files.limited {
+                "Search limit reached (64,000 entries). Try @dir/"
+            } else {
+                "No matching files"
+            })
         } else {
             None
         }
@@ -267,7 +275,7 @@ impl Complete {
                     (Cow::Owned(format!("{SKILL}{}", skill.name)), None, false)
                 }
                 Choice::File(i) => {
-                    let path = &self.files.as_deref().unwrap_or_default()[*i];
+                    let path = &self.paths()[*i];
                     (Cow::Owned(self.file_reference(path)), None, true)
                 }
             })
@@ -368,13 +376,12 @@ impl Complete {
 
     pub(super) fn selected_file(&self) -> Option<&str> {
         match self.choices.get(self.selected)? {
-            Choice::File(i) => self.files.as_ref()?.get(*i).map(String::as_str),
+            Choice::File(i) => self.paths().get(*i).map(String::as_str),
             Choice::Command(_) | Choice::Skill(_) | Choice::Argument(_) => None,
         }
     }
 
     fn rebuild(&mut self, selected: Option<&str>) {
-        self.invalidate_paint();
         self.selected = 0;
         self.choices = match &self.token {
             Some(Token::Skill(name)) => self
@@ -391,14 +398,11 @@ impl Complete {
                 .map(Choice::Command)
                 .collect(),
             Some(Token::File { query, .. }) => {
-                let Some(files) = &self.files else {
-                    self.choices.clear();
-                    return;
-                };
                 let query = query.strip_prefix("./").unwrap_or(query);
                 let (base, leaf) = query.split_at(query.rfind('/').map_or(0, |i| i + 1));
                 let leaf = leaf.to_lowercase();
-                let mut hits: Vec<_> = files
+                let mut hits: Vec<_> = self
+                    .paths()
                     .iter()
                     .enumerate()
                     .filter_map(|(i, path)| {
@@ -410,13 +414,20 @@ impl Complete {
                     })
                     .collect();
                 hits.sort_unstable();
-                if let Some(path) = selected {
-                    self.selected = hits.iter().position(|&(_, p, _)| p == path).unwrap_or(0);
-                }
-                hits.into_iter().map(|(_, _, i)| Choice::File(i)).collect()
+                let position =
+                    selected.and_then(|path| hits.iter().position(|&(_, p, _)| p == path));
+                let choices = hits.into_iter().map(|(_, _, i)| Choice::File(i)).collect();
+                self.selected = position.unwrap_or(0);
+                choices
             }
             None => Vec::new(),
         };
+        // Only an async refresh of this same token supplies `selected`. A
+        // directory rescan can finish between painting a file and pressing
+        // Tab. Keep that acknowledgement, never one for a replacement.
+        if selected.is_none() || selected != self.selected_file() {
+            self.invalidate_paint();
+        }
     }
 }
 
@@ -518,7 +529,7 @@ impl TuiApp {
         (c.cwd.as_deref() == Some(cwd)).then_some((c.scan?, cwd, query))
     }
 
-    pub(super) fn files_loaded(&mut self, id: u64, files: Vec<String>) {
+    pub(super) fn file_scan_loaded(&mut self, id: u64, files: ion_harness::FileMatches) {
         if self.file_scan().is_some_and(|(scan, ..)| scan == id) {
             let c = &mut self.session.complete;
             let selected = c.selected_file().map(str::to_owned);

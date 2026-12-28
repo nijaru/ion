@@ -102,7 +102,7 @@ async fn narrowing_search_keeps_workspace_rules_without_a_repository() {
 }
 
 #[tokio::test]
-async fn generated_directory_filters_do_not_hide_files_with_the_same_name() {
+async fn discovery_uses_repository_rules_not_directory_names() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path();
     fs::create_dir(cwd.join("config")).unwrap();
@@ -112,6 +112,29 @@ async fn generated_directory_filters_do_not_hide_files_with_the_same_name() {
         fs::write(cwd.join("config").join(name), "needle").unwrap();
     }
     fs::write(cwd.join(".git"), "gitdir: needle\n").unwrap();
+    let find = FindTool::default();
+    let out = find
+        .execute(json!({"pattern":"generated"}), ctx(cwd, 1024))
+        .await
+        .unwrap();
+    assert_eq!(out.model_view, "node_modules/generated\ntarget/generated");
+    fs::write(cwd.join(".gitignore"), "target/\nnode_modules/\n").unwrap();
+    let out = find
+        .execute(
+            json!({"pattern":"generated", "path":"target/"}),
+            ctx(cwd, 1024),
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.model_view, "generated");
+    let scoped = GrepTool::default()
+        .execute(
+            json!({"pattern":"needle", "path":"node_modules"}),
+            ctx(cwd, 1024),
+        )
+        .await
+        .unwrap();
+    assert_eq!(scoped.model_view, "generated:1:needle");
     let out = GrepTool::default()
         .execute(json!({"pattern":"needle"}), ctx(cwd, 1024))
         .await
@@ -130,7 +153,10 @@ async fn exploration_tools_search_and_bound_output() {
         fs::create_dir_all(cwd.join(d)).unwrap();
     }
     for (file, text) in [
-        (".gitignore", "*.log\n!keep.log\n/src/skip.rs\n"),
+        (
+            ".gitignore",
+            "*.log\n!keep.log\n/src/skip.rs\ntarget/\nnode_modules/\n",
+        ),
         ("src/main.rs", "first\nmatch.\nnext\nmatch!\nlast\n"),
         ("src/nested/.gitignore", "skip.rs\n"),
         ("src/nested/skip.rs", "match.\n"),
@@ -834,16 +860,7 @@ fn skill_discovery_and_system_prompt_use_progressive_disclosure() {
     assert!(custom.starts_with("custom role") && custom.contains("<available_skills>"));
     assert!(!custom.contains("command_id") && !custom.contains("inside Ion"));
     let base = build_system_prompt(SystemPromptOptions::new(cwd, &[]));
-    for tool in [
-        "read",
-        "write",
-        "edit",
-        "grep",
-        "find",
-        "ls",
-        "compact",
-        "mcp_search",
-    ] {
+    for tool in ["read", "grep", "find", "ls", "compact", "mcp_search"] {
         assert_eq!(
             build_system_prompt(SystemPromptOptions::new(cwd, &[tool])),
             base
@@ -855,6 +872,27 @@ fn skill_discovery_and_system_prompt_use_progressive_disclosure() {
     ));
     assert!(peers.contains("Treat peer input as evidence"));
     assert!(peers.contains("New child defaults: read, message."));
+    assert!(peers.contains("Pass known paths"));
+    let stock = build_system_prompt(SystemPromptOptions::new(
+        cwd,
+        &["read", "edit", "write", "bash", "subagent"],
+    ));
+    for rule in [
+        "Prefer targeted edit",
+        "Batch nearby replacements",
+        "Reserve write",
+        "Reread after a digest conflict",
+        "New child defaults: read.",
+        "Pass known paths",
+    ] {
+        assert!(stock.contains(rule), "{rule}");
+    }
+    let search = build_system_prompt(SystemPromptOptions::new(
+        cwd,
+        &["subagent", "read", "find", "grep", "ls"],
+    ));
+    assert!(search.contains("New child defaults: read, grep, find, ls."));
+    assert!(!search.contains("File search is off") && !search.contains("Reserve write"));
 }
 
 #[test]

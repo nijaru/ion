@@ -24,6 +24,7 @@ enum Binding {
 
 enum Activation {
     Select(Selection),
+    Adjacent(ion_session::ItemId),
     Respond,
     Setting(Option<bool>),
     Favorite(ListEdit),
@@ -135,9 +136,24 @@ impl Menu {
             (Prompts, NEWER) if self.picker.position().is_some_and(|(i, _)| i > 1) => {
                 Binding::Scroll(-1)
             }
-            (Changes, REVISE) if matches!(choice, Some(Choice::PublishedChange(_))) => {
-                Confirm(Select(Selection::Revise))
-            }
+            (Changes, REVISE | Key::Left | Key::Right) => match (key, choice) {
+                (REVISE, Some(Choice::PublishedChange { .. })) => {
+                    Confirm(Select(Selection::Revise))
+                }
+                (
+                    Key::Left,
+                    Some(Choice::PublishedChange {
+                        before: Some(id), ..
+                    }),
+                )
+                | (
+                    Key::Right,
+                    Some(Choice::PublishedChange {
+                        after: Some(id), ..
+                    }),
+                ) => Confirm(Adjacent(*id)),
+                _ => Binding::Input(key),
+            },
             (Help | SessionInfo, ACCEPT) => Binding::Input(key),
             (_, ACCEPT) if choice.is_some() => Confirm(Select(Selection::Accept)),
             _ => Binding::Input(key),
@@ -178,6 +194,8 @@ impl Menu {
             Session(SessionOp::Path) => "path",
             Confirm(action) => match action {
                 Respond => "confirm",
+                Adjacent(_) if key == Key::Left => "bash before",
+                Adjacent(_) => "bash after",
                 Setting(Some(false)) => "off",
                 Setting(Some(true)) => "on",
                 Setting(None) | Scope(ScopeEdit::Model(ListEdit::Toggle)) => "toggle",
@@ -333,6 +351,7 @@ impl TuiApp {
                 self.change_setting(setting, requested);
             }
             (Activation::Respond, choice) => self.respond(choice),
+            (Activation::Adjacent(id), _) => self.inspect_command(id),
             (Activation::Select(select), choice) => {
                 self.select_choice(choice, select);
             }
@@ -454,13 +473,9 @@ impl TuiApp {
             Choice::StopJob(id) => Action::StopJob(id),
             Choice::Command(id) => {
                 self.session.menu = None;
-                self.set_mode(crate::Mode::Viewer);
-                let header = self.session.transcript.operator_source(id).unwrap_or(id);
-                self.session.viewport.focus_item(header);
-                self.open_selected_log(id);
-                return;
+                return self.inspect_command(id);
             }
-            Choice::ReportedChange(id) | Choice::PublishedChange(id) => {
+            Choice::ReportedChange(id) | Choice::PublishedChange { id, .. } => {
                 return self.open_change(id, select == Selection::Revise);
             }
             Choice::Recall(recall) => {

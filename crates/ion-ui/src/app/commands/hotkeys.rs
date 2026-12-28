@@ -12,7 +12,7 @@ impl Menu {
             Choice::MoreSessions => "load more",
             Choice::Navigate(target) => target.enter_label(),
             Choice::Recall(_) => "recall",
-            Choice::Command(_) | Choice::ReportedChange(_) | Choice::PublishedChange(_) => {
+            Choice::Command(_) | Choice::ReportedChange(_) | Choice::PublishedChange { .. } => {
                 "inspect"
             }
             Choice::Job(_) | Choice::Provider(_) => "manage",
@@ -112,6 +112,7 @@ pub(super) fn rows() -> Vec<PickerRow<Choice>> {
             "/resume: {} · Sort by recent activity or newest created",
             label(SORT)
         ),
+        "/changes: ← / → · Inspect the nearest Bash result recorded before / after, not proof of verification".into(),
         format!(
             "/changes: {} · Draft a revision for published paths",
             label(REVISE)

@@ -38,8 +38,28 @@ fn footer() -> Snapshot {
 }
 
 #[test]
+fn launch_authority_survives_compact_layout() {
+    use ion_harness::Access::*;
+    let mut f = footer();
+    for (access, full, short) in [
+        (WorkspaceWrite, "workspace-write", "WS"),
+        (FullAccess, "full-access", "host"),
+        (ReadOnly, "read-only", "RO"),
+    ] {
+        f.access = Some(access);
+        for (w, h, expected) in [(120, 24, full), (42, 12, full), (20, 7, short)] {
+            let rows = f.lines(w, h, &SessionUsage::default(), StatusOptions::default(), 1);
+            assert!(rows.iter().all(|r| cols(r, w) <= usize::from(w)));
+            let text = rows.iter().map(Row::text).collect::<Vec<_>>().join("\n");
+            assert!(text.contains(expected) && text.contains("qwen"), "{text}");
+        }
+    }
+}
+
+#[test]
 fn external_identity_outlasts_native_telemetry_and_workspace() {
     let mut f = footer();
+    f.access = Some(ion_harness::Access::FullAccess);
     let s = f.settings.as_mut().unwrap();
     s.peer_id = Some("trusted-command".into());
     s.model.provider.0 = "antigravity".into();
@@ -67,7 +87,7 @@ fn external_identity_outlasts_native_telemetry_and_workspace() {
             if w >= 36 {
                 assert!(label.contains("ACP · antigravity/gemini-4-neon"));
             }
-            for text in ["manual", "%", "100k", "high", "1.5k"] {
+            for text in ["manual", "%", "100k", "high", "1.5k", "full-access"] {
                 assert!(!label.contains(text), "{label}");
             }
             assert!(width(&label, w) <= usize::from(w));
@@ -351,7 +371,7 @@ fn phone_footer_prioritizes_badges_and_model_identity_before_context_and_effort(
     let model = "very-long-model-name-with-a-version";
     f.settings.as_mut().unwrap().model.model.0 = model.into();
     f.meta.context_window = Some(262_144);
-    f.read_only = true;
+    f.access = Some(ion_harness::Access::ReadOnly);
     f.ephemeral = true;
     let usage = SessionUsage::default();
     for w in 20..=44 {
@@ -381,7 +401,7 @@ fn phone_footer_prioritizes_badges_and_model_identity_before_context_and_effort(
 #[test]
 fn phone_operations_survive_a_full_telemetry_feed() {
     let mut f = footer();
-    f.read_only = true;
+    f.access = Some(ion_harness::Access::ReadOnly);
     f.ephemeral = true;
     f.meta.context_window = Some(262_144);
     let mut u = SessionUsage::default();

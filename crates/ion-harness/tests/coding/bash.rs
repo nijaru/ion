@@ -252,7 +252,7 @@ async fn leader_exit_terminates_background_members_that_hold_the_pipes() {
     assert!(out.model_view.contains("leader done"));
 }
 
-fn spill(view: &str) -> Option<&std::path::Path> {
+pub(super) fn spill(view: &str) -> Option<&std::path::Path> {
     let (_, rest) = view
         .split_once("Full output: ")
         .or_else(|| view.split_once("Partial output: "))?;

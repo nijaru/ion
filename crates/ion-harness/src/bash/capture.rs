@@ -55,7 +55,7 @@ impl Capture {
         complete: bool,
         is_error: bool,
         label: &str,
-        allow_spill: bool,
+        managed: bool,
     ) -> Result<(String, ToolCapture, bool, String), ToolError> {
         self.file.flush().await?;
         self.preview.end();
@@ -64,7 +64,7 @@ impl Capture {
         // Decide the preview size before testing for overflow. Otherwise a
         // successful command just below the capture threshold can cost more
         // context than a much larger one. Only do this with a full log to read.
-        let cap = if allow_spill && complete && !is_error {
+        let cap = if complete && !is_error {
             cap.min(16 * 1024)
         } else {
             cap
@@ -77,19 +77,26 @@ impl Capture {
             cap,
             label,
             is_error,
-            (spill && allow_spill).then_some(path.as_ref()),
+            spill.then_some(path.as_ref()),
             complete,
         );
+        let file = self.file.into_std().await;
+        let mut capture = ToolCapture::new(file, self.seen.min(self.limit), complete);
         if kept {
-            self.path.keep().map_err(|err| err.error)?;
+            // On Unix keep just disarms TempPath's unlink-on-drop guard.
+            let retain = move || {
+                self.path.keep().map_err(|err| err.error)?;
+                Ok(())
+            };
+            if managed {
+                capture.on_collect(retain);
+            } else {
+                retain()?;
+            }
         }
         Ok((
             view,
-            ToolCapture {
-                file: self.file.into_std().await,
-                bytes: self.seen.min(self.limit),
-                complete,
-            },
+            capture,
             spill || !complete,
             if is_error {
                 self.preview.diagnostic()
@@ -98,4 +105,16 @@ impl Capture {
             },
         ))
     }
+}
+
+#[tokio::test]
+async fn uncollected_spill_is_unlinked() -> Result<(), ToolError> {
+    let mut capture = Capture::new(4096).await?;
+    let path = capture.path.to_path_buf();
+    capture.push(&b"line\n".repeat(2000), false).await?;
+    let (view, capture, ..) = capture.finish(true, false, "", true).await?;
+    assert!(view.contains(&*path.to_string_lossy()) && path.exists());
+    drop(capture);
+    assert!(!path.exists());
+    Ok(())
 }

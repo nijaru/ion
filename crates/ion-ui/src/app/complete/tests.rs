@@ -389,6 +389,38 @@ fn completion_owns_page_keys_and_wraps_single_steps() {
     }
 }
 
+impl TuiApp {
+    fn files_loaded(&mut self, id: u64, paths: Vec<String>) {
+        self.file_scan_loaded(
+            id,
+            ion_harness::FileMatches {
+                paths,
+                limited: false,
+            },
+        );
+    }
+}
+
+#[test]
+fn incomplete_file_scan_discloses_the_limit_and_still_owns_enter() {
+    let mut app = file_app();
+    feed(&mut app, b"@z");
+    let (id, ..) = app.file_scan().unwrap();
+    app.file_scan_loaded(
+        id,
+        ion_harness::FileMatches {
+            paths: vec![],
+            limited: true,
+        },
+    );
+    let layout = app.dock_layout();
+    let frame = app.frame(&layout);
+    assert!(row(&frame, 22).contains("Search limit reached (64,000 entries)"));
+    app.step(TermEvent::Key(Key::Enter), None).unwrap();
+    assert_eq!(app.next_action(), None);
+    assert_eq!(app.ui.composer.text(), "@z");
+}
+
 #[test]
 fn loading_and_empty_file_rows_own_enter_until_dismissed() {
     let mut app = file_app();
@@ -1164,6 +1196,24 @@ fn directory_completion_handles_spaces_quotes_and_workspace_prefixes() {
     paint(&mut app, &mut ShadowDiff::new(Vec::new()));
     feed(&mut app, b"\t");
     assert_eq!(app.ui.composer.text(), "see \"my dir/file name.txt\" ");
+}
+
+#[test]
+fn scoped_rescan_keeps_a_visible_identical_file_confirmable() {
+    let mut app = file_app();
+    let mut out = ShadowDiff::new(Vec::new());
+    feed(&mut app, b"@my do not edit\x01\x1b[C\x1b[C\x1b[C");
+    let (id, ..) = app.file_scan().unwrap();
+    app.files_loaded(id, vec!["my dir/".into(), "my dir/file.txt".into()]);
+    paint(&mut app, &mut out);
+    feed(&mut app, b"\t");
+    let (id, ..) = app.file_scan().unwrap();
+    paint(&mut app, &mut out);
+    assert!(app.session.complete.file_visible());
+    app.files_loaded(id, vec!["my dir/file.txt".into()]);
+    // Tab may arrive before another frame after the narrower scan.
+    feed(&mut app, b"\t");
+    assert_eq!(app.ui.composer.text(), "\"my dir/file.txt\" do not edit");
 }
 
 #[test]

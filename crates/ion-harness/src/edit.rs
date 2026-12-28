@@ -17,7 +17,7 @@ use ion_agent::{Tool, ToolContext, ToolError, ToolFuture, ToolOutput};
 use self::matching::{Edit, replace};
 use super::{
     args,
-    file::{self, Target, mutate_many, preflight_error},
+    file::{self, PUBLICATION_CAP as DIFF_CAP, Target, mutate_many, preflight_error},
     paths, spec, text,
 };
 
@@ -305,7 +305,6 @@ fn replacement(
     Ok((out, digest))
 }
 
-const DIFF_CAP: usize = 256 * 1024;
 const PREVIEW_CAP: usize = 3072;
 
 #[cfg(test)]

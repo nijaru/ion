@@ -222,7 +222,11 @@ pub(super) enum Choice {
     Logout(String),
     Shortcut(usize),
     ReportedChange(ion_session::ItemId),
-    PublishedChange(ion_session::ItemId),
+    PublishedChange {
+        id: ion_session::ItemId,
+        before: Option<ion_session::ItemId>,
+        after: Option<ion_session::ItemId>,
+    },
     Command(ion_session::ItemId),
     Job(uuid::Uuid),
     SendLine(uuid::Uuid),

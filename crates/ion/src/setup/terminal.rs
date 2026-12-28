@@ -58,7 +58,11 @@ impl<'a> Host<'a> {
     }
 
     fn shell_enabled(&self) -> bool {
-        cfg!(unix) && !self.read_only() && !self.setup.opts.tuning.no_tools
+        cfg!(unix)
+            && matches!(
+                self.execution_access(),
+                Some(ion_harness::Access::FullAccess | ion_harness::Access::WorkspaceWrite)
+            )
     }
 
     pub fn new(
@@ -139,7 +143,7 @@ impl TuiHost for Host<'_> {
         .map_err(|e| e.to_string())
     }
 
-    async fn discover_files(&self, cwd: PathBuf, query: String) -> Vec<String> {
+    async fn discover_files(&self, cwd: PathBuf, query: String) -> ion_harness::FileMatches {
         let cancel = ion_agent::CancellationToken::new();
         let _guard = cancel.clone().drop_guard();
         tokio::task::spawn_blocking(move || ion_harness::workspace_files(&cwd, &query, &cancel))
@@ -170,11 +174,10 @@ impl TuiHost for Host<'_> {
     }
 
     fn execution_summary(&self) -> Option<&str> {
-        Some(if self.setup.opts.tuning.no_tools {
-            "No tools"
-        } else {
-            self.setup.opts.access.summary()
-        })
+        Some(
+            self.execution_access()
+                .map_or("No tools", ion_harness::Access::summary),
+        )
     }
 
     fn cli_models(&self) -> &[String] {
@@ -406,8 +409,8 @@ impl TuiHost for Host<'_> {
         })
     }
 
-    fn read_only(&self) -> bool {
-        self.setup.opts.access == ion_harness::Access::ReadOnly
+    fn execution_access(&self) -> Option<ion_harness::Access> {
+        (!self.setup.opts.tuning.no_tools).then_some(self.setup.opts.access)
     }
 
     fn model_meta(&self, model: &ModelRef) -> ModelMeta {

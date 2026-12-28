@@ -161,8 +161,14 @@ fn preamble(has: &dyn Fn(&str) -> bool) -> String {
          If a tool stops or its outcome is unknown, check what took effect before retrying. Verify changes before reporting success. State what you checked and what remains uncertain. Lead with the result and cite relevant paths.",
     );
     // The provider supplies tool descriptions. Keep only rules that depend on the loadout.
-    if has("read") && has("edit") {
-        text.push_str("\nRead a file before editing it. Check the resulting diff.");
+    if has("read") && (has("edit") || has("write")) {
+        text.push_str("\nRead a file before editing it. Reread after a digest conflict.");
+    }
+    if has("edit") {
+        text.push_str("\nPrefer targeted edit calls. Batch nearby replacements against the original text. Check the resulting diff.");
+    }
+    if has("write") {
+        text.push_str("\nReserve write for new files or complete rewrites.");
     }
     if has("bash") {
         text.push_str("\nCollect each running command's final result by command_id before starting dependent work or reporting success.");
@@ -183,6 +189,13 @@ fn preamble(has: &dyn Fn(&str) -> bool) -> String {
             );
         } else {
             let _ = write!(text, " New child defaults: {}.", defaults.join(", "));
+            if defaults.contains(&"read")
+                && !crate::FILE_SEARCH
+                    .iter()
+                    .any(|name| defaults.contains(name))
+            {
+                text.push_str(" File search is off. Pass known paths; read cannot discover files.");
+            }
         }
     }
     text

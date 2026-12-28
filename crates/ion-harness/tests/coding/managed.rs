@@ -51,6 +51,28 @@ async fn start(s: &Session, command: &str) -> String {
 }
 
 #[tokio::test]
+async fn collecting_a_yielded_failure_preserves_the_diagnostic_log() {
+    let dir = tempdir().unwrap();
+    let s = runtime(dir.path()).open_memory().await.unwrap();
+    let id = start(&s, "read line; echo prefix; echo 'error[E0308]: mismatch'; for i in {1..200}; do echo cleanup; done; exit 7").await;
+    let (status, view) = execute(&s, json!({"command_id":id,"stdin":"ok\n","yield_ms":3000})).await;
+    assert_eq!(status, ToolStatus::Error);
+    let path = super::bash::spill(&view).unwrap();
+    let log = std::fs::read_to_string(path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert!(view.contains("[read offset=2 limit=12]"), "{view}");
+    assert_eq!(
+        log,
+        format!(
+            "prefix\nerror[E0308]: mismatch\n{}",
+            "cleanup\n".repeat(200)
+        )
+    );
+    assert!(s.commands().is_empty());
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn oversized_waits_do_not_reject_launch_or_collection() {
     let dir = tempdir().unwrap();
     let rt = runtime(dir.path());
@@ -187,8 +209,12 @@ async fn yielding_does_not_reset_the_deadline_or_block_on_full_pipes() {
     )
     .await;
     assert_eq!(status, ToolStatus::Ok);
-    assert!(view.contains("Truncated") && view.trim_end().ends_with("finished"));
-    assert!(!view.contains("ion-bash-"));
+    let path = super::bash::spill(&view).unwrap();
+    let log = std::fs::read(path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(log.len(), 500_009);
+    assert!(log.ends_with(b"finished\n"));
+    assert!(view.len() <= 16 * 1024 && view.trim_end().ends_with("finished"));
     s.close().await.unwrap();
 }
 

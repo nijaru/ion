@@ -167,7 +167,7 @@ pub(super) fn render_into(
         }
     }
     let text = captured.map_or(preview.as_str(), |p| &p.text);
-    let diff = matches!(tool.as_str(), "edit" | "write")
+    let show_change = matches!(tool.as_str(), "edit" | "write")
         && *status == ToolStatus::Ok
         && !matches!(
             detail,
@@ -189,8 +189,21 @@ pub(super) fn render_into(
     } else {
         captured.and_then(|p| p.tail.as_deref())
     };
+    // A tool preview may itself contain a unified diff. Only the write
+    // artifact is guaranteed to be literal file content.
+    let diff = show_change && (tool == "edit" || captured.is_none());
     let (changes, extra) = if diff {
         summarize_diff(&mut head, text, partial || clipped, !detail.expanded())
+    } else if show_change && !detail.expanded() {
+        // A write captures the new file verbatim. Even hunk headers and
+        // newline markers are file content, not diff instructions.
+        let mut lines = text.lines();
+        let preview = lines
+            .by_ref()
+            .take(8)
+            .map(|s| (s, diff::Line::Context))
+            .collect();
+        (preview, lines.count())
     } else {
         (Vec::new(), 0)
     };
@@ -326,7 +339,7 @@ pub(super) fn render_into(
                 *last = last.clipped(w);
             }
         }
-    } else if diff && (tool == "edit" || !changes.is_empty()) {
+    } else if (diff && tool == "edit") || !changes.is_empty() {
         // A one-line preview should show an actual change, not just its coordinates.
         let preview = match changes.as_slice() {
             [(_, diff::Line::Hunk), rest @ ..] if !rest.is_empty() && cap == out.rows.len() + 1 => {
@@ -1057,6 +1070,43 @@ fn line_row(out: &mut Rows, line: &str, style: Style, rail: &Row, w: u16) -> boo
 mod tests {
     use super::*;
     use ion_session::{ItemId, Seq};
+
+    #[test]
+    fn write_shows_published_text_literally_only_when_requested() {
+        let kind = ItemKind::Tool {
+            evidence: Default::default(),
+            call_id: "w".into(),
+            tool: "write".into(),
+            target: Some("example.patch".into()),
+            status: ToolStatus::Ok,
+            preview: "Wrote file.".into(),
+            artifact: None,
+            images: vec![],
+            children: vec![],
+            operator: false,
+        };
+        let capture = Preview {
+            text: "@@ -1 +1 @@\n-before\n+after\n\\ No newline at end of file\n".into(),
+            tail: None,
+            clipped: false,
+        };
+        for detail in [
+            Detail::Inline(true),
+            Detail::Single { diffs: true },
+            Detail::Expanded,
+            Detail::History,
+        ] {
+            let rows = render(&kind, 80, detail, Some(&capture)).rows;
+            assert!(rows.iter().any(|r| r.text().contains("+after")));
+            assert!(rows.iter().any(|r| r.text().contains("No newline")));
+        }
+        assert_eq!(
+            render(&kind, 80, Detail::Inline(false), Some(&capture))
+                .rows
+                .len(),
+            1
+        );
+    }
 
     #[test]
     fn compact_diff_preview_discloses_horizontally_clipped_lines() {

@@ -129,6 +129,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn stock_delegation_does_not_grant_discovery() {
+        let mut tools = stock_names().chain(["subagent"]).collect::<Vec<_>>();
+        let defaults =
+            |tools: &[&str]| child_defaults(|name| tools.contains(&name)).collect::<Vec<_>>();
+        assert_eq!(defaults(&tools), ["read"]);
+        tools.extend(FILE_SEARCH);
+        assert_eq!(defaults(&tools), ["read", "grep", "find", "ls"]);
+    }
+
+    #[test]
     fn preset_names_match_unique_runtime_identities() {
         let mut names = std::collections::HashSet::new();
         for tool in STOCK.iter().chain(SEARCH).chain(EXTRA) {

@@ -67,7 +67,7 @@ impl Tool for GrepTool {
     fn spec(&self) -> ToolSpec {
         spec(
             "grep",
-            "Search text by regex or literal. Returns path and line number with each match by default. Respects ignore rules.",
+            "Search text by regex or literal. Returns path and line number with each match by default. Respects ignore rules. Set path to search inside an ignored directory.",
             json!({
                 "pattern": {"type": "string"},
                 "path": {"type": "string"},

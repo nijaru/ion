@@ -362,8 +362,8 @@ pub trait TuiHost: Sized {
     /// Return cwd-relative paths without a leading "./", with trailing "/" for directories. A nonempty query
     /// scopes discovery to its directory and filters by the leaf. Offload blocking I/O:
     /// the terminal polls this future alongside input and drops it on session switch.
-    async fn discover_files(&self, _cwd: PathBuf, _query: String) -> Vec<String> {
-        Vec::new()
+    async fn discover_files(&self, _cwd: PathBuf, _query: String) -> ion_harness::FileMatches {
+        ion_harness::FileMatches::default()
     }
 
     /// Like file discovery, this is polled alongside input and may be dropped.
@@ -508,8 +508,9 @@ pub trait TuiHost: Sized {
         None
     }
 
-    fn read_only(&self) -> bool {
-        false
+    /// Effective launch authority, when the host uses Ion's coding tools.
+    fn execution_access(&self) -> Option<ion_harness::Access> {
+        None
     }
 
     fn model_meta(&self, _model: &ModelRef) -> ModelMeta {

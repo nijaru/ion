@@ -48,7 +48,7 @@ impl Tool for FindTool {
     fn spec(&self) -> ToolSpec {
         spec(
             "find",
-            "Find files by glob and return relative paths. Lowercase patterns ignore case. A pattern without / matches file names at any depth.",
+            "Find files by glob and return relative paths. Respects ignore rules. Set path to search inside an ignored directory. Lowercase patterns ignore case. A pattern without / matches file names at any depth.",
             json!({
                 "pattern": {"type": "string"},
                 "path": {"type": "string"},
