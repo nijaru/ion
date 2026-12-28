@@ -730,7 +730,19 @@ fn handoff_requires_a_choice_after_the_opening_enter() {
     feed(&mut app, b"\r");
     assert_eq!(app.next_action(), None);
     feed(&mut app, b"\x1b[H");
+    for h in [2, 3] {
+        app.resize(80, h);
+        app.render(Instant::now(), &mut out).unwrap();
+        feed(&mut app, b"\r");
+        assert_eq!(app.next_action(), None);
+    }
+    app.resize(80, 5);
     app.render(Instant::now(), &mut out).unwrap();
+    let screen: String = out.shadow().unwrap().cells().iter().map(|c| c.ch).collect();
+    assert!(
+        screen.contains("lab/one") && screen.contains("same workspace"),
+        "{screen}"
+    );
     feed(&mut app, b"\r");
     assert_eq!(
         app.next_action(),

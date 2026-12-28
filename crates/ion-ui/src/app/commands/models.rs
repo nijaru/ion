@@ -397,16 +397,12 @@ impl TuiApp {
     }
 
     pub(in crate::app) fn browse_provider(&mut self, provider: String) {
-        self.open_models(Some(provider));
-    }
-
-    fn open_models(&mut self, filter: Option<String>) {
         self.ui.status = None;
         let browser = ModelBrowser {
-            filter,
+            filter: Some(provider),
             ..Default::default()
         };
-        self.open_menu(
+        self.push_menu(
             MenuScreen::Models(browser),
             Vec::new(),
             self.current_model(),
@@ -414,7 +410,12 @@ impl TuiApp {
     }
 
     pub(in crate::app) fn start_models(&mut self, query: &str) {
-        self.open_models(None);
+        self.ui.status = None;
+        self.open_menu(
+            MenuScreen::Models(Default::default()),
+            Vec::new(),
+            self.current_model(),
+        );
         if let Some(menu) = &mut self.session.menu {
             menu.paste(query);
         }

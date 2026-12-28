@@ -122,7 +122,7 @@ impl TuiApp {
                 .session
                 .menu
                 .as_ref()
-                .is_some_and(|m| m.repeatable(key)),
+                .is_some_and(|m| m.repeatable(key, self.session.snapshot.meta)),
             Surface::Viewer => self.session.search.is_some() && matches!(key, Char(_) | Backspace),
             Surface::Log => {
                 matches!(key, Left | Right | Backspace)
@@ -294,7 +294,7 @@ impl TuiApp {
         if self.surface() == Surface::Picker
             && let Some(menu) = &self.session.menu
         {
-            return menu.confirming(*key);
+            return menu.confirming(*key, self.session.snapshot.meta);
         }
         self.surface() == Surface::Draft
             && matches!(*key, SEND | QUEUE | COMPLETE)
@@ -315,7 +315,7 @@ impl TuiApp {
                 .session
                 .menu
                 .as_ref()
-                .is_some_and(|m| m.picker.painted_selection().is_some()),
+                .is_some_and(|m| m.picker.presented()),
             Surface::Draft => self.session.complete.file_visible(),
             _ => false,
         }

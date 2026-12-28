@@ -303,14 +303,13 @@ impl TuiApp {
                 return;
             };
             menu.picker.reveal(dock.choices());
-            if let Some(y) = dock.top {
-                paint_rule(
-                    frame,
-                    y,
-                    BORDER,
-                    Some(Row::plain(clip(&menu.heading(w), w), BOLD)),
-                );
-            }
+            let heading = dock.top.is_some_and(|y| {
+                let title = menu.heading(w);
+                let text = clip(&title, w);
+                let visible = text == title;
+                paint_rule(frame, y, BORDER, Some(Row::plain(text, BOLD)));
+                visible
+            });
             if let Some(request) = menu.screen.request_mut() {
                 request.view.paint(frame, context.clone());
             } else if let MenuScreen::Handoff(h) = &mut menu.screen
@@ -318,16 +317,33 @@ impl TuiApp {
             {
                 view.paint(frame, context.clone());
             }
-            if let Some(y) = filter {
-                paint_filter(frame, *y, menu);
-            }
+            let input = filter.is_some_and(|y| paint_filter(frame, y, menu));
+            let room = content_width(w).saturating_sub(2);
+            let detail =
+                !description.is_empty() && menu.warning.is_none() && self.ui.status.is_none();
+            let ready = (menu.query.is_empty() || input)
+                && (menu.warning.is_none() || !description.is_empty())
+                && (!menu.requires_detail() || detail)
+                && match &menu.screen {
+                    MenuScreen::Handoff(h) => {
+                        heading
+                            && width(h.detail(room), room) <= usize::from(room)
+                            && (h.view.is_none() || !context.is_empty())
+                    }
+                    MenuScreen::Discard | MenuScreen::Manage(_) | MenuScreen::ManageAgent(_) => {
+                        dock.top.is_some()
+                    }
+                    MenuScreen::Question(_) | MenuScreen::Review(_) => !context.is_empty(),
+                    MenuScreen::ControlInput => input,
+                    _ => true,
+                };
             let empty = menu.empty_text();
             if matches!(menu.screen, MenuScreen::Settings) {
-                menu.paint_settings(frame, list.clone(), prefs, &self.ui.catalog.active());
+                menu.paint_settings(frame, list.clone(), ready, prefs, &self.ui.catalog.active());
             } else if matches!(menu.screen, MenuScreen::Providers) {
-                menu.paint_providers(frame, list.clone());
+                menu.paint_providers(frame, list.clone(), ready);
             } else if menu.screen.model_list().is_some() {
-                super::model_list::paint(frame, menu, list.clone());
+                super::model_list::paint(frame, menu, list.clone(), ready);
             } else if *detail_lines > 1 {
                 paint_details(frame, menu, list.clone(), *detail_lines);
             } else {
@@ -337,10 +353,10 @@ impl TuiApp {
                     list.clone(),
                     menu.active.as_ref(),
                     Some(empty),
+                    ready,
                 );
             }
             if !description.is_empty() {
-                let room = content_width(w).saturating_sub(2);
                 if menu.warning.is_none()
                     && self.ui.status.is_none()
                     && let Some(staged) = menu.staged()
@@ -371,7 +387,9 @@ impl TuiApp {
                         };
                         (status.as_str(), style)
                     } else {
-                        let detail = lock.or(context.as_deref()).or_else(|| menu.description());
+                        let detail = lock
+                            .or(context.as_deref())
+                            .or_else(|| menu.description(room));
                         (detail.unwrap_or_default(), DIM)
                     };
                     let text = if text.is_empty()
@@ -397,7 +415,16 @@ impl TuiApp {
             if let Some(y) = dock.bottom {
                 paint_rule(frame, y, BORDER, None);
             }
-            layout.paint_footer(frame);
+            if ready {
+                layout.paint_footer(frame);
+            } else if !layout.footer.is_empty() {
+                frame.put_str(
+                    pad,
+                    layout.footer.start,
+                    &clip("Enlarge to confirm · Esc", content_width(w)),
+                    WARN,
+                );
+            }
         }
     }
 
@@ -468,10 +495,13 @@ impl TuiApp {
         } else if !framed && let Some(row) = self.activity_row(w) {
             rows.push(row);
         }
-        // State and recovery outrank feedback. Leave a line for a committed
-        // steer even when a long notice would otherwise fill the dock.
+        // Wrapped hints and activity must not consume the only line for a
+        // failure or an accepted steer when the rules no longer fit.
         let accepted = self.session.transcript.queued_steers();
         let reserve = usize::from(accepted.len() != 0);
+        let warnings = usize::from(self.session.workspace_notice.is_some())
+            + usize::from(self.session.warning.is_some());
+        rows.truncate(limit.saturating_sub(warnings + reserve));
         for (text, style, keep) in [
             (
                 self.session.workspace_notice.as_ref(),
@@ -482,10 +512,13 @@ impl TuiApp {
             (self.ui.status.as_ref(), DIM, 0),
         ] {
             if let Some(s) = text {
-                let room = limit.saturating_sub(rows.len() + keep + reserve);
+                let room = limit.saturating_sub(rows.len() + reserve);
                 rows.extend(
                     flow(s, w)
-                        .take(room.max(usize::from(style == WARN)))
+                        .take(
+                            room.saturating_sub(keep)
+                                .max(usize::from(style == WARN && room > 0)),
+                        )
                         .map(|r| Row::plain(&s[r], style)),
                 );
             }
@@ -606,7 +639,7 @@ fn paint_details(frame: &mut Frame, menu: &super::commands::Menu, area: Range<u1
     }
 }
 
-fn paint_filter(frame: &mut Frame, y: u16, menu: &super::commands::Menu) {
+fn paint_filter(frame: &mut Frame, y: u16, menu: &super::commands::Menu) -> bool {
     let w = frame.size().0;
     let mut x = margin(w);
     let reply;
@@ -632,6 +665,7 @@ fn paint_filter(frame: &mut Frame, y: u16, menu: &super::commands::Menu) {
         (x + width(&text, room) as u16).min(w.saturating_sub(1)),
         y,
     )));
+    room > 0 && (text != "…" || query == "…")
 }
 
 #[cfg(test)]

@@ -49,7 +49,7 @@ fn peer_badge_is_dim_and_search_prefers_exact_over_owner_and_offline_matches() {
     assert!(models.detail("native/model", false).is_none());
     for w in [24, 36, 80] {
         let mut frame = crate::Frame::new(w, 2);
-        crate::app::model_list::paint(&mut frame, menu, 0..2);
+        crate::app::model_list::paint(&mut frame, menu, 0..2, true);
         let badge = frame.cells()[..usize::from(w)]
             .windows(3)
             .find(|cells| cells.iter().map(|c| c.ch).eq("ACP".chars()))
@@ -469,6 +469,15 @@ async fn scoped_edits_wait_for_paint_but_saving_does_not_need_a_match() {
     assert_eq!(input.front(), Some(&save));
     assert!(app.session.menu.as_ref().unwrap().picker.is_empty());
     app.input(&mut input).unwrap();
+    assert_eq!(app.next_action(), None);
+    // Saving does not need a selected row, but the filter must be visible.
+    app.step(TermEvent::Resize(80, 2), None).unwrap();
+    app.render(std::time::Instant::now(), &mut out).unwrap();
+    app.step(save.clone(), None).unwrap();
+    assert_eq!(app.next_action(), None);
+    app.step(TermEvent::Resize(80, 24), None).unwrap();
+    app.render(std::time::Instant::now(), &mut out).unwrap();
+    app.step(save, None).unwrap();
     assert!(
         matches!(app.next_action(), Some(Action::SaveModels { models, .. })
         if models == ["local/c", "local/a", "local/b"])
@@ -779,6 +788,47 @@ async fn toggling_a_favorite_follows_the_row_through_filtered_reordering() {
     }
 }
 
+#[tokio::test]
+async fn browsing_agent_models_preserves_management_and_opens_providers_on_ctrl_l() {
+    struct Host;
+    impl crate::TuiHost for Host {
+        async fn models(&self) -> Result<crate::ModelCatalog, String> {
+            let mut catalog = crate::ModelCatalog::from(vec![row("lab/one")]);
+            catalog.agents.insert("lab".into());
+            Ok(catalog)
+        }
+        fn providers(&self) -> Result<Vec<crate::ProviderInfo>, String> {
+            Ok(vec![crate::ProviderInfo {
+                id: "native".into(),
+                access: crate::ProviderAccess::NoKey,
+                saved: false,
+            }])
+        }
+    }
+    let mut app = TuiApp::new(80, 24);
+    let mut out = crate::ShadowDiff::new(Vec::new());
+    app.agents(&Host).await.unwrap();
+    app.key(Key::Down);
+    app.render(std::time::Instant::now(), &mut out).unwrap();
+    app.key(Key::Right);
+    app.key(Key::Down);
+    app.render(std::time::Instant::now(), &mut out).unwrap();
+    app.key(Key::Enter);
+    app.load_models(app.models_request().unwrap(), &Host, Some(Ok(())))
+        .await;
+    app.key(Key::Ctrl('l'));
+    let Some(crate::Action::Providers(preferred)) = app.next_action() else {
+        panic!()
+    };
+    app.providers(&Host, preferred);
+    for expected in ["Model", "ACP · lab", "Agent"] {
+        app.key(Key::Escape);
+        let menu = app.session.menu.as_ref().unwrap();
+        assert!(menu.title().starts_with(expected), "{}", menu.title());
+        assert!(menu.picker.painted_selection().is_none());
+    }
+}
+
 #[test]
 fn browsing_a_provider_does_not_lock_the_query_to_its_namespace() {
     struct Host;
@@ -823,11 +873,19 @@ fn browsing_a_provider_does_not_lock_the_query_to_its_namespace() {
     let menu = app.session.menu.as_ref().unwrap();
     assert_eq!(menu.picker.len(), 1);
     assert_eq!(menu.picker.selected().unwrap().label, "peer/beta");
-    app.key(Key::Escape);
+    app.step(crate::TermEvent::Key(Key::Escape), None).unwrap();
     assert!(matches!(
         app.session.menu.as_ref().unwrap().screen,
         MenuScreen::Manage(_)
     ));
+    app.render(std::time::Instant::now(), &mut out).unwrap();
+    app.key(Key::Enter);
+    app.key(Key::Ctrl('l'));
+    assert!(matches!(
+        app.session.menu.as_ref().unwrap().screen,
+        MenuScreen::Providers
+    ));
+    assert_eq!(app.next_action(), None);
 }
 
 #[test]
@@ -1294,7 +1352,7 @@ async fn model_rows_align_context_and_badges_even_when_some_facts_are_missing() 
     let menu = app.session.menu.as_mut().unwrap();
     for w in [22, 32, 42, 60, 100] {
         let mut frame = crate::Frame::new(w, 6);
-        crate::app::model_list::paint(&mut frame, menu, 0..6);
+        crate::app::model_list::paint(&mut frame, menu, 0..6, true);
         let rows: Vec<_> = frame.cells().chunks(usize::from(w)).collect();
         let lines: Vec<String> = rows
             .iter()
@@ -1366,7 +1424,7 @@ fn model_picker_aligns_providers_across_statuses_and_keeps_cursor_separate() {
     menu.filter(Some(Choice::Model("openai/gpt".into())));
     for w in [36, 80] {
         let mut frame = crate::Frame::new(w, 2);
-        crate::app::model_list::paint(&mut frame, menu, 0..2);
+        crate::app::model_list::paint(&mut frame, menu, 0..2, true);
         let lines: Vec<String> = frame
             .cells()
             .chunks(usize::from(w))

@@ -14,8 +14,7 @@ pub(in crate::app) struct ScopedBrowser {
 #[derive(Clone, Copy)]
 pub(super) enum ListEdit {
     Toggle,
-    MoveUp,
-    MoveDown,
+    Swap(usize, usize),
 }
 
 #[derive(Clone, Copy)]
@@ -131,7 +130,7 @@ impl TuiApp {
             models,
             loading: true,
         };
-        self.open_menu(MenuScreen::Scoped(browser), rows, selected);
+        self.push_menu(MenuScreen::Scoped(browser), rows, selected);
         Ok(())
     }
 }
@@ -241,14 +240,13 @@ impl Draft {
         }
     }
 
-    fn move_model(&mut self, id: &str, up: bool) -> Option<()> {
+    pub(super) fn reorder(&self, id: &str, up: bool) -> Option<ListEdit> {
         let i = self.enabled.iter().position(|r| r.id == id)?;
         let j = if up { i.checked_sub(1)? } else { i + 1 };
         if j >= self.enabled.len() {
             return None;
         }
-        self.enabled.swap(i, j);
-        Some(())
+        Some(ListEdit::Swap(i, j))
     }
 
     fn toggle(&mut self, ids: &HashSet<&str>, enable: Option<bool>) {
@@ -275,45 +273,40 @@ fn model(choice: &Choice) -> Option<&str> {
 }
 
 impl Menu {
-    pub(in crate::app) fn favorite_list(&self, id: &str) -> Option<&Vec<String>> {
+    pub(super) fn favorite_list(&self, id: &str) -> Option<&Vec<String>> {
         let MenuScreen::Models(browser) = &self.screen else {
             return None;
         };
         browser.favorites.as_ref().filter(|_| !id.contains('*'))
     }
 
-    pub(in crate::app) fn favorite_neighbor(&self, list: &[String], up: bool) -> Option<usize> {
+    // Swap visible neighbors without displacing hidden or offline IDs.
+    pub(super) fn reorder_favorite(&self, list: &[String], id: &str, up: bool) -> Option<ListEdit> {
+        if list.len() < 2 {
+            return None;
+        }
+        let from = list.iter().position(|m| m == id)?;
         let (position, _) = self.picker.position()?;
         let rows = self.picker.rows();
         let index = |row: &PickerRow<Choice>| {
             let id = model(&row.id)?;
             list.iter().position(|m| m == id)
         };
-        if up {
+        let to = if up {
             rows[..position - 1].iter().rev().find_map(index)
         } else {
             rows[position..].iter().find_map(index)
-        }
+        }?;
+        Some(ListEdit::Swap(from, to))
     }
 
-    pub(super) fn favorite(&mut self, edit: ListEdit, id: &str) -> Option<Action> {
-        let Some(before) = self.favorite_list(id) else {
-            self.warning = Some(format!(
-                "Use {} to edit overrides or patterns",
-                label(EDIT_LIST)
-            ));
-            return None;
-        };
-        let selected = before.iter().position(|m| m == id);
+    pub(super) fn favorite(&self, edit: ListEdit, id: &str) -> Option<Action> {
+        let before = self.favorite_list(id)?;
         let mut models = before.clone();
         match edit {
-            ListEdit::Toggle if selected.is_some() => models.retain(|m| m != id),
+            ListEdit::Toggle if before.iter().any(|m| m == id) => models.retain(|m| m != id),
             ListEdit::Toggle => models.push(id.to_owned()),
-            ListEdit::MoveUp | ListEdit::MoveDown => {
-                // Swap visible neighbors without displacing hidden or offline IDs.
-                let up = matches!(edit, ListEdit::MoveUp);
-                models.swap(selected?, self.favorite_neighbor(before, up)?);
-            }
+            ListEdit::Swap(i, j) => models.swap(i, j),
         }
         Some(Action::SaveModels {
             before: before.clone(),
@@ -385,6 +378,7 @@ impl Menu {
         if !confirmed && let Some(pattern) = draft.split_group() {
             self.warning = Some(format!("{} again: {pattern} → fixed IDs", label(SAVE)));
             draft.confirm = true;
+            self.picker.invalidate_paint();
             return None;
         }
         Some(Action::SaveModels {
@@ -396,7 +390,7 @@ impl Menu {
     pub(super) fn edit_scope(
         &mut self,
         edit: ScopeEdit,
-        selected: Option<Choice>,
+        selected: String,
         scope: &mut Option<Vec<String>>,
     ) -> Option<()> {
         let MenuScreen::Scoped(browser) = &mut self.screen else {
@@ -425,10 +419,10 @@ impl Menu {
                 draft.toggle(&ids, Some(matches!(edit, ScopeEdit::All)));
             }
             ScopeEdit::Model(ListEdit::Toggle) => {
-                draft.toggle(&HashSet::from([model(selected.as_ref()?)?]), None)
+                draft.toggle(&HashSet::from([selected.as_str()]), None)
             }
             ScopeEdit::Provider => {
-                let (provider, _) = model(selected.as_ref()?)?.split_once('/')?;
+                let (provider, _) = selected.split_once('/')?;
                 let ids = self
                     .all_rows
                     .iter()
@@ -437,17 +431,11 @@ impl Menu {
                     .collect();
                 draft.toggle(&ids, None);
             }
-            ScopeEdit::Model(direction) => draft.move_model(
-                model(selected.as_ref()?)?,
-                matches!(direction, ListEdit::MoveUp),
-            )?,
+            ScopeEdit::Model(ListEdit::Swap(i, j)) => draft.enabled.swap(i, j),
         }
         if !reset
             && len == draft.enabled.len()
-            && !matches!(
-                edit,
-                ScopeEdit::Model(ListEdit::MoveUp | ListEdit::MoveDown)
-            )
+            && !matches!(edit, ScopeEdit::Model(ListEdit::Swap(..)))
         {
             return None;
         }
@@ -466,7 +454,7 @@ impl Menu {
             scope.clone_from(&draft.patterns);
         }
         self.all_rows = draft.rows();
-        self.filter(selected);
+        self.filter(Some(Choice::Model(selected)));
         Some(())
     }
 }

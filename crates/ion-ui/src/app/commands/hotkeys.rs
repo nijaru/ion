@@ -1,5 +1,33 @@
-use super::{Choice, Command, PickerRow};
+use super::{Choice, Command, Menu, MenuScreen, PickerRow};
 use crate::app::keys::*;
+
+impl Menu {
+    pub(super) fn enter_label(&self) -> Option<&'static str> {
+        let id = &self.picker.selected()?.id;
+        Some(match id {
+            Choice::Agent(_) => "switch",
+            Choice::Pick(pick) => pick.enter_label(),
+            Choice::Session(_) if Some(id) == self.active.as_ref() => "return",
+            Choice::Session(_) => "resume",
+            Choice::MoreSessions => "load more",
+            Choice::Navigate(target) => target.enter_label(),
+            Choice::Recall(_) => "recall",
+            Choice::Command(_) | Choice::ReportedChange(_) | Choice::PublishedChange(_) => {
+                "inspect"
+            }
+            Choice::Job(_) | Choice::Provider(_) => "manage",
+            Choice::SendLine(_) if matches!(self.screen, MenuScreen::ControlInput) => "send",
+            Choice::SendLine(_) => "compose",
+            Choice::Login(_) => "sign in",
+            Choice::Logout(_) => "remove",
+            Choice::Browse(_) => "browse",
+            Choice::Connect(_) => "connect",
+            Choice::ModelProvider(_) => "filter",
+            Choice::AddProvider => "add",
+            _ => "select",
+        })
+    }
+}
 
 pub(super) fn rows() -> Vec<PickerRow<Choice>> {
     let help = |key, description: &str| format!("{} · {description}", label(key));
@@ -84,7 +112,10 @@ pub(super) fn rows() -> Vec<PickerRow<Choice>> {
             "/resume: {} · Sort by recent activity or newest created",
             label(SORT)
         ),
-        format!("/changes: {} · Draft a revision", label(REVISE)),
+        format!(
+            "/changes: {} · Draft a revision for published paths",
+            label(REVISE)
+        ),
     ];
     let editing = [
         "Ctrl+- · Undo",

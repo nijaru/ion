@@ -37,11 +37,22 @@ impl Handoff {
         format!("{label} · {}", self.target.id)
     }
 
-    pub(super) fn detail(&self) -> &'static str {
-        if self.ephemeral {
-            "Same workspace · replaces this memory-only conversation"
+    pub(in crate::app) fn detail(&self, room: u16) -> &'static str {
+        let (full, compact) = if self.ephemeral {
+            (
+                "Same workspace · replaces this memory-only conversation",
+                "Replaces unsaved chat",
+            )
         } else {
-            "New conversation · same workspace · nothing sent until you prompt"
+            (
+                "New conversation · same workspace · nothing sent until you prompt",
+                "New conversation",
+            )
+        };
+        if crate::display::width(full, room) <= usize::from(room) {
+            full
+        } else {
+            compact
         }
     }
 

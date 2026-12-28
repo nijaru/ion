@@ -44,24 +44,22 @@ impl TuiApp {
                 else {
                     return None;
                 };
-                if matches!(
-                    tool.as_str(),
-                    "acp:edit" | "acp:write" | "acp:delete" | "acp:move"
-                ) {
-                    return Some(PickerRow {
-                        id: Choice::Change(item.id),
+                let Some(paths) = self.session.transcript.change_paths(item.id) else {
+                    return matches!(
+                        tool.as_str(),
+                        "acp:edit" | "acp:write" | "acp:delete" | "acp:move"
+                    )
+                    .then(|| PickerRow {
+                        id: Choice::ReportedChange(item.id),
                         label: format!(
                             "Agent-reported · {tool} {} ({status:?})",
                             target.as_deref().unwrap_or("")
                         ),
                         available: true,
                     });
-                }
+                };
                 // Keep each file searchable, even when the transcript elides the middle.
-                let path = self
-                    .session
-                    .transcript
-                    .change_paths(item.id)?
+                let path = paths
                     .iter()
                     .map(|path| ion_session::transcript::path_target(path, cwd))
                     .collect::<Vec<_>>()
@@ -86,7 +84,7 @@ impl TuiApp {
                     (None, None) => {}
                 }
                 Some(PickerRow {
-                    id: Choice::Change(item.id),
+                    id: Choice::PublishedChange(item.id),
                     label,
                     available: true,
                 })
@@ -107,10 +105,8 @@ impl TuiApp {
     }
 
     pub(in crate::app) fn open_change(&mut self, id: ItemId, revise: bool) {
-        self.session.menu = None;
         if revise {
             let Some(paths) = self.session.transcript.change_paths(id) else {
-                self.ui.status = Some("Agent-reported change · inspect before revising".into());
                 return;
             };
             let path = paths
@@ -123,13 +119,86 @@ impl TuiApp {
                 id.seq.0
             );
             if !self.ui.composer.suggest_prompt(prompt) {
-                self.ui.status = Some("Finish editing the recalled prompt first".into());
+                self.action_failed("Finish editing the recalled prompt first".into());
                 return;
             }
+            self.session.menu = None;
             self.dismiss_complete();
         } else {
+            self.session.menu = None;
             self.set_mode(Mode::Viewer);
             self.session.viewport.focus_item(id);
         }
     }
+}
+
+#[test]
+fn revision_follows_the_selected_publication_not_an_agent_report() {
+    use crate::{Key, ShadowDiff, app::keys::REVISE};
+    use ion_session::{
+        AgentUpdate, AttemptId, Entry, OccurrenceId, Record, Seq, ToolEvidence, ToolStatus, TurnId,
+    };
+
+    let mut app = TuiApp::new(80, 12);
+    let turn = TurnId(1);
+    let published = Entry::ToolResult {
+        turn,
+        occ: OccurrenceId {
+            seq: Seq(0),
+            idx: 0,
+        },
+        call_id: "local".into(),
+        tool: "edit".into(),
+        status: ToolStatus::Ok,
+        model_view: String::new(),
+        evidence: ToolEvidence::publication(vec!["file.rs".into()]),
+        artifact: None,
+        images: vec![],
+        compact: None,
+        scratch: None,
+    };
+    let reported = Entry::AgentProgress {
+        turn,
+        attempt: AttemptId(1),
+        update: AgentUpdate::Tool {
+            occ: None,
+            id: "peer".into(),
+            tool: "acp:edit".into(),
+            facts: None,
+            status: Some(ToolStatus::Ok),
+            output: String::new(),
+        },
+    };
+    for (seq, entry) in [(Seq(1), published), (Seq(2), reported)] {
+        app.committed(&Record { seq, entry }, false, &());
+    }
+    app.review_changes();
+    let mut out = ShadowDiff::new(Vec::new());
+    let mut paint = |app: &mut TuiApp| {
+        app.render(std::time::Instant::now(), &mut out).unwrap();
+        out.shadow()
+            .unwrap()
+            .cells()
+            .iter()
+            .map(|c| c.ch)
+            .collect::<String>()
+    };
+    let screen = paint(&mut app);
+    assert!(
+        screen.contains("Enter inspect") && !screen.contains("Ctrl+R revise"),
+        "{screen}"
+    );
+    app.key(REVISE);
+    assert!(app.session.menu.is_some() && app.ui.status.is_none());
+    assert!(app.ui.composer.text().is_empty());
+    app.step(crate::TermEvent::Key(Key::Down), None).unwrap();
+    assert!(paint(&mut app).contains("Ctrl+R revise"));
+    app.key(REVISE);
+    assert!(app.session.menu.is_none());
+    assert!(
+        app.ui
+            .composer
+            .text()
+            .contains("Revise the change to \"file.rs\"")
+    );
 }

@@ -52,6 +52,7 @@ impl Menu {
         &mut self,
         frame: &mut crate::Frame,
         list: std::ops::Range<u16>,
+        ready: bool,
     ) {
         use crate::{
             display::{clip, clip_middle, content_width, margin},
@@ -76,6 +77,7 @@ impl Menu {
             x,
             list,
             Some(empty),
+            ready,
             |frame, area, rows, selected| {
                 for (i, (y, r)) in area.zip(rows).enumerate() {
                     let style = if Some(i) == selected {
@@ -151,7 +153,7 @@ impl TuiApp {
         rows.push(row(Choice::AddProvider, "+ Add custom provider"));
         rows.push(row(Choice::Agents, "/agent · Manage external ACP agents"));
         self.ui.status = None;
-        self.open_menu(MenuScreen::Providers, rows, active);
+        self.push_menu(MenuScreen::Providers, rows, active);
         if selected.is_some()
             && let Some(menu) = &mut self.session.menu
         {
@@ -223,6 +225,6 @@ impl TuiApp {
             ProviderAccess::NoKey => "No key configured · Save one if required".into(),
             _ => p.status().to_owned(),
         };
-        self.open_menu(MenuScreen::Manage(detail), rows, None);
+        self.push_menu(MenuScreen::Manage(detail), rows, None);
     }
 }

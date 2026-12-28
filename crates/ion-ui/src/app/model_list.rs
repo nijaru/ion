@@ -171,7 +171,7 @@ pub(super) struct Entry<'a> {
     pub available: bool,
 }
 
-pub(super) fn paint(frame: &mut Frame, menu: &mut Menu, list: Range<u16>) {
+pub(super) fn paint(frame: &mut Frame, menu: &mut Menu, list: Range<u16>, ready: bool) {
     let pad = margin(frame.size().0);
     let empty = menu.empty_text();
     let (models, default, promoted) = match &menu.screen {
@@ -184,6 +184,7 @@ pub(super) fn paint(frame: &mut Frame, menu: &mut Menu, list: Range<u16>) {
         pad,
         list,
         Some(empty),
+        ready,
         |frame, area, rows, selected| {
             for (i, (y, row)) in area.zip(rows).enumerate() {
                 let Choice::Model(id) = &row.id else { continue };

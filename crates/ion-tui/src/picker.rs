@@ -19,7 +19,7 @@ pub struct Picker<Id> {
     index: Option<usize>,
     window: Window,
     limit: usize,
-    choice: crate::screen::Presentation<usize>,
+    choice: crate::screen::Presentation<Option<usize>>,
 }
 
 impl<Id: Eq + Clone> Default for Picker<Id> {
@@ -117,9 +117,13 @@ impl<Id: Eq + Clone> Picker<Id> {
         self.focus(i, None);
     }
 
+    /// A presented empty result can authorize an editor action, never a row.
+    pub fn presented(&self) -> bool {
+        self.choice.visible() == Some(&self.index)
+    }
+
     pub fn painted_selection(&self) -> Option<&PickerRow<Id>> {
-        self.selected()
-            .filter(|_| self.choice.visible() == self.index.as_ref())
+        self.selected().filter(|_| self.presented())
     }
 
     pub fn key(&mut self, key: Key) -> Option<Id> {
@@ -145,7 +149,7 @@ impl<Id: Eq + Clone> Picker<Id> {
     }
 
     pub fn paint(&mut self, frame: &mut Frame, x: u16, y: u16) {
-        self.paint_until(frame, x, y..frame.size().1, None, None);
+        self.paint_until(frame, x, y..frame.size().1, None, None, true);
     }
 
     pub fn reveal(&mut self, height: usize) -> &[PickerRow<Id>] {
@@ -163,12 +167,14 @@ impl<Id: Eq + Clone> Picker<Id> {
         area: Range<u16>,
         active: Option<&Id>,
         empty_text: Option<&str>,
+        context_visible: bool,
     ) {
         self.paint_with(
             frame,
             x,
             area,
             empty_text,
+            context_visible,
             |frame, area, visible, selected| {
                 let rows: Vec<_> = visible
                     .iter()
@@ -187,12 +193,15 @@ impl<Id: Eq + Clone> Picker<Id> {
         );
     }
 
+    /// Draw the rows even if surrounding content required for confirmation
+    /// (such as the editor that owns the selection) did not fit in this frame.
     pub fn paint_with(
         &mut self,
         frame: &mut Frame,
         x: u16,
         area: Range<u16>,
         empty_text: Option<&str>,
+        context_visible: bool,
         paint: impl FnOnce(&mut Frame, Range<u16>, &[PickerRow<Id>], Option<usize>),
     ) {
         // A spinner repaint doesn't revoke an already visible choice. Row
@@ -204,19 +213,19 @@ impl<Id: Eq + Clone> Picker<Id> {
             return;
         }
         if self.rows.is_empty() {
-            self.choice.invalidate();
-            return paint_list(frame, area, x, &[], empty_text);
+            paint_list(frame, area, x, &[], empty_text);
+        } else {
+            // Standalone callers can paint without measuring a page first.
+            let limit = area.len();
+            if self.limit != limit {
+                self.reveal(limit);
+            }
+            let range = self.window.range(self.rows.len(), limit);
+            let selected = self.index.map(|i| i - range.start);
+            paint(frame, area, &self.rows[range], selected);
         }
-        // Standalone callers can paint without measuring a page first.
-        let limit = area.len();
-        if self.limit != limit {
-            self.reveal(limit);
-        }
-        let range = self.window.range(self.rows.len(), limit);
-        let selected = self.index.map(|i| i - range.start);
-        paint(frame, area, &self.rows[range], selected);
-        if let Some(index) = self.index {
-            self.choice.stage(frame, index);
+        if context_visible {
+            self.choice.stage(frame, self.index);
         } else {
             self.choice.invalidate();
         }
@@ -233,6 +242,35 @@ impl<Id: Eq + Clone> Picker<Id> {
     pub fn invalidate_paint(&mut self) {
         self.choice.invalidate();
     }
+}
+
+#[test]
+fn losing_context_revokes_visible_and_pending_choices() -> std::io::Result<()> {
+    let mut picker = Picker::default();
+    picker.reset(
+        vec![PickerRow {
+            id: 1,
+            label: "send".into(),
+            available: true,
+        }],
+        None,
+    );
+    let mut out = ShadowDiff::new(Vec::new());
+    let mut frame = Frame::new(80, 2);
+    picker.paint(&mut frame, 0, 0);
+    out.paint(frame)?;
+    picker.acknowledge(&out);
+    assert_eq!(picker.key(Key::Enter), Some(1));
+    let mut pending = Frame::new(80, 2);
+    picker.paint(&mut pending, 0, 0);
+    let mut hidden = Frame::new(80, 2);
+    picker.paint_until(&mut hidden, 0, 0..1, None, None, false);
+    for frame in [pending, hidden] {
+        out.paint(frame)?;
+        picker.acknowledge(&out);
+        assert_eq!(picker.key(Key::Enter), None);
+    }
+    Ok(())
 }
 
 #[test]

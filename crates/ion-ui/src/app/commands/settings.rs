@@ -188,6 +188,7 @@ impl Menu {
         &mut self,
         frame: &mut crate::Frame,
         list: std::ops::Range<u16>,
+        ready: bool,
         prefs: UiPrefs,
         catalog: &ToolCatalog,
     ) {
@@ -203,6 +204,7 @@ impl Menu {
             pad,
             list,
             Some(empty),
+            ready,
             |frame, area, visible, selected| {
                 let rows: Vec<_> = visible
                     .iter()

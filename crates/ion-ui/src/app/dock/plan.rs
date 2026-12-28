@@ -4,7 +4,7 @@ use super::{
 use crate::{
     app::{commands::Menu, footer::PHONE},
     display::{clip, content_width},
-    view::style::BOLD,
+    view::{flow, style::BOLD},
 };
 
 impl DockLayout {
@@ -66,16 +66,17 @@ impl TuiApp {
     fn measure_dock(&self, rows: usize, compact: bool) -> (BottomDock, Vec<Row>, Option<u16>) {
         let (w, h) = self.ui.size;
         let w = content_width(w);
+        // The same feedback needs a row on a short desktop pane as on a phone.
         let notices = u16::from(self.session.warning.is_some())
+            + u16::from(self.session.workspace_notice.is_some())
             + u16::from(self.session.stalled_paste)
             + u16::from(self.session.transcript.queued_steers().len() > 0)
-            + if w <= PHONE {
-                u16::from(self.session.workspace_notice.is_some())
-                    + u16::from(self.ui.status.is_some() || self.busy())
-                    + 2 * u16::from(self.session.armed.is_some())
-            } else {
-                0
-            };
+            + u16::from(self.ui.status.is_some())
+            + u16::from(self.phase() == crate::app::turns::Phase::Paused)
+            + self
+                .session
+                .armed
+                .map_or(0, |armed| flow(armed.prompt(), w).count() as u16);
         let reserve = u16::from(self.inline());
         let image = h > 1 && self.session.menu.is_none() && self.session.attachment.is_some();
         let decision = self
@@ -86,7 +87,8 @@ impl TuiApp {
         // Allocate decisions and attachment review before budgeting the footer.
         // Never truncate a two-row footer after it has split model and badges.
         let available = h.saturating_sub(u16::from(image) + u16::from(decision.is_some()));
-        let room = available.saturating_sub(reserve + notices + 1);
+        let activity = self.phase().working();
+        let room = available.saturating_sub(reserve + notices + u16::from(activity) + 1);
         let mut footer_rows = match &self.session.menu {
             _ if h <= 1 => Vec::new(),
             Some(menu) => shortcuts::rows(menu, w, h, self.session.snapshot.meta),
@@ -99,6 +101,9 @@ impl TuiApp {
                 self.queued(),
             ),
         };
+        if self.session.menu.is_none() && footer_rows.len() > usize::from(room) {
+            footer_rows.clear();
+        }
         if let Some(prompt) = decision {
             footer_rows.insert(0, Row::plain(clip(&prompt.preview(), w), BOLD));
         }
@@ -115,6 +120,7 @@ impl TuiApp {
                 rows,
                 self.session.complete.len(),
                 self.session.live_rows.tool_height() != 0,
+                activity,
                 notices,
                 compact,
             ),
@@ -140,27 +146,27 @@ impl Space {
             reserve,
         } = self;
         // Never spend the last warning or selected-choice row on chrome.
-        let warning = u16::from(menu.warning.is_some() || has_status);
+        let detail = u16::from(menu.requires_detail() || menu.warning.is_some() || has_status);
         let context_lines = match &menu.screen {
             MenuScreen::Handoff(h) => h.view.as_ref().map_or(0, |v| v.len()),
             _ => menu.screen.request().map_or(0, |r| r.view.len()),
         };
         let request = u16::from(context_lines > 0);
-        let framed = h >= 4 && y > reserve + 1 + warning + request;
+        let input =
+            u16::from(!menu.query.is_empty() || matches!(menu.screen, MenuScreen::ControlInput));
+        let framed = h >= 4 && y > reserve + 1 + detail + request + input;
         let room = y.saturating_sub(reserve + 1 + u16::from(framed));
-        let filter = menu.filterable() && room > warning + request;
+        let filter = menu.filterable() && room > detail + request;
         let room = room.saturating_sub(u16::from(filter));
+        let detail_room = w.saturating_sub(2);
         let describe = (matches!(menu.screen, MenuScreen::Settings | MenuScreen::Sessions(_))
             || (room >= 4
                 && menu.screen.model_list().is_some_and(|models| {
                     !models.facts.is_empty() || (w < 36 && menu.screen.default_model().is_some())
                 }))
-            || menu.screen.detail().is_some()
-            || menu.staged().is_some()
-            || menu.warning.is_some()
-            || has_status)
+            || menu.screen.detail(detail_room).is_some()
+            || detail != 0)
             && room > 0;
-        let detail_room = w.saturating_sub(2);
         let description_rows: u16 = if !describe {
             0
         } else if menu.warning.is_none()
@@ -228,7 +234,8 @@ impl Space {
         self,
         rows: usize,
         suggestions: usize,
-        active: bool,
+        live_tool: bool,
+        activity: bool,
         notices: u16,
         compact: bool,
     ) -> BottomDock {
@@ -240,11 +247,15 @@ impl Space {
         } = self;
         // Protect the caret, warnings and selected completion before rules,
         // extra draft context, more suggestions or queue previews.
-        let phone = w <= PHONE;
-        let selected = u16::from(phone && suggestions != 0 && w > 2);
+        let selected = u16::from(w <= PHONE && suggestions != 0 && w > 2);
         let required = reserve + notices + selected + 1;
-        let framed = !compact && h >= 4 && y >= 3 && (!phone || y >= required + 2);
-        let keep = reserve + u16::from(active && (!phone || y > required + 2 * u16::from(framed)));
+        // An otherwise empty inline dock can occupy the publication row.
+        let framed = !compact && h >= 4 && y >= 3 && (notices + selected == 0 || y >= required + 2);
+        // The activity label shares the top rule when the dock is framed.
+        let activity = u16::from(activity && !framed);
+        let notices = notices + activity;
+        let keep =
+            reserve + u16::from(live_tool && y > required + activity + 2 * u16::from(framed));
         let rule = u16::from(framed);
         let body = y - 2 * rule;
         let draft = body.saturating_sub(keep + notices + selected);
@@ -255,9 +266,7 @@ impl Space {
         let n = rows.min(usize::from(if compact { max.min(2) } else { max })) as u16;
         let room = body - n;
         // Removing the rules and gap buys reflow room, not more completions.
-        let gap = u16::from(
-            (framed || compact) && active && (!phone || room > keep + notices + selected),
-        );
+        let gap = u16::from((framed || compact) && live_tool && room > keep + notices + selected);
         let cap = if w > 2 {
             room.saturating_sub(keep + gap + notices + 2 * u16::from(compact))
         } else {

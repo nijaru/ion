@@ -16,23 +16,24 @@ impl TuiApp {
         self.session.scheduler.immediate();
     }
 
+    /// Open a root menu, replacing the entire navigation stack.
     pub(in crate::app) fn open_menu(
         &mut self,
         screen: MenuScreen,
         rows: Vec<PickerRow<Choice>>,
         active: Option<Choice>,
     ) {
-        if !matches!(
-            (self.session.menu.as_ref().map(|m| &m.screen), &screen),
-            (Some(Commands), Job { .. })
-                | (Some(Job { .. }), ControlInput)
-                | (Some(Models(_)), Scoped(_) | Providers)
-                | (Some(Providers), Manage(_))
-                | (Some(Manage(_)), Models(_))
-        ) {
-            self.session.menu = None;
-        }
+        self.session.menu = None;
         self.push_menu(screen, rows, active);
+    }
+
+    pub(super) fn return_menu(&mut self) -> Option<&mut Menu> {
+        self.session.menu = self.session.menu.take()?.parent.map(|parent| *parent);
+        let menu = self.session.menu.as_mut()?;
+        if let Models(browser) = &mut menu.screen {
+            browser.restore();
+        }
+        Some(menu)
     }
 
     pub(super) fn push_menu(
@@ -83,12 +84,12 @@ impl MenuScreen {
         }
     }
 
-    pub(in crate::app) fn detail(&self) -> Option<&str> {
+    pub(in crate::app) fn detail(&self, room: u16) -> Option<&str> {
         match self {
             Manage(detail) => Some(detail),
             Agents => Some("Ion uses built-in tools · ACP peers run their own tools"),
             ManageAgent(_) => Some("External ACP agent · peer tools"),
-            Handoff(h) => Some(h.detail()),
+            Handoff(h) => Some(h.detail(room)),
             Job { detail, .. } => detail.as_deref(),
             ControlInput => Some("Recorded locally · not for secrets"),
             _ => None,
@@ -97,6 +98,20 @@ impl MenuScreen {
 }
 
 impl Menu {
+    /// Unwind to an existing destination without disturbing unrelated stacks.
+    pub(super) fn return_to_providers(&mut self) -> bool {
+        let mut link = &mut self.parent;
+        while !matches!(link.as_deref().map(|m| &m.screen), Some(Providers)) {
+            let Some(parent) = link else { return false };
+            link = &mut parent.parent;
+        }
+        let Some(providers) = link.take() else {
+            return false;
+        };
+        *self = *providers;
+        true
+    }
+
     pub(super) fn refresh_effort(&mut self, meta: crate::ModelMeta) {
         if !matches!(self.screen, Thinking) {
             return;
@@ -226,9 +241,13 @@ impl Menu {
         title
     }
 
-    pub fn description(&self) -> Option<&str> {
+    pub(in crate::app) fn requires_detail(&self) -> bool {
+        matches!(self.screen, ControlInput | Job { .. } | Handoff(_)) || self.staged().is_some()
+    }
+
+    pub fn description(&self, room: u16) -> Option<&str> {
         self.screen
-            .detail()
+            .detail(room)
             .or_else(|| match self.picker.selected()?.id {
                 Choice::Setting(setting) => Some(setting.description()),
                 _ => None,

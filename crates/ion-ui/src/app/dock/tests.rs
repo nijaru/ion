@@ -396,6 +396,65 @@ fn phone_picker_shortcuts_wrap_without_cutting_off_actions() {
 }
 
 #[test]
+fn short_pickers_cannot_confirm_hidden_input() {
+    for (screen, id) in [
+        (
+            MenuScreen::ControlInput,
+            Choice::SendLine(uuid::Uuid::nil()),
+        ),
+        (
+            MenuScreen::Models(Default::default()),
+            Choice::Model("lab/one".into()),
+        ),
+    ] {
+        let mut app = TuiApp::new(80, 2);
+        let mut out = ShadowDiff::new(Vec::new());
+        app.open_menu(
+            screen,
+            vec![crate::PickerRow {
+                id,
+                label: "lab/one".into(),
+                available: true,
+            }],
+            None,
+        );
+        app.key(Key::Char('a'));
+        app.render(Instant::now(), &mut out).unwrap();
+        assert!(out.shadow().unwrap().cursor().is_none());
+        app.key(Key::Enter);
+        assert_eq!(app.next_action(), None);
+        assert_eq!(app.session.menu.as_ref().unwrap().query, "a");
+        app.step(TermEvent::Resize(80, 5), None).unwrap();
+        app.key(Key::Enter);
+        assert_eq!(app.next_action(), None);
+        app.render(Instant::now(), &mut out).unwrap();
+        assert!(out.shadow().unwrap().cursor().is_some());
+        app.key(Key::Enter);
+        assert!(app.next_action().is_some());
+    }
+}
+
+#[test]
+fn short_wide_docks_show_failures_and_quit_confirmation_before_rules() {
+    for mode in [Mode::Inline, Mode::Fullscreen] {
+        let mut app = TuiApp::new(80, 5);
+        app.set_mode(mode);
+        app.session.warning = Some("Save failed".into());
+        app.ui.composer.insert("draft");
+        app.key(Key::Ctrl('c'));
+        let layout = app.dock_layout();
+        let frame = app.frame(&layout);
+        let screen = (0..5)
+            .map(|y| row(&frame, y))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(frame.cursor().is_some());
+        assert!(screen.contains("Save failed"), "{screen}");
+        assert!(screen.contains("Press Ctrl+C again to quit"), "{screen}");
+    }
+}
+
+#[test]
 fn phone_docks_reserve_the_caret_failure_and_primary_action_before_chrome() {
     for w in 22..=42 {
         for mode in [Mode::Inline, Mode::Fullscreen] {
@@ -1288,6 +1347,15 @@ fn deferred_transcript_input_is_never_part_of_the_queue() {
             "{screen}"
         );
         assert!(!screen.contains("Alt+↑"), "{screen}");
+        app.resize(80, 5);
+        app.session.warning = Some("Save failed".into());
+        for mode in [Mode::Inline, Mode::Fullscreen] {
+            app.set_mode(mode);
+            let layout = app.dock_layout();
+            let frame = app.frame(&layout);
+            assert!((0..5).any(|y| row(&frame, y).contains("Accepted: first")));
+            assert!((0..5).any(|y| row(&frame, y).contains("Save failed")));
+        }
     }
 }
 
