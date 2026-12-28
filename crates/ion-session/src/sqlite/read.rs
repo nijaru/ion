@@ -628,11 +628,18 @@ fn last_agent(
 }
 
 pub(super) fn head(tx: &Transaction<'_>) -> Result<JournalHead, JournalError> {
+    let meta = meta(tx)?;
+    // Delegated workers inherit history, never the parent's mutable snapshot.
+    let reset = if delegation(tx, &meta.session)?.is_some() {
+        lineage(tx, &meta)?.parent.map_or(Seq(0), |cut| cut.through)
+    } else {
+        Seq(0)
+    };
     let Meta {
         session,
         last_turn,
         last_activity_ms,
-    } = meta(tx)?;
+    } = meta;
     let rev = rev(tx)?;
     let mut head = JournalHead::empty(session);
     head.rev = rev;
@@ -651,6 +658,21 @@ pub(super) fn head(tx: &Transaction<'_>) -> Result<JournalHead, JournalError> {
         )
         .optional()
         .map_err(sqlite)?;
+    // A snapshot replaces the entire map, including when it is empty. The
+    // active suffix below folds its own updates on top of this settled base.
+    if let Some(entry) = latest(
+        tx,
+        "SELECT body FROM entries WHERE seq > ?1 AND seq < ?2
+         AND kind IN ('tool_result', 'final_reply')
+         AND json_type(CAST(body AS TEXT), '$.scratch') = 'object'
+         ORDER BY seq DESC LIMIT 1",
+        params![int(reset.0)?, start.unwrap_or(i64::MAX)],
+    )? {
+        head.scratch = entry
+            .scratch_update()?
+            .ok_or_else(|| storage("missing scratchpad snapshot"))?
+            .clone();
+    }
     head.agent = last_agent(tx, last_turn - i64::from(start.is_some()), &head.session)?;
     let cut: Option<(i64, Vec<u8>)> = tx.query_row(
         "SELECT seq, body FROM entries WHERE turn IS NULL AND kind = 'compaction' AND seq < ?1 ORDER BY seq DESC LIMIT 1",

@@ -350,7 +350,7 @@ impl Owner {
         if env.change.is_some() {
             self.publication.rev
         } else {
-            self.index.context.usage_since()
+            self.index.context.usage_since(&env.source)
         }
     }
 

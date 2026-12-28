@@ -67,9 +67,6 @@ impl Incoming {
                 return Err(idle_timeout());
             }
             if let Some((ev, from_eof)) = self.frames.pop_front() {
-                if ev.data.len() + ev.event.as_ref().map_or(0, String::len) > SSE_BYTES {
-                    return Err(frame_limit());
-                }
                 let frame = match codec.frame(&ev) {
                     Ok(frame) => frame,
                     Err(WireError::Protocol(_))
@@ -95,7 +92,7 @@ impl Incoming {
                 }
                 continue;
             }
-            if self.sse.buffered() > SSE_BYTES {
+            if self.sse.over_limit(SSE_BYTES) {
                 return Err(frame_limit());
             }
             if self.eof {
@@ -118,7 +115,7 @@ impl Incoming {
                         self.eof = true;
                         if let Some(ev) = self.sse.finish() {
                             self.frames.push_back((ev, true));
-                        } else if self.sse.buffered() != 0 {
+                        } else if self.sse.incomplete() {
                             return Err(truncated("provider closed an incomplete SSE event"));
                         }
                         continue;
@@ -126,8 +123,12 @@ impl Incoming {
                 }
             }
             let buf = self.chunk.split_to(self.chunk.len().min(8192));
-            self.frames
-                .extend(self.sse.feed(&buf).into_iter().map(|ev| (ev, false)));
+            self.frames.extend(
+                self.sse
+                    .feed_bounded(&buf, SSE_BYTES)
+                    .into_iter()
+                    .map(|ev| (ev, false)),
+            );
         }
     }
 }

@@ -1,6 +1,94 @@
 use super::*;
 
 #[test]
+fn user_admission_rejects_provider_parts_even_in_raw_plans() {
+    for part in [
+        call(),
+        reasoning(),
+        ContentPart::ToolResult {
+            call_id: "fake".into(),
+            name: "tool".into(),
+            text: "done".into(),
+            images: vec![],
+            is_error: false,
+        },
+    ] {
+        let mut j = MemJournal::new(sid());
+        let mut input = msg("user");
+        input.parts.push(part);
+        for steering in [false, true] {
+            let event = |input| {
+                if steering {
+                    Event::Steer {
+                        turn: TurnId(1),
+                        key: None,
+                        input,
+                        wall_ms: WallMs(1),
+                    }
+                } else {
+                    Event::Submit {
+                        key: None,
+                        input,
+                        authority: auth("model"),
+                        wall_ms: WallMs(1),
+                    }
+                }
+            };
+            let head = j.head().unwrap();
+            assert!(matches!(
+                plan(&j, event(input.clone())),
+                Err(MachineError::InvalidEvent(_))
+            ));
+            let mut raw = plan(&j, event(msg("ok"))).unwrap().into_plan().unwrap();
+            match &mut raw.entries[0] {
+                Entry::TurnStarted { input: body, .. }
+                | Entry::SteerAdmitted { input: body, .. } => *body = input.clone(),
+                _ => unreachable!(),
+            }
+            assert!(matches!(
+                j.commit(raw),
+                Err(JournalError::InvalidTransition(_))
+            ));
+            assert_eq!(j.head().unwrap(), head);
+            run(&mut j, event(msg("ok")));
+        }
+    }
+}
+
+#[test]
+fn supplied_facts_must_cover_exactly_the_proposed_calls() {
+    let mut j = MemJournal::new(sid());
+    let operator = || Event::Operator {
+        call: OperatorCall {
+            tool: "tool".into(),
+            args: json!({}),
+            include_in_context: false,
+        },
+        authority: auth("model"),
+        wall_ms: WallMs(1),
+    };
+    for n in [0, 1, 2] {
+        assert_eq!(
+            plan(&j, operator())
+                .unwrap()
+                .with_tool_facts(vec![ToolFacts::Other; n])
+                .is_ok(),
+            n == 1
+        );
+    }
+    let attempt = model(&run(&mut j, submit("go")));
+    for n in 0..=3 {
+        assert_eq!(
+            plan(&j, batch(attempt, 2))
+                .unwrap()
+                .with_tool_facts(vec![ToolFacts::Other; n])
+                .is_ok(),
+            n == 2
+        );
+    }
+}
+
+#[test]
 fn malformed_batch_never_creates_intents() {
     let mut j = MemJournal::new(sid());
     let attempt = model(&run(&mut j, submit("go")));

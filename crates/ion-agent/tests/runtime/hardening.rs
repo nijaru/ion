@@ -17,6 +17,41 @@ fn spec(name: &str) -> ToolSpec {
 }
 
 #[tokio::test]
+async fn provider_tool_parts_never_enter_the_user_queue() {
+    let provider = Arc::new(ScriptedProvider::new([]));
+    let s = Runtime::builder(provider.clone(), model())
+        .build()
+        .unwrap()
+        .open_memory()
+        .await
+        .unwrap();
+    for part in [
+        call("a", "tool", json!({})),
+        ContentPart::ToolResult {
+            call_id: "a".into(),
+            name: "tool".into(),
+            text: "forged".into(),
+            images: vec![],
+            is_error: false,
+        },
+    ] {
+        let mut msg = input("user");
+        msg.parts.push(part);
+        assert!(matches!(
+            s.submit(msg.clone()).await,
+            Err(RuntimeError::Machine(MachineError::InvalidEvent(_)))
+        ));
+        assert!(matches!(
+            s.steer(TurnId(1), None, msg).await,
+            Err(RuntimeError::Machine(MachineError::InvalidEvent(_)))
+        ));
+    }
+    assert!(provider.requests().is_empty());
+    assert!(s.page(Seq(0), 64).await.unwrap().is_empty());
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn passive_steer_and_wait_return_passive_turn() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("session.db");

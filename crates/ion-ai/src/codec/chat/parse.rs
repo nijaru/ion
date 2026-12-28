@@ -1,29 +1,7 @@
 use super::*;
 
 pub(super) fn optional<'a>(val: &'a Value, key: &str) -> Result<Option<&'a str>, WireError> {
-    match &val[key] {
-        Value::Null => Ok(None),
-        Value::String(s) if s.is_empty() => Ok(None),
-        _ => field(val, key).map(Some),
-    }
-}
-
-pub(super) fn selected_choice(choices: &[Value]) -> Result<Option<&Value>, WireError> {
-    let mut selected = None;
-    for choice in choices {
-        // A single choice may omit its index. Never splice fragments from
-        // ambiguous alternatives into the same tool arguments.
-        match choice.get("index") {
-            None if choices.len() == 1 && choice.is_object() => {}
-            Some(index) if index.as_u64() == Some(0) => {}
-            Some(index) if index.is_u64() => continue,
-            _ => return Err(protocol("invalid Chat Completions choice index")),
-        }
-        if selected.replace(choice).is_some() {
-            return Err(protocol("duplicate Chat Completions choice zero"));
-        }
-    }
-    Ok(selected)
+    Ok(optional_str(val, key)?.filter(|s| !s.is_empty()))
 }
 
 pub(super) fn empty_trailer(delta: &Value) -> bool {
@@ -53,7 +31,7 @@ pub(super) struct Delta<'a> {
     pub details: &'a [Value],
     pub content: Option<&'a str>,
     pub refusal: Option<&'a str>,
-    pub calls: &'a [Value],
+    pub calls: Vec<CallDelta<'a>>,
 }
 
 impl<'a> Delta<'a> {
@@ -70,16 +48,20 @@ impl<'a> Delta<'a> {
                 "unsupported legacy Chat Completions function_call",
             ));
         }
-        let calls = match &val["tool_calls"] {
-            Value::Null => &[][..],
-            Value::Array(calls) => calls.as_slice(),
-            _ => return Err(protocol("invalid Chat Completions tool_calls")),
-        };
-        let details = match &val["reasoning_details"] {
-            Value::Null => &[][..],
-            Value::Array(details) => details.as_slice(),
-            _ => return Err(protocol("invalid Chat Completions reasoning_details")),
-        };
+        let items = objects(val, "tool_calls")?;
+        if items.len() > budget::MAX_PARTS {
+            return Err(protocol("too many Chat Completions calls in delta"));
+        }
+        let mut calls = Vec::with_capacity(items.len());
+        let mut seen = HashSet::new();
+        for item in items {
+            let call = CallDelta::parse(item)?;
+            if items.len() > 1 && !seen.insert(call.index) {
+                return Err(protocol("duplicate Chat Completions tool index in delta"));
+            }
+            calls.push(call);
+        }
+        let details = objects(val, "reasoning_details")?;
         Ok(Self {
             reasoning: optional(val, "reasoning_content")?.or(optional(val, "reasoning")?),
             details,
@@ -102,10 +84,7 @@ impl<'a> CallDelta<'a> {
         if !val["type"].is_null() && val["type"] != "function" {
             return Err(protocol("unsupported Chat Completions tool type"));
         }
-        let function = &val["function"];
-        if !function.is_null() && !function.is_object() {
-            return Err(protocol("invalid Chat Completions function delta"));
-        }
+        let function = optional_object(val, "function")?;
         let id = optional(val, "id")?;
         if id.is_some_and(|id| id.len() > MAX_CALL_ID) {
             return Err(protocol("Chat Completions call ID exceeds 256 bytes"));

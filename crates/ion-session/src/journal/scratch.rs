@@ -17,6 +17,26 @@ impl fmt::Debug for Scratchpad {
     }
 }
 
+impl super::Entry {
+    /// Incremental folds and detached snapshots must accept the same updates.
+    pub(crate) fn scratch_update(&self) -> Result<Option<&Scratchpad>, super::JournalError> {
+        let Self::ToolResult {
+            scratch: Some(next),
+            tool,
+            status,
+            ..
+        } = self
+        else {
+            return Ok(None);
+        };
+        if tool != "codemode" || *status != crate::ToolStatus::Ok {
+            return Err(super::transition("invalid scratchpad update"));
+        }
+        next.validate().map_err(super::transition)?;
+        Ok(Some(next))
+    }
+}
+
 impl Scratchpad {
     pub fn load(&self, key: &str) -> Option<&Value> {
         self.0.get(key)
@@ -33,7 +53,7 @@ impl Scratchpad {
         Ok(self)
     }
 
-    pub(super) fn validate(&self) -> Result<(), &'static str> {
+    fn validate(&self) -> Result<(), &'static str> {
         if self.0.len() > 128 || self.0.keys().any(|key| key.is_empty() || key.len() > 256) {
             return Err("scratchpad allows 128 nonempty keys of up to 256 bytes");
         }

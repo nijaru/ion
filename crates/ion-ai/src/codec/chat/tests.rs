@@ -39,6 +39,67 @@ fn end() -> SseEvent {
 }
 
 #[test]
+fn malformed_intervening_frame_cannot_splice_valid_arguments() {
+    for malformed in [
+        fixture::event(json!({"choices": {"delta":{}}})),
+        fixture::event(json!({"choices":[false]})),
+        fixture::event(json!({"choices":[{"finish_reason":false}]})),
+        chunk(json!({"tool_calls":{}})),
+        chunk(json!({"tool_calls":[{"index":0,"function":{"arguments":7}}]})),
+        chunk(
+            json!({"tool_calls":[{"index":0,"function":{"arguments":"1"}}, {"index":1,"function":false}]}),
+        ),
+    ] {
+        let mut dec = ChatDecoder::new();
+        dec.feed(&chunk(json!({"tool_calls":[{"index":0,"id":"a","function":{"name":"run","arguments":"{\"x\":"}}]}))).unwrap();
+        let err = dec.feed(&malformed).unwrap_err();
+        assert!(matches!(err, WireError::Protocol(_)));
+        assert_eq!(dec.calls[&0].raw, "{\"x\":");
+        let last = chunk(json!({"tool_calls":[{"index":0,"function":{"arguments":"2}"}}]}));
+        assert_eq!(dec.feed(&last), Err(err.clone()));
+        assert_eq!(dec.finish(), Err(err));
+    }
+}
+
+#[test]
+fn optional_null_fields_do_not_break_argument_continuations() {
+    let mut dec = ChatDecoder::new();
+    dec.feed(&chunk(
+        json!({"tool_calls":[{"index":0,"id":"a","function":{"name":"run","arguments":"{"}}]}),
+    ))
+    .unwrap();
+    for frame in [
+        fixture::event(json!({"choices":null,"usage":null})),
+        chunk(json!({"content":null,"tool_calls":null})),
+        chunk(json!({"tool_calls":[{"index":0,"function":{"arguments":null}}]})),
+    ] {
+        assert!(dec.feed(&frame).unwrap().is_empty());
+    }
+    dec.feed(&chunk(
+        json!({"tool_calls":[{"index":0,"function":{"arguments":"}"}}]}),
+    ))
+    .unwrap();
+    dec.feed(&stop("tool_calls")).unwrap();
+    assert!(
+        matches!(&dec.finish().unwrap().parts[..], [ContentPart::ToolCall { args, .. }] if args == &json!({}))
+    );
+}
+
+#[test]
+fn tool_arguments_reserve_replay_envelope_depth() {
+    for depth in [63, 64, 125] {
+        let raw = format!("{{\"a\":{}0{}}}", "[".repeat(depth), "]".repeat(depth));
+        let mut dec = ChatDecoder::new();
+        dec.feed(&chunk(
+            json!({"tool_calls":[{"index":0,"id":"a","function":{"name":"run","arguments":raw}}]}),
+        ))
+        .unwrap();
+        dec.feed(&stop("tool_calls")).unwrap();
+        assert_eq!(dec.finish().is_ok(), depth == 63);
+    }
+}
+
+#[test]
 fn tool_fragments_cannot_cross_response_or_model_boundaries() {
     for (id, model, valid) in [
         ("other", "resolved", false),

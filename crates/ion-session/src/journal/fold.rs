@@ -94,16 +94,20 @@ pub(crate) fn apply_entry(
             let (prompt, operator, facts) = match &rec.entry {
                 Entry::TurnStarted {
                     input, origin, key, ..
-                } if input.role == Role::User
+                } if input.is_user_input()
                     && (*origin == crate::PromptOrigin::User || key.is_none()) =>
                 {
                     (Some(*origin), None, Arc::default())
                 }
-                Entry::OperatorStarted { call, facts, .. } if call.args.is_object() => (
-                    None,
-                    Some(call.queued(seq)),
-                    facts.as_deref().into_iter().cloned().collect(),
-                ),
+                Entry::OperatorStarted { call, facts, .. }
+                    if ion_ai::validate_tool_args(&call.args).is_ok() =>
+                {
+                    (
+                        None,
+                        Some(call.queued(seq)),
+                        facts.as_deref().into_iter().cloned().collect(),
+                    )
+                }
                 _ => return Err(transition("invalid turn input")),
             };
             head.next_turn = TurnId(
@@ -274,7 +278,7 @@ pub(crate) fn apply_entry(
                     active.nested_roots.insert(root);
                 }
                 Entry::AgentMessage { mail, input, .. } => {
-                    if active.is_operator() || active.stopping || input.role != Role::User {
+                    if active.is_operator() || active.stopping || !input.is_user_input() {
                         return Err(transition("invalid agent message"));
                     }
                     active.mail.record(mail).map_err(transition)?;
@@ -322,7 +326,7 @@ pub(crate) fn apply_entry(
                     if active.delegations.remove(run).is_none_or(|source| {
                         source.session != *session
                             || report.as_ref().is_some_and(|r| r.tool != source.tool)
-                    }) || input.role != Role::User
+                    }) || !input.is_user_input()
                         || !matches!(
                             status,
                             ToolStatus::Ok
@@ -339,7 +343,7 @@ pub(crate) fn apply_entry(
                     }
                 }
                 Entry::SteerAdmitted { input, .. } => {
-                    if active.is_operator() || active.stopping || input.role != Role::User {
+                    if active.is_operator() || active.stopping || !input.is_user_input() {
                         return Err(transition("invalid steering input"));
                     }
                     active.steer_pending = true;
@@ -515,17 +519,7 @@ pub(crate) fn apply_entry(
                 | Entry::ChildToolIntent { .. }
                 | Entry::ChildToolObserved { .. } => {
                     custody::apply(active, seq, head.model_context.as_deref(), entry)?;
-                    if let Entry::ToolResult {
-                        scratch: Some(next),
-                        tool,
-                        status,
-                        ..
-                    } = entry
-                    {
-                        if tool != "codemode" || *status != crate::ToolStatus::Ok {
-                            return Err(transition("invalid scratchpad update"));
-                        }
-                        next.validate().map_err(transition)?;
+                    if let Some(next) = entry.scratch_update()? {
                         head.scratch = next.clone();
                     }
                 }
@@ -713,9 +707,7 @@ pub fn validate_tool_batch(parts: &[ContentPart]) -> Result<usize, &'static str>
             if !ids.insert(id) {
                 return Err("duplicate tool call ID");
             }
-            if !args.is_object() {
-                return Err("tool arguments must be an object");
-            }
+            ion_ai::validate_tool_args(args)?;
         }
     }
     Ok(ids.len())

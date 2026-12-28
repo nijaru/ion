@@ -283,8 +283,15 @@ impl Update {
                     rejected: model.rejected,
                     wall_ms,
                 };
+                let step = TurnMachine::step(head, None, event)?;
+                // A stop racing preflight discards the calls and their descriptions together.
+                let value = if head.active.as_ref().is_some_and(|a| a.stopping) {
+                    step
+                } else {
+                    step.with_tool_facts(model.facts)?
+                };
                 return Ok(Prepared {
-                    value: TurnMachine::step(head, None, event)?.with_tool_facts(model.facts),
+                    value,
                     room: Some(model.room),
                 });
             }

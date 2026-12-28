@@ -22,7 +22,13 @@ impl SseDecoder {
         Self::default()
     }
 
-    pub fn feed(&mut self, mut chunk: &[u8]) -> Vec<SseEvent> {
+    pub fn feed(&mut self, chunk: &[u8]) -> Vec<SseEvent> {
+        self.feed_bounded(chunk, usize::MAX)
+    }
+
+    // Stop at the first oversized frame. The transport drains earlier events
+    // before reporting the limit, even when they arrived in the same chunk.
+    pub(crate) fn feed_bounded(&mut self, mut chunk: &[u8], limit: usize) -> Vec<SseEvent> {
         let mut out = Vec::new();
         while !chunk.is_empty() {
             if std::mem::take(&mut self.cr) && chunk[0] == b'\n' {
@@ -33,19 +39,29 @@ impl SseDecoder {
                 break;
             };
             self.line.extend_from_slice(&chunk[..i]);
+            if self.over_limit(limit) {
+                break;
+            }
             self.cr = chunk[i] == b'\r';
             out.extend(self.line());
+            if self.over_limit(limit) {
+                break;
+            }
             chunk = &chunk[i + 1..];
         }
         out
     }
 
+    pub(crate) fn over_limit(&self, limit: usize) -> bool {
+        // Count exactly the dispatched payload, not the final synthetic LF.
+        // Bound unfinished lines separately, allowing a BOM and `event: `.
+        self.data.len().saturating_sub(1) + self.event.as_ref().map_or(0, String::len) > limit
+            || self.line.len() > limit.saturating_add(10)
+    }
+
     #[cfg(feature = "http")]
-    pub(crate) fn buffered(&self) -> usize {
-        self.line.len()
-            + self.data.len()
-            + usize::from(self.invalid)
-            + self.event.as_ref().map_or(0, String::len)
+    pub(crate) fn incomplete(&self) -> bool {
+        !self.line.is_empty() || !self.data.is_empty() || self.invalid || self.event.is_some()
     }
 
     #[cfg(feature = "http")]
@@ -150,6 +166,26 @@ mod tests {
                 assert!(dec.feed(&raw.as_bytes()[i..]).is_empty());
                 assert_eq!(dec.finish().map(|ev| ev.data).as_deref(), expected);
                 assert_eq!(dec.finish(), None);
+            }
+        }
+    }
+
+    #[test]
+    fn frame_limit_counts_only_dispatched_bytes_at_every_split() {
+        for raw in [
+            "data: 12345678\n\n",
+            "event: id\r\ndata: abc\r\ndata: de\r\n\r\n",
+        ] {
+            for limit in [7, 8] {
+                for i in 0..=raw.len() {
+                    let mut dec = SseDecoder::new();
+                    let mut events = dec.feed_bounded(&raw.as_bytes()[..i], limit);
+                    if !dec.over_limit(limit) {
+                        events.extend(dec.feed_bounded(&raw.as_bytes()[i..], limit));
+                    }
+                    assert_eq!(dec.over_limit(limit), limit < 8, "{i}: {raw:?}");
+                    assert_eq!(events.len(), usize::from(limit == 8));
+                }
             }
         }
     }

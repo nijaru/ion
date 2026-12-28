@@ -19,6 +19,9 @@ use serde::Serialize;
 use crate::journal::tool_calls;
 use crate::{ArtifactRef, AttemptId, Entry, Record, Seq, ToolFacts, TurnId};
 
+const AGENT_INTERRUPTED: &str =
+    "Ion: external agent interrupted. Effects unknown. Verify state before retrying.";
+
 /// Incremental working context. Feed the complete committed stream in sequence,
 /// including private turns and entries that do not appear in `records()`.
 #[derive(Default)]
@@ -27,12 +30,16 @@ pub struct Index {
     checkpoint: Option<usize>,
     private_operator: bool,
     usage_since: Seq,
+    source: Option<(Seq, ReplaySource)>,
 }
 
 impl Index {
     pub fn apply(&mut self, rec: Cow<'_, Record>) {
         match &rec.entry {
-            Entry::ModelContext { .. } => {
+            Entry::ModelContext { change, .. } => {
+                if let Some(ion_ai::ContextChange::Checkpoint(ctx)) = change.as_deref() {
+                    self.source = Some((rec.seq, ctx.source.clone()));
+                }
                 // Omit catalog payloads, but invalidate measurements even if the
                 // attempt never produced an answer.
                 self.usage_since = rec.seq;
@@ -41,6 +48,13 @@ impl Index {
             Entry::Compaction {
                 covered_through, ..
             } => {
+                if self
+                    .source
+                    .as_ref()
+                    .is_some_and(|(seq, _)| seq <= covered_through)
+                {
+                    self.source = None;
+                }
                 let n = self.records.partition_point(|r| r.seq <= *covered_through);
                 self.records.drain(..n);
                 // A previous checkpoint can follow the new cut. Remove just
@@ -69,8 +83,12 @@ impl Index {
     }
 
     /// Lower bound for measured usage in [`project_with_usage`].
-    pub fn usage_since(&self) -> Seq {
-        self.usage_since
+    pub fn usage_since(&self, target: &ReplaySource) -> Seq {
+        if self.source.as_ref().is_some_and(|(_, src)| src != target) {
+            Seq(u64::MAX)
+        } else {
+            self.usage_since
+        }
     }
 }
 
@@ -561,10 +579,9 @@ fn project<'a>(
                 });
             }
             Entry::AgentInterrupted { .. } => {
-                let note = "Ion: external agent interrupted. Effects unknown. Verify state before retrying.";
                 out.messages.push(MessageView {
                     role: Role::User,
-                    parts: vec![Part::View(View::Text(note.into()))],
+                    parts: vec![Part::View(View::Text(AGENT_INTERRUPTED.into()))],
                 });
             }
             Entry::ContextPruned { .. } => out.usage_anchor = None,

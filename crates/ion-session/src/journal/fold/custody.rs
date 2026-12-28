@@ -162,7 +162,7 @@ pub(super) fn apply(
             if active.stopping
                 || *generation != active.generation
                 || active.policy(tool) != Some(*replay)
-                || !args.is_object()
+                || ion_ai::validate_tool_args(args).is_err()
             {
                 return Err(transition("invalid child tool dispatch custody"));
             }

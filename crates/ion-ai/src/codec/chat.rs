@@ -76,7 +76,7 @@ pub(crate) fn encode(
                 ContentPart::Image(img) => content.push(image(img)),
                 ContentPart::Reasoning { text: s, sig, .. } if replay(part, msg.role, &req.model, api) => {
                     if let Some(sig) = sig {
-                        details.extend(array(&sig.payload));
+                        details.extend(sig.payload.as_array().into_iter().flatten());
                     } else if !s.trim().is_empty() {
                         reasoning.push(s.as_str());
                     }
@@ -195,7 +195,7 @@ fn image(img: &ImageData) -> Value {
 
 mod details;
 mod parse;
-use parse::{CallDelta, Delta, empty_trailer, selected_choice};
+use parse::{CallDelta, Delta, empty_trailer};
 
 #[derive(Debug, Default)]
 pub struct ChatDecoder {
@@ -247,18 +247,7 @@ impl ChatDecoder {
         }
     }
 
-    pub fn feed(&mut self, ev: &SseEvent) -> Result<Vec<StreamEvent>, WireError> {
-        self.frame(ev).map(Frame::events)
-    }
-
-    pub(crate) fn frame(&mut self, ev: &SseEvent) -> Result<Frame, WireError> {
-        if let Some(out) = self.terminal.replay() {
-            return out;
-        }
-        let out = self.decode(ev);
-        self.terminal.record(&out);
-        out
-    }
+    decoder_frames!();
 
     fn decode(&mut self, ev: &SseEvent) -> Result<Frame, WireError> {
         if ev.data.trim() == "[DONE]" {
@@ -266,39 +255,36 @@ impl ChatDecoder {
             return Ok(Frame::Progress(vec![StreamEvent::Done(resp)]));
         }
         let val = packet(ev)?;
+        let choice = selected(&val, "choices")?.unwrap_or(&Value::Null);
+        let delta = Delta::parse(&choice["delta"])?;
+        let reason = optional_str(choice, "finish_reason")?;
+        let native = optional_str(choice, "native_finish_reason")?;
+        let usage = match optional_object(&val, "usage")? {
+            Value::Null => optional_object(choice, "usage")?,
+            usage => usage,
+        };
+        let details = optional_object(usage, "prompt_tokens_details")?;
+        let old = self.usage.unwrap_or_default();
+        let next = Usage {
+            input: optional_count(usage, "prompt_tokens")?.unwrap_or(old.input),
+            output: optional_count(usage, "completion_tokens")?.unwrap_or(old.output),
+            cache_read: optional_count(details, "cached_tokens")?
+                .or(optional_count(usage, "prompt_cache_hit_tokens")?)
+                .unwrap_or(old.cache_read),
+            cache_write: optional_count(details, "cache_write_tokens")?.unwrap_or(old.cache_write),
+        };
         // An alias may resolve to a different model, but fragments of a
         // single call must all come from the same response and model.
         self.budget.bind(&mut self.id, &val, "id")?;
         self.budget.bind(&mut self.response_model, &val, "model")?;
-        let choice = selected_choice(array(&val["choices"]))?;
-        let usage = if val["usage"].is_object() {
-            &val["usage"]
-        } else {
-            choice.and_then(|c| c.get("usage")).unwrap_or(&Value::Null)
-        };
         let prior = self.finish_reason.is_some();
-        let old = self.usage.unwrap_or_default();
-        if usage.is_object() {
-            let next = Usage {
-                input: usage["prompt_tokens"].as_u64().unwrap_or(old.input),
-                output: usage["completion_tokens"].as_u64().unwrap_or(old.output),
-                cache_read: usage["prompt_tokens_details"]["cached_tokens"]
-                    .as_u64()
-                    .or_else(|| usage["prompt_cache_hit_tokens"].as_u64())
-                    .unwrap_or(old.cache_read),
-                cache_write: usage["prompt_tokens_details"]["cache_write_tokens"]
-                    .as_u64()
-                    .unwrap_or(old.cache_write),
-            };
-            if next != old {
-                self.usage = Some(next);
-            }
+        if next != old {
+            self.usage = Some(next);
         }
         let mut out = Events::default();
-        if let Some(c) = choice {
-            let val = &c["delta"];
-            let reason = c["finish_reason"].as_str();
-            if let Some(native) = c["native_finish_reason"].as_str()
+        if !choice.is_null() {
+            let val = &choice["delta"];
+            if let Some(native) = native
                 && self.provider.as_ref().is_some_and(|p| p.0 == "openrouter")
             {
                 self.malformed |= native.eq_ignore_ascii_case("MALFORMED_RESPONSE");
@@ -307,9 +293,9 @@ impl ChatDecoder {
                 // Some proxies repeat the finished choice with final usage.
                 // Never process another delta or change the original stop.
                 let empty = val.is_null() || val.as_object().is_some_and(|v| v.is_empty());
-                let unchanged = c["finish_reason"].is_null() && empty;
+                let unchanged = reason.is_none() && empty;
                 let trailer = usage.is_object()
-                    && (c["finish_reason"].is_null() || reason == Some(finished.as_str()))
+                    && (reason.is_none() || reason == Some(finished.as_str()))
                     && empty_trailer(val);
                 if !unchanged && !trailer {
                     return Err(protocol(
@@ -317,7 +303,7 @@ impl ChatDecoder {
                     ));
                 }
             } else {
-                self.delta(Delta::parse(val)?, &mut out)?;
+                self.delta(delta, &mut out)?;
                 if let Some(s) = reason {
                     if matches!(s, "error" | "network_error") {
                         return Err(truncated(&format!("Chat Completions finish_reason: {s}")));
@@ -365,13 +351,7 @@ impl ChatDecoder {
             }
             out.push(s.len(), || StreamEvent::TextDelta(s.into()))?;
         }
-        // An index identifies one call per delta, reused across frames.
-        let mut seen = HashSet::new();
-        for call in delta.calls {
-            let fragment = CallDelta::parse(call)?;
-            if delta.calls.len() > 1 && !seen.insert(fragment.index) {
-                return Err(protocol("duplicate Chat Completions tool index in delta"));
-            }
+        for fragment in delta.calls {
             self.update(fragment, out)?;
         }
         Ok(())

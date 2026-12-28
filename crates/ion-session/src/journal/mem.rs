@@ -28,15 +28,21 @@ enum Fault {
 impl MemJournal {
     pub const ARTIFACT_LIMIT: usize = 2 * 1024 * 1024;
 
+    fn writable(&self) -> Result<(), JournalError> {
+        if self.fenced {
+            Err(JournalError::Fenced)
+        } else {
+            Ok(())
+        }
+    }
+
     pub fn write_artifact(
         &mut self,
         id: ArtifactId,
         mut raw: Vec<u8>,
         complete: bool,
     ) -> Result<ArtifactRef, JournalError> {
-        if self.fenced {
-            return Err(JournalError::Fenced);
-        }
+        self.writable()?;
         let complete = complete && raw.len() <= Self::ARTIFACT_LIMIT;
         raw.truncate(Self::ARTIFACT_LIMIT);
         if id.0.len() > 256 || self.artifact(&id).is_some() {
@@ -98,9 +104,7 @@ impl MemJournal {
         turn: TurnId,
         mut visit: impl FnMut(&Record),
     ) -> Result<(), JournalError> {
-        if self.fenced {
-            return Err(JournalError::Fenced);
-        }
+        self.writable()?;
         let Some((_, end)) = self.outcomes.get(&turn) else {
             return Ok(());
         };
@@ -151,17 +155,12 @@ impl MemJournal {
 
 impl Journal for MemJournal {
     fn head(&self) -> Result<JournalHead, JournalError> {
-        if self.fenced {
-            return Err(JournalError::Fenced);
-        }
+        self.writable()?;
         Ok(self.head.clone())
     }
 
     fn commit(&mut self, plan: CommitPlan) -> Result<CommitOutcome, JournalError> {
-        if self.fenced {
-            return Err(JournalError::Fenced);
-        }
-
+        self.writable()?;
         let (head, records) = match prepare_commit(
             &self.head,
             plan,
@@ -207,6 +206,7 @@ impl Journal for MemJournal {
     }
 
     fn lookup_key(&self, key: &RequestKey) -> Result<Option<KeyReceipt>, JournalError> {
+        self.writable()?;
         Ok(self.keys.get(key).cloned().map(|mut rec| {
             rec.ended = self
                 .outcomes
@@ -217,6 +217,7 @@ impl Journal for MemJournal {
     }
 
     fn records_from(&self, after: Seq, limit: usize) -> Result<Vec<Record>, JournalError> {
+        self.writable()?;
         let i = self.records.partition_point(|rec| rec.seq <= after);
         Ok(self.records[i..].iter().take(limit).cloned().collect())
     }

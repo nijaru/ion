@@ -13,7 +13,6 @@ pub(crate) enum Kind {
     Stale,
     Overflow,
     Rate,
-    Exhausted,
     Transient,
 }
 
@@ -73,7 +72,12 @@ pub(crate) fn kind(err: &Value) -> Option<Kind> {
             | "overloaded_error"
             | "server_is_overloaded"
             | "policy_capacity_unavailable" => Some(Rate),
-            "RESOURCE_EXHAUSTED" => Some(Exhausted),
+            // Gemini uses the same status for throttling and context overflow
+            // in both HTTP errors and streaming error packets.
+            "RESOURCE_EXHAUSTED" if overflow(err, err["message"].as_str().unwrap_or_default()) => {
+                Some(Overflow)
+            }
+            "RESOURCE_EXHAUSTED" => Some(Rate),
             "server_error"
             | "internal_error"
             | "service_unavailable"
@@ -106,9 +110,7 @@ pub(super) fn provider_error(err: &Value) -> WireError {
         Some(Kind::Auth) => WireError::Auth(msg),
         Some(Kind::Stale) => WireError::PreviousResponseNotFound(msg),
         Some(Kind::Overflow) => WireError::ContextOverflow(msg),
-        // Gemini uses RESOURCE_EXHAUSTED for both context overflow and throttling.
-        Some(Kind::Exhausted) if overflow(err, &msg) => WireError::ContextOverflow(msg),
-        Some(kind @ (Kind::Rate | Kind::Exhausted | Kind::Transient)) => {
+        Some(kind @ (Kind::Rate | Kind::Transient)) => {
             let retry_after_ms = retry_delay(err, None)
                 .or_else(|| (kind != Kind::Transient).then(|| advice(&msg)).flatten());
             if kind != Kind::Transient || retry_after_ms.is_some() {

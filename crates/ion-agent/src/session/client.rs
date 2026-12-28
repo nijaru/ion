@@ -145,6 +145,12 @@ impl SessionClient {
         input: Message,
         guard: Option<CancellationToken>,
     ) -> Result<Admission, RuntimeError> {
+        if !input.is_user_input() {
+            return Err(ion_session::MachineError::InvalidEvent(
+                "expected user text or images".into(),
+            )
+            .into());
+        }
         self.ask(|tx| Command::Input {
             target,
             guard,

@@ -115,48 +115,38 @@ impl GeminiDecoder {
         }
     }
 
-    pub fn feed(&mut self, ev: &SseEvent) -> Result<Vec<StreamEvent>, WireError> {
-        self.frame(ev).map(Frame::events)
-    }
-
-    pub(crate) fn frame(&mut self, ev: &SseEvent) -> Result<Frame, WireError> {
-        if let Some(out) = self.terminal.replay() {
-            return out;
-        }
-        let out = self.decode(ev);
-        self.terminal.record(&out);
-        out
-    }
+    decoder_frames!();
 
     fn decode(&mut self, ev: &SseEvent) -> Result<Frame, WireError> {
         let val = packet(ev)?;
+        let candidate = selected(&val, "candidates")?.unwrap_or(&Value::Null);
+        let parts = objects(optional_object(candidate, "content")?, "parts")?;
+        for part in parts {
+            validate_part(part)?;
+        }
+        let reason =
+            optional_str(candidate, "finishReason")?.filter(|s| *s != "FINISH_REASON_UNSPECIFIED");
+        let block = optional_str(optional_object(&val, "promptFeedback")?, "blockReason")?;
+        let u = optional_object(&val, "usageMetadata")?;
+        let prior = self.usage.unwrap_or_default();
+        let output = optional_count(u, "candidatesTokenCount")?.unwrap_or(self.output);
+        let thoughts = optional_count(u, "thoughtsTokenCount")?.unwrap_or(self.thoughts);
+        let next = Usage {
+            input: optional_count(u, "promptTokenCount")?.unwrap_or(prior.input),
+            output: output.saturating_add(thoughts),
+            cache_read: optional_count(u, "cachedContentTokenCount")?.unwrap_or(prior.cache_read),
+            cache_write: 0,
+        };
         self.budget.bind(&mut self.id, &val, "responseId")?;
-        let u = &val["usageMetadata"];
-        let mut progress = false;
-        if u.is_object() {
-            let prior = self.usage.unwrap_or_default();
-            self.output = u["candidatesTokenCount"].as_u64().unwrap_or(self.output);
-            self.thoughts = u["thoughtsTokenCount"].as_u64().unwrap_or(self.thoughts);
-            self.thinking |= self.thoughts > 0;
-            let next = Usage {
-                input: u["promptTokenCount"].as_u64().unwrap_or(prior.input),
-                output: self.output.saturating_add(self.thoughts),
-                cache_read: u["cachedContentTokenCount"]
-                    .as_u64()
-                    .unwrap_or(prior.cache_read),
-                cache_write: 0,
-            };
-            progress = next != prior;
-            if progress {
-                self.usage = Some(next);
-            }
+        self.output = output;
+        self.thoughts = thoughts;
+        self.thinking |= thoughts > 0;
+        let mut progress = next != prior;
+        if progress {
+            self.usage = Some(next);
         }
         let mut out = Vec::new();
-        if let Some(c) = selected_candidate(array(&val["candidates"]))? {
-            let parts = array(&c["content"]["parts"]);
-            let reason = c["finishReason"]
-                .as_str()
-                .filter(|s| *s != "FINISH_REASON_UNSPECIFIED");
+        if !candidate.is_null() {
             if self.stop.is_some() && (!parts.is_empty() || reason.is_some()) {
                 return Err(protocol("Gemini candidate changed after finishReason"));
             }
@@ -169,7 +159,7 @@ impl GeminiDecoder {
                 self.stop = Some(self.stop_reason(s)?);
             }
         }
-        if let Some(s) = val["promptFeedback"]["blockReason"].as_str()
+        if let Some(s) = block
             && s != "BLOCK_REASON_UNSPECIFIED"
         {
             if self.stop.is_some() {
@@ -205,28 +195,20 @@ impl GeminiDecoder {
     }
 
     fn part(&mut self, part: &Value, out: &mut Vec<StreamEvent>) -> Result<(), WireError> {
-        let sig = part
-            .get("thoughtSignature")
-            .map(|v| {
-                v.as_str()
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| protocol("invalid Gemini thoughtSignature"))
-            })
-            .transpose()?;
+        let sig = part["thoughtSignature"].as_str();
+        let image = part.get("inlineData").filter(|v| !v.is_null());
         let thought = part["thought"] == true;
         self.thinking |= thought || sig.is_some();
         if sig.is_none()
             && !thought
             && part["text"] == ""
-            && part.get("functionCall").is_none()
-            && part.get("inlineData").is_none()
+            && part["functionCall"].is_null()
+            && part["inlineData"].is_null()
         {
             return Ok(());
         }
         let prior = std::mem::take(&mut self.unsigned_text);
-        if let Some(img) = part.get("inlineData").filter(|_| thought) {
-            field(img, "mimeType")?;
-            field(img, "data")?;
+        if thought && image.is_some() {
             self.budget.add(1, 0)?;
             self.budget.metadata(serialized_len(part)?)?;
             self.parts.push(ContentPart::Reasoning {
@@ -237,9 +219,9 @@ impl GeminiDecoder {
             return self.check_signature();
         }
         self.budget.metadata(sig.map_or(0, str::len))?;
-        if let Some(call) = part.get("functionCall") {
+        if let Some(call) = part.get("functionCall").filter(|v| !v.is_null()) {
             if call["willContinue"] == true
-                || call.get("partialArgs").is_some()
+                || !call["partialArgs"].is_null()
                 || part["willContinue"] == true
             {
                 // The finishReason may arrive in a later frame.
@@ -247,8 +229,8 @@ impl GeminiDecoder {
                 self.partial_call = true;
                 return Ok(());
             }
-            let id = match call.get("id") {
-                Some(_) => field(call, "id")?.to_owned(),
+            let id = match optional_str(call, "id")? {
+                Some(id) => id.to_owned(),
                 None => format!("{LOCAL_ID}{}", self.ids.len()),
             };
             let name = field(call, "name")?;
@@ -289,7 +271,7 @@ impl GeminiDecoder {
             } else {
                 self.parts.push(ContentPart::Text(s.into()));
             }
-        } else if let Some(img) = part.get("inlineData") {
+        } else if let Some(img) = image {
             let media_type = field(img, "mimeType")?;
             let data = field(img, "data")?;
             self.budget.add(1, 0)?;
@@ -359,20 +341,33 @@ impl GeminiDecoder {
 #[cfg(test)]
 mod tests;
 
-fn selected_candidate(candidates: &[Value]) -> Result<Option<&Value>, WireError> {
-    let mut selected = None;
-    for candidate in candidates {
-        // A single candidate may omit its index. Never combine mutually
-        // exclusive alternatives into one executable tool batch.
-        match candidate.get("index") {
-            None if candidates.len() == 1 && candidate.is_object() => {}
-            Some(index) if index.as_u64() == Some(0) => {}
-            Some(index) if index.is_u64() => continue,
-            _ => return Err(protocol("invalid Gemini candidate index")),
-        }
-        if selected.replace(candidate).is_some() {
-            return Err(protocol("duplicate Gemini candidate zero"));
+fn validate_part(part: &Value) -> Result<(), WireError> {
+    let call = optional_object(part, "functionCall")?;
+    let image = optional_object(part, "inlineData")?;
+    if !image.is_null() {
+        field(image, "mimeType")?;
+        field(image, "data")?;
+    }
+    optional_str(part, "text")?;
+    if optional_str(part, "thoughtSignature")? == Some("") {
+        return Err(protocol("invalid Gemini thoughtSignature"));
+    }
+    optional_str(call, "id")?;
+    optional_str(call, "name")?;
+    objects(call, "partialArgs")?;
+    if let Some(args) = call.get("args")
+        && !args.is_object()
+    {
+        return Err(protocol("invalid Gemini function arguments"));
+    }
+    for flag in [
+        &part["thought"],
+        &part["willContinue"],
+        &call["willContinue"],
+    ] {
+        if !flag.is_null() && !flag.is_boolean() {
+            return Err(protocol("invalid Gemini part flag"));
         }
     }
-    Ok(selected)
+    Ok(())
 }

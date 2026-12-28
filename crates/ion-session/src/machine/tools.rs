@@ -15,7 +15,8 @@ pub(super) fn operator(
     if let Some(active) = &head.active {
         return Err(MachineError::TurnActive(active.turn));
     }
-    if !authority.valid() || authority.tool(&call.tool).is_none() || !call.args.is_object() {
+    ion_ai::validate_tool_args(&call.args).map_err(invalid)?;
+    if !authority.valid() || authority.tool(&call.tool).is_none() {
         return Err(invalid("operator call is outside the tool authority"));
     }
     let turn = head.next_turn;

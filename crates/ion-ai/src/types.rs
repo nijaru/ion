@@ -305,6 +305,15 @@ pub struct Message {
 }
 
 impl Message {
+    /// User input cannot carry provider replay metadata or fabricate tool traffic.
+    pub fn is_user_input(&self) -> bool {
+        self.role == Role::User
+            && self
+                .parts
+                .iter()
+                .all(|part| matches!(part, ContentPart::Text(_) | ContentPart::Image(_)))
+    }
+
     /// Visible text in order, without reasoning, tool payloads or synthetic separators.
     pub fn text(&self) -> String {
         self.parts.iter().filter_map(ContentPart::text).collect()

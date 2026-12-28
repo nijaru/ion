@@ -185,7 +185,7 @@ impl ResponsesDecoder {
                     parts.push(part);
                 }
                 Some("message") | None => {
-                    let content = array(&item["content"]);
+                    let content = objects(item, "content")?;
                     let meta = (!incomplete && !unfinished(item))
                         .then(|| self.message(i, item, &model))
                         .flatten();
@@ -237,7 +237,7 @@ impl ResponsesDecoder {
                     }
                 }
                 Some("reasoning") if !incomplete => {
-                    let text = array(&item["summary"])
+                    let text = objects(item, "summary")?
                         .iter()
                         .filter_map(|v| v["text"].as_str())
                         .collect::<String>();
@@ -295,7 +295,7 @@ fn unfinished(item: &Value) -> bool {
 
 pub(super) fn bound_item(budget: &mut Budget, item: &Value) -> Result<(), WireError> {
     let n = if item["type"] == "message" {
-        array(&item["content"]).len().max(1)
+        objects(item, "content")?.len().max(1)
     } else {
         1
     };
@@ -306,5 +306,5 @@ fn bound_call(budget: &mut Budget, item: &Value) -> Result<(), WireError> {
     let id = field(item, "call_id")?;
     let name = item["name"].as_str().unwrap_or_default();
     budget.metadata(id.len().saturating_add(name.len()))?;
-    budget.add(1, item["arguments"].as_str().map_or(0, str::len))
+    budget.add(1, optional_str(item, "arguments")?.map_or(0, str::len))
 }

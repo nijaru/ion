@@ -63,6 +63,88 @@ impl ModelProvider for Summarizer {
 }
 
 #[tokio::test]
+async fn interrupted_agent_warning_survives_external_and_fallback_summaries() {
+    use ion_session::{CommitPlan, Event, Journal, SqliteJournal, TurnMachine};
+    for external in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("interrupted.db");
+        let task = Arc::new(ScriptedProvider::new([say("verified")]));
+        let summaries = Arc::new(ScriptedProvider::new(if external {
+            vec![say("No issues.")]
+        } else {
+            vec![]
+        }));
+        let rt = Runtime::builder(task.clone(), model())
+            .compaction(CompactionPolicy {
+                summarizer: Some(ResolvedModel::new(summaries, model())),
+                ..Default::default()
+            })
+            .build()
+            .unwrap();
+        let mut db = SqliteJournal::open_new(&path, SessionId("peer".into())).unwrap();
+        TurnMachine::step(
+            &db.head().unwrap(),
+            None,
+            Event::Submit {
+                key: None,
+                input: input("update"),
+                authority: rt.profile().authority(),
+                wall_ms: WallMs(1),
+            },
+        )
+        .unwrap()
+        .commit(&mut db)
+        .unwrap();
+        let turn = TurnId(1);
+        let attempt = ion_session::AttemptId(1);
+        db.commit(CommitPlan::new(
+            &db.head().unwrap(),
+            vec![Entry::AgentPrompt {
+                turn,
+                attempt,
+                binding: None,
+            }],
+        ))
+        .unwrap();
+        TurnMachine::interrupt_agent(&db.head().unwrap(), turn, attempt, WallMs(2))
+            .unwrap()
+            .commit(&mut db)
+            .unwrap();
+        drop(db);
+
+        let s = rt.open_existing(&path).await.unwrap();
+        let outcome = s.compact(None).await.unwrap();
+        assert_eq!(
+            outcome,
+            if external {
+                CompactOutcome::Compacted
+            } else {
+                CompactOutcome::LocalFallback
+            }
+        );
+        let records = s.page(Seq(0), 64).await.unwrap();
+        let Entry::Compaction {
+            summary, pinned, ..
+        } = &records.last().unwrap().entry
+        else {
+            unreachable!()
+        };
+        assert_eq!(summary.contains("Effects unknown"), !external);
+        assert!(pinned.iter().any(|p| p.contains("Effects unknown")));
+        s.close().await.unwrap();
+        let s = rt.open_existing(&path).await.unwrap();
+        s.prompt("continue").await.unwrap();
+        assert!(
+            task.requests()[0]
+                .messages
+                .iter()
+                .any(|m| m.text().contains("Verify state before retrying"))
+        );
+        s.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn saved_session_repeated_fallback_keeps_earlier_constraints() {
     repeated_cuts(false).await;
 }

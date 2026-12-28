@@ -670,6 +670,8 @@ pub struct JournalHead {
 
 /// Storage for one session. Custom backends can use [`prepare_commit`] to
 /// validate and sequence writes and [`fold_head`] to recover from trusted records.
+/// After [`JournalError::CommitUncertain`], all reads and writes on this handle
+/// must return [`JournalError::Fenced`] until the journal is reopened.
 pub trait Journal {
     fn head(&self) -> Result<JournalHead, JournalError>;
     fn commit(&mut self, plan: CommitPlan) -> Result<CommitOutcome, JournalError>;
@@ -730,6 +732,9 @@ pub fn prepare_commit(
     let mut keys = std::collections::HashSet::new();
     let mut existing = None;
     for (key, kind, input, _) in plan.entries.iter().filter_map(Entry::admission) {
+        if !input.is_user_input() {
+            return Err(transition("invalid admission input"));
+        }
         if !keys.insert(key) {
             return Err(transition("repeated request key within commit"));
         }

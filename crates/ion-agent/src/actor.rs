@@ -377,7 +377,7 @@ impl SessionActor {
             || self.profile.backend.available(),
         )?;
         if let Some(facts) = facts {
-            step = step.with_tool_facts(vec![facts]);
+            step = step.with_tool_facts(vec![facts])?;
         }
         // A known receipt requires neither a writer round trip nor capacity.
         let disposition = if let ion_session::Step::Existing(rec) = step {

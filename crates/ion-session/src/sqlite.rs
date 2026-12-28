@@ -468,10 +468,12 @@ impl Journal for SqliteJournal {
     }
 
     fn lookup_key(&self, key: &RequestKey) -> Result<Option<KeyReceipt>, JournalError> {
+        self.writable()?;
         read::lookup_key(&self.db, key)
     }
 
     fn records_from(&self, after: Seq, limit: usize) -> Result<Vec<Record>, JournalError> {
+        self.writable()?;
         read::page(&self.db, after, limit)
     }
 }
@@ -489,7 +491,7 @@ fn insert(db: &Connection, rec: &Record) -> Result<(), JournalError> {
             (Some(&key.0), Some(input_hash(kind, input)))
         });
     let kind = rec.entry.kind();
-    let body = serde_json::to_vec(&rec.entry).map_err(storage)?;
+    let body = encode_entry(&rec.entry)?;
     let n = db.execute(
         "INSERT INTO entries (seq, kind, turn, req_key, input_hash, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![int(rec.seq.0)?, kind, rec.entry.turn().map(|turn| int(turn.0)).transpose()?, key, hash, body],
@@ -498,6 +500,54 @@ fn insert(db: &Connection, rec: &Record) -> Result<(), JournalError> {
         return Err(storage("journal entry insert did not affect one row"));
     }
     Ok(())
+}
+
+// Bound the actual stored tree, including opaque provider payloads, schemas
+// and scratch. Reserve 32 levels for Record and other replay envelopes below
+// serde_json's 128-level read limit. Do not build a second copy to check it.
+fn encode_entry(entry: &crate::Entry) -> Result<Vec<u8>, JournalError> {
+    use serde::Serialize;
+    use serde_json::ser::{CompactFormatter, Formatter};
+    use std::io::{self, Write};
+
+    struct Bounded(usize);
+    impl Bounded {
+        fn enter(&mut self) -> io::Result<()> {
+            if self.0 >= 96 {
+                return Err(io::Error::other(
+                    "journal JSON exceeds 96 levels of nesting",
+                ));
+            }
+            self.0 += 1;
+            Ok(())
+        }
+    }
+    impl Formatter for Bounded {
+        fn begin_array<W: Write + ?Sized>(&mut self, w: &mut W) -> io::Result<()> {
+            self.enter()?;
+            CompactFormatter.begin_array(w)
+        }
+        fn end_array<W: Write + ?Sized>(&mut self, w: &mut W) -> io::Result<()> {
+            self.0 -= 1;
+            CompactFormatter.end_array(w)
+        }
+        fn begin_object<W: Write + ?Sized>(&mut self, w: &mut W) -> io::Result<()> {
+            self.enter()?;
+            CompactFormatter.begin_object(w)
+        }
+        fn end_object<W: Write + ?Sized>(&mut self, w: &mut W) -> io::Result<()> {
+            self.0 -= 1;
+            CompactFormatter.end_object(w)
+        }
+    }
+    let mut body = Vec::new();
+    entry
+        .serialize(&mut serde_json::Serializer::with_formatter(
+            &mut body,
+            Bounded(0),
+        ))
+        .map_err(|err| crate::journal::transition(&err.to_string()))?;
+    Ok(body)
 }
 
 fn ensure_empty_sidecars(path: &Path) -> Result<(), JournalError> {

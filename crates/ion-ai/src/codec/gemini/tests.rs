@@ -1,4 +1,21 @@
 use super::*;
+
+#[test]
+fn malformed_containers_fail_before_any_candidate_is_applied() {
+    for val in [
+        json!({"candidates":{}}),
+        json!({"candidates":[{"content":false}]}),
+        json!({"candidates":[{"content":{"parts":{}}}]}),
+        json!({"candidates":[{"content":{"parts":[{"text":"prefix"}, false]}}]}),
+        json!({"candidates":[{"content":{"parts":[{"text":"prefix"}, {"functionCall":42}]}}]}),
+    ] {
+        let mut dec = GeminiDecoder::default();
+        let err = dec.feed(&crate::codec::tests::event(val)).unwrap_err();
+        assert!(matches!(err, WireError::Protocol(_)));
+        assert!(dec.parts.is_empty());
+        assert_eq!(dec.finish(), Err(err));
+    }
+}
 use crate::codec::tests as fixture;
 use crate::{Message, ToolSpec};
 

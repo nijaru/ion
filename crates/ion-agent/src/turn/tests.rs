@@ -348,6 +348,10 @@ fn steering_during_approval_requires_ack_and_fresh_review_before_delivery() {
                 assert!(matches!(result, Poll::Ready(Ok(()))));
             }
         }
+        if cut == Cut::LostSteeringAck {
+            assert_eq!(local.journal.all_records(), Err(JournalError::Fenced));
+            local.journal = local.journal.reopen();
+        }
         let records = local.journal.all_records().unwrap();
         assert_eq!(
             records

@@ -185,8 +185,8 @@ impl Step {
     }
 
     /// Attach descriptions to the proposed call source, never to authority or
-    /// provider content. A stop can discard an entire prepared model batch.
-    pub fn with_tool_facts(mut self, facts: Vec<crate::ToolFacts>) -> Self {
+    /// provider content. Every proposed call needs exactly one description.
+    pub fn with_tool_facts(mut self, facts: Vec<crate::ToolFacts>) -> Result<Self, MachineError> {
         if let Self::Proposed(p) = &mut self {
             match p.plan.entries.first_mut() {
                 Some(Entry::AssistantCommitted {
@@ -197,10 +197,13 @@ impl Step {
                 Some(Entry::OperatorStarted { facts: stored, .. }) if facts.len() == 1 => {
                     *stored = facts.into_iter().next().map(Box::new);
                 }
-                _ => {}
+                Some(Entry::ModelAborted { .. }) if facts.is_empty() => {}
+                _ => return Err(invalid("tool facts do not match the batch")),
             }
+        } else {
+            return Err(invalid("no proposed tool batch"));
         }
-        self
+        Ok(self)
     }
 
     /// Discard dispatch authority when extracting a raw plan for storage simulation.
@@ -416,9 +419,6 @@ impl TurnMachine {
                     return Ok(Step::Existing(rec));
                 }
                 let active = require_turn(head, turn)?;
-                if input.role != Role::User {
-                    return Err(invalid("invalid steering input"));
-                }
                 if active.is_operator() {
                     return Err(MachineError::TurnActive(turn));
                 }
@@ -618,6 +618,9 @@ fn duplicate(
     kind: AdmissionKind,
     input: &Message,
 ) -> Result<Option<KeyReceipt>, MachineError> {
+    if !input.is_user_input() {
+        return Err(invalid("expected user text or images"));
+    }
     let Some(rec) = receipt.filter(|rec| key == Some(&rec.key)) else {
         return Ok(None);
     };
@@ -704,7 +707,7 @@ impl Proposal {
         authority: Authority,
         wall_ms: WallMs,
     ) -> Result<(), MachineError> {
-        if !authority.valid() || input.role != Role::User {
+        if !authority.valid() || !input.is_user_input() {
             return Err(invalid("invalid authority or input"));
         }
         if turn.0 == u64::MAX {

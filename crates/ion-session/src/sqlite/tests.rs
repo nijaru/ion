@@ -48,6 +48,11 @@ fn reopen_after_lost_sqlite_acknowledgment() {
         Err(JournalError::CommitUncertain(_))
     ));
     assert_eq!(j.commit(plan), Err(JournalError::Fenced));
+    assert_eq!(j.head(), Err(JournalError::Fenced));
+    assert_eq!(j.lookup_key(&key), Err(JournalError::Fenced));
+    assert_eq!(j.records_from(Seq(0), 1), Err(JournalError::Fenced));
+    assert_eq!(j.public_page(Seq(0), 1), Err(JournalError::Fenced));
+    assert_eq!(j.all_records(), Err(JournalError::Fenced));
     assert_eq!(
         j.write_artifact(ArtifactId("id".into()), b"", true),
         Err(JournalError::Fenced)

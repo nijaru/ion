@@ -82,18 +82,7 @@ impl AnthropicDecoder {
         }
     }
 
-    pub fn feed(&mut self, ev: &SseEvent) -> Result<Vec<StreamEvent>, WireError> {
-        self.frame(ev).map(Frame::events)
-    }
-
-    pub(crate) fn frame(&mut self, ev: &SseEvent) -> Result<Frame, WireError> {
-        if let Some(out) = self.terminal.replay() {
-            return out;
-        }
-        let out = self.decode(ev);
-        self.terminal.record(&out);
-        out
-    }
+    decoder_frames!();
 
     fn decode(&mut self, ev: &SseEvent) -> Result<Frame, WireError> {
         let val = packet(ev)?;
@@ -122,6 +111,7 @@ impl AnthropicDecoder {
                 if self.started {
                     return Err(protocol("duplicate Claude message start"));
                 }
+                optional_object(&val, "message")?;
                 self.started = true;
                 self.budget.bind(&mut self.id, &val["message"], "id")?;
                 self.usage(&val["message"]["usage"]);
@@ -130,7 +120,7 @@ impl AnthropicDecoder {
             "content_block_delta" => return self.update(&val),
             "content_block_stop" => self.close(index(&val, "index")?)?,
             "message_delta" => {
-                let reason = val["delta"]["stop_reason"].as_str();
+                let reason = optional_str(optional_object(&val, "delta")?, "stop_reason")?;
                 if let Some(s) = reason {
                     if self.stop.is_some() {
                         return Err(protocol("duplicate Claude stop reason"));
@@ -195,6 +185,7 @@ impl AnthropicDecoder {
             return Err(protocol("duplicate Claude block index"));
         }
         let val = &val["content_block"];
+        field(val, "type")?;
         let mut out = Vec::new();
         self.budget.add(1, 0)?;
         let block = match val["type"].as_str() {
@@ -212,7 +203,7 @@ impl AnthropicDecoder {
                 if !s.is_empty() {
                     out.push(StreamEvent::ReasoningDelta(s.into()));
                 }
-                let sig = val["signature"].as_str().unwrap_or_default();
+                let sig = optional_str(val, "signature")?.unwrap_or_default();
                 self.budget.metadata(sig.len())?;
                 Block::Thinking {
                     text: s.into(),
@@ -260,6 +251,7 @@ impl AnthropicDecoder {
             .get_mut(&index(val, "index")?)
             .ok_or_else(|| protocol("unknown Claude block index"))?;
         let val = &val["delta"];
+        field(val, "type")?;
         let ev = match (val["type"].as_str(), block) {
             (Some("text_delta"), Block::Text(buf)) => {
                 let s = field(val, "text")?;

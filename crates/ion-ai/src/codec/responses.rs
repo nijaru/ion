@@ -30,13 +30,6 @@ struct MessagePart {
     refusal: bool,
 }
 
-fn has_refusal(item: &Value) -> bool {
-    item["type"] == "message"
-        && array(&item["content"])
-            .iter()
-            .any(|p| p["type"] == "refusal")
-}
-
 #[derive(Debug)]
 enum Slot {
     Message {
@@ -125,23 +118,21 @@ impl ResponsesDecoder {
         }
     }
 
-    pub fn feed(&mut self, ev: &SseEvent) -> Result<Vec<StreamEvent>, WireError> {
-        self.frame(ev).map(Frame::events)
-    }
-
-    pub(crate) fn frame(&mut self, ev: &SseEvent) -> Result<Frame, WireError> {
-        if let Some(out) = self.terminal.replay() {
-            return out;
-        }
-        let out = self.decode(ev);
-        self.terminal.record(&out);
-        out
-    }
+    decoder_frames!();
 
     fn decode(&mut self, ev: &SseEvent) -> Result<Frame, WireError> {
         let val = packet(ev)?;
-        let item = &val["item"];
+        let item = optional_object(&val, "item")?;
         let kind = tag(ev, &val);
+        optional_object(&val, "response")?;
+        let content = if item["type"] == "message" {
+            objects(item, "content")?
+        } else {
+            &[]
+        };
+        if item["type"] == "function_call" {
+            optional_str(item, "arguments")?;
+        }
         self.draft
             .bind(&mut self.response_id, &val["response"], "id")?;
         // A terminal snapshot can omit earlier content. It must not turn a
@@ -149,9 +140,11 @@ impl ResponsesDecoder {
         self.refused |= match kind {
             "response.refusal.delta" | "response.refusal.done" => true,
             "response.content_part.added" | "response.content_part.done" => {
-                val["part"]["type"] == "refusal"
+                field(&val["part"], "type")? == "refusal"
             }
-            "response.output_item.added" | "response.output_item.done" => has_refusal(item),
+            "response.output_item.added" | "response.output_item.done" => {
+                content.iter().any(|p| p["type"] == "refusal")
+            }
             _ => false,
         };
         let event = match kind {
@@ -287,7 +280,7 @@ impl ResponsesDecoder {
                 }
                 let item_id = item.get("id").map(|_| field(item, "id")).transpose()?;
                 self.register(i, id)?;
-                let raw = item["arguments"].as_str().unwrap_or_default();
+                let raw = optional_str(item, "arguments")?.unwrap_or_default();
                 self.draft.add(0, raw.len())?;
                 self.draft
                     .metadata(id.len() + name.len() + item_id.map_or(0, str::len))?;

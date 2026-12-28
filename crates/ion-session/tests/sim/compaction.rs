@@ -642,6 +642,70 @@ fn output_only_usage_is_recorded_but_does_not_measure_the_prompt() {
 }
 
 #[test]
+fn indexed_usage_requires_the_same_replay_route_as_full_history() {
+    let source = route("provider");
+    let mut j = MemJournal::new(sid());
+    let attempt = model(&run(
+        &mut j,
+        Event::Submit {
+            key: None,
+            input: msg("first"),
+            wall_ms: WallMs(1),
+            authority: Authority::new(source.model.clone(), vec![], [0; 32]),
+        },
+    ));
+    let ctx = ion_ai::ModelContext {
+        source: source.clone(),
+        system: vec![],
+        tools: vec![],
+        disabled: vec![],
+        nested: vec![],
+        inline_tools: false,
+        inline_settings: false,
+        validated_tools: false,
+        effort: None,
+        max_output: 512,
+    };
+    TurnMachine::record_model_context(
+        &j.head().unwrap(),
+        TurnId(1),
+        attempt,
+        ion_ai::ContextChange::Checkpoint(ctx),
+    )
+    .unwrap()
+    .commit(&mut j)
+    .unwrap();
+    let mut event = done(
+        attempt,
+        StopReason::EndTurn,
+        vec![ContentPart::Text("answer".into())],
+    );
+    if let Event::ModelDone { resp, .. } = &mut event {
+        resp.usage = Some(ion_ai::Usage {
+            input: 100,
+            ..Default::default()
+        });
+    }
+    run(&mut j, event);
+    let records = j.all_records().unwrap();
+    let mut index = context::Index::default();
+    for rec in &records {
+        index.apply(std::borrow::Cow::Borrowed(rec));
+    }
+    let mut other = source.clone();
+    other.scope = Some(ion_ai::ReplayScope::new("different", None));
+    let cfg = projection::config(4000);
+    for target in [&source, &other] {
+        let full = estimate_context_tokens(&records, target, &cfg, 0, Seq(0));
+        assert_eq!(full.from_usage, target == &source);
+        assert_eq!(
+            estimate_context_tokens(index.records(), target, &cfg, 0, index.usage_since(target)),
+            full
+        );
+    }
+}
+
+#[test]
 fn context_usage_anchors_to_reported_usage_and_reestimates_after_compaction() {
     let provider = route("provider");
     let cfg = projection::config(4000);

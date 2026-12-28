@@ -61,15 +61,13 @@ pub struct Model {
 impl Model {
     /// Describe the exact post-preflight arguments, including rejected calls.
     pub fn describe(mut self, describe: impl Fn(&str, &Value) -> ion_session::ToolFacts) -> Self {
-        self.facts = self
-            .response
-            .parts
-            .iter()
-            .filter_map(|part| match part {
-                ContentPart::ToolCall { name, args, .. } => Some(describe(name, args)),
-                _ => None,
-            })
-            .collect();
+        let calls = self.response.parts.iter().filter_map(|part| match part {
+            ContentPart::ToolCall { name, args, .. } => Some((name, args)),
+            _ => None,
+        });
+        for (fact, (name, args)) in self.facts.iter_mut().zip(calls) {
+            *fact = describe(name, args);
+        }
         self
     }
 }
@@ -173,10 +171,10 @@ impl Delivered {
             resp.parts.retain(|part| part.text().is_some());
         }
         let mut rejected = Vec::new();
-        if TurnMachine::tool_batch(&resp, cancelled)
+        let count = TurnMachine::tool_batch(&resp, cancelled)
             .map_err(|err| WireError::Protocol(err.into()))?
-            .is_some_and(|n| n > 0)
-        {
+            .unwrap_or_default();
+        if count > 0 {
             let calls = resp.parts.iter_mut().filter_map(|part| match part {
                 ContentPart::ToolCall {
                     id,
@@ -236,7 +234,8 @@ impl Delivered {
             origin: self.origin,
             room: self.room,
             response: resp,
-            facts: Vec::new(),
+            // Hosts without a describer record neutral facts, not legacy guesses.
+            facts: vec![ion_session::ToolFacts::Other; count],
             rejected,
         })
     }

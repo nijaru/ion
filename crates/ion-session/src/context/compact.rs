@@ -204,6 +204,15 @@ fn private_operator(records: &[Record], seq: Seq) -> bool {
 fn pins(records: &[Record], prev: Option<(Seq, &str, &[String])>) -> Vec<String> {
     const MORE: &str = "Additional tools interrupted or outcomes unknown; check history and verify before retrying.";
     let mut pins = prev.map_or_else(Vec::new, |(_, _, pinned)| pinned.to_vec());
+    // One durable warning covers every lost peer settlement, even when the
+    // bounded tool verdict list was already full before this cut.
+    if records
+        .iter()
+        .any(|rec| matches!(rec.entry, Entry::AgentInterrupted { .. }))
+        && !pins.iter().any(|s| s == super::AGENT_INTERRUPTED)
+    {
+        pins.push(super::AGENT_INTERRUPTED.into());
+    }
     let mut stopped_batches = BTreeSet::new();
     // Prioritize possible effects over siblings that never started.
     for (status, verdict) in [
@@ -478,6 +487,7 @@ fn observations(
                 )
             }
             Entry::AssistantCommitted { msg, .. } => note("Assistant", msg),
+            Entry::AgentInterrupted { .. } => format!("\n{}", super::AGENT_INTERRUPTED),
             Entry::AgentMessage { input, .. } | Entry::AgentReport { input, .. } => {
                 note("Agent", input)
             }

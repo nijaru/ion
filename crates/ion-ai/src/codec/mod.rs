@@ -1,3 +1,22 @@
+// All providers latch the first failure or terminal response. Subsequent
+// packets can neither repair a malformed call nor publish a second response.
+macro_rules! decoder_frames {
+    () => {
+        pub fn feed(&mut self, ev: &SseEvent) -> Result<Vec<StreamEvent>, WireError> {
+            self.frame(ev).map(Frame::events)
+        }
+
+        pub(crate) fn frame(&mut self, ev: &SseEvent) -> Result<Frame, WireError> {
+            if let Some(out) = self.terminal.replay() {
+                return out;
+            }
+            let out = self.decode(ev);
+            self.terminal.record(&out);
+            out
+        }
+    };
+}
+
 pub mod anthropic;
 mod budget;
 pub mod chat;
@@ -125,6 +144,7 @@ fn packet(ev: &SseEvent) -> Result<Value, WireError> {
     if !val.is_object() {
         return Err(protocol("expected an SSE JSON object"));
     }
+    optional_str(&val, "type")?;
     if val["error"].is_object()
         || val["error"].is_string()
         || ev.event.as_deref() == Some("error")
@@ -148,8 +168,59 @@ pub(crate) fn truncated(msg: &str) -> WireError {
     WireError::TruncatedStream(msg.into())
 }
 
+#[cfg(test)]
 fn array(val: &Value) -> &[Value] {
-    val.as_array().map_or(&[], Vec::as_slice)
+    val.as_array().unwrap()
+}
+
+fn objects<'a>(val: &'a Value, key: &str) -> Result<&'a [Value], WireError> {
+    match &val[key] {
+        Value::Null => Ok(&[]),
+        Value::Array(items) if items.iter().all(Value::is_object) => Ok(items),
+        _ => Err(protocol(format!("expected an array of objects for {key}"))),
+    }
+}
+
+fn optional_object<'a>(val: &'a Value, key: &str) -> Result<&'a Value, WireError> {
+    match &val[key] {
+        v @ (Value::Null | Value::Object(_)) => Ok(v),
+        _ => Err(protocol(format!("invalid {key} object"))),
+    }
+}
+
+fn optional_str<'a>(val: &'a Value, key: &str) -> Result<Option<&'a str>, WireError> {
+    if val[key].is_null() {
+        Ok(None)
+    } else {
+        field(val, key).map(Some)
+    }
+}
+
+// A single alternative may omit its index. Never splice fragments from
+// ambiguous alternatives into the same tool arguments.
+fn selected<'a>(val: &'a Value, key: &str) -> Result<Option<&'a Value>, WireError> {
+    let items = objects(val, key)?;
+    let mut selected = None;
+    for item in items {
+        match item.get("index") {
+            None if items.len() == 1 => {}
+            Some(index) if index.as_u64() == Some(0) => {}
+            Some(index) if index.is_u64() => continue,
+            _ => return Err(protocol(format!("invalid index in {key}"))),
+        }
+        if selected.replace(item).is_some() {
+            return Err(protocol(format!("duplicate index zero in {key}")));
+        }
+    }
+    Ok(selected)
+}
+
+fn optional_count(val: &Value, key: &str) -> Result<Option<u64>, WireError> {
+    if val[key].is_null() {
+        Ok(None)
+    } else {
+        index(val, key).map(Some)
+    }
 }
 
 fn num(val: &Value) -> u64 {
@@ -176,15 +247,11 @@ fn tag<'a>(ev: &'a SseEvent, val: &'a Value) -> &'a str {
 }
 
 fn args(raw: &str) -> Result<Value, WireError> {
-    let val = serde_json::from_str(raw)
-        .map_err(|err| protocol(format!("invalid tool arguments: {err}")))?;
-    object_args(val)
+    serde_json::from_str(raw).map_err(|err| protocol(format!("invalid tool arguments: {err}")))
 }
 
 fn object_args(val: Value) -> Result<Value, WireError> {
-    if !val.is_object() {
-        return Err(protocol("tool arguments must be a JSON object"));
-    }
+    crate::validate_tool_args(&val).map_err(protocol)?;
     Ok(val)
 }
 

@@ -431,6 +431,8 @@ fn classifies_http_status_and_provider_hints() {
             (502, "at capacity", "", "rate"),
             (502, "too many requests", "", "rate"),
             (429, "too many tokens: token limit exceeded", "", "rate"),
+            (429, r#"{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"input token count exceeds maximum"}}"#, "", "overflow"),
+            (429, r#"{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"requests per minute exceeded"}}"#, "", "rate"),
             (429, "insufficient_quota", "", "invalid"),
             (429, "Please update billing", "", "invalid"),
             (429, "Quota exceeded", "", "invalid"),

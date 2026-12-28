@@ -15,7 +15,7 @@ pub use continuation::{Continuation, ResponsePrefix, prefix_hash, prefix_hash_of
 #[cfg(feature = "http")]
 pub mod http;
 mod json;
-pub use json::json_len;
+pub use json::{json_len, validate_tool_args};
 mod quota;
 pub use quota::{QuotaFeed, QuotaSource, QuotaWindow};
 mod replay;

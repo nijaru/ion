@@ -214,7 +214,13 @@ fn incremental_context_matches_full_history_through_cuts_and_operator_recovery()
     for (i, rec) in history.iter().enumerate() {
         index.apply(Cow::Borrowed(rec));
         assert_eq!(
-            context::project_with_usage(index.records(), &source, &cfg, 0, index.usage_since()),
+            context::project_with_usage(
+                index.records(),
+                &source,
+                &cfg,
+                0,
+                index.usage_since(&source)
+            ),
             context::project_with_usage(&history[..=i], &source, &cfg, 0, Seq(0)),
             "at {:?}",
             rec.seq
@@ -239,7 +245,7 @@ fn incremental_context_matches_full_history_through_cuts_and_operator_recovery()
         rebuilt.apply(Cow::Owned(rec));
     }
     assert_eq!(rebuilt.records(), index.records());
-    assert_eq!(rebuilt.usage_since(), index.usage_since());
+    assert_eq!(rebuilt.usage_since(&source), index.usage_since(&source));
 }
 
 #[test]

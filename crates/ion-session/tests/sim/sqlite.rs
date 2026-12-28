@@ -31,6 +31,140 @@ impl Drop for Db {
 }
 
 #[test]
+fn nested_arguments_and_opaque_data_cannot_break_replay() {
+    let db = Db::new();
+    let mut j = db.create();
+    let attempt = model(&run(&mut j, submit("nested")));
+    let nested = |n| (0..n).fold(json!(1), |v, _| serde_json::Value::Array(vec![v]));
+    let tool = |n| ContentPart::ToolCall {
+        id: "deep".into(),
+        name: "tool".into(),
+        args: json!({"x":nested(n)}),
+        replay: None,
+    };
+    let before = j.head().unwrap();
+    for n in [64, 125] {
+        assert!(matches!(
+            plan(&j, done(attempt, StopReason::ToolUse, vec![tool(n)])),
+            Err(MachineError::InvalidEvent(_))
+        ));
+        let mut proposal = plan(&j, batch(attempt, 1)).unwrap().into_plan().unwrap();
+        let Entry::AssistantCommitted { msg, .. } = &mut proposal.entries[0] else {
+            unreachable!()
+        };
+        msg.parts = vec![tool(n)];
+        assert!(matches!(
+            j.commit(proposal),
+            Err(JournalError::InvalidTransition(_))
+        ));
+    }
+    // Opaque signatures bypass tool validation but still have a stored envelope.
+    let mut opaque = reasoning();
+    if let ContentPart::Reasoning { sig: Some(sig), .. } = &mut opaque {
+        sig.payload = nested(125);
+    }
+    let step = plan(&j, done(attempt, StopReason::EndTurn, vec![opaque])).unwrap();
+    assert!(matches!(
+        step.commit(&mut j),
+        Err(JournalError::InvalidTransition(_))
+    ));
+    assert_eq!(j.head().unwrap(), before);
+    run(&mut j, done(attempt, StopReason::ToolUse, vec![tool(63)]));
+    let expected = j.all_records().unwrap();
+    let head = j.head().unwrap();
+    let j = db.reopen(j);
+    assert_eq!(j.head().unwrap(), head);
+    assert_eq!(j.all_records().unwrap(), expected);
+    let history = SqliteHistory::open(db.0.join("session.db")).unwrap();
+    assert_eq!(history.page(Seq(0), 64).unwrap(), expected);
+    let encoded = serde_json::to_vec(&expected).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Vec<Record>>(&encoded).unwrap(),
+        expected
+    );
+}
+
+#[test]
+fn detached_scratch_matches_writer_reopen_and_delegated_reset() {
+    let db = Db::new();
+    let mut j = db.create();
+    let history = SqliteHistory::open(db.0.join("session.db")).unwrap();
+    let write = |j: &mut SqliteJournal, value| {
+        let authority = Authority::new(
+            auth("model").model().clone(),
+            vec![ToolFingerprint {
+                name: "codemode".into(),
+                schema_hash: [0; 32],
+                implementation_hash: [0; 32],
+                replay: ReplayPolicy::Unsafe,
+            }],
+            [0; 32],
+        );
+        let step = run(
+            j,
+            Event::Operator {
+                call: OperatorCall {
+                    tool: "codemode".into(),
+                    args: json!({}),
+                    include_in_context: true,
+                },
+                authority,
+                wall_ms: WallMs(10),
+            },
+        );
+        let mut event = observe(&calls(&step)[0], "done", None);
+        let Event::ToolObserved { scratch, .. } = &mut event else {
+            unreachable!()
+        };
+        *scratch = Some(Scratchpad::default().store("key".into(), value).unwrap());
+        run(j, event);
+    };
+    write(&mut j, json!(42));
+    let expected = j.head().unwrap();
+    assert_eq!(expected.scratch.load("key"), Some(&json!(42)));
+    assert_eq!(history.head().unwrap(), expected);
+    let mut j = db.reopen(j);
+    assert_eq!(j.head().unwrap(), expected);
+    let child = db.0.join("child.db");
+    let origin = DelegationOrigin {
+        parent: sid(),
+        occurrence: OccurrenceId {
+            seq: Seq(expected.rev.0 + 1),
+            idx: 0,
+        },
+    };
+    let mut worker = SqliteJournal::open_delegated_fork(
+        &history,
+        &child,
+        SessionId("worker".into()),
+        expected.rev,
+        &origin,
+        |_| {},
+    )
+    .unwrap();
+    let detached = SqliteHistory::open(&child).unwrap();
+    assert_eq!(worker.head().unwrap().scratch, Scratchpad::default());
+    assert_eq!(detached.head().unwrap(), worker.head().unwrap());
+    write(&mut worker, json!(7));
+    let expected = worker.head().unwrap();
+    drop(worker);
+    assert_eq!(
+        SqliteJournal::open_existing(&child)
+            .unwrap()
+            .head()
+            .unwrap(),
+        expected
+    );
+    assert_eq!(detached.head().unwrap(), expected);
+    run(&mut j, submit("active"));
+    assert_eq!(history.head().unwrap(), j.head().unwrap());
+    finish(&mut j, AttemptId(1));
+    write(&mut j, serde_json::Value::Null);
+    assert_eq!(j.head().unwrap().scratch, Scratchpad::default());
+    assert_eq!(history.head().unwrap(), j.head().unwrap());
+}
+
+#[test]
 fn delegation_recovery_never_redispatches_a_child() {
     for ack in [false, true] {
         let db = Db::new();

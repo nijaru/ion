@@ -20,6 +20,26 @@ pub fn json_len(value: &(impl serde::Serialize + ?Sized)) -> serde_json::Result<
     Ok(out.0)
 }
 
+/// Leave room for provider, journal and replay envelopes below serde_json's
+/// 128-level recursion limit. Count containers, not scalar leaves.
+pub fn validate_tool_args(args: &serde_json::Value) -> Result<(), &'static str> {
+    use serde_json::Value;
+    fn fits(value: &Value, remaining: usize) -> bool {
+        match value {
+            Value::Object(map) => remaining > 0 && map.values().all(|v| fits(v, remaining - 1)),
+            Value::Array(items) => remaining > 0 && items.iter().all(|v| fits(v, remaining - 1)),
+            _ => true,
+        }
+    }
+    if !args.is_object() {
+        return Err("tool arguments must be a JSON object");
+    }
+    if !fits(args, 64) {
+        return Err("tool arguments exceed 64 levels of JSON nesting");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

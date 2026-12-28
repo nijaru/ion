@@ -90,8 +90,13 @@ fn clean_failure_and_commit_uncertain() {
         Err(JournalError::CommitUncertain(_))
     ));
     assert_eq!(j.commit(plan.clone()), Err(JournalError::Fenced));
-    let j = j.reopen();
     let key = RequestKey("request".into());
+    assert_eq!(j.head(), Err(JournalError::Fenced));
+    assert_eq!(j.lookup_key(&key), Err(JournalError::Fenced));
+    assert_eq!(j.records_from(Seq(0), 1), Err(JournalError::Fenced));
+    assert_eq!(j.public_page(Seq(0), 1), Err(JournalError::Fenced));
+    assert_eq!(j.all_records(), Err(JournalError::Fenced));
+    let j = j.reopen();
     let receipt = j.lookup_key(&key).unwrap().unwrap();
     let mut clean = MemJournal::new(sid());
     clean.commit(plan).unwrap();
