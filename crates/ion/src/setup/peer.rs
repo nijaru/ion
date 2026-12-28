@@ -11,7 +11,7 @@ use ion_ui::ModelMeta;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
-use super::{discover::acp, input};
+use super::{discover::acp, input, prepare::Selection};
 use crate::Result;
 
 pub(super) fn provider(cfg: &Config, id: &str) -> Option<AcpProvider> {
@@ -170,7 +170,7 @@ pub(super) fn select(
     cfg: &Config,
     spec: &str,
     literal: bool,
-) -> Result<Option<super::startup::Selection>> {
+) -> Result<Option<Selection>> {
     let Some((provider_id, _)) = spec.split_once('/') else {
         return Ok(None);
     };
@@ -198,13 +198,9 @@ pub(super) fn select(
     {
         return Err(input("invalid ACP model ID").into());
     }
-    Ok(Some(super::startup::Selection {
-        model: ModelRef {
-            provider: ProviderId(peer.id.clone()),
-            model: ModelId(model.into()),
-        },
-        source: super::startup::Source::Agent(peer, cfg.acp_effort(id)),
-        effort: suffix,
-        notice: None,
-    }))
+    let model = ModelRef {
+        provider: ProviderId(peer.id.clone()),
+        model: ModelId(model.into()),
+    };
+    Ok(Some(Selection::agent(peer, model, suffix)))
 }

@@ -46,7 +46,7 @@ impl Setup {
                     || route.enabled_efforts.is_some()
                     || route.chat_reasoning.is_some()
                 {
-                    info.controls = Some(self.meta(cfg, Some(&route)));
+                    info.controls = Some(self.opts.meta(cfg, Some(&route)));
                 }
                 info.priority = route.supports_priority();
                 info.context = route
@@ -120,7 +120,7 @@ impl Setup {
                     continue;
                 }
                 let route = p.route(entry.id);
-                info.controls = Some(self.meta(cfg, Some(&route)));
+                info.controls = Some(self.opts.meta(cfg, Some(&route)));
                 info.priority = route.supports_priority();
                 info.context = Some(entry.context_window);
                 let target = if ready { &mut rows } else { &mut offline };

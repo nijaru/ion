@@ -140,12 +140,23 @@ impl ModelSwitch {
 
     pub async fn apply(
         session: &Session,
+        route: (ion_agent::ExecutionBackend, ModelRef),
+        meta: ModelMeta,
+        effort: Option<Effort>,
+        tools: Option<ToolUpdate>,
+    ) -> Result<Self, String> {
+        let effort = meta.resolve_effort(&route.0, effort)?;
+        Self::apply_resolved(session, route, meta, effort, tools).await
+    }
+
+    /// Install a prepared selection without reapplying model defaults.
+    pub async fn apply_resolved(
+        session: &Session,
         (backend, model): (ion_agent::ExecutionBackend, ModelRef),
         meta: ModelMeta,
         effort: Option<Effort>,
         tools: Option<ToolUpdate>,
     ) -> Result<Self, String> {
-        let effort = meta.resolve_effort(&backend, effort)?;
         session
             .set_backend(backend, model, meta.context_window, effort, tools)
             .await

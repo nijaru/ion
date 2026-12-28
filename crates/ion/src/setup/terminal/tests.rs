@@ -5,15 +5,11 @@ use std::{fs, sync::Arc};
 use clap::Parser;
 use ion_agent::ScriptedProvider;
 use ion_ai::{ContentPart, Effort, Response, StopReason};
-use ion_harness::{
-    ChildEnv,
-    config::{Config, IonHome, Provider, Route, UiSettings},
-    mcp::McpConfig,
-};
+use ion_harness::config::{IonHome, Provider, Route, UiSettings};
 use ion_session::Seq;
 
 use super::*;
-use crate::setup::{Open, Target, profile::Options, reopen};
+use crate::setup::{Open, Target, reopen};
 use ion_harness::routes::model_ref;
 use ion_ui::ModelPricing;
 
@@ -54,6 +50,67 @@ async fn tree_does_not_restore_a_prompt_before_an_intervening_model_change() {
 }
 
 #[tokio::test]
+async fn inferred_custom_model_can_summarize_on_launch_and_reopen() {
+    use crate::setup::startup::Mode;
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = IonHome::new(dir.path().join("ion"));
+    let seed = Route::new("lab", "seed", "http://127.0.0.1:8000/v1");
+    let configure = |summary: &str| {
+        home.update_config::<_, ConfigError>(|cfg| {
+            cfg.providers.clear();
+            cfg.select_route(seed.clone());
+            cfg.compaction.model = Some(summary.into());
+            Ok(())
+        })
+        .unwrap();
+    };
+    configure("lab/new");
+    let expected = model_ref(&seed.for_model("new", None));
+    let check = async |session: &Session| {
+        let settings = session.settings().await.unwrap();
+        assert_eq!(settings.model, expected);
+        assert_eq!(settings.compaction_model.as_ref(), Some(&expected));
+        assert!(settings.compaction_available);
+    };
+    let open = |target| Open {
+        cwd: Some(dir.path().into()),
+        target,
+    };
+    let cli = Cli::parse_from(["ion", "--no-session", "--model", "lab/new"]);
+    let (setup, _) = Setup::load(home.clone(), &cli, Mode::Headless, None).unwrap();
+    let (session, _) = setup.open(open(Target::Memory), None).await.unwrap();
+    check(&session).await;
+    session.close().await.unwrap();
+    assert!(home.load().unwrap().route("lab", "new").is_none());
+
+    let cli = Cli::parse_from(["ion", "--model", "lab/new"]);
+    let (setup, _) = Setup::load(home.clone(), &cli, Mode::Terminal, None).unwrap();
+    let (saved, _) = setup.open(open(Target::New(None)), None).await.unwrap();
+    check(&saved).await;
+    saved.begin_conversation(None).await.unwrap();
+    let path = saved.history_path().unwrap().to_owned();
+    saved.close().await.unwrap();
+    assert!(home.load().unwrap().route("lab", "new").is_some());
+
+    // Remove the persisted binding so the terminal must infer it again.
+    let (current, workspace) = setup.open(open(Target::Memory), None).await.unwrap();
+    let host = Host::new(&setup, setup.tool_scope(), &cli, workspace);
+    let target = || Target::named(&home, path.clone(), false).unwrap();
+    configure("malformed");
+    let err = host.open_target(&current, target()).await.err().unwrap();
+    assert!(err.to_string().contains("compaction.model"));
+    assert!(home.load().unwrap().route("lab", "new").is_none());
+    configure("lab/new");
+    let next = host.open_target(&current, target()).await.unwrap();
+    check(&next.session).await;
+    assert!(home.load().unwrap().route("lab", "new").is_some());
+    next.session.close().await.unwrap();
+    next.host.close_resources().await.unwrap();
+    current.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn model_changes_keep_the_idle_loadout_until_resource_reload() {
     let dir = tempfile::tempdir().unwrap();
     let home = IonHome::new(dir.path().join("ion"));
@@ -65,6 +122,7 @@ async fn model_changes_keep_the_idle_loadout_until_resource_reload() {
     home.update_config::<_, ConfigError>(|cfg| {
         cfg.select_route(route.clone());
         cfg.update_route(alt.clone());
+        cfg.compaction.model = Some("local/first".into());
         cfg.default_tools = vec!["read".into()];
         Ok(())
     })
@@ -103,6 +161,7 @@ async fn model_changes_keep_the_idle_loadout_until_resource_reload() {
             .home
             .update_config::<_, ConfigError>(|cfg| {
                 cfg.default_tools = vec![tool.into()];
+                cfg.compaction.model = Some("local/second".into());
                 cfg.update_route(Route {
                     model: key.into(),
                     api_key_env: Some(key.into()),
@@ -117,7 +176,14 @@ async fn model_changes_keep_the_idle_loadout_until_resource_reload() {
         .await
         .unwrap();
     assert_eq!(names(), ["grep", "read", "subagent"]);
+    let switched = session.settings().await.unwrap();
+    assert_eq!(switched.model, model_ref(&alt));
+    assert_eq!(switched.compaction_model, Some(model_ref(&route)));
     host.reload(&session).await.unwrap();
+    assert_eq!(
+        session.settings().await.unwrap().compaction_model,
+        Some(model_ref(&alt))
+    );
     assert_eq!(names(), ["find", "grep"]);
     host.set_tool(&session, ion_ui::ToolSetting::Subagents, false)
         .await
@@ -675,36 +741,23 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     };
     let cli =
         Cli::try_parse_from(["ion", "--read-only", "--no-instructions", "--no-skills"]).unwrap();
-    let mut setup = Setup {
-        home: IonHome::new(dir.path().join("ion")),
-        backend: ion_agent::ExecutionBackend::Model(Arc::new(ScriptedProvider::new([Response {
+    let home = IonHome::new(dir.path().join("ion"));
+    home.update_config::<_, ConfigError>(|cfg| {
+        cfg.select_route(route.clone());
+        cfg.update_route(alt.clone());
+        Ok(())
+    })
+    .unwrap();
+    let (mut setup, _) =
+        Setup::load(home, &cli, super::super::startup::Mode::Terminal, None).unwrap();
+    Arc::make_mut(&mut setup.cfg).ui.group_tools = false;
+    setup.backend =
+        ion_agent::ExecutionBackend::Model(Arc::new(ScriptedProvider::new([Response {
             parts: vec![ContentPart::Text("done".into())],
             stop: StopReason::EndTurn,
             usage: None,
             response_id: None,
-        }]))),
-        model: model_ref(&route),
-        temporary_model: false,
-        cfg: Arc::new({
-            let mut cfg = Config::default();
-            cfg.select_route(route.clone());
-            cfg.update_route(alt.clone());
-            cfg.ui.group_tools = false;
-            cfg
-        }),
-        opts: Options::new(&cli, Default::default()),
-        env: ChildEnv::default(),
-        mcp_cfg: McpConfig::default(),
-        worktrees: Default::default(),
-    };
-    setup
-        .home
-        .update_config::<_, ConfigError>(|cfg| {
-            cfg.default_model = setup.cfg.default_model.clone();
-            cfg.providers = setup.cfg.providers.clone();
-            Ok(())
-        })
-        .unwrap();
+        }])));
     let routes = setup.routes(false);
     let listed = routes.list();
     assert_eq!(listed.len(), 2);
@@ -717,10 +770,6 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     let child = routes.resolve("desktop/alt-model").unwrap();
     assert_eq!(child.context_window, Some(128_000));
     assert_eq!(child.effort, Some(Effort::Low));
-    setup
-        .opts
-        .prepare(&setup.cfg.compaction, route.context_window, Some(routes))
-        .unwrap();
     let host = Host::new(&setup, setup.tool_scope(), &cli, Default::default());
     assert!(host.read_only());
     assert_eq!(

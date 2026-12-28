@@ -1,14 +1,16 @@
-use ion_agent::{ExecutionBackend, ModelProvider};
-use ion_ai::{Effort, ModelRef, WireError};
-use ion_harness::routes::{ModelRoute, bind, model_ref, qualified_route, unavailable_route};
+use ion_ai::{ModelRef, WireError};
+use ion_harness::routes::{bind, model_ref, qualified_route, unavailable_route};
 use ion_harness::{
     auth::{AuthStatus, AuthStore, CODEX_PROVIDER_ID},
-    config::{Config, ConfigError, IonHome, PROVIDERS, Route, default_model},
+    config::{Config, ConfigError, IonHome, PROVIDERS, default_model},
 };
 use ion_session::sqlite::{ReopenCut, ReopenIdentity};
-use std::sync::Arc;
 
-use super::{reopen::route_id, routes::select};
+use super::{
+    prepare::{Selection, Source},
+    reopen::route_id,
+    routes::select,
+};
 use crate::Result;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -16,59 +18,6 @@ pub(super) enum Mode {
     Headless,
     Terminal,
     SettleOperator,
-}
-
-pub(super) struct Selection {
-    pub model: ModelRef,
-    pub source: Source,
-    pub effort: Option<Effort>,
-    pub notice: Option<String>,
-}
-
-pub(super) enum Source {
-    Native(Arc<dyn ModelProvider>, Option<Route>),
-    Agent(ion_harness::config::AcpProvider, Option<Effort>),
-}
-
-impl Selection {
-    pub(super) fn native(
-        (client, model): ModelRoute,
-        route: Option<Route>,
-        effort: Option<Effort>,
-        notice: Option<String>,
-    ) -> Self {
-        Self {
-            model,
-            source: Source::Native(client, route),
-            effort,
-            notice,
-        }
-    }
-
-    pub(super) fn route(&self) -> Option<&Route> {
-        match &self.source {
-            Source::Native(_, route) => route.as_ref(),
-            Source::Agent(..) => None,
-        }
-    }
-
-    pub(super) fn bind(
-        &self,
-        opts: &super::Options,
-        env: &ion_harness::ChildEnv,
-        explicit: Option<Effort>,
-        inherited: Option<Effort>,
-    ) -> Result<(ExecutionBackend, Option<Effort>)> {
-        let effort =
-            ion_harness::routes::resolve_effort(explicit, self.effort, self.route(), inherited)?;
-        match &self.source {
-            Source::Native(client, _) => Ok((ExecutionBackend::Model(client.clone()), effort)),
-            // Only the live peer can validate effort after switching models.
-            Source::Agent(peer, default) => {
-                Ok((super::peer::backend(opts, peer, env)?, effort.or(*default)))
-            }
-        }
-    }
 }
 
 pub(super) fn launch(
@@ -127,7 +76,7 @@ pub(super) fn launch(
     resolve(home, &constrained, None, None, mode)
 }
 
-pub(super) fn resolve(
+fn resolve(
     home: &IonHome,
     cfg: &Config,
     model: Option<&str>,

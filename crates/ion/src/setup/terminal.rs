@@ -417,7 +417,7 @@ impl TuiHost for Host<'_> {
             return self.peer_meta(&accepted.cfg, &peer, &super::reopen::route_id(model));
         }
         let route = accepted.route(&model.provider.0, &model.model.0, false);
-        self.setup.meta(&accepted.cfg, route.as_ref())
+        self.setup.opts.meta(&accepted.cfg, route.as_ref())
     }
 
     fn live_model_meta(&self, model: &ModelRef) -> Option<ModelMeta> {

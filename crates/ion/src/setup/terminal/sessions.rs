@@ -3,6 +3,7 @@ use crate::{
     Result,
     setup::{
         Open, Target,
+        prepare::{Request, Resolved, Selection},
         recent::{self, Listed},
         routes::remember_binding,
         startup,
@@ -10,7 +11,7 @@ use crate::{
 };
 use ion_agent::Session;
 use ion_harness::SessionTarget;
-use ion_harness::config::Route;
+use ion_harness::config::Config;
 use ion_harness::routes::{UNCONFIGURED_PROVIDER, bind, unavailable_route};
 use ion_session::{Seq, SqliteHistory};
 use ion_tui::PickerRow;
@@ -120,8 +121,7 @@ impl Host<'_> {
         target: Target,
     ) -> Result<Task<Self>> {
         let settings = current.settings().await?;
-        let mut setup = self.setup.clone();
-        setup.opts.tuning = self.tuning.borrow().clone();
+        let setup = self.setup;
         let cwd = target
             .saved()
             .is_none_or(|s| s.workspace.is_none())
@@ -144,7 +144,7 @@ impl Host<'_> {
             && temp.provider == settings.model.provider.0
             && temp.model == settings.model.model.0
         {
-            selected = startup::Selection::native(
+            selected = Selection::native(
                 bind(&setup.home, &temp)
                     .unwrap_or_else(|_| unavailable_route(Some(settings.model.clone()))),
                 Some(temp),
@@ -152,37 +152,61 @@ impl Host<'_> {
                 None,
             );
         }
-        let route = selected.route();
-        let window = route.and_then(Route::effective_context_window);
         // Only a fork inherits temporary effort. New and resumed sessions use startup policy.
         let fork_effort = (matches!(target, Target::Fork(..))
             && selected.model == settings.model
             && selected.effort.is_none())
         .then_some(settings.effort)
         .flatten();
-        let (backend, effort) = selected.bind(
-            &setup.opts,
-            &self.scope.borrow().current().env,
-            self.cli.tuning.thinking.map(crate::args::Thinking::effort),
-            fork_effort,
+        let inferred = selected.inferred(&cfg);
+        let resolved = self.prepare(
+            &selected,
+            cfg,
+            Request::Reopen {
+                inherited: fork_effort,
+            },
         )?;
-        setup.backend = backend;
-        setup.opts.effort = effort;
+        let setup = self.session_setup(resolved)?;
         if explicit.is_some()
             && !matches!(target, Target::Memory)
-            && let Some(route) = route
-            && cfg.bound_route(&route.provider, &route.model).is_none()
+            && let Some(route) = inferred
         {
             remember_binding(&setup.home, route)?;
         }
-        let scope = self.scope.borrow().for_session(cfg, route);
-        setup.model = selected.model;
-        setup.env = scope.current().env.clone();
-        setup.cfg = scope.current().cfg.clone();
-        setup
-            .opts
-            .prepare_compaction(&setup.cfg.compaction, window, Some(setup.routes(true)))?;
-        let (session, workspace) = setup.open_scoped(Open { cwd, target }, &scope).await?;
+        self.open_prepared(setup, Open { cwd, target }).await
+    }
+
+    pub(super) fn prepare(
+        &self,
+        selection: &Selection,
+        cfg: Config,
+        request: Request,
+    ) -> Result<Resolved> {
+        let mut opts = self.setup.opts.clone();
+        opts.tuning = match request {
+            Request::Reload { .. } => self.cli.tuning.clone(),
+            _ => self.tuning.borrow().clone(),
+        };
+        selection.prepare(
+            self.setup.home.clone(),
+            opts,
+            cfg,
+            self.scope.borrow().current().env.clone(),
+            request,
+        )
+    }
+
+    pub(super) fn session_setup(&self, resolved: Resolved) -> Result<super::Setup> {
+        resolved.session(self.setup.mcp_cfg.clone(), self.setup.worktrees.clone())
+    }
+
+    pub(super) async fn open_prepared(
+        &self,
+        setup: super::Setup,
+        open: Open,
+    ) -> Result<Task<Self>> {
+        let scope = self.scope.borrow().for_session((*setup.cfg).clone(), None);
+        let (session, workspace) = setup.open_scoped(open, &scope).await?;
         let host = Self::new(self.setup, scope, self.cli, workspace);
         host.tuning.replace(setup.opts.tuning);
         host.prefs.set(self.prefs.get());

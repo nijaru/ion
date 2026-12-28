@@ -5,6 +5,7 @@ pub use routes::set_route;
 mod discover;
 pub(crate) use discover::acp_catalogs;
 mod peer;
+mod prepare;
 mod profile;
 mod reopen;
 mod startup;
@@ -24,7 +25,7 @@ use ion_ai::ModelRef;
 use ion_harness::prompt::WorkspaceResources;
 use ion_harness::{
     ChildEnv, SubagentRoutes,
-    config::{Config, ConfigError, IonHome, Route},
+    config::{Config, ConfigError, IonHome},
     mcp::{McpConfig, McpManager},
     resources::{ToolScope, credential_names, manager},
     routes::ConfiguredRoutes,
@@ -133,14 +134,14 @@ struct LaunchPolicy {
     model: Option<String>,
     agent: Option<String>,
     memory: bool,
-    cfg: Arc<Config>,
+    cfg: Config,
     opts: Options,
     mcp_cfg: McpConfig,
 }
 
 impl LaunchPolicy {
     fn load(home: IonHome, cli: &Cli) -> Result<Self> {
-        let cfg = Arc::new(home.load()?);
+        let cfg = home.load()?;
         let opts = Options::new(cli, cfg.access);
         let mcp_cfg = if !opts.external_tools() {
             McpConfig::default()
@@ -184,47 +185,21 @@ impl LaunchPolicy {
             mode,
             &opts,
         )?;
-        let route = selected.route();
-        let route_window = route.and_then(Route::effective_context_window);
-        let mut env = ChildEnv::default();
-        env.deny(credential_names(&cfg, route));
-        let (backend, effort) = selected.bind(&opts, &env, opts.effort, None)?;
-        opts.effort = effort;
-        let mut setup = Setup {
+        let inferred = selected.inferred(&cfg);
+        let resolved = selected.prepare(
             home,
-            backend,
-            model: selected.model.clone(),
-            cfg,
-            temporary_model: false,
             opts,
-            env,
-            mcp_cfg,
-            worktrees: Default::default(),
-        };
-        setup.opts.prepare(
-            &setup.cfg.compaction,
-            route_window,
-            // A terminal can switch to native execution in the same actor.
-            match mode {
-                startup::Mode::Terminal => Some(setup.routes(true)),
-                startup::Mode::Headless if setup.backend.provider().is_some() => {
-                    Some(setup.routes(false))
-                }
-                _ => None,
-            },
+            cfg,
+            ChildEnv::default(),
+            prepare::Request::Launch(mode),
         )?;
-        if let Some(route) = route
-            && setup
-                .cfg
-                .bound_route(&route.provider, &route.model)
-                .is_none()
-        {
+        let mut setup = resolved.session(mcp_cfg, Default::default())?;
+        if let Some(route) = inferred {
             if memory {
                 setup.temporary_model = true;
             } else {
                 routes::remember_binding(&setup.home, route)?;
             }
-            Arc::make_mut(&mut setup.cfg).update_route(route.clone());
         }
         Ok((setup, selected.notice))
     }

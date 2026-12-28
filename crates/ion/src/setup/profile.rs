@@ -55,7 +55,7 @@ impl Options {
             } else {
                 default_access
             },
-            effort: cli.tuning.thinking.map(crate::args::Thinking::effort),
+            effort: None,
             peer_group: cli.peer_group.clone(),
             inbox: None,
             live: Default::default(),
@@ -100,25 +100,19 @@ impl Options {
         self.worktree.unwrap_or(saved.enabled)
     }
 
-    pub(super) fn prepare(
-        &mut self,
-        cfg: &CompactionSettings,
-        route_window: Option<u64>,
-        routes: Option<Arc<dyn SubagentRoutes>>,
-    ) -> io::Result<()> {
+    pub(super) fn prepare_prompts(&mut self) -> io::Result<()> {
         let t = &mut self.tuning;
         t.system_prompt = t.system_prompt.take().map(prompt_text).transpose()?;
         t.append_system_prompt = t.append_system_prompt.take().map(prompt_text).transpose()?;
-        self.prepare_compaction(cfg, route_window, routes)
+        Ok(())
     }
 
     pub(super) fn prepare_compaction(
         &mut self,
         cfg: &CompactionSettings,
-        route_window: Option<u64>,
+        context_window: Option<u64>,
         routes: Option<Arc<dyn SubagentRoutes>>,
     ) -> io::Result<()> {
-        let window = context_window(self.tuning.context_window, route_window, cfg);
         let t = &self.tuning;
         // Auto-compaction is a live toggle. Keep the native summarizer ready
         // even when initially off. External agents own their context instead.
@@ -137,7 +131,7 @@ impl Options {
                 && !t.no_tools
                 && !t.no_compaction_hints
                 && (t.compaction_hints || cfg.hints),
-            context_window: window,
+            context_window,
             reserve_tokens: cfg.reserve_tokens,
             keep_recent_tokens: cfg.keep_recent_tokens,
             summarizer: model
@@ -151,14 +145,6 @@ impl Options {
         };
         Ok(())
     }
-}
-
-pub(super) fn context_window(
-    explicit: Option<u64>,
-    route: Option<u64>,
-    cfg: &CompactionSettings,
-) -> Option<u64> {
-    explicit.or(route).or(cfg.context_window)
 }
 
 impl Setup {
@@ -292,12 +278,15 @@ mod tests {
 
     #[test]
     fn compaction_keeps_config_defaults_and_applies_cli_overrides() {
-        let cfg = CompactionSettings {
-            hints: true,
-            reserve_tokens: 100,
-            keep_recent_tokens: 200,
-            context_window: Some(300),
-            model: Some("local/default".into()),
+        let config = ion_harness::config::Config {
+            compaction: CompactionSettings {
+                hints: true,
+                reserve_tokens: 100,
+                keep_recent_tokens: 200,
+                context_window: Some(300),
+                model: Some("local/default".into()),
+                ..Default::default()
+            },
             ..Default::default()
         };
         struct Routes;
@@ -349,8 +338,15 @@ mod tests {
         ] {
             let cli = Cli::try_parse_from(args).unwrap();
             let mut opts = Options::new(&cli, Default::default());
-            opts.prepare(&cfg, route_window, Some(Arc::new(Routes)))
-                .unwrap();
+            let mut route = ion_harness::config::Route::new("local", "test", "http://localhost");
+            route.context_window = route_window;
+            let meta = opts.meta(&config, Some(&route));
+            opts.prepare_compaction(
+                &config.compaction,
+                meta.context_window,
+                Some(Arc::new(Routes)),
+            )
+            .unwrap();
             let p = opts.compaction;
             assert_eq!(p.context_window, Some(window));
             assert_eq!(
@@ -371,11 +367,7 @@ mod tests {
 
     #[test]
     fn profile_publishes_only_selected_tools_with_prompt_context() {
-        use ion_harness::{
-            ChildEnv,
-            config::{Config, IonHome},
-            mcp::McpConfig,
-        };
+        use ion_harness::config::{ConfigError, IonHome, Route};
 
         let dir = tempfile::tempdir().unwrap();
         let cwd = dir.path().canonicalize().unwrap();
@@ -403,24 +395,14 @@ mod tests {
             "Preserve the tests",
         ])
         .unwrap();
-        let mut setup = Setup {
-            home: IonHome::new(cwd.join("ion-home")),
-            backend: ion_agent::ExecutionBackend::Model(Arc::new(ScriptedProvider::new([]))),
-            model: ModelRef {
-                provider: ProviderId("local".into()),
-                model: ModelId("test".into()),
-            },
-            temporary_model: false,
-            cfg: Arc::new(Config::default()),
-            opts: Options::new(&cli, Default::default()),
-            env: ChildEnv::default(),
-            mcp_cfg: McpConfig::default(),
-            worktrees: Default::default(),
-        };
-        setup
-            .opts
-            .prepare(&setup.cfg.compaction, None, Some(setup.routes(false)))
-            .unwrap();
+        let home = IonHome::new(cwd.join("ion-home"));
+        home.update_config::<_, ConfigError>(|cfg| {
+            cfg.select_route(Route::new("local", "test", "http://127.0.0.1:8000/v1"));
+            Ok(())
+        })
+        .unwrap();
+        let (setup, _) =
+            Setup::load(home, &cli, crate::setup::startup::Mode::Headless, None).unwrap();
         let (rt, _) = setup.runtime(cwd.clone(), None).unwrap();
         let p = rt.profile();
         let names: Vec<_> = p.tools.specs().map(|tool| tool.name.as_str()).collect();

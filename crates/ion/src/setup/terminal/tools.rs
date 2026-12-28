@@ -2,13 +2,17 @@ use std::sync::Arc;
 
 use ion_agent::{RuntimeError, Session, ToolCatalog, ToolError, ToolUpdate};
 use ion_harness::{
-    config::{Config, ConfigError, Route},
+    config::{Config, ConfigError},
     mcp::McpConfig,
     resources::Resources,
-    routes::{bind, check_effort},
+    routes::bind,
 };
 
 use super::Host;
+use crate::setup::{
+    peer,
+    prepare::{Request, Selection},
+};
 
 impl Host<'_> {
     pub(super) fn accepted_setup(&self) -> crate::setup::Setup {
@@ -80,58 +84,48 @@ impl Host<'_> {
         retire: impl AsyncFnOnce(Resources, bool) -> Result<(), ToolError>,
     ) -> Result<ion_ui::Reload, String> {
         let settings = session.settings().await.map_err(|err| err.to_string())?;
-        let mut setup = self.setup.clone();
         let cfg = self.load_config().map_err(|err| err.to_string())?;
-        let route = self.binding(&cfg, &settings.model.provider.0, &settings.model.model.0);
-        let peer = super::super::peer::provider(&cfg, &settings.model.provider.0);
-        let meta = match &peer {
-            Some(p) => self.peer_meta(&cfg, p, &super::super::reopen::route_id(&settings.model)),
-            None => self.setup.meta(&cfg, route.as_ref()),
-        };
-        check_effort(route.as_ref(), settings.effort)
-            .map_err(|err| format!("{err}; choose /thinking first"))?;
-        setup.backend = if let Some(peer) = peer {
-            super::super::peer::backend(&setup.opts, &peer, &self.scope.borrow().current().env)
-                .map_err(|e| e.to_string())?
+        let model = &settings.model;
+        let selected = if let Some(peer) = peer::provider(&cfg, &model.provider.0) {
+            Selection::agent(peer, model.clone(), None)
         } else {
-            ion_agent::ExecutionBackend::Model(match route.as_ref() {
-                Some(route) => match bind(&setup.home, route) {
-                    Ok((client, _)) => client,
+            let route = self.binding(&cfg, &model.provider.0, &model.model.0);
+            let binding = match route.as_ref() {
+                Some(route) => match bind(&self.setup.home, route) {
+                    Ok(binding) => binding,
                     Err(
                         ConfigError::Credential(_) | ConfigError::Wire(ion_ai::WireError::Auth(_)),
-                    ) if !settings.model_available => super::unavailable_route(None).0,
+                    ) if !settings.model_available => super::unavailable_route(Some(model.clone())),
                     Err(err) => return Err(err.to_string()),
                 },
                 None if settings.model_available => {
                     return Err("Current model is unavailable; choose /model".into());
                 }
-                None => super::unavailable_route(None).0,
-            })
+                None => super::unavailable_route(Some(model.clone())),
+            };
+            Selection::native(binding, route, None, None)
         };
-        if settings.model_available && setup.backend.provider().is_some_and(|p| !p.available()) {
-            return Err("Current model is unavailable; run /login or choose /model".into());
-        }
-        setup.model = settings.model;
+        let resolved = self
+            .prepare(
+                &selected,
+                cfg,
+                Request::Reload {
+                    effort: settings.effort,
+                    model_available: settings.model_available,
+                },
+            )
+            .map_err(|err| err.to_string())?;
+        let meta = resolved.meta;
         let definitions = self.load_mcp().map_err(|err| err.to_string())?;
+        let setup = resolved
+            .session(definitions.clone(), self.setup.worktrees.clone())
+            .map_err(|err| err.to_string())?;
         let next = self
             .scope
             .borrow()
-            .prepare(cfg, route.as_ref(), Some(definitions));
-        setup.env = next.env.clone();
-        setup.cfg = next.cfg.clone();
-        // Reload tools and prompts, never the launch's access boundary.
-        setup.opts.tuning = self.cli.tuning.clone();
-        setup.opts.effort = settings.effort;
+            .prepare((*setup.cfg).clone(), None, Some(definitions));
         let mcp = next.mcp();
         let out = async {
-            setup
-                .opts
-                .prepare(
-                    &setup.cfg.compaction,
-                    route.as_ref().and_then(Route::effective_context_window),
-                    Some(setup.routes(!settings.model_available)),
-                )
-                .map_err(|err| err.to_string())?;
             let ((rt, workspace), setup) = tokio::task::spawn_blocking(move || {
                 let rt = setup.runtime(settings.cwd, mcp.as_ref())?;
                 Ok::<_, RuntimeError>((rt, setup))
@@ -174,10 +168,11 @@ impl Host<'_> {
         &self,
         session: &Session,
         cfg: Config,
-        route: Option<&Route>,
+        model: &ion_ai::ModelRef,
     ) -> Result<(Option<ToolUpdate>, Resources), RuntimeError> {
-        let next = self.scope.borrow().switch_model(cfg, route);
+        let next = self.scope.borrow().switch_model(cfg, None);
         let mut setup = self.setup.clone();
+        setup.model = model.clone();
         let subagents = session.catalog().active().spec("subagent").is_some();
         setup.cfg = next.cfg.clone();
         if next.env.same_binding(&self.scope.borrow().current().env) {

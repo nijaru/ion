@@ -1,45 +1,23 @@
 use super::{Host, Setup};
 use crate::{
     Result,
-    setup::{input, peer, profile, reopen::route_id, routes::custom_model},
+    setup::{
+        input, peer,
+        prepare::{Request, Resolved, Selection, Source},
+        reopen::route_id,
+        routes::custom_model,
+    },
 };
 use ion_agent::Session;
 use ion_ai::{Effort, ModelRef};
 use ion_harness::config::{AcpProvider, Config, Credentials, Route};
 use ion_harness::routes::{ModelBinding, check_effort};
-use ion_ui::{ModelMeta, ModelPricing, ModelSave, ModelSwitch};
+use ion_ui::{ModelMeta, ModelSave, ModelSwitch};
 
-enum Choice {
-    Model(Route),
-    Agent(AcpProvider),
-    Unconfigured,
-}
-
-impl Choice {
-    fn route(&self) -> Option<&Route> {
-        match self {
-            Self::Model(route) => Some(route),
-            _ => None,
-        }
-    }
-}
-
-struct Resolved {
-    cfg: Config,
-    backend: (ion_agent::ExecutionBackend, ModelRef),
-    meta: ModelMeta,
-    choice: Choice,
+struct Picked {
+    resolved: Resolved,
+    save: Option<Source>,
     env: Option<String>,
-    persist: bool,
-}
-
-impl Resolved {
-    fn owner(&self) -> Option<&str> {
-        match &self.backend.0 {
-            ion_agent::ExecutionBackend::Agent(peer) => Some(peer.peer_id()),
-            ion_agent::ExecutionBackend::Model(_) => None,
-        }
-    }
 }
 
 fn remember_id(cfg: &mut Config, id: &str, save: ModelSave) -> Result<()> {
@@ -73,28 +51,6 @@ impl Setup {
         let (p, m) = (&self.model.provider.0, &self.model.model.0);
         let route = custom_model(cfg, p, m).ok()?;
         (self.cfg.route(p, m).as_ref() == Some(&route)).then_some(route)
-    }
-
-    pub(super) fn meta(&self, cfg: &Config, route: Option<&Route>) -> ModelMeta {
-        let window = route.and_then(Route::effective_context_window);
-        ModelMeta {
-            context_window: profile::context_window(
-                self.opts.tuning.context_window,
-                window,
-                &cfg.compaction,
-            ),
-            default_effort: route.and_then(|r| r.default_effort),
-            efforts: route.map(Route::efforts),
-            fast: route.is_some_and(Route::default_fast),
-            pricing: route
-                .and_then(|r| r.effective_pricing())
-                .map(|p| ModelPricing {
-                    input: p.input,
-                    output: p.output,
-                    cache_read: p.cache_read,
-                    cache_write: p.cache_write,
-                }),
-        }
     }
 }
 
@@ -193,79 +149,69 @@ impl Host<'_> {
         &self,
         id: &str,
         options: ion_ui::ModelOptions,
-    ) -> std::result::Result<Resolved, String> {
-        let ion_ui::ModelOptions { save, fast, .. } = options;
+    ) -> std::result::Result<Picked, String> {
+        let ion_ui::ModelOptions { save, fast, effort } = options;
         let cfg = self.load_config().map_err(|e| e.to_string())?;
         let (p, m) = id.split_once('/').ok_or("Expected provider/model")?;
         let mut persist = save != ModelSave::Temporary;
-        let (backend, meta, env, choice) = if let Some(route) = self.route_in(&cfg, p, m) {
+        let (selection, fast, env) = if let Some(route) = self.route_in(&cfg, p, m) {
             self.scope.borrow().observe(&cfg, Some(&route));
             let binding =
                 ModelBinding::resolve(&self.setup.home, &route, fast, Credentials::Current)
                     .map_err(|e| e.to_string())?;
-            let mut meta = self.setup.meta(&cfg, Some(&route));
-            meta.fast = binding.fast;
             // A discovered endpoint must be resolvable on resume without rediscovery.
             persist |= self.binding(&cfg, p, m).as_ref() != Some(&route);
-            let (client, model) = binding.client;
             (
-                (ion_agent::ExecutionBackend::Model(client), model),
-                meta,
+                Selection::native(binding.client, Some(route), None, None),
+                binding.fast,
                 binding.env,
-                Choice::Model(route),
             )
         } else if let Some(peer) = peer::provider(&cfg, p) {
             if fast == Some(true) {
                 return Err("Fast mode is unavailable".into());
             }
-            let meta = self.peer_meta(&cfg, &peer, id);
-            let backend =
-                peer::backend(&self.setup.opts, &peer, &self.scope.borrow().current().env)
-                    .map_err(|e| e.to_string())?;
             let model = ModelRef {
                 provider: ion_ai::ProviderId(p.into()),
                 model: ion_ai::ModelId(m.into()),
             };
-            ((backend, model), meta, None, Choice::Agent(peer))
+            (Selection::agent(peer, model, None), false, None)
         } else if p == ion_harness::routes::UNCONFIGURED_PROVIDER {
-            let (client, model) = super::unavailable_route(None);
             persist = false;
             (
-                (ion_agent::ExecutionBackend::Model(client), model),
-                ModelMeta::default(),
+                Selection::native(super::unavailable_route(None), None, None, None),
+                false,
                 None,
-                Choice::Unconfigured,
             )
         } else {
             return Err(format!("unknown route {id}; configure it with ion use"));
         };
-        Ok(Resolved {
-            cfg,
-            backend,
-            meta,
-            choice,
+        let resolved = self
+            .prepare(&selection, cfg, Request::Select { effort, fast })
+            .map_err(|e| e.to_string())?;
+        Ok(Picked {
+            resolved,
+            save: persist.then_some(selection.source),
             env,
-            persist,
         })
     }
 
     fn remember_choice(
         &self,
-        choice: Choice,
+        choice: Source,
         id: &str,
         options: ion_ui::ModelOptions,
         meta: ModelMeta,
     ) -> std::result::Result<(), String> {
         match choice {
-            Choice::Model(route) => self.remember(route, options),
-            Choice::Agent(peer) => self.remember_peer(
+            Source::Native(_, Some(route)) => self.remember(route, options),
+            Source::Agent(peer) => self.remember_peer(
                 &peer,
                 id,
                 options.save,
                 meta.default_effort,
                 options.effort.or(meta.default_effort),
             ),
-            Choice::Unconfigured => Ok(()),
+            Source::Native(_, None) => Ok(()),
         }
     }
 
@@ -276,38 +222,17 @@ impl Host<'_> {
         excerpt: Option<String>,
     ) -> Result<ion_ui::Task<Self>> {
         let settings = current.settings().await?;
-        let resolved = self
+        let Picked { resolved, save, .. } = self
             .resolve_route(&target.id, target.options)
             .map_err(input)?;
         if resolved.owner() != target.owner.as_deref() {
             return Err(input("Execution owner changed; choose a model again").into());
         }
-        let Resolved {
-            cfg,
-            backend: (backend, model),
-            meta,
-            choice,
-            persist,
-            ..
-        } = resolved;
-        let mut setup = self.setup.clone();
-        setup.backend = backend;
-        setup.model = model;
-        setup.opts.tuning = self.tuning.borrow().clone();
-        setup.opts.effort = meta
-            .resolve_effort(&setup.backend, target.options.effort)
-            .map_err(input)?;
+        let meta = resolved.meta;
+        let mut setup = self.session_setup(resolved)?;
         // A handoff changes conversation ownership, not the checkout. Even a
         // --worktree launch must keep uncommitted edits and the exact subdirectory.
         setup.opts.worktree = Some(false);
-        let scope = self.scope.borrow().for_session(cfg, choice.route());
-        setup.env = scope.current().env.clone();
-        setup.cfg = scope.current().cfg.clone();
-        setup.opts.prepare_compaction(
-            &setup.cfg.compaction,
-            meta.context_window,
-            Some(setup.routes(true)),
-        )?;
         let open = crate::setup::Open {
             cwd: Some(settings.cwd),
             target: if self.cli.no_session {
@@ -316,11 +241,7 @@ impl Host<'_> {
                 crate::setup::Target::New(None)
             },
         };
-        let (session, workspace) = setup.open_scoped(open, &scope).await?;
-        let host = Self::new(self.setup, scope, self.cli, workspace);
-        host.tuning.replace(setup.opts.tuning);
-        host.prefs.set(self.prefs.get());
-        let mut task = ion_ui::Task::new(session, host);
+        let mut task = self.open_prepared(setup, open).await?;
         if let Err(err) = task.session.begin_conversation(excerpt).await {
             return crate::with_cleanup(
                 Err(err.into()),
@@ -329,7 +250,7 @@ impl Host<'_> {
                     .map_err(Into::into),
             );
         }
-        if persist
+        if let Some(choice) = save
             && let Err(err) = task
                 .host
                 .remember_choice(choice, &target.id, target.options, meta)
@@ -348,7 +269,11 @@ impl Host<'_> {
         options: ion_ui::ModelOptions,
     ) -> std::result::Result<(ModelSwitch, Option<String>), String> {
         let ion_ui::ModelOptions { effort, save, .. } = options;
-        let resolved = self.resolve_route(id, options)?;
+        let Picked {
+            resolved,
+            save: persist,
+            env,
+        } = self.resolve_route(id, options)?;
         // Revalidate even if config changed after the picker or cycle was built.
         let active = session.settings().await.map_err(|e| e.to_string())?;
         if resolved.owner() != active.peer_id.as_deref()
@@ -361,18 +286,18 @@ impl Host<'_> {
         {
             return Err("Execution owner changed; choose a model explicitly".into());
         }
-        let Resolved {
-            cfg,
-            backend,
-            meta,
-            choice,
-            env,
-            persist,
-        } = resolved;
         let (tools, next) = self
-            .prepare_tools(session, cfg, choice.route())
+            .prepare_tools(session, resolved.cfg, &resolved.model)
             .map_err(|e| e.to_string())?;
-        let selected = ModelSwitch::apply(session, backend, meta, effort, tools).await;
+        let meta = resolved.meta;
+        let selected = ModelSwitch::apply_resolved(
+            session,
+            (resolved.backend, resolved.model),
+            meta,
+            resolved.effort,
+            tools,
+        )
+        .await;
         let retired = self
             .retire(next, selected.is_ok())
             .await
@@ -381,7 +306,7 @@ impl Host<'_> {
             Ok(()) => err,
             Err(cleanup) => format!("{err}; closing unused tools: {cleanup}"),
         })?;
-        if persist {
+        if let Some(choice) = persist {
             let remembered = self.remember_choice(choice, id, options, meta);
             match remembered {
                 Ok(()) => {
