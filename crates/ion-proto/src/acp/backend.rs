@@ -295,6 +295,12 @@ fn model_value(
     let name = model.model.0.as_str();
     let offered =
         |id: &str| select.current == Some(id) || select.choices.iter().any(|(v, _)| *v == id);
+    if name == AGENT_DEFAULT_MODEL && !offered(name) {
+        let current = select
+            .current
+            .ok_or("Peer has no default model; select one with /model")?;
+        return Ok((current.to_owned(), false));
+    }
     if model.provider.0 == "antigravity" {
         if let Some(level) = effort {
             let id = format!("{name}-{}", level.label());
@@ -347,6 +353,9 @@ fn event(update: SessionUpdate) -> Option<AgentEvent> {
             let facts = match (ev.kind, ev.input) {
                 (Some("execute"), Some(args)) if args["command"].is_string() => {
                     Some(ToolFacts::Command(args["command"].as_str()?.into()))
+                }
+                (Some("edit" | "write"), Some(args)) if args["path"].is_string() => {
+                    Some(ToolFacts::Change(vec![args["path"].as_str()?.into()]))
                 }
                 (Some("read"), Some(args)) if args["path"].is_string() => Some(ToolFacts::Read {
                     paths: vec![args["path"].as_str()?.into()],

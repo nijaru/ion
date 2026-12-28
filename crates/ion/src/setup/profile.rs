@@ -78,8 +78,13 @@ impl Options {
         }
     }
 
+    pub(super) fn peer_restriction(&self) -> Option<&'static str> {
+        (self.review_bash || !self.tool_selection(None).allows_agent())
+            .then_some("ACP peer requires full access")
+    }
+
     pub(super) fn check_peer(&self) -> io::Result<()> {
-        if self.review_bash || !self.tool_selection(None).allows_agent() {
+        if self.peer_restriction().is_some() {
             return Err(input(
                 "ACP peers run their own tools and require full access without --no-tools, --review-bash, tool allowlists or exclusions",
             ));

@@ -6,6 +6,7 @@ use ion_agent::{CloseMode, Compaction, Run, Session};
 pub struct Task<H> {
     pub session: Session,
     pub host: H,
+    pub notice: Option<String>,
     pub(in crate::app) waits: Waits,
 }
 
@@ -20,6 +21,7 @@ impl<H: TuiHost> Task<H> {
         Self {
             session,
             host,
+            notice: None,
             waits: Waits::default(),
         }
     }

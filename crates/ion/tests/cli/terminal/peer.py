@@ -10,6 +10,8 @@ home = Path(os.environ['ION_HOME'])
 assert 'LAB_API_KEY' not in os.environ
 if sys.argv[1] == 'models':
     (home / 'listed').touch()
+    if (home / 'signed-out').exists():
+        sys.exit(1)
     print('neon-low\tNeon (Low)\nneon-high\tNeon (High)')
     print('carbon-low\tCarbon (Low)\ncarbon-high\tCarbon (High)')
     sys.exit()
@@ -39,8 +41,12 @@ for line in sys.stdin:
     method = msg.get('method')
     params = msg.get('params', {})
     if method == 'initialize':
-        result = dict(protocolVersion=1, agentCapabilities=dict(loadSession=True))
+        result = dict(protocolVersion=1, agentCapabilities=dict(loadSession=not (home / 'unsupported').exists()))
     elif method in ('session/new', 'session/load'):
+        if method == 'session/load' and (home / 'load-error').exists():
+            code = int((home / 'load-error').read_text())
+            send(id=msg['id'], error=dict(code=code, message='fixture failure'))
+            continue
         assert Path(params['cwd']).samefile(Path.cwd())
         assert params.get('sessionId', 'conversation') == 'conversation'
         result = dict(sessionId='conversation', configOptions=options())
@@ -53,6 +59,9 @@ for line in sys.stdin:
         if user == 'stall':
             text('waiting for stop')
             continue
+        if user == 'change':
+            update('tool_call', kind='edit', title='edit', toolCallId='edit', rawInput=dict(path='reported.txt'))
+            update('tool_call_update', toolCallId='edit', status='completed', rawOutput='reported')
         if user == 'review':
             update('agent_thought_chunk', content=dict(type='text', text='peer reasoning'))
             text('peer streaming')

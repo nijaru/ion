@@ -125,6 +125,9 @@ impl Setting {
 
     pub(in crate::app) fn lock_reason(self, app: &TuiApp) -> Option<&'static str> {
         match self {
+            Tool(_) | Ui(AutoCompact | Hints) if app.session.snapshot.peer().is_some() => {
+                Some("Managed by ACP peer")
+            }
             Ui(AutoCompact) if app.ui.auto_compact_locked => {
                 Some("Auto-compaction disabled by --no-compaction")
             }
@@ -239,6 +242,10 @@ impl TuiApp {
 
     pub(super) fn settings_menu(&mut self) {
         let rows = Setting::all()
+            .filter(|setting| {
+                self.session.snapshot.peer().is_none()
+                    || !matches!(setting, Ui(Tokens | CacheHit | Ttft | Tps))
+            })
             .map(|setting| PickerRow {
                 id: Choice::Setting(setting),
                 label: setting.text().0.into(),

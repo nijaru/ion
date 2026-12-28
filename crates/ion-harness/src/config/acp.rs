@@ -84,7 +84,8 @@ impl AcpProvider {
     }
 
     fn validate(&self) -> Result<(), String> {
-        if !valid_provider_id(&self.id)
+        if self.id.eq_ignore_ascii_case("ion")
+            || !valid_provider_id(&self.id)
             || PROVIDERS
                 .iter()
                 .any(|p| p.id.eq_ignore_ascii_case(&self.id))
@@ -136,6 +137,20 @@ impl Config {
                 model: id.into(),
                 default_effort,
             });
+        }
+    }
+
+    /// Remove only preferences owned by this peer, preserving native routes and defaults.
+    pub fn disable_acp(&mut self, id: &str) {
+        let belongs = |key: &str| key.split_once('/').is_some_and(|(p, _)| p == id);
+        self.acp.retain(|peer| peer.id != id);
+        self.acp_preferences.retain(|p| !belongs(&p.model));
+        self.enabled_models.retain(|key| !belongs(key));
+        if self.default_model.as_deref().is_some_and(belongs) {
+            self.default_model = None;
+        }
+        if self.last_model.as_deref().is_some_and(belongs) {
+            self.last_model = None;
         }
     }
 

@@ -141,7 +141,10 @@ impl Space {
         } = self;
         // Never spend the last warning or selected-choice row on chrome.
         let warning = u16::from(menu.warning.is_some() || has_status);
-        let context_lines = menu.screen.request().map_or(0, |r| r.view.len());
+        let context_lines = match &menu.screen {
+            MenuScreen::Handoff(h) => h.view.as_ref().map_or(0, |v| v.len()),
+            _ => menu.screen.request().map_or(0, |r| r.view.len()),
+        };
         let request = u16::from(context_lines > 0);
         let framed = h >= 4 && y > reserve + 1 + warning + request;
         let room = y.saturating_sub(reserve + 1 + u16::from(framed));

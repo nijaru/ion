@@ -313,6 +313,10 @@ impl TuiApp {
             }
             if let Some(request) = menu.screen.request_mut() {
                 request.view.paint(frame, context.clone());
+            } else if let MenuScreen::Handoff(h) = &mut menu.screen
+                && let Some(view) = &mut h.view
+            {
+                view.paint(frame, context.clone());
             }
             if let Some(y) = filter {
                 paint_filter(frame, *y, menu);

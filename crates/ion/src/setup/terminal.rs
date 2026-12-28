@@ -23,6 +23,7 @@ use crate::{
 
 use super::{Setup, ToolScope, discover};
 
+mod agents;
 mod credentials;
 mod models;
 mod providers;
@@ -206,6 +207,59 @@ impl TuiHost for Host<'_> {
 
     async fn discover_models(&self, provider: Option<String>) -> std::result::Result<(), String> {
         discover::refresh(&self.setup.home, &self.discovered, provider).await
+    }
+
+    fn antigravity_available(&self) -> bool {
+        ion_harness::config::AcpProvider::detect_antigravity().is_some()
+    }
+
+    async fn configure_agent(&self, id: &str, change: ion_ui::AgentChange) -> Result<(), String> {
+        self.edit_agent(id, change)
+            .await
+            .map_err(|err| err.to_string())
+    }
+
+    fn agent_model(&self, id: &str) -> Result<String, String> {
+        let cfg = self.load_config().map_err(|err| err.to_string())?;
+        if let Some(model) = super::peer::agent_model(&cfg, id, None).map_err(|e| e.to_string())? {
+            return Ok(model);
+        }
+        let setup = super::startup::launch(
+            &self.setup.home,
+            &cfg,
+            Some("ion"),
+            None,
+            None,
+            super::startup::Mode::Terminal,
+            &self.setup.opts,
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(super::reopen::route_id(&setup.model))
+    }
+
+    fn model_owner(&self, id: &str) -> Result<Option<String>, String> {
+        let cfg = self.load_config().map_err(|err| err.to_string())?;
+        let (p, _) = id.split_once('/').ok_or("Expected provider/model")?;
+        let Some(peer) = super::peer::provider(&cfg, p) else {
+            return Ok(None);
+        };
+        if let Some(reason) = self.setup.opts.peer_restriction() {
+            return Err(reason.into());
+        }
+        super::peer::identity(&peer)
+            .map(Some)
+            .map_err(|e| e.to_string())
+    }
+
+    async fn handoff(
+        &self,
+        current: &Session,
+        target: &ion_ui::Destination,
+        excerpt: Option<String>,
+    ) -> Result<Task<Self>, String> {
+        self.start_handoff(current, target, excerpt)
+            .await
+            .map_err(|e| e.to_string())
     }
 
     fn providers(&self) -> Result<Vec<ion_ui::ProviderInfo>, String> {

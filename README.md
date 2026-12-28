@@ -56,7 +56,7 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 | `Ctrl+Y`, `Alt+Y` | Restore cut text, then cycle through earlier cuts. |
 | `Ctrl+Z` | Suspend Ion in a Unix shell with job control. Run `fg` to resume. |
 | `Ctrl+L`, `/model` | Open the model picker. Press `Ctrl+L` again to manage providers without losing your draft. |
-| `Ctrl+P` | Cycle native models or the current ACP agent’s models. Use `/model` to switch agents. |
+| `Ctrl+P` | Cycle native models or the current ACP agent’s models. Use `/model` or `/agent` to switch agents. |
 | `Shift+Tab` | Cycle through the model’s supported thinking levels, wrapping to the provider default. Use `/thinking` to pick a level or save a default. |
 | `Ctrl+O` | Expand or collapse tool output without leaving the composer. |
 | `Ctrl+T` | Show or hide reasoning without changing the model’s effort. |
@@ -278,8 +278,10 @@ configuration and those resources without changing the model or working director
 ### Antigravity and other ACP agents
 
 Ion only uses agents you configure in `$ION_HOME/config.json`. Installing
-`agy` on `PATH` doesn’t enable Antigravity. Sign in with the agent’s CLI,
-not `ion login`, and add the agents you trust:
+`agy` on `PATH` doesn’t enable Antigravity. Sign in with `agy`, then select
+**Antigravity (Set up)** in `/agent` to refresh its models and enable it without
+changing your default model. Press `→` on a peer to refresh or disable it.
+You can also add trusted agents directly:
 
 ```json
 {
@@ -299,6 +301,8 @@ from `configOptions`. It sends no prompt. For agents without a model selector,
 use `PROVIDER/default` to keep the agent’s own model.
 
 ```sh
+ion --agent antigravity --model gemini-4-neon
+ion --agent ion                          # Use the built-in agent
 ion models --refresh-acp                 # Refresh explicitly configured agents
 ion use antigravity gemini-4-neon        # Pin a model from the listing
 ion --model antigravity/gemini-4-neon --thinking high --prompt "Review this diff"
@@ -320,10 +324,12 @@ When the peer requests permission, press `Alt+R` to review and allow once or
 deny. Print mode never grants permission. A peer can act without asking.
 
 Ion applies model and effort changes on the same peer before the next prompt.
-Switching agents or returning to a native model carries the public conversation
-forward. `/resume` and `--session` reuse the saved route and try `session/load`
-on a matching peer. If loading fails, Ion reports why and keeps the saved
-binding. It never substitutes a fresh session. [Execution and recovery details](docs/architecture.md#native-session-ownership).
+Use `/agent ID` or `/agent ion` to switch owners. In a nonempty conversation,
+choose whether to bring a bounded excerpt of recent public context (`Tab` to
+preview) or start empty. Both open a new conversation in the same checkout,
+without sending a prompt. `Esc` cancels. `/resume` and `--session` reuse the
+saved route and try `session/load` on the next prompt. If the peer cannot
+resume, Ion keeps the saved binding and offers history or a new conversation. [Execution and recovery details](docs/architecture.md#native-session-ownership).
 
 For a one-shot invocation without configuring a provider, use
 [`ion acp connect`](#automation-and-rust-sdk):

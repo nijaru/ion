@@ -14,6 +14,13 @@ pub(super) struct Snapshot {
 }
 
 impl Snapshot {
+    pub fn peer(&self) -> Option<&str> {
+        self.settings
+            .as_ref()
+            .filter(|s| s.peer_id.is_some())
+            .map(|s| s.model.provider.0.as_str())
+    }
+
     pub async fn read(
         session: &SessionClient,
         host: &impl TuiHost,

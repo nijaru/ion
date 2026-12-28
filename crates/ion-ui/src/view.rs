@@ -346,7 +346,7 @@ impl Viewport {
         let evidence = |item: &Item| {
             matches!(
                 item.kind,
-                ItemKind::Tool { .. } | ItemKind::Compaction { .. }
+                ItemKind::Tool { .. } | ItemKind::Compaction { .. } | ItemKind::Handoff(_)
             )
         };
         // A separator, a label and at least one row of output.

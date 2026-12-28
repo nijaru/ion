@@ -73,7 +73,7 @@ impl From<String> for AgentSetupError {
     }
 }
 
-/// Route for a fixed-model peer with no selector. Never sent as a config value.
+/// Use a fixed-model peer or retain the peer's current selection when no model was specified.
 pub const AGENT_DEFAULT_MODEL: &str = "default";
 
 pub trait AgentBackend: Send + Sync {

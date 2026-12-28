@@ -79,7 +79,8 @@ impl Index {
 /// calls need not stay resident just to remember file paths and verdicts.
 fn index_record(rec: Cow<'_, Record>) -> Option<Record> {
     let entry = match &rec.entry {
-        Entry::TurnStarted { .. }
+        Entry::Handoff { .. }
+        | Entry::TurnStarted { .. }
         | Entry::OperatorStarted { .. }
         | Entry::SteerAdmitted { .. }
         | Entry::AgentMessage { .. }
@@ -481,6 +482,10 @@ fn project<'a>(
     let mut steers: Vec<(Seq, &Message)> = Vec::new();
     for rec in records.iter().filter(|rec| rec.seq > covered) {
         match &rec.entry {
+            Entry::Handoff { excerpt } => out.messages.push(MessageView {
+                role: Role::User,
+                parts: vec![Part::View(View::Text(excerpt.into()))],
+            }),
             Entry::TurnStarted { input, .. } => {
                 model = None;
                 out.messages.extend(

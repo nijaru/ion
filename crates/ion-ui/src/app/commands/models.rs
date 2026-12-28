@@ -4,11 +4,11 @@ use crate::{PickerRow, TuiApp, app::model_list::Models};
 #[derive(Default)]
 pub(in crate::app) struct ModelBrowser {
     pub models: Models,
+
     pub default_model: Option<Choice>,
     pub(super) filter: Option<String>,
     pub(super) navigated: bool,
-    // Length of the cycle-ordered prefix before search and provider filtering.
-    pub promoted: usize,
+    pub promoted: std::collections::HashSet<String>,
     pub browse_len: usize,
     // Only literal, saved lists are safe to edit directly. Keep the displayed snapshot for CAS.
     pub(super) favorites: Option<Vec<String>>,
@@ -461,10 +461,18 @@ impl TuiApp {
         if let Some(Choice::Model(id)) = self.current_model()
             && !rows.iter().chain(&catalog.offline).any(|r| r.id == id)
         {
+            // The peer's default is a usable selector even after live options
+            // replace the cold catalog with concrete model names.
+            let available = self.session.snapshot.peer().is_some_and(|peer| {
+                catalog.agents.contains(peer)
+                    && id
+                        .split_once('/')
+                        .is_some_and(|(_, m)| m == ion_agent::AGENT_DEFAULT_MODEL)
+            });
             rows.push(PickerRow {
                 label: id.clone(),
                 id,
-                available: false,
+                available,
             });
         }
         catalog
@@ -530,7 +538,6 @@ impl TuiApp {
         } else {
             Discovery::Refreshing
         };
-        menu.warning = refresh.and_then(Result::err);
         // Cycle order can include placeholders for unresolved patterns. Only
         // promote real catalog rows into the favorites prefix.
         let catalog_ids: std::collections::HashSet<_> =
@@ -539,12 +546,16 @@ impl TuiApp {
         scoped.retain(|r| catalog_ids.contains(&r.id) && seen.insert(r.id.clone()));
         snapshot.rows.retain(|r| seen.insert(r.id.clone()));
         snapshot.offline.retain(|r| seen.insert(r.id.clone()));
-        browser.promoted = scoped.len();
+        browser.promoted = scoped.iter().map(|row| row.id.clone()).collect();
         let browse_len = scoped.len() + snapshot.rows.len();
         let default = snapshot.default_model.take().map(Choice::Model);
+        browser.models.agents = std::mem::take(&mut snapshot.agents);
         let (rest, facts) = catalog(snapshot, menu.active.as_ref(), default.as_ref());
         let mut rows = Choice::rows(scoped, Choice::Model);
         rows.extend(rest);
+        browser
+            .models
+            .prioritize(&mut rows[..browse_len], self.session.snapshot.peer());
         browser.favorites = favorites;
         browser.default_model = default;
         browser.models.facts = facts;
@@ -573,6 +584,18 @@ impl TuiApp {
             // Discovery can fill in context windows without changing any IDs.
             browser.models.measure_rows(menu.picker.rows());
         }
+        // Native discovery never probes peers. Its failures must not hide the
+        // selected peer's identity or launch policy.
+        menu.warning = refresh
+            .and_then(Result::err)
+            .filter(|_| !menu.selected_peer());
+    }
+}
+
+impl Menu {
+    pub(in crate::app) fn selected_peer(&self) -> bool {
+        matches!((&self.screen, self.picker.selected().map(|r| &r.id)),
+            (MenuScreen::Models(browser), Some(Choice::Model(id))) if browser.models.peer(id).is_some())
     }
 }
 

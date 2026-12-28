@@ -131,6 +131,7 @@ pub(super) async fn select<H: TuiHost>(
     let next = match action {
         Action::Switch(target) => host.open(session, Some(target)).await?,
         Action::New => host.open(session, None).await?,
+        Action::Handoff(target, excerpt) => host.handoff(session, target, excerpt.clone()).await?,
         Action::Fork(target) => host.fork(session, target).await?,
         Action::CloneSession => host.clone_session(session).await?,
         Action::Tree(target) => host.tree(session, target).await?,

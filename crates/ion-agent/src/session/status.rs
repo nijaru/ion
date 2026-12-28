@@ -75,6 +75,8 @@ pub struct SessionSettings {
     pub quota: Option<ion_ai::QuotaFeed>,
     pub model: ModelRef,
     pub model_available: bool,
+    /// Stable identity of the executing peer, independent of the current catalog.
+    pub peer_id: Option<String>,
     pub compaction_model: Option<ModelRef>,
     pub compaction_available: bool,
     pub effort: Option<Effort>,

@@ -75,6 +75,9 @@ impl MenuScreen {
     pub(in crate::app) fn detail(&self) -> Option<&str> {
         match self {
             Manage(detail) => Some(detail),
+            Agents => Some("Ion uses built-in tools · ACP peers run their own tools"),
+            ManageAgent(_) => Some("External ACP agent · peer tools"),
+            Handoff(h) => Some(h.detail()),
             Job { detail, .. } => detail.as_deref(),
             ControlInput => Some("Recorded locally · not for secrets"),
             _ => None,
@@ -99,7 +102,14 @@ impl Menu {
     pub fn filterable(&self) -> bool {
         !matches!(
             self.screen,
-            Thinking | Speed | Manage(_) | Discard | Review(_) | Job { .. }
+            Thinking
+                | Speed
+                | Manage(_)
+                | ManageAgent(_)
+                | Handoff(_)
+                | Discard
+                | Review(_)
+                | Job { .. }
         )
     }
 
@@ -138,6 +148,9 @@ impl Menu {
 
     pub fn title(&self) -> String {
         let title = match &self.screen {
+            Agents => "Agent",
+            ManageAgent(id) => return format!("ACP · {id}"),
+            Handoff(h) => return h.title(),
             Models(_) => "Model",
             ModelProvider => "Filter by provider",
             Scoped(_) => "Selected models",
@@ -213,6 +226,12 @@ impl Menu {
             Tree { loading: true } => "Loading session tree…",
             Sessions(b) if b.loading() && !empty && !browsing => "Searching older sessions…",
             Sessions(b) if b.loading() => "Loading sessions…",
+            Models(b)
+                if self.query.trim().eq_ignore_ascii_case("antigravity")
+                    && !b.models.agents.contains("antigravity") =>
+            {
+                "Set up Antigravity with /agent"
+            }
             Models(_) if browsing => "No models configured",
             Scoped(_) if empty => "No models configured · Use /providers",
             Sessions(b) if b.named_only && browsing => "No named sessions · Ctrl+N to show all",
@@ -314,7 +333,7 @@ impl Menu {
                 None
             }
             Scoped(_) | Prompts | Fork | Changes | Commands => None,
-            ModelProvider | Providers | Sessions(_) | Login | Logout
+            Agents | ModelProvider | Providers | Sessions(_) | Login | Logout
                 if !self.query.trim().is_empty() =>
             {
                 None

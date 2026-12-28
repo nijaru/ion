@@ -1,0 +1,155 @@
+use super::{Choice, MenuScreen, TuiApp, decision::RequestView};
+use crate::{AgentChange, Destination, Key, PickerRow, TuiHost};
+use ion_agent::AgentErrorKind;
+use ion_harness::config::ANTIGRAVITY;
+
+fn row(id: Choice, label: impl Into<String>) -> PickerRow<Choice> {
+    PickerRow {
+        id,
+        label: label.into(),
+        available: true,
+    }
+}
+
+pub(in crate::app) struct Handoff {
+    pub(super) target: Destination,
+    pub(super) excerpt: String,
+    pub(in crate::app) view: Option<RequestView>,
+    failure: Option<AgentErrorKind>,
+    ephemeral: bool,
+}
+
+impl Handoff {
+    pub(super) fn title(&self) -> String {
+        let label = match self.failure {
+            Some(AgentErrorKind::SessionNotFound) => "Saved session not found",
+            Some(AgentErrorKind::ResumeUnsupported) => "Resume unsupported",
+            _ if self.target.owner.is_some() => "Switch to ACP",
+            _ => "Switch to Ion",
+        };
+        if self
+            .target
+            .id
+            .starts_with(ion_harness::routes::UNCONFIGURED_PROVIDER)
+        {
+            return format!("{label} · no native model configured");
+        }
+        format!("{label} · {}", self.target.id)
+    }
+
+    pub(super) fn detail(&self) -> &'static str {
+        if self.ephemeral {
+            "Same workspace · replaces this memory-only conversation"
+        } else {
+            "New conversation · same workspace · nothing sent until you prompt"
+        }
+    }
+
+    pub(super) fn preview(&mut self, key: Key, width: u16) {
+        if key == Key::Tab {
+            self.view = self
+                .view
+                .is_none()
+                .then(|| RequestView::excerpt(&self.excerpt, width));
+        } else if let Some(view) = &mut self.view {
+            view.page(key == Key::PageDown);
+        }
+    }
+}
+
+impl TuiApp {
+    pub(in crate::app) async fn agents(&mut self, host: &impl TuiHost) -> Result<(), String> {
+        let peers = host.models().await?.agents;
+        let mut rows = vec![row(Choice::Agent("ion".into()), "Ion · built-in")];
+        for id in &peers {
+            rows.push(row(Choice::Agent(id.clone()), format!("{id} · ACP")));
+        }
+        if !peers.contains(ANTIGRAVITY) && host.antigravity_available() {
+            rows.push(row(
+                Choice::ConfigureAgent(ANTIGRAVITY.into(), AgentChange::EnableAntigravity),
+                "Antigravity (Set up)",
+            ));
+        }
+        let active = self.session.snapshot.peer().unwrap_or("ion");
+        self.open_menu(MenuScreen::Agents, rows, Some(Choice::Agent(active.into())));
+        Ok(())
+    }
+
+    pub(super) fn manage_agent(&mut self, id: String) {
+        let rows = vec![
+            row(Choice::Agent(id.clone()), "Switch agent"),
+            row(Choice::Browse(id.clone()), "Browse models"),
+            row(
+                Choice::ConfigureAgent(id.clone(), AgentChange::Refresh),
+                "Refresh models",
+            ),
+            row(
+                Choice::ConfigureAgent(id.clone(), AgentChange::Disable),
+                "Disable agent",
+            ),
+        ];
+        self.push_menu(MenuScreen::ManageAgent(id), rows, None);
+    }
+
+    pub(in crate::app) async fn agent_failure(
+        &mut self,
+        session: &ion_agent::Session,
+        reason: AgentErrorKind,
+    ) {
+        let Some(settings) = &self.session.snapshot.settings else {
+            return;
+        };
+        let peer = &settings.model.provider.0;
+        match reason {
+            AgentErrorKind::AuthRequired => {
+                self.session.warning = Some(format!("Sign in with {peer} first"))
+            }
+            AgentErrorKind::SessionNotFound | AgentErrorKind::ResumeUnsupported => {
+                let target = Destination {
+                    id: format!("{peer}/{}", settings.model.model.0),
+                    owner: settings.peer_id.clone(),
+                    options: crate::ModelOptions {
+                        effort: settings.effort,
+                        ..Default::default()
+                    },
+                };
+                match session.handoff_excerpt().await {
+                    Ok(Some(excerpt)) => self.offer_handoff(target, excerpt, Some(reason)),
+                    Ok(None) => {}
+                    Err(err) => self.session.warning = Some(err.to_string()),
+                }
+            }
+            AgentErrorKind::Other => {}
+        }
+    }
+
+    pub(in crate::app) fn offer_handoff(
+        &mut self,
+        target: Destination,
+        excerpt: String,
+        failure: Option<AgentErrorKind>,
+    ) {
+        let mut rows = Vec::new();
+        if failure.is_some() {
+            rows.push(row(Choice::History, "View history"));
+        }
+        let size = excerpt.len().div_ceil(1024);
+        rows.push(row(
+            Choice::Continue,
+            format!("Continue with recent context (~{size} KiB)"),
+        ));
+        rows.push(row(Choice::StartEmpty, "Start empty"));
+        self.ui.status = None;
+        self.open_menu(
+            MenuScreen::Handoff(Handoff {
+                target,
+                excerpt,
+                failure,
+                view: None,
+                ephemeral: self.session.snapshot.ephemeral,
+            }),
+            rows,
+            None,
+        );
+    }
+}

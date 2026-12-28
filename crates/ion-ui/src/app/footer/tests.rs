@@ -27,12 +27,51 @@ fn footer() -> Snapshot {
             context_tokens: None,
             auto_compact: true,
             model_available: true,
+            peer_id: None,
             quota: None,
             compaction_model: None,
             compaction_available: true,
         }),
         dir: "project (main)".into(),
         ..Snapshot::default()
+    }
+}
+
+#[test]
+fn external_identity_outlasts_native_telemetry_and_workspace() {
+    let mut f = footer();
+    let s = f.settings.as_mut().unwrap();
+    s.peer_id = Some("trusted-command".into());
+    s.model.provider.0 = "antigravity".into();
+    s.model.model.0 = "gemini-4-neon".into();
+    s.auto_compact = false;
+    s.context_window = Some(100_000);
+    s.context_tokens = Some(92_000);
+    let mut usage = SessionUsage::default();
+    usage.totals.input = 1500;
+    usage.last = Some(usage.totals);
+    let opts = StatusOptions {
+        show_tokens: true,
+        show_cache_hit: true,
+        show_ttft: true,
+        show_tps: true,
+    };
+    for w in [6, 12, 18, 24, 36, 80, 140] {
+        for h in [6, 24] {
+            let rows = f.lines(w, h, &usage, opts, 1);
+            let label = rows.last().unwrap().text();
+            assert!(label.contains("ACP"), "{label}");
+            if w >= 18 {
+                assert!(label.contains("antigravity"));
+            }
+            if w >= 36 {
+                assert!(label.contains("ACP · antigravity/gemini-4-neon"));
+            }
+            for text in ["manual", "%", "100k", "high", "1.5k"] {
+                assert!(!label.contains(text), "{label}");
+            }
+            assert!(width(&label, w) <= usize::from(w));
+        }
     }
 }
 

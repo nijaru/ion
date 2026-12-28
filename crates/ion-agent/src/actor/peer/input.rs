@@ -32,11 +32,15 @@ pub(super) fn prepare(
         .collect();
     // A resumed peer knows its own prior replies but not intervening public
     // operator results. The context index already excludes private (!!) turns.
-    let handoff = excerpts(records, since, resumed);
+    let handoff = excerpt(records, since, resumed);
     (inputs, handoff)
 }
 
-fn excerpts(records: &[Record], since: crate::Seq, resumed: bool) -> Option<String> {
+pub(in crate::actor) fn excerpt(
+    records: &[Record],
+    since: crate::Seq,
+    resumed: bool,
+) -> Option<String> {
     let mut lines = Vec::new();
     let mut room = 8192usize;
     for rec in records.iter().rev() {
@@ -54,6 +58,10 @@ fn excerpts(records: &[Record], since: crate::Seq, resumed: bool) -> Option<Stri
                 format!("Ion tool {tool} ({status:?}): {model_view}")
             }
             _ if resumed => continue,
+            // The first request receives exactly the approved preview. Subsequent
+            // transfers can include it only within the same bounded budget.
+            Entry::Handoff { excerpt } if lines.is_empty() => return Some(excerpt.clone()),
+            Entry::Handoff { excerpt } => format!("Earlier handoff: {excerpt}"),
             Entry::TurnStarted { input, .. } | Entry::SteerAdmitted { input, .. }
                 if rec.seq <= since =>
             {

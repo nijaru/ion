@@ -52,6 +52,13 @@ Stop waits for the prompt reply. A disconnect or recovery with an outstanding
 intent records `AgentInterrupted` and fails the turn with unknown effects,
 even if stop was requested. No model retry policy applies.
 
+The terminal compares execution identities, not model labels. When changing
+owners with public history, `Session::handoff_excerpt` reads the settled
+context index (never private operator turns). After confirmation, a fresh
+actor in the same workspace commits the approved `Handoff`, if any, and
+`ModelSelected` together. The excerpt is history, not a submitted turn. The
+old writer stays attached until the destination opens successfully.
+
 Only the session owner can request a [runtime reconfiguration](../crates/ion-agent/src/actor/reconfigure.rs).
 The actor publishes active tools from the installed profile. The settings menu reads one `CatalogHandle::active()` snapshot per frame; tool availability is not a display preference. Tool calls see their own frozen catalog. A model switch
 prepares the catalog, commits the selection, then installs the provider and

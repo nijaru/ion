@@ -128,12 +128,14 @@ impl Host<'_> {
             .then_some(settings.cwd);
         let cfg = self.load_config()?;
         let explicit = self.cli.model.as_deref();
-        let mut selected = startup::resolve(
+        let mut selected = startup::launch(
             &setup.home,
             &cfg,
+            self.cli.agent.as_deref(),
             explicit,
             target.saved(),
             startup::Mode::Terminal,
+            &setup.opts,
         )?;
         // If no default route is configured, keep a live temporary custom binding.
         if selected.model.provider.0 == UNCONFIGURED_PROVIDER

@@ -12,6 +12,34 @@ use ion_ui::{ModelMeta, ModelPricing, ModelSave, ModelSwitch};
 enum Choice {
     Model(Route),
     Agent(AcpProvider),
+    Unconfigured,
+}
+
+impl Choice {
+    fn route(&self) -> Option<&Route> {
+        match self {
+            Self::Model(route) => Some(route),
+            _ => None,
+        }
+    }
+}
+
+struct Resolved {
+    cfg: Config,
+    backend: (ion_agent::ExecutionBackend, ModelRef),
+    meta: ModelMeta,
+    choice: Choice,
+    env: Option<String>,
+    persist: bool,
+}
+
+impl Resolved {
+    fn owner(&self) -> Option<&str> {
+        match &self.backend.0 {
+            ion_agent::ExecutionBackend::Agent(peer) => Some(peer.peer_id()),
+            ion_agent::ExecutionBackend::Model(_) => None,
+        }
+    }
 }
 
 fn remember_id(cfg: &mut Config, id: &str, save: ModelSave) -> Result<()> {
@@ -161,26 +189,14 @@ impl Host<'_> {
         Ok(())
     }
 
-    pub(super) async fn switch_route(
+    fn resolve_route(
         &self,
-        session: &Session,
         id: &str,
         options: ion_ui::ModelOptions,
-    ) -> std::result::Result<(ModelSwitch, Option<String>), String> {
-        let ion_ui::ModelOptions { effort, save, fast } = options;
+    ) -> std::result::Result<Resolved, String> {
+        let ion_ui::ModelOptions { save, fast, .. } = options;
         let cfg = self.load_config().map_err(|e| e.to_string())?;
         let (p, m) = id.split_once('/').ok_or("Expected provider/model")?;
-        // Revalidate the owner at the switch boundary: config may have changed
-        // since the cycle list was built, even under the same provider name.
-        if save == ModelSave::Temporary {
-            let active = session.settings().await.map_err(|e| e.to_string())?.model;
-            let accepted = self.scope.borrow();
-            if peer::provider(&accepted.current().cfg, &active.provider.0)
-                != peer::provider(&cfg, p)
-            {
-                return Err("Execution owner changed; choose a model explicitly".into());
-            }
-        }
         let mut persist = save != ModelSave::Temporary;
         let (backend, meta, env, choice) = if let Some(route) = self.route_in(&cfg, p, m) {
             self.scope.borrow().observe(&cfg, Some(&route));
@@ -211,15 +227,148 @@ impl Host<'_> {
                 model: ion_ai::ModelId(m.into()),
             };
             ((backend, model), meta, None, Choice::Agent(peer))
+        } else if p == ion_harness::routes::UNCONFIGURED_PROVIDER {
+            let (client, model) = super::unavailable_route(None);
+            persist = false;
+            (
+                (ion_agent::ExecutionBackend::Model(client), model),
+                ModelMeta::default(),
+                None,
+                Choice::Unconfigured,
+            )
         } else {
             return Err(format!("unknown route {id}; configure it with ion use"));
         };
-        let route = match &choice {
-            Choice::Model(route) => Some(route),
-            Choice::Agent(_) => None,
+        Ok(Resolved {
+            cfg,
+            backend,
+            meta,
+            choice,
+            env,
+            persist,
+        })
+    }
+
+    fn remember_choice(
+        &self,
+        choice: Choice,
+        id: &str,
+        options: ion_ui::ModelOptions,
+        meta: ModelMeta,
+    ) -> std::result::Result<(), String> {
+        match choice {
+            Choice::Model(route) => self.remember(route, options),
+            Choice::Agent(peer) => self.remember_peer(
+                &peer,
+                id,
+                options.save,
+                meta.default_effort,
+                options.effort.or(meta.default_effort),
+            ),
+            Choice::Unconfigured => Ok(()),
+        }
+    }
+
+    pub(super) async fn start_handoff(
+        &self,
+        current: &Session,
+        target: &ion_ui::Destination,
+        excerpt: Option<String>,
+    ) -> Result<ion_ui::Task<Self>> {
+        let settings = current.settings().await?;
+        let resolved = self
+            .resolve_route(&target.id, target.options)
+            .map_err(input)?;
+        if resolved.owner() != target.owner.as_deref() {
+            return Err(input("Execution owner changed; choose a model again").into());
+        }
+        let Resolved {
+            cfg,
+            backend: (backend, model),
+            meta,
+            choice,
+            persist,
+            ..
+        } = resolved;
+        let mut setup = self.setup.clone();
+        setup.backend = backend;
+        setup.model = model;
+        setup.opts.tuning = self.tuning.borrow().clone();
+        setup.opts.effort = meta.resolve_effort(target.options.effort).map_err(input)?;
+        // A handoff changes conversation ownership, not the checkout. Even a
+        // --worktree launch must keep uncommitted edits and the exact subdirectory.
+        setup.opts.worktree = Some(false);
+        let scope = self.scope.borrow().for_session(cfg, choice.route());
+        setup.env = scope.current().env.clone();
+        setup.cfg = scope.current().cfg.clone();
+        setup.opts.prepare_compaction(
+            &setup.cfg.compaction,
+            meta.context_window,
+            setup.routes(true),
+        )?;
+        let open = crate::setup::Open {
+            cwd: Some(settings.cwd),
+            target: if self.cli.no_session {
+                crate::setup::Target::Memory
+            } else {
+                crate::setup::Target::New(None)
+            },
         };
+        let (session, workspace) = setup.open_scoped(open, &scope).await?;
+        let host = Self::new(self.setup, scope, self.cli, workspace);
+        host.tuning.replace(setup.opts.tuning);
+        host.prefs.set(self.prefs.get());
+        let mut task = ion_ui::Task::new(session, host);
+        if let Err(err) = task.session.begin_conversation(excerpt).await {
+            return crate::with_cleanup(
+                Err(err.into()),
+                task.close(ion_agent::CloseMode::Drain)
+                    .await
+                    .map_err(Into::into),
+            );
+        }
+        if persist
+            && let Err(err) = task
+                .host
+                .remember_choice(choice, &target.id, target.options, meta)
+        {
+            task.notice = Some(format!(
+                "Switched, but could not save model preferences: {err}"
+            ));
+        }
+        Ok(task)
+    }
+
+    pub(super) async fn switch_route(
+        &self,
+        session: &Session,
+        id: &str,
+        options: ion_ui::ModelOptions,
+    ) -> std::result::Result<(ModelSwitch, Option<String>), String> {
+        let ion_ui::ModelOptions { effort, save, .. } = options;
+        let resolved = self.resolve_route(id, options)?;
+        // Revalidate even if config changed after the picker or cycle was built.
+        let active = session.settings().await.map_err(|e| e.to_string())?;
+        if resolved.owner() != active.peer_id.as_deref()
+            && (save == ModelSave::Temporary
+                || session
+                    .handoff_excerpt()
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .is_some())
+        {
+            return Err("Execution owner changed; choose a model explicitly".into());
+        }
+        let Resolved {
+            cfg,
+            backend,
+            meta,
+            choice,
+            env,
+            persist,
+        } = resolved;
         let (tools, next) = self
-            .prepare_tools(session, cfg, route)
+            .prepare_tools(session, cfg, choice.route())
             .map_err(|e| e.to_string())?;
         let selected = ModelSwitch::apply(session, backend, meta, effort, tools).await;
         let retired = self
@@ -231,16 +380,7 @@ impl Host<'_> {
             Err(cleanup) => format!("{err}; closing unused tools: {cleanup}"),
         })?;
         if persist {
-            let remembered = match choice {
-                Choice::Model(route) => self.remember(route, options),
-                Choice::Agent(peer) => self.remember_peer(
-                    &peer,
-                    id,
-                    save,
-                    meta.default_effort,
-                    effort.or(meta.default_effort),
-                ),
-            };
+            let remembered = self.remember_choice(choice, id, options, meta);
             match remembered {
                 Ok(()) => {
                     if save != ModelSave::Temporary {

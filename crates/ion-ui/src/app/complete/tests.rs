@@ -128,9 +128,9 @@ fn partial_popup_scrolls_selection_without_filling_inline_dock() {
     assert!(row(frame, 2).starts_with(" /"));
     assert!(row(frame, 3).starts_with('─'));
     assert!(row(frame, 4).starts_with(" › /model"));
-    assert!(row(frame, 5).starts_with("   /thinking"));
+    assert!(row(frame, 5).starts_with("   /agent"));
 
-    feed(&mut app, b"\x1b[B\x1b[B");
+    feed(&mut app, b"\x1b[B\x1b[B\x1b[B");
     app.render(Instant::now(), &mut out).unwrap();
     let frame = out.shadow().unwrap();
     assert!(row(frame, 4).starts_with("   /thinking"));
@@ -180,6 +180,7 @@ fn file_app() -> TuiApp {
         context_tokens: None,
         auto_compact: false,
         model_available: true,
+        peer_id: None,
         quota: None,
         compaction_model: None,
         compaction_available: true,

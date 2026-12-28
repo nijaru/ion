@@ -39,6 +39,7 @@ fn workflow(w: u16, h: u16, session: &ion_agent::Session) -> String {
         context_tokens: Some(4096),
         auto_compact: true,
         model_available: true,
+        peer_id: None,
         quota: None,
         compaction_model: None,
         compaction_available: true,

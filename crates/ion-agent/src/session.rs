@@ -207,6 +207,18 @@ impl Session {
         self.ask(|tx| Command::Reconfigure { change, tx }).await
     }
 
+    /// Preview bounded public context from the settled working set, excluding private commands.
+    pub async fn handoff_excerpt(&self) -> Result<Option<String>, RuntimeError> {
+        self.ask(|tx| Command::HandoffExcerpt { tx }).await
+    }
+
+    /// Commit an explicit destination and optional approved context to a fresh journal.
+    /// Does not start work or inherit a peer session.
+    pub async fn begin_conversation(&self, excerpt: Option<String>) -> Result<(), RuntimeError> {
+        self.ask(|tx| Command::BeginConversation { excerpt, tx })
+            .await
+    }
+
     /// Records an explicit idle selection before using the new model.
     pub async fn set_model(
         &self,

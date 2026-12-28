@@ -124,6 +124,7 @@ impl TuiApp {
         let rows = draft.rows();
         let mut models = Models::default();
         models.facts = catalog.facts;
+        models.agents = catalog.agents;
         models.measure_rows(&rows);
         let browser = ScopedBrowser {
             draft,
@@ -342,6 +343,7 @@ impl Menu {
             self.warning = result.err();
         }
         browser.models.facts = catalog.facts;
+        browser.models.agents = catalog.agents;
         let all = host.cycle_order(catalog.rows, &[]);
         if all == draft.all {
             browser.models.measure_rows(self.picker.rows());

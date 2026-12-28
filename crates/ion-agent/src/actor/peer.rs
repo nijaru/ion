@@ -15,6 +15,7 @@ use crate::{
 };
 
 mod input;
+pub(super) use input::excerpt;
 
 impl SessionActor {
     pub(super) async fn close_peer(&mut self) {

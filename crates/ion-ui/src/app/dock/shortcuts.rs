@@ -141,6 +141,13 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
             .unwrap_or_else(|| vec![Row::plain(clip(esc, w), DIM)]);
     }
     let actions: &[&str] = match &menu.screen {
+        MenuScreen::Handoff(h) if h.view.is_some() => {
+            &[select, "Tab hide", "PgUp/PgDn scroll", "Esc cancel"]
+        }
+        MenuScreen::Handoff(_) => &[select, "Tab preview", "Esc cancel"],
+        MenuScreen::Agents if matches!(choice, Some(Choice::Agent(id)) if id != "ion") => {
+            &["Enter switch", "→ manage", exit]
+        }
         _ if saving => &[select, exit],
         MenuScreen::ControlInput => &[select, exit],
         MenuScreen::Question(_) | MenuScreen::Review(_) => {
@@ -162,6 +169,13 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
             "Connection conflict: ion use PROVIDER MODEL --endpoint URL",
             exit,
         ],
+        MenuScreen::Models(b) if menu.selected_peer() => {
+            let reason = selected.and_then(|row| match &row.id {
+                Choice::Model(id) => b.models.facts.get(id)?.restriction,
+                _ => None,
+            });
+            &[reason.unwrap_or("Unavailable: refresh in /agent"), exit]
+        }
         MenuScreen::Models(_) if selected.is_some() => &[
             "Unavailable: check /login or /providers",
             favorite,
@@ -220,6 +234,8 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
         _ if saving || level => actions,
         MenuScreen::Question(_) | MenuScreen::Review(_) => &["Enter confirm", scroll, "Esc park"],
         MenuScreen::Settings if choice.is_some() => &["↑↓ move", &hint(ACCEPT, "toggle"), exit],
+        MenuScreen::Handoff(_) => &["Tab preview", "Esc cancel"],
+        MenuScreen::Models(_) if menu.selected_peer() => actions,
         MenuScreen::Models(_) if conflict => &["Conflict: ion use", exit],
         MenuScreen::Models(_) if selected.is_some() => {
             &["Unavailable", favorite, &hint(PROVIDERS, "providers"), exit]

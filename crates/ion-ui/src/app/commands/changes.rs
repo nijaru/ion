@@ -12,6 +12,7 @@ impl TuiApp {
         // Neither the current worktree nor a shell command proves authorship.
         // Bracket each change by journal result order. A command may have
         // started earlier or be unrelated; its status is not a verdict on the edit.
+        let peer = self.session.snapshot.peer().is_some();
         let mut commands = self
             .session
             .transcript
@@ -34,9 +35,28 @@ impl TuiApp {
             .iter()
             .rev()
             .filter_map(|item| {
-                let ItemKind::Tool { tool, status, .. } = &item.kind else {
+                let ItemKind::Tool {
+                    tool,
+                    target,
+                    status,
+                    ..
+                } = &item.kind
+                else {
                     return None;
                 };
+                if matches!(
+                    tool.as_str(),
+                    "acp:edit" | "acp:write" | "acp:delete" | "acp:move"
+                ) {
+                    return Some(PickerRow {
+                        id: Choice::Change(item.id),
+                        label: format!(
+                            "Agent-reported · {tool} {} ({status:?})",
+                            target.as_deref().unwrap_or("")
+                        ),
+                        available: true,
+                    });
+                }
                 // Keep each file searchable, even when the transcript elides the middle.
                 let path = self
                     .session
@@ -73,7 +93,14 @@ impl TuiApp {
             })
             .collect();
         if rows.is_empty() {
-            self.ui.status = Some("No published edits or writes recorded".into());
+            self.ui.status = Some(
+                if peer {
+                    "No agent-reported changes"
+                } else {
+                    "No published edits or writes recorded"
+                }
+                .into(),
+            );
             return;
         }
         self.open_menu(MenuScreen::Changes, rows, None);
@@ -81,10 +108,11 @@ impl TuiApp {
 
     pub(in crate::app) fn open_change(&mut self, id: ItemId, revise: bool) {
         self.session.menu = None;
-        let Some(paths) = self.session.transcript.change_paths(id) else {
-            return;
-        };
         if revise {
+            let Some(paths) = self.session.transcript.change_paths(id) else {
+                self.ui.status = Some("Agent-reported change · inspect before revising".into());
+                return;
+            };
             let path = paths
                 .iter()
                 .map(|p| format!("{p:?}"))

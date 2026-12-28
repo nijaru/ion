@@ -261,7 +261,9 @@ pub(crate) fn item_group(item: &Item) -> Option<ItemGroup> {
             ..
         } if tool == "bash" => ItemGroup::OperatorOutput,
         ItemKind::Tool { operator: true, .. } => ItemGroup::Other,
-        ItemKind::Compaction { .. } | ItemKind::Notice(_) => ItemGroup::Other,
+        ItemKind::Compaction { .. } | ItemKind::Handoff(_) | ItemKind::Notice(_) => {
+            ItemGroup::Other
+        }
     })
 }
 
@@ -437,6 +439,16 @@ fn render_item(
                     w,
                     summary.len() + 2,
                 );
+            }
+        }
+        ItemKind::Handoff(text) => {
+            let mut title = format!("Recent context · ~{} KiB", text.len().div_ceil(1024));
+            if !detail.expanded() {
+                title.push_str(" (Ctrl+O to inspect)");
+            }
+            out.push(Row::plain(title, BRAND).clipped(w), 0);
+            if detail.expanded() {
+                plain(out, text, DIM, w, 1);
             }
         }
         ItemKind::Notice(s) => {

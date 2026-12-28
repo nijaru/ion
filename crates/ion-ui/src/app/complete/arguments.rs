@@ -107,7 +107,7 @@ impl TuiApp {
             && self.session.complete.needs_arguments()
             && matches!(
                 self.session.complete.token,
-                Some(Token::Argument("/model", _))
+                Some(Token::Argument("/model" | "/agent", _))
             )
     }
 
@@ -118,9 +118,29 @@ impl TuiApp {
         let mut catalog = result
             .map(|rows| self.model_routes(rows))
             .unwrap_or_default();
+        if matches!(
+            self.session.complete.token,
+            Some(Token::Argument("/agent", _))
+        ) {
+            let rows = std::iter::once("ion".to_owned())
+                .chain(catalog.agents)
+                .map(|id| PickerRow {
+                    id: Item::Agent(id.clone()),
+                    label: id,
+                    available: true,
+                })
+                .collect();
+            self.set_arguments("/agent", rows);
+            return;
+        }
         let default = catalog.default_model.take().map(Item::Model);
-        let (rows, _) = models::catalog(catalog, self.current_model().as_ref(), default.as_ref());
+        let mut models = super::super::model_list::Models::default();
+        models.agents = std::mem::take(&mut catalog.agents);
+        let (mut rows, _) =
+            models::catalog(catalog, self.current_model().as_ref(), default.as_ref());
+        models.prioritize(&mut rows, self.session.snapshot.peer());
         self.set_arguments("/model", rows);
+        self.session.complete.args.models.agents = models.agents;
     }
 
     // Snapshot once per argument edit session, not per keystroke. Enter on

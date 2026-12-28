@@ -73,6 +73,9 @@ pub struct Cli {
     /// Skip workspace and agent-home instructions.
     #[arg(help_heading = "Instructions", long)]
     pub no_instructions: bool,
+    /// Choose the built-in ion agent or a configured ACP peer. Use --model to override its model.
+    #[arg(long, value_name = "ID")]
+    pub agent: Option<String>,
     /// Choose a model by provider/model, ID or substring. --thinking overrides :effort.
     #[arg(id = "route_override", long = "model", value_name = "MODEL")]
     pub model: Option<String>,
@@ -176,6 +179,7 @@ impl Cli {
         ) {
             for (set, flag) in self.tuning.flags().into_iter().chain([
                 (self.model.is_some(), "--model"),
+                (self.agent.is_some(), "--agent"),
                 (self.peer_group.is_some(), "--peer-group"),
                 (self.session.is_some(), "--session"),
                 (self.no_session, "--no-session"),

@@ -12,6 +12,7 @@ pub(super) type Facts = BTreeMap<String, crate::ModelFacts>;
 #[derive(Default)]
 pub(super) struct Models {
     pub facts: Facts,
+    pub agents: std::collections::BTreeSet<String>,
     name: u16,
     provider: u16,
     context: u16,
@@ -32,12 +33,31 @@ pub(super) fn elide_model(name: &str, max_width: u16) -> String {
 }
 
 impl Models {
+    pub fn peer<'a>(&self, id: &'a str) -> Option<&'a str> {
+        id.split_once('/')
+            .map(|(p, _)| p)
+            .filter(|p| self.agents.contains(*p))
+    }
+
+    // Preserve favorites and break search ties in the active owner's favor.
+    pub fn prioritize(&self, rows: &mut [PickerRow<Choice>], owner: Option<&str>) {
+        if !self.agents.is_empty() {
+            rows.sort_by_key(|r| match &r.id {
+                Choice::Model(id) => self.peer(id) != owner,
+                _ => false,
+            });
+        }
+    }
+
     pub fn conflict(&self, id: &str) -> bool {
         self.facts.get(id).is_some_and(|f| f.connection_conflict)
     }
 
     pub fn detail(&self, id: &str, explain_default: bool) -> Option<String> {
         let mut parts = Vec::new();
+        if self.peer(id).is_some() {
+            parts.push("External ACP agent · peer tools".into());
+        }
         if let Some(facts) = self.facts.get(id) {
             if let Some(context) = facts.context {
                 parts.push(format!("{} context", super::usage::count(context)));
@@ -91,7 +111,8 @@ impl Models {
         } else {
             0
         };
-        let columns = room.saturating_sub(badge + gap);
+        let acp = self.peer(row.id).is_some();
+        let columns = room.saturating_sub(badge + gap + if acp { 3 + note_gap } else { 0 });
         let provider_budget = (room.saturating_mul(2) / 5)
             .max(4)
             .max(columns.saturating_sub(self.name));
@@ -114,6 +135,10 @@ impl Models {
         frame.put_str(x, y, &label, style);
         frame.put_str(meta, y, &clip_middle(provider, provider_width), DIM);
         let mut note_x = meta + provider_width + note_gap;
+        if acp {
+            frame.put_str(note_x, y, "ACP", DIM);
+            note_x += 3 + note_gap;
+        }
         // Reserve the same numeric column even on rows with unknown context.
         // Drop it before clipping a name or crowding out the one-cell badges.
         if self.context > 0 && w.saturating_sub(pad + note_x) > self.context + note_gap {
@@ -150,8 +175,8 @@ pub(super) fn paint(frame: &mut Frame, menu: &mut Menu, list: Range<u16>) {
     let pad = margin(frame.size().0);
     let empty = menu.empty_text();
     let (models, default, promoted) = match &menu.screen {
-        MenuScreen::Models(b) => (&b.models, b.default_model.as_ref(), b.promoted),
-        MenuScreen::Scoped(b) => (&b.models, None, 0),
+        MenuScreen::Models(b) => (&b.models, b.default_model.as_ref(), Some(&b.promoted)),
+        MenuScreen::Scoped(b) => (&b.models, None, None),
         _ => return,
     };
     menu.picker.paint_with(
@@ -178,7 +203,7 @@ pub(super) fn paint(frame: &mut Frame, menu: &mut Menu, list: Range<u16>) {
                     }
                 } else if default == Some(&row.id) {
                     ("★ default", "★")
-                } else if menu.all_rows.iter().take(promoted).any(|r| r.id == row.id) {
+                } else if promoted.is_some_and(|set| set.contains(id)) {
                     ("•", "•")
                 } else {
                     ("", "")

@@ -5,6 +5,53 @@ use std::{sync::Arc, time::Duration};
 use tokio::{sync::Notify, time::timeout};
 
 #[tokio::test]
+async fn handoff_is_bounded_committed_history_not_a_prompt_or_a_binding() {
+    let mut answer = say("public answer");
+    answer.parts.push(ContentPart::Reasoning {
+        text: "private reasoning".into(),
+        sig: None,
+        source: None,
+    });
+    let script = Arc::new(ScriptedProvider::new([answer, say("new reply")]));
+    let rt = Runtime::builder(script.clone(), model()).build().unwrap();
+    let old = rt.open_memory().await.unwrap();
+    assert_eq!(old.handoff_excerpt().await.unwrap(), None);
+    old.prompt("🦀".repeat(5000)).await.unwrap();
+    let excerpt = old.handoff_excerpt().await.unwrap().unwrap();
+    assert_eq!(
+        old.handoff_excerpt().await.unwrap().as_ref(),
+        Some(&excerpt)
+    );
+    assert!(excerpt.len() < 9 * 1024 && excerpt.contains("🦀…"));
+    assert!(excerpt.contains("public answer"));
+    assert!(!excerpt.contains("private reasoning"));
+    old.close().await.unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("destination.db");
+    let new = rt.open_new(&path).await.unwrap();
+    new.begin_conversation(Some(excerpt.clone())).await.unwrap();
+    assert!(new.begin_conversation(None).await.is_err());
+    assert_eq!(new.status().await.unwrap(), (Seq(2), None));
+    let records = new.page(Seq(0), 8).await.unwrap();
+    assert!(matches!(records[0].entry, Entry::Handoff { .. }));
+    assert!(matches!(records[1].entry, Entry::ModelSelected { .. }));
+    new.close().await.unwrap();
+    let reopened = rt.open_existing(&path).await.unwrap();
+    assert_eq!(
+        reopened.handoff_excerpt().await.unwrap().as_ref(),
+        Some(&excerpt)
+    );
+    assert_eq!(script.requests().len(), 1);
+    reopened.prompt("next").await.unwrap();
+    assert_eq!(
+        script.requests()[1].messages,
+        [input(&excerpt), input("next")]
+    );
+    reopened.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn replay_stops_at_its_original_head_and_does_not_hold_the_writer() {
     let script = ScriptedProvider::new((0..6).map(|_| say("answer")));
     let rt = Runtime::builder(Arc::new(script), model()).build().unwrap();

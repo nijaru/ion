@@ -44,6 +44,7 @@ fn acp_providers_round_trip_as_argv_without_http_settings() {
         json!([{"id":"peer","command":[]}]),
         json!([{"id":"peer","command":["agent"],"models_command":[""]}]),
         json!([{"id":"openai","command":["agent"]}]),
+        json!([{"id":"ion","command":["agent"]}]),
         json!([{"id":"peer","command":["agent"],"endpoint":"http://localhost"}]),
         json!([["peer", ["agent"], null]]),
     ] {
@@ -56,6 +57,28 @@ fn acp_providers_round_trip_as_argv_without_http_settings() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn disabling_a_peer_clears_only_its_owned_preferences() {
+    use ion_harness::config::AcpProvider;
+    let mut cfg = Config {
+        acp: vec![AcpProvider::antigravity("agy")],
+        default_model: Some("antigravity/neon".into()),
+        last_model: Some("local/one".into()),
+        enabled_models: vec![
+            "antigravity/*".into(),
+            "local/one".into(),
+            "other/antigravity/neon".into(),
+        ],
+        ..Config::default()
+    };
+    cfg.set_acp_effort("antigravity/neon", Some(ion_ai::Effort::High));
+    cfg.disable_acp("antigravity");
+    assert!(cfg.acp.is_empty() && cfg.acp_preferences.is_empty());
+    assert_eq!(cfg.default_model, None);
+    assert_eq!(cfg.last_model.as_deref(), Some("local/one"));
+    assert_eq!(cfg.enabled_models, ["local/one", "other/antigravity/neon"]);
 }
 
 #[test]

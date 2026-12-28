@@ -144,6 +144,11 @@ pub(crate) fn apply_entry(
                 agent_prompt: None,
             }));
         }
+        Entry::Handoff { excerpt } => {
+            if head.rev.0 != 0 || excerpt.is_empty() || excerpt.len() > 9 * 1024 {
+                return Err(transition("invalid initial handoff"));
+            }
+        }
         Entry::ModelSelected { model, peer_id } => {
             if head.agent.as_ref().is_some_and(|b| {
                 b.provider != model.provider || Some(&b.peer_id) != peer_id.as_ref()

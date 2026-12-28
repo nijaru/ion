@@ -149,6 +149,7 @@ impl TuiApp {
             rows.push(row(Choice::Provider(p), label));
         }
         rows.push(row(Choice::AddProvider, "+ Add custom provider"));
+        rows.push(row(Choice::Agents, "/agent · Manage external ACP agents"));
         self.ui.status = None;
         self.open_menu(MenuScreen::Providers, rows, active);
         if selected.is_some()

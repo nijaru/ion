@@ -35,6 +35,34 @@ impl Snapshot {
         // Accepted steers belong to the transcript, never the recall hint.
         let queue = (editable > 0).then(|| format!("{editable} queued"));
         let unsent = (editable > 0).then(|| format!("{editable} unsent"));
+        if let Some(settings) = self.settings.as_ref().filter(|s| s.peer_id.is_some()) {
+            let owner = format!("ACP · {}", single_line(&settings.model.provider.0));
+            let full = format!("{owner}/{}", single_line(&settings.model.model.0));
+            let label = if width(&full, w) <= usize::from(w) {
+                full
+            } else if w >= 7 {
+                clip(&owner, w)
+            } else {
+                clip("ACP", w)
+            };
+            let mut left = Row::default();
+            add_fitting(
+                &mut left,
+                [
+                    unsent.as_deref(),
+                    Some(self.dir.as_str()),
+                    self.ephemeral.then_some("ephemeral"),
+                ],
+                width(&label, w),
+                w,
+            );
+            let mut lines = Vec::new();
+            if editable > 0 && h >= 10 {
+                lines.push(Row::plain(clip("Alt+↑ restore unsent", w), DIM));
+            }
+            lines.push(align(left, Row::plain(label, DIM), w));
+            return lines;
+        }
         let ctx = self.context(usage);
         let (model, right, qualified) = self.model();
         let full = qualified.as_deref().unwrap_or(&right);
@@ -194,6 +222,9 @@ impl Snapshot {
     }
 
     pub fn stats(&self, u: &SessionUsage) -> String {
+        if let Some(peer) = self.peer() {
+            return format!("External ACP agent · {peer} manages tools and context");
+        }
         let mut out = Vec::new();
         if let Some(ctx) = self.context(u) {
             let label = ctx.label();

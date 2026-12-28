@@ -10,7 +10,8 @@ pub(super) async fn save_prefs(
     prefs: UiPrefs,
 ) -> Result<(), String> {
     let changed = prefs.auto_compact != before.auto_compact && !host.auto_compact_locked();
-    let enabled = prefs.auto_compact && !host.auto_compact_locked();
+    let enabled =
+        prefs.auto_compact && !host.auto_compact_locked() && app.session.snapshot.peer().is_none();
     if changed && let Err(err) = session.set_auto_compact(enabled).await {
         app.apply_ui_prefs(before);
         return Err(notice(err));
@@ -39,18 +40,18 @@ pub(super) async fn save_prefs(
 async fn cycle(app: &TuiApp, host: &impl TuiHost, backward: bool) -> Result<String, String> {
     let catalog = host.models().await?;
     let owner = |provider: &str| catalog.agents.get(provider);
-    let active_owner = app
-        .session
-        .snapshot
-        .settings
-        .as_ref()
-        .and_then(|s| owner(&s.model.provider.0));
+    let active_owner = app.session.snapshot.peer();
     let rows = host.cycle_order(catalog.rows, app.cycling(host, &catalog.saved));
     let mut seen = std::collections::HashSet::new();
     let rows: Vec<_> = rows
         .iter()
         .filter(|r| r.available && seen.insert(&r.id))
-        .filter(|r| r.id.split_once('/').and_then(|(p, _)| owner(p)) == active_owner)
+        .filter(|r| {
+            r.id.split_once('/')
+                .and_then(|(p, _)| owner(p))
+                .map(String::as_str)
+                == active_owner
+        })
         .collect();
     let n = rows.len();
     let active = app
@@ -105,6 +106,18 @@ async fn change(
     action: Action,
 ) -> Result<(), String> {
     let action = match action {
+        Action::Agent(agent) => {
+            if app.session.snapshot.peer().unwrap_or("ion") == agent {
+                app.ui.status = Some(format!("Already using {agent}"));
+                return Ok(());
+            }
+            Action::Model {
+                id: host.agent_model(&agent)?,
+                fast: None,
+                effort: None,
+                save: crate::ModelSave::Remember,
+            }
+        }
         Action::FindModel(query) => {
             let catalog = app.model_routes(host.models().await?);
             let mut rows = catalog.rows.iter().chain(&catalog.offline);
@@ -135,6 +148,23 @@ async fn change(
         action => action,
     };
     match action {
+        Action::Agents => app.agents(host).await?,
+        Action::ConfigureAgent(id, change) => {
+            use crate::AgentChange::*;
+            if change == Disable && app.session.snapshot.peer() == Some(id.as_str()) {
+                return Err(
+                    "Switch away from the active peer with /agent ion before disabling it".into(),
+                );
+            }
+            host.configure_agent(&id, change).await?;
+            app.agents(host).await?;
+            let message = match change {
+                EnableAntigravity => "Antigravity enabled · choose a model with Ctrl+L".into(),
+                Refresh => format!("Refreshed {id} models"),
+                Disable => format!("Disabled {id}"),
+            };
+            app.ui.status = Some(message);
+        }
         Action::ScopedModels => app.scoped_models(host).await?,
         Action::SaveModels { before, models } => {
             host.save_models(&before, &models)
@@ -267,7 +297,9 @@ async fn session_info(
     if let Some(name) = session.name().await.map_err(notice)? {
         rows.insert(0, format!("Name: {name}"));
     }
-    if let Some(summary) = host.execution_summary() {
+    if let Some(peer) = app.session.snapshot.peer() {
+        rows.push(format!("Execution: ACP · {peer} · peer tools"));
+    } else if let Some(summary) = host.execution_summary() {
         rows.push(format!("Execution: {summary}"));
     }
     rows.extend(
@@ -296,6 +328,7 @@ fn apply_model(app: &mut TuiApp, settings: ion_agent::SessionSettings, meta: cra
     app.session
         .usage
         .set_price(settings.model.clone(), meta.pricing);
+    app.ui.auto_compact = settings.auto_compact;
     app.session.snapshot.settings = Some(settings);
     app.session.snapshot.meta = meta;
 }
@@ -316,20 +349,50 @@ pub(super) async fn select_model(
     id: &str,
     options: crate::ModelOptions,
 ) -> Result<(), String> {
+    if options.save != crate::ModelSave::Temporary {
+        let owner = host.model_owner(id)?;
+        let active = app
+            .session
+            .snapshot
+            .settings
+            .as_ref()
+            .and_then(|s| s.peer_id.as_ref());
+        if active != owner.as_ref()
+            && let Some(excerpt) = session.handoff_excerpt().await.map_err(notice)?
+        {
+            app.offer_handoff(
+                crate::Destination {
+                    id: id.into(),
+                    owner,
+                    options,
+                },
+                excerpt,
+                None,
+            );
+            return Ok(());
+        }
+    }
     let selected = host.switch_model(session, id, options).await?;
     let save = options.save;
     let fast = selected.meta.fast;
     let settings = session.settings().await.map_err(notice)?;
     rebind_model(app, settings, selected.meta);
     selected.check(id)?;
+    app.ui.status = Some(model_status(id, save, fast));
+    Ok(())
+}
+
+pub(super) fn model_status(id: &str, save: crate::ModelSave, fast: bool) -> String {
+    if id.starts_with(ion_harness::routes::UNCONFIGURED_PROVIDER) {
+        return "Ion · choose a model with /model".into();
+    }
     let label = match save {
         crate::ModelSave::Pin => "Default model",
         crate::ModelSave::Unpin => "Unpinned model",
         _ => "Model",
     };
     let speed = if fast { " · fast" } else { "" };
-    app.ui.status = Some(format!("{label}: {id}{speed}"));
-    Ok(())
+    format!("{label}: {id}{speed}")
 }
 
 pub(super) fn compact_status(out: Result<CompactOutcome, RuntimeError>) -> String {

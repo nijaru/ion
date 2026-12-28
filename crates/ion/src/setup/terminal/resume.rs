@@ -54,6 +54,7 @@ fn launch_flags(cli: &Cli, access: Access) -> Option<Vec<&'static str>> {
         || cli.worktree
         || cli.peer_group.is_some()
         || cli.model.is_some()
+        || cli.agent.is_some()
         || !cli.models.is_empty()
     {
         return None;

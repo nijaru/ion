@@ -18,6 +18,47 @@ pub(super) fn provider(cfg: &Config, id: &str) -> Option<AcpProvider> {
     cfg.acp.iter().find(|p| p.id == id).cloned()
 }
 
+pub(super) fn identity(peer: &AcpProvider) -> Result<String> {
+    Ok(format!(
+        "acp:{:x}",
+        Sha256::digest(serde_json::to_vec(&(&peer.id, &peer.command))?)
+    ))
+}
+
+/// Qualify an agent-local model without probing a peer or changing the native default.
+pub(super) fn agent_model(
+    cfg: &Config,
+    agent: &str,
+    model: Option<&str>,
+) -> Result<Option<String>> {
+    let mut saved = cfg.default_model.iter().chain(&cfg.last_model);
+    if agent == "ion" {
+        let native = |id: &str| {
+            !id.split_once('/')
+                .is_some_and(|(p, _)| provider(cfg, p).is_some())
+        };
+        if model.is_some_and(|id| !native(id)) {
+            return Err(input("--agent ion requires a native model").into());
+        }
+        return Ok(model
+            .map(str::to_owned)
+            .or_else(|| saved.find(|id| native(id)).cloned()));
+    }
+    let peer = provider(cfg, agent)
+        .ok_or_else(|| input(format!("Unknown agent {agent}; configure it with /agent")))?;
+    let prefix = format!("{}/", peer.id);
+    if let Some(model) = model {
+        let local = model.strip_prefix(&prefix).unwrap_or(model);
+        return Ok(Some(format!("{prefix}{local}")));
+    }
+    Ok(Some(
+        saved
+            .find(|id| id.starts_with(&prefix))
+            .cloned()
+            .unwrap_or_else(|| format!("{prefix}{}", ion_agent::AGENT_DEFAULT_MODEL)),
+    ))
+}
+
 /// Only the terminal's connected session can supply live choices. Never persist
 /// them over an explicit listing (which may include other model families).
 #[derive(Clone, Default)]
@@ -46,10 +87,7 @@ pub(super) fn backend(
 ) -> Result<ExecutionBackend> {
     opts.check_peer()?;
     // A changed argv must never inherit another agent's private session ID.
-    let identity = format!(
-        "acp:{:x}",
-        Sha256::digest(serde_json::to_vec(&(&peer.id, &peer.command))?)
-    );
+    let identity = identity(peer)?;
     let command = peer.clone();
     let env = env.clone();
     // Recheck the shared credential exclusions on every spawn, including reconnects.

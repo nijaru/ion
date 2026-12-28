@@ -3,6 +3,7 @@ use ion_ai::Effort;
 use super::{Action, TuiApp};
 use crate::{Key, Picker, PickerRow};
 
+mod agents;
 mod changes;
 pub(super) mod decision;
 mod dispatch;
@@ -44,6 +45,7 @@ pub(in crate::app) fn effort(level: Option<Effort>) -> &'static str {
 
 #[derive(Clone, Copy)]
 enum Kind {
+    Agent,
     Model,
     Scoped,
     Thinking,
@@ -80,6 +82,12 @@ pub(super) struct Command {
 impl Command {
     pub const ALL: &[Self] = &[
         Self::new(Kind::Model, "/model", "Choose a model (Ctrl+L)", true),
+        Self::new(
+            Kind::Agent,
+            "/agent",
+            "Switch to Ion or manage external ACP agents",
+            true,
+        ),
         Self::new(
             Kind::Thinking,
             "/thinking",
@@ -187,6 +195,12 @@ impl Command {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum Choice {
+    Agents,
+    Agent(String),
+    ConfigureAgent(String, crate::AgentChange),
+    Continue,
+    StartEmpty,
+    History,
     Model(String),
     ModelProvider(Option<String>),
     Pick(models::Pick),
@@ -219,6 +233,9 @@ pub(super) enum Choice {
 }
 
 pub(super) enum MenuScreen {
+    Agents,
+    ManageAgent(String),
+    Handoff(agents::Handoff),
     Models(models::ModelBrowser),
     ModelProvider,
     Speed,
@@ -361,6 +378,10 @@ impl TuiApp {
                 return;
             }
             Kind::Compact => {
+                if let Some(peer) = self.session.snapshot.peer() {
+                    self.ui.status = Some(format!("{peer} manages its own context"));
+                    return;
+                }
                 if self.session.compacting
                     || self.session.manual_compact != super::turns::ManualCompact::Idle
                 {
@@ -411,6 +432,8 @@ impl TuiApp {
                 };
                 Action::Think(level.or(self.session.snapshot.meta.effective_default()))
             }
+            Kind::Agent if args.is_empty() => Action::Agents,
+            Kind::Agent => Action::Agent(args),
             Kind::Providers => Action::Providers(None),
             Kind::Login if args.is_empty() => Action::ShowLogin,
             Kind::Login => Action::Login {

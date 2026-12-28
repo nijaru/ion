@@ -48,7 +48,10 @@ impl Token {
                 && let Some((name, query)) = cmd.split_once(' ')
                 && !query.contains(['\n', '\r'])
                 && let Some(cmd) = Command::ALL.iter().find(|cmd| cmd.name == name)
-                && matches!(cmd.name, "/model" | "/thinking" | "/login" | "/logout")
+                && matches!(
+                    cmd.name,
+                    "/model" | "/agent" | "/thinking" | "/login" | "/logout"
+                )
             {
                 return Some(Self::Argument(cmd.name, query.trim_start().into()));
             }

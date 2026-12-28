@@ -130,7 +130,8 @@ async fn interact<W: Write, H: TuiHost>(
                 s.model.provider.0, s.model.model.0
             ));
         }
-        if let Some(m) = &s.compaction_model
+        if s.peer_id.is_none()
+            && let Some(m) = &s.compaction_model
             && !s.compaction_available
         {
             let msg = format!(
@@ -367,6 +368,7 @@ async fn interact<W: Write, H: TuiHost>(
                     auth::logout(session, host, app, &id).await?;
                 }
                 Action::New
+                | Action::Handoff(..)
                 | Action::Switch(_)
                 | Action::Tree(_)
                 | Action::Fork(_)
@@ -517,7 +519,11 @@ async fn interact<W: Write, H: TuiHost>(
                 task = None;
                 waits.run = None;
                 reporter.joined(end.as_ref().map(|summary| &summary.outcome));
+                let failure = end.as_ref().ok().and_then(|summary| summary.agent_error);
                 commands::joined(app, end)?;
+                if let Some(reason) = failure {
+                    app.agent_failure(session, reason).await;
+                }
                 if let Some(settings) = &app.session.snapshot.settings
                     && let Some(meta) = host.live_model_meta(&settings.model)
                 {

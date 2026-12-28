@@ -64,7 +64,7 @@ impl TuiApp {
         let start = self.session.next_item;
         let relevant = matches!(
             &items[start].kind,
-            ItemKind::Tool { .. } | ItemKind::Compaction { .. }
+            ItemKind::Tool { .. } | ItemKind::Compaction { .. } | ItemKind::Handoff(_)
         );
         if !relevant
             || self
@@ -111,7 +111,9 @@ impl TuiApp {
         self.session.recent.expanded = self.session.expanded;
         for (index, cut) in self.session.recent.cuts.iter().enumerate() {
             let affected = match &self.session.transcript.items()[cut.start].kind {
-                ItemKind::Compaction { .. } => disclosure && self.session.expanded,
+                ItemKind::Compaction { .. } | ItemKind::Handoff(_) => {
+                    disclosure && self.session.expanded
+                }
                 ItemKind::Tool { .. } => {
                     disclosure && self.session.expanded
                         || grouping

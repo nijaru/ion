@@ -152,6 +152,10 @@ pub enum AgentUpdate {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Entry {
+    /// User-approved history for a new conversation. Never a turn or a prompt.
+    Handoff {
+        excerpt: String,
+    },
     ModelSelected {
         model: ion_ai::ModelRef,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -389,6 +393,7 @@ impl Entry {
             Self::AuthorityUpdated { .. } => "authority_updated",
             Self::ModelContext { .. } => "model_context",
             Self::ContextPruned { .. } => "context_pruned",
+            Self::Handoff { .. } => "handoff",
             Self::ModelSelected { .. } => "model_selected",
             Self::Compaction { .. } => "compaction",
             Self::TurnResumed { .. } => "turn_resumed",
@@ -457,7 +462,7 @@ impl Entry {
             | Self::TurnResumed { turn, .. }
             | Self::TurnStopRequested { turn, .. }
             | Self::TurnEnded { turn, .. } => Some(*turn),
-            Self::Compaction { .. } | Self::ModelSelected { .. } => None,
+            Self::Compaction { .. } | Self::ModelSelected { .. } | Self::Handoff { .. } => None,
         }
     }
 }

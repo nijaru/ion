@@ -21,6 +21,48 @@ fn row(id: &str) -> PickerRow<String> {
 }
 
 #[test]
+fn peer_badge_is_dim_and_search_prefers_exact_over_owner_and_offline_matches() {
+    let mut app = TuiApp::new(80, 24);
+    app.start_models("");
+    let mut catalog = crate::ModelCatalog::from(vec![row("antigravity/neon"), row("native/model")]);
+    catalog.agents.insert("antigravity".into());
+    catalog.saved.push("antigravity/neon".into());
+    catalog.offline.push(PickerRow {
+        available: false,
+        ..row("native/gemini-4-neon")
+    });
+    app.model_rows(
+        &(),
+        app.models_request().unwrap(),
+        Ok(catalog),
+        Some(Ok(())),
+    );
+    let menu = app.session.menu.as_mut().unwrap();
+    assert_eq!(menu.picker.rows()[0].label, "native/model");
+    menu.paste("neon");
+    assert_eq!(menu.picker.rows()[0].label, "antigravity/neon");
+    let models = &browser(menu).models;
+    assert_eq!(
+        models.detail("antigravity/neon", false).as_deref(),
+        Some("External ACP agent · peer tools")
+    );
+    assert!(models.detail("native/model", false).is_none());
+    for w in [24, 36, 80] {
+        let mut frame = crate::Frame::new(w, 2);
+        crate::app::model_list::paint(&mut frame, menu, 0..2);
+        let badge = frame.cells()[..usize::from(w)]
+            .windows(3)
+            .find(|cells| cells.iter().map(|c| c.ch).eq("ACP".chars()))
+            .unwrap();
+        assert!(
+            badge
+                .iter()
+                .all(|cell| cell.style == crate::view::style::DIM)
+        );
+    }
+}
+
+#[test]
 fn fuzzy_query_ranks_exact_prefix_substring_then_subsequence() {
     let rows = Choice::rows(
         [
@@ -513,6 +555,7 @@ async fn unavailable_favorites_do_not_steal_focus_or_promote_offline_models() {
         context_tokens: None,
         auto_compact: true,
         model_available: false,
+        peer_id: None,
         quota: None,
         compaction_model: None,
         compaction_available: true,
@@ -1036,6 +1079,7 @@ fn staged_thinking_and_speed_show_route_default_effort_and_accurate_save_state()
         context_tokens: None,
         auto_compact: true,
         model_available: true,
+        peer_id: None,
         quota: None,
         compaction_model: None,
         compaction_available: true,

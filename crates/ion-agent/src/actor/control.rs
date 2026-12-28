@@ -253,6 +253,41 @@ impl SessionActor {
     async fn handle(&mut self, cmd: Command) -> Result<(), RuntimeError> {
         let wall_ms = self.profile.clock.now_wall();
         match cmd {
+            Command::HandoffExcerpt { tx } => {
+                let result = async {
+                    self.idle().await?;
+                    self.store
+                        .call(|s| Ok(super::peer::excerpt(s.context(), s.revision(), false)))
+                        .await
+                }
+                .await;
+                reply(tx, result)?;
+            }
+            Command::BeginConversation { excerpt, tx } => {
+                let selection = ion_session::Entry::ModelSelected {
+                    model: self.profile.model.clone(),
+                    peer_id: self.profile.backend.peer_id().map(str::to_owned),
+                };
+                let result = self
+                    .store
+                    .commit(move |s| {
+                        let head = s.journal().head()?;
+                        if head.rev.0 != 0 {
+                            return Err(RuntimeError::InvalidConfig(
+                                "conversation already started".into(),
+                            ));
+                        }
+                        let mut entries = Vec::new();
+                        if let Some(excerpt) = excerpt {
+                            entries.push(ion_session::Entry::Handoff { excerpt });
+                        }
+                        entries.push(selection);
+                        s.commit(ion_session::CommitPlan::new(&head, entries))?;
+                        Ok(())
+                    })
+                    .await;
+                reply(tx, result)?;
+            }
             Command::Settings { tx } => {
                 let out = self
                     .context_tokens()
@@ -265,6 +300,7 @@ impl SessionActor {
                             .and_then(crate::ModelProvider::quota),
                         model: self.profile.model.clone(),
                         model_available: self.profile.backend.available(),
+                        peer_id: self.profile.backend.peer_id().map(str::to_owned),
                         compaction_model: self
                             .profile
                             .compaction

@@ -61,14 +61,25 @@ impl Setup {
                 }
             })
             .collect();
-        for peer in cfg
-            .acp
-            .iter()
-            .filter_map(|p| self.opts.live.catalog(&self.home, p))
-        {
-            for route in peer.routes() {
+        let restriction = self.opts.peer_restriction();
+        for provider in &cfg.acp {
+            let catalog = self.opts.live.catalog(&self.home, provider);
+            let mut routes = catalog.iter().flat_map(|c| c.routes()).peekable();
+            if routes.peek().is_none() {
+                // Listing a configured peer is offline even before the first refresh.
+                let id = format!("{}/{}", provider.id, ion_agent::AGENT_DEFAULT_MODEL);
+                facts.entry(id.clone()).or_default().restriction = restriction;
+                rows.push(PickerRow {
+                    label: id.clone(),
+                    id,
+                    available: restriction.is_none(),
+                });
+            }
+            for route in routes {
                 let id = format!("{}/{}", route.provider.id, route.model);
-                facts.entry(id.clone()).or_default().controls = Some(ion_ui::ModelMeta {
+                let info = facts.entry(id.clone()).or_default();
+                info.restriction = restriction;
+                info.controls = Some(ion_ui::ModelMeta {
                     default_effort: cfg.acp_effort(&id),
                     efforts: Some(route.enabled_efforts.iter().copied().collect()),
                     ..Default::default()
@@ -76,7 +87,7 @@ impl Setup {
                 rows.push(PickerRow {
                     label: id.clone(),
                     id,
-                    available: self.opts.check_peer().is_ok(),
+                    available: restriction.is_none(),
                 });
             }
         }

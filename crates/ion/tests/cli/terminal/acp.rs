@@ -106,7 +106,12 @@ async fn picker_uses_cached_efforts_and_reviews_a_streaming_turn() {
     let mut tty = Pty::open(&mut peer.cmd(&["--fullscreen", "--no-session"]));
     tty.ready().await;
     tty.send("\x0cneon").await;
-    tty.until_model_row("neon", "antigravity").await;
+    tty.until_frame("external badge and detail", |s| {
+        s.lines().any(|line| {
+            line.contains("neon") && line.contains("antigravity") && line.contains("ACP")
+        }) && s.contains("External ACP agent · peer tools")
+    })
+    .await;
     tty.send("\x1b[C").await;
     tty.until_frame("advertised levels", |s| {
         s.contains("low") && s.contains("high") && !s.contains("medium")
@@ -172,7 +177,10 @@ async fn cached_favorites_reorder_and_select_a_variant_only_family() {
     tty.send("\x0c").await;
     tty.until_visible("Alt+↑↓ reorder").await;
     tty.send("\x1b[1;3B").await;
-    tty.until_visible("Model (2/4)").await;
+    tty.until_frame("active peer stays first after reordering", |s| {
+        s.contains("Model (1/4)") && s.contains("Selection saved")
+    })
+    .await;
     assert_eq!(
         home.load().unwrap().enabled_models,
         ["antigravity/carbon", "lab/one"]
@@ -223,7 +231,7 @@ async fn providers_browse_switch_in_place_cancel_and_preserve_draft() {
     for (i, key) in ["\x1b[27u", "\x03"].into_iter().enumerate() {
         tty.send("stall\r").await;
         tty.until_frame("stalled peer", |s| {
-            s.contains("waiting for stop") && s.contains("Working")
+            s.matches("waiting for stop").count() == i + 1 && s.contains("Working")
         })
         .await;
         let draft = format!("preserved draft {i}");
@@ -231,7 +239,10 @@ async fn providers_browse_switch_in_place_cancel_and_preserve_draft() {
         tty.until_visible(&draft).await;
         tty.send(key).await;
         tty.until_frame("cancelled with draft", |s| {
-            s.contains(&draft) && s.contains("Turn stopped")
+            s.contains(&draft)
+                && s.matches("Turn stopped").count() == i + 1
+                && !s.contains(" Stopping")
+                && !s.contains("Finishing…")
         })
         .await;
         tty.send("\x15").await;
@@ -349,6 +360,108 @@ async fn worktree_peer_runs_in_the_selected_checkout() {
 }
 
 #[tokio::test]
+async fn handoff_stays_in_dirty_worktree_and_never_sends_a_draft() {
+    let peer = Peer::new();
+    crate::worktree::repo(peer.0.path());
+    let git = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join("git"))
+        .find(|p| p.is_file())
+        .unwrap();
+    std::os::unix::fs::symlink(git, peer.0.path().join("git")).unwrap();
+    success(run(&mut peer.cmd(&["models", "--refresh-acp"])).await);
+    fs::remove_file(peer.0.home().join("wire")).unwrap();
+    let mut tty = Pty::open(&mut peer.cmd(&[
+        "--worktree",
+        "--cwd",
+        "repo/packages/foo",
+        "--fullscreen",
+        "--agent",
+        "lab",
+        "--model",
+        "one",
+    ]));
+    tty.ready().await;
+    tty.send("source question\r").await;
+    tty.until_idle("one:low finished").await;
+    let cwd = PathBuf::from(peer.messages("session/new")[0]["cwd"].as_str().unwrap());
+    assert!(cwd.ends_with("packages/foo"));
+    fs::write(cwd.join("dirty.txt"), "kept").unwrap();
+    tty.send("parked draft\x0cneon").await;
+    tty.until_visible("External ACP agent · peer tools").await;
+    tty.send("\r").await;
+    tty.until_visible("Continue with recent context").await;
+    tty.send("\x1b[B\r").await;
+    tty.until_frame("start empty", |s| {
+        s.contains("Model: antigravity/neon")
+            && !s.contains("source question")
+            && !s.contains("parked draft")
+    })
+    .await;
+    assert_eq!(peer.messages("session/prompt").len(), 1);
+    tty.send("fresh request\r").await;
+    tty.until_idle("neon:low finished").await;
+    assert_eq!(
+        peer.messages("session/prompt")[1]["prompt"],
+        json!([{"type":"text","text":"fresh request"}])
+    );
+    tty.send("/agent lab\r").await;
+    tty.until_visible("Continue with recent context").await;
+    tty.send("\x1b[H\r").await;
+    tty.until_visible("ACP · lab/default").await;
+    assert_eq!(peer.messages("session/prompt").len(), 2);
+    tty.send("last request\r").await;
+    tty.until_idle("one:low finished").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+    let prompts = peer.messages("session/prompt");
+    assert_eq!(prompts.len(), 3);
+    assert!(
+        prompts[2]["prompt"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("fresh request")
+    );
+    assert!(
+        !prompts
+            .iter()
+            .any(|p| p.to_string().contains("parked draft"))
+    );
+    let sessions = peer.messages("session/new");
+    assert_eq!(sessions.len(), 3);
+    assert!(
+        sessions
+            .iter()
+            .all(|s| Path::new(s["cwd"].as_str().unwrap()) == cwd)
+    );
+    assert_eq!(fs::read_to_string(cwd.join("dirty.txt")).unwrap(), "kept");
+    assert_eq!(
+        fs::read_dir(peer.0.home().join("worktrees"))
+            .unwrap()
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn empty_agent_switch_is_direct_and_agent_ion_ignores_a_pinned_peer() {
+    let peer = Peer::new();
+    success(
+        run(&mut peer.cmd(&["use", "local", "one", "--endpoint", "http://127.0.0.1:1/v1"])).await,
+    );
+    success(run(&mut peer.cmd(&["use", "lab", "two"])).await);
+    let mut tty = Pty::open(&mut peer.cmd(&["--fullscreen", "--no-session", "--agent", "ion"]));
+    tty.reply_cursor().await;
+    tty.until_visible("local/one").await;
+    tty.send("/agent lab\r").await;
+    tty.until_visible("ACP · lab/two").await;
+    tty.send("/agent ion\r").await;
+    tty.until_visible("Model: local/one").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+    assert!(!peer.0.home().join("wire").exists());
+}
+
+#[tokio::test]
 async fn cycle_stays_within_the_current_owner() {
     let peer = Peer::new();
     success(run(&mut peer.cmd(&["models", "--refresh-acp"])).await);
@@ -383,7 +496,25 @@ async fn cycle_stays_within_the_current_owner() {
     tty.until_visible("Model: local/alternate").await;
     assert!(!peer.0.home().join("wire").exists());
     tty.send("/model lab/two\r").await;
+    tty.until_frame("one handoff choice", |s| {
+        s.contains("Continue with recent context")
+            && s.contains("Start empty")
+            && s.contains("Esc cancel")
+    })
+    .await;
+    tty.send("\t").await;
+    tty.until_visible("Assistant: native context").await;
+    tty.send("\x1b[27u").await;
+    tty.until_frame("cancel keeps owner", |s| {
+        s.contains("alternate") && !s.contains("Start empty")
+    })
+    .await;
+    assert!(!peer.0.home().join("wire").exists());
+    tty.send("/model lab/two\r").await;
+    tty.until_visible("Continue with recent context").await;
+    tty.send("\x1b[H\r").await;
     tty.until_visible("Model: lab/two").await;
+    assert!(!peer.0.home().join("wire").exists());
     tty.send("continue\r").await;
     tty.until_idle("two:low finished").await;
     assert!(
@@ -394,6 +525,8 @@ async fn cycle_stays_within_the_current_owner() {
     tty.send("\x10").await;
     tty.until_visible("Model: lab/one").await;
     tty.send("/model local/native\r").await;
+    tty.until_visible("Continue with recent context").await;
+    tty.send("\x1b[H\r").await;
     tty.until_visible("Model: local/native").await;
     tty.send("back\r").await;
     let (mut last, req) = request(&sock).await;
@@ -403,6 +536,168 @@ async fn cycle_stays_within_the_current_owner() {
     tty.until_idle("back on native").await;
     tty.send("/quit\r").await;
     tty.done().await;
+}
+
+#[tokio::test]
+async fn explicit_setup_refresh_disable_preserves_native_default() {
+    let peer = Peer::new();
+    let home = IonHome::new(peer.0.home());
+    home.update_config::<_, ConfigError>(|cfg| {
+        cfg.acp.retain(|p| p.id == "lab");
+        Ok(())
+    })
+    .unwrap();
+    success(
+        run(&mut peer.cmd(&["use", "local", "one", "--endpoint", "http://127.0.0.1:1/v1"])).await,
+    );
+    let mut tty = Pty::open(&mut peer.cmd(&["--fullscreen", "--no-session"]));
+    tty.ready().await;
+    tty.send("\x0cantigravity").await;
+    tty.until_visible("Set up Antigravity with /agent").await;
+    tty.send("\x03/agent\r").await;
+    tty.until_visible("Antigravity (Set up)").await;
+    assert!(!peer.0.home().join("listed").exists());
+    fs::write(peer.0.home().join("signed-out"), "").unwrap();
+    tty.send("antigravity\r").await;
+    tty.until_visible("Sign in with agy first").await;
+    assert_eq!(home.load().unwrap().acp.len(), 1);
+    fs::remove_file(peer.0.home().join("signed-out")).unwrap();
+    tty.send("/agent\r").await;
+    tty.until_visible("Antigravity (Set up)").await;
+    tty.send("antigravity\r").await;
+    tty.until_visible("Antigravity enabled").await;
+    let cfg = home.load().unwrap();
+    assert_eq!(cfg.acp.len(), 2);
+    assert_eq!(cfg.default_model.as_deref(), Some("local/one"));
+    assert_eq!(Path::new(&cfg.acp[1].command[0]), peer.0.path().join("agy"));
+    fs::remove_file(peer.0.home().join("listed")).unwrap();
+    tty.send("antigravity\x1b[C").await;
+    tty.until_visible("Refresh models").await;
+    tty.send("\x1b[B\x1b[B\r").await;
+    tty.until_visible("Refreshed antigravity models").await;
+    assert!(peer.0.home().join("listed").exists());
+    tty.send("antigravity\x1b[C").await;
+    tty.until_visible("Disable agent").await;
+    tty.send("\x1b[F\r").await;
+    tty.until_visible("Disabled antigravity").await;
+    tty.send("\x1b[27u/quit\r").await;
+    tty.done().await;
+    let cfg = home.load().unwrap();
+    assert_eq!(cfg.acp.len(), 1);
+    assert_eq!(cfg.default_model.as_deref(), Some("local/one"));
+    assert!(!peer.0.home().join("wire").exists());
+}
+
+#[tokio::test]
+async fn restricted_picker_explains_why_peer_cannot_run() {
+    let peer = Peer::new();
+    success(run(&mut peer.cmd(&["models", "--refresh-acp"])).await);
+    success(
+        run(&mut peer.cmd(&["use", "local", "one", "--endpoint", "http://127.0.0.1:1/v1"])).await,
+    );
+    success(run(&mut peer.cmd(&["use", "antigravity", "neon"])).await);
+    let mut tty = Pty::open(&mut peer.cmd(&["--fullscreen", "--workspace-write", "--no-session"]));
+    tty.reply_cursor().await;
+    tty.until_visible("ACP peer requires full access").await;
+    tty.send("\x0cneon").await;
+    tty.until_frame("policy", |s| {
+        s.contains("ACP peer requires full access")
+            && s.contains("External ACP agent · peer tools")
+            && s.contains("unavailable")
+            && !s.contains("/login")
+    })
+    .await;
+    tty.send("\r\x03/quit\r").await;
+    tty.done().await;
+    assert!(peer.messages("session/prompt").is_empty());
+}
+
+#[tokio::test]
+async fn agent_flag_and_controls_show_external_ownership() {
+    let peer = Peer::new();
+    let printed = success(
+        run(&mut peer.cmd(&["--agent", "lab", "--model", "two", "--prompt", "first"])).await,
+    );
+    assert_eq!(printed.trim(), "two:low finished");
+    let mut tty = Pty::open(&mut peer.cmd(&["--fullscreen", "--agent", "lab", "--no-session"]));
+    tty.reply_cursor().await;
+    tty.until_visible("ACP · lab/default").await;
+    assert!(!tty.parser.screen().contents().contains("manual"));
+    tty.send("/settings\r").await;
+    tty.until_visible("Managed by ACP peer").await;
+    tty.send("auto-compaction").await;
+    tty.until_frame("locked compaction", |s| {
+        s.contains("Auto-compaction") && s.contains("Managed by ACP peer") && s.contains("Locked")
+    })
+    .await;
+    tty.send("\x03/compact\r").await;
+    tty.until_visible("lab manages its own context").await;
+    tty.send("change\r").await;
+    tty.until_idle("one:low finished").await;
+    tty.send("/changes\r").await;
+    tty.until_frame("unverified", |s| {
+        s.contains("Agent-reported") && s.contains("reported.txt")
+    })
+    .await;
+    tty.send("\x1b[27u/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
+async fn failed_load_offers_history_or_explicit_new_conversation() {
+    let peer = Peer::new();
+    success(
+        run(&mut peer.cmd(&[
+            "--session",
+            "original.db",
+            "--agent",
+            "lab",
+            "--model",
+            "one",
+            "--prompt",
+            "original",
+        ]))
+        .await,
+    );
+    for (error, message) in [
+        ("-32000", "Sign in with lab first"),
+        ("-32002", "Saved session not found"),
+        ("unsupported", "Resume unsupported"),
+    ] {
+        fs::write(
+            peer.0.home().join(if error == "unsupported" {
+                "unsupported"
+            } else {
+                "load-error"
+            }),
+            error,
+        )
+        .unwrap();
+        let mut tty = Pty::open(&mut peer.cmd(&["--fullscreen", "--session", "original.db"]));
+        tty.ready().await;
+        tty.send("try again\r").await;
+        if error == "-32000" {
+            tty.until_idle(message).await;
+        } else {
+            tty.until_frame(message, |s| {
+                s.contains(message)
+                    && s.contains("View history")
+                    && s.contains("Continue with recent context")
+                    && s.contains("Start empty")
+            })
+            .await;
+            if error == "unsupported" {
+                tty.send("\x1b[B\r").await;
+                tty.until_visible("Model: lab/one").await;
+            } else {
+                tty.send("\x1b[27u").await;
+            }
+        }
+        tty.send("/quit\r").await;
+        tty.done().await;
+        assert_eq!(peer.messages("session/new").len(), 1);
+        assert_eq!(peer.messages("session/prompt").len(), 1);
+    }
 }
 
 #[tokio::test]

@@ -86,6 +86,13 @@ pub(crate) enum Command {
     Observe {
         tx: Reply<(crate::Observer, SessionStatus)>,
     },
+    HandoffExcerpt {
+        tx: Reply<Option<String>>,
+    },
+    BeginConversation {
+        excerpt: Option<String>,
+        tx: Reply<()>,
+    },
     Settings {
         tx: Reply<crate::SessionSettings>,
     },

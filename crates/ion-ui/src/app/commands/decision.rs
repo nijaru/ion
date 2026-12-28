@@ -116,6 +116,23 @@ pub(in crate::app) struct RequestView {
 }
 
 impl RequestView {
+    pub(super) fn excerpt(text: &str, width: u16) -> Self {
+        let text = prose(text);
+        let width = content_width(width).saturating_sub(2).max(1);
+        let lines = crate::view::flow(&text, width)
+            .map(|r| text[r].to_owned())
+            .collect();
+        Self {
+            lines,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn page(&mut self, down: bool) {
+        let page = self.page.max(1) as isize;
+        self.scroll(if down { page } else { -page });
+    }
+
     fn new(request: &HumanRequest, width: u16) -> Self {
         let mut view = Self::default();
         let w = content_width(width).saturating_sub(2).max(1);
@@ -256,6 +273,12 @@ impl TuiApp {
     }
 
     pub(in crate::app) fn reflow_request(&mut self) {
+        if let Some(menu) = &mut self.session.menu
+            && let MenuScreen::Handoff(h) = &mut menu.screen
+            && h.view.is_some()
+        {
+            h.view = Some(RequestView::excerpt(&h.excerpt, self.ui.size.0));
+        }
         if let Some(menu) = &mut self.session.menu
             && let Some(request) = menu.screen.request_mut()
             && let Some(prompt) = self

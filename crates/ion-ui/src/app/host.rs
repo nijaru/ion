@@ -26,6 +26,8 @@ pub enum ProviderAccess {
 
 #[derive(Default, Clone)]
 pub struct ModelFacts {
+    /// Launch policy that prevents using this route.
+    pub restriction: Option<&'static str>,
     /// Discovery found the ID but cannot determine which connection to use.
     pub connection_conflict: bool,
     pub controls: Option<ModelMeta>,
@@ -104,6 +106,20 @@ pub struct ModelOptions {
     pub fast: Option<bool>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Destination {
+    pub id: String,
+    pub owner: Option<String>,
+    pub options: ModelOptions,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AgentChange {
+    EnableAntigravity,
+    Refresh,
+    Disable,
+}
+
 pub struct ModelSwitch {
     pub meta: ModelMeta,
     /// Failures after the session accepted the switch do not undo it.
@@ -129,22 +145,9 @@ impl ModelSwitch {
         effort: Option<Effort>,
         tools: Option<ToolUpdate>,
     ) -> Result<Self, String> {
-        if let Some(level) = effort
-            && !meta.levels().any(|e| e == Some(level))
-        {
-            return Err(format!(
-                "Thinking level {} is unsupported by this model",
-                level.label()
-            ));
-        }
+        let effort = meta.resolve_effort(effort)?;
         session
-            .set_backend(
-                backend,
-                model,
-                meta.context_window,
-                effort.or(meta.effective_default()),
-                tools,
-            )
+            .set_backend(backend, model, meta.context_window, effort, tools)
             .await
             .map_err(notice)?;
         Ok(Self {
@@ -173,6 +176,18 @@ pub struct ModelMeta {
 }
 
 impl ModelMeta {
+    pub fn resolve_effort(self, effort: Option<Effort>) -> Result<Option<Effort>, String> {
+        if let Some(level) = effort
+            && !self.levels().any(|e| e == Some(level))
+        {
+            return Err(format!(
+                "Thinking level {} is unsupported by this model",
+                level.label()
+            ));
+        }
+        Ok(effort.or(self.effective_default()))
+    }
+
     pub(super) fn effective_default(self) -> Option<Effort> {
         self.default_effort
             .filter(|saved| self.levels().any(|level| level == Some(*saved)))
@@ -377,6 +392,32 @@ pub trait TuiHost: Sized {
     /// Refresh the snapshot returned by `models`. Dropped when the picker closes.
     async fn discover_models(&self, _provider: Option<String>) -> Result<(), String> {
         Ok(())
+    }
+
+    fn antigravity_available(&self) -> bool {
+        false
+    }
+
+    async fn configure_agent(&self, _id: &str, _change: AgentChange) -> Result<(), String> {
+        Err("Agent configuration unavailable".into())
+    }
+
+    fn agent_model(&self, _id: &str) -> Result<String, String> {
+        Err("Agent unavailable".into())
+    }
+
+    /// Identity of the trusted execution backend, not a display name.
+    fn model_owner(&self, _id: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    async fn handoff(
+        &self,
+        _current: &Session,
+        _target: &Destination,
+        _excerpt: Option<String>,
+    ) -> Result<Task<Self>, String> {
+        Err("Handoff unavailable".into())
     }
 
     fn providers(&self) -> Result<Vec<ProviderInfo>, String> {

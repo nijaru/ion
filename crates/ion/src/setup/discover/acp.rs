@@ -89,6 +89,28 @@ pub(crate) async fn acp_catalogs(home: &IonHome, cfg: &Config, refresh: bool) ->
         .collect()
 }
 
+/// Setup and explicit refresh require fresh, valid results, never a stale cache hit.
+pub(crate) async fn refresh_peer(
+    home: &IonHome,
+    peer: &AcpProvider,
+    env: &ChildEnv,
+) -> Result<(), String> {
+    let listing = probe(peer, env)
+        .await
+        .filter(|l| l.catalog(peer).is_some())
+        .ok_or_else(|| {
+            if peer.id == ion_harness::config::ANTIGRAVITY {
+                "Could not list models. Sign in with agy first, then retry /agent".to_owned()
+            } else {
+                format!(
+                    "Could not refresh {}; check the peer command and sign-in",
+                    peer.id
+                )
+            }
+        })?;
+    disk::write(home, peer, &listing).map_err(|e| format!("Could not cache models: {e}"))
+}
+
 pub(crate) fn client_config(peer: &AcpProvider, env: &ChildEnv) -> Option<ClientConfig> {
     let (program, args) = peer.command.split_first()?;
     let mut cfg = ClientConfig::new(program);

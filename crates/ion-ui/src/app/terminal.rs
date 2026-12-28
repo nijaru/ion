@@ -206,7 +206,10 @@ pub async fn run_terminal_with_host(
         let Some((target, action)) = result? else {
             return Ok(());
         };
-        if !startup {
+        if matches!(action, Action::Handoff(..)) && current.session.history_path().is_none() {
+            // No journal to park against. Keep unsent text editable, never queued.
+            app.save_switch_draft();
+        } else if !startup {
             app.switch_draft(&current.session, &target.session);
         }
         // The destination is already open. A failed open never costs us
@@ -216,7 +219,15 @@ pub async fn run_terminal_with_host(
             .await?;
         startup = false;
         app.reset_session();
+        app.session.startup_notice = current.notice.take();
         match action {
+            Action::Handoff(target, _) => {
+                app.ui.status = Some(actions::model_status(
+                    &target.id,
+                    target.options.save,
+                    target.options.fast.unwrap_or(false),
+                ));
+            }
             Action::Tree(target) => {
                 app.ui.status = Some(
                     if !target.text.is_empty() {

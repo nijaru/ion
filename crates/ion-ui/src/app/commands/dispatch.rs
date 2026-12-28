@@ -16,6 +16,7 @@ enum Binding {
     EditList,
     Providers,
     FilterProvider,
+    Preview(Key),
     Session(SessionOp),
 }
 
@@ -52,6 +53,10 @@ impl Menu {
             (_, BACK) if self.filtered() => Binding::Input(CLEAR),
             (_, BACK | CANCEL) | (ModelProvider, SCOPE | PROVIDER) => Binding::Close,
 
+            (Handoff(_), Key::Tab | Key::PageUp | Key::PageDown) => Binding::Preview(key),
+            (Agents, Key::Right) if matches!(self.picker.selected().map(|r| &r.id), Some(Choice::Agent(id)) if id != "ion") => {
+                Confirm(Select(Selection::Options))
+            }
             (Settings, THINKING) => Binding::ToggleThinking,
             (Settings, OFF) => Confirm(Setting(Some(false))),
             (Settings, ON) => Confirm(Setting(Some(true))),
@@ -111,7 +116,10 @@ impl TuiApp {
         if !matches!(binding, Binding::ToggleThinking)
             && matches!(
                 menu.screen,
-                MenuScreen::Settings | MenuScreen::Models(_) | MenuScreen::Scoped(_)
+                MenuScreen::Settings
+                    | MenuScreen::Models(_)
+                    | MenuScreen::Scoped(_)
+                    | MenuScreen::Agents
             )
         {
             self.ui.status = None;
@@ -123,6 +131,11 @@ impl TuiApp {
         match binding {
             Binding::Confirm(confirm) => self.confirm_menu(confirm),
             Binding::Request(key) => self.request_input(key),
+            Binding::Preview(key) => {
+                if let MenuScreen::Handoff(h) = &mut menu.screen {
+                    h.preview(key, self.ui.size.0);
+                }
+            }
             Binding::Input(key) => menu.input(key),
             Binding::Scroll(delta) => menu.picker.scroll_by(delta),
             Binding::Close => {
@@ -211,6 +224,24 @@ impl TuiApp {
         }
         let save = select == Selection::Save;
         let action = match choice {
+            Choice::Agents => Action::Agents,
+            Choice::Agent(id) if select == Selection::Options => return self.manage_agent(id),
+            Choice::Agent(id) => Action::Agent(id),
+            Choice::ConfigureAgent(id, change) => Action::ConfigureAgent(id, change),
+            Choice::Continue | Choice::StartEmpty => {
+                let MenuScreen::Handoff(h) = &menu.screen else {
+                    return;
+                };
+                Action::Handoff(
+                    h.target.clone(),
+                    (choice == Choice::Continue).then(|| h.excerpt.clone()),
+                )
+            }
+            Choice::History => {
+                self.session.menu = None;
+                self.set_mode(crate::Mode::Viewer);
+                return;
+            }
             Choice::ModelProvider(provider) => {
                 if let Some(mut parent) = menu.parent.take() {
                     parent.filter_provider(provider);

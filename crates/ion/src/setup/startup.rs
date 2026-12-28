@@ -82,6 +82,55 @@ impl Selection {
     }
 }
 
+pub(super) fn launch(
+    home: &IonHome,
+    cfg: &Config,
+    agent: Option<&str>,
+    model: Option<&str>,
+    saved: Option<&ReopenIdentity>,
+    mode: Mode,
+    opts: &super::Options,
+) -> Result<Selection> {
+    let Some(agent) = agent else {
+        let selected = resolve(home, cfg, model, saved, mode)?;
+        // A saved default must not lock a restricted launch out of /model.
+        // Hold any startup prompt rather than choosing a different owner for it.
+        if mode == Mode::Terminal
+            && saved.is_none()
+            && model.is_none()
+            && matches!(selected.source, Source::Agent(..))
+            && let Some(reason) = opts.peer_restriction()
+        {
+            return Ok(Selection::native(
+                unavailable_route(None),
+                None,
+                None,
+                Some(format!("{reason} · choose a native model with /model")),
+            ));
+        }
+        return Ok(selected);
+    };
+    let spec = super::peer::agent_model(cfg, agent, model)?;
+    if agent == "ion" && spec.is_none() {
+        // A pinned external route must not win over an explicit native owner.
+        let mut native = cfg.clone();
+        native.default_model = None;
+        native.last_model = None;
+        let first = native
+            .routes()
+            .next()
+            .map(|r| format!("{}/{}", r.provider, r.model));
+        return resolve(
+            home,
+            &native,
+            first.as_deref(),
+            saved.filter(|s| s.cut == ReopenCut::Model),
+            mode,
+        );
+    }
+    resolve(home, cfg, spec.as_deref(), saved, mode)
+}
+
 pub(super) fn resolve(
     home: &IonHome,
     cfg: &Config,

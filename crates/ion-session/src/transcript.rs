@@ -44,6 +44,7 @@ pub enum ItemKind {
         summary: String,
         pinned: Vec<String>,
     },
+    Handoff(String),
     Notice(String),
 }
 
@@ -474,6 +475,7 @@ impl Transcript {
                     children,
                 })
             }
+            Entry::Handoff { excerpt } => Some(ItemKind::Handoff(excerpt.clone())),
             Entry::Compaction {
                 local_fallback,
                 covered_through,

@@ -131,6 +131,7 @@ impl Setup {
 struct LaunchPolicy {
     home: IonHome,
     model: Option<String>,
+    agent: Option<String>,
     memory: bool,
     cfg: Arc<Config>,
     opts: Options,
@@ -149,6 +150,7 @@ impl LaunchPolicy {
         Ok(Self {
             home,
             model: cli.model.clone(),
+            agent: cli.agent.clone(),
             memory: cli.no_session,
             cfg,
             opts,
@@ -164,6 +166,7 @@ impl LaunchPolicy {
         let Self {
             home,
             model,
+            agent,
             memory,
             cfg,
             mut opts,
@@ -172,7 +175,15 @@ impl LaunchPolicy {
         // Delegated sessions reuse this callback after the TUI owns stderr.
         opts.warn_instructions &= mode != startup::Mode::Terminal;
         opts.inbox = (mode == startup::Mode::Terminal).then(ion_agent::DecisionInbox::default);
-        let selected = startup::resolve(&home, &cfg, model.as_deref(), saved, mode)?;
+        let selected = startup::launch(
+            &home,
+            &cfg,
+            agent.as_deref(),
+            model.as_deref(),
+            saved,
+            mode,
+            &opts,
+        )?;
         let route = selected.route();
         let route_window = route.and_then(Route::effective_context_window);
         let mut env = ChildEnv::default();
