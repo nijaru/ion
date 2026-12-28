@@ -45,7 +45,7 @@ impl TuiApp {
     pub(in crate::app) fn scope_saved(&mut self, host: &impl TuiHost, models: Vec<String>) {
         self.model_scope = Some(models.clone());
         if let Some(menu) = self.menu.as_mut().filter(|m| m.kind == MenuKind::Model) {
-            // Follow the toggled model across reordering without interrupting discovery.
+            // Follow the highlighted model across reordering without interrupting discovery.
             menu.models.navigated = true;
             menu.restore_models = !menu.loading;
             let token = menu.token;
@@ -244,7 +244,21 @@ impl Menu {
         self.favorites.as_ref().filter(|_| !id.contains('*'))
     }
 
-    pub(super) fn favorite(&mut self) -> Option<Action> {
+    pub(in crate::app) fn favorite_neighbor(&self, list: &[String], up: bool) -> Option<usize> {
+        let (position, _) = self.picker.position()?;
+        let rows = self.picker.rows();
+        let index = |row: &PickerRow<Choice>| {
+            let id = model(&row.id)?;
+            list.iter().position(|m| m == id)
+        };
+        if up {
+            rows[..position - 1].iter().rev().find_map(index)
+        } else {
+            rows[position..].iter().find_map(index)
+        }
+    }
+
+    pub(super) fn favorite(&mut self, key: Key) -> Option<Action> {
         let row = self.picker.painted_selection()?;
         let id = model(&row.id)?;
         let Some(before) = self.favorite_list(id) else {
@@ -254,11 +268,16 @@ impl Menu {
             ));
             return None;
         };
+        let selected = before.iter().position(|m| m == id);
         let mut models = before.clone();
-        if before.iter().any(|m| m == id) {
-            models.retain(|m| m != id);
-        } else {
-            models.push(id.to_owned());
+        match key {
+            FAVORITE if selected.is_some() => models.retain(|m| m != id),
+            FAVORITE => models.push(id.to_owned()),
+            MOVE_UP | MOVE_DOWN => {
+                // Swap visible neighbors without displacing hidden or offline IDs.
+                models.swap(selected?, self.favorite_neighbor(before, key == MOVE_UP)?);
+            }
+            _ => return None,
         }
         Some(Action::SaveModels {
             before: before.clone(),

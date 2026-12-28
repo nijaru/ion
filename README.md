@@ -376,9 +376,9 @@ level prevents a reload, switch to a permitted level first.
 
 ### Selected models
 
-In `Ctrl+L`, press `Ctrl+F` to favorite or unfavorite the highlighted model. Each change saves immediately without switching models. Favorites appear first in cycle order, followed by the rest of the catalog. Remove the last favorite to cycle through all models again.
+In `/model` (`Ctrl+L`), press `Ctrl+F` to favorite or unfavorite the highlighted model. Press `Alt+↑` or `Alt+↓` to swap it with the previous or next visible favorite. Each change saves immediately without switching models. Favorites appear first in cycle order, followed by the rest of the catalog. Remove the last favorite to cycle through all models again.
 
-For ordering, bulk changes, patterns, or a `--models` or session-only override, press `Ctrl+E` in the picker or run `/selected-models`. Direct favoriting won’t overwrite patterns or overrides. `Esc` returns to the previous menu with its filter intact. The editor
+For bulk changes, patterns, or a `--models` or session-only override, press `Ctrl+E` in the picker or run `/selected-models`. Direct favoriting won’t overwrite patterns or overrides. `Esc` returns to the previous menu with its filter intact. The editor
 shows saved and cached models immediately, then refreshes configured endpoints
 without discarding your edits. Press `Enter` to toggle a model and `Alt+↑` or `Alt+↓` to reorder it.
 `Ctrl+A` enables all matches, `Ctrl+X` clears them, and `Ctrl+P` toggles the highlighted

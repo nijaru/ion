@@ -423,6 +423,91 @@ fn provider_list_can_change_or_clear_a_filter_even_with_no_matches() {
 }
 
 #[test]
+fn moving_a_favorite_skips_missing_ids_and_follows_the_saved_row() {
+    struct Host(Vec<String>);
+    impl crate::TuiHost for Host {
+        fn saved_models(&self) -> Result<Vec<String>, String> {
+            Ok(self.0.clone())
+        }
+        fn models(&self) -> Result<crate::ModelCatalog, String> {
+            Ok(["lab/a", "lab/b", "lab/c"].map(row).to_vec().into())
+        }
+        fn cycle_order(
+            &self,
+            _: Vec<PickerRow<String>>,
+            patterns: &[String],
+        ) -> Vec<PickerRow<String>> {
+            patterns
+                .iter()
+                .map(|id| PickerRow {
+                    available: id != "lab/missing",
+                    ..row(id)
+                })
+                .collect()
+        }
+    }
+    let mut host = Host(vec![
+        "lab/a".into(),
+        "lab/missing".into(),
+        "lab/b".into(),
+        "lab/c".into(),
+    ]);
+    let mut app = TuiApp::new(100, 24);
+    app.start_models("");
+    let token = app.models_request().unwrap();
+    app.load_models(token, &host, Some(Ok(())));
+    app.key(Key::AltDown);
+    assert_eq!(app.next_action(), None);
+    for (key, expected, position) in [
+        (Key::AltDown, ["lab/b", "lab/missing", "lab/a", "lab/c"], 2),
+        (Key::AltUp, ["lab/a", "lab/missing", "lab/b", "lab/c"], 1),
+    ] {
+        app.render(
+            std::time::Instant::now(),
+            &mut crate::ShadowDiff::new(Vec::new()),
+        )
+        .unwrap();
+        app.key(key);
+        let Some(crate::Action::SaveModels { before, models }) = app.next_action() else {
+            panic!("expected save for {key:?}")
+        };
+        assert_eq!(before, host.0);
+        assert_eq!(models, expected);
+        host.0 = models.clone();
+        app.scope_saved(&host, models);
+        let picker = &app.menu.as_ref().unwrap().picker;
+        assert_eq!(picker.selected().unwrap().label, "lab/a");
+        assert_eq!(picker.position(), Some((position, 3)));
+    }
+}
+
+#[test]
+fn favorite_moves_ignore_boundaries_and_non_favorites() {
+    for (id, key) in [
+        ("local/c", Key::AltUp),
+        ("local/a", Key::AltDown),
+        ("local/b", Key::AltUp),
+        ("local/b", Key::AltDown),
+    ] {
+        let mut app = TuiApp::new(80, 24);
+        app.start_models("");
+        app.menu.as_mut().unwrap().active = Some(Choice::Model(id.into()));
+        let token = app.models_request().unwrap();
+        app.load_models(token, &ScopedHost, Some(Ok(())));
+        app.render(
+            std::time::Instant::now(),
+            &mut crate::ShadowDiff::new(Vec::new()),
+        )
+        .unwrap();
+        app.key(key);
+        assert_eq!(app.next_action(), None);
+        let menu = app.menu.as_ref().unwrap();
+        assert_eq!(menu.picker.selected().unwrap().label, id);
+        assert_eq!(menu.warning, None);
+    }
+}
+
+#[test]
 fn toggling_a_favorite_follows_the_row_through_filtered_reordering() {
     struct Host(Vec<String>);
     impl crate::TuiHost for Host {

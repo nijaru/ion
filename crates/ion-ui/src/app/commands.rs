@@ -654,8 +654,8 @@ impl TuiApp {
             if let Some(action) = menu.scope_key(key, &mut self.model_scope) {
                 self.actions.push_back(action);
             }
-        } else if key == FAVORITE && menu.kind == MenuKind::Model {
-            if let Some(action) = menu.favorite() {
+        } else if menu.kind == MenuKind::Model && matches!(key, FAVORITE | MOVE_UP | MOVE_DOWN) {
+            if let Some(action) = menu.favorite(key) {
                 self.actions.push_back(action);
             }
         } else if key == EDIT_LIST && menu.kind == MenuKind::Model {

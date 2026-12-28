@@ -330,7 +330,7 @@ impl Menu {
             || matches!(
                 (self.kind, key),
                 (_, ACCEPT)
-                    | (MenuKind::Model, FAVORITE)
+                    | (MenuKind::Model, FAVORITE | MOVE_UP | MOVE_DOWN)
                     | (MenuKind::Model | MenuKind::Thinking | MenuKind::Speed, SAVE)
                     | (MenuKind::Changes, REVISE)
             )

@@ -112,6 +112,45 @@ fn prompt_hints_follow_the_filtered_history_and_navigation_bounds() {
 }
 
 #[test]
+fn model_reorder_hint_requires_another_visible_favorite() {
+    struct Host;
+    impl crate::TuiHost for Host {
+        fn saved_models(&self) -> Result<Vec<String>, String> {
+            Ok(vec!["lab/one".into(), "lab/two".into()])
+        }
+        fn models(&self) -> Result<crate::ModelCatalog, String> {
+            let rows = ["lab/one", "lab/two", "lab/three"].map(|id| crate::PickerRow {
+                id: id.into(),
+                label: id.into(),
+                available: true,
+            });
+            Ok(rows.to_vec().into())
+        }
+    }
+    for (width, query, active, show) in [
+        (100, "", "lab/one", true),
+        (100, "", "lab/two", true),
+        (100, "", "lab/three", false),
+        (100, "one", "lab/one", false),
+        (40, "", "lab/one", false),
+    ] {
+        let mut app = TuiApp::new(width, 18);
+        app.start_models(query);
+        app.menu.as_mut().unwrap().active = Some(Choice::Model(active.into()));
+        let token = app.models_request().unwrap();
+        app.load_models(token, &Host, Some(Ok(())));
+        let layout = app.dock_layout();
+        let frame = app.frame(&layout);
+        let hints = layout
+            .footer
+            .map(|y| row(&frame, y))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(hints.contains("Alt+Up/Alt+Down reorder"), show, "{hints}");
+    }
+}
+
+#[test]
 fn model_hints_offer_the_provider_list_even_without_matches() {
     let mut app = TuiApp::new(40, 17);
     for ids in [&["lab/a", "lab/b"][..], &["lab/a", "peer/b"]] {

@@ -41,9 +41,19 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
         &hint(BACK, "close")
     };
     let provider_filter: &str = &hint(SCOPE, "provider");
+    let reorder = || format!("{}/{} reorder", label(MOVE_UP), label(MOVE_DOWN));
+    let mut move_favorite = String::new();
     let favorite: &str = match selected.map(|r| &r.id) {
         Some(Choice::Model(id)) => match menu.favorite_list(id) {
-            Some(list) if list.contains(id) => &hint(FAVORITE, "unfavorite"),
+            Some(list) if list.contains(id) => {
+                if list.len() > 1
+                    && (menu.favorite_neighbor(list, true).is_some()
+                        || menu.favorite_neighbor(list, false).is_some())
+                {
+                    move_favorite = reorder();
+                }
+                &hint(FAVORITE, "unfavorite")
+            }
             Some(_) => &hint(FAVORITE, "favorite"),
             None => "",
         },
@@ -117,6 +127,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
             Some(true) => &[
                 provider_filter,
                 favorite,
+                &move_favorite,
                 select,
                 &hint(SAVE, pin),
                 &hint(EDIT_LIST, "edit list"),
@@ -131,6 +142,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
             Some(false) if w >= 48 => &[
                 provider_filter,
                 favorite,
+                &move_favorite,
                 "Unavailable: check /login or /providers",
                 &hint(EDIT_LIST, "edit list"),
                 &hint(PROVIDERS, "providers"),
@@ -139,6 +151,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
             Some(false) => &[
                 provider_filter,
                 favorite,
+                &move_favorite,
                 "Unavailable",
                 &hint(EDIT_LIST, "edit list"),
                 &hint(PROVIDERS, "providers"),
@@ -159,7 +172,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
             &hint(ALL, "all"),
             &hint(CLEAR_LIST, "clear"),
             &hint(PROVIDER, "provider"),
-            &format!("{}/{} reorder", label(MOVE_UP), label(MOVE_DOWN)),
+            &reorder(),
             &hint(SAVE, "save"),
             exit,
         ],
