@@ -42,7 +42,7 @@ async fn mcp_servers_and_grouped_model_options_on_new_and_load() {
     let session = client.new_session(cwd).await.unwrap();
     let loaded = client.load_session(&session.id, cwd, |_| {}).await.unwrap();
     for snapshot in [session, loaded] {
-        let select = snapshot.model_select().unwrap();
+        let select = snapshot.model_select().unwrap().unwrap();
         assert_eq!(select.id, "engine");
         assert_eq!(select.choices, [("v/1", "One"), ("v/2", "Two")]);
     }

@@ -330,44 +330,49 @@ async fn route_changes_handoff_and_reconfigure_only_the_same_peer() {
 }
 
 #[tokio::test]
-async fn reopen_loads_exact_peer_id_or_seeds_a_fresh_session() {
+async fn reopen_loads_exact_peer_id_and_never_replaces_a_failed_load() {
+    use ion_agent::AgentErrorKind::{AuthRequired, Other, ResumeUnsupported, SessionNotFound};
     let dir = Dir::new();
     let path = dir.0.join("session.db");
     let (backend, mut peers) = backend("a");
     let runtime = RuntimeBuilder::new(backend, route("one")).build().unwrap();
-    for mode in ["first", "load", "error", "unsupported"] {
-        let session = runtime.open_or_create(&path).await.unwrap();
-        let run = session.submit(user(mode)).await.unwrap();
-        let mut peer = peers.initialize(mode != "unsupported").await;
-        if matches!(mode, "load" | "error") {
+    let session = runtime.open_new(&path).await.unwrap();
+    let run = session.submit(user("first")).await.unwrap();
+    let mut peer = peers.fresh().await;
+    let req = request(&mut peer, "session/prompt").await;
+    answer(&mut peer, &req, "prior response").await;
+    wait(&run).await;
+    session.close().await.unwrap();
+
+    for (code, expected, notice) in [
+        (Some(-32000), AuthRequired, "Sign in with antigravity first"),
+        (Some(-32002), SessionNotFound, "session not found"),
+        (
+            Some(-32601),
+            ResumeUnsupported,
+            "does not support session resume",
+        ),
+        (None, ResumeUnsupported, "session/load not advertised"),
+        (Some(-32603), Other, "peer error"),
+    ] {
+        let session = runtime.open_existing(&path).await.unwrap();
+        let run = session.submit(user("load")).await.unwrap();
+        let mut peer = peers.initialize(code.is_some()).await;
+        if let Some(code) = code {
             let req = request(&mut peer, "session/load").await;
             assert_eq!(req["params"]["sessionId"], "s");
-            if mode == "load" {
-                update(&mut peer, json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ignored replay"}})).await;
-                reply(&mut peer, &req["id"], options("one", "low")).await;
-            } else {
-                peer.send(json!({"jsonrpc":"2.0","id":req["id"],"error":{"code":-32000,"message":"gone"}})).await;
-            }
+            peer.send(
+                json!({"jsonrpc":"2.0","id":req["id"],"error":{"code":code,"message":"refused"}}),
+            )
+            .await;
         }
-        if mode != "load" {
-            let req = request(&mut peer, "session/new").await;
-            reply(&mut peer, &req["id"], options("one", "low")).await;
-        }
-        let req = request(&mut peer, "session/prompt").await;
-        let blocks = req["params"]["prompt"].as_array().unwrap();
-        assert_eq!(blocks.last().unwrap()["text"], mode);
-        if matches!(mode, "error" | "unsupported") {
-            assert!(
-                blocks[0]["text"]
-                    .as_str()
-                    .unwrap()
-                    .contains("prior response")
-            );
-        } else {
-            assert_eq!(blocks.len(), 1);
-        }
-        answer(&mut peer, &req, "prior response").await;
-        assert_eq!(wait(&run).await.text, "prior response");
+        peer.eof().await;
+        let result = wait(&run).await;
+        assert_eq!(result.agent_error, Some(expected));
+        assert!(
+            matches!(result.outcome, TurnOutcome::Failed(ref e) if e.contains(notice)),
+            "{result:?}"
+        );
         assert_eq!(
             session
                 .history()
@@ -376,9 +381,144 @@ async fn reopen_loads_exact_peer_id_or_seeds_a_fresh_session() {
                 .unwrap()
                 .agent
                 .unwrap()
-                .peer_id,
-            "a"
+                .external_session_id,
+            "s"
         );
+        assert!(peers.0.try_recv().is_err());
+        session.close().await.unwrap();
+    }
+    let session = runtime.open_existing(&path).await.unwrap();
+    let run = session.submit(user("retry")).await.unwrap();
+    let mut peer = peers.initialize(true).await;
+    let req = request(&mut peer, "session/load").await;
+    assert_eq!(req["params"]["sessionId"], "s");
+    update(&mut peer, json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ignored replay"}})).await;
+    reply(&mut peer, &req["id"], options("one", "low")).await;
+    let req = request(&mut peer, "session/prompt").await;
+    assert_eq!(
+        req["params"]["prompt"],
+        json!([{"type":"text","text":"retry"}])
+    );
+    answer(&mut peer, &req, "continued").await;
+    assert_eq!(wait(&run).await.text, "continued");
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn private_operator_keeps_the_exact_live_conversation() {
+    let (backend, mut peers) = backend("a");
+    let tool = ion_agent::fn_tool(
+        ion_agent::ToolSpec {
+            name: "bash".into(),
+            description: String::new(),
+            schema: json!({"type":"object"}),
+        },
+        |args: Value, _| async move {
+            Ok(ion_agent::ToolOutput {
+                model_view: args["command"].to_string(),
+                ..Default::default()
+            })
+        },
+    );
+    let dir = Dir::new();
+    let session = RuntimeBuilder::new(backend, route("one"))
+        .tools(vec![Arc::new(tool)])
+        .build()
+        .unwrap()
+        .open_new(dir.0.join("operator.db"))
+        .await
+        .unwrap();
+    let run = session.submit(user("first")).await.unwrap();
+    let mut peer = peers.fresh().await;
+    let req = request(&mut peer, "session/prompt").await;
+    assert_eq!(req["params"]["sessionId"], "s");
+    answer(&mut peer, &req, "started").await;
+    wait(&run).await;
+    let history = session.history().unwrap();
+    let binding = history.head().unwrap().agent.unwrap();
+    for _ in 0..2 {
+        let run = session
+            .run_tool(ion_session::OperatorCall {
+                tool: "bash".into(),
+                args: json!({"command":"git status"}),
+                include_in_context: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(wait(&run).await.outcome, TurnOutcome::Completed);
+        assert_eq!(history.head().unwrap().agent.as_ref(), Some(&binding));
+    }
+    let run = session.submit(user("next")).await.unwrap();
+    let req = request(&mut peer, "session/prompt").await;
+    assert_eq!(req["params"]["sessionId"], binding.external_session_id);
+    assert_eq!(
+        req["params"]["prompt"],
+        json!([{"type":"text","text":"next"}])
+    );
+    answer(&mut peer, &req, "continued").await;
+    assert_eq!(wait(&run).await.text, "continued");
+    let run = session
+        .run_tool(ion_session::OperatorCall {
+            tool: "bash".into(),
+            args: json!({"command":"public output"}),
+            include_in_context: true,
+        })
+        .await
+        .unwrap();
+    wait(&run).await;
+    let run = session.submit(user("public")).await.unwrap();
+    let req = request(&mut peer, "session/prompt").await;
+    let context = req["params"]["prompt"][0]["text"].as_str().unwrap();
+    assert!(context.contains("public output") && !context.contains("git status"));
+    answer(&mut peer, &req, "received").await;
+    wait(&run).await;
+    assert!(peers.0.try_recv().is_err());
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn fixed_peer_accepts_default_without_sending_a_model_option() {
+    let (backend, mut peers) = backend("fixed");
+    let session = RuntimeBuilder::new(backend, route("default"))
+        .build()
+        .unwrap()
+        .open_memory()
+        .await
+        .unwrap();
+    let run = session.submit(user("first")).await.unwrap();
+    let mut peer = peers.initialize(false).await;
+    let req = request(&mut peer, "session/new").await;
+    reply(&mut peer, &req["id"], json!({"sessionId":"s"})).await;
+    let req = request(&mut peer, "session/prompt").await;
+    answer(&mut peer, &req, "fixed").await;
+    assert_eq!(wait(&run).await.text, "fixed");
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn family_without_literal_requires_confirmed_current_or_explicit_effort() {
+    for current in ["other", "family-high"] {
+        let (backend, mut peers) = backend("a");
+        let session = RuntimeBuilder::new(backend, route("family"))
+            .build()
+            .unwrap()
+            .open_memory()
+            .await
+            .unwrap();
+        let run = session.submit(user("first")).await.unwrap();
+        let mut peer = peers.initialize(false).await;
+        let req = request(&mut peer, "session/new").await;
+        reply(&mut peer, &req["id"], json!({"sessionId":"s","configOptions":[{"type":"select","id":"model","currentValue":current,"options":[{"value":"family-low"},{"value":"family-high"},{"value":"other"}]}]})).await;
+        if current == "other" {
+            peer.eof().await;
+            assert!(
+                matches!(wait(&run).await.outcome, TurnOutcome::Failed(e) if e.contains("choose a thinking level"))
+            );
+        } else {
+            let req = request(&mut peer, "session/prompt").await;
+            answer(&mut peer, &req, "default").await;
+            assert_eq!(wait(&run).await.text, "default");
+        }
         session.close().await.unwrap();
     }
 }

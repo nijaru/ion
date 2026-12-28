@@ -518,6 +518,11 @@ async fn interact<W: Write, H: TuiHost>(
                 waits.run = None;
                 reporter.joined(end.as_ref().map(|summary| &summary.outcome));
                 commands::joined(app, end)?;
+                if let Some(settings) = &app.session.snapshot.settings
+                    && let Some(meta) = host.live_model_meta(&settings.model)
+                {
+                    app.session.snapshot.meta = meta;
+                }
             }
             out = optional(waits.compact.as_ref().map(|job| job.wait())) => {
                 waits.compact = None;

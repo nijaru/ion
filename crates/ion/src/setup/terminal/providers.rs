@@ -72,7 +72,7 @@ pub(super) fn list(home: &IonHome, cfg: &Config) -> Result<Vec<ProviderInfo>, St
         rows.insert(
             peer.id.clone(),
             ProviderInfo {
-                id: peer.id,
+                id: peer.id.clone(),
                 access: Access::Agent,
                 saved: false,
             },

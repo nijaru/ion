@@ -9,6 +9,7 @@ from pathlib import Path
 home = Path(os.environ['ION_HOME'])
 assert 'LAB_API_KEY' not in os.environ
 if sys.argv[1] == 'models':
+    (home / 'listed').touch()
     print('neon-low\tNeon (Low)\nneon-high\tNeon (High)')
     print('carbon-low\tCarbon (Low)\ncarbon-high\tCarbon (High)')
     sys.exit()
@@ -40,6 +41,7 @@ for line in sys.stdin:
     if method == 'initialize':
         result = dict(protocolVersion=1, agentCapabilities=dict(loadSession=True))
     elif method in ('session/new', 'session/load'):
+        assert Path(params['cwd']).samefile(Path.cwd())
         assert params.get('sessionId', 'conversation') == 'conversation'
         result = dict(sessionId='conversation', configOptions=options())
     elif method == 'session/set_config_option':
@@ -65,6 +67,9 @@ for line in sys.stdin:
             text('first chunk\n')
             while not (home / 'continue').exists():
                 time.sleep(.01)
+        if user == 'live models':
+            models[:] = ['one', 'three']
+            update('config_option_update', configOptions=options())
         text(selected['engine'] + ':' + selected['thought_level'] + ' finished')
         result = dict(stopReason='end_turn')
     elif method == 'session/cancel':

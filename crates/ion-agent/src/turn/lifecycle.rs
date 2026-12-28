@@ -7,6 +7,7 @@ pub struct TurnSummary {
     pub turn: TurnId,
     pub rev: Seq,
     pub outcome: TurnOutcome,
+    pub agent_error: Option<ion_session::AgentErrorKind>,
     pub text: String,
     /// UTF-8 byte offset of the last assistant message, if it did not call tools.
     pub answer_start: Option<usize>,
@@ -29,6 +30,7 @@ impl TurnSummary {
 /// Each TurnEnded returns the summary and resets the accumulator.
 #[derive(Default)]
 pub struct Output {
+    agent_error: Option<ion_session::AgentErrorKind>,
     text: String,
     answer_start: Option<usize>,
     reply: Option<serde_json::Value>,
@@ -74,7 +76,12 @@ impl Output {
                 self.reply = evidence.reply().cloned();
                 None
             }
+            Entry::AgentSetupFailed { reason, .. } => {
+                self.agent_error = Some(*reason);
+                None
+            }
             Entry::TurnEnded { turn, outcome, .. } => Some(TurnSummary {
+                agent_error: self.agent_error.take(),
                 turn: *turn,
                 rev: rec.seq,
                 outcome: outcome.clone(),
@@ -375,6 +382,7 @@ mod tests {
                 changes,
                 [Change::Continue {
                     ended: TurnSummary {
+                        agent_error: None,
                         turn: TurnId(id),
                         rev: Seq(1),
                         outcome: TurnOutcome::Completed,
@@ -460,6 +468,7 @@ mod tests {
                 entry: end(7, TurnOutcome::Stopped)
             }]),
             [Change::End(TurnSummary {
+                agent_error: None,
                 turn: TurnId(7),
                 rev: Seq(9),
                 outcome: TurnOutcome::Stopped,

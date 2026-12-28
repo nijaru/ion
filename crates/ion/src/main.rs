@@ -199,7 +199,7 @@ async fn run_session(
     let result = async {
         let scope = setup.tool_scope();
         let (session, workspace) = setup.open_scoped(open, &scope).await?;
-        let host = setup::Host::for_session(&setup, &setup, scope, &cli, workspace).await;
+        let host = setup::Host::new(&setup, scope, &cli, workspace);
         let mut task = ion_ui::Task::new(session, host);
         let mode = if cli.fullscreen || (!cli.inline && setup.fullscreen()) {
             ion_ui::Mode::Fullscreen

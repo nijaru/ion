@@ -616,6 +616,7 @@ impl Transcript {
             | Entry::ContextPruned { .. }
             | Entry::AgentPrompt { .. }
             | Entry::ModelSelected { .. }
+            | Entry::AgentSetupFailed { .. }
             | Entry::ModelAborted { .. } => None,
         };
         if let Some(kind) = kind {

@@ -53,23 +53,39 @@ impl ExecutionBackend {
     }
 }
 
-pub type AgentFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
+pub type AgentFuture<'a, T, E = String> = Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub use ion_session::AgentErrorKind;
+
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+pub struct AgentSetupError {
+    pub kind: AgentErrorKind,
+    pub message: String,
+}
+
+impl From<String> for AgentSetupError {
+    fn from(message: String) -> Self {
+        Self {
+            kind: AgentErrorKind::Other,
+            message,
+        }
+    }
+}
+
+/// Route for a fixed-model peer with no selector. Never sent as a config value.
+pub const AGENT_DEFAULT_MODEL: &str = "default";
 
 pub trait AgentBackend: Send + Sync {
     /// Stable, non-secret identity of the trusted endpoint and launch policy.
     fn peer_id(&self) -> &str;
-    /// Loading must not replay effects. If unavailable, open a fresh session.
+    /// With a saved ID, load exactly that conversation or fail. Only `None` authorizes creation.
     fn open<'a>(
         &'a self,
         cwd: &'a Path,
         resume: Option<&'a str>,
         cancel: CancellationToken,
-    ) -> AgentFuture<'a, OpenedAgent>;
-}
-
-pub struct OpenedAgent {
-    pub session: Box<dyn AgentSession>,
-    pub resumed: bool,
+    ) -> AgentFuture<'a, Box<dyn AgentSession>, AgentSetupError>;
 }
 
 pub trait AgentSession: Send + Sync {
@@ -78,7 +94,7 @@ pub trait AgentSession: Send + Sync {
         &'a mut self,
         model: &'a ModelRef,
         effort: Option<Effort>,
-    ) -> AgentFuture<'a, ()>;
+    ) -> AgentFuture<'a, (), AgentSetupError>;
     /// Called once, after the prompt intent commits. Return only after settlement;
     /// an error means effects are unknown. Never retry a prompt internally.
     fn prompt(

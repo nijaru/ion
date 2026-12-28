@@ -37,6 +37,8 @@ pub struct ModelFacts {
 /// Search includes offline identities; browsing and cycling only use rows.
 #[derive(Default)]
 pub struct ModelCatalog {
+    /// Each agent provider owns its own model cycle. Other routes share Ion's.
+    pub agents: std::collections::BTreeSet<String>,
     /// Selection and default from the same configuration snapshot as the rows.
     pub saved: Vec<String>,
     pub default_model: Option<String>,
@@ -372,11 +374,6 @@ pub trait TuiHost: Sized {
             .collect()
     }
 
-    /// Explicit selection and cycling can require a cold peer catalog.
-    async fn selection_models(&self, _query: Option<&str>) -> Result<ModelCatalog, String> {
-        self.models().await
-    }
-
     /// Refresh the snapshot returned by `models`. Dropped when the picker closes.
     async fn discover_models(&self, _provider: Option<String>) -> Result<(), String> {
         Ok(())
@@ -456,6 +453,11 @@ pub trait TuiHost: Sized {
 
     fn model_meta(&self, _model: &ModelRef) -> ModelMeta {
         ModelMeta::default()
+    }
+
+    /// A connected agent can revise its controls while answering a prompt.
+    fn live_model_meta(&self, _model: &ModelRef) -> Option<ModelMeta> {
+        None
     }
 
     /// Called after the prompt has closed and the terminal is restored.

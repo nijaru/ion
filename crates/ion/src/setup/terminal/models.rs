@@ -61,7 +61,11 @@ impl Setup {
                 }
             })
             .collect();
-        for peer in cfg.acp_providers().iter().filter_map(|p| cache.peer(p)) {
+        for peer in cfg
+            .acp
+            .iter()
+            .filter_map(|p| self.opts.live.catalog(&self.home, p))
+        {
             for route in peer.routes() {
                 let id = format!("{}/{}", route.provider.id, route.model);
                 facts.entry(id.clone()).or_default().controls = Some(ion_ui::ModelMeta {
@@ -72,7 +76,7 @@ impl Setup {
                 rows.push(PickerRow {
                     label: id.clone(),
                     id,
-                    available: self.opts.external_tools(),
+                    available: self.opts.check_peer().is_ok(),
                 });
             }
         }
@@ -115,6 +119,7 @@ impl Setup {
             }
         }
         ion_ui::ModelCatalog {
+            agents: config.acp.into_iter().map(|p| p.id).collect(),
             rows,
             offline,
             facts,

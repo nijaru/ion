@@ -200,11 +200,9 @@ pub(crate) fn apply_entry(
                     {
                         return Err(transition("turn cannot end with this outcome"));
                     }
-                    // A settled cancellation preserves the peer conversation;
-                    // an unacknowledged or never-dispatched prompt does not.
-                    if active.is_operator()
-                        || active.assistant_stop.is_none()
-                        || !matches!(outcome, TurnOutcome::Completed | TurnOutcome::Stopped)
+                    // Operators and failures before prompt intent never touched the peer.
+                    if (active.agent_prompt.is_some() || active.assistant_stop.is_some())
+                        && !matches!(outcome, TurnOutcome::Completed | TurnOutcome::Stopped)
                     {
                         head.agent = None;
                     }
@@ -433,11 +431,16 @@ pub(crate) fn apply_entry(
                         active.start_attempt(seq);
                     }
                 }
-                Entry::AgentInterrupted { attempt, .. } | Entry::ModelAborted { attempt, .. }
+                Entry::AgentSetupFailed { attempt, .. }
+                | Entry::AgentInterrupted { attempt, .. }
+                | Entry::ModelAborted { attempt, .. }
                     if active.in_flight_attempt == Some(*attempt)
                         && active.agent_prompt.is_some()
                             == matches!(entry, Entry::AgentInterrupted { .. }) =>
                 {
+                    if !matches!(entry, Entry::AgentSetupFailed { .. }) {
+                        head.agent = None;
+                    }
                     active.in_flight_attempt = None;
                     active.model_aborted = true;
                 }

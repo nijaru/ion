@@ -10,8 +10,8 @@ use tokio::sync::mpsc;
 
 use super::{SessionActor, control::Inbox, store::Port};
 use crate::{
-    AgentBackend, AgentEvent, AgentPrompt, AgentReview, AgentStop, ContentPart, OccurrenceId,
-    Response, RuntimeError, StopReason, WireError, turn::owner::Update,
+    AgentBackend, AgentErrorKind, AgentEvent, AgentPrompt, AgentReview, AgentSetupError, AgentStop,
+    ContentPart, OccurrenceId, Response, RuntimeError, StopReason, turn::owner::Update,
 };
 
 mod input;
@@ -47,29 +47,27 @@ impl SessionActor {
         let cancel = token.clone();
         let owner = self.id.clone();
         let setup = tokio::spawn(async move {
-            let (mut peer, resumed) = match peer {
-                Some(peer) => (peer, true),
-                None => {
-                    let opened = backend
-                        .open(
-                            profile.cwd(),
-                            saved.as_ref().map(|b| b.external_session_id.as_str()),
-                            cancel.clone(),
-                        )
-                        .await?;
-                    (opened.session, opened.resumed && saved.is_some())
+            let resume = saved.as_ref().map(|b| b.external_session_id.as_str());
+            let mut peer = match peer {
+                Some(peer) => peer,
+                None => backend.open(profile.cwd(), resume, cancel.clone()).await?,
+            };
+            let configured = if resume.is_some_and(|id| peer.id() != id) {
+                Err(AgentSetupError::from(
+                    "Peer returned a different session ID".to_owned(),
+                ))
+            } else {
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => Err(AgentSetupError::from("Cancelled".to_owned())),
+                    result = peer.configure(&profile.model, profile.effort) => result,
                 }
             };
-            let configured = tokio::select! {
-                biased;
-                () = cancel.cancelled() => Err("Cancelled".into()),
-                result = peer.configure(&profile.model, profile.effort) => result,
-            };
-            if let Err(err) = configured {
-                return Err(match peer.close().await {
-                    Ok(()) => err,
-                    Err(cleanup) => format!("{err}; cleanup: {cleanup}"),
-                });
+            if let Err(mut err) = configured {
+                if let Err(cleanup) = peer.close().await {
+                    err.message.push_str(&format!("; cleanup: {cleanup}"));
+                }
+                return Err(err);
             }
             let binding = AgentBinding {
                 owner,
@@ -78,7 +76,7 @@ impl SessionActor {
                 peer_id: backend.peer_id().to_owned(),
                 external_session_id: peer.id().to_owned(),
             };
-            Ok((peer, resumed, binding))
+            Ok((peer, resume.is_some(), binding))
         });
         let (peer, resumed, binding) = match self.join_step(inbox, setup).await? {
             Ok(opened) => opened,
@@ -89,7 +87,9 @@ impl SessionActor {
         self.advance(Update::ApplyPendingSteering { turn, attempt })
             .await?;
         if token.is_cancelled() {
-            return self.agent_failed(turn, attempt, "Cancelled".into()).await;
+            return self
+                .agent_failed(turn, attempt, "Cancelled".to_owned().into())
+                .await;
         }
         let (inputs, handoff, seq) = self
             .store
@@ -191,20 +191,29 @@ impl SessionActor {
         &mut self,
         turn: TurnId,
         attempt: AttemptId,
-        error: String,
+        error: AgentSetupError,
     ) -> Result<(), RuntimeError> {
         self.close_peer().await;
-        self.advance(
-            Event::ModelFailed {
-                turn,
-                attempt,
-                err: WireError::Protocol(error),
-                wall_ms: self.profile.clock.now_wall(),
+        let provider = &self.profile.model.provider.0;
+        let message = match error.kind {
+            AgentErrorKind::AuthRequired => format!("Sign in with {provider} first: {error}"),
+            AgentErrorKind::SessionNotFound => {
+                format!("Saved {provider} session not found: {error}")
             }
-            .into(),
-        )
-        .await?
-        .require_applied()?;
+            AgentErrorKind::ResumeUnsupported => {
+                format!("{provider} does not support session resume: {error}")
+            }
+            AgentErrorKind::Other => error.message,
+        };
+        let step = TurnMachine::agent_setup_failed(
+            &self.head().await?,
+            turn,
+            attempt,
+            error.kind,
+            message,
+            self.profile.clock.now_wall(),
+        )?;
+        self.apply(step, None, None).await?.require_applied()?;
         Ok(())
     }
 }

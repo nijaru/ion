@@ -104,14 +104,7 @@ impl Host<'_> {
     }
 
     pub(super) fn peer_meta(&self, cfg: &Config, peer: &AcpProvider, id: &str) -> ModelMeta {
-        let cached = self
-            .discovered
-            .lock()
-            .ok()
-            .and_then(|cache| cache.peer(peer));
-        let catalog = cached.or_else(|| {
-            super::discover::acp::cached(&self.setup.home, peer).map(std::sync::Arc::new)
-        });
+        let catalog = self.setup.opts.live.catalog(&self.setup.home, peer);
         peer::meta(cfg, id, catalog.as_deref())
     }
 
@@ -177,6 +170,17 @@ impl Host<'_> {
         let ion_ui::ModelOptions { effort, save, fast } = options;
         let cfg = self.load_config().map_err(|e| e.to_string())?;
         let (p, m) = id.split_once('/').ok_or("Expected provider/model")?;
+        // Revalidate the owner at the switch boundary: config may have changed
+        // since the cycle list was built, even under the same provider name.
+        if save == ModelSave::Temporary {
+            let active = session.settings().await.map_err(|e| e.to_string())?.model;
+            let accepted = self.scope.borrow();
+            if peer::provider(&accepted.current().cfg, &active.provider.0)
+                != peer::provider(&cfg, p)
+            {
+                return Err("Execution owner changed; choose a model explicitly".into());
+            }
+        }
         let mut persist = save != ModelSave::Temporary;
         let (backend, meta, env, choice) = if let Some(route) = self.route_in(&cfg, p, m) {
             self.scope.borrow().observe(&cfg, Some(&route));
@@ -195,13 +199,13 @@ impl Host<'_> {
                 Choice::Model(route),
             )
         } else if let Some(peer) = peer::provider(&cfg, p) {
-            self.setup.opts.check_peer().map_err(|e| e.to_string())?;
             if fast == Some(true) {
                 return Err("Fast mode is unavailable".into());
             }
             let meta = self.peer_meta(&cfg, &peer, id);
-            let backend = peer::backend(&peer, &self.scope.borrow().current().env)
-                .map_err(|e| e.to_string())?;
+            let backend =
+                peer::backend(&self.setup.opts, &peer, &self.scope.borrow().current().env)
+                    .map_err(|e| e.to_string())?;
             let model = ModelRef {
                 provider: ion_ai::ProviderId(p.into()),
                 model: ion_ai::ModelId(m.into()),

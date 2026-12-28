@@ -37,12 +37,20 @@ pub(super) async fn save_prefs(
 }
 
 async fn cycle(app: &TuiApp, host: &impl TuiHost, backward: bool) -> Result<String, String> {
-    let catalog = host.selection_models(None).await?;
+    let catalog = host.models().await?;
+    let owner = |provider: &str| catalog.agents.get(provider);
+    let active_owner = app
+        .session
+        .snapshot
+        .settings
+        .as_ref()
+        .and_then(|s| owner(&s.model.provider.0));
     let rows = host.cycle_order(catalog.rows, app.cycling(host, &catalog.saved));
     let mut seen = std::collections::HashSet::new();
     let rows: Vec<_> = rows
         .iter()
         .filter(|r| r.available && seen.insert(&r.id))
+        .filter(|r| r.id.split_once('/').and_then(|(p, _)| owner(p)) == active_owner)
         .collect();
     let n = rows.len();
     let active = app
@@ -98,7 +106,7 @@ async fn change(
 ) -> Result<(), String> {
     let action = match action {
         Action::FindModel(query) => {
-            let catalog = app.model_routes(host.selection_models(Some(&query)).await?);
+            let catalog = app.model_routes(host.models().await?);
             let mut rows = catalog.rows.iter().chain(&catalog.offline);
             let found = crate::ModelQuery::resolve(&query, rows.clone().map(|r| r.id.as_str()));
             if let [i] = found.matches.as_slice()

@@ -181,7 +181,7 @@ impl Host<'_> {
             .opts
             .prepare_compaction(&setup.cfg.compaction, window, setup.routes(true))?;
         let (session, workspace) = setup.open_scoped(Open { cwd, target }, &scope).await?;
-        let host = Self::for_session(self.setup, &setup, scope, self.cli, workspace).await;
+        let host = Self::new(self.setup, scope, self.cli, workspace);
         host.tuning.replace(setup.opts.tuning);
         host.prefs.set(self.prefs.get());
         Ok(Task::new(session, host))

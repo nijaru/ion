@@ -17,8 +17,7 @@ impl Peer {
             .find(|p| p.is_file())
             .unwrap();
         std::os::unix::fs::symlink(python, cli.path().join("python3")).unwrap();
-        let config =
-            json!({"acp":[{"id":"lab", "command":[executable,"lab"]}],"ui":{"show_thinking":true}});
+        let config = json!({"acp":[{"id":"lab", "command":[executable,"lab"]},{"id":"antigravity"}],"ui":{"show_thinking":true}});
         fs::write(cli.home().join("config.json"), config.to_string()).unwrap();
         Self(cli)
     }
@@ -46,8 +45,64 @@ impl Peer {
 }
 
 #[tokio::test]
-async fn picker_discovers_efforts_and_reviews_a_streaming_turn() {
+async fn ambient_agy_does_not_suppress_login_or_enroll_a_peer() {
     let peer = Peer::new();
+    fs::remove_file(peer.0.home().join("config.json")).unwrap();
+    let listing = success(run(&mut peer.cmd(&["models", "--json", "--refresh-acp"])).await);
+    assert!(decode(&listing).get("acp_providers").is_none());
+    let mut tty = Pty::open(&mut peer.cmd(&["--fullscreen", "--no-session"]));
+    tty.reply_cursor().await;
+    tty.until_visible("Providers").await;
+    tty.send("\x1b[27u").await;
+    tty.until_visible("no model").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+    assert!(!peer.0.home().join("listed").exists());
+    assert!(!peer.0.home().join("wire").exists());
+}
+
+#[tokio::test]
+async fn cold_picker_and_cycle_never_start_agents_or_listing_commands() {
+    let peer = Peer::new();
+    success(
+        run(&mut peer.cmd(&["use", "local", "one", "--endpoint", "http://127.0.0.1:1/v1"])).await,
+    );
+    success(run(&mut peer.cmd(&["use", "local", "two"])).await);
+    let mut tty = Pty::open(&mut peer.cmd(&["--fullscreen", "--no-session"]));
+    tty.ready().await;
+    tty.send("\x0c").await;
+    tty.until_model_row("two", "local").await;
+    tty.send("\x1b[27u\x10").await;
+    tty.until_visible("Model: local/one").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+    assert!(!peer.0.home().join("listed").exists());
+    assert!(!peer.0.home().join("wire").exists());
+}
+
+#[tokio::test]
+async fn connected_cycle_uses_live_options_without_a_probe() {
+    let peer = Peer::new();
+    let mut tty = Pty::open(&mut peer.cmd(&["--fullscreen", "--no-session", "--model", "lab/one"]));
+    tty.ready().await;
+    tty.send("live models\r").await;
+    tty.until_idle("one:low finished").await;
+    tty.send("\x1b[Z").await;
+    tty.until_visible("Thinking level: low").await;
+    tty.send("\x10").await;
+    tty.until_visible("Model: lab/three").await;
+    tty.send("next\r").await;
+    tty.until_idle("three:low finished").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+    assert_eq!(peer.messages("session/new").len(), 1);
+    assert!(!peer.0.home().join("listed").exists());
+}
+
+#[tokio::test]
+async fn picker_uses_cached_efforts_and_reviews_a_streaming_turn() {
+    let peer = Peer::new();
+    success(run(&mut peer.cmd(&["models", "--refresh-acp"])).await);
     let mut tty = Pty::open(&mut peer.cmd(&["--fullscreen", "--no-session"]));
     tty.ready().await;
     tty.send("\x0cneon").await;
@@ -102,7 +157,7 @@ async fn picker_discovers_efforts_and_reviews_a_streaming_turn() {
 }
 
 #[tokio::test]
-async fn cached_favorites_reorder_and_cycle_to_a_variant_only_family() {
+async fn cached_favorites_reorder_and_select_a_variant_only_family() {
     let peer = Peer::new();
     success(run(&mut peer.cmd(&["models", "--refresh-acp"])).await);
     success(run(&mut peer.cmd(&["use", "lab", "one"])).await);
@@ -122,7 +177,7 @@ async fn cached_favorites_reorder_and_cycle_to_a_variant_only_family() {
         home.load().unwrap().enabled_models,
         ["antigravity/carbon", "lab/one"]
     );
-    tty.send("\x1b[27u\x10").await;
+    tty.send("\x1b[27u/model antigravity/carbon:low\r").await;
     tty.until_visible("Model: antigravity/carbon").await;
     tty.send("first\r").await;
     tty.until_idle("carbon-low:low finished").await;
@@ -144,6 +199,7 @@ async fn cached_favorites_reorder_and_cycle_to_a_variant_only_family() {
 #[tokio::test]
 async fn providers_browse_switch_in_place_cancel_and_preserve_draft() {
     let peer = Peer::new();
+    success(run(&mut peer.cmd(&["models", "--refresh-acp"])).await);
     let mut tty = Pty::open(&mut peer.cmd(&["--fullscreen", "--no-session"]));
     tty.ready().await;
     tty.send("/providers\r").await;
@@ -205,6 +261,7 @@ async fn providers_browse_switch_in_place_cancel_and_preserve_draft() {
 #[tokio::test]
 async fn resume_peer_after_a_different_default_and_save_effort() {
     let peer = Peer::new();
+    success(run(&mut peer.cmd(&["models", "--refresh-acp"])).await);
     success(run(&mut peer.cmd(&["--model", "lab/one", "--prompt", "original question"])).await);
     success(run(&mut peer.cmd(&["use", "antigravity", "neon"])).await);
     let mut tty = Pty::open(&mut peer.cmd(&["--fullscreen", "--no-session"]));
@@ -238,17 +295,64 @@ async fn resume_peer_after_a_different_default_and_save_effort() {
 #[tokio::test]
 async fn restricted_launch_cannot_start_a_peer() {
     let peer = Peer::new();
-    for flag in ["--read-only", "--workspace-write", "--no-tools"] {
-        let out = run(&mut peer.cmd(&[flag, "--model", "lab/one", "--prompt", "blocked"])).await;
+    for flags in [
+        &["--read-only"][..],
+        &["--workspace-write"],
+        &["--no-tools"],
+        &["--tools", "read"],
+        &["--tools", "+grep,-bash"],
+        &["--exclude-tools", "bash"],
+    ] {
+        let out = run(peer
+            .cmd(flags)
+            .args(["--model", "lab/one", "--prompt", "blocked"]))
+        .await;
         assert!(!out.status.success());
         assert!(String::from_utf8_lossy(&out.stderr).contains("require full access"));
     }
+    // Review is terminal-only. Exercise peer policy, not the print-mode flag check.
+    let tty = Pty::open(
+        peer.cmd(&["--review-bash", "--model", "lab/one", "blocked"])
+            .stderr(Stdio::piped()),
+    );
+    let out = timeout(WAIT, tty.child.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("require full access"));
     assert!(!peer.0.home().join("wire").exists());
 }
 
 #[tokio::test]
-async fn cycle_hands_off_between_native_and_peer() {
+async fn worktree_peer_runs_in_the_selected_checkout() {
     let peer = Peer::new();
+    let repo = crate::worktree::repo(peer.0.path());
+    let mut cmd = peer.cmd(&[
+        "--worktree",
+        "--cwd",
+        "repo/packages/foo",
+        "--model",
+        "lab/one",
+        "--prompt",
+        "go",
+    ]);
+    cmd.env("PATH", std::env::var_os("PATH").unwrap());
+    success(run(&mut cmd).await);
+    let requests = peer.messages("session/new");
+    assert_eq!(requests.len(), 1);
+    let cwd = Path::new(requests[0]["cwd"].as_str().unwrap());
+    assert!(cwd.starts_with(peer.0.home().join("worktrees").canonicalize().unwrap()));
+    assert!(cwd.ends_with("packages/foo"));
+    assert!(cwd.join("AGENTS.md").exists());
+    assert!(!cwd.starts_with(repo.canonicalize().unwrap()));
+}
+
+#[tokio::test]
+async fn cycle_stays_within_the_current_owner() {
+    let peer = Peer::new();
+    success(run(&mut peer.cmd(&["models", "--refresh-acp"])).await);
+    fs::remove_file(peer.0.home().join("wire")).unwrap();
     let sock = listen().await;
     success(
         run(&mut peer.cmd(&[
@@ -260,11 +364,14 @@ async fn cycle_hands_off_between_native_and_peer() {
         ]))
         .await,
     );
+    success(run(&mut peer.cmd(&["use", "local", "alternate"])).await);
     let mut tty = Pty::open(&mut peer.cmd(&[
         "--fullscreen",
         "--no-session",
+        "--model",
+        "local/native",
         "--models",
-        "local/native,lab/two",
+        "local/native,lab/two,antigravity/neon,local/alternate,lab/one",
     ]));
     tty.ready().await;
     tty.send("start\r").await;
@@ -273,6 +380,9 @@ async fn cycle_hands_off_between_native_and_peer() {
     say(&mut first, "native context").await;
     tty.until_idle("native context").await;
     tty.send("\x10").await;
+    tty.until_visible("Model: local/alternate").await;
+    assert!(!peer.0.home().join("wire").exists());
+    tty.send("/model lab/two\r").await;
     tty.until_visible("Model: lab/two").await;
     tty.send("continue\r").await;
     tty.until_idle("two:low finished").await;
@@ -282,6 +392,8 @@ async fn cycle_hands_off_between_native_and_peer() {
             .contains("native context")
     );
     tty.send("\x10").await;
+    tty.until_visible("Model: lab/one").await;
+    tty.send("/model local/native\r").await;
     tty.until_visible("Model: local/native").await;
     tty.send("back\r").await;
     let (mut last, req) = request(&sock).await;

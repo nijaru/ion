@@ -56,7 +56,7 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 | `Ctrl+Y`, `Alt+Y` | Restore cut text, then cycle through earlier cuts. |
 | `Ctrl+Z` | Suspend Ion in a Unix shell with job control. Run `fg` to resume. |
 | `Ctrl+L`, `/model` | Open the model picker. Press `Ctrl+L` again to manage providers without losing your draft. |
-| `Ctrl+P` | Cycle models. |
+| `Ctrl+P` | Cycle native models or the current ACP agent’s models. Use `/model` to switch agents. |
 | `Shift+Tab` | Cycle through the model’s supported thinking levels, wrapping to the provider default. Use `/thinking` to pick a level or save a default. |
 | `Ctrl+O` | Expand or collapse tool output without leaving the composer. |
 | `Ctrl+T` | Show or hide reasoning without changing the model’s effort. |
@@ -277,25 +277,9 @@ configuration and those resources without changing the model or working director
 
 ### Antigravity and other ACP agents
 
-Install `agy`, sign in with the Antigravity CLI and put it on `PATH`. Open
-`/model` (`Ctrl+L`): `antigravity/*` appears alongside native models. Ion
-shows cached choices first, then refreshes them in the background. It groups
-variants such as `gemini-4-neon-high` under `antigravity/gemini-4-neon`.
-Press `Enter` to switch, `→` to inspect effort choices or `Shift+Tab` to
-cycle them after switching. Favorites, reordering, default pins and `Ctrl+P`
-work the same as for [other models](#selected-models).
-
-```sh
-ion models --refresh-acp                 # Discover models without prompting
-ion use antigravity gemini-4-neon        # Pin a model from the listing
-ion --model antigravity/gemini-4-neon --thinking high --prompt "Review this diff"
-```
-
-`--prompt TEXT` selects print mode like `-p TEXT`. In the TUI, use
-`/model antigravity/gemini-4-neon` or `/providers` → **antigravity** →
-**Browse models**. Sign in with the peer's CLI, not `ion login`.
-
-To add another trusted ACP peer, put its command in `$ION_HOME/config.json`:
+Ion only uses agents you configure in `$ION_HOME/config.json`. Installing
+`agy` on `PATH` doesn’t enable Antigravity. Sign in with the agent’s CLI,
+not `ion login`, and add the agents you trust:
 
 ```json
 {
@@ -306,24 +290,40 @@ To add another trusted ACP peer, put its command in `$ION_HOME/config.json`:
 }
 ```
 
-Commands are argument arrays, not shell strings. An explicit `antigravity`
-entry overrides detection; `{"id":"antigravity"}` uses the commands above.
+Commands are argument arrays, not shell strings. `{"id":"antigravity"}`
+is shorthand for the `agy` commands above.
 A `models_command` prints one model ID and display name per line, separated
 by a tab. For other peers without a listing command, refresh starts the agent
 and opens an ACP session in a temporary directory to read its model select
-from `configOptions`. It sends no prompt. Only configure programs you trust.
+from `configOptions`. It sends no prompt. For agents without a model selector,
+use `PROVIDER/default` to keep the agent’s own model.
+
+```sh
+ion models --refresh-acp                 # Refresh explicitly configured agents
+ion use antigravity gemini-4-neon        # Pin a model from the listing
+ion --model antigravity/gemini-4-neon --thinking high --prompt "Review this diff"
+```
+
 Plain `ion models` stays offline. `--json` lists `acp_providers` and marks
-their models with `"backend":"acp"`.
+their models with `"backend":"acp"`. `/model` (`Ctrl+L`) shows cached choices
+when disconnected and live choices when connected. Opening it never starts
+an agent. `Ctrl+P` stays within the current agent or cycles native models.
+
+Ion groups variants such as `gemini-4-neon-high` under `antigravity/gemini-4-neon`.
+If the peer has no default for that family, choose a level explicitly with `→`
+in the picker, `/thinking high` or `--thinking high`.
 
 **Peers run their own tools with host access.** Ion requires full access for
-these routes. Its tool filters and `--review-bash` don't constrain a peer.
+these routes and refuses to launch them with `--no-tools`, `--review-bash`,
+a tool allowlist or tool exclusions. `--worktree` sets the peer’s workspace.
 When the peer requests permission, press `Alt+R` to review and allow once or
 deny. Print mode never grants permission. A peer can act without asking.
 
 Ion applies model and effort changes on the same peer before the next prompt.
 Switching agents or returning to a native model carries the public conversation
 forward. `/resume` and `--session` reuse the saved route and try `session/load`
-on a matching peer. [Execution and recovery details](docs/architecture.md#native-session-ownership).
+on a matching peer. If loading fails, Ion reports why and keeps the saved
+binding. It never substitutes a fresh session. [Execution and recovery details](docs/architecture.md#native-session-ownership).
 
 For a one-shot invocation without configuring a provider, use
 [`ion acp connect`](#automation-and-rust-sdk):

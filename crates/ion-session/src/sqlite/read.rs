@@ -567,12 +567,27 @@ fn last_agent(
     turn: i64,
     owner: &SessionId,
 ) -> Result<Option<Arc<crate::AgentBinding>>, JournalError> {
+    // Skip operators and rejected loads by indexed entry kind. A setup failure
+    // after steering can still have a confirmed peer prompt in the same turn.
+    let Some(turn) = tx
+        .query_row(
+            "SELECT turn FROM entries WHERE turn <= ?1
+         AND kind IN ('agent_prompt', 'assistant_committed', 'model_aborted')
+         ORDER BY turn DESC LIMIT 1",
+            [turn],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()
+        .map_err(sqlite)?
+    else {
+        return Ok(None);
+    };
     let Some(Entry::AgentPrompt {
         binding: Some(binding),
         ..
     }) = latest(
         tx,
-        "SELECT body FROM entries WHERE turn = ?1 AND kind IN ('agent_prompt', 'model_aborted', 'turn_resumed') ORDER BY seq DESC LIMIT 1",
+        "SELECT body FROM entries WHERE turn = ?1 AND kind IN ('agent_prompt', 'agent_interrupted', 'model_aborted') ORDER BY seq DESC LIMIT 1",
         [turn],
     )?
     else {
@@ -582,13 +597,16 @@ fn last_agent(
         || !matches!(
             latest(
                 tx,
-                "SELECT body FROM entries WHERE turn = ?1 AND kind = 'turn_ended'",
+                "SELECT body FROM entries WHERE turn = ?1 AND kind IN ('turn_ended', 'agent_setup_failed') ORDER BY seq LIMIT 1",
                 [turn]
             )?,
-            Some(Entry::TurnEnded {
-                outcome: crate::TurnOutcome::Completed | crate::TurnOutcome::Stopped,
-                ..
-            })
+            Some(
+                Entry::AgentSetupFailed { .. }
+                    | Entry::TurnEnded {
+                        outcome: crate::TurnOutcome::Completed | crate::TurnOutcome::Stopped,
+                        ..
+                    }
+            )
         )
     {
         return Ok(None);
@@ -691,7 +709,7 @@ pub(super) fn visit_turn_output(
     let mut stmt = db
         .prepare_cached(
             "SELECT seq, body FROM entries
-             WHERE turn = ?1 AND kind IN ('assistant_committed', 'final_reply', 'turn_ended')
+             WHERE turn = ?1 AND kind IN ('assistant_committed', 'agent_setup_failed', 'final_reply', 'turn_ended')
              AND EXISTS (SELECT 1 FROM entries WHERE turn = ?1 AND kind = 'turn_ended')
              ORDER BY seq",
         )

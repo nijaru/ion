@@ -1353,6 +1353,7 @@ fn lost_settlement_ack_replays_the_saved_answer() {
     assert_eq!(
         answers,
         [lifecycle::TurnSummary {
+            agent_error: None,
             turn: TurnId(1),
             rev: head.rev,
             text: "verified".into(),

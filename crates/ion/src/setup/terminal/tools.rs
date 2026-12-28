@@ -91,8 +91,7 @@ impl Host<'_> {
         check_effort(route.as_ref(), settings.effort)
             .map_err(|err| format!("{err}; choose /thinking first"))?;
         setup.backend = if let Some(peer) = peer {
-            setup.opts.check_peer().map_err(|e| e.to_string())?;
-            super::super::peer::backend(&peer, &self.scope.borrow().current().env)
+            super::super::peer::backend(&setup.opts, &peer, &self.scope.borrow().current().env)
                 .map_err(|e| e.to_string())?
         } else {
             ion_agent::ExecutionBackend::Model(match route.as_ref() {

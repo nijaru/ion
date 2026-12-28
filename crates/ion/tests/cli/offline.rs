@@ -39,6 +39,12 @@ done"#;
         }
         async move { decode(&success(run(&mut cmd).await)) }
     };
+    assert_eq!(models(false).await["acp_providers"], json!(["peer"]));
+    cfg["acp"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"antigravity"}));
+    fs::write(&path, cfg.to_string()).unwrap();
     let before = models(false).await;
     assert_eq!(before["acp_providers"], json!(["peer", "antigravity"]));
     assert!(!cli.home().join("peer.log").exists());

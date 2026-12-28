@@ -1,9 +1,10 @@
 //! Stateful ACP execution over a private connection per Ion actor.
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 use ion_agent::{
-    AgentBackend, AgentEvent, AgentFuture, AgentPrompt, AgentReview, AgentSession, AgentStop,
-    CancellationToken, ContentPart, Effort, ModelRef, OpenedAgent, ToolFacts,
+    AGENT_DEFAULT_MODEL, AgentBackend, AgentErrorKind, AgentEvent, AgentFuture, AgentPrompt,
+    AgentReview, AgentSession, AgentSetupError, AgentStop, CancellationToken, ContentPart, Effort,
+    ModelRef, ToolFacts,
 };
 use tokio::sync::mpsc;
 
@@ -15,9 +16,12 @@ use crate::ProtoError;
 
 type Connect = dyn Fn(&Path, PermissionPolicy) -> Result<AcpClient, ProtoError> + Send + Sync;
 
+type Options = Arc<dyn Fn(Option<&PeerSession>) + Send + Sync>;
+
 pub struct AcpBackend {
     id: String,
     connect: Box<Connect>,
+    options: Option<Options>,
 }
 
 impl AcpBackend {
@@ -43,7 +47,48 @@ impl AcpBackend {
         Self {
             id: id.into(),
             connect: Box::new(connect),
+            options: None,
         }
+    }
+
+    /// Observe this connection's confirmed choices, not a separate discovery session.
+    pub fn on_options(
+        mut self,
+        observe: impl Fn(Option<&PeerSession>) + Send + Sync + 'static,
+    ) -> Self {
+        self.options = Some(Arc::new(observe));
+        self
+    }
+}
+
+fn setup_error(err: ProtoError) -> AgentSetupError {
+    let kind = match &err {
+        ProtoError::Remote { code: -32000, .. } => AgentErrorKind::AuthRequired,
+        ProtoError::Remote { message, .. }
+            if matches!(
+                message.to_ascii_lowercase().as_str(),
+                "auth required" | "authentication required"
+            ) =>
+        {
+            AgentErrorKind::AuthRequired
+        }
+        _ => AgentErrorKind::Other,
+    };
+    AgentSetupError {
+        kind,
+        message: err.to_string(),
+    }
+}
+
+fn load_error(err: ProtoError) -> AgentSetupError {
+    let kind = match err {
+        ProtoError::Remote { code: -32002, .. } => AgentErrorKind::SessionNotFound,
+        ProtoError::Remote { code: -32601, .. } => AgentErrorKind::ResumeUnsupported,
+        _ => return setup_error(err),
+    };
+    AgentSetupError {
+        kind,
+        message: err.to_string(),
     }
 }
 
@@ -55,55 +100,46 @@ impl AgentBackend for AcpBackend {
     fn open<'a>(
         &'a self,
         cwd: &'a Path,
-        mut resume: Option<&'a str>,
+        resume: Option<&'a str>,
         cancel: CancellationToken,
-    ) -> AgentFuture<'a, OpenedAgent> {
+    ) -> AgentFuture<'a, Box<dyn AgentSession>, AgentSetupError> {
         Box::pin(async move {
-            loop {
-                if cancel.is_cancelled() {
-                    return Err("Cancelled".into());
-                }
-                let (tx, reviews) = mpsc::channel(16);
-                let client =
-                    (self.connect)(cwd, PermissionPolicy::Review(tx)).map_err(|e| e.to_string())?;
-                let result = tokio::select! {
-                    biased;
-                    () = cancel.cancelled() => Err(ProtoError::InvalidRequest("Cancelled")),
-                    result = async {
-                        let info = client.initialize().await?;
-                        if let Some(id) = resume.filter(|_| info.load_session) {
-                            // Replay belongs to the peer; Ion already has its own transcript.
-                            match client.load_session(id, cwd, |_| {}).await {
-                                Ok(session) => return Ok(Some((session, true, info.prompt_image))),
-                                Err(ProtoError::Remote { .. }) => (),
-                                // An abandoned load poisons attribution on this transport.
-                                Err(_) => return Ok(None),
-                            }
-                        }
-                        Ok(Some((client.new_session(cwd).await?, false, info.prompt_image)))
-                    } => result,
-                };
-                match result {
-                    Ok(Some((session, resumed, images))) => {
-                        return Ok(OpenedAgent {
-                            resumed,
-                            session: Box::new(Peer {
-                                client,
-                                session,
-                                reviews,
-                                images,
-                                initial_effort: None,
-                            }),
-                        });
+            if cancel.is_cancelled() {
+                return Err("Cancelled".to_owned().into());
+            }
+            let (tx, reviews) = mpsc::channel(16);
+            let client = (self.connect)(cwd, PermissionPolicy::Review(tx)).map_err(setup_error)?;
+            let result = tokio::select! {
+                biased;
+                () = cancel.cancelled() => Err("Cancelled".to_owned().into()),
+                result = async {
+                    let info = client.initialize().await.map_err(setup_error)?;
+                    let session = match resume {
+                        None => client.new_session(cwd).await.map_err(setup_error)?,
+                        // Replay belongs to the peer; Ion already has its own transcript.
+                        Some(id) if info.load_session => client.load_session(id, cwd, |_| {}).await.map_err(load_error)?,
+                        Some(_) => return Err(AgentSetupError {
+                            kind: AgentErrorKind::ResumeUnsupported,
+                            message: "session/load not advertised".into(),
+                        }),
+                    };
+                    Ok((session, info.prompt_image))
+                } => result,
+            };
+            match result {
+                Ok((session, images)) => Ok(Box::new(Peer {
+                    client,
+                    session,
+                    reviews,
+                    images,
+                    initial_effort: None,
+                    options: self.options.clone(),
+                }) as Box<dyn AgentSession>),
+                Err(mut err) => {
+                    if let Err(cleanup) = client.close().await {
+                        err.message.push_str(&format!("; cleanup: {cleanup}"));
                     }
-                    Ok(None) => {
-                        client.close().await.map_err(|e| e.to_string())?;
-                        resume = None;
-                    }
-                    Err(e) => {
-                        return crate::with_cleanup(Err(e), client.close().await)
-                            .map_err(|e| e.to_string());
-                    }
+                    Err(err)
                 }
             }
         })
@@ -116,6 +152,7 @@ struct Peer {
     reviews: mpsc::Receiver<PermissionRequest>,
     images: bool,
     initial_effort: Option<(String, String)>,
+    options: Option<Options>,
 }
 
 impl AgentSession for Peer {
@@ -127,51 +164,35 @@ impl AgentSession for Peer {
         &'a mut self,
         model: &'a ModelRef,
         effort: Option<Effort>,
-    ) -> AgentFuture<'a, ()> {
+    ) -> AgentFuture<'a, (), AgentSetupError> {
         Box::pin(async move {
-            let select = self.session.model_select().map_err(|e| e.to_string())?;
-            // Antigravity discovery groups effort-suffixed IDs. Only expand
-            // such a family if this live session actually advertises the ID.
-            // Other peers' IDs are opaque, even if they end in `-high`.
-            let current = self
-                .session
-                .config_options
-                .iter()
-                .find(|o| o["id"] == select.id)
-                .and_then(|o| o["currentValue"].as_str());
-            let offered =
-                |id: &str| current == Some(id) || select.choices.iter().any(|(v, _)| *v == id);
-            let variant = |level: Effort| {
-                let id = format!("{}-{}", model.model.0, level.label());
-                offered(&id).then_some(id)
-            };
-            let variant = if model.provider.0 != "antigravity" {
-                None
-            } else if let Some(level) = effort {
-                variant(level)
-            } else if !offered(&model.model.0) {
-                Effort::levels().find_map(variant)
-            } else {
-                None
-            };
-            let separate = variant.is_none();
-            let value = variant.unwrap_or_else(|| model.model.0.clone());
-            let switched = current != Some(&value);
-            let model_option = (select.id.to_owned(), value);
-            self.client
-                .configure(&mut self.session, std::slice::from_ref(&model_option))
-                .await
-                .map_err(|e| e.to_string())?;
+            let mut selections = Vec::new();
+            let mut switched = false;
+            let mut bundled = false;
+            if let Some(select) = self.session.model_select().map_err(setup_error)? {
+                let (value, variant) = model_value(&select, model, effort)?;
+                switched = select.current != Some(&value);
+                bundled = variant;
+                selections.push((select.id.to_owned(), value));
+                self.client
+                    .configure(&mut self.session, &selections)
+                    .await
+                    .map_err(setup_error)?;
+            } else if model.model.0 != AGENT_DEFAULT_MODEL {
+                return Err(format!(
+                    "Peer has no model selector; use {}/default",
+                    model.provider.0
+                )
+                .into());
+            }
             if switched || self.initial_effort.is_none() {
                 self.initial_effort = self
                     .session
                     .effort_option()
                     .map(|(id, value)| (id.into(), value.into()));
             }
-            if !separate {
-                return Ok(());
-            }
             let selection = match effort {
+                _ if bundled => None,
                 Some(level) => {
                     let value = self.session.effort_value(level).ok_or_else(|| {
                         format!("Peer does not offer thinking level {}", level.label())
@@ -183,10 +204,14 @@ impl AgentSession for Peer {
                 None => self.initial_effort.clone(),
             };
             if let Some(selection) = selection {
+                selections.push(selection);
                 self.client
-                    .configure(&mut self.session, &[model_option, selection])
+                    .configure(&mut self.session, &selections)
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(setup_error)?;
+            }
+            if let Some(observe) = &self.options {
+                observe(Some(&self.session));
             }
             Ok(())
         })
@@ -217,18 +242,28 @@ impl AgentSession for Peer {
                 return Ok(AgentStop::Failed(err.to_string()));
             }
             let cancel = prompt.cancel.child_token();
-            let run = self.client.prompt_async(
-                &self.session.id,
-                blocks,
-                cancel.clone(),
-                |update| async {
-                    if let Some(event) = event(update)
-                        && events.send(event).await.is_err()
+            let session_id = self.session.id.clone();
+            let run = self
+                .client
+                .prompt_async(&session_id, blocks, cancel.clone(), |update| {
+                    if let SessionUpdate::Other { kind, raw } = &update
+                        && kind == "config_option_update"
+                        && let Some(options) = raw["configOptions"].as_array()
                     {
-                        cancel.cancel();
+                        self.session.config_options.clone_from(options);
+                        if let Some(observe) = &self.options {
+                            observe(Some(&self.session));
+                        }
                     }
-                },
-            );
+                    let event = event(update);
+                    async {
+                        if let Some(event) = event
+                            && events.send(event).await.is_err()
+                        {
+                            cancel.cancel();
+                        }
+                    }
+                });
             let out = tokio::select! {
                 result = run => result.map_err(|e| e.to_string())?,
                 () = review(&mut self.reviews, prompt.review) => unreachable!(),
@@ -243,8 +278,43 @@ impl AgentSession for Peer {
     }
 
     fn close(self: Box<Self>) -> AgentFuture<'static, ()> {
+        if let Some(observe) = &self.options {
+            observe(None);
+        }
         Box::pin(async move { self.client.close().await.map_err(|e| e.to_string()) })
     }
+}
+
+// Only the Antigravity preset groups effort-suffixed IDs. A family without
+// a literal ID needs either an explicit level or a confirmed current value.
+fn model_value(
+    select: &super::client::ModelSelect<'_>,
+    model: &ModelRef,
+    effort: Option<Effort>,
+) -> Result<(String, bool), String> {
+    let name = model.model.0.as_str();
+    let offered =
+        |id: &str| select.current == Some(id) || select.choices.iter().any(|(v, _)| *v == id);
+    if model.provider.0 == "antigravity" {
+        if let Some(level) = effort {
+            let id = format!("{name}-{}", level.label());
+            if offered(&id) {
+                return Ok((id, true));
+            }
+        } else if !offered(name) {
+            if let Some(current) = select.current
+                && let Some((family, suffix)) = current.rsplit_once('-')
+                && family == name
+                && Effort::levels().any(|e| e.label() == suffix)
+            {
+                return Ok((current.to_owned(), true));
+            }
+            return Err(format!(
+                "Peer has no default for {name}; choose a thinking level explicitly"
+            ));
+        }
+    }
+    Ok((name.to_owned(), false))
 }
 
 async fn review(rx: &mut mpsc::Receiver<PermissionRequest>, host: AgentReview) {

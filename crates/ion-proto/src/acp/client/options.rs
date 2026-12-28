@@ -13,17 +13,21 @@ pub struct PeerSession {
 #[derive(Debug)]
 pub struct ModelSelect<'a> {
     pub id: &'a str,
+    pub current: Option<&'a str>,
     pub choices: Vec<(&'a str, &'a str)>,
 }
 
 impl PeerSession {
     /// Prefer the protocol category; older peers only set the conventional ID.
-    pub fn model_select(&self) -> Result<ModelSelect<'_>, ProtoError> {
+    pub fn model_select(&self) -> Result<Option<ModelSelect<'_>>, ProtoError> {
         let mut models = self
             .config_options
             .iter()
             .filter(|opt| opt["category"] == "model");
         let id = match (models.next(), models.next()) {
+            (None, _) if !self.config_options.iter().any(|o| o["id"] == "model") => {
+                return Ok(None);
+            }
             (None, _) => "model",
             (Some(opt), None) => opt["id"]
                 .as_str()
@@ -41,7 +45,11 @@ impl PeerSession {
                 Ok((value, entry["name"].as_str().unwrap_or(value)))
             })
             .collect::<Result<_, ProtoError>>()?;
-        Ok(ModelSelect { id, choices })
+        Ok(Some(ModelSelect {
+            id,
+            current: option["currentValue"].as_str(),
+            choices,
+        }))
     }
 
     /// Return only unambiguous effort labels, retaining the peer's opaque option

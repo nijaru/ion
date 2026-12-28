@@ -265,7 +265,7 @@ fn acp_factory(
 impl Setup {
     pub fn needs_login(&self) -> bool {
         self.backend.provider().is_some_and(|p| !p.available())
-            && self.cfg.acp_providers().is_empty()
+            && (self.cfg.acp.is_empty() || self.opts.check_peer().is_err())
     }
 
     pub fn fullscreen(&self) -> bool {

@@ -8,7 +8,7 @@ use ion_harness::{
     resources::credential_names,
     routes::AcpCatalog,
 };
-use ion_proto::acp::client::{AcpClient, ClientConfig};
+use ion_proto::acp::client::{AcpClient, ClientConfig, PeerSession};
 use serde::{Deserialize, Serialize};
 use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 
@@ -19,7 +19,7 @@ const DEADLINE: Duration = Duration::from_secs(10);
 // The cache holds only advertised choices. Never take a command from disk.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Listing {
+struct Listing {
     #[serde(default)]
     efforts: Vec<ion_ai::Effort>,
     option: Option<String>,
@@ -27,8 +27,8 @@ pub(super) struct Listing {
 }
 
 impl Listing {
-    pub(super) fn catalog(&self, peer: &AcpProvider) -> Option<AcpCatalog> {
-        if self.choices.is_empty() || self.option.is_some() == peer.models_command.is_some() {
+    fn catalog(&self, peer: &AcpProvider) -> Option<AcpCatalog> {
+        if self.choices.is_empty() {
             return None;
         }
         Some(
@@ -42,10 +42,7 @@ pub(crate) fn cached(home: &IonHome, peer: &AcpProvider) -> Option<AcpCatalog> {
     disk::read::<Listing>(home, peer)?.catalog(peer)
 }
 
-pub(super) async fn scan(
-    peers: Vec<AcpProvider>,
-    env: ChildEnv,
-) -> Vec<(AcpProvider, Option<Listing>)> {
+async fn scan(peers: Vec<AcpProvider>, env: ChildEnv) -> Vec<(AcpProvider, Option<Listing>)> {
     stream::iter(peers)
         .map(|peer| {
             let env = &env;
@@ -63,12 +60,12 @@ pub(super) async fn scan(
 pub(crate) async fn acp_catalogs(home: &IonHome, cfg: &Config, refresh: bool) -> Vec<AcpCatalog> {
     let peers = if refresh {
         scan(
-            cfg.acp_providers(),
+            cfg.acp.clone(),
             ChildEnv::new(vec![], credential_names(cfg, None).collect()),
         )
         .await
     } else {
-        cfg.acp_providers().into_iter().map(|p| (p, None)).collect()
+        cfg.acp.iter().cloned().map(|p| (p, None)).collect()
     };
     peers
         .into_iter()
@@ -120,18 +117,41 @@ async fn probe(peer: &AcpProvider, env: &ChildEnv) -> Option<Listing> {
     }
     .await;
     client.close().await.ok()?;
-    let session = result.ok()?;
-    let model = session.model_select().ok()?;
+    from_session(&result.ok()?)
+}
+
+pub(crate) fn live(peer: &AcpProvider, session: &PeerSession) -> Option<AcpCatalog> {
+    from_session(session)?.catalog(peer)
+}
+
+fn from_session(session: &PeerSession) -> Option<Listing> {
+    let (option, choices) = match session.model_select().ok()? {
+        Some(model) => {
+            let mut choices = model.choices;
+            if let Some(id) = model.current
+                && !choices.iter().any(|(v, _)| *v == id)
+            {
+                choices.push((id, id));
+            }
+            (
+                Some(model.id.into()),
+                choices
+                    .into_iter()
+                    .map(|(v, name)| (v.into(), name.into()))
+                    .collect(),
+            )
+        }
+        None => (
+            None,
+            vec![(ion_agent::AGENT_DEFAULT_MODEL.into(), "Peer default".into())],
+        ),
+    };
     let listing = Listing {
         efforts: ion_ai::Effort::levels()
             .filter(|&e| session.effort_value(e).is_some())
             .collect(),
-        option: Some(model.id.into()),
-        choices: model
-            .choices
-            .into_iter()
-            .map(|(value, name)| (value.into(), name.into()))
-            .collect(),
+        option,
+        choices,
     };
     (serde_json::to_vec(&listing).ok()?.len() <= BODY_LIMIT).then_some(listing)
 }

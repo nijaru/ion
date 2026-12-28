@@ -10,6 +10,7 @@ use crate::config::{ANTIGRAVITY, AcpProvider};
 pub struct AcpCatalog {
     pub provider: AcpProvider,
     option: Option<String>,
+    separate_efforts: Vec<Effort>,
     models: BTreeMap<String, Model>,
 }
 
@@ -28,6 +29,7 @@ pub struct AcpRoute<'a> {
     /// Commands don't supply a config ID. Resolve it from the live session.
     pub model_option: Option<&'a str>,
     pub enabled_efforts: &'a [Effort],
+    bundled: bool,
     literal: bool,
 }
 
@@ -44,7 +46,7 @@ impl<'a> AcpRoute<'a> {
         match effort {
             None if self.literal => Some(Cow::Borrowed(self.model)),
             Some(level) if self.enabled_efforts.contains(&level) => {
-                if self.provider.id == ANTIGRAVITY {
+                if self.bundled {
                     Some(Cow::Owned(format!("{}-{}", self.model, level.label())))
                 } else {
                     Some(Cow::Borrowed(self.model))
@@ -80,6 +82,7 @@ impl AcpCatalog {
         Self {
             provider,
             option: None,
+            separate_efforts: Vec::new(),
             models: BTreeMap::new(),
         }
     }
@@ -122,17 +125,14 @@ impl AcpCatalog {
         Some(Self {
             provider,
             option,
+            separate_efforts: Vec::new(),
             models,
         })
     }
 
-    /// A separate select does not change the model ID on generic peers.
+    /// A peer can offer literal models with a separate select alongside families.
     pub fn with_efforts(mut self, levels: &[Effort]) -> Self {
-        if self.provider.id != ANTIGRAVITY {
-            for model in self.models.values_mut() {
-                model.levels = Effort::levels().filter(|e| levels.contains(e)).collect();
-            }
-        }
+        self.separate_efforts = Effort::levels().filter(|e| levels.contains(e)).collect();
         self
     }
 
@@ -142,7 +142,12 @@ impl AcpCatalog {
             model,
             name: &data.name,
             model_option: self.option.as_deref(),
-            enabled_efforts: &data.levels,
+            enabled_efforts: if data.levels.is_empty() {
+                &self.separate_efforts
+            } else {
+                &data.levels
+            },
+            bundled: !data.levels.is_empty(),
             literal: data.literal,
         })
     }

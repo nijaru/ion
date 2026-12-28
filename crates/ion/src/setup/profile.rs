@@ -26,6 +26,7 @@ pub(super) struct Options {
     pub(super) effort: Option<ion_ai::Effort>,
     peer_group: Option<String>,
     pub(super) inbox: Option<ion_agent::DecisionInbox>,
+    pub(super) live: super::peer::Live,
     review_bash: bool,
     no_instructions: bool,
     pub(super) warn_instructions: bool,
@@ -57,6 +58,7 @@ impl Options {
             effort: cli.tuning.thinking.map(crate::args::Thinking::effort),
             peer_group: cli.peer_group.clone(),
             inbox: None,
+            live: Default::default(),
             review_bash: cli.review_bash,
             no_instructions: cli.no_instructions,
             warn_instructions: !cli.json,
@@ -77,9 +79,9 @@ impl Options {
     }
 
     pub(super) fn check_peer(&self) -> io::Result<()> {
-        if !self.external_tools() {
+        if self.review_bash || !self.tool_selection(None).allows_agent() {
             return Err(input(
-                "ACP peers run their own tools and require full access without --no-tools",
+                "ACP peers run their own tools and require full access without --no-tools, --review-bash, tool allowlists or exclusions",
             ));
         }
         Ok(())

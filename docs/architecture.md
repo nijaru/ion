@@ -37,8 +37,12 @@ apply local tool policy to its actions. Only use trusted programs. The
 to the host's approval callback and never grants persistent permission.
 
 The actor opens and configures the peer before the next prompt. A matching
-provider, peer ID, workspace and journal owner allow `session/load`; forks
-and route changes cannot take over the old conversation. A fresh peer gets
+provider, peer ID, workspace and journal owner require `session/load` when
+reconnecting. Operator turns preserve that binding. Forks and owner changes
+cannot take over the old conversation. A setup failure commits `AgentSetupFailed`
+without dispatching a prompt or discarding the saved binding. `TurnSummary.agent_error`
+distinguishes authentication, missing sessions and unsupported resume from other
+setup failures. Only a new binding can start a fresh peer session. A fresh peer gets
 bounded, labeled excerpts and the current input, not a replay of prior
 requests. Model and effort changes on a live peer reuse its session. The
 actor commits `AgentPrompt` with the private session binding before dispatch.

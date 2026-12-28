@@ -117,7 +117,9 @@ impl MemJournal {
         for rec in &self.records[start..end] {
             if matches!(
                 rec.entry,
-                Entry::AssistantCommitted { .. } | Entry::TurnEnded { .. }
+                Entry::AssistantCommitted { .. }
+                    | Entry::AgentSetupFailed { .. }
+                    | Entry::TurnEnded { .. }
             ) || matches!(&rec.entry, Entry::ToolResult { evidence, .. } if evidence.reply().is_some())
             {
                 visit(rec);

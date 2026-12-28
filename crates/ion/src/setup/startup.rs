@@ -64,7 +64,6 @@ impl Selection {
         match &self.source {
             Source::Native(client, _) => Ok((ExecutionBackend::Model(client.clone()), effort)),
             Source::Agent(peer, meta) => {
-                opts.check_peer()?;
                 if let Some(level) = effort
                     && meta.efforts.is_some_and(|set| !set.contains(level))
                 {
@@ -77,7 +76,7 @@ impl Selection {
                 let default = meta
                     .default_effort
                     .filter(|&e| meta.efforts.is_none_or(|set| set.contains(e)));
-                Ok((super::peer::backend(peer, env)?, effort.or(default)))
+                Ok((super::peer::backend(opts, peer, env)?, effort.or(default)))
             }
         }
     }

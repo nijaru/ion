@@ -75,6 +75,15 @@ impl ToolSelection<'_> {
         self.access == Access::FullAccess && !self.no_tools
     }
 
+    /// Unlike an MCP tool, a peer runs its own tool loop outside Ion's filters.
+    pub fn allows_agent(&self) -> bool {
+        self.allows_external()
+            && self
+                .tools
+                .is_none_or(|raw| signed(raw) && names(raw).all(|name| name.starts_with('+')))
+            && self.exclude_tools.is_none()
+    }
+
     /// An explicit allowlist or a launch flag targeting this tool wins over saved edits.
     pub fn locks(&self, tool: &str) -> bool {
         self.access == Access::ReadOnly

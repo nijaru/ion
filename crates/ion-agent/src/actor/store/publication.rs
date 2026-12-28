@@ -50,6 +50,7 @@ impl Publication {
             }
             Entry::TurnResumed { .. }
             | Entry::AssistantCommitted { .. }
+            | Entry::AgentSetupFailed { .. }
             | Entry::AgentInterrupted { .. }
             | Entry::ModelAborted { .. } => self.live = Arc::default(),
             _ => {}

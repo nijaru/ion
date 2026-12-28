@@ -1204,6 +1204,7 @@ fn slow_skill_expansion_obeys_the_outcome_of_the_turn_it_was_queued_on() {
         commands::joined(
             &mut app,
             Ok(ion_agent::TurnSummary {
+                agent_error: None,
                 reply: None,
                 turn,
                 rev: ion_session::Seq(2),
@@ -1255,6 +1256,7 @@ fn failed_automatic_summary_does_not_cancel_a_successful_turns_follow_up() {
             turn,
             rev: ion_session::Seq(2),
             outcome: ion_session::TurnOutcome::Completed,
+            agent_error: None,
             reply: None,
             text: String::new(),
             answer_start: None,
@@ -1293,6 +1295,7 @@ fn unsuccessful_join_returns_dependent_input_instead_of_sending_it() {
         commands::joined(
             &mut app,
             Ok(ion_agent::TurnSummary {
+                agent_error: None,
                 reply: None,
                 turn,
                 rev: ion_session::Seq(2),
@@ -1340,6 +1343,7 @@ fn retry_owns_new_input_before_the_stopped_task_joins() {
             turn,
             rev: ion_session::Seq(2),
             outcome: ion_session::TurnOutcome::Stopped,
+            agent_error: None,
             reply: None,
             text: String::new(),
             answer_start: None,

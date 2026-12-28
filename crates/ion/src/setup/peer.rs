@@ -15,31 +15,64 @@ use super::{discover::acp, input};
 use crate::Result;
 
 pub(super) fn provider(cfg: &Config, id: &str) -> Option<AcpProvider> {
-    // Transcript pricing lookups also pass through this path. Don't walk PATH
-    // for every native model in the journal.
-    if id == ion_harness::config::ANTIGRAVITY {
-        cfg.acp_providers().into_iter().find(|p| p.id == id)
-    } else {
-        cfg.acp.iter().find(|p| p.id == id).cloned()
+    cfg.acp.iter().find(|p| p.id == id).cloned()
+}
+
+/// Only the terminal's connected session can supply live choices. Never persist
+/// them over an explicit listing (which may include other model families).
+#[derive(Clone, Default)]
+pub(super) struct Live(Arc<std::sync::Mutex<Option<Arc<AcpCatalog>>>>);
+
+impl Live {
+    pub(super) fn catalog(&self, home: &IonHome, peer: &AcpProvider) -> Option<Arc<AcpCatalog>> {
+        self.get(peer)
+            .or_else(|| acp::cached(home, peer).map(Arc::new))
+    }
+
+    pub(super) fn get(&self, peer: &AcpProvider) -> Option<Arc<AcpCatalog>> {
+        self.0
+            .lock()
+            .ok()?
+            .as_ref()
+            .filter(|c| c.provider == *peer)
+            .cloned()
     }
 }
 
-pub(super) fn backend(peer: &AcpProvider, env: &ChildEnv) -> Result<ExecutionBackend> {
+pub(super) fn backend(
+    opts: &super::Options,
+    peer: &AcpProvider,
+    env: &ChildEnv,
+) -> Result<ExecutionBackend> {
+    opts.check_peer()?;
     // A changed argv must never inherit another agent's private session ID.
     let identity = format!(
         "acp:{:x}",
         Sha256::digest(serde_json::to_vec(&(&peer.id, &peer.command))?)
     );
-    let peer = peer.clone();
+    let command = peer.clone();
     let env = env.clone();
     // Recheck the shared credential exclusions on every spawn, including reconnects.
     let backend = AcpBackend::with_connector(identity, move |cwd, policy| {
-        let mut config = acp::client_config(&peer, &env)
+        let mut config = acp::client_config(&command, &env)
             .ok_or(ion_proto::ProtoError::InvalidRequest("missing ACP command"))?;
         config.cwd = Some(cwd.to_path_buf());
         config.permission_policy = policy;
         ion_proto::acp::client::AcpClient::spawn(config)
     });
+    let backend = if opts.inbox.is_some() {
+        let live = opts.live.clone();
+        let peer = peer.clone();
+        backend.on_options(move |session| {
+            let catalog = session
+                .map(|s| acp::live(&peer, s).unwrap_or_else(|| AcpCatalog::empty(peer.clone())));
+            if let Ok(mut current) = live.0.lock() {
+                *current = catalog.map(Arc::new);
+            }
+        })
+    } else {
+        backend
+    };
     Ok(ExecutionBackend::Agent(Arc::new(backend)))
 }
 

@@ -295,6 +295,37 @@ pub enum MachineError {
 pub struct TurnMachine;
 
 impl TurnMachine {
+    /// Setup failed before prompt intent. No effect needs reconciliation.
+    pub fn agent_setup_failed(
+        head: &JournalHead,
+        turn: TurnId,
+        attempt: AttemptId,
+        reason: crate::AgentErrorKind,
+        message: String,
+        wall_ms: WallMs,
+    ) -> Result<Step, MachineError> {
+        let active = require_turn(head, turn)?;
+        require_attempt(active, attempt)?;
+        if active.agent_prompt.is_some() {
+            return Err(MachineError::StaleAttempt);
+        }
+        let mut step = Proposal::new(
+            head,
+            vec![Entry::AgentSetupFailed {
+                turn,
+                attempt,
+                reason,
+            }],
+        );
+        let outcome = if active.stopping {
+            TurnOutcome::Stopped
+        } else {
+            TurnOutcome::Failed(message)
+        };
+        step.finish(active, outcome, wall_ms);
+        Ok(step.build())
+    }
+
     /// Losing contact after dispatch is not a confirmed stop, even during cancellation.
     pub fn interrupt_agent(
         head: &JournalHead,

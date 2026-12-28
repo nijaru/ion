@@ -56,40 +56,11 @@ impl<'a> Host<'a> {
         Ok(cfg)
     }
 
-    async fn refresh(&self, scope: discover::Scope<'_>) -> Result<(), String> {
-        let env = self
-            .setup
-            .opts
-            .external_tools()
-            .then(|| self.scope.borrow().current().env.clone());
-        discover::refresh(&self.setup.home, &self.discovered, scope, env).await
-    }
-
     fn shell_enabled(&self) -> bool {
         cfg!(unix) && !self.read_only() && !self.setup.opts.tuning.no_tools
     }
 
-    pub async fn for_session(
-        launch: &'a Setup,
-        selected: &Setup,
-        scope: ToolScope,
-        cli: &'a Cli,
-        workspace: WorkspaceResources,
-    ) -> Self {
-        let host = Self::new(launch, scope, cli, workspace);
-        // A qualified launch or a resumed journal can predate the catalog.
-        // Missing metadata must not prevent the actor from loading a peer.
-        if matches!(selected.backend, ion_agent::ExecutionBackend::Agent(_))
-            && host.model_meta(&selected.model).efforts.is_none()
-        {
-            let _ = host
-                .refresh(discover::Scope::ColdPeers(Some(&selected.model.provider.0)))
-                .await;
-        }
-        host
-    }
-
-    fn new(
+    pub fn new(
         setup: &'a Setup,
         scope: ToolScope,
         cli: &'a Cli,
@@ -233,39 +204,8 @@ impl TuiHost for Host<'_> {
             .map_err(|err| err.to_string())
     }
 
-    async fn selection_models(&self, query: Option<&str>) -> Result<ModelCatalog, String> {
-        let catalog = self.models().await?;
-        if !self.setup.opts.external_tools() {
-            return Ok(catalog);
-        }
-        let provider = query.and_then(|q| q.split_once('/').map(|(p, _)| p));
-        if query.is_some() && provider.is_none() {
-            return Ok(catalog);
-        }
-        let peers = self.scope.borrow().current().cfg.acp_providers();
-        let cold = {
-            let cache = self
-                .discovered
-                .lock()
-                .map_err(|_| "Model cache unavailable")?;
-            peers.iter().any(|p| {
-                provider.is_none_or(|id| p.id.eq_ignore_ascii_case(id)) && cache.peer(p).is_none()
-            })
-        };
-        if !cold {
-            return Ok(catalog);
-        }
-        // An offline peer must not disable cycling through the rest of the catalog.
-        let refreshed = self.refresh(discover::Scope::ColdPeers(provider)).await;
-        if query.is_some() {
-            refreshed?;
-        }
-        self.models().await
-    }
-
     async fn discover_models(&self, provider: Option<String>) -> std::result::Result<(), String> {
-        self.refresh(discover::Scope::Picker(provider.as_deref()))
-            .await
+        discover::refresh(&self.setup.home, &self.discovered, provider).await
     }
 
     fn providers(&self) -> Result<Vec<ion_ui::ProviderInfo>, String> {
@@ -427,6 +367,18 @@ impl TuiHost for Host<'_> {
         }
         let route = accepted.route(&model.provider.0, &model.model.0, false);
         self.setup.meta(&accepted.cfg, route.as_ref())
+    }
+
+    fn live_model_meta(&self, model: &ModelRef) -> Option<ModelMeta> {
+        let scope = self.scope.borrow();
+        let cfg = &scope.current().cfg;
+        let peer = cfg.acp.iter().find(|p| p.id == model.provider.0)?;
+        let catalog = self.setup.opts.live.get(peer)?;
+        Some(super::peer::meta(
+            cfg,
+            &super::reopen::route_id(model),
+            Some(&catalog),
+        ))
     }
 
     async fn credentials_changed(

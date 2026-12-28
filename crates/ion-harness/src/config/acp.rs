@@ -67,6 +67,22 @@ impl AcpProvider {
         }
     }
 
+    /// Opt-in setup only. Never offer a workspace binary via a relative PATH entry.
+    pub fn detect_antigravity() -> Option<Self> {
+        env::split_paths(&env::var_os("PATH")?)
+            .filter(|dir| dir.is_absolute())
+            .find_map(|dir| {
+                let program = dir.join(format!("agy{}", env::consts::EXE_SUFFIX));
+                let meta = program.metadata().ok()?;
+                #[cfg(unix)]
+                if std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 == 0 {
+                    return None;
+                }
+                meta.is_file()
+                    .then_some(Self::antigravity(program.to_str()?))
+            })
+    }
+
     fn validate(&self) -> Result<(), String> {
         if !valid_provider_id(&self.id)
             || PROVIDERS
@@ -96,19 +112,13 @@ pub struct AcpPreference {
 }
 
 impl Config {
-    // Config validity must not depend on whether agy is currently on PATH.
     pub(super) fn acp_id(&self, id: &str) -> bool {
         id.split_once('/').is_some_and(|(provider, model)| {
             !model.is_empty()
                 && model.trim() == model
                 && model.len() <= 1024
                 && !model.chars().any(char::is_control)
-                && (self.acp.iter().any(|p| p.id == provider)
-                    || (provider == ANTIGRAVITY
-                        && !self
-                            .providers
-                            .iter()
-                            .any(|p| p.id.eq_ignore_ascii_case(provider))))
+                && self.acp.iter().any(|p| p.id == provider)
         })
     }
 
@@ -157,35 +167,7 @@ impl Config {
         Ok(())
     }
 
-    /// Detection does not launch programs or persist the ambient preset. An
-    /// explicit connection (including an existing HTTP one) owns its namespace.
-    pub fn acp_providers(&self) -> Vec<AcpProvider> {
-        let mut peers = self.acp.clone();
-        if !peers.iter().any(|p| p.id.eq_ignore_ascii_case(ANTIGRAVITY))
-            && !self
-                .providers
-                .iter()
-                .any(|p| p.id.eq_ignore_ascii_case(ANTIGRAVITY))
-            && let Some(path) = env::var_os("PATH")
-        {
-            // Never auto-detect a workspace executable via a relative PATH entry.
-            for dir in env::split_paths(&path).filter(|dir| dir.is_absolute()) {
-                let program = dir.join(format!("agy{}", env::consts::EXE_SUFFIX));
-                let Ok(meta) = program.metadata() else {
-                    continue;
-                };
-                #[cfg(unix)]
-                if std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 == 0 {
-                    continue;
-                }
-                if meta.is_file()
-                    && let Some(name) = program.to_str()
-                {
-                    peers.push(AcpProvider::antigravity(name));
-                    break;
-                }
-            }
-        }
-        peers
+    pub fn acp_providers(&self) -> &[AcpProvider] {
+        &self.acp
     }
 }

@@ -30,15 +30,13 @@ pub(super) fn prepare(
             _ => None,
         })
         .collect();
-    let handoff = if resumed {
-        None
-    } else {
-        excerpts(records, since)
-    };
+    // A resumed peer knows its own prior replies but not intervening public
+    // operator results. The context index already excludes private (!!) turns.
+    let handoff = excerpts(records, since, resumed);
     (inputs, handoff)
 }
 
-fn excerpts(records: &[Record], since: crate::Seq) -> Option<String> {
+fn excerpts(records: &[Record], since: crate::Seq, resumed: bool) -> Option<String> {
     let mut lines = Vec::new();
     let mut room = 8192usize;
     for rec in records.iter().rev() {
@@ -46,6 +44,16 @@ fn excerpts(records: &[Record], since: crate::Seq) -> Option<String> {
             break;
         }
         let line = match &rec.entry {
+            Entry::AssistantCommitted { .. } if resumed => break,
+            Entry::ToolResult {
+                tool,
+                status,
+                model_view,
+                ..
+            } => {
+                format!("Ion tool {tool} ({status:?}): {model_view}")
+            }
+            _ if resumed => continue,
             Entry::TurnStarted { input, .. } | Entry::SteerAdmitted { input, .. }
                 if rec.seq <= since =>
             {
@@ -54,12 +62,6 @@ fn excerpts(records: &[Record], since: crate::Seq) -> Option<String> {
             Entry::AssistantCommitted { msg, .. } => format!("Assistant: {}", msg.text()),
             Entry::TurnEnded { outcome, .. } => format!("Turn: {outcome:?}"),
             Entry::Compaction { summary, .. } => format!("Earlier summary: {summary}"),
-            Entry::ToolResult {
-                tool,
-                status,
-                model_view,
-                ..
-            } => format!("Ion tool {tool} ({status:?}): {model_view}"),
             Entry::AgentProgress {
                 update:
                     AgentUpdate::Tool {

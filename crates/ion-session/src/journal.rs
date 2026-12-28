@@ -81,6 +81,15 @@ impl ToolStatus {
     }
 }
 
+/// Failure before a peer prompt was dispatched. The saved conversation is still authoritative.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AgentErrorKind {
+    AuthRequired,
+    SessionNotFound,
+    ResumeUnsupported,
+    Other,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TurnOutcome {
     Completed,
@@ -154,6 +163,11 @@ pub enum Entry {
         attempt: AttemptId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         binding: Option<AgentBinding>,
+    },
+    AgentSetupFailed {
+        turn: TurnId,
+        attempt: AttemptId,
+        reason: AgentErrorKind,
     },
     AgentInterrupted {
         turn: TurnId,
@@ -352,6 +366,7 @@ impl Entry {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::AgentPrompt { .. } => "agent_prompt",
+            Self::AgentSetupFailed { .. } => "agent_setup_failed",
             Self::AgentInterrupted { .. } => "agent_interrupted",
             Self::AgentProgress { .. } => "agent_progress",
             Self::TurnStarted { .. } => "turn_started",
@@ -417,6 +432,7 @@ impl Entry {
     pub fn turn(&self) -> Option<TurnId> {
         match self {
             Self::AgentPrompt { turn, .. }
+            | Self::AgentSetupFailed { turn, .. }
             | Self::AgentInterrupted { turn, .. }
             | Self::AgentProgress { turn, .. }
             | Self::TurnStarted { turn, .. }
