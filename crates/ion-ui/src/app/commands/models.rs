@@ -335,10 +335,10 @@ impl TuiApp {
             } else {
                 host.cycle_order(catalog.rows.clone(), patterns)
             };
+            // Discovery can omit saved IDs. Edit the literal list, not its visible subset.
             let editable = host.cli_models().is_empty()
                 && patterns == saved
-                && saved.iter().all(|id| id.contains('/') && !id.contains('*'))
-                && scoped.iter().map(|r| &r.id).eq(&saved);
+                && saved.iter().all(|id| id.contains('/') && !id.contains('*'));
             Ok((catalog, scoped, editable.then_some(saved)))
         });
         let Some(menu) = self.menu.as_mut() else {

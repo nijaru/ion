@@ -14,6 +14,7 @@ pub(super) fn line_limit(kind: MenuKind, w: u16, h: u16) -> u16 {
             36..72 => limit.min(3),
             _ => limit.min(2),
         },
+        MenuKind::Thinking if w >= 44 => limit.min(2),
         MenuKind::Prompts if w >= 38 => 1,
         _ if w >= 44 => 1,
         _ => limit.min(3),
@@ -41,6 +42,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
         &hint(BACK, "close")
     };
     let provider_filter: &str = &hint(SCOPE, "provider");
+    let provider_back = || format!("{}/{}/{} back", label(PROVIDER), label(SCOPE), esc);
     let reorder = || format!("{}/{} reorder", label(MOVE_UP), label(MOVE_DOWN));
     let mut move_favorite = String::new();
     let favorite: &str = match selected.map(|r| &r.id) {
@@ -165,6 +167,8 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
                 exit,
             ],
         },
+        MenuKind::ModelProvider if choice.is_some() => &["↑↓ navigate", select, &provider_back()],
+        MenuKind::ModelProvider => &[clear, &provider_back()],
         // Offline models can still be edited in a saved list, not selected for inference.
         MenuKind::Scoped if selected.is_none() => &[clear, &hint(SAVE, "save"), exit],
         MenuKind::Scoped => &[
@@ -220,6 +224,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
         MenuKind::Question(_) | MenuKind::Review(_) => &["Enter confirm", scroll, "Esc park"],
         MenuKind::Settings if choice.is_some() => &["↑↓ move", &hint(ACCEPT, "toggle"), exit],
         MenuKind::Model if conflict => &["Conflict: ion use", exit],
+        MenuKind::ModelProvider if choice.is_some() => &[select, &provider_back()],
         MenuKind::Model if choice.is_some() && w < 46 => {
             &[provider_filter, favorite, select, &hint(SAVE, pin), exit]
         }

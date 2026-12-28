@@ -521,7 +521,8 @@ fn toggling_a_favorite_follows_the_row_through_filtered_reordering() {
     let mut app = TuiApp::new(80, 24);
     app.start_models("lab");
     let token = app.models_request().unwrap();
-    app.load_models(token, &Host(vec![]), Some(Ok(())));
+    let mut host = Host(vec!["lab/missing".into()]);
+    app.load_models(token, &host, None);
     choose_provider(&mut app, "lab");
     app.step(crate::TermEvent::Key(Key::End), None).unwrap();
     for position in [1, 2] {
@@ -531,10 +532,14 @@ fn toggling_a_favorite_follows_the_row_through_filtered_reordering() {
         )
         .unwrap();
         app.key(Key::Ctrl('f'));
-        let Some(crate::Action::SaveModels { models, .. }) = app.next_action() else {
+        let Some(crate::Action::SaveModels { before, models }) = app.next_action() else {
             panic!()
         };
-        app.scope_saved(&Host(models.clone()), models);
+        assert_eq!(before, host.0);
+        assert_eq!(models[0], "lab/missing");
+        assert_eq!(models.contains(&"lab/b".to_owned()), position == 1);
+        host.0 = models.clone();
+        app.scope_saved(&host, models);
         let menu = app.menu.as_ref().unwrap();
         assert_eq!(menu.models.filter.as_deref(), Some("lab"));
         assert_eq!(menu.query, "lab");
@@ -707,10 +712,13 @@ fn cancelling_provider_selection_keeps_highlight_and_offline_filter_clears_on_em
         app.menu.as_ref().unwrap().picker.selected().unwrap().label,
         "local/b"
     );
-    for key in [Key::Tab, Key::ShiftTab, Key::Ctrl('p')] {
-        app.key(key);
+    app.key(Key::ShiftTab);
+    assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::Model);
+    for key in [Key::Tab, Key::Ctrl('p'), Key::Escape] {
+        app.key(if key == Key::Escape { Key::Tab } else { key });
         assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::ModelProvider);
-        app.key(Key::Escape);
+        app.menu.as_mut().unwrap().paste("offline");
+        app.key(key);
         assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::Model);
         assert_eq!(
             app.menu.as_ref().unwrap().picker.selected().unwrap().label,

@@ -641,7 +641,9 @@ impl TuiApp {
         {
             menu.query.clear();
             menu.query_changed();
-        } else if matches!(key, BACK | CANCEL) {
+        } else if matches!(key, BACK | CANCEL)
+            || (menu.kind == MenuKind::ModelProvider && matches!(key, SCOPE | PROVIDER))
+        {
             self.menu = menu.parent.take().map(|mut m| {
                 m.picker.invalidate_paint();
                 *m
@@ -690,7 +692,7 @@ impl TuiApp {
             menu.query_changed();
         } else if key == PATH && menu.kind == MenuKind::Sessions {
             menu.show_path = !menu.show_path;
-        } else if menu.kind == MenuKind::Model && matches!(key, SCOPE | Key::ShiftTab | PROVIDER) {
+        } else if menu.kind == MenuKind::Model && matches!(key, SCOPE | PROVIDER) {
             self.choose_model_provider();
         } else if key == SCOPE && menu.kind == MenuKind::Sessions {
             self.menu_token += 1;

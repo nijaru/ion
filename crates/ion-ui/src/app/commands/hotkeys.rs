@@ -27,6 +27,10 @@ pub(super) fn rows() -> Vec<PickerRow<Choice>> {
         "// · Send a literal leading slash".into(),
         help(FULLSCREEN, "Toggle fullscreen"),
         help(THINKING, "Show or hide thinking"),
+        help(
+            EFFORT,
+            "Choose thinking effort; press again to cycle and close",
+        ),
         format!(
             "{} · Choose a model; {} again for providers",
             label(MODELS),
@@ -50,7 +54,11 @@ pub(super) fn rows() -> Vec<PickerRow<Choice>> {
             label(MOVE_DOWN)
         ),
         format!("/model: {} · Edit the model list", label(EDIT_LIST)),
-        format!("/model: {} · Search and choose a provider", label(SCOPE)),
+        format!(
+            "/model: {} / {} · Toggle provider filter menu",
+            label(SCOPE),
+            label(PROVIDER)
+        ),
         format!(
             "/selected-models: {} / {} · Reorder; {} · Save",
             label(MOVE_UP),

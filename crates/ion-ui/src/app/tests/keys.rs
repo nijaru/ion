@@ -552,6 +552,33 @@ fn reasoning_picker_and_direct_input_share_route_efforts() {
 }
 
 #[test]
+fn thinking_shortcut_stays_visible_alongside_the_save_action() {
+    let mut app = TuiApp::new(52, 20);
+    app.session.meta.efforts = Some([ion_ai::Effort::High].into_iter().collect());
+    feed(&mut app, b"\x1b[Z\x1b[B");
+    let mut out = crate::ShadowDiff::new(Vec::new());
+    app.render(Instant::now(), &mut out).unwrap();
+    let layout = app.dock_layout();
+    let screen: String = app
+        .frame(&layout)
+        .cells()
+        .iter()
+        .map(|cell| cell.ch)
+        .collect();
+    assert!(
+        screen.contains("Shift+Tab / Enter select") && screen.contains("Ctrl+S save default"),
+        "{screen}"
+    );
+    feed(&mut app, b"\x1b[Z");
+    assert_eq!(
+        app.next_action(),
+        Some(Action::Think(Some(ion_ai::Effort::High)))
+    );
+    feed(&mut app, b"\x1b[Z");
+    assert!(app.menu.is_some());
+}
+
+#[test]
 fn help_shows_draft_aliases_and_contextual_actions() {
     let mut app = TuiApp::new(100, 24);
     feed(&mut app, b"/help\r");
@@ -559,6 +586,8 @@ fn help_shows_draft_aliases_and_contextual_actions() {
     for hint in [
         "Ctrl+Shift+P / Alt+P · Previous model",
         "Ctrl+L again for providers",
+        "Shift+Tab · Choose thinking effort; press again to cycle and close",
+        "/model: Tab / Ctrl+P · Toggle provider filter menu",
         "Alt+I · Attach or remove a local image; Alt+S sends with text",
         "/resume: Ctrl+S · Sort",
         "/model: Ctrl+S · Pin or unpin",

@@ -112,6 +112,52 @@ fn prompt_hints_follow_the_filtered_history_and_navigation_bounds() {
 }
 
 #[test]
+fn model_pickers_fit_small_catalogs_and_page_large_ones() {
+    struct Host(usize);
+    impl crate::TuiHost for Host {
+        fn models(&self) -> Result<crate::ModelCatalog, String> {
+            let rows = (0..self.0)
+                .map(|i| {
+                    let id = format!("lab-{i:02}/choice-{i:02}");
+                    crate::PickerRow {
+                        label: id.clone(),
+                        id,
+                        available: true,
+                    }
+                })
+                .collect::<Vec<_>>();
+            Ok(rows.into())
+        }
+    }
+    for (width, height, count) in [(100, 40, 3), (80, 40, 33), (120, 50, 80)] {
+        for kind in [MenuKind::Model, MenuKind::Scoped, MenuKind::ModelProvider] {
+            let mut app = TuiApp::new(width, height);
+            let host = Host(count);
+            app.start_models("");
+            app.load_models(app.models_request().unwrap(), &host, Some(Ok(())));
+            if kind == MenuKind::Scoped {
+                app.scoped_models(&host).unwrap();
+            } else if kind == MenuKind::ModelProvider {
+                app.key(Key::Tab);
+            }
+            let count = count + usize::from(kind == MenuKind::ModelProvider);
+            let layout = app.dock_layout();
+            let frame = app.frame(&layout);
+            let Body::Picker { list, .. } = layout.dock.unwrap().body else {
+                panic!()
+            };
+            assert_eq!(list.len(), count.min(12));
+            assert!(list.clone().all(|y| !row(&frame, y).trim().is_empty()));
+            app.key(Key::PageDown);
+            assert_eq!(
+                app.menu.as_ref().unwrap().picker.position(),
+                Some((count.min(13), count))
+            );
+        }
+    }
+}
+
+#[test]
 fn model_reorder_hint_requires_another_visible_favorite() {
     struct Host;
     impl crate::TuiHost for Host {

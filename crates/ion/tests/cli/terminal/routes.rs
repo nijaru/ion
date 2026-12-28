@@ -204,6 +204,86 @@ async fn reload_picks_up_external_changes_after_saving_the_model_list() {
 }
 
 #[tokio::test]
+async fn model_shortcuts_round_trip_on_a_tall_screen() {
+    let cli = Cli::new();
+    let routes = (0..33)
+        .map(|i| route(&format!("choice-{i:02}"), "127.0.0.1:1"))
+        .collect();
+    let home = save(&cli, routes);
+    home.update_config::<_, ConfigError>(|cfg| {
+        cfg.enabled_models = (0..3).map(|i| format!("local/choice-{i:02}")).collect();
+        Ok(())
+    })
+    .unwrap();
+    let mut tty = Pty::sized(&mut cli.cmd(["--no-session"]), None, 100, 40);
+    tty.ready().await;
+    tty.send("/model\r").await;
+    tty.until_visible("Model (1/33)").await;
+    let screen = tty.parser.screen().contents();
+    assert_eq!(
+        screen
+            .lines()
+            .filter(|line| line.contains("choice-")
+                && line.split_whitespace().any(|word| word == "local"))
+            .count(),
+        12,
+        "{screen}"
+    );
+    for key in ["\t", "\x10"] {
+        tty.send(key).await;
+        tty.until_visible("Ctrl+P/Tab/Esc back").await;
+        tty.send(key).await;
+        tty.until_visible("Ctrl+F unfavorite").await;
+    }
+    for (key, position) in [("\x1b[1;3B", 2), ("\x1b[1;3A", 1)] {
+        tty.send(key).await;
+        tty.until_visible(&format!("Model ({position}/33)")).await;
+        assert_eq!(
+            home.load().unwrap().enabled_models[position - 1],
+            "local/choice-00"
+        );
+    }
+    for (hint, count) in [("Ctrl+F favorite", 2), ("Ctrl+F unfavorite", 3)] {
+        tty.send("\x06").await;
+        tty.until_visible(hint).await;
+        assert_eq!(home.load().unwrap().enabled_models.len(), count);
+    }
+    tty.send("\x1b[27u/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
+async fn shift_tab_cycles_closes_and_reopens_on_the_new_effort() {
+    let cli = Cli::new();
+    save(&cli, vec![route("base", "127.0.0.1:1")]);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--thinking", "high"]));
+    tty.ready().await;
+    tty.send("/help\rshift+tab").await;
+    tty.until_frame("thinking shortcut in help", |frame| {
+        frame.contains("shift+tab")
+            && frame.contains("Shift+Tab · Choose thinking effort; press again to cycle and close")
+    })
+    .await;
+    tty.send("\x1b[27u\x1b[Z").await;
+    tty.until_visible("Shift+Tab cycle").await;
+    tty.send("\x1b[Z").await;
+    tty.until_frame("cycled and closed", |frame| {
+        frame.contains("Thinking level: xhigh") && !frame.contains("Shift+Tab cycle")
+    })
+    .await;
+    tty.send("\x1b[Z").await;
+    tty.until_frame("reopened at xhigh", |frame| {
+        frame.contains("Shift+Tab cycle")
+            && frame
+                .lines()
+                .any(|line| line.contains('›') && line.contains("xhigh"))
+    })
+    .await;
+    tty.send("\x1b[27u/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn model_favorites_save_immediately_and_last_removal_restores_all() {
     let cli = Cli::new();
     let home = save(

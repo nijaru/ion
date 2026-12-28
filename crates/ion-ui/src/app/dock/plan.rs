@@ -59,7 +59,7 @@ impl Space {
         // Anchor the filter to the unfiltered catalog, not today's match count.
         // A shorter shortcut legend gives its rows back to the list above it.
         let catalog = match menu.kind {
-            MenuKind::Model if menu.browse_len != 0 => menu.browse_len,
+            MenuKind::Model => menu.browse_len,
             _ => menu.all_rows.len(),
         };
         let extra = if matches!(menu.kind, MenuKind::Help | MenuKind::SessionInfo) {
@@ -75,7 +75,13 @@ impl Space {
         let choices =
             (catalog.max(menu.picker.len()).max(1) + extra).min(usize::from(available)) as u16;
         let reserve_context = u16::from(menu.request.len() > 0 && available > 1);
-        let rows = (choices + spare).min(available - reserve_context);
+        // Keep model search compact even with a large catalog. Don't pad a short
+        // list with unused shortcut rows.
+        let rows = match menu.kind {
+            MenuKind::Model | MenuKind::Scoped | MenuKind::ModelProvider => choices.min(12),
+            _ => choices + spare,
+        }
+        .min(available - reserve_context);
         // Separators are optional. Never trade a choice for whitespace.
         let gaps = if menu.kind == MenuKind::Settings {
             available - rows
